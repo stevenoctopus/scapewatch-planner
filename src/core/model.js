@@ -8,12 +8,12 @@ import { createSkillingModel } from './skilling.js';
 import { createCombatModel } from './combat.js';
 import { createValuation } from './valuation.js';
 
-export function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData }) {
+export function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable }) {
   const geo = createGeo(nodes, paths);
   const tasks = createTaskModel(geo, encounters, quests);
   const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
   const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
-  const valuation = createValuation({ skilling, combat, encounters });
+  const valuation = createValuation({ skilling, combat, encounters, xpTable });
   return {
     ...geo,
     valuation,
@@ -34,6 +34,7 @@ export async function loadModel(fetchJson) {
     fetchJson('/shared/data/nodes.json'), fetchJson('/shared/data/paths.json'),
     fetchJson('/shared/data/mobs.json'), fetchJson('/shared/data/quests.json'),
     fetchJson('/shared/data/items.json'), fetchJson('/shared/data/raid-trees.json')]);
+  const xpTable = await fetchJson('/shared/data/xp-table.json').catch(() => null);
   return createModel({
     nodes: nodes.nodes || nodes,
     paths,
@@ -42,5 +43,6 @@ export async function loadModel(fetchJson) {
     quests: quests.quests || [],
     items: items.items || items,
     raidTrees,
+    xpTable,
   });
 }

@@ -54,14 +54,23 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getMod
     else {
       const rows = Object.keys(sg.current).map(k => {
         const cur = sg.current[k] || 0, tgt = sg.target[k], hrs = sg.hours[k];
-        const ch = cur !== tgt;
-        return `<tr><td>${esc(k)}</td><td class="r">${isFinite(hrs) ? fmt(hrs) + ' h' : '—'}</td><td class="r">${cur}</td><td class="r ${ch ? 'chg' : ''}">${tgt}</td>
-          <td><input type="checkbox" data-lvlock="${esc(k)}" ${cfg.leverLocks[k] ? 'checked' : ''} title="Keep this lever as it is"></td></tr>`;
+        const inn = sg.inner[k];
+        const innTxt = inn ? `${fmt(inn.now.xpPerHour)}→${fmt(inn.plan.xpPerHour)}${inn.moves.length ? ' <span class="chg">(' + inn.moves.length + ')</span>' : ''}` : '';
+        const innTip = inn ? 'XP per hour of this skill\'s tasks incl. walking and banking, now → with its own points planned.' + (inn.moves.length ? '\n' + inn.moves.map(mv => (mv.type === 'node' ? 'Location ' : '') + mv.id + (mv.leverType ? ' ' + mv.leverType : '') + ': ' + mv.from + ' → ' + mv.to).join('\n') : '') : '';
+        return `<tr><td>${esc(k)}</td><td class="r">${hrs != null && isFinite(hrs) ? fmt(hrs) + ' h' : '—'}</td><td class="r">${cur}</td><td class="r ${cur !== tgt ? 'chg' : ''}">${tgt}</td>
+          <td class="r" title="${esc(innTip)}">${innTxt}</td>
+          <td><input type="checkbox" data-lvlock="${esc(k)}" ${cfg.leverLocks[k] ? 'checked' : ''} title="Keep this skill's lever as it is"></td>
+          <td>${inn ? `<input type="checkbox" data-lvlock="${esc(k)}:inner" ${cfg.leverLocks[k + ':inner'] ? 'checked' : ''} title="Keep this skill's own points (activities, quantities, locations) as they are">` : ''}</td></tr>`;
       }).join('');
-      h += `<div class="sec">Skill points <span class="help">(credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
-        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best current rate">Left</th><th class="r">Now</th><th class="r">Plan</th><th title="Lock">🔒</th></tr>${rows}</table>
-        <div class="help">Skills with more hours left get more weight so their tasks come up more. Quests and Luck are left as you set them. Lowering a lever refunds its credits, so changing is free.</div>
-        <div class="btns"><button class="go lv-apply" ${sg.moves.length ? '' : 'disabled'}>${sg.moves.length ? 'Apply ' + sg.moves.length + ' change' + (sg.moves.length === 1 ? '' : 's') : 'Points match the plan'}</button></div>`;
+      const nChanges = sg.moves.length + sg.innerMoves.length;
+      const q = sg.quests;
+      h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
+        <div class="help">Estimated hours to 99 in every skill: <b>${fmt(sg.now.J)}</b> → <b>${fmt(sg.plan.J)}</b> with the plan.
+        Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% → ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} → ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ''}</div>
+        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">🔒</th><th title="Lock this skill's own points">🔒own</th></tr>${rows}</table>
+        <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
+        <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
+        <div class="btns"><button class="go lv-apply" ${nChanges ? '' : 'disabled'}>${nChanges ? 'Apply ' + nChanges + ' change' + (nChanges === 1 ? '' : 's') : 'Points match the plan'}</button></div>`;
     }
     h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Re-plan the queue automatically when it changes</label>
@@ -172,7 +181,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getMod
     const rerender = () => { cfg.save(); lastPlan = null; render(); };
     b.querySelectorAll('input[type=checkbox]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.k] = el.checked; rerender(); }));
     b.querySelectorAll('select[data-s]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.s] = el.value; rerender(); }));
-    b.querySelectorAll('input[type=number]').forEach(el => el.addEventListener('change', () => { const v = parseFloat(el.value); if (!isNaN(v) && v >= 0) cfg[el.dataset.n] = v; cfg.save(); }));
+    b.querySelectorAll('input[type=number]').forEach(el => el.addEventListener('change', () => { const v = parseFloat(el.value); if (!isNaN(v) && v >= 0) cfg[el.dataset.n] = v; cfg.save(); if (el.dataset.n === 'questValue') render(true); }));
     b.querySelectorAll('.chip[data-key]').forEach(el => el.addEventListener('click', () => {
       const { sig, key } = el.dataset;
       if (cfg.locks[sig] === key) delete cfg.locks[sig]; else cfg.locks[sig] = key;

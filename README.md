@@ -8,11 +8,11 @@ Current features:
 - **Locks.** Click an option to lock it. A 📌 keeps a row where it is. Quest and treasure-scroll steps are locked automatically, and kept in step order when the earlier steps are also in your queue.
 - **Paced changes.** Changes are applied one at a time with a short random pause. Each change waits for the game to confirm it.
 - **Value mode** (Queue tab → Pick by: Value). Each option gets a value in hours: the XP it gives, measured in hours of your best current training for that skill, minus the time the task takes. Walking time is added at your movement speed. Slay options use a combat model (hit chance, max hit, attack speed, armour, food, safety) and the best of your loadouts. Processing tasks without enough inputs are valued with Scrap at half XP.
-- **Skill points** (Plan tab). Suggests skill-lever points so the skills with the most hours left come up more often, within your credits. You can lock any lever and apply the suggestions at the same paced speed.
+- **Points** (Plan tab). Plans every lever. Shared credits go to the skill mix, Luck and Quests, whichever saves the most estimated hours to 99. Each skill's own credits go to activities, task sizes and locations with the best XP per hour after walking and banking. Hours left use the game's XP table, so rates improve as you level. Any lever can be locked; changes are applied at the paced speed.
 - **Overnight mode** (Plan tab). Re-plans the queue whenever it changes and keeps skill points on plan, with a short log.
 - **Prediction checks** (Data tab). Records action times, success, XP and kill times in this browser and compares them with the planner's maths.
 
-Still to come: activity/location points, rerolls, unlock and raid/Fortress timing, food and potion advice.
+Still to come: item value (inputs, food, monster drops), rerolls, unlock and raid/Fortress timing, food and potion advice.
 
 ## Install
 

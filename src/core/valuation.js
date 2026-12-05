@@ -6,7 +6,8 @@ const XP_MAX = 50e6;           // level 99
 const XP_MAX_EXT = 400e6;      // level 120 skills
 const EXT_SKILLS = ['slay', 'delve', 'fortify', 'luck', 'alms'];
 
-export function createValuation({ skilling, combat, encounters }) {
+export function createValuation({ skilling, combat, encounters, xpTable }) {
+  let hCache = { key: null, val: null };
   let cache = { key: null, rates: null };
 
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || 1;
@@ -83,17 +84,52 @@ export function createValuation({ skilling, combat, encounters }) {
     return { hours: xpHours(p, rates, { [t.skill]: r.xp }, o.goal) - spend, spend, xp: { [t.skill]: r.xp }, scrapShare: r.scrapShare };
   }
 
-  /** Hours of best-rate training left to max every skill (a rough "time to finish" figure). */
-  function hoursToMax(p, activitiesData, goal) {
+  /** Best skilling XP/hour at a given level (activities unlocked by then, action time at that level). */
+  function rateAtLevel(p, skill, sd, L, bonus) {
+    const pl = { ...p, skills: { ...p.skills, [skill]: { ...(p.skills && p.skills[skill]), level: L } } };
+    let best = 0;
+    for (const a of sd.activities || []) {
+      if ((a.level || 1) > L) continue;
+      const xph = skilling.successChance(pl, skill, a.level || 1) * a.successXP * (1 + bonus) * 3600 / skilling.durationFor(pl, skill, a.level || 1);
+      if (xph > best) best = xph;
+    }
+    return best;
+  }
+
+  /**
+   * Hours left to max each skill. With the XP table, rates improve as you level (new activities, faster actions);
+   * without it, the current best rate is used for all remaining XP.
+   * overhead: { skill: factor } — task time incl. walking and banking ÷ pure action time (default 1).
+   */
+  function hoursToMax(p, activitiesData, goal, overhead) {
+    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable;
+    if (hCache.key === key) return hCache.val;
     const rates = bestRates(p, activitiesData);
+    const tbl = xpTable && xpTable.xpForLevel;
     let h = 0; const per = {};
     for (const s of Object.keys(p.skills || {})) {
       const left = xpLeft(p, s, goal);
-      if (!left) continue;
-      per[s] = rates[s] ? left / rates[s] : Infinity;
+      if (!left) { per[s] = 0; continue; }
+      const oh = (overhead && overhead[s]) || 1;
+      const sd = activitiesData && activitiesData[s];
+      if (tbl && sd) {
+        const bonus = skilling.xpBonus(p, s);
+        const max = EXT_SKILLS.includes(s) ? 120 : 99;
+        let xp = xpOf(p, s), hrs = 0;
+        const end = xp + left;
+        for (let L = lvl(p, s); L < max && xp < end; L++) {
+          const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
+          const r = rateAtLevel(p, s, sd, L, bonus);
+          if (!r) { hrs = Infinity; break; }
+          if (next > xp) hrs += (next - xp) / r;
+          xp = Math.max(xp, next);
+        }
+        per[s] = hrs * oh;
+      } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
       if (isFinite(per[s])) h += per[s];
     }
-    return { total: h, per };
+    hCache = { key, val: { total: h, per } };
+    return hCache.val;
   }
 
   /** Count of an item in bank + inventory. */

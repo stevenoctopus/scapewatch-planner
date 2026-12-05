@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.6.0
+// @version      0.7.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -811,7 +811,17 @@
         scrapShare
       };
     }
-    return { talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
+    function activityRate(p, skill, a, bonusCache) {
+      if ((a.level || 1) > level(p, skill)) return null;
+      const req = a.level || 1;
+      const dur = durationFor(p, skill, req), succ = successChance(p, skill, req), dbl = doubleOrSave(p, skill, req);
+      const gather = R.GATHER_SKILLS.includes(skill);
+      const prog = gather ? succ * (1 + dbl) : succ;
+      const bonus = bonusCache != null ? bonusCache : xpBonus(p, skill);
+      const xpa = (succ * a.successXP + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
+      return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
+    }
+    return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
       activitiesData = a;
     }, getActivitiesData: () => activitiesData };
   }
@@ -1141,7 +1151,8 @@
   var XP_MAX = 5e7;
   var XP_MAX_EXT = 4e8;
   var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
-  function createValuation({ skilling, combat, encounters }) {
+  function createValuation({ skilling, combat, encounters, xpTable }) {
+    let hCache = { key: null, val: null };
     let cache = { key: null, rates: null };
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
     const xpOf = (p, s) => p.skills && p.skills[s] && p.skills[s].xp || 0;
@@ -1206,17 +1217,52 @@
       const spend = r.seconds / 3600;
       return { hours: xpHours(p, rates, { [t.skill]: r.xp }, o.goal) - spend, spend, xp: { [t.skill]: r.xp }, scrapShare: r.scrapShare };
     }
-    function hoursToMax(p, activitiesData, goal) {
+    function rateAtLevel(p, skill, sd, L, bonus) {
+      const pl = { ...p, skills: { ...p.skills, [skill]: { ...p.skills && p.skills[skill], level: L } } };
+      let best = 0;
+      for (const a of sd.activities || []) {
+        if ((a.level || 1) > L) continue;
+        const xph = skilling.successChance(pl, skill, a.level || 1) * a.successXP * (1 + bonus) * 3600 / skilling.durationFor(pl, skill, a.level || 1);
+        if (xph > best) best = xph;
+      }
+      return best;
+    }
+    function hoursToMax(p, activitiesData, goal, overhead) {
+      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable;
+      if (hCache.key === key) return hCache.val;
       const rates = bestRates(p, activitiesData);
+      const tbl = xpTable && xpTable.xpForLevel;
       let h = 0;
       const per = {};
       for (const s of Object.keys(p.skills || {})) {
         const left = xpLeft(p, s, goal);
-        if (!left) continue;
-        per[s] = rates[s] ? left / rates[s] : Infinity;
+        if (!left) {
+          per[s] = 0;
+          continue;
+        }
+        const oh = overhead && overhead[s] || 1;
+        const sd = activitiesData && activitiesData[s];
+        if (tbl && sd) {
+          const bonus = skilling.xpBonus(p, s);
+          const max = EXT_SKILLS.includes(s) ? 120 : 99;
+          let xp = xpOf(p, s), hrs = 0;
+          const end = xp + left;
+          for (let L = lvl(p, s); L < max && xp < end; L++) {
+            const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
+            const r = rateAtLevel(p, s, sd, L, bonus);
+            if (!r) {
+              hrs = Infinity;
+              break;
+            }
+            if (next > xp) hrs += (next - xp) / r;
+            xp = Math.max(xp, next);
+          }
+          per[s] = hrs * oh;
+        } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
         if (isFinite(per[s])) h += per[s];
       }
-      return { total: h, per };
+      hCache = { key, val: { total: h, per } };
+      return hCache.val;
     }
     function have(p, itemId) {
       let n = 0;
@@ -1235,12 +1281,12 @@
   }
 
   // src/core/model.js
-  function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData }) {
+  function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable }) {
     const geo = createGeo(nodes, paths);
     const tasks = createTaskModel(geo, encounters, quests);
     const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
     const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
-    const valuation = createValuation({ skilling, combat, encounters });
+    const valuation = createValuation({ skilling, combat, encounters, xpTable });
     return {
       ...geo,
       valuation,
@@ -1263,6 +1309,7 @@
       fetchJson("/shared/data/items.json"),
       fetchJson("/shared/data/raid-trees.json")
     ]);
+    const xpTable = await fetchJson("/shared/data/xp-table.json").catch(() => null);
     return createModel({
       nodes: nodes.nodes || nodes,
       paths,
@@ -1270,7 +1317,8 @@
       mobTypes: mobs.mobTypes || {},
       quests: quests.quests || [],
       items: items.items || items,
-      raidTrees
+      raidTrees,
+      xpTable
     });
   }
 
@@ -1284,6 +1332,8 @@
     mode: "distance",
     logHours: 1,
     leverLocks: {},
+    innerLocks: {},
+    questValue: 0.1,
     autoRun: false,
     autoLevers: false,
     lastLeverApply: 0,
@@ -1308,6 +1358,7 @@
     cfg.locks = cfg.locks || {};
     cfg.pins = cfg.pins || {};
     cfg.leverLocks = cfg.leverLocks || {};
+    cfg.innerLocks = cfg.innerLocks || {};
     cfg.save = () => {
       const { save, ...plain } = cfg;
       try {
@@ -1595,53 +1646,137 @@
   // src/core/points.js
   var LEVER_MIN = -5;
   var LEVER_MAX = 5;
+  var PROCESSING_LEVER_MIN = -3;
   var leverCost = (p) => 25 * (Math.pow(2, Math.abs(p)) - 1);
-  function planSkillLevers({ current, hoursLeft, free, locked = {} }) {
-    const skills = Object.keys(current);
-    const budget = skills.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
-    const fixed = (k) => locked[k] || k === "quests" || k === "luck" || !(k in hoursLeft) || !isFinite(hoursLeft[k]);
-    const tunable = skills.filter((k) => !fixed(k));
-    const target = {};
-    for (const k of skills) target[k] = fixed(k) ? current[k] || 0 : 0;
-    const totalH = tunable.reduce((s, k) => s + Math.max(0, hoursLeft[k]), 0);
-    if (!tunable.length || totalH <= 0) return { target: { ...current }, budget, used: budget - (free || 0), unchanged: true };
+  var innerCost = (p) => 5 * (Math.pow(2, Math.abs(p)) - 1);
+  var W = (p) => Math.pow(1.25, p);
+  var LUCK = { base: 5e-3, perLever: 2e-3, perLevel: 1e-4, max: 0.05 };
+  var luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base + LUCK.perLever * lever + LUCK.perLevel * luckLevel + (luckLevel >= 99 ? 1e-4 : 0));
+  function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5 }) {
+    const keys = Object.keys(current);
+    const budget = keys.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
+    const isSkill = (k) => k !== "quests" && k !== "luck";
+    const tunableSkill = (k) => isSkill(k) && !locked[k] && k in hoursLeft && isFinite(hoursLeft[k]);
+    const skillKeys = keys.filter((k) => isSkill(k) && k in hoursLeft && isFinite(hoursLeft[k]));
+    const tune = keys.filter((k) => !locked[k] && (tunableSkill(k) || k === "luck" || k === "quests" && quests && quests.remainingSteps > 0));
+    const Htot = skillKeys.reduce((s, k) => s + Math.max(0, hoursLeft[k]), 0);
     const want = {};
-    for (const k of tunable) want[k] = Math.max(0, hoursLeft[k]) / totalH;
-    const loss = (t) => {
-      const z2 = tunable.reduce((s, k) => s + Math.pow(1.25, t[k]), 0);
-      let L2 = 0;
-      for (const k of tunable) {
-        const sh = Math.pow(1.25, t[k]) / z2;
-        L2 += (sh - want[k]) * (sh - want[k]);
+    for (const k of skillKeys) want[k] = Htot > 0 ? Math.max(0, hoursLeft[k]) / Htot : 0;
+    const parts = (t) => {
+      const zs = skillKeys.reduce((s, k) => s + W(t[k] || 0), 0);
+      let chi = 0;
+      for (const k of skillKeys) {
+        const sh = W(t[k] || 0) / zs;
+        chi += (sh - want[k]) * (sh - want[k]) / Math.max(want[k], 0.01);
       }
-      return L2;
+      const c = luckChance(t.luck || 0, luckLevel);
+      const skillHours = Htot * (1 + mismatchWeight * chi) / (1 + c);
+      let questHours = 0, qShare = 0, stepsPerHour = 0;
+      if (quests && quests.remainingSteps > 0 && "quests" in t) {
+        const zAll = keys.filter(isSkill).reduce((s, k) => s + W(t[k] || 0), 0) + W(t.quests);
+        qShare = W(t.quests) / zAll;
+        stepsPerHour = (quests.tasksPerHour || 2) * (1 - Math.pow(1 - qShare, quests.skillOptionsPerRow || 2));
+        questHours = (quests.unlockValue || 0) * quests.remainingSteps / Math.max(stepsPerHour, 1e-6);
+      }
+      return { J: skillHours + questHours, skillHours, questHours, luck: c, qShare, stepsPerHour, chi };
     };
-    const spent = (t) => skills.reduce((s, k) => s + leverCost(t[k] || 0), 0);
-    let L = loss(target);
-    for (let iter = 0; iter < 200; iter++) {
+    const spent = (t) => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
+    const target = { ...current };
+    let cur = parts(target);
+    for (let iter = 0; iter < 400; iter++) {
       let best = null;
-      for (const k of tunable) for (const d of [1, -1]) {
-        const v = target[k] + d;
+      const base = spent(target);
+      for (const k of tune) for (const d of [1, -1]) {
+        const v = (target[k] || 0) + d;
         if (v < LEVER_MIN || v > LEVER_MAX) continue;
         const t2 = { ...target, [k]: v };
         const c = spent(t2);
         if (c > budget) continue;
-        const L2 = loss(t2);
-        const gain = L - L2;
+        const r = parts(t2);
+        const gain = cur.J - r.J;
         if (gain <= 1e-9) continue;
-        const dc = Math.max(1, c - spent(target));
-        const score = gain / dc;
-        if (!best || score > best.score) best = { k, v, L2, score };
+        const dc = c - base;
+        const score = dc <= 0 ? Infinity : gain / dc;
+        if (!best || score > best.score || score === best.score && gain > best.gain) best = { k, v, r, score, gain };
       }
       if (!best) break;
       target[best.k] = best.v;
-      L = best.L2;
+      cur = best.r;
     }
-    const z = (t) => tunable.reduce((s, k) => s + Math.pow(1.25, t[k]), 0);
-    const share = {};
-    const zt = z(target);
-    for (const k of tunable) share[k] = Math.pow(1.25, target[k]) / zt;
-    return { target, budget, used: spent(target), share, wantShare: want };
+    return { target, budget, used: spent(target), want, now: parts(current), plan: cur };
+  }
+  function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {} }) {
+    const processing = sd.type === "processing";
+    const min = processing ? PROCESSING_LEVER_MIN : LEVER_MIN;
+    const eligible = (sd.activities || []).map((a) => ({ a, r: rate(a) })).filter((x) => x.r);
+    if (!eligible.length) return null;
+    const nodesFor = {};
+    for (const x of eligible) nodesFor[x.a.id] = nodes.filter((n) => (n.activities || []).includes(x.a.id));
+    const levers = [];
+    for (const x of eligible) {
+      levers.push({ key: "a:" + x.a.id + ":weight", type: "activity", id: x.a.id, leverType: "weight", cur: acts[x.a.id] && acts[x.a.id].weight || 0 });
+      levers.push({ key: "a:" + x.a.id + ":quantity", type: "activity", id: x.a.id, leverType: "quantity", cur: acts[x.a.id] && acts[x.a.id].quantity || 0 });
+    }
+    const usedNodes = /* @__PURE__ */ new Set();
+    for (const x of eligible) for (const n of nodesFor[x.a.id]) usedNodes.add(n.id);
+    for (const id of usedNodes) levers.push({ key: "n:" + id, type: "node", id, cur: nodeW[id] || 0 });
+    const otherCost = Object.entries(acts).filter(([id]) => !eligible.some((x) => x.a.id === id)).reduce((s, [, v2]) => s + innerCost(v2.weight || 0) + innerCost(v2.quantity || 0), 0) + Object.entries(nodeW).filter(([id]) => !usedNodes.has(id)).reduce((s, [, v2]) => s + innerCost(v2 || 0), 0);
+    const budget = levers.reduce((s, l) => s + innerCost(l.cur), 0) + otherCost + free;
+    const nodeById = {};
+    for (const n of nodes) nodeById[n.id] = n;
+    const travelPx = {};
+    for (const id of usedNodes) travelPx[id] = travel(id);
+    const val = (v2) => {
+      let zA = 0;
+      for (const x of eligible) zA += W(v2["a:" + x.a.id + ":weight"]);
+      let ET = 0, EX = 0, EA = 0;
+      for (const x of eligible) {
+        const pa = W(v2["a:" + x.a.id + ":weight"]) / zA;
+        const q = Math.max(10, (x.a.baseQty || sd.baseQuantity || 50) + 10 * v2["a:" + x.a.id + ":quantity"]);
+        const ns = nodesFor[x.a.id];
+        let walk = 0;
+        if (ns.length) {
+          let zN = 0;
+          for (const n of ns) zN += W(v2["n:" + n.id]);
+          for (const n of ns) walk += W(v2["n:" + n.id]) / zN * (travelPx[n.id] + 2 * (n.nearestBankDistance || 0) * Math.ceil(q / invSize)) / speed;
+        }
+        const act = q * x.r.secPerProgress;
+        ET += pa * (act + walk);
+        EA += pa * act;
+        EX += pa * q * x.r.xpPerProgress;
+      }
+      return { secPerXp: ET / EX, overhead: EA > 0 ? ET / EA : 1, xpPerHour: 3600 * EX / ET };
+    };
+    const spent = (v2) => levers.reduce((s, l) => s + innerCost(v2[l.key]), 0) + otherCost;
+    const v = {};
+    for (const l of levers) v[l.key] = l.cur;
+    const now = val(v);
+    let cur = now;
+    for (let iter = 0; iter < 300; iter++) {
+      let best = null;
+      const base = spent(v);
+      for (const l of levers) {
+        if (locked[l.key]) continue;
+        for (const d of [1, -1]) {
+          const nv = v[l.key] + d;
+          if (nv > LEVER_MAX || nv < (l.leverType === "quantity" ? LEVER_MIN : min)) continue;
+          const v2 = { ...v, [l.key]: nv };
+          const c = spent(v2);
+          if (c > budget) continue;
+          const r = val(v2);
+          const gain = cur.secPerXp - r.secPerXp;
+          if (gain <= 1e-12) continue;
+          const dc = c - base;
+          const score = dc <= 0 ? Infinity : gain / dc;
+          if (!best || score > best.score) best = { key: l.key, nv, r, score };
+        }
+      }
+      if (!best) break;
+      v[best.key] = best.nv;
+      cur = best.r;
+    }
+    const moves = levers.filter((l) => v[l.key] !== l.cur).map((l) => ({ ...l, from: l.cur, to: v[l.key] })).sort((a, b) => innerCost(b.from) - innerCost(b.to) - (innerCost(a.from) - innerCost(a.to)));
+    return { now, plan: cur, moves, budget, used: spent(v), target: v };
   }
   function leverMoves(current, target) {
     const moves = Object.keys(target).filter((k) => (current[k] || 0) !== target[k]).map((k) => ({ skillId: k, from: current[k] || 0, to: target[k] }));
@@ -1653,36 +1788,128 @@
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-    let busy = false;
+    let busy = false, travelCache = null, travelModel = null, memo = { key: null, val: null };
+    function travelFn(m, cs) {
+      if (travelModel !== m) {
+        travelCache = /* @__PURE__ */ new Map();
+        travelModel = m;
+      }
+      const all = [];
+      for (const list of Object.values(cs.nodesData || {})) for (const n of list) all.push(n.id);
+      const sample = all.filter((_, i) => i % Math.max(1, Math.floor(all.length / 150)) === 0);
+      return (id) => {
+        if (travelCache.has(id)) return travelCache.get(id);
+        let s = 0, n = 0;
+        for (const o of sample) {
+          if (o === id) continue;
+          const d = m.dist(id, o);
+          if (isFinite(d)) {
+            s += d;
+            n++;
+          }
+        }
+        const v = n ? s / n : 0;
+        travelCache.set(id, v);
+        return v;
+      };
+    }
+    function questInfo(m, p, cs) {
+      const qs = S.quests || {};
+      const active = qs.active || {}, done = new Set(qs.completed || []);
+      const lv = (s) => p.skills && p.skills[s] && p.skills[s].level || 1;
+      let remainingSteps = 0;
+      for (const q of m.quests || []) {
+        if (done.has(q.id)) continue;
+        if (active[q.id]) {
+          remainingSteps += q.steps.length - (active[q.id].currentStep || 0);
+          continue;
+        }
+        const lvOk = Object.entries(q.levelRequirements || {}).every(([s, l]) => lv(s) >= l);
+        const qOk = (q.questRequirements || []).every((id) => done.has(id));
+        if (lvOk && qOk) remainingSteps += q.steps.length;
+      }
+      const th = (cs.taskHistory || []).map((t) => t.timestamp).filter(Boolean).sort((a, b) => a - b);
+      const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 36e5 : 0;
+      const tasksPerHour = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
+      const rows = (S.taskQueue || []).filter((sl) => sl && sl.options && sl.options.length);
+      const skillOptionsPerRow = rows.length ? rows.reduce((s, sl) => s + sl.options.filter((o) => o && o.kind === "skill").length, 0) / rows.length : 2;
+      return { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue: cfg.questValue };
+    }
     function suggest(m) {
       const cs = S.customState, p = S.player;
       if (!cs || !cs.weights || !cs.weights.skills || !p || !p.skills || !m) return null;
       const ad = m.skilling.getActivitiesData();
       if (!ad) return null;
-      const h = m.valuation.hoursToMax(p, ad);
+      const key = JSON.stringify([cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map((s) => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
+      if (memo.key === key) return memo.val;
+      const speed = m.valuation.moveSpeed(p);
+      const invSize = 28 + 4 * Object.values(p.unlocks && p.unlocks.satchels || {}).filter(Boolean).length;
+      const travel = travelFn(m, cs);
+      const inner = {}, overhead = {};
+      for (const [skill, sd] of Object.entries(ad)) {
+        if (cfg.leverLocks[skill + ":inner"]) continue;
+        const bonus = m.skilling.xpBonus(p, skill);
+        const r = planSkillInternals({
+          sd,
+          acts: (cs.weights.activities || {})[skill] || {},
+          nodeW: (cs.weights.nodes || {})[skill] || {},
+          nodes: (cs.nodesData || {})[skill] || [],
+          rate: (a) => m.skilling.activityRate(p, skill, a, bonus),
+          travel,
+          speed,
+          invSize,
+          free: (cs.individualSkillCredits || {})[skill] || 0,
+          locked: (cfg.innerLocks || {})[skill] || {}
+        });
+        if (!r) continue;
+        inner[skill] = r;
+        overhead[skill] = r.plan.overhead;
+      }
+      const h = m.valuation.hoursToMax(p, ad, null, overhead);
       const current = cs.weights.skills;
-      const plan = planSkillLevers({ current, hoursLeft: h.per, free: cs.totalSkillCredits || 0, locked: cfg.leverLocks || {} });
-      return { ...plan, current, hours: h.per, totalHours: h.total, moves: leverMoves(current, plan.target) };
+      const quests = "quests" in current ? questInfo(m, p, cs) : null;
+      const plan = planSkillLevers({
+        current,
+        hoursLeft: h.per,
+        free: cs.totalSkillCredits || 0,
+        locked: cfg.leverLocks || {},
+        quests,
+        luckLevel: p.skills.luck && p.skills.luck.level || 1
+      });
+      const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
+      memo = { key, val: { ...plan, current, hours: h.per, totalHours: h.total, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      return memo.val;
     }
     async function apply(m) {
       if (busy) return;
       const sg = suggest(m);
-      if (!sg || !sg.moves.length) {
-        status("Skill points already match the plan.");
+      if (!sg || !sg.moves.length && !sg.innerMoves.length) {
+        status("Points already match the plan.");
         return;
       }
       busy = true;
       try {
+        let n = 0;
         for (const mv of sg.moves) {
           await pace();
+          n++;
           status("Setting " + mv.skillId + " " + mv.from + " \u2192 " + mv.to + "\u2026");
           conn.send("set_skill_lever", { skillId: mv.skillId, newValue: mv.to });
+        }
+        for (const mv of sg.innerMoves) {
+          await pace();
+          n++;
+          status("Setting " + mv.skill + " " + mv.id + (mv.leverType ? " " + mv.leverType : "") + " " + mv.from + " \u2192 " + mv.to + "\u2026");
+          if (mv.type === "node") conn.send("set_node_lever", { skillId: mv.skill, nodeId: mv.id, newValue: mv.to });
+          else conn.send("set_activity_lever", { skillId: mv.skill, activityId: mv.id, leverType: mv.leverType, newValue: mv.to });
         }
         await sleep(600);
         await conn.refreshCustomState().catch(() => {
         });
-        const left = (suggest(m) || { moves: [] }).moves;
-        status(left.length ? "Some lever changes did not stick (" + left.map((x) => x.skillId).join(", ") + ") \u2014 not enough credits?" : "Skill points updated.", !!left.length);
+        memo.key = null;
+        const after = suggest(m);
+        const left = after ? after.moves.length + after.innerMoves.length : 0;
+        status(left ? n + " changes sent; " + left + " still differ from the plan (the game may have refused some \u2014 not enough credits?)." : "Points updated (" + n + " changes).", !!left);
         cfg.lastLeverApply = Date.now();
         cfg.save();
       } finally {
@@ -1883,14 +2110,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       else {
         const rows = Object.keys(sg.current).map((k) => {
           const cur = sg.current[k] || 0, tgt = sg.target[k], hrs = sg.hours[k];
-          const ch = cur !== tgt;
-          return `<tr><td>${esc(k)}</td><td class="r">${isFinite(hrs) ? fmt(hrs) + " h" : "\u2014"}</td><td class="r">${cur}</td><td class="r ${ch ? "chg" : ""}">${tgt}</td>
-          <td><input type="checkbox" data-lvlock="${esc(k)}" ${cfg.leverLocks[k] ? "checked" : ""} title="Keep this lever as it is"></td></tr>`;
+          const inn = sg.inner[k];
+          const innTxt = inn ? `${fmt(inn.now.xpPerHour)}\u2192${fmt(inn.plan.xpPerHour)}${inn.moves.length ? ' <span class="chg">(' + inn.moves.length + ")</span>" : ""}` : "";
+          const innTip = inn ? "XP per hour of this skill's tasks incl. walking and banking, now \u2192 with its own points planned." + (inn.moves.length ? "\n" + inn.moves.map((mv) => (mv.type === "node" ? "Location " : "") + mv.id + (mv.leverType ? " " + mv.leverType : "") + ": " + mv.from + " \u2192 " + mv.to).join("\n") : "") : "";
+          return `<tr><td>${esc(k)}</td><td class="r">${hrs != null && isFinite(hrs) ? fmt(hrs) + " h" : "\u2014"}</td><td class="r">${cur}</td><td class="r ${cur !== tgt ? "chg" : ""}">${tgt}</td>
+          <td class="r" title="${esc(innTip)}">${innTxt}</td>
+          <td><input type="checkbox" data-lvlock="${esc(k)}" ${cfg.leverLocks[k] ? "checked" : ""} title="Keep this skill's lever as it is"></td>
+          <td>${inn ? `<input type="checkbox" data-lvlock="${esc(k)}:inner" ${cfg.leverLocks[k + ":inner"] ? "checked" : ""} title="Keep this skill's own points (activities, quantities, locations) as they are">` : ""}</td></tr>`;
         }).join("");
-        h += `<div class="sec">Skill points <span class="help">(credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
-        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best current rate">Left</th><th class="r">Now</th><th class="r">Plan</th><th title="Lock">\u{1F512}</th></tr>${rows}</table>
-        <div class="help">Skills with more hours left get more weight so their tasks come up more. Quests and Luck are left as you set them. Lowering a lever refunds its credits, so changing is free.</div>
-        <div class="btns"><button class="go lv-apply" ${sg.moves.length ? "" : "disabled"}>${sg.moves.length ? "Apply " + sg.moves.length + " change" + (sg.moves.length === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
+        const nChanges = sg.moves.length + sg.innerMoves.length;
+        const q = sg.quests;
+        h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
+        <div class="help">Estimated hours to 99 in every skill: <b>${fmt(sg.now.J)}</b> \u2192 <b>${fmt(sg.plan.J)}</b> with the plan.
+        Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
+        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
+        <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
+        <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
+        <div class="btns"><button class="go lv-apply" ${nChanges ? "" : "disabled"}>${nChanges ? "Apply " + nChanges + " change" + (nChanges === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
       }
       h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
@@ -2018,6 +2254,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const v = parseFloat(el.value);
         if (!isNaN(v) && v >= 0) cfg[el.dataset.n] = v;
         cfg.save();
+        if (el.dataset.n === "questValue") render(true);
       }));
       b.querySelectorAll(".chip[data-key]").forEach((el) => el.addEventListener("click", () => {
         const { sig, key } = el.dataset;
@@ -2361,7 +2598,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.6.0" : "dev";
+  var VERSION = true ? "0.7.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

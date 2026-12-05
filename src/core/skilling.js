@@ -171,5 +171,17 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     };
   }
 
-  return { talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; }, getActivitiesData: () => activitiesData };
+  /** Per unit of task progress for an activity (from activitiesData), at your level. null if not unlocked. */
+  function activityRate(p, skill, a, bonusCache) {
+    if ((a.level || 1) > level(p, skill)) return null;
+    const req = a.level || 1;
+    const dur = durationFor(p, skill, req), succ = successChance(p, skill, req), dbl = doubleOrSave(p, skill, req);
+    const gather = R.GATHER_SKILLS.includes(skill);
+    const prog = gather ? succ * (1 + dbl) : succ;
+    const bonus = bonusCache != null ? bonusCache : xpBonus(p, skill);
+    const xpa = (succ * a.successXP + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
+    return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
+  }
+
+  return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; }, getActivitiesData: () => activitiesData };
 }

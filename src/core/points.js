@@ -1,63 +1,159 @@
-// Skill-lever planner: spends your skill credits so the skills with the most hours left come up most often.
-// Weight of a skill = 1.25^points. Cost of a lever at position p = 25*(2^|p|-1) total credits; lowering refunds,
-// so the budget is (credits spent on current levers) + (unspent credits).
+// Point planners.
+//  - planSkillLevers: the shared pool (skill levers, Quests, Luck). Minimises estimated hours to finish.
+//  - planSkillInternals: one skill's own pool (activity weight / quantity, location weight). Minimises seconds per XP,
+//    counting task time, walking between tasks and bank trips.
+// Lever weight = 1.25^points. Shared pool cost 25*(2^|p|-1), skill pool 5*(2^|p|-1). Lowering refunds, so the budget
+// is what the current levers cost plus the unspent credits.
 
-export const LEVER_MIN = -5, LEVER_MAX = 5;
+export const LEVER_MIN = -5, LEVER_MAX = 5, PROCESSING_LEVER_MIN = -3;
 export const leverCost = p => 25 * (Math.pow(2, Math.abs(p)) - 1);
+export const innerCost = p => 5 * (Math.pow(2, Math.abs(p)) - 1);
+const W = p => Math.pow(1.25, p);
+
+export const LUCK = { base: 0.005, perLever: 0.002, perLevel: 0.0001, max: 0.05 };
+export const luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base + LUCK.perLever * lever + LUCK.perLevel * luckLevel + (luckLevel >= 99 ? 0.0001 : 0));
 
 /**
- * current: { skill: points } (from customState.weights.skills)
- * hoursLeft: { skill: hours at best rate } (Infinity/undefined = unknown → keep as is)
- * free: unspent total credits; locked: { skill: true } levers to keep
- * Returns { target: {skill: points}, budget, used, share, wantShare }
+ * current: { skill|'quests'|'luck': points }
+ * hoursLeft: { skill: hours }  (skills not listed / not finite are kept as they are)
+ * free: unspent shared credits; locked: { key: true }
+ * quests: { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue } — unlockValue = hours saved per hour
+ *         that quests finish sooner (their XP, lamps and unlocks arrive earlier)
+ * luckLevel: Luck skill level
  */
-export function planSkillLevers({ current, hoursLeft, free, locked = {} }) {
-  const skills = Object.keys(current);
-  const budget = skills.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
-  const fixed = k => locked[k] || k === 'quests' || k === 'luck' || !(k in hoursLeft) || !isFinite(hoursLeft[k]);
-  const tunable = skills.filter(k => !fixed(k));
-  const target = {};
-  for (const k of skills) target[k] = fixed(k) ? (current[k] || 0) : 0;
-  const totalH = tunable.reduce((s, k) => s + Math.max(0, hoursLeft[k]), 0);
-  if (!tunable.length || totalH <= 0) return { target: { ...current }, budget, used: budget - (free || 0), unchanged: true };
+export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5 }) {
+  const keys = Object.keys(current);
+  const budget = keys.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
+  const isSkill = k => k !== 'quests' && k !== 'luck';
+  const tunableSkill = k => isSkill(k) && !locked[k] && k in hoursLeft && isFinite(hoursLeft[k]);
+  const skillKeys = keys.filter(k => isSkill(k) && k in hoursLeft && isFinite(hoursLeft[k]));
+  const tune = keys.filter(k => !locked[k] && (tunableSkill(k) || (k === 'luck') || (k === 'quests' && quests && quests.remainingSteps > 0)));
+  const Htot = skillKeys.reduce((s, k) => s + Math.max(0, hoursLeft[k]), 0);
   const want = {};
-  for (const k of tunable) want[k] = Math.max(0, hoursLeft[k]) / totalH;
+  for (const k of skillKeys) want[k] = Htot > 0 ? Math.max(0, hoursLeft[k]) / Htot : 0;
 
-  // Loss over the tunable skills only (fixed ones just scale everything equally).
-  const loss = t => {
-    const z = tunable.reduce((s, k) => s + Math.pow(1.25, t[k]), 0);
-    let L = 0;
-    for (const k of tunable) {
-      const sh = Math.pow(1.25, t[k]) / z;
-      // Squared error in share, with skills that are done (want 0) pushed down too.
-      L += (sh - want[k]) * (sh - want[k]);
+  const parts = t => {
+    const zs = skillKeys.reduce((s, k) => s + W(t[k] || 0), 0);
+    let chi = 0;
+    for (const k of skillKeys) { const sh = W(t[k] || 0) / zs; chi += (sh - want[k]) * (sh - want[k]) / Math.max(want[k], 0.01); }
+    const c = luckChance(t.luck || 0, luckLevel);
+    const skillHours = Htot * (1 + mismatchWeight * chi) / (1 + c);
+    let questHours = 0, qShare = 0, stepsPerHour = 0;
+    if (quests && quests.remainingSteps > 0 && 'quests' in t) {
+      const zAll = keys.filter(isSkill).reduce((s, k) => s + W(t[k] || 0), 0) + W(t.quests);
+      qShare = W(t.quests) / zAll;
+      stepsPerHour = (quests.tasksPerHour || 2) * (1 - Math.pow(1 - qShare, quests.skillOptionsPerRow || 2));
+      questHours = (quests.unlockValue || 0) * quests.remainingSteps / Math.max(stepsPerHour, 1e-6);
     }
-    return L;
+    return { J: skillHours + questHours, skillHours, questHours, luck: c, qShare, stepsPerHour, chi };
   };
-  const spent = t => skills.reduce((s, k) => s + leverCost(t[k] || 0), 0);
-  let L = loss(target);
-  for (let iter = 0; iter < 200; iter++) {
+  const spent = t => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
+
+  const target = { ...current };
+  let cur = parts(target);
+  for (let iter = 0; iter < 400; iter++) {
     let best = null;
-    for (const k of tunable) for (const d of [1, -1]) {
-      const v = target[k] + d;
+    const base = spent(target);
+    for (const k of tune) for (const d of [1, -1]) {
+      const v = (target[k] || 0) + d;
       if (v < LEVER_MIN || v > LEVER_MAX) continue;
       const t2 = { ...target, [k]: v };
       const c = spent(t2);
       if (c > budget) continue;
-      const L2 = loss(t2);
-      const gain = L - L2;
+      const r = parts(t2);
+      const gain = cur.J - r.J;
       if (gain <= 1e-9) continue;
-      const dc = Math.max(1, c - spent(target));
-      const score = gain / dc;
-      if (!best || score > best.score) best = { k, v, L2, score };
+      const dc = c - base;
+      const score = dc <= 0 ? Infinity : gain / dc;
+      if (!best || score > best.score || (score === best.score && gain > best.gain)) best = { k, v, r, score, gain };
     }
     if (!best) break;
-    target[best.k] = best.v; L = best.L2;
+    target[best.k] = best.v; cur = best.r;
   }
-  const z = t => tunable.reduce((s, k) => s + Math.pow(1.25, t[k]), 0);
-  const share = {}; const zt = z(target);
-  for (const k of tunable) share[k] = Math.pow(1.25, target[k]) / zt;
-  return { target, budget, used: spent(target), share, wantShare: want };
+  return { target, budget, used: spent(target), want, now: parts(current), plan: cur };
+}
+
+/**
+ * One skill's own levers.
+ * sd: activitiesData[skill]; acts: { activityId: { weight, quantity } }; nodeW: { nodeId: points }
+ * nodes: [{ id, nearestBankDistance, activities: [ids] }]
+ * rate(activity) → { secPerProgress, xpPerProgress } or null when not unlocked
+ * travel(nodeId) → average px walked to reach this node from the previous task
+ * speed: px/s; invSize: items per bank trip; free: unspent credits of this skill; locked: { 'a:id:weight'|'a:id:quantity'|'n:id': true }
+ */
+export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {} }) {
+  const processing = sd.type === 'processing';
+  const min = processing ? PROCESSING_LEVER_MIN : LEVER_MIN;
+  const eligible = (sd.activities || []).map(a => ({ a, r: rate(a) })).filter(x => x.r);
+  if (!eligible.length) return null;
+  const nodesFor = {};
+  for (const x of eligible) nodesFor[x.a.id] = nodes.filter(n => (n.activities || []).includes(x.a.id));
+  const levers = [];
+  for (const x of eligible) {
+    levers.push({ key: 'a:' + x.a.id + ':weight', type: 'activity', id: x.a.id, leverType: 'weight', cur: (acts[x.a.id] && acts[x.a.id].weight) || 0 });
+    levers.push({ key: 'a:' + x.a.id + ':quantity', type: 'activity', id: x.a.id, leverType: 'quantity', cur: (acts[x.a.id] && acts[x.a.id].quantity) || 0 });
+  }
+  const usedNodes = new Set();
+  for (const x of eligible) for (const n of nodesFor[x.a.id]) usedNodes.add(n.id);
+  for (const id of usedNodes) levers.push({ key: 'n:' + id, type: 'node', id, cur: nodeW[id] || 0 });
+  // Levers we don't touch (locked activities, not-yet-unlocked ones) still cost credits.
+  const otherCost = Object.entries(acts).filter(([id]) => !eligible.some(x => x.a.id === id)).reduce((s, [, v]) => s + innerCost(v.weight || 0) + innerCost(v.quantity || 0), 0)
+    + Object.entries(nodeW).filter(([id]) => !usedNodes.has(id)).reduce((s, [, v]) => s + innerCost(v || 0), 0);
+  const budget = levers.reduce((s, l) => s + innerCost(l.cur), 0) + otherCost + free;
+  const nodeById = {};
+  for (const n of nodes) nodeById[n.id] = n;
+  const travelPx = {};
+  for (const id of usedNodes) travelPx[id] = travel(id);
+
+  const val = v => {
+    let zA = 0;
+    for (const x of eligible) zA += W(v['a:' + x.a.id + ':weight']);
+    let ET = 0, EX = 0, EA = 0;
+    for (const x of eligible) {
+      const pa = W(v['a:' + x.a.id + ':weight']) / zA;
+      const q = Math.max(10, (x.a.baseQty || sd.baseQuantity || 50) + 10 * v['a:' + x.a.id + ':quantity']);
+      const ns = nodesFor[x.a.id];
+      let walk = 0;
+      if (ns.length) {
+        let zN = 0;
+        for (const n of ns) zN += W(v['n:' + n.id]);
+        for (const n of ns) walk += W(v['n:' + n.id]) / zN * (travelPx[n.id] + 2 * (n.nearestBankDistance || 0) * Math.ceil(q / invSize)) / speed;
+      }
+      const act = q * x.r.secPerProgress;
+      ET += pa * (act + walk); EA += pa * act; EX += pa * q * x.r.xpPerProgress;
+    }
+    return { secPerXp: ET / EX, overhead: EA > 0 ? ET / EA : 1, xpPerHour: 3600 * EX / ET };
+  };
+  const spent = v => levers.reduce((s, l) => s + innerCost(v[l.key]), 0) + otherCost;
+  const v = {};
+  for (const l of levers) v[l.key] = l.cur;
+  const now = val(v);
+  let cur = now;
+  for (let iter = 0; iter < 300; iter++) {
+    let best = null;
+    const base = spent(v);
+    for (const l of levers) {
+      if (locked[l.key]) continue;
+      for (const d of [1, -1]) {
+        const nv = v[l.key] + d;
+        if (nv > LEVER_MAX || nv < (l.leverType === 'quantity' ? LEVER_MIN : min)) continue;
+        const v2 = { ...v, [l.key]: nv };
+        const c = spent(v2);
+        if (c > budget) continue;
+        const r = val(v2);
+        const gain = cur.secPerXp - r.secPerXp;
+        if (gain <= 1e-12) continue;
+        const dc = c - base;
+        const score = dc <= 0 ? Infinity : gain / dc;
+        if (!best || score > best.score) best = { key: l.key, nv, r, score };
+      }
+    }
+    if (!best) break;
+    v[best.key] = best.nv; cur = best.r;
+  }
+  const moves = levers.filter(l => v[l.key] !== l.cur).map(l => ({ ...l, from: l.cur, to: v[l.key] }))
+    .sort((a, b) => (innerCost(b.from) - innerCost(b.to)) - (innerCost(a.from) - innerCost(a.to)));
+  return { now, plan: cur, moves, budget, used: spent(v), target: v };
 }
 
 /** Lever changes to send, refunds (lowering) first so credits are available for the raises. */
