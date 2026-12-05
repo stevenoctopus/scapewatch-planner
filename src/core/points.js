@@ -93,7 +93,9 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
  * travel(nodeId) → average px walked to reach this node from the previous task
  * speed: px/s; invSize: items per bank trip; free: unspent credits of this skill; locked: { 'a:id:weight'|'a:id:quantity'|'n:id': true }
  */
-export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {} }) {
+// perTaskXp: value every finished task brings regardless of size (reroll + skill credit, another queue row that may
+// hold a quest step), in this skill's XP. It is what makes huge task quantities not automatically best.
+export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {}, perTaskXp = 0 }) {
   const processing = sd.type === 'processing';
   const min = processing ? PROCESSING_LEVER_MIN : LEVER_MIN;
   const eligible = (sd.activities || []).map(a => ({ a, r: rate(a) })).filter(x => x.r);
@@ -132,7 +134,7 @@ export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate
         for (const n of ns) walk += W(v['n:' + n.id]) / zN * (travelPx[n.id] + 2 * (n.nearestBankDistance || 0) * Math.ceil(q / invSize)) / speed;
       }
       const act = q * x.r.secPerProgress;
-      ET += pa * (act + walk); EA += pa * act; EX += pa * q * x.r.xpPerProgress;
+      ET += pa * (act + walk); EA += pa * act; EX += pa * (q * x.r.xpPerProgress + perTaskXp);
     }
     return { secPerXp: ET / EX, overhead: EA > 0 ? ET / EA : 1, xpPerHour: 3600 * EX / ET };
   };

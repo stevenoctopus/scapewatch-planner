@@ -200,7 +200,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     return {
       p, ad, econ, rates, speed: V.moveSpeed(p), goldMeasured: !!(knowledge && knowledge.goldPerHour()),
       gold: g,
-      o: { activitiesData: ad, econ, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected },
+      o: { activitiesData: ad, econ, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: (rerollPolicy(m, hm.total).creditHours ?? cfg.creditHours), logHours: cfg.logHours, collectedOf: collected },
     };
   }
 
@@ -212,11 +212,16 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const vigorRate = c.rates.vigor;
     const vigorBack = vigorRate ? Math.min(0.9, (3600 / 500) * c.speed / vigorRate) : 0;
     const perHour = 3600 * c.speed / (1 - vigorBack);
-    for (const r of rows) for (const opt of r.opts) {
-      let v = null;
-      try { v = m.valuation.optionValue(c.p, opt.opt, c.o); } catch (e) { v = null; }
-      opt.value = v;
-      opt.extra = v ? -v.hours * perHour : 0;
+    for (const r of rows) {
+      for (const opt of r.opts) {
+        let v = null;
+        try { v = m.valuation.optionValue(c.p, opt.opt, c.o); } catch (e) { v = null; }
+        opt.value = v;
+        opt.extra = v ? -v.hours * perHour : 0;
+      }
+      const rate = o => (o.value && o.value.spend > 0 ? o.value.hours / o.value.spend : -Infinity);
+      r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
+      if (knowledge && isFinite(r.bestRate)) knowledge.noteRow(r.sig, r.bestRate);
     }
     return { speed: c.speed / (1 - vigorBack), vigorBack };
   }
@@ -301,23 +306,46 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
    * A typical new row is estimated as the average best value of your current rows. Rows with locks, pins or
    * quest/scroll steps are never rerolled. Returns [{ index, best, typical }].
    */
+  // Rerolls are finite: each finished task gives 1 credit, a reroll costs 5 (so ~1 reroll per 5 rows can be
+  // sustained), plus the credits you have banked spread over the rest of the game. So only the worst rows are worth
+  // it: those below the matching percentile of the rows you get. Rows are compared by value per hour of the task
+  // (not total value, which favours big tasks). Rows with locks, pins or quest/scroll steps are never rerolled.
+  function rerollPolicy(m, finishHours) {
+    const credits = (S.customState && S.customState.rerollCredits) || S.player.rerollCredits || 0;
+    if (finishHours == null) { const ad = m.skilling.getActivitiesData(); finishHours = ad ? goldModel(m, S.player, ad).finishHours : 20000; }
+    const th = ((S.customState && S.customState.taskHistory) || []).map(t => t.timestamp).filter(Boolean).sort((a, b) => a - b);
+    const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 3.6e6 : 0;
+    const tph = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
+    const tasksLeft = Math.max(1000, tph * (finishHours || 20000));
+    const share = Math.min(0.5, 1 / 5 + Math.max(0, credits - cfg.rerollReserve) / 5 / tasksLeft);
+    const rates = knowledge ? knowledge.rowRates() : [];
+    const sorted = rates.slice().sort((a, b) => a - b);
+    const q = sorted.length >= 30 ? sorted[Math.floor(share * (sorted.length - 1))] : null;
+    const mean = sorted.length ? sorted.reduce((a, b) => a + b, 0) / sorted.length : null;
+    // What one credit is worth: a reroll swaps a row from the bottom share for a typical one (rate gain × a typical
+    // task's length), and costs 5 credits.
+    let creditHours = null;
+    if (q != null) {
+      const low = sorted.slice(0, Math.max(1, Math.floor(share * sorted.length)));
+      const lowMean = low.reduce((a, b) => a + b, 0) / low.length;
+      creditHours = Math.max(0, (mean - lowMean) * cfg.typicalTaskHours) / 5;
+    }
+    return { credits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
+  }
+
   function rerollCandidates(m, rows) {
     if (cfg.mode !== 'value' || !cfg.allowRerolls) return [];
     if (!valueOptions(m, rows)) return [];
-    const credits = (S.customState && S.customState.rerollCredits) || S.player.rerollCredits || 0;
-    const best = rows.map(r => Math.max(...r.allowed.map(o => (o.value ? o.value.hours : -Infinity))));
-    const ok = best.filter(isFinite);
-    if (ok.length < 2) return [];
-    const typical = ok.reduce((a, b) => a + b, 0) / ok.length;
-    const cost = 5 * (cfg.creditHours || 0);
+    const best = rows.map(r => r.bestRate);
+    const pol = rerollPolicy(m);
+    if (pol.threshold == null) return []; // need ~30 rows of history first
     const out = [];
     rows.forEach((r, i) => {
       if (r.user || r.pinned || r.chainOpts || r.opts.some(o => o.quests.length || o.scrolls.length)) return;
-      const b = isFinite(best[i]) ? best[i] : -Infinity;
-      if (typical - b > cost + cfg.rerollMargin) out.push({ index: i, best: b, typical });
+      if (best[i] < pol.threshold) out.push({ index: i, best: best[i], typical: pol.mean });
     });
     out.sort((a, b) => a.best - b.best);
-    const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((credits - cfg.rerollReserve) / 10)));
+    const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.credits - cfg.rerollReserve) / 5)));
     return out.slice(0, allowedN);
   }
 
@@ -331,7 +359,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       const idx = filledSlots().map(sl => m.slotSig(sl)).indexOf(sig);
       if (idx < 0) continue;
       await pace();
-      status('Rerolling row ' + (idx + 2) + ' (best option ' + c.best.toFixed(2) + ' h vs typical ' + c.typical.toFixed(2) + ' h)…');
+      status('Rerolling row ' + (idx + 2) + ' (best option worth ' + c.best.toFixed(2) + ' h per hour, typical row ' + c.typical.toFixed(2) + ')…');
       conn.send('task_queue_reroll', { slotIndex: idx });
       try { await conn.waitFor(() => { const q = S.taskQueue || []; return q[idx] && m.slotSig(q[idx]) !== sig; }, 5000); n++; } catch (e) { break; }
     }
@@ -373,5 +401,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     }
   }
 
-  return { analyse, valueOptions, valueContext, goldModel, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }

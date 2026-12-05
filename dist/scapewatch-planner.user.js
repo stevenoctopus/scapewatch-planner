@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.11.0
+// @version      0.12.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1626,7 +1626,7 @@
     foodReserveHp: 2e3,
     skillTimeShare: 0.8,
     allowRerolls: true,
-    rerollMargin: 0.05,
+    typicalTaskHours: 0.4,
     maxRerolls: 3,
     rerollReserve: 50,
     autoRun: false,
@@ -1821,6 +1821,20 @@
       taskGold: (t) => estimateTaskGold(t) * goldScale(),
       goldScale,
       taskGoldSamples: () => k.taskGold.n,
+      /** Best-option value rate (hours gained per hour of task) of each new row seen, for the reroll threshold. */
+      noteRow: (sig, rate) => {
+        const r = k.rows || (k.rows = { seen: {}, list: [] });
+        if (r.seen[sig] || !isFinite(rate)) return;
+        r.seen[sig] = 1;
+        r.list.push(rate);
+        if (r.list.length > 300) {
+          r.list.shift();
+        }
+        const keys = Object.keys(r.seen);
+        if (keys.length > 600) for (const x of keys.slice(0, 300)) delete r.seen[x];
+        dirty = true;
+      },
+      rowRates: () => (k.rows && k.rows.list || []).slice(),
       reset: () => {
         k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
         dirty = true;
@@ -2056,7 +2070,7 @@
         speed: V.moveSpeed(p),
         goldMeasured: !!(knowledge && knowledge.goldPerHour()),
         gold: g,
-        o: { activitiesData: ad, econ, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected }
+        o: { activitiesData: ad, econ, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: rerollPolicy(m, hm.total).creditHours ?? cfg.creditHours, logHours: cfg.logHours, collectedOf: collected }
       };
     }
     function valueOptions(m, rows) {
@@ -2065,15 +2079,20 @@
       const vigorRate = c.rates.vigor;
       const vigorBack = vigorRate ? Math.min(0.9, 3600 / 500 * c.speed / vigorRate) : 0;
       const perHour = 3600 * c.speed / (1 - vigorBack);
-      for (const r of rows) for (const opt of r.opts) {
-        let v = null;
-        try {
-          v = m.valuation.optionValue(c.p, opt.opt, c.o);
-        } catch (e) {
-          v = null;
+      for (const r of rows) {
+        for (const opt of r.opts) {
+          let v = null;
+          try {
+            v = m.valuation.optionValue(c.p, opt.opt, c.o);
+          } catch (e) {
+            v = null;
+          }
+          opt.value = v;
+          opt.extra = v ? -v.hours * perHour : 0;
         }
-        opt.value = v;
-        opt.extra = v ? -v.hours * perHour : 0;
+        const rate = (o) => o.value && o.value.spend > 0 ? o.value.hours / o.value.spend : -Infinity;
+        r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
+        if (knowledge && isFinite(r.bestRate)) knowledge.noteRow(r.sig, r.bestRate);
       }
       return { speed: c.speed / (1 - vigorBack), vigorBack };
     }
@@ -2180,23 +2199,42 @@
       }
       return steps;
     }
+    function rerollPolicy(m, finishHours) {
+      const credits = S.customState && S.customState.rerollCredits || S.player.rerollCredits || 0;
+      if (finishHours == null) {
+        const ad = m.skilling.getActivitiesData();
+        finishHours = ad ? goldModel(m, S.player, ad).finishHours : 2e4;
+      }
+      const th = (S.customState && S.customState.taskHistory || []).map((t) => t.timestamp).filter(Boolean).sort((a, b) => a - b);
+      const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 36e5 : 0;
+      const tph = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
+      const tasksLeft = Math.max(1e3, tph * (finishHours || 2e4));
+      const share = Math.min(0.5, 1 / 5 + Math.max(0, credits - cfg.rerollReserve) / 5 / tasksLeft);
+      const rates = knowledge ? knowledge.rowRates() : [];
+      const sorted = rates.slice().sort((a, b) => a - b);
+      const q = sorted.length >= 30 ? sorted[Math.floor(share * (sorted.length - 1))] : null;
+      const mean = sorted.length ? sorted.reduce((a, b) => a + b, 0) / sorted.length : null;
+      let creditHours = null;
+      if (q != null) {
+        const low = sorted.slice(0, Math.max(1, Math.floor(share * sorted.length)));
+        const lowMean = low.reduce((a, b) => a + b, 0) / low.length;
+        creditHours = Math.max(0, (mean - lowMean) * cfg.typicalTaskHours) / 5;
+      }
+      return { credits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
+    }
     function rerollCandidates(m, rows) {
       if (cfg.mode !== "value" || !cfg.allowRerolls) return [];
       if (!valueOptions(m, rows)) return [];
-      const credits = S.customState && S.customState.rerollCredits || S.player.rerollCredits || 0;
-      const best = rows.map((r) => Math.max(...r.allowed.map((o) => o.value ? o.value.hours : -Infinity)));
-      const ok = best.filter(isFinite);
-      if (ok.length < 2) return [];
-      const typical = ok.reduce((a, b) => a + b, 0) / ok.length;
-      const cost = 5 * (cfg.creditHours || 0);
+      const best = rows.map((r) => r.bestRate);
+      const pol = rerollPolicy(m);
+      if (pol.threshold == null) return [];
       const out = [];
       rows.forEach((r, i) => {
         if (r.user || r.pinned || r.chainOpts || r.opts.some((o) => o.quests.length || o.scrolls.length)) return;
-        const b = isFinite(best[i]) ? best[i] : -Infinity;
-        if (typical - b > cost + cfg.rerollMargin) out.push({ index: i, best: b, typical });
+        if (best[i] < pol.threshold) out.push({ index: i, best: best[i], typical: pol.mean });
       });
       out.sort((a, b) => a.best - b.best);
-      const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((credits - cfg.rerollReserve) / 10)));
+      const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.credits - cfg.rerollReserve) / 5)));
       return out.slice(0, allowedN);
     }
     async function doRerolls(m) {
@@ -2209,7 +2247,7 @@
         const idx = filledSlots().map((sl) => m.slotSig(sl)).indexOf(sig);
         if (idx < 0) continue;
         await pace();
-        status("Rerolling row " + (idx + 2) + " (best option " + c.best.toFixed(2) + " h vs typical " + c.typical.toFixed(2) + " h)\u2026");
+        status("Rerolling row " + (idx + 2) + " (best option worth " + c.best.toFixed(2) + " h per hour, typical row " + c.typical.toFixed(2) + ")\u2026");
         conn.send("task_queue_reroll", { slotIndex: idx });
         try {
           await conn.waitFor(() => {
@@ -2273,7 +2311,7 @@
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, valueContext, goldModel, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -2346,7 +2384,7 @@
     }
     return { target, budget, used: spent(target), want, now: parts(current), plan: cur };
   }
-  function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {} }) {
+  function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {}, perTaskXp = 0 }) {
     const processing = sd.type === "processing";
     const min = processing ? PROCESSING_LEVER_MIN : LEVER_MIN;
     const eligible = (sd.activities || []).map((a) => ({ a, r: rate(a) })).filter((x) => x.r);
@@ -2384,7 +2422,7 @@
         const act = q * x.r.secPerProgress;
         ET += pa * (act + walk);
         EA += pa * act;
-        EX += pa * q * x.r.xpPerProgress;
+        EX += pa * (q * x.r.xpPerProgress + perTaskXp);
       }
       return { secPerXp: ET / EX, overhead: EA > 0 ? ET / EA : 1, xpPerHour: 3600 * EX / ET };
     };
@@ -2487,6 +2525,9 @@
       const invSize = 28 + 4 * Object.values(p.unlocks && p.unlocks.satchels || {}).filter(Boolean).length;
       const travel = travelFn(m, cs);
       const inner = {}, overhead = {};
+      const ctx = planner.valueContext(m);
+      const qi = "quests" in cs.weights.skills ? questInfo(m, p, cs) : null;
+      const perTaskHours = 2 * (ctx && ctx.o.creditHours || 0) + (qi && qi.remainingSteps ? (cfg.questValue || 0) / (qi.tasksPerHour || 2) : 0);
       for (const [skill, sd] of Object.entries(ad)) {
         if (cfg.leverLocks[skill + ":inner"]) continue;
         const bonus = m.skilling.xpBonus(p, skill);
@@ -2500,14 +2541,14 @@
           speed,
           invSize,
           free: (cs.individualSkillCredits || {})[skill] || 0,
-          locked: (cfg.innerLocks || {})[skill] || {}
+          locked: (cfg.innerLocks || {})[skill] || {},
+          perTaskXp: perTaskHours * (ctx && ctx.rates && ctx.rates[skill] || 0)
         });
         if (!r) continue;
         inner[skill] = r;
         overhead[skill] = r.plan.overhead;
       }
-      const ctx = planner.valueContext(m);
-      const slayPlan = ctx && !cfg.leverLocks["slay:inner"] ? planSlay(m, p, cs, ctx) : null;
+      const slayPlan = ctx && !cfg.leverLocks["slay:inner"] ? planSlay(m, p, cs, ctx, perTaskHours) : null;
       if (slayPlan) inner.slay = slayPlan;
       const gold = planner.goldModel(m, p, ad);
       const raid = raidSummary(m, p, ctx);
@@ -2515,7 +2556,7 @@
       const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, guesses);
       const h = { total: h0.total, per: { ...h0.per } };
       const current = cs.weights.skills;
-      const quests = "quests" in current ? questInfo(m, p, cs) : null;
+      const quests = qi;
       const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
       const almsLeft = Math.max(0, 5e7 - (p.skills.alms && p.skills.alms.xp || 0)) / (1 + m.skilling.xpBonus(p, "alms"));
       const goldIn = { left: almsLeft, perHour: goldPerHour, base: cfg.otherGoldPerHour, skillShare: cfg.skillTimeShare };
@@ -2548,10 +2589,10 @@
       const outside = otherOutside + combatAndLog + raidTrack + petHours;
       const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp("delve"), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp("delve"), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
     }
-    function planSlay(m, p, cs, ctx) {
+    function planSlay(m, p, cs, ctx, perTaskHours = 0) {
       const sd0 = cs.slayData;
       const master = p.queueMaster || "tier1";
       const ids = sd0 && sd0.tierEncounters && sd0.tierEncounters[master] || [];
@@ -2589,7 +2630,8 @@
         travel: () => 0,
         speed: 10,
         free: (cs.individualSkillCredits || {}).slay || 0,
-        locked: (cfg.innerLocks || {}).slay || {}
+        locked: (cfg.innerLocks || {}).slay || {},
+        perTaskXp: perTaskHours * 3600
       });
     }
     function collectionLogHours(m, p, ctx) {
@@ -2994,10 +3036,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         Skill pets: ${sg.petsMissing} missing; most arrive by 99 (chance per action = XP \xF7 10M), the expected leftover is ${fmt(sg.petHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
+        <div class="help">Each skill's own points (activities, task size, locations) are in the "Own pts" column \u2014 hover a number for the exact changes. Bigger tasks walk less per XP, but every finished task is also worth about ${(sg.perTaskHours || 0).toFixed(3)} h on its own (credits, another queue row that may hold a quest step), so sizes are balanced, not maxed.</div>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? "" : "disabled"}>${nChanges ? "Apply " + nChanges + " change" + (nChanges === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
       }
+      const rp = planner.rerollPolicy ? planner.rerollPolicy(m) : null;
+      if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
       const su = supplies ? supplies.advise(m) : null;
       if (su) {
         h += '<div class="sec">Food &amp; potions</div><div class="help">';
@@ -3488,7 +3533,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.11.0" : "dev";
+  var VERSION = true ? "0.12.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

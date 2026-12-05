@@ -56,6 +56,11 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const invSize = 28 + 4 * Object.values((p.unlocks && p.unlocks.satchels) || {}).filter(Boolean).length;
     const travel = travelFn(m, cs);
     const inner = {}, overhead = {};
+    const ctx = planner.valueContext(m);
+    const qi = 'quests' in cs.weights.skills ? questInfo(m, p, cs) : null;
+    // Hours every finished task is worth on top of its own XP: +1 reroll and +1 skill credit, and one more queue
+    // row that may hold a quest step.
+    const perTaskHours = 2 * ((ctx && ctx.o.creditHours) || 0) + (qi && qi.remainingSteps ? (cfg.questValue || 0) / (qi.tasksPerHour || 2) : 0);
     for (const [skill, sd] of Object.entries(ad)) {
       if (cfg.leverLocks[skill + ':inner']) continue;
       const bonus = m.skilling.xpBonus(p, skill);
@@ -63,6 +68,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
         sd, acts: (cs.weights.activities || {})[skill] || {}, nodeW: (cs.weights.nodes || {})[skill] || {},
         nodes: (cs.nodesData || {})[skill] || [], rate: a => m.skilling.activityRate(p, skill, a, bonus),
         travel, speed, invSize, free: (cs.individualSkillCredits || {})[skill] || 0, locked: (cfg.innerLocks || {})[skill] || {},
+        perTaskXp: perTaskHours * ((ctx && ctx.rates && ctx.rates[skill]) || 0),
       });
       if (!r) continue;
       inner[skill] = r;
@@ -71,8 +77,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // Slay: the master's monsters are rolled by their own weight/quantity levers (Slay's own credits).
     // Each monster is scored by everything a kill gives (XP, drops, new collection-log items, minus food, ammo,
     // potions) per second of fighting; monsters you can't fight safely get as little weight as possible.
-    const ctx = planner.valueContext(m);
-    const slayPlan = ctx && !cfg.leverLocks['slay:inner'] ? planSlay(m, p, cs, ctx) : null;
+    const slayPlan = ctx && !cfg.leverLocks['slay:inner'] ? planSlay(m, p, cs, ctx, perTaskHours) : null;
     if (slayPlan) inner.slay = slayPlan;
     const gold = planner.goldModel(m, p, ad);
     const raid = raidSummary(m, p, ctx);
@@ -80,7 +85,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, guesses);
     const h = { total: h0.total, per: { ...h0.per } };
     const current = cs.weights.skills;
-    const quests = 'quests' in current ? questInfo(m, p, cs) : null;
+    const quests = qi;
     // Gold per hour while doing each gold skill's tasks: gold per action (learned, else estimate) × actions per hour,
     // with that skill's walking overhead.
     const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
@@ -117,11 +122,11 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // Alms fills in parallel from task gold: everything is done when the slower of the two finishes.
     const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
-    memo = { key, val: { ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+    memo = { key, val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
   }
 
-  function planSlay(m, p, cs, ctx) {
+  function planSlay(m, p, cs, ctx, perTaskHours = 0) {
     const sd0 = cs.slayData;
     const master = p.queueMaster || 'tier1';
     const ids = (sd0 && sd0.tierEncounters && sd0.tierEncounters[master]) || [];
@@ -146,6 +151,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     return planSkillInternals({
       sd: { type: 'gathering', activities: acts }, acts: (cs.weights.activities || {}).slay || {}, nodeW: {}, nodes: [],
       rate: a => perKill[a.id], travel: () => 0, speed: 10, free: (cs.individualSkillCredits || {}).slay || 0, locked: (cfg.innerLocks || {}).slay || {},
+      perTaskXp: perTaskHours * 3600,
     });
   }
 

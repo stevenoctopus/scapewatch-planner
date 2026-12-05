@@ -137,6 +137,16 @@ export function createKnowledge({ win, conn }) {
     taskGold: t => estimateTaskGold(t) * goldScale(),
     goldScale,
     taskGoldSamples: () => k.taskGold.n,
+    /** Best-option value rate (hours gained per hour of task) of each new row seen, for the reroll threshold. */
+    noteRow: (sig, rate) => {
+      const r = k.rows || (k.rows = { seen: {}, list: [] });
+      if (r.seen[sig] || !isFinite(rate)) return;
+      r.seen[sig] = 1; r.list.push(rate);
+      if (r.list.length > 300) { r.list.shift(); }
+      const keys = Object.keys(r.seen); if (keys.length > 600) for (const x of keys.slice(0, 300)) delete r.seen[x];
+      dirty = true;
+    },
+    rowRates: () => ((k.rows && k.rows.list) || []).slice(),
     reset: () => { k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
   };
 }
