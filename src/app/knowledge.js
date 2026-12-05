@@ -6,13 +6,15 @@
 
 const KEY = 'swPlanner.knowledge.v1';
 
-// Starting estimate: a task pays about quantity × the game's item value for its tier (processed items 1.5×),
-// doubled for lucky tasks. Replaced by the measured scale after a few finished tasks.
+// Gold comes from Plunder and Bard actions (and monster drops / quests), not from finishing tasks: your 4,098 gold
+// after 104 tasks is about quest rewards (1,200) plus ~13 Plunder/Bard tasks and 204 kills.
+// Starting estimate per action: ~0.7× the game's raw item value for the tier (≈2 gold at tier 0), Bard ×0.66 for the
+// share of its rolls that are gold. Doubled for lucky tasks. Scaled to what finished tasks really paid once measured.
+export const GOLD_PER_ACTION_EST = { plunder: 0.7, bard: 0.7 * 195 / 297 };
 export function estimateTaskGold(t) {
-  if (!t) return 0;
+  if (!t || !GOLD_PER_ACTION_EST[t.skill]) return 0;
   const tier = t.tier || 0;
-  const v = Math.round(3 * Math.pow(1.8, tier)) * (t.type === 'processing' ? 1.5 : 1);
-  return (t.quantity || 0) * v * (t.lucky ? 2 : 1);
+  return (t.quantity || 0) * Math.round(3 * Math.pow(1.8, tier)) * GOLD_PER_ACTION_EST[t.skill] * (t.lucky ? 2 : 1);
 }
 
 export function createKnowledge({ win, conn }) {
@@ -57,8 +59,9 @@ export function createKnowledge({ win, conn }) {
     if (taskTrack && taskTrack.key !== key) {
       // previous task ended (finished or swapped); count it only if it ran to completion
       const done = taskTrack.task && taskTrack.lastProgress >= (taskTrack.task.quantity || Infinity) - 1;
-      if (done && taskTrack.gained >= 0) {
-        const est = estimateTaskGold(taskTrack.task);
+      const est0 = estimateTaskGold(taskTrack && taskTrack.task);
+      if (done && taskTrack.gained >= 0 && est0 > 0) {
+        const est = est0;
         const tg = k.taskGold;
         tg.n++; tg.actual += taskTrack.gained; tg.est += est;
         tg.tasks.push({ skill: taskTrack.task.skill, tier: taskTrack.task.tier, quantity: taskTrack.task.quantity, lucky: !!taskTrack.task.lucky, gold: taskTrack.gained, est });
@@ -103,6 +106,7 @@ export function createKnowledge({ win, conn }) {
         if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
         if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
         if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;
+        if (r.goldConsumed) y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed;
         dirty = true;
       }
     }

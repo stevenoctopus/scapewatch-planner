@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.9.1
+// @version      0.9.2
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -33,6 +33,7 @@
     "relicToggles",
     "priorityToolOrder",
     "rerollCredits",
+    "stats",
     "queueLane",
     "queueMaster",
     "queueSlots",
@@ -1223,7 +1224,9 @@
           if (food && eaten > 0) add("Food eaten (" + Math.round(eaten) + " " + food.itemId + ")", -eaten * E.value(food.itemId));
           const pots = Object.values(p.activePotions || {}).flat().filter((x) => x && x.potionId);
           if (pots.length && (!p.combatPotionUse || p.combatPotionUse.combat !== false)) {
-            const doses = kills / 10;
+            const st = p.stats || {};
+            const perKill = st.kills > 20 ? st.potions / st.kills : 1;
+            const doses = kills * perKill / pots.length;
             add("Potions used (estimate)", -pots.reduce((sum, x) => sum + doses * E.value(x.potionId), 0));
           }
           const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
@@ -1260,7 +1263,11 @@
             const g = o.taskGold({ ...t, quantity: remaining });
             if (g > 0) add("Gold paid (~" + Math.round(g) + ")", E.gain("gold", g));
           }
-          if (input && input !== "scrap_loot") {
+          if (input === "gold") {
+            const gpa = y && y.n >= 10 && y.goldConsumed ? y.goldConsumed / y.n : Math.round(3 * Math.pow(1.8, t.tier || 0));
+            const spent = gpa * r.actions;
+            add("Gold spent (~" + Math.round(spent) + ")", -spent * E.value("gold"));
+          } else if (input && input !== "scrap_loot") {
             const used = Math.min(have2(input), r.actions);
             if (used > 0) add("Inputs used (" + Math.round(used) + " " + input + ")", -used * E.value(input));
           }
@@ -2311,11 +2318,11 @@
 
   // src/app/knowledge.js
   var KEY2 = "swPlanner.knowledge.v1";
+  var GOLD_PER_ACTION_EST = { plunder: 0.7, bard: 0.7 * 195 / 297 };
   function estimateTaskGold(t) {
-    if (!t) return 0;
+    if (!t || !GOLD_PER_ACTION_EST[t.skill]) return 0;
     const tier = t.tier || 0;
-    const v = Math.round(3 * Math.pow(1.8, tier)) * (t.type === "processing" ? 1.5 : 1);
-    return (t.quantity || 0) * v * (t.lucky ? 2 : 1);
+    return (t.quantity || 0) * Math.round(3 * Math.pow(1.8, tier)) * GOLD_PER_ACTION_EST[t.skill] * (t.lucky ? 2 : 1);
   }
   function createKnowledge({ win, conn }) {
     let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
@@ -2379,8 +2386,9 @@
       const key = taskKey(t);
       if (taskTrack && taskTrack.key !== key) {
         const done = taskTrack.task && taskTrack.lastProgress >= (taskTrack.task.quantity || Infinity) - 1;
-        if (done && taskTrack.gained >= 0) {
-          const est = estimateTaskGold(taskTrack.task);
+        const est0 = estimateTaskGold(taskTrack && taskTrack.task);
+        if (done && taskTrack.gained >= 0 && est0 > 0) {
+          const est = est0;
           const tg = k.taskGold;
           tg.n++;
           tg.actual += taskTrack.gained;
@@ -2428,6 +2436,7 @@
           if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
           if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
           if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;
+          if (r.goldConsumed) y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed;
           dirty = true;
         }
       }
@@ -3090,7 +3099,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.9.1" : "dev";
+  var VERSION = true ? "0.9.2" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

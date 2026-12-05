@@ -90,10 +90,13 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         const food = combat.foods(p)[0];
         const eaten = f.foodPerKill * kills * (1 - saver(p, 'food'));
         if (food && eaten > 0) add('Food eaten (' + Math.round(eaten) + ' ' + food.itemId + ')', -eaten * E.value(food.itemId));
-        // Potions: estimate one dose of each active combat potion per 10 kills, worth what it took to brew.
+        // Potions: doses per kill from your lifetime stats (potions used ÷ kills), split over active potions;
+        // ~1 per kill in total until you have kills. Each is worth what it took to brew.
         const pots = Object.values(p.activePotions || {}).flat().filter(x => x && x.potionId);
         if (pots.length && (!p.combatPotionUse || p.combatPotionUse.combat !== false)) {
-          const doses = kills / 10;
+          const st = p.stats || {};
+          const perKill = st.kills > 20 ? st.potions / st.kills : 1;
+          const doses = kills * perKill / pots.length;
           add('Potions used (estimate)', -pots.reduce((sum, x) => sum + doses * E.value(x.potionId), 0));
         }
         const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
@@ -127,7 +130,12 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         }
         add('Items made', got);
         if (o.taskGold) { const g = o.taskGold({ ...t, quantity: remaining }); if (g > 0) add('Gold paid (~' + Math.round(g) + ')', E.gain('gold', g)); }
-        if (input && input !== 'scrap_loot') {
+        if (input === 'gold') {
+          // Barter spends gold each action (learned from results, else ~ the tier's item value).
+          const gpa = y && y.n >= 10 && y.goldConsumed ? y.goldConsumed / y.n : Math.round(3 * Math.pow(1.8, t.tier || 0));
+          const spent = gpa * r.actions;
+          add('Gold spent (~' + Math.round(spent) + ')', -spent * E.value('gold'));
+        } else if (input && input !== 'scrap_loot') {
           const used = Math.min(have(input), r.actions);
           if (used > 0) add('Inputs used (' + Math.round(used) + ' ' + input + ')', -used * E.value(input));
         }
