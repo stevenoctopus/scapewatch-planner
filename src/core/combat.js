@@ -255,7 +255,23 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   }
 
   /** Best loadout (of the player's combat loadouts) for this mob, by total useful XP per hour. */
+  // Cache: a fight only changes with levels, gear, potions, food and spirit — not every XP tick.
+  const fightCache = new Map();
+  const fightKey = p => JSON.stringify([Object.entries(p.skills || {}).map(([k, v]) => v.level), p.equipmentLoadouts, p.activePotions && Object.keys(p.activePotions).map(k => (p.activePotions[k] || []).map(x => x && x.potionId)),
+    p.combatPotionUse, p.disabledFoods, (p.bank || []).filter(b => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map(b => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]), p.spiritPoints > 0, p.collectionsCount]);
+  let cacheKey = null, cacheAt = 0;
   function bestFight(p, taskId, weightOf) {
+    const now = Date.now();
+    if (!weightOf) {
+      if (now - cacheAt > 5000) { const k = fightKey(p); if (k !== cacheKey) { fightCache.clear(); cacheKey = k; } cacheAt = now; }
+      if (fightCache.has(taskId)) return fightCache.get(taskId);
+      const r = bestFightRaw(p, taskId);
+      fightCache.set(taskId, r);
+      return r;
+    }
+    return bestFightRaw(p, taskId, weightOf);
+  }
+  function bestFightRaw(p, taskId, weightOf) {
     let best = null;
     const ids = Object.keys(p.equipmentLoadouts || {}).filter(id => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
     for (const id of ids.length ? ids : [p.equippedLoadout || 'melee_1']) {

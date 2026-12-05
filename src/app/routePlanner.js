@@ -155,7 +155,14 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     return goldPerHour;
   }
 
+  let goldMemo = { key: null, val: null, at: 0 };
   function goldModel(m, p, ad) {
+    const gk = JSON.stringify([Object.values(p.skills || {}).map(v => v.level), S.customState && S.customState.weights && S.customState.weights.skills, knowledge && knowledge.goldScale(), knowledge && Math.round(knowledge.goldPerHour() || 0)]);
+    if (goldMemo.key === gk && Date.now() - goldMemo.at < 60000) return goldMemo.val;
+    goldMemo = { key: gk, val: goldModelRaw(m, p, ad), at: Date.now() };
+    return goldMemo.val;
+  }
+  function goldModelRaw(m, p, ad) {
     const V = m.valuation;
     // Long-run gold income: share of play in each gold skill × its average gold/h on the way to 99, plus other
     // gold (kills, quests). Today's measured income is shown separately; it understates later tiers.
@@ -175,7 +182,15 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   }
 
   /** Everything the valuation needs about you right now (shared with the points planner). */
+  let ctxMemo = { at: 0, val: null, key: null };
   function valueContext(m) {
+    const ck = JSON.stringify([cfg.logHours, cfg.horizonHours, cfg.mode, (S.player && S.player.bank || []).length]);
+    if (ctxMemo.val && ctxMemo.key === ck && Date.now() - ctxMemo.at < 15000) return ctxMemo.val;
+    const v = valueContextRaw(m);
+    ctxMemo = { at: Date.now(), val: v, key: ck };
+    return v;
+  }
+  function valueContextRaw(m) {
     const V = m.valuation, p = S.player;
     if (!V || !p || !p.skills) return null;
     const ad = m.skilling.getActivitiesData();

@@ -77,7 +77,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   }, 30000);
 
   // Debug handle for troubleshooting from the browser console.
-  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, model: () => model };
+  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, model: () => model };
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', () => panel.mount()); else panel.mount();
 })(window, document);

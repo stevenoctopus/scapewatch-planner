@@ -13,7 +13,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     if (travelModel !== m) { travelCache = new Map(); travelModel = m; }
     const all = [];
     for (const list of Object.values(cs.nodesData || {})) for (const n of list) all.push(n.id);
-    const sample = all.filter((_, i) => i % Math.max(1, Math.floor(all.length / 150)) === 0);
+    const sample = all.filter((_, i) => i % Math.max(1, Math.floor(all.length / 60)) === 0);
     return id => {
       if (travelCache.has(id)) return travelCache.get(id);
       let s = 0, n = 0;
@@ -44,13 +44,15 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     return { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue: cfg.questValue };
   }
 
-  function suggest(m) {
+  function suggest(m, force) {
     const cs = S.customState, p = S.player;
     if (!cs || !cs.weights || !cs.weights.skills || !p || !p.skills || !m) return null;
     const ad = m.skilling.getActivitiesData();
     if (!ad) return null;
-    const key = JSON.stringify([knowledge && knowledge.goldPerHour(), knowledge && knowledge.taskGoldSamples(), cfg.goldPerHourGuess, (S.taskQueue || []).length, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map(s => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
-    if (memo.key === key) return memo.val;
+    const key = JSON.stringify([knowledge && Math.round((knowledge.goldPerHour() || 0) / 50), knowledge && knowledge.taskGoldSamples(), cfg.goldPerHourGuess, (S.taskQueue || []).length, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, { levels: Object.values(p.skills).map(s => s.level) }, cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
+    // Recompute when settings, points, credits or locks change; level-ups only refresh it once a minute.
+    const struct = key.replace(/"levels":\[[^\]]*\]/, '');
+    if (!force && memo.val && (memo.key === key || (memo.struct === struct && Date.now() - (memo.at || 0) < 60000))) return memo.val;
 
     const speed = m.valuation.moveSpeed(p);
     const invSize = 28 + 4 * Object.values((p.unlocks && p.unlocks.satchels) || {}).filter(Boolean).length;
@@ -122,7 +124,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // Alms fills in parallel from task gold: everything is done when the slower of the two finishes.
     const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
-    memo = { key, val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+    memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
   }
 
@@ -230,7 +232,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
 
   async function apply(m) {
     if (busy) return;
-    const sg = suggest(m);
+    const sg = suggest(m, true);
     if (!sg || (!sg.moves.length && !sg.innerMoves.length)) { status('Points already match the plan.'); return; }
     busy = true;
     try {
@@ -249,7 +251,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
       await sleep(600);
       await conn.refreshCustomState().catch(() => {});
       memo.key = null;
-      const after = suggest(m);
+      const after = suggest(m, true);
       const left = after ? after.moves.length + after.innerMoves.length : 0;
       status(left ? n + ' changes sent; ' + left + ' still differ from the plan (the game may have refused some — not enough credits?).' : 'Points updated (' + n + ' changes).', !!left);
       cfg.lastLeverApply = Date.now(); cfg.save();

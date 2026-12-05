@@ -16,9 +16,12 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, au
     if (el) { el.textContent = msg; el.classList.toggle('err', statusErr); }
   }
 
+  // Game state changes many times a second while walking; redraw at most every 1.5 s (Plan tab every 10 s).
+  let lastRender = 0;
   function scheduleRender() {
     if (renderTimer) return;
-    renderTimer = setTimeout(() => { renderTimer = null; render(); }, 250);
+    const gap = (cfg.tab === 'plan' ? 10000 : 1500) - (Date.now() - lastRender);
+    renderTimer = setTimeout(() => { renderTimer = null; render(); }, Math.max(250, gap));
   }
 
   function setPlan(plan) { lastPlan = plan; render(true); }
@@ -170,6 +173,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, au
     if (!root || (cfg.collapsed && !force)) return;
     const b = root.querySelector('.b');
     if (root.activeElement && root.activeElement.type === 'number') return; // don't clobber typing
+    lastRender = Date.now();
     let m = peekModel();
     if (!m && S.initialized) { try { m = await getModel(); } catch (e) { /* data not ready */ } }
 

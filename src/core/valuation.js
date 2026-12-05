@@ -7,7 +7,7 @@ const XP_MAX_EXT = 400e6;      // level 120 skills
 const EXT_SKILLS = ['slay', 'delve', 'fortify', 'luck', 'alms'];
 
 export function createValuation({ skilling, combat, encounters, xpTable }) {
-  let hCache = { key: null, val: null };
+  const hCache = new Map();
   let cache = { key: null, rates: null };
 
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || 1;
@@ -198,8 +198,8 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
    * overhead: { skill: factor } — task time incl. walking and banking ÷ pure action time (default 1).
    */
   function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
-    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
-    if (hCache.key === key) return hCache.val;
+    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
+    if (hCache.has(key)) return hCache.get(key);
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;
     let h = 0; const per = {};
@@ -228,8 +228,10 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
       if (isFinite(per[s]) && s !== 'alms') h += per[s]; // Alms fills in parallel from task gold (see finishHours)
     }
-    hCache = { key, val: { total: h, per } };
-    return hCache.val;
+    const val = { total: h, per };
+    hCache.set(key, val);
+    if (hCache.size > 12) hCache.delete(hCache.keys().next().value);
+    return val;
   }
 
   /** Count of an item in bank + inventory. */

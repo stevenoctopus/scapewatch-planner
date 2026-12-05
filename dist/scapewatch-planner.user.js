@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.12.1
+// @version      0.12.2
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1132,7 +1132,37 @@
         hasAmmo
       };
     }
+    const fightCache = /* @__PURE__ */ new Map();
+    const fightKey = (p) => JSON.stringify([
+      Object.entries(p.skills || {}).map(([k, v]) => v.level),
+      p.equipmentLoadouts,
+      p.activePotions && Object.keys(p.activePotions).map((k) => (p.activePotions[k] || []).map((x) => x && x.potionId)),
+      p.combatPotionUse,
+      p.disabledFoods,
+      (p.bank || []).filter((b) => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map((b) => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]),
+      p.spiritPoints > 0,
+      p.collectionsCount
+    ]);
+    let cacheKey = null, cacheAt = 0;
     function bestFight(p, taskId, weightOf) {
+      const now = Date.now();
+      if (!weightOf) {
+        if (now - cacheAt > 5e3) {
+          const k = fightKey(p);
+          if (k !== cacheKey) {
+            fightCache.clear();
+            cacheKey = k;
+          }
+          cacheAt = now;
+        }
+        if (fightCache.has(taskId)) return fightCache.get(taskId);
+        const r = bestFightRaw(p, taskId);
+        fightCache.set(taskId, r);
+        return r;
+      }
+      return bestFightRaw(p, taskId, weightOf);
+    }
+    function bestFightRaw(p, taskId, weightOf) {
       let best = null;
       const ids = Object.keys(p.equipmentLoadouts || {}).filter((id) => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
       for (const id of ids.length ? ids : [p.equippedLoadout || "melee_1"]) {
@@ -1152,7 +1182,7 @@
   var XP_MAX = 5e7;
   var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
   function createValuation({ skilling, combat, encounters, xpTable }) {
-    let hCache = { key: null, val: null };
+    const hCache = /* @__PURE__ */ new Map();
     let cache = { key: null, rates: null };
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
     const xpOf = (p, s) => p.skills && p.skills[s] && p.skills[s].xp || 0;
@@ -1324,8 +1354,8 @@
       return best;
     }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
-      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
-      if (hCache.key === key) return hCache.val;
+      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
+      if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
       let h = 0;
@@ -1360,8 +1390,10 @@
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
         if (isFinite(per[s]) && s !== "alms") h += per[s];
       }
-      hCache = { key, val: { total: h, per } };
-      return hCache.val;
+      const val = { total: h, per };
+      hCache.set(key, val);
+      if (hCache.size > 12) hCache.delete(hCache.keys().next().value);
+      return val;
     }
     function have(p, itemId) {
       let n = 0;
@@ -1994,7 +2026,14 @@
       }
       return goldPerHour;
     }
+    let goldMemo = { key: null, val: null, at: 0 };
     function goldModel(m, p, ad) {
+      const gk = JSON.stringify([Object.values(p.skills || {}).map((v) => v.level), S.customState && S.customState.weights && S.customState.weights.skills, knowledge && knowledge.goldScale(), knowledge && Math.round(knowledge.goldPerHour() || 0)]);
+      if (goldMemo.key === gk && Date.now() - goldMemo.at < 6e4) return goldMemo.val;
+      goldMemo = { key: gk, val: goldModelRaw(m, p, ad), at: Date.now() };
+      return goldMemo.val;
+    }
+    function goldModelRaw(m, p, ad) {
       const V = m.valuation;
       const by = goldRatesBySkill(m, p, ad);
       const w = S.customState && S.customState.weights && S.customState.weights.skills || {};
@@ -2021,7 +2060,15 @@
         samples: knowledge ? knowledge.taskGoldSamples() : 0
       };
     }
+    let ctxMemo = { at: 0, val: null, key: null };
     function valueContext(m) {
+      const ck = JSON.stringify([cfg.logHours, cfg.horizonHours, cfg.mode, (S.player && S.player.bank || []).length]);
+      if (ctxMemo.val && ctxMemo.key === ck && Date.now() - ctxMemo.at < 15e3) return ctxMemo.val;
+      const v = valueContextRaw(m);
+      ctxMemo = { at: Date.now(), val: v, key: ck };
+      return v;
+    }
+    function valueContextRaw(m) {
       const V = m.valuation, p = S.player;
       if (!V || !p || !p.skills) return null;
       const ad = m.skilling.getActivitiesData();
@@ -2475,7 +2522,7 @@
       }
       const all = [];
       for (const list of Object.values(cs.nodesData || {})) for (const n of list) all.push(n.id);
-      const sample = all.filter((_, i) => i % Math.max(1, Math.floor(all.length / 150)) === 0);
+      const sample = all.filter((_, i) => i % Math.max(1, Math.floor(all.length / 60)) === 0);
       return (id) => {
         if (travelCache.has(id)) return travelCache.get(id);
         let s = 0, n = 0;
@@ -2514,13 +2561,14 @@
       const skillOptionsPerRow = rows.length ? rows.reduce((s, sl) => s + sl.options.filter((o) => o && o.kind === "skill").length, 0) / rows.length : 2;
       return { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue: cfg.questValue };
     }
-    function suggest(m) {
+    function suggest(m, force) {
       const cs = S.customState, p = S.player;
       if (!cs || !cs.weights || !cs.weights.skills || !p || !p.skills || !m) return null;
       const ad = m.skilling.getActivitiesData();
       if (!ad) return null;
-      const key = JSON.stringify([knowledge && knowledge.goldPerHour(), knowledge && knowledge.taskGoldSamples(), cfg.goldPerHourGuess, (S.taskQueue || []).length, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map((s) => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
-      if (memo.key === key) return memo.val;
+      const key = JSON.stringify([knowledge && Math.round((knowledge.goldPerHour() || 0) / 50), knowledge && knowledge.taskGoldSamples(), cfg.goldPerHourGuess, (S.taskQueue || []).length, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, { levels: Object.values(p.skills).map((s) => s.level) }, cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
+      const struct = key.replace(/"levels":\[[^\]]*\]/, "");
+      if (!force && memo.val && (memo.key === key || memo.struct === struct && Date.now() - (memo.at || 0) < 6e4)) return memo.val;
       const speed = m.valuation.moveSpeed(p);
       const invSize = 28 + 4 * Object.values(p.unlocks && p.unlocks.satchels || {}).filter(Boolean).length;
       const travel = travelFn(m, cs);
@@ -2589,7 +2637,7 @@
       const outside = otherOutside + combatAndLog + raidTrack + petHours;
       const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp("delve"), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp("delve"), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
     }
     function planSlay(m, p, cs, ctx, perTaskHours = 0) {
@@ -2717,7 +2765,7 @@
     }
     async function apply(m) {
       if (busy) return;
-      const sg = suggest(m);
+      const sg = suggest(m, true);
       if (!sg || !sg.moves.length && !sg.innerMoves.length) {
         status("Points already match the plan.");
         return;
@@ -2742,7 +2790,7 @@
         await conn.refreshCustomState().catch(() => {
         });
         memo.key = null;
-        const after = suggest(m);
+        const after = suggest(m, true);
         const left = after ? after.moves.length + after.innerMoves.length : 0;
         status(left ? n + " changes sent; " + left + " still differ from the plan (the game may have refused some \u2014 not enough credits?)." : "Points updated (" + n + " changes).", !!left);
         cfg.lastLeverApply = Date.now();
@@ -2981,12 +3029,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         el.classList.toggle("err", statusErr);
       }
     }
+    let lastRender = 0;
     function scheduleRender() {
       if (renderTimer) return;
+      const gap = (cfg.tab === "plan" ? 1e4 : 1500) - (Date.now() - lastRender);
       renderTimer = setTimeout(() => {
         renderTimer = null;
         render();
-      }, 250);
+      }, Math.max(250, gap));
     }
     function setPlan(plan) {
       lastPlan = plan;
@@ -3133,6 +3183,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!root || cfg.collapsed && !force) return;
       const b = root.querySelector(".b");
       if (root.activeElement && root.activeElement.type === "number") return;
+      lastRender = Date.now();
       let m = peekModel();
       if (!m && S.initialized) {
         try {
@@ -3562,7 +3613,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.12.1" : "dev";
+  var VERSION = true ? "0.12.2" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -3640,7 +3691,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (dirty) cfg.save();
     }, 3e4);
-    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, model: () => model };
+    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, model: () => model };
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => panel.mount());
     else panel.mount();
   })(window, document);
