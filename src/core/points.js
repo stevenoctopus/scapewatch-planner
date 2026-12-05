@@ -21,7 +21,10 @@ export const luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base
  *         that quests finish sooner (their XP, lamps and unlocks arrive earlier)
  * luckLevel: Luck skill level
  */
-export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5 }) {
+// gold (optional): { left: gold still needed for Alms 99, perHour: { skill: gold/h while doing that skill's tasks },
+//   base: gold/h from everything else (kills, quests), skillShare: share of play spent on skill tasks }.
+// Alms rises in parallel from that gold, so the finish time is the later of skills and Alms.
+export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5, gold = null }) {
   const keys = Object.keys(current);
   const budget = keys.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
   const isSkill = k => k !== 'quests' && k !== 'luck';
@@ -45,7 +48,16 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
       stepsPerHour = (quests.tasksPerHour || 2) * (1 - Math.pow(1 - qShare, quests.skillOptionsPerRow || 2));
       questHours = (quests.unlockValue || 0) * quests.remainingSteps / Math.max(stepsPerHour, 1e-6);
     }
-    return { J: skillHours + questHours, skillHours, questHours, luck: c, qShare, stepsPerHour, chi };
+    let almsHours = 0, goldPerHour = 0;
+    if (gold && gold.left > 0) {
+      const zr = keys.filter(isSkill).reduce((s2, k) => s2 + W(t[k] || 0), 0);
+      for (const [k, g] of Object.entries(gold.perHour || {})) if (k in t) goldPerHour += (gold.skillShare || 0.8) * W(t[k] || 0) / zr * g;
+      goldPerHour += gold.base || 0;
+      almsHours = goldPerHour > 0 ? gold.left / goldPerHour : Infinity;
+    }
+    const finish = Math.max(skillHours + questHours, almsHours);
+    // tiny tie-break so improvements on the non-binding side still count a little
+    return { J: finish + 0.01 * Math.min(skillHours + questHours, almsHours), skillHours, questHours, almsHours, goldPerHour, luck: c, qShare, stepsPerHour, chi };
   };
   const spent = t => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
 

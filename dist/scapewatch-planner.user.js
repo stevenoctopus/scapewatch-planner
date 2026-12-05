@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.9.2
+// @version      0.9.3
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1481,6 +1481,7 @@
       ...geo,
       valuation,
       economy,
+      xpTable: xpTable || null,
       ...tasks,
       skilling,
       combat,
@@ -1533,7 +1534,8 @@
     sellFactor: 0.5,
     delveXpPerHourGuess: 3e3,
     fortifyXpPerHourGuess: 3e3,
-    goldSplitGuess: { plunder: 0.6, bard: 0.4 },
+    otherGoldPerHour: 20,
+    skillTimeShare: 0.8,
     allowRerolls: true,
     rerollMargin: 0.05,
     maxRerolls: 3,
@@ -1571,6 +1573,165 @@
       }
     };
     return cfg;
+  }
+
+  // src/app/knowledge.js
+  var KEY2 = "swPlanner.knowledge.v1";
+  var GOLD_PER_ACTION_EST = { plunder: 0.7, bard: 0.7 * 195 / 297 };
+  function estimateTaskGold(t) {
+    if (!t || !GOLD_PER_ACTION_EST[t.skill]) return 0;
+    const tier = t.tier || 0;
+    return (t.quantity || 0) * Math.round(3 * Math.pow(1.8, tier)) * GOLD_PER_ACTION_EST[t.skill] * (t.lucky ? 2 : 1);
+  }
+  function createKnowledge({ win, conn }) {
+    let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
+    try {
+      Object.assign(k, JSON.parse(win.localStorage.getItem(KEY2) || "{}"));
+    } catch (e) {
+    }
+    if (!k.taskGold) k.taskGold = { n: 0, actual: 0, est: 0, tasks: [] };
+    let dirty = false, lastT = null, lastGold = null, current = null;
+    let taskTrack = null;
+    const save = () => {
+      if (!dirty) return;
+      dirty = false;
+      try {
+        win.localStorage.setItem(KEY2, JSON.stringify(k));
+      } catch (e) {
+      }
+    };
+    win.setInterval(save, 15e3);
+    const S = conn.state;
+    const goldNow = () => {
+      let n = 0;
+      const add = (list) => {
+        if (Array.isArray(list)) {
+          for (const x of list) if (x && x.itemId === "gold") n += x.qty || x.count || 0;
+        }
+      };
+      add(S.player.bank);
+      add(S.player.inventory);
+      return n;
+    };
+    function learnTask(t) {
+      if (!t || !t.skill || !t.activityId) return;
+      const id = t.skill + ":" + t.activityId;
+      const r = k.recipes[id] || (k.recipes[id] = {});
+      let ch = false;
+      if (t.input && r.input !== t.input) {
+        r.input = t.input;
+        ch = true;
+      }
+      if (t.output && r.output !== t.output) {
+        r.output = t.output;
+        ch = true;
+      }
+      if (t.type && r.type !== t.type) {
+        r.type = t.type;
+        ch = true;
+      }
+      if (ch) dirty = true;
+    }
+    function learnQueue() {
+      for (const sl of S.taskQueue || []) for (const o of sl && sl.options || []) if (o && o.kind === "skill") learnTask(o.task);
+      if (S.currentTask) {
+        learnTask(S.currentTask);
+        current = S.currentTask;
+      }
+    }
+    const taskKey = (t) => t ? [t.skill, t.activityId, t.nodeId, t.quantity].join(":") : null;
+    function trackTask() {
+      const t = S.currentTask && S.currentTask.skill ? S.currentTask : null;
+      const key = taskKey(t);
+      if (taskTrack && taskTrack.key !== key) {
+        const done = taskTrack.task && taskTrack.lastProgress >= (taskTrack.task.quantity || Infinity) - 1;
+        const est0 = estimateTaskGold(taskTrack && taskTrack.task);
+        if (done && taskTrack.gained >= 0 && est0 > 0) {
+          const est = est0;
+          const tg = k.taskGold;
+          tg.n++;
+          tg.actual += taskTrack.gained;
+          tg.est += est;
+          tg.tasks.push({ skill: taskTrack.task.skill, tier: taskTrack.task.tier, quantity: taskTrack.task.quantity, lucky: !!taskTrack.task.lucky, gold: taskTrack.gained, est });
+          if (tg.tasks.length > 200) tg.tasks.shift();
+          dirty = true;
+        }
+        taskTrack = null;
+      }
+      if (!taskTrack && t) taskTrack = { key, task: { ...t }, goldStart: goldNow(), gained: 0, lastProgress: t.progress || 0 };
+      if (taskTrack && t) taskTrack.lastProgress = Math.max(taskTrack.lastProgress, t.progress || 0);
+    }
+    function tick() {
+      const now = Date.now();
+      if (lastT != null) {
+        const dt = Math.min(6e4, now - lastT);
+        k.gold.hours += dt / 36e5;
+        dirty = true;
+      }
+      lastT = now;
+      const g = goldNow();
+      if (lastGold != null && g > lastGold) {
+        k.gold.gained += g - lastGold;
+        dirty = true;
+        if (taskTrack) taskTrack.gained += g - lastGold;
+      }
+      lastGold = g;
+    }
+    function goldScale() {
+      const tg = k.taskGold;
+      if (tg.n < 3 || tg.est <= 0) return 1;
+      const w = Math.min(1, tg.n / 20);
+      return 1 - w + w * (tg.actual / tg.est);
+    }
+    conn.onMessage((type, d) => {
+      if (type === "action" && d) {
+        const act = d.start && d.start.activityId ? d.start.skill + ":" + d.start.activityId : current ? current.skill + ":" + current.activityId : null;
+        for (const r of d.results || []) {
+          if (!r || !r.skill) continue;
+          const id = current && current.skill === r.skill ? r.skill + ":" + current.activityId : act;
+          if (!id) continue;
+          const y = k.yields[id] || (k.yields[id] = { n: 0, items: {} });
+          y.n++;
+          if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
+          if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
+          if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;
+          if (r.goldConsumed) y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed;
+          dirty = true;
+        }
+      }
+      if (type === "combat_encounter_clear") {
+        k.combat.kills++;
+        dirty = true;
+      }
+      if (type === "combat_eat") {
+        k.combat.eats++;
+        dirty = true;
+      }
+      if (type === "game_init") {
+        lastT = null;
+        lastGold = null;
+      }
+      if (type === "action" || type === "state_update" || type === "bank_update" || type === "combat_encounter_clear") tick();
+      if (type === "action" || type === "state_update" || type === "game_init") trackTask();
+      if (type === "queue_update" || type === "game_init" || type === "state_update" && (d.taskQueue || d.currentTask)) learnQueue();
+    });
+    return {
+      data: () => k,
+      recipe: (skill, activityId) => k.recipes[skill + ":" + activityId] || null,
+      yieldOf: (skill, activityId) => k.yields[skill + ":" + activityId] || null,
+      /** Measured gold income per hour of play, or null until there is about an hour of data. */
+      goldPerHour: () => k.gold.hours >= 1 ? k.gold.gained / k.gold.hours : null,
+      goldHours: () => k.gold.hours,
+      /** Gold a skilling task pays (whole task), scaled by what finished tasks really paid. */
+      taskGold: (t) => estimateTaskGold(t) * goldScale(),
+      goldScale,
+      taskGoldSamples: () => k.taskGold.n,
+      reset: () => {
+        k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
+        dirty = true;
+        save();
+      }
+    };
   }
 
   // src/app/routePlanner.js
@@ -1679,25 +1840,68 @@
       }
       return rows;
     }
+    function goldRatesBySkill(m, p, ad, overhead = {}) {
+      const goldPerHour = {};
+      const xpT = m.xpTable && m.xpTable.xpForLevel;
+      const gpaAt = (sk, a) => {
+        const y = knowledge && knowledge.yieldOf(sk, a.id);
+        return y && y.n >= 20 && y.items.gold ? y.items.gold / y.n : estimateTaskGold({ skill: sk, tier: a.tier || 0, quantity: 1 }) * (knowledge ? knowledge.goldScale() : 1);
+      };
+      const atLevel = (sk, sd, L) => {
+        const pl = { ...p, skills: { ...p.skills, [sk]: { ...p.skills[sk] || {}, level: L } } };
+        let best = null;
+        for (const a of sd.activities || []) {
+          if ((a.level || 1) > L) continue;
+          const r = m.skilling.activityRate(pl, sk, a);
+          if (!r) continue;
+          const oh = overhead[sk] || 1;
+          const gph = gpaAt(sk, a) * 3600 / (r.secPerProgress * oh);
+          if (!best || gph > best.gph) best = { gph, xph: r.xpPerProgress * 3600 / (r.secPerProgress * oh) };
+        }
+        return best;
+      };
+      for (const sk of Object.keys(GOLD_PER_ACTION_EST)) {
+        const sd = ad[sk];
+        if (!sd) continue;
+        const L0 = p.skills[sk] && p.skills[sk].level || 1;
+        let hrs = 0, gold = 0;
+        if (xpT) {
+          let xp = p.skills[sk] && p.skills[sk].xp || 0;
+          for (let L = L0; L < 99; L++) {
+            const b = atLevel(sk, sd, L);
+            if (!b || !b.xph) break;
+            const next = xpT[L + 1];
+            if (next == null || next <= xp) {
+              continue;
+            }
+            const h = (next - xp) / b.xph;
+            hrs += h;
+            gold += h * b.gph;
+            xp = next;
+          }
+        }
+        const now = atLevel(sk, sd, L0);
+        goldPerHour[sk] = hrs > 0 ? gold / hrs : now ? now.gph : 0;
+      }
+      return goldPerHour;
+    }
     function goldModel(m, p, ad) {
       const V = m.valuation;
+      const by = goldRatesBySkill(m, p, ad);
+      const w = S.customState && S.customState.weights && S.customState.weights.skills || {};
+      const keys = Object.keys(w).filter((k) => k !== "luck");
+      const z = keys.reduce((a, k) => a + Math.pow(1.25, w[k] || 0), 0) || 1;
+      let perHour = cfg.otherGoldPerHour;
+      for (const [k, g] of Object.entries(by)) perHour += cfg.skillTimeShare * (k in w ? Math.pow(1.25, w[k] || 0) / z : 1 / 16) * g;
       const measured = knowledge && knowledge.goldPerHour();
-      let perHour = measured;
-      if (!perHour) {
-        const ts = [];
-        for (const sl of S.taskQueue || []) for (const o of sl && sl.options || []) if (o && o.kind === "skill" && o.task) ts.push(o.task);
-        const avg = ts.length && knowledge ? ts.reduce((a, t) => a + knowledge.taskGold(t), 0) / ts.length : 0;
-        const th = (S.customState && S.customState.taskHistory || []).map((t) => t.timestamp).filter(Boolean).sort((a, b) => a - b);
-        const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 36e5 : 0;
-        const tph = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
-        perHour = avg * tph || cfg.goldPerHourGuess;
-      }
       const almsXp = p.skills.alms && p.skills.alms.xp || 0;
       const almsHours = Math.max(0, 5e7 - almsXp) / (perHour * (1 + m.skilling.xpBonus(p, "alms")));
       const rest = V.hoursToMax(p, ad, null, null, null, cfg).total;
       const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
       return {
         goldPerHour: perHour,
+        measuredNow: measured || null,
+        bySkill: by,
         measured: !!measured,
         almsHours,
         restHours: rest,
@@ -1974,7 +2178,7 @@
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, valueContext, goldModel, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, goldModel, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -1986,7 +2190,7 @@
   var W = (p) => Math.pow(1.25, p);
   var LUCK = { base: 5e-3, perLever: 2e-3, perLevel: 1e-4, max: 0.05 };
   var luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base + LUCK.perLever * lever + LUCK.perLevel * luckLevel + (luckLevel >= 99 ? 1e-4 : 0));
-  function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5 }) {
+  function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5, gold = null }) {
     const keys = Object.keys(current);
     const budget = keys.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
     const isSkill = (k) => k !== "quests" && k !== "luck";
@@ -2012,7 +2216,15 @@
         stepsPerHour = (quests.tasksPerHour || 2) * (1 - Math.pow(1 - qShare, quests.skillOptionsPerRow || 2));
         questHours = (quests.unlockValue || 0) * quests.remainingSteps / Math.max(stepsPerHour, 1e-6);
       }
-      return { J: skillHours + questHours, skillHours, questHours, luck: c, qShare, stepsPerHour, chi };
+      let almsHours = 0, goldPerHour = 0;
+      if (gold && gold.left > 0) {
+        const zr = keys.filter(isSkill).reduce((s2, k) => s2 + W(t[k] || 0), 0);
+        for (const [k, g] of Object.entries(gold.perHour || {})) if (k in t) goldPerHour += (gold.skillShare || 0.8) * W(t[k] || 0) / zr * g;
+        goldPerHour += gold.base || 0;
+        almsHours = goldPerHour > 0 ? gold.left / goldPerHour : Infinity;
+      }
+      const finish = Math.max(skillHours + questHours, almsHours);
+      return { J: finish + 0.01 * Math.min(skillHours + questHours, almsHours), skillHours, questHours, almsHours, goldPerHour, luck: c, qShare, stepsPerHour, chi };
     };
     const spent = (t) => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
     const target = { ...current };
@@ -2204,7 +2416,11 @@
       const h = { total: h0.total, per: { ...h0.per } };
       const current = cs.weights.skills;
       const quests = "quests" in current ? questInfo(m, p, cs) : null;
+      const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
+      const almsLeft = Math.max(0, 5e7 - (p.skills.alms && p.skills.alms.xp || 0)) / (1 + m.skilling.xpBonus(p, "alms"));
+      const goldIn = { left: almsLeft, perHour: goldPerHour, base: cfg.otherGoldPerHour, skillShare: cfg.skillTimeShare };
       const plan = planSkillLevers({
+        gold: goldIn,
         current,
         hoursLeft: h.per,
         free: cs.totalSkillCredits || 0,
@@ -2215,7 +2431,7 @@
       const outside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== "alms" && isFinite(v)).reduce((a, [, v]) => a + v, 0);
       const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { ...plan, current, hours: h.per, gold, totalHours: h.total, totalNow: Math.max(outside + plan.now.J, almsH), totalPlan: Math.max(outside + plan.plan.J, almsH), moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, val: { ...plan, current, hours: h.per, gold, totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
     }
     async function apply(m) {
@@ -2314,165 +2530,6 @@
     }
     sync();
     return { sync, log: () => log.slice(), tick };
-  }
-
-  // src/app/knowledge.js
-  var KEY2 = "swPlanner.knowledge.v1";
-  var GOLD_PER_ACTION_EST = { plunder: 0.7, bard: 0.7 * 195 / 297 };
-  function estimateTaskGold(t) {
-    if (!t || !GOLD_PER_ACTION_EST[t.skill]) return 0;
-    const tier = t.tier || 0;
-    return (t.quantity || 0) * Math.round(3 * Math.pow(1.8, tier)) * GOLD_PER_ACTION_EST[t.skill] * (t.lucky ? 2 : 1);
-  }
-  function createKnowledge({ win, conn }) {
-    let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
-    try {
-      Object.assign(k, JSON.parse(win.localStorage.getItem(KEY2) || "{}"));
-    } catch (e) {
-    }
-    if (!k.taskGold) k.taskGold = { n: 0, actual: 0, est: 0, tasks: [] };
-    let dirty = false, lastT = null, lastGold = null, current = null;
-    let taskTrack = null;
-    const save = () => {
-      if (!dirty) return;
-      dirty = false;
-      try {
-        win.localStorage.setItem(KEY2, JSON.stringify(k));
-      } catch (e) {
-      }
-    };
-    win.setInterval(save, 15e3);
-    const S = conn.state;
-    const goldNow = () => {
-      let n = 0;
-      const add = (list) => {
-        if (Array.isArray(list)) {
-          for (const x of list) if (x && x.itemId === "gold") n += x.qty || x.count || 0;
-        }
-      };
-      add(S.player.bank);
-      add(S.player.inventory);
-      return n;
-    };
-    function learnTask(t) {
-      if (!t || !t.skill || !t.activityId) return;
-      const id = t.skill + ":" + t.activityId;
-      const r = k.recipes[id] || (k.recipes[id] = {});
-      let ch = false;
-      if (t.input && r.input !== t.input) {
-        r.input = t.input;
-        ch = true;
-      }
-      if (t.output && r.output !== t.output) {
-        r.output = t.output;
-        ch = true;
-      }
-      if (t.type && r.type !== t.type) {
-        r.type = t.type;
-        ch = true;
-      }
-      if (ch) dirty = true;
-    }
-    function learnQueue() {
-      for (const sl of S.taskQueue || []) for (const o of sl && sl.options || []) if (o && o.kind === "skill") learnTask(o.task);
-      if (S.currentTask) {
-        learnTask(S.currentTask);
-        current = S.currentTask;
-      }
-    }
-    const taskKey = (t) => t ? [t.skill, t.activityId, t.nodeId, t.quantity].join(":") : null;
-    function trackTask() {
-      const t = S.currentTask && S.currentTask.skill ? S.currentTask : null;
-      const key = taskKey(t);
-      if (taskTrack && taskTrack.key !== key) {
-        const done = taskTrack.task && taskTrack.lastProgress >= (taskTrack.task.quantity || Infinity) - 1;
-        const est0 = estimateTaskGold(taskTrack && taskTrack.task);
-        if (done && taskTrack.gained >= 0 && est0 > 0) {
-          const est = est0;
-          const tg = k.taskGold;
-          tg.n++;
-          tg.actual += taskTrack.gained;
-          tg.est += est;
-          tg.tasks.push({ skill: taskTrack.task.skill, tier: taskTrack.task.tier, quantity: taskTrack.task.quantity, lucky: !!taskTrack.task.lucky, gold: taskTrack.gained, est });
-          if (tg.tasks.length > 200) tg.tasks.shift();
-          dirty = true;
-        }
-        taskTrack = null;
-      }
-      if (!taskTrack && t) taskTrack = { key, task: { ...t }, goldStart: goldNow(), gained: 0, lastProgress: t.progress || 0 };
-      if (taskTrack && t) taskTrack.lastProgress = Math.max(taskTrack.lastProgress, t.progress || 0);
-    }
-    function tick() {
-      const now = Date.now();
-      if (lastT != null) {
-        const dt = Math.min(6e4, now - lastT);
-        k.gold.hours += dt / 36e5;
-        dirty = true;
-      }
-      lastT = now;
-      const g = goldNow();
-      if (lastGold != null && g > lastGold) {
-        k.gold.gained += g - lastGold;
-        dirty = true;
-        if (taskTrack) taskTrack.gained += g - lastGold;
-      }
-      lastGold = g;
-    }
-    function goldScale() {
-      const tg = k.taskGold;
-      if (tg.n < 3 || tg.est <= 0) return 1;
-      const w = Math.min(1, tg.n / 20);
-      return 1 - w + w * (tg.actual / tg.est);
-    }
-    conn.onMessage((type, d) => {
-      if (type === "action" && d) {
-        const act = d.start && d.start.activityId ? d.start.skill + ":" + d.start.activityId : current ? current.skill + ":" + current.activityId : null;
-        for (const r of d.results || []) {
-          if (!r || !r.skill) continue;
-          const id = current && current.skill === r.skill ? r.skill + ":" + current.activityId : act;
-          if (!id) continue;
-          const y = k.yields[id] || (k.yields[id] = { n: 0, items: {} });
-          y.n++;
-          if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
-          if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
-          if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;
-          if (r.goldConsumed) y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed;
-          dirty = true;
-        }
-      }
-      if (type === "combat_encounter_clear") {
-        k.combat.kills++;
-        dirty = true;
-      }
-      if (type === "combat_eat") {
-        k.combat.eats++;
-        dirty = true;
-      }
-      if (type === "game_init") {
-        lastT = null;
-        lastGold = null;
-      }
-      if (type === "action" || type === "state_update" || type === "bank_update" || type === "combat_encounter_clear") tick();
-      if (type === "action" || type === "state_update" || type === "game_init") trackTask();
-      if (type === "queue_update" || type === "game_init" || type === "state_update" && (d.taskQueue || d.currentTask)) learnQueue();
-    });
-    return {
-      data: () => k,
-      recipe: (skill, activityId) => k.recipes[skill + ":" + activityId] || null,
-      yieldOf: (skill, activityId) => k.yields[skill + ":" + activityId] || null,
-      /** Measured gold income per hour of play, or null until there is about an hour of data. */
-      goldPerHour: () => k.gold.hours >= 1 ? k.gold.gained / k.gold.hours : null,
-      goldHours: () => k.gold.hours,
-      /** Gold a skilling task pays (whole task), scaled by what finished tasks really paid. */
-      taskGold: (t) => estimateTaskGold(t) * goldScale(),
-      goldScale,
-      taskGoldSamples: () => k.taskGold.n,
-      reset: () => {
-        k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
-        dirty = true;
-        save();
-      }
-    };
   }
 
   // src/app/exportData.js
@@ -2621,7 +2678,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const q = sg.quests;
         h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
         <div class="help">Estimated hours to get every skill to 99 (incl. combat, Slay, raids, Alms): <b>${fmt(sg.totalNow)}</b> now \u2192 <b>${fmt(sg.totalPlan)}</b> with these points.
-        Gold comes with tasks: ${sg.gold.measured ? "measured" : "<b>estimated</b>"} ${fmt(sg.gold.goldPerHour)} gold/h${sg.gold.samples ? " (task payouts checked on " + sg.gold.samples + " finished tasks, \xD7" + sg.gold.scale.toFixed(2) + " vs estimate)" : ""}. Alms (1 XP per gold donated) fills alongside everything else: <b>${isFinite(sg.gold.almsHours) ? fmt(sg.gold.almsHours) : "?"} h</b> vs <b>${fmt(sg.gold.restHours)} h</b> for the other skills${sg.gold.almsHours > sg.gold.restHours ? " \u2014 <b>Alms finishes last, so gold counts in full</b>" : " \u2014 gold only counts " + Math.round(sg.gold.weight * 100) + "% while Alms is ahead"}.
+        Alms (1 XP per gold donated) fills from the gold your tasks bring in \u2014 mostly Plunder and Bard (${Object.entries(sg.goldPerHourBySkill || {}).map(([k, v]) => k + " ~" + fmt(v) + " gold/h while doing it").join(", ")}${sg.gold.samples ? ", checked on " + sg.gold.samples + " tasks" : ", estimated until measured"}).
+        Gold income ${fmt(sg.now.goldPerHour)} \u2192 ${fmt(sg.plan.goldPerHour)} gold/h; Alms ${fmt(sg.now.almsHours)} \u2192 <b>${fmt(sg.plan.almsHours)} h</b> vs other skills ${fmt(sg.now.skillHours)} \u2192 ${fmt(sg.plan.skillHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
@@ -3099,7 +3157,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.9.2" : "dev";
+  var VERSION = true ? "0.9.3" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

@@ -1,5 +1,7 @@
 // Route optimizer: decides option picks + row order for the task queue, and applies them at a human pace.
 
+import { GOLD_PER_ACTION_EST, estimateTaskGold } from './knowledge.js';
+
 export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   const S = conn.state;
 
@@ -112,25 +114,63 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
    * it only costs time if it would finish after all the other skills. Each gold is worth 1/(gold per hour) hours
    * while Alms is the last skill to finish, and less the further ahead of the rest it is.
    */
+  function goldRatesBySkill(m, p, ad, overhead = {}) {
+    const goldPerHour = {};
+    const xpT = m.xpTable && m.xpTable.xpForLevel;
+    const gpaAt = (sk, a) => {
+      const y = knowledge && knowledge.yieldOf(sk, a.id);
+      return y && y.n >= 20 && y.items.gold ? y.items.gold / y.n : estimateTaskGold({ skill: sk, tier: a.tier || 0, quantity: 1 }) * (knowledge ? knowledge.goldScale() : 1);
+    };
+    // Best gold/h and its XP/h at a given level (higher tiers pay far more gold).
+    const atLevel = (sk, sd, L) => {
+      const pl = { ...p, skills: { ...p.skills, [sk]: { ...(p.skills[sk] || {}), level: L } } };
+      let best = null;
+      for (const a of sd.activities || []) {
+        if ((a.level || 1) > L) continue;
+        const r = m.skilling.activityRate(pl, sk, a);
+        if (!r) continue;
+        const oh = overhead[sk] || 1;
+        const gph = gpaAt(sk, a) * 3600 / (r.secPerProgress * oh);
+        if (!best || gph > best.gph) best = { gph, xph: r.xpPerProgress * 3600 / (r.secPerProgress * oh) };
+      }
+      return best;
+    };
+    // Average gold/h over the rest of the way to 99 in that skill (it pays more as you level), so Alms isn't
+    // judged on today's tier-0 payouts.
+    for (const sk of Object.keys(GOLD_PER_ACTION_EST)) {
+      const sd = ad[sk]; if (!sd) continue;
+      const L0 = (p.skills[sk] && p.skills[sk].level) || 1;
+      let hrs = 0, gold = 0;
+      if (xpT) {
+        let xp = (p.skills[sk] && p.skills[sk].xp) || 0;
+        for (let L = L0; L < 99; L++) {
+          const b = atLevel(sk, sd, L); if (!b || !b.xph) break;
+          const next = xpT[L + 1]; if (next == null || next <= xp) { continue; }
+          const h = (next - xp) / b.xph; hrs += h; gold += h * b.gph; xp = next;
+        }
+      }
+      const now = atLevel(sk, sd, L0);
+      goldPerHour[sk] = hrs > 0 ? gold / hrs : (now ? now.gph : 0);
+    }
+    return goldPerHour;
+  }
+
   function goldModel(m, p, ad) {
     const V = m.valuation;
+    // Long-run gold income: share of play in each gold skill × its average gold/h on the way to 99, plus other
+    // gold (kills, quests). Today's measured income is shown separately; it understates later tiers.
+    const by = goldRatesBySkill(m, p, ad);
+    const w = (S.customState && S.customState.weights && S.customState.weights.skills) || {};
+    const keys = Object.keys(w).filter(k => k !== 'luck');
+    const z = keys.reduce((a, k) => a + Math.pow(1.25, w[k] || 0), 0) || 1;
+    let perHour = cfg.otherGoldPerHour;
+    for (const [k, g] of Object.entries(by)) perHour += cfg.skillTimeShare * (k in w ? Math.pow(1.25, w[k] || 0) / z : 1 / 16) * g;
     const measured = knowledge && knowledge.goldPerHour();
-    let perHour = measured;
-    if (!perHour) {
-      // Estimate: average payout of the tasks in your queue × tasks per hour.
-      const ts = [];
-      for (const sl of S.taskQueue || []) for (const o of (sl && sl.options) || []) if (o && o.kind === 'skill' && o.task) ts.push(o.task);
-      const avg = ts.length && knowledge ? ts.reduce((a, t) => a + knowledge.taskGold(t), 0) / ts.length : 0;
-      const th = ((S.customState && S.customState.taskHistory) || []).map(t => t.timestamp).filter(Boolean).sort((a, b) => a - b);
-      const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 3.6e6 : 0;
-      const tph = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
-      perHour = avg * tph || cfg.goldPerHourGuess;
-    }
     const almsXp = (p.skills.alms && p.skills.alms.xp) || 0;
     const almsHours = Math.max(0, 50e6 - almsXp) / (perHour * (1 + m.skilling.xpBonus(p, 'alms')));
     const rest = V.hoursToMax(p, ad, null, null, null, cfg).total;
     const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
-    return { goldPerHour: perHour, measured: !!measured, almsHours, restHours: rest, weight, goldValuePerHour: weight > 0 ? perHour / weight : 0,
+    return { goldPerHour: perHour, measuredNow: measured || null, bySkill: by, measured: !!measured, almsHours, restHours: rest, weight, goldValuePerHour: weight > 0 ? perHour / weight : 0,
       finishHours: Math.max(rest, almsHours), scale: knowledge ? knowledge.goldScale() : 1, samples: knowledge ? knowledge.taskGoldSamples() : 0 };
   }
 
@@ -333,5 +373,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     }
   }
 
-  return { analyse, valueOptions, valueContext, goldModel, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, goldModel, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }
