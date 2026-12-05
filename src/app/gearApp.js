@@ -84,5 +84,23 @@ export function createGearApp({ conn, cfg, planner, status }) {
     return gp.plan(pp, t, lastWeightOf, { extra, hpCost: lastHpCost });
   }
 
-  return { suggest, apply, planWith };
+  /** Training value per second with the planned gear and per-monster choices, for a changed player (e.g. talents). */
+  function valueWith(m, pOverride) {
+    const g = suggest(m);
+    if (!g || !lastWeightOf) return null;
+    const p2 = { ...pOverride, equipmentLoadouts: { ...pOverride.equipmentLoadouts } };
+    for (const [lid, b] of Object.entries(g.loadouts)) p2.equipmentLoadouts[lid] = b.set;
+    let tot = 0, ws = 0;
+    for (const t of g.targets) {
+      const a = g.auto[t.taskId];
+      ws += t.w;
+      if (!a) continue;
+      const f = m.combat.fight(p2, t.taskId, { loadoutId: a.loadoutStyle, xpToggle: a.xpToggle });
+      if (!f || !f.safe) continue;
+      tot += t.w * (Object.entries(f.xpPerKill).reduce((x, [sk, v]) => x + v * lastWeightOf(sk), 0) - lastHpCost * f.dmgPerKill) / f.secPerKill;
+    }
+    return ws ? tot / ws : null;
+  }
+
+  return { suggest, apply, planWith, valueWith };
 }

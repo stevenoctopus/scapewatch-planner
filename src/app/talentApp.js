@@ -1,0 +1,94 @@
+// Delve / Fortify talents: values every node in hours saved, plans the best allocation for your points, and only
+// re-specs (3 reroll credits per refund) when the better tree is worth more than the credits.
+//
+// Node value (hours):
+//  XP %  → that % of the hours left in what it boosts (global: all skills; skilling; combat; Slay; Delve; Fortify)
+//  movement % → that % of the walking share of skilling time (~25%)
+//  success / double gather / material save / action time → share of skilling time they speed up (estimates)
+//  combat (effective level, min/max hit, crit, attack speed, corruption) → how much faster your combat training gets
+//      with the node, measured with your planned gear on your Slay monsters, × remaining combat hours
+//  food heal / barter panel XP → small fixed estimates
+
+import { planTree } from '../core/talents.js';
+
+export function createTalentApp({ conn, cfg, levers, gear, status }) {
+  const S = conn.state;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+  let memo = { key: null, val: null };
+
+  function advise(m) {
+    const p = S.player;
+    const sg = levers && levers.suggest(m);
+    if (!p || !sg || !m.raidTrees) return null;
+    const key = JSON.stringify([p.raidTrees, p.skills.delve, p.skills.fortify, Math.round(sg.totalPlan), (S.customState && S.customState.rerollCredits)]);
+    if (memo.key === key) return memo.val;
+    const H = sg.hours || {};
+    const fin = x => (isFinite(x) ? x : 0);
+    const leverSkills = Object.keys(sg.current || {}).filter(k => k !== 'quests' && k !== 'luck');
+    const skillH = leverSkills.reduce((a, k) => a + fin(H[k]), 0);
+    const all = fin(sg.totalPlan);
+    const combatH = fin(sg.combatHours);
+    const base = gear ? gear.valueWith(m, p) : null;
+    const combatFrac = node => {
+      if (!base) return 0;
+      const tree = node.tree;
+      const alloc = ((p.raidTrees && p.raidTrees[tree] && p.raidTrees[tree].allocated) || []).concat([node.id]);
+      const p2 = { ...p, raidTrees: { ...(p.raidTrees || {}), [tree]: { ...((p.raidTrees || {})[tree] || {}), allocated: alloc } } };
+      const w = gear.valueWith(m, p2);
+      return w && w > base ? 1 - base / w : 0;
+    };
+    const nodeValue = n => {
+      const v = n.value || 0;
+      switch (n.effect) {
+        case 'globalXpPct': return v / 100 * all;
+        case 'skillingXpPct': return v / 100 * skillH;
+        case 'combatXpPct': return v / 100 * combatH;
+        case 'slayXpPct': return v / 100 * fin(H.slay);
+        case 'delveXpPct': return v / 100 * fin(H.delve);
+        case 'fortifyXpPct': return v / 100 * fin(H.fortify);
+        case 'moveSpeedPct': return v / 100 * 0.25 * skillH;
+        case 'successPct': return v / 100 * 0.5 * skillH;
+        case 'doubleGatherPct': return v / 100 * 0.5 * skillH;
+        case 'saveMaterialPct': return v / 100 * 0.15 * skillH;
+        case 'actionTimeSec': return v / 8 * skillH;
+        case 'foodHeal': return v * 0.5;
+        case 'barterPanelXp': return v * 0.5;
+        case 'corruptChancePct': return v / 100 * 4 * fin(H.slay);
+        default: return combatFrac(n) * combatH; // effLevel, min/max hit, crit, attack speed
+      }
+    };
+    const creditHours = (sg && sg.perTaskHours ? sg.perTaskHours / 2 : 0.01);
+    const out = {};
+    for (const t of ['delve', 'fortify']) {
+      const tree = m.raidTrees[t];
+      if (!tree) continue;
+      const level = (p.skills[t] && p.skills[t].level) || 1;
+      out[t] = planTree({ tree, allocated: (p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated) || [], level, nodeValue, creditHours });
+      out[t].nodesById = Object.fromEntries(tree.nodes.map(n => [n.id, n]));
+    }
+    out.credits = (S.customState && S.customState.rerollCredits) || p.rerollCredits || 0;
+    memo = { key, val: out };
+    return out;
+  }
+
+  async function apply(m) {
+    const a = advise(m);
+    if (!a) return 0;
+    let n = 0;
+    for (const t of ['delve', 'fortify']) {
+      const r = a[t];
+      if (!r) continue;
+      for (const id of r.refunds) {
+        if (a.credits - n * 3 < 3 + (cfg.rerollReserve || 0)) break;
+        await pace(); status('Refunding ' + t + ' talent ' + id + '…'); conn.send('refund_talent', { tree: t, nodeId: id }); n++;
+      }
+      for (const id of r.allocations) { await pace(); status('Allocating ' + t + ' talent ' + id + '…'); conn.send('allocate_talent', { tree: t, nodeId: id }); n++; }
+    }
+    memo.key = null;
+    if (n) status('Talents updated (' + n + ' changes).');
+    return n;
+  }
+
+  return { advise, apply };
+}

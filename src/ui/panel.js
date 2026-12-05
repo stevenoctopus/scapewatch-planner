@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, auto, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, auto, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -123,6 +123,21 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       if (gs.autoChanges.length) h += `<details class="own"><summary><b>Auto loadouts</b> <span class="help">${gs.autoChanges.length} monster${gs.autoChanges.length === 1 ? '' : 's'}</span></summary><div class="help">${gs.autoChanges.map(a => esc((m.combat.encById[a.taskId] && m.combat.encById[a.taskId].name) || a.taskId) + ': ' + esc((a.from.loadoutStyle || '—') + ' / ' + (a.from.xpToggle || '—')) + ' → <b>' + esc(a.to.loadoutStyle + ' / ' + a.to.xpToggle) + '</b> (' + a.to.secPerKill.toFixed(1) + ' s/kill)').join('<br>')}</div></details>`;
       const nG = gs.changes.length + gs.autoChanges.length;
       h += `<div class="btns"><button class="go gear-apply" ${nG ? '' : 'disabled'}>${nG ? 'Apply ' + nG + ' combat change' + (nG === 1 ? '' : 's') : 'Combat setup matches the plan'}</button></div>`;
+    }
+    const ta = talents ? talents.advise(m) : null;
+    if (ta) {
+      h += '<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill\'s level. Each node is valued in hours saved (XP % × hours left in what it boosts; combat nodes by how much faster your training gets with your planned gear). Undoing a node costs 3 reroll credits, so a re-spec is only suggested when the better tree is worth more than the credits.</div>';
+      let nT = 0;
+      for (const t of ['delve', 'fortify']) {
+        const r = ta[t];
+        if (!r) continue;
+        nT += r.refunds.length + r.allocations.length;
+        const nm = id => { const n = r.nodesById[id]; return n ? esc((n.cluster || n.effect) + ' +' + n.value + (n.skill ? ' ' + n.skill : '')) : esc(id); };
+        h += `<div class="help"><b>${t}</b>: ${r.spent}/${r.points} points, worth ~${r.valueNow.toFixed(0)} h → ${r.value.toFixed(0)} h planned.` +
+          (r.allocations.length ? ' Add: ' + r.allocations.map(nm).join(', ') + '.' : '') +
+          (r.refunds.length ? ' Undo (' + (r.refunds.length * 3) + ' credits, gains ' + r.respecGain.toFixed(0) + ' h): ' + r.refunds.map(nm).join(', ') + '.' : (r.freshValue > r.keepValue ? ' (A full re-spec would gain ' + (r.freshValue - r.keepValue).toFixed(0) + ' h but costs more than it is worth.)' : '')) + '</div>';
+      }
+      h += `<div class="btns"><button class="go ta-apply" ${nT ? '' : 'disabled'}>${nT ? 'Apply ' + nT + ' talent change' + (nT === 1 ? '' : 's') : 'Talents match the plan'}</button></div>`;
     }
     const cr = crafting ? crafting.advise(m) : null;
     h += '<div class="sec">Crafting &amp; gem upgrades</div>';
@@ -281,6 +296,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     on('.run', () => go(true));
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
+    on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.gear-apply', () => { if (m) gear.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });

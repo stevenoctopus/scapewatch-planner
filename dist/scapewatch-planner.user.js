@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.15.0
+// @version      0.16.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1141,7 +1141,8 @@
       p.disabledFoods,
       (p.bank || []).filter((b) => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map((b) => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]),
       p.spiritPoints > 0,
-      p.collectionsCount
+      p.collectionsCount,
+      p.raidTrees
     ]);
     let cacheKey = null, cacheAt = 0;
     function bestFight(p, taskId, weightOf) {
@@ -1615,6 +1616,7 @@
       valuation,
       economy,
       raids: raidModel,
+      raidTrees: raidTrees || {},
       xpTable: xpTable || null,
       ...tasks,
       skilling,
@@ -2914,7 +2916,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false;
     const note = (msg) => {
@@ -2951,6 +2953,10 @@
           if (supplies) {
             const n = await supplies.apply(m);
             if (n) note("Food/potion settings: " + n + " change(s)");
+          }
+          if (talents) {
+            const n = await talents.apply(m);
+            if (n) note("Talents: " + n + " change(s)");
           }
           if (gear && !planner.isRunning()) {
             const n = await gear.apply(m);
@@ -3251,7 +3257,23 @@
       const pp = { ...p, bank: [...p.bank || [], ...extra.map((id) => ({ itemId: id, qty: 1 }))] };
       return gp.plan(pp, t, lastWeightOf, { extra, hpCost: lastHpCost });
     }
-    return { suggest, apply, planWith };
+    function valueWith(m, pOverride) {
+      const g = suggest(m);
+      if (!g || !lastWeightOf) return null;
+      const p2 = { ...pOverride, equipmentLoadouts: { ...pOverride.equipmentLoadouts } };
+      for (const [lid, b] of Object.entries(g.loadouts)) p2.equipmentLoadouts[lid] = b.set;
+      let tot = 0, ws = 0;
+      for (const t of g.targets) {
+        const a = g.auto[t.taskId];
+        ws += t.w;
+        if (!a) continue;
+        const f = m.combat.fight(p2, t.taskId, { loadoutId: a.loadoutStyle, xpToggle: a.xpToggle });
+        if (!f || !f.safe) continue;
+        tot += t.w * (Object.entries(f.xpPerKill).reduce((x, [sk, v]) => x + v * lastWeightOf(sk), 0) - lastHpCost * f.dmgPerKill) / f.secPerKill;
+      }
+      return ws ? tot / ws : null;
+    }
+    return { suggest, apply, planWith, valueWith };
   }
 
   // src/app/crafting.js
@@ -3367,6 +3389,203 @@
     return { advise, apply, load };
   }
 
+  // src/core/talents.js
+  var REFUND_CREDITS = 3;
+  function planTree({ tree, allocated = [], level = 1, nodeValue, creditHours = 0 }) {
+    if (!tree || !tree.nodes) return null;
+    const byId = {};
+    for (const n of tree.nodes) byId[n.id] = n;
+    const starter = tree.starter && tree.starter.id;
+    const points = Math.max(0, level || 1);
+    const val = {};
+    const v = (id) => id in val ? val[id] : val[id] = Math.max(0, nodeValue(byId[id]) || 0);
+    const can = (n, have) => (!n.requiresLevel || level >= n.requiresLevel) && (n.requires || []).every((r) => r === starter || have.has(r));
+    function grow(start2) {
+      const have = new Set(start2);
+      while (have.size < points) {
+        let best = null;
+        for (const n of tree.nodes) {
+          if (have.has(n.id) || n.id === starter) continue;
+          if (n.requiresLevel && level < n.requiresLevel) continue;
+          const path = [];
+          const need = (id) => {
+            if (id === starter || have.has(id) || path.includes(id)) return true;
+            const x = byId[id];
+            if (!x || x.requiresLevel && level < x.requiresLevel) return false;
+            for (const r of x.requires || []) if (!need(r)) return false;
+            path.push(id);
+            return true;
+          };
+          if (!need(n.id)) continue;
+          if (have.size + path.length > points) continue;
+          const gain = path.reduce((a, id) => a + v(id), 0);
+          const score = gain / path.length;
+          if (!best || score > best.score) best = { path, score, gain };
+        }
+        if (!best || best.gain <= 0) break;
+        for (const id of best.path) have.add(id);
+      }
+      return have;
+    }
+    const total = (set) => [...set].reduce((a, id) => a + v(id), 0);
+    const cur = new Set(allocated.filter((id) => byId[id]));
+    const keep = grow(cur);
+    const fresh = grow(/* @__PURE__ */ new Set());
+    const refunds = [...cur].filter((id) => !fresh.has(id));
+    const respecGain = total(fresh) - total(keep);
+    const respecCost = refunds.length * REFUND_CREDITS * creditHours;
+    const respec = refunds.length > 0 && respecGain > respecCost;
+    const target = respec ? fresh : keep;
+    const refundOrder = [];
+    if (respec) {
+      const left = new Set(cur);
+      let progress2 = true;
+      const toGo = new Set(refunds);
+      while (toGo.size && progress2) {
+        progress2 = false;
+        for (const id of [...toGo]) {
+          const dependents = [...left].some((o) => o !== id && (byId[o].requires || []).includes(id));
+          if (!dependents) {
+            refundOrder.push(id);
+            toGo.delete(id);
+            left.delete(id);
+            progress2 = true;
+          }
+        }
+      }
+    }
+    const base = new Set(respec ? [...cur].filter((id) => fresh.has(id)) : cur);
+    const allocOrder = [];
+    const todo = new Set([...target].filter((id) => !base.has(id)));
+    let progress = true;
+    while (todo.size && progress) {
+      progress = false;
+      for (const id of [...todo]) if (can(byId[id], base)) {
+        allocOrder.push(id);
+        base.add(id);
+        todo.delete(id);
+        progress = true;
+      }
+    }
+    return {
+      points,
+      spent: cur.size,
+      value: total(target),
+      valueNow: total(cur),
+      keepValue: total(keep),
+      freshValue: total(fresh),
+      respec,
+      respecGain,
+      respecCost,
+      refunds: refundOrder,
+      allocations: allocOrder,
+      values: val
+    };
+  }
+
+  // src/app/talentApp.js
+  function createTalentApp({ conn, cfg, levers, gear, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    let memo = { key: null, val: null };
+    function advise(m) {
+      const p = S.player;
+      const sg = levers && levers.suggest(m);
+      if (!p || !sg || !m.raidTrees) return null;
+      const key = JSON.stringify([p.raidTrees, p.skills.delve, p.skills.fortify, Math.round(sg.totalPlan), S.customState && S.customState.rerollCredits]);
+      if (memo.key === key) return memo.val;
+      const H = sg.hours || {};
+      const fin = (x) => isFinite(x) ? x : 0;
+      const leverSkills = Object.keys(sg.current || {}).filter((k) => k !== "quests" && k !== "luck");
+      const skillH = leverSkills.reduce((a, k) => a + fin(H[k]), 0);
+      const all = fin(sg.totalPlan);
+      const combatH = fin(sg.combatHours);
+      const base = gear ? gear.valueWith(m, p) : null;
+      const combatFrac = (node) => {
+        if (!base) return 0;
+        const tree = node.tree;
+        const alloc = (p.raidTrees && p.raidTrees[tree] && p.raidTrees[tree].allocated || []).concat([node.id]);
+        const p2 = { ...p, raidTrees: { ...p.raidTrees || {}, [tree]: { ...(p.raidTrees || {})[tree] || {}, allocated: alloc } } };
+        const w = gear.valueWith(m, p2);
+        return w && w > base ? 1 - base / w : 0;
+      };
+      const nodeValue = (n) => {
+        const v = n.value || 0;
+        switch (n.effect) {
+          case "globalXpPct":
+            return v / 100 * all;
+          case "skillingXpPct":
+            return v / 100 * skillH;
+          case "combatXpPct":
+            return v / 100 * combatH;
+          case "slayXpPct":
+            return v / 100 * fin(H.slay);
+          case "delveXpPct":
+            return v / 100 * fin(H.delve);
+          case "fortifyXpPct":
+            return v / 100 * fin(H.fortify);
+          case "moveSpeedPct":
+            return v / 100 * 0.25 * skillH;
+          case "successPct":
+            return v / 100 * 0.5 * skillH;
+          case "doubleGatherPct":
+            return v / 100 * 0.5 * skillH;
+          case "saveMaterialPct":
+            return v / 100 * 0.15 * skillH;
+          case "actionTimeSec":
+            return v / 8 * skillH;
+          case "foodHeal":
+            return v * 0.5;
+          case "barterPanelXp":
+            return v * 0.5;
+          case "corruptChancePct":
+            return v / 100 * 4 * fin(H.slay);
+          default:
+            return combatFrac(n) * combatH;
+        }
+      };
+      const creditHours = sg && sg.perTaskHours ? sg.perTaskHours / 2 : 0.01;
+      const out = {};
+      for (const t of ["delve", "fortify"]) {
+        const tree = m.raidTrees[t];
+        if (!tree) continue;
+        const level = p.skills[t] && p.skills[t].level || 1;
+        out[t] = planTree({ tree, allocated: p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated || [], level, nodeValue, creditHours });
+        out[t].nodesById = Object.fromEntries(tree.nodes.map((n) => [n.id, n]));
+      }
+      out.credits = S.customState && S.customState.rerollCredits || p.rerollCredits || 0;
+      memo = { key, val: out };
+      return out;
+    }
+    async function apply(m) {
+      const a = advise(m);
+      if (!a) return 0;
+      let n = 0;
+      for (const t of ["delve", "fortify"]) {
+        const r = a[t];
+        if (!r) continue;
+        for (const id of r.refunds) {
+          if (a.credits - n * 3 < 3 + (cfg.rerollReserve || 0)) break;
+          await pace();
+          status("Refunding " + t + " talent " + id + "\u2026");
+          conn.send("refund_talent", { tree: t, nodeId: id });
+          n++;
+        }
+        for (const id of r.allocations) {
+          await pace();
+          status("Allocating " + t + " talent " + id + "\u2026");
+          conn.send("allocate_talent", { tree: t, nodeId: id });
+          n++;
+        }
+      }
+      memo.key = null;
+      if (n) status("Talents updated (" + n + " changes).");
+      return n;
+    }
+    return { advise, apply };
+  }
+
   // src/app/exportData.js
   var PRIVATE_KEYS = /token|email|password|session|auth|ip$|^ip|friends|muted|blocked|otherPlayers|chat|clan(Members|Chat)|steamId|discord/i;
   function scrub(v, depth) {
@@ -3452,7 +3671,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, auto, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, auto, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -3572,6 +3791,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (gs.autoChanges.length) h += `<details class="own"><summary><b>Auto loadouts</b> <span class="help">${gs.autoChanges.length} monster${gs.autoChanges.length === 1 ? "" : "s"}</span></summary><div class="help">${gs.autoChanges.map((a) => esc(m.combat.encById[a.taskId] && m.combat.encById[a.taskId].name || a.taskId) + ": " + esc((a.from.loadoutStyle || "\u2014") + " / " + (a.from.xpToggle || "\u2014")) + " \u2192 <b>" + esc(a.to.loadoutStyle + " / " + a.to.xpToggle) + "</b> (" + a.to.secPerKill.toFixed(1) + " s/kill)").join("<br>")}</div></details>`;
         const nG = gs.changes.length + gs.autoChanges.length;
         h += `<div class="btns"><button class="go gear-apply" ${nG ? "" : "disabled"}>${nG ? "Apply " + nG + " combat change" + (nG === 1 ? "" : "s") : "Combat setup matches the plan"}</button></div>`;
+      }
+      const ta = talents ? talents.advise(m) : null;
+      if (ta) {
+        h += `<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill's level. Each node is valued in hours saved (XP % \xD7 hours left in what it boosts; combat nodes by how much faster your training gets with your planned gear). Undoing a node costs 3 reroll credits, so a re-spec is only suggested when the better tree is worth more than the credits.</div>`;
+        let nT = 0;
+        for (const t of ["delve", "fortify"]) {
+          const r = ta[t];
+          if (!r) continue;
+          nT += r.refunds.length + r.allocations.length;
+          const nm = (id) => {
+            const n = r.nodesById[id];
+            return n ? esc((n.cluster || n.effect) + " +" + n.value + (n.skill ? " " + n.skill : "")) : esc(id);
+          };
+          h += `<div class="help"><b>${t}</b>: ${r.spent}/${r.points} points, worth ~${r.valueNow.toFixed(0)} h \u2192 ${r.value.toFixed(0)} h planned.` + (r.allocations.length ? " Add: " + r.allocations.map(nm).join(", ") + "." : "") + (r.refunds.length ? " Undo (" + r.refunds.length * 3 + " credits, gains " + r.respecGain.toFixed(0) + " h): " + r.refunds.map(nm).join(", ") + "." : r.freshValue > r.keepValue ? " (A full re-spec would gain " + (r.freshValue - r.keepValue).toFixed(0) + " h but costs more than it is worth.)" : "") + "</div>";
+        }
+        h += `<div class="btns"><button class="go ta-apply" ${nT ? "" : "disabled"}>${nT ? "Apply " + nT + " talent change" + (nT === 1 ? "" : "s") : "Talents match the plan"}</button></div>`;
       }
       const cr = crafting ? crafting.advise(m) : null;
       h += '<div class="sec">Crafting &amp; gem upgrades</div>';
@@ -3759,6 +3994,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rerender();
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".ta-apply", () => {
+        if (m) talents.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+      });
       on(".cr-apply", () => {
         if (m) crafting.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
       });
@@ -4085,7 +4323,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.15.0" : "dev";
+  var VERSION = true ? "0.16.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -4119,7 +4357,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const gear = createGearApp({ conn, cfg, planner, status });
     const questMgr = createQuestManager({ conn, cfg, planner, status });
     const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status });
+    const talents = createTalentApp({ conn, cfg, levers, gear, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status });
     panel = createPanel({
       doc,
       win,
@@ -4131,6 +4370,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       gear,
       questMgr,
       crafting,
+      talents,
       auto,
       getModel,
       peekModel: () => model,
@@ -4169,7 +4409,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (dirty) cfg.save();
     }, 3e4);
-    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, model: () => model };
+    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, talents, model: () => model };
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => panel.mount());
     else panel.mount();
   })(window, document);

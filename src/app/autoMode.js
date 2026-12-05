@@ -1,7 +1,7 @@
 // Overnight mode: re-plans the queue whenever it changes (new row, task finished) and keeps skill points on plan.
 // Everything goes through the same paced Run as the button; a short log is kept for when you come back.
 
-export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status }) {
+export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
@@ -27,6 +27,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear
         const sg = levers.suggest(m);
         if (sg && (sg.moves.length || sg.innerMoves.length)) { await levers.apply(m); note('Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' own-point changes' : '')); }
         if (supplies) { const n = await supplies.apply(m); if (n) note('Food/potion settings: ' + n + ' change(s)'); }
+        if (talents) { const n = await talents.apply(m); if (n) note('Talents: ' + n + ' change(s)'); }
         if (gear && !planner.isRunning()) { const n = await gear.apply(m); if (n) note('Combat setup: ' + n + ' change(s)'); }
         else { cfg.lastLeverApply = Date.now(); cfg.save(); }
       }
