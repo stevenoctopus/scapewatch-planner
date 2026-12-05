@@ -1,0 +1,144 @@
+// Records what the game reports (action times, action results, newly rolled task rows) and compares
+// it with the planner's predictions. Everything stays in this browser.
+
+function hash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
+
+export function createTelemetry({ conn, store, getModel, peekModel }) {
+  const S = conn.state;
+  const stats = {
+    actions: 0, results: 0, rows: 0,
+    // prediction checks (this session + loaded history)
+    durN: 0, durAbsErr: 0, durMaxErr: 0, durMisses: [],
+    succN: 0, succPred: 0, succActual: 0,
+    xpN: 0, xpPred: 0, xpActual: 0,
+  };
+  let pendingPrediction = null; // prediction for the action currently running
+  let prevSigs = null;
+  let weightsKey = null;
+
+  function playerSnapshot() { return S.player || {}; }
+
+  function predictFor(skill, activityId) {
+    const m = peekModel();
+    const t = S.currentTask;
+    if (!m || !m.skilling || !t || t.skill !== skill || t.activityId !== activityId) return null;
+    const p = playerSnapshot();
+    const req = m.skilling.levelRequired(t.nodeId, activityId) || 1;
+    return {
+      duration: m.skilling.durationFor(p, skill, req),
+      success: t.lucky ? 1 : m.skilling.successChance(p, skill, req),
+      xpBase: m.skilling.baseXp(skill, activityId),
+      xpMult: 1 + m.skilling.xpBonus(p, skill),
+      lucky: !!t.lucky,
+      level: (p.skills && p.skills[skill] && p.skills[skill].level) || 1,
+    };
+  }
+
+  function noteDuration(start) {
+    if (!start || !start.skill || !(start.duration > 0)) return;
+    const pred = predictFor(start.skill, start.activityId);
+    pendingPrediction = pred ? { skill: start.skill, activityId: start.activityId, ...pred } : null;
+    const rec = { t: Date.now(), skill: start.skill, activityId: start.activityId, nodeId: S.currentTask && S.currentTask.nodeId, duration: start.duration, predicted: pred ? pred.duration : null, level: pred ? pred.level : null };
+    stats.actions++;
+    if (pred) {
+      const err = Math.abs(pred.duration - start.duration) / start.duration;
+      stats.durN++; stats.durAbsErr += err; stats.durMaxErr = Math.max(stats.durMaxErr, err);
+      if (err > 0.005 && stats.durMisses.length < 20) stats.durMisses.push(rec);
+    }
+    store.add('actions', rec).catch(() => {});
+  }
+
+  function noteResults(results) {
+    for (const r of results || []) {
+      if (!r || !r.skill) continue;
+      const pred = pendingPrediction && pendingPrediction.skill === r.skill ? pendingPrediction : null;
+      const rec = { t: Date.now(), skill: r.skill, activityName: r.activityName, success: !!r.success, xp: r.xp, predSuccess: pred ? pred.success : null };
+      stats.results++;
+      if (pred) {
+        stats.succN++; stats.succPred += pred.success; stats.succActual += r.success ? 1 : 0;
+        if (r.success && pred.xpBase != null && typeof r.xp === 'number') {
+          const predXp = pred.xpBase * pred.xpMult * (pred.lucky ? 2 : 1);
+          stats.xpN++; stats.xpPred += predXp; stats.xpActual += r.xp;
+          rec.predXp = predXp;
+        }
+      }
+      store.add('results', rec).catch(() => {});
+    }
+  }
+
+  function noteRows() {
+    const q = S.taskQueue;
+    const m = peekModel();
+    if (!q || !m) return;
+    const sigs = q.filter(sl => sl && sl.options && sl.options.length).map(sl => m.slotSig(sl));
+    if (prevSigs) {
+      const before = new Set(prevSigs);
+      q.forEach((sl, i) => {
+        if (!sl || !sl.options || !sl.options.length) return;
+        const sig = m.slotSig(sl);
+        if (before.has(sig)) return;
+        stats.rows++;
+        store.add('rows', {
+          t: Date.now(), slot: i, lane: S.player.queueLane, master: S.player.queueMaster, weightsKey,
+          options: sl.options.map(o => {
+            const t = o.task || {};
+            return o.kind === 'slay'
+              ? { kind: 'slay', taskId: t.taskId, killTarget: t.killTarget, lucky: !!t.lucky }
+              : { kind: o.kind, skill: t.skill, activityId: t.activityId, tier: t.tier, nodeId: t.nodeId, quantity: t.quantity, lucky: !!t.lucky };
+          }),
+        }).catch(() => {});
+      });
+    }
+    prevSigs = sigs;
+  }
+
+  function noteWeights(cs) {
+    if (!cs || !cs.weights) return;
+    const s = JSON.stringify(cs.weights);
+    const k = hash(s);
+    if (k === weightsKey) return;
+    weightsKey = k;
+    store.put('weights', { t: Date.now(), weights: cs.weights }, k).catch(() => {});
+  }
+
+  conn.onMessage((type, d) => {
+    if (type === 'action') { noteResults(d.results); if (d.start) noteDuration(d.start); }
+    else if (type === 'action_start') noteDuration(d);
+    else if (type === 'action_result') noteResults([d]);
+    else if (type === 'queue_update' || (type === 'state_update' && d.taskQueue)) noteRows();
+    else if (type === 'custom_state') {
+      noteWeights(d);
+      const m = peekModel();
+      if (m && m.skilling && d.activitiesData) m.skilling.setActivitiesData(d.activitiesData);
+    } else if (type === 'game_init') { prevSigs = null; getModel().then(() => noteRows()).catch(() => {}); }
+  });
+
+  async function loadCounts() {
+    try {
+      stats.actions = await store.count('actions');
+      stats.results = await store.count('results');
+      stats.rows = await store.count('rows');
+    } catch (e) { /* storage unavailable */ }
+  }
+
+  function summary() {
+    const pct = v => (v * 100).toFixed(v < 0.01 ? 2 : 1) + '%';
+    return {
+      counts: { actions: stats.actions, results: stats.results, rows: stats.rows },
+      duration: stats.durN ? { n: stats.durN, avgErr: pct(stats.durAbsErr / stats.durN), maxErr: pct(stats.durMaxErr), misses: stats.durMisses } : null,
+      success: stats.succN ? { n: stats.succN, predicted: pct(stats.succPred / stats.succN), actual: pct(stats.succActual / stats.succN) } : null,
+      xp: stats.xpN ? { n: stats.xpN, predicted: (stats.xpPred / stats.xpN).toFixed(2), actual: (stats.xpActual / stats.xpN).toFixed(2) } : null,
+    };
+  }
+
+  async function exportAll() {
+    const [actions, results, rows, weights] = await Promise.all(['actions', 'results', 'rows', 'weights'].map(s => store.all(s).catch(() => [])));
+    return { actions, results, rows, weights };
+  }
+
+  return { loadCounts, summary, exportAll };
+}

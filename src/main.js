@@ -6,6 +6,8 @@ import { loadSettings } from './app/settings.js';
 import { createRoutePlanner } from './app/routePlanner.js';
 import { exportData } from './app/exportData.js';
 import { createPanel } from './ui/panel.js';
+import { openStore } from './app/store.js';
+import { createTelemetry } from './app/telemetry.js';
 
 /* global __VERSION__ */
 const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
@@ -21,19 +23,39 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   });
   const getModel = () => {
     if (model) return Promise.resolve(model);
-    if (!modelPromise) modelPromise = loadModel(fetchJson).then(m => (model = m)).catch(e => { modelPromise = null; throw e; });
+    if (!modelPromise) modelPromise = loadModel(fetchJson).then(m => {
+      model = m;
+      const cs = conn.state.customState;
+      if (cs && cs.activitiesData) m.skilling.setActivitiesData(cs.activitiesData);
+      return m;
+    }).catch(e => { modelPromise = null; throw e; });
     return modelPromise;
   };
 
   let panel = null;
   const status = (msg, err) => panel && panel.status(msg, err);
+  const store = openStore(win.indexedDB);
+  const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
+  telemetry.loadCounts();
   const planner = createRoutePlanner({ conn, cfg, getModel, status });
   panel = createPanel({
     doc, win, conn, cfg, planner, getModel, peekModel: () => model, version: VERSION,
-    onExport: () => exportData({ conn, version: VERSION, status, doc }),
+    telemetry,
+    onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry }),
+  });
+
+  // Point settings + activity XP data: the same read-only request the game's weights screen sends.
+  let customTimer = null;
+  const refreshCustom = () => { conn.refreshCustomState().catch(() => {}); };
+  conn.onMessage(type => {
+    if (type !== 'game_init') return;
+    getModel().catch(() => {});
+    win.setTimeout(refreshCustom, 3000);
+    if (!customTimer) customTimer = win.setInterval(refreshCustom, 15 * 60 * 1000);
   });
 
   conn.onChange(() => panel.scheduleRender());
+  conn.onMessage(type => { if (type === 'action' || type === 'action_start' || type === 'action_result') win.setTimeout(() => panel.refreshData(), 0); });
 
   // Forget locks/pins for rows that no longer exist so storage stays small.
   win.setInterval(() => {
@@ -47,7 +69,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   }, 30000);
 
   // Debug handle for troubleshooting from the browser console.
-  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan) };
+  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, model: () => model };
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', () => panel.mount()); else panel.mount();
 })(window, document);

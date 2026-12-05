@@ -9,7 +9,7 @@ function scrub(v, depth) {
   return out;
 }
 
-export async function exportData({ conn, version, status, doc }) {
+export async function exportData({ conn, version, status, doc, telemetry }) {
   status('Collecting your data…');
   let custom = null;
   try { custom = await conn.refreshCustomState(); } catch (e) { /* export without it */ }
@@ -21,6 +21,8 @@ export async function exportData({ conn, version, status, doc }) {
     customState: custom,
     latest: { currentTask: S.currentTask, taskQueue: S.taskQueue, slayTask: S.slayTask, quests: S.quests, scrolls: S.scrolls },
     messageExamples: Object.fromEntries(Object.entries(conn.samples).filter(([k]) => k !== 'game_init')),
+    predictionCheck: telemetry ? telemetry.summary() : null,
+    recorded: telemetry ? await telemetry.exportAll().catch(() => null) : null,
   };
   const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
   const a = doc.createElement('a');

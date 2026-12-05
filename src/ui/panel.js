@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel, version, onExport }) {
+export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -37,6 +37,22 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
     if (!cfg.lastClientBuild) { cfg.lastClientBuild = S.clientBuild; cfg.save(); return ''; }
     if (cfg.lastClientBuild === S.clientBuild) return '';
     return `<div class="notice">The game was updated (build ${esc(String(S.clientBuild).split(':')[0])}). Route maths uses the game's own map data, so it should still be right — if anything looks off, report it. <button class="sm ack">OK</button></div>`;
+  }
+
+  function dataHtml() {
+    if (!telemetry) return '';
+    const s = telemetry.summary();
+    const parts = [`Recorded: ${s.counts.actions.toLocaleString()} actions · ${s.counts.results.toLocaleString()} results · ${s.counts.rows.toLocaleString()} new rows`];
+    if (s.duration) parts.push(`Action time prediction: avg error ${s.duration.avgErr} (max ${s.duration.maxErr}, ${s.duration.n} checked)`);
+    if (s.success) parts.push(`Success chance: predicted ${s.success.predicted} · actual ${s.success.actual} (${s.success.n})`);
+    if (s.xp) parts.push(`XP per success: predicted ${s.xp.predicted} · actual ${s.xp.actual} (${s.xp.n})`);
+    if (!s.duration && conn.state.initialized) parts.push('Prediction checks start with your next skilling action.');
+    return '<div class="help data" title="Stored in this browser only. Used to check the planner\'s maths against your game.">' + parts.map(esc).join('<br>') + '</div>';
+  }
+
+  function refreshData() {
+    const el = root && root.querySelector('.data');
+    if (el) el.outerHTML = dataHtml();
   }
 
   async function render(force) {
@@ -90,6 +106,7 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
       <div class="btns"><button class="chk" ${running ? 'disabled' : ''} title="Work out the best route without changing anything">Check</button><button class="go run">${running ? 'Stop' : 'Run'}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
       <div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div>
       <div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div><div class="plan">${planHtml(viewPlan)}</div>
+      ${dataHtml()}
       <div class="help">● = picked now · green = planned · click an option to 🔒 it · 📌 keeps a row in place · faded = not allowed by your settings</div>`;
 
     const rerender = () => { cfg.save(); lastPlan = null; render(); };
@@ -143,5 +160,5 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
     render();
   }
 
-  return { mount, render, scheduleRender, status };
+  return { mount, render, scheduleRender, status, refreshData };
 }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.4.0
+// @version      0.5.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -13,6 +13,33 @@
 
 (() => {
   // src/game/connection.js
+  var PLAYER_FIELDS = [
+    "skills",
+    "bank",
+    "inventory",
+    "unlocks",
+    "pets",
+    "capes",
+    "raidTrees",
+    "collections",
+    "collectionsCount",
+    "collectionsTotal",
+    "equipmentLoadouts",
+    "equippedLoadout",
+    "activePotions",
+    "autoEatSettings",
+    "disabledFoods",
+    "combatPotionUse",
+    "relicToggles",
+    "priorityToolOrder",
+    "rerollCredits",
+    "queueLane",
+    "queueMaster",
+    "queueSlots",
+    "dropCounts",
+    "position",
+    "currentNodeId"
+  ];
   var SKIP_SAMPLE = /chat|friend|clan|peer|player_(moved|state|joined|left|gone|appearance)|players_initial|other_|pvp|whisper|mod_|population|online|rich_presence/i;
   function createConnection(win) {
     const state = {
@@ -25,8 +52,11 @@
       quests: null,
       scrolls: {},
       customState: null,
-      version: 0
+      version: 0,
+      player: {}
+      // levels, unlocks, pets, capes, trees, collection counts, bank, inventory
     };
+    const rawListeners = /* @__PURE__ */ new Set();
     const listeners = /* @__PURE__ */ new Set();
     const waiters = /* @__PURE__ */ new Set();
     const samples = {};
@@ -49,6 +79,20 @@
         }
       }
     }
+    function applyPlayerDelta(d) {
+      const p = state.player;
+      if (d.skills) p.skills = d.skills;
+      if (d.skillsDelta) {
+        p.skills = p.skills || {};
+        for (const k in d.skillsDelta) {
+          const cur = p.skills[k] || (p.skills[k] = { xp: 0, level: 1 });
+          if (d.skillsDelta[k].xp !== void 0) cur.xp = d.skillsDelta[k].xp;
+          if (d.skillsDelta[k].level !== void 0) cur.level = d.skillsDelta[k].level;
+        }
+      }
+      for (const k of ["unlocks", "collections", "collectionsCount", "collectionsTotal", "inventory", "pets", "capes", "raidTrees", "activePotions"]) if (d[k] !== void 0) p[k] = d[k];
+      if (d.inventoryDelta && p.inventory) for (const i in d.inventoryDelta) p.inventory[parseInt(i, 10)] = d.inventoryDelta[i];
+    }
     function handle(type, d) {
       d = d || {};
       switch (type) {
@@ -60,6 +104,7 @@
           state.scrolls = d.scrolls || {};
           state.clientBuild = d.clientBuild || null;
           state.initialized = true;
+          for (const k of PLAYER_FIELDS) if (d[k] !== void 0) state.player[k] = d[k];
           break;
         case "state_update":
           if (d.currentTask !== void 0) state.currentTask = d.currentTask;
@@ -67,6 +112,7 @@
           if (d.taskQueue !== void 0) state.taskQueue = d.taskQueue;
           if (d.quests) state.quests = d.quests;
           if (d.scrolls) state.scrolls = d.scrolls;
+          applyPlayerDelta(d);
           break;
         case "queue_update":
           state.currentTask = d.currentTask;
@@ -126,6 +172,13 @@
       } catch (e) {
       }
       handle(m.type, m.data);
+      for (const fn of rawListeners) {
+        try {
+          fn(m.type, m.data || {});
+        } catch (e) {
+          console.warn("[Planner]", e);
+        }
+      }
     }
     const NativeWS = win.WebSocket;
     class HookedWS extends NativeWS {
@@ -183,6 +236,11 @@
       onChange: (fn) => {
         listeners.add(fn);
         return () => listeners.delete(fn);
+      },
+      /** Every game message (after the planner's own state is updated). fn(type, data) */
+      onMessage: (fn) => {
+        rawListeners.add(fn);
+        return () => rawListeners.delete(fn);
       },
       _handle: handle
     };
@@ -470,29 +528,311 @@
     return best;
   }
 
+  // src/core/rules.js
+  var R = {
+    MAX_LEVEL: 99,
+    XP_AT_MAX_LEVEL: 5e7,
+    EXTENDED_MAX_LEVEL: 120,
+    EXTENDED_LEVEL_SKILLS: ["slay", "delve", "fortify", "luck", "alms"],
+    TIER_LEVELS: [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99],
+    SUCCESS_BASE: 70,
+    SUCCESS_PER_LEVEL_OVER: 1,
+    SUCCESS_PER_SOURCE: 1,
+    SUCCESS_OVERFLOW_SPEED_PER_PCT: 0.05,
+    DURATION_REDUCTION_PER_SOURCE: 0.1,
+    MAX_DURATION_REDUCTION_SOURCES: 8,
+    TOOL_DURATION_REDUCTIONS: [0.1, 0.1, 0.2, 0.3, 0.4],
+    CHAOS_TOOL_DURATION_REDUCTION: 0.6,
+    MIN_ACTION_DURATION: 2,
+    VIGOR_ACTION_REDUCTION_PER_LEVEL: 5e-3,
+    DOUBLE_GATHER_PER_SOURCE: 0.01,
+    MAX_DOUBLE_GATHER: 0.85,
+    MATERIAL_SAVE_PER_SOURCE: 5e-3,
+    MAX_MATERIAL_SAVE: 0.55,
+    DURATION_OVERFLOW_DOUBLE_PER_SEC: 0.03,
+    DURATION_OVERFLOW_SAVE_PER_SEC: 0.015,
+    COLLECTOR_MAX_XP: 0.1,
+    COLLECTOR_MAX_MOVE_SPEED: 0.1,
+    COLLECTOR_MAX_ACTION_SEC: 1,
+    COLLECTOR_MAX_SUCCESS_PCT: 10,
+    COLLECTOR_MAX_DOUBLE_GATHER: 0.1,
+    COLLECTOR_MAX_MATERIAL_SAVE: 0.1,
+    TOOL_TIER_BONUSES: [5e-3, 0.01, 0.015, 0.02, 0.025],
+    COMBAT_TOOL_TIER_BONUSES: [0.01, 0.02, 0.03, 0.04, 0.05],
+    LANTERN_XP_BONUSES: [5e-3, 0.01, 0.015, 0.02, 0.025],
+    COMBAT_TOOL_SKILLS: ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"],
+    DOUBLED_TOOL_SKILLS: ["fortify"],
+    MEDALLION_XP_BONUSES: [25e-4, 5e-3, 75e-4, 0.01, 0.0125],
+    CAPE_PET_XP_BASE: 25e-4,
+    CAPE_PET_XP_UPGRADED: 5e-3,
+    ALMS_LUCK_PERK_XP_TIERS: [{ level: 25, bonus: 0.01 }, { level: 50, bonus: 0.02 }, { level: 75, bonus: 0.03 }, { level: 100, bonus: 0.04 }, { level: 120, bonus: 0.05 }],
+    MILESTONE_COMBAT_XP_PER_TIER: 25e-4,
+    COMPASS_ALL_XP_BONUS_PER: 25e-4,
+    TELESCOPE_XP_BONUS_PER: 25e-4,
+    TELESCOPE_SHINY_XP_BONUS_PER: 5e-3,
+    GAUNTLET_MILESTONE_XP_PER_TIER: 25e-4,
+    GAUNTLET_MILESTONE_DURATION_REDUCTION: 0.1,
+    BEACON_XP_BONUS: 25e-4,
+    HASTE_BEACON_DURATION_PER_TIER: 0.05,
+    GATHER_SKILLS: ["fish", "mine", "forage", "invoke", "farm", "plunder", "bard", "vigor"],
+    PROCESS_SKILLS: ["cook", "smith", "craft", "imbue", "brew", "barter"],
+    SCRAP_XP_DIVISOR: 2,
+    LUCK_TASK_XP_MULT: 2
+  };
+  var actionDuration = (level) => 10 - (level - 1) * 0.01;
+  var vigorActionReduction = (vigor) => ((vigor || 0) + 1) * R.VIGOR_ACTION_REDUCTION_PER_LEVEL;
+  function successRate(level, req, sources) {
+    const over = Math.max(0, (level || 1) - (req || 1));
+    return Math.min(100, R.SUCCESS_BASE + over * R.SUCCESS_PER_LEVEL_OVER + (sources || 0) * R.SUCCESS_PER_SOURCE);
+  }
+  function successSpeedReduction(level, req, sources) {
+    const over = Math.max(0, (level || 1) - (req || 1));
+    const raw = R.SUCCESS_BASE + over * R.SUCCESS_PER_LEVEL_OVER + (sources || 0) * R.SUCCESS_PER_SOURCE;
+    return Math.max(0, raw - 100) * R.SUCCESS_OVERFLOW_SPEED_PER_PCT;
+  }
+  function actionDurationFinal(base, sources, toolRed, flat) {
+    return Math.max(R.MIN_ACTION_DURATION, base - sources * R.DURATION_REDUCTION_PER_SOURCE - (toolRed || 0) - (flat || 0));
+  }
+  function durationOverflowExcess(base, sources, toolRed, flat) {
+    const total = sources * R.DURATION_REDUCTION_PER_SOURCE + (toolRed || 0) + (flat || 0);
+    return Math.max(0, total - Math.max(0, base - R.MIN_ACTION_DURATION));
+  }
+  function toolDurationReduction(item) {
+    if (!item) return 0;
+    if (item.ctool) return R.CHAOS_TOOL_DURATION_REDUCTION;
+    if (item.dtool === 2 || item.lucky && item.shiny) return R.TOOL_DURATION_REDUCTIONS[1];
+    if (item.dtool || item.lucky || item.qtool) return R.TOOL_DURATION_REDUCTIONS[0];
+    return R.TOOL_DURATION_REDUCTIONS[item.tier] || 0;
+  }
+  function toolXPTable(skill) {
+    if (skill === "all_skills") return R.LANTERN_XP_BONUSES;
+    if (R.COMBAT_TOOL_SKILLS.includes(skill) || R.DOUBLED_TOOL_SKILLS.includes(skill)) return R.COMBAT_TOOL_TIER_BONUSES;
+    return R.TOOL_TIER_BONUSES;
+  }
+  function toolXPBonus(item) {
+    if (!item) return 0;
+    const t = toolXPTable(item.unlockSkill);
+    if (item.ctool) return Math.round((t[t.length - 1] + (t[1] - t[0])) * 1e4) / 1e4;
+    if (item.dtool === 2 || item.lucky && item.shiny) return t[1];
+    if (item.dtool || item.lucky || item.qtool) return t[0];
+    return t[item.tier] || 0;
+  }
+
+  // src/core/skilling.js
+  function createSkillingModel({ items, raidTrees, nodesById, activitiesData }) {
+    const itemsById = items || {};
+    const toolItems = Object.entries(itemsById).filter(([, it]) => it && it.unlockType === "tool");
+    const treeNodes = {};
+    for (const tree of ["delve", "fortify"]) for (const n of raidTrees && raidTrees[tree] && raidTrees[tree].nodes || []) treeNodes[n.id] = n;
+    const level = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
+    const collector = (p) => p.collectionsTotal > 0 ? Math.max(0, Math.min(1, (p.collectionsCount || 0) / p.collectionsTotal)) : 0;
+    const owned = (bucket, id, p) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+    const countBucket = (p, bucket, prefix) => Object.keys(p.unlocks && p.unlocks[bucket] || {}).filter((k) => p.unlocks[bucket][k] && (!prefix || k.indexOf(prefix) === 0)).length;
+    function talents(p) {
+      const e = {
+        effLevel: {},
+        globalXpPct: 0,
+        skillingXpPct: 0,
+        combatXpPct: 0,
+        slayXpPct: 0,
+        delveXpPct: 0,
+        fortifyXpPct: 0,
+        successPct: 0,
+        saveMaterialPct: 0,
+        doubleGatherPct: 0,
+        actionTimeSec: 0,
+        moveSpeedPct: 0
+      };
+      for (const tree of ["delve", "fortify"]) {
+        for (const id of p.raidTrees && p.raidTrees[tree] && p.raidTrees[tree].allocated || []) {
+          const n = treeNodes[id];
+          if (!n) continue;
+          if (n.effect === "effLevel") {
+            if (n.skill) e.effLevel[n.skill] = (e.effLevel[n.skill] || 0) + (n.value || 0);
+          } else e[n.effect] = (e[n.effect] || 0) + (n.value || 0);
+        }
+      }
+      return e;
+    }
+    function petCapeSources(p, skill) {
+      let t = 0;
+      const pet = p.pets && p.pets[skill], cape = p.capes && p.capes[skill], all = p.pets && p.pets.allSkills;
+      if (pet) {
+        if (pet.normal >= 1) t++;
+        if (pet.shiny >= 1) t++;
+      }
+      if (cape) {
+        if (cape.skillCape) t++;
+        if (cape.trimmedCape) t++;
+      }
+      if (all) {
+        if (all.normal >= 1) t++;
+        if (all.shiny >= 1) t++;
+      }
+      if (p.capes && p.capes.maxCape) t++;
+      if (p.capes && p.capes.trimmedMaxCape) t++;
+      return t;
+    }
+    function ownedTools(p, skill) {
+      return toolItems.filter(([id, it]) => (it.unlockSkill === skill || it.unlockSkill === "all_skills") && owned("tools", id, p)).map(([, it]) => it);
+    }
+    function milestoneCount(p) {
+      return countBucket(p, "banners") + countBucket(p, "ledgers");
+    }
+    function flatReduction(p) {
+      let haste = 0;
+      for (const id of Object.keys(p.unlocks && p.unlocks.beacons || {})) {
+        if (p.unlocks.beacons[id] && id.indexOf("beacon_haste_") === 0) haste += ((itemsById[id] && itemsById[id].tier || 0) + 1) * R.HASTE_BEACON_DURATION_PER_TIER;
+      }
+      return countBucket(p, "ledgers") * R.GAUNTLET_MILESTONE_DURATION_REDUCTION + haste + collector(p) * R.COLLECTOR_MAX_ACTION_SEC + vigorActionReduction(level(p, "vigor")) + (talents(p).actionTimeSec || 0);
+    }
+    function successSources(p, skill) {
+      return petCapeSources(p, skill) + ownedTools(p, skill).length + milestoneCount(p) + countBucket(p, "beacons", "beacon_sure_") + collector(p) * R.COLLECTOR_MAX_SUCCESS_PCT + (talents(p).successPct || 0);
+    }
+    function durationFor(p, skill, req) {
+      const lv = level(p, skill);
+      const base = actionDuration(lv, req);
+      const src = Math.min(petCapeSources(p, skill), R.MAX_DURATION_REDUCTION_SOURCES);
+      const tool = ownedTools(p, skill).reduce((s, it) => s + toolDurationReduction(it), 0);
+      return actionDurationFinal(base, src, tool, flatReduction(p) + successSpeedReduction(lv, req, successSources(p, skill)));
+    }
+    function successChance(p, skill, req) {
+      return successRate(level(p, skill), req, successSources(p, skill)) / 100;
+    }
+    function doubleOrSave(p, skill, req) {
+      const gather = R.GATHER_SKILLS.includes(skill), proc = R.PROCESS_SKILLS.includes(skill);
+      if (!gather && !proc) return 0;
+      const t = talents(p), col = collector(p);
+      const src = petCapeSources(p, skill) + ownedTools(p, skill).length + milestoneCount(p);
+      let v = gather ? Math.min(R.MAX_DOUBLE_GATHER, (src + countBucket(p, "beacons", "beacon_bounty_")) * R.DOUBLE_GATHER_PER_SOURCE + (t.doubleGatherPct || 0) / 100 + col * R.COLLECTOR_MAX_DOUBLE_GATHER) : Math.min(R.MAX_MATERIAL_SAVE, (src + countBucket(p, "beacons", "beacon_thrift_")) * R.MATERIAL_SAVE_PER_SOURCE + (t.saveMaterialPct || 0) / 100 + col * R.COLLECTOR_MAX_MATERIAL_SAVE);
+      if (v <= 0 || req == null) return v;
+      const lv = level(p, skill);
+      const excess = durationOverflowExcess(
+        actionDuration(lv, req),
+        Math.min(petCapeSources(p, skill), R.MAX_DURATION_REDUCTION_SOURCES),
+        ownedTools(p, skill).reduce((s, it) => s + toolDurationReduction(it), 0),
+        flatReduction(p) + successSpeedReduction(lv, req, successSources(p, skill))
+      );
+      v += excess * (gather ? R.DURATION_OVERFLOW_DOUBLE_PER_SEC : R.DURATION_OVERFLOW_SAVE_PER_SEC);
+      return Math.min(gather ? R.MAX_DOUBLE_GATHER : R.MAX_MATERIAL_SAVE, v);
+    }
+    function xpBonus(p, skill) {
+      let a = 0;
+      for (const it of ownedTools(p, skill)) a += toolXPBonus(it);
+      const pet = p.pets && p.pets[skill], cape = p.capes && p.capes[skill], all = p.pets && p.pets.allSkills;
+      if (pet) {
+        if (pet.normal >= 1) a += R.CAPE_PET_XP_BASE;
+        if (pet.shiny >= 1) a += R.CAPE_PET_XP_UPGRADED;
+      }
+      if (cape) {
+        if (cape.skillCape) a += R.CAPE_PET_XP_BASE;
+        if (cape.trimmedCape) a += R.CAPE_PET_XP_UPGRADED;
+      }
+      if (all) {
+        if (all.normal >= 1) a += R.CAPE_PET_XP_BASE;
+        if (all.shiny >= 1) a += R.CAPE_PET_XP_UPGRADED;
+      }
+      if (p.capes && p.capes.maxCape) a += R.CAPE_PET_XP_BASE;
+      if (p.capes && p.capes.trimmedMaxCape) a += R.CAPE_PET_XP_UPGRADED;
+      const luck = level(p, "luck"), alms = level(p, "alms");
+      for (const t2 of R.ALMS_LUCK_PERK_XP_TIERS) if (luck >= t2.level && alms >= t2.level) a += t2.bonus;
+      for (const [id, it] of Object.entries(itemsById)) {
+        if (it.unlockType === "medallion" && owned("medallions", id, p)) a += R.MEDALLION_XP_BONUSES[it.tier] || 0;
+        else if (it.unlockType === "compass" && owned("compasses", id, p)) a += R.COMPASS_ALL_XP_BONUS_PER;
+      }
+      for (let t2 = 0; t2 <= 10; t2++) {
+        if (owned("relics", "telescope_t" + t2, p)) a += R.TELESCOPE_XP_BONUS_PER;
+        if (owned("relics", "shiny_telescope_t" + t2, p)) a += R.TELESCOPE_SHINY_XP_BONUS_PER;
+      }
+      for (const bucket of ["banners", "ledgers"]) for (const id of Object.keys(p.unlocks && p.unlocks[bucket] || {})) {
+        if (p.unlocks[bucket][id]) a += ((itemsById[id] && itemsById[id].tier || 0) + 1) * R.GAUNTLET_MILESTONE_XP_PER_TIER;
+      }
+      a += countBucket(p, "beacons") * R.BEACON_XP_BONUS;
+      a += collector(p) * R.COLLECTOR_MAX_XP;
+      const combat = R.COMBAT_TOOL_SKILLS.includes(skill);
+      if (combat) for (const bucket of ["glyphs", "tablets"]) for (const id of Object.keys(p.unlocks && p.unlocks[bucket] || {})) {
+        if (p.unlocks[bucket][id]) a += ((itemsById[id] && itemsById[id].tier || 0) + 1) * R.MILESTONE_COMBAT_XP_PER_TIER;
+      }
+      const t = talents(p);
+      let pct = t.globalXpPct || 0;
+      pct += combat ? t.combatXpPct || 0 : skill === "slay" ? t.slayXpPct || 0 : skill === "delve" ? t.delveXpPct || 0 : skill === "fortify" ? t.fortifyXpPct || 0 : t.skillingXpPct || 0;
+      return a + pct / 100;
+    }
+    function levelRequired(nodeId, activityId) {
+      const n = nodesById && nodesById[nodeId];
+      const a = n && (n.activities || []).find((x) => x.activityId === activityId);
+      return a ? a.levelRequired || 1 : null;
+    }
+    function baseXp(skill, activityId) {
+      const s = activitiesData && activitiesData[skill];
+      const a = s && (s.activities || []).find((x) => x.id === activityId);
+      return a ? a.successXP : null;
+    }
+    function taskRates(p, task, { haveInputs = Infinity } = {}) {
+      const skill = task.skill;
+      const req = levelRequired(task.nodeId, task.activityId) || 1;
+      const dur = durationFor(p, skill, req);
+      const succ = task.lucky ? 1 : successChance(p, skill, req);
+      const dbl = doubleOrSave(p, skill, req);
+      const gather = R.GATHER_SKILLS.includes(skill);
+      const progressPerAction = task.lucky ? gather ? 2 * (1 + dbl) : 2 : gather ? succ * (1 + dbl) : succ;
+      const remaining = Math.max(0, (task.quantity || 0) - (task.progress || 0));
+      const actions = progressPerAction > 0 ? remaining / progressPerAction : Infinity;
+      const bxp = baseXp(skill, task.activityId);
+      const mult = (1 + xpBonus(p, skill)) * (task.lucky ? R.LUCK_TASK_XP_MULT : 1);
+      let xpPerAction = bxp == null ? null : (succ * bxp + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
+      let scrapShare = 0;
+      if (!gather && task.type === "processing" && remaining > 0 && isFinite(haveInputs)) scrapShare = Math.max(0, Math.min(1, (remaining - haveInputs) / remaining));
+      if (xpPerAction != null && scrapShare > 0) xpPerAction *= 1 - scrapShare + scrapShare / R.SCRAP_XP_DIVISOR;
+      return {
+        skill,
+        req,
+        duration: dur,
+        success: succ,
+        doubleOrSave: dbl,
+        progressPerAction,
+        actions,
+        seconds: actions * dur,
+        xpPerAction,
+        xp: xpPerAction == null ? null : xpPerAction * actions,
+        xpPerHour: xpPerAction == null ? null : xpPerAction * 3600 / dur,
+        scrapShare
+      };
+    }
+    return { talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
+      activitiesData = a;
+    } };
+  }
+
   // src/core/model.js
-  function createModel({ nodes, paths, encounters, quests }) {
+  function createModel({ nodes, paths, encounters, quests, items, raidTrees, activitiesData }) {
     const geo = createGeo(nodes, paths);
     const tasks = createTaskModel(geo, encounters, quests);
+    const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
     return {
       ...geo,
       ...tasks,
+      skilling,
       optimize: (start2, slots, currentPick) => optimize(geo.dist, start2, slots, currentPick),
       routeCost: (start2, slots, order, pick) => routeCost(geo.dist, start2, slots, order, pick)
     };
   }
   async function loadModel(fetchJson) {
-    const [nodes, paths, mobs, quests] = await Promise.all([
+    const [nodes, paths, mobs, quests, items, raidTrees] = await Promise.all([
       fetchJson("/shared/data/nodes.json"),
       fetchJson("/shared/data/paths.json"),
       fetchJson("/shared/data/mobs.json"),
-      fetchJson("/shared/data/quests.json")
+      fetchJson("/shared/data/quests.json"),
+      fetchJson("/shared/data/items.json"),
+      fetchJson("/shared/data/raid-trees.json")
     ]);
     return createModel({
       nodes: nodes.nodes || nodes,
       paths,
       encounters: mobs.encounters || [],
-      quests: quests.quests || []
+      quests: quests.quests || [],
+      items: items.items || items,
+      raidTrees
     });
   }
 
@@ -770,7 +1110,7 @@
     for (const k of Object.keys(v)) if (!PRIVATE_KEYS.test(k)) out[k] = scrub(v[k], depth + 1);
     return out;
   }
-  async function exportData({ conn, version, status, doc }) {
+  async function exportData({ conn, version, status, doc, telemetry }) {
     status("Collecting your data\u2026");
     let custom = null;
     try {
@@ -784,7 +1124,9 @@
       gameInit: scrub(conn.samples.game_init, 0),
       customState: custom,
       latest: { currentTask: S.currentTask, taskQueue: S.taskQueue, slayTask: S.slayTask, quests: S.quests, scrolls: S.scrolls },
-      messageExamples: Object.fromEntries(Object.entries(conn.samples).filter(([k]) => k !== "game_init"))
+      messageExamples: Object.fromEntries(Object.entries(conn.samples).filter(([k]) => k !== "game_init")),
+      predictionCheck: telemetry ? telemetry.summary() : null,
+      recorded: telemetry ? await telemetry.exportAll().catch(() => null) : null
     };
     const blob = new Blob([JSON.stringify(out)], { type: "application/json" });
     const a = doc.createElement("a");
@@ -838,7 +1180,7 @@
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel, version, onExport }) {
+  function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -877,6 +1219,20 @@
       }
       if (cfg.lastClientBuild === S.clientBuild) return "";
       return `<div class="notice">The game was updated (build ${esc(String(S.clientBuild).split(":")[0])}). Route maths uses the game's own map data, so it should still be right \u2014 if anything looks off, report it. <button class="sm ack">OK</button></div>`;
+    }
+    function dataHtml() {
+      if (!telemetry) return "";
+      const s = telemetry.summary();
+      const parts = [`Recorded: ${s.counts.actions.toLocaleString()} actions \xB7 ${s.counts.results.toLocaleString()} results \xB7 ${s.counts.rows.toLocaleString()} new rows`];
+      if (s.duration) parts.push(`Action time prediction: avg error ${s.duration.avgErr} (max ${s.duration.maxErr}, ${s.duration.n} checked)`);
+      if (s.success) parts.push(`Success chance: predicted ${s.success.predicted} \xB7 actual ${s.success.actual} (${s.success.n})`);
+      if (s.xp) parts.push(`XP per success: predicted ${s.xp.predicted} \xB7 actual ${s.xp.actual} (${s.xp.n})`);
+      if (!s.duration && conn.state.initialized) parts.push("Prediction checks start with your next skilling action.");
+      return `<div class="help data" title="Stored in this browser only. Used to check the planner's maths against your game.">` + parts.map(esc).join("<br>") + "</div>";
+    }
+    function refreshData() {
+      const el = root && root.querySelector(".data");
+      if (el) el.outerHTML = dataHtml();
     }
     async function render(force) {
       if (!root || cfg.collapsed && !force) return;
@@ -930,6 +1286,7 @@
       <div class="btns"><button class="chk" ${running ? "disabled" : ""} title="Work out the best route without changing anything">Check</button><button class="go run">${running ? "Stop" : "Run"}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
       <div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div>
       <div class="st ${statusErr ? "err" : ""}">${esc(statusMsg)}</div><div class="plan">${planHtml(viewPlan)}</div>
+      ${dataHtml()}
       <div class="help">\u25CF = picked now \xB7 green = planned \xB7 click an option to \u{1F512} it \xB7 \u{1F4CC} keeps a row in place \xB7 faded = not allowed by your settings</div>`;
       const rerender = () => {
         cfg.save();
@@ -1016,11 +1373,208 @@
       for (const ev of ["keydown", "keyup", "wheel", "pointerdown", "mousedown", "click"]) p.addEventListener(ev, (e) => e.stopPropagation());
       render();
     }
-    return { mount, render, scheduleRender, status };
+    return { mount, render, scheduleRender, status, refreshData };
+  }
+
+  // src/app/store.js
+  var DB_NAME = "swPlanner";
+  var DB_VERSION = 1;
+  var STORES = ["actions", "results", "rows", "weights"];
+  function openStore(idb) {
+    let dbp = null;
+    const db = () => dbp || (dbp = new Promise((resolve, reject) => {
+      const req = idb.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        for (const s of STORES) if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s, { autoIncrement: true });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    }));
+    const tx = async (store, mode, fn) => {
+      const d = await db();
+      return new Promise((resolve, reject) => {
+        const t = d.transaction(store, mode);
+        const s = t.objectStore(store);
+        const out = fn(s);
+        t.oncomplete = () => resolve(out && out.result !== void 0 ? out.result : out);
+        t.onerror = () => reject(t.error);
+      });
+    };
+    return {
+      add: (store, rec) => tx(store, "readwrite", (s) => s.add(rec)),
+      put: (store, rec, key) => tx(store, "readwrite", (s) => s.put(rec, key)),
+      count: (store) => tx(store, "readonly", (s) => s.count()),
+      all: (store) => tx(store, "readonly", (s) => s.getAll()),
+      clear: (store) => tx(store, "readwrite", (s) => s.clear())
+    };
+  }
+
+  // src/app/telemetry.js
+  function hash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+  function createTelemetry({ conn, store, getModel, peekModel }) {
+    const S = conn.state;
+    const stats = {
+      actions: 0,
+      results: 0,
+      rows: 0,
+      // prediction checks (this session + loaded history)
+      durN: 0,
+      durAbsErr: 0,
+      durMaxErr: 0,
+      durMisses: [],
+      succN: 0,
+      succPred: 0,
+      succActual: 0,
+      xpN: 0,
+      xpPred: 0,
+      xpActual: 0
+    };
+    let pendingPrediction = null;
+    let prevSigs = null;
+    let weightsKey = null;
+    function playerSnapshot() {
+      return S.player || {};
+    }
+    function predictFor(skill, activityId) {
+      const m = peekModel();
+      const t = S.currentTask;
+      if (!m || !m.skilling || !t || t.skill !== skill || t.activityId !== activityId) return null;
+      const p = playerSnapshot();
+      const req = m.skilling.levelRequired(t.nodeId, activityId) || 1;
+      return {
+        duration: m.skilling.durationFor(p, skill, req),
+        success: t.lucky ? 1 : m.skilling.successChance(p, skill, req),
+        xpBase: m.skilling.baseXp(skill, activityId),
+        xpMult: 1 + m.skilling.xpBonus(p, skill),
+        lucky: !!t.lucky,
+        level: p.skills && p.skills[skill] && p.skills[skill].level || 1
+      };
+    }
+    function noteDuration(start2) {
+      if (!start2 || !start2.skill || !(start2.duration > 0)) return;
+      const pred = predictFor(start2.skill, start2.activityId);
+      pendingPrediction = pred ? { skill: start2.skill, activityId: start2.activityId, ...pred } : null;
+      const rec = { t: Date.now(), skill: start2.skill, activityId: start2.activityId, nodeId: S.currentTask && S.currentTask.nodeId, duration: start2.duration, predicted: pred ? pred.duration : null, level: pred ? pred.level : null };
+      stats.actions++;
+      if (pred) {
+        const err = Math.abs(pred.duration - start2.duration) / start2.duration;
+        stats.durN++;
+        stats.durAbsErr += err;
+        stats.durMaxErr = Math.max(stats.durMaxErr, err);
+        if (err > 5e-3 && stats.durMisses.length < 20) stats.durMisses.push(rec);
+      }
+      store.add("actions", rec).catch(() => {
+      });
+    }
+    function noteResults(results) {
+      for (const r of results || []) {
+        if (!r || !r.skill) continue;
+        const pred = pendingPrediction && pendingPrediction.skill === r.skill ? pendingPrediction : null;
+        const rec = { t: Date.now(), skill: r.skill, activityName: r.activityName, success: !!r.success, xp: r.xp, predSuccess: pred ? pred.success : null };
+        stats.results++;
+        if (pred) {
+          stats.succN++;
+          stats.succPred += pred.success;
+          stats.succActual += r.success ? 1 : 0;
+          if (r.success && pred.xpBase != null && typeof r.xp === "number") {
+            const predXp = pred.xpBase * pred.xpMult * (pred.lucky ? 2 : 1);
+            stats.xpN++;
+            stats.xpPred += predXp;
+            stats.xpActual += r.xp;
+            rec.predXp = predXp;
+          }
+        }
+        store.add("results", rec).catch(() => {
+        });
+      }
+    }
+    function noteRows() {
+      const q = S.taskQueue;
+      const m = peekModel();
+      if (!q || !m) return;
+      const sigs = q.filter((sl) => sl && sl.options && sl.options.length).map((sl) => m.slotSig(sl));
+      if (prevSigs) {
+        const before = new Set(prevSigs);
+        q.forEach((sl, i) => {
+          if (!sl || !sl.options || !sl.options.length) return;
+          const sig = m.slotSig(sl);
+          if (before.has(sig)) return;
+          stats.rows++;
+          store.add("rows", {
+            t: Date.now(),
+            slot: i,
+            lane: S.player.queueLane,
+            master: S.player.queueMaster,
+            weightsKey,
+            options: sl.options.map((o) => {
+              const t = o.task || {};
+              return o.kind === "slay" ? { kind: "slay", taskId: t.taskId, killTarget: t.killTarget, lucky: !!t.lucky } : { kind: o.kind, skill: t.skill, activityId: t.activityId, tier: t.tier, nodeId: t.nodeId, quantity: t.quantity, lucky: !!t.lucky };
+            })
+          }).catch(() => {
+          });
+        });
+      }
+      prevSigs = sigs;
+    }
+    function noteWeights(cs) {
+      if (!cs || !cs.weights) return;
+      const s = JSON.stringify(cs.weights);
+      const k = hash(s);
+      if (k === weightsKey) return;
+      weightsKey = k;
+      store.put("weights", { t: Date.now(), weights: cs.weights }, k).catch(() => {
+      });
+    }
+    conn.onMessage((type, d) => {
+      if (type === "action") {
+        noteResults(d.results);
+        if (d.start) noteDuration(d.start);
+      } else if (type === "action_start") noteDuration(d);
+      else if (type === "action_result") noteResults([d]);
+      else if (type === "queue_update" || type === "state_update" && d.taskQueue) noteRows();
+      else if (type === "custom_state") {
+        noteWeights(d);
+        const m = peekModel();
+        if (m && m.skilling && d.activitiesData) m.skilling.setActivitiesData(d.activitiesData);
+      } else if (type === "game_init") {
+        prevSigs = null;
+        getModel().then(() => noteRows()).catch(() => {
+        });
+      }
+    });
+    async function loadCounts() {
+      try {
+        stats.actions = await store.count("actions");
+        stats.results = await store.count("results");
+        stats.rows = await store.count("rows");
+      } catch (e) {
+      }
+    }
+    function summary() {
+      const pct = (v) => (v * 100).toFixed(v < 0.01 ? 2 : 1) + "%";
+      return {
+        counts: { actions: stats.actions, results: stats.results, rows: stats.rows },
+        duration: stats.durN ? { n: stats.durN, avgErr: pct(stats.durAbsErr / stats.durN), maxErr: pct(stats.durMaxErr), misses: stats.durMisses } : null,
+        success: stats.succN ? { n: stats.succN, predicted: pct(stats.succPred / stats.succN), actual: pct(stats.succActual / stats.succN) } : null,
+        xp: stats.xpN ? { n: stats.xpN, predicted: (stats.xpPred / stats.xpN).toFixed(2), actual: (stats.xpActual / stats.xpN).toFixed(2) } : null
+      };
+    }
+    async function exportAll() {
+      const [actions, results, rows, weights] = await Promise.all(["actions", "results", "rows", "weights"].map((s) => store.all(s).catch(() => [])));
+      return { actions, results, rows, weights };
+    }
+    return { loadCounts, summary, exportAll };
   }
 
   // src/main.js
-  var VERSION = true ? "0.4.0" : "dev";
+  var VERSION = true ? "0.5.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -1031,7 +1585,12 @@
     });
     const getModel = () => {
       if (model) return Promise.resolve(model);
-      if (!modelPromise) modelPromise = loadModel(fetchJson).then((m) => model = m).catch((e) => {
+      if (!modelPromise) modelPromise = loadModel(fetchJson).then((m) => {
+        model = m;
+        const cs = conn.state.customState;
+        if (cs && cs.activitiesData) m.skilling.setActivitiesData(cs.activitiesData);
+        return m;
+      }).catch((e) => {
         modelPromise = null;
         throw e;
       });
@@ -1039,6 +1598,9 @@
     };
     let panel = null;
     const status = (msg, err) => panel && panel.status(msg, err);
+    const store = openStore(win.indexedDB);
+    const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
+    telemetry.loadCounts();
     const planner = createRoutePlanner({ conn, cfg, getModel, status });
     panel = createPanel({
       doc,
@@ -1049,9 +1611,25 @@
       getModel,
       peekModel: () => model,
       version: VERSION,
-      onExport: () => exportData({ conn, version: VERSION, status, doc })
+      telemetry,
+      onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry })
+    });
+    let customTimer = null;
+    const refreshCustom = () => {
+      conn.refreshCustomState().catch(() => {
+      });
+    };
+    conn.onMessage((type) => {
+      if (type !== "game_init") return;
+      getModel().catch(() => {
+      });
+      win.setTimeout(refreshCustom, 3e3);
+      if (!customTimer) customTimer = win.setInterval(refreshCustom, 15 * 60 * 1e3);
     });
     conn.onChange(() => panel.scheduleRender());
+    conn.onMessage((type) => {
+      if (type === "action" || type === "action_start" || type === "action_result") win.setTimeout(() => panel.refreshData(), 0);
+    });
     win.setInterval(() => {
       if (!conn.state.initialized || !model) return;
       const live = new Set(planner.filledSlots().map((s) => model.slotSig(s)));
@@ -1067,7 +1645,7 @@
       }
       if (dirty) cfg.save();
     }, 3e4);
-    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan) };
+    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, model: () => model };
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => panel.mount());
     else panel.mount();
   })(window, document);

@@ -1,6 +1,10 @@
 // Watches the game's own WebSocket (read-only) and sends the game's normal requests (write).
 // Must be installed before the game opens its socket, hence @run-at document-start.
 
+const PLAYER_FIELDS = ['skills', 'bank', 'inventory', 'unlocks', 'pets', 'capes', 'raidTrees', 'collections', 'collectionsCount', 'collectionsTotal',
+  'equipmentLoadouts', 'equippedLoadout', 'activePotions', 'autoEatSettings', 'disabledFoods', 'combatPotionUse', 'relicToggles', 'priorityToolOrder',
+  'rerollCredits', 'queueLane', 'queueMaster', 'queueSlots', 'dropCounts', 'position', 'currentNodeId'];
+
 const SKIP_SAMPLE = /chat|friend|clan|peer|player_(moved|state|joined|left|gone|appearance)|players_initial|other_|pvp|whisper|mod_|population|online|rich_presence/i;
 
 export function createConnection(win) {
@@ -8,7 +12,9 @@ export function createConnection(win) {
     ws: null, initialized: false, clientBuild: null,
     currentTask: null, slayTask: null, taskQueue: null, quests: null, scrolls: {},
     customState: null, version: 0,
+    player: {}, // levels, unlocks, pets, capes, trees, collection counts, bank, inventory
   };
+  const rawListeners = new Set();
   const listeners = new Set();
   const waiters = new Set();
   const samples = {}; // latest example of each message type (debug / export)
@@ -19,19 +25,37 @@ export function createConnection(win) {
     for (const fn of listeners) { try { fn(type); } catch (e) { console.warn('[Planner]', e); } }
   }
 
+  function applyPlayerDelta(d) {
+    const p = state.player;
+    if (d.skills) p.skills = d.skills;
+    if (d.skillsDelta) {
+      p.skills = p.skills || {};
+      for (const k in d.skillsDelta) {
+        const cur = p.skills[k] || (p.skills[k] = { xp: 0, level: 1 });
+        if (d.skillsDelta[k].xp !== undefined) cur.xp = d.skillsDelta[k].xp;
+        if (d.skillsDelta[k].level !== undefined) cur.level = d.skillsDelta[k].level;
+      }
+    }
+    for (const k of ['unlocks', 'collections', 'collectionsCount', 'collectionsTotal', 'inventory', 'pets', 'capes', 'raidTrees', 'activePotions']) if (d[k] !== undefined) p[k] = d[k];
+    if (d.inventoryDelta && p.inventory) for (const i in d.inventoryDelta) p.inventory[parseInt(i, 10)] = d.inventoryDelta[i];
+  }
+
   function handle(type, d) {
     d = d || {};
     switch (type) {
       case 'game_init':
         state.currentTask = d.currentTask || null; state.taskQueue = d.taskQueue || null; state.slayTask = d.slayTask || null;
         state.quests = d.quests || { active: {}, completed: [] }; state.scrolls = d.scrolls || {};
-        state.clientBuild = d.clientBuild || null; state.initialized = true; break;
+        state.clientBuild = d.clientBuild || null; state.initialized = true;
+        for (const k of PLAYER_FIELDS) if (d[k] !== undefined) state.player[k] = d[k];
+        break;
       case 'state_update':
         if (d.currentTask !== undefined) state.currentTask = d.currentTask;
         if (d.currentTaskProgress !== undefined && state.currentTask) state.currentTask.progress = d.currentTaskProgress;
         if (d.taskQueue !== undefined) state.taskQueue = d.taskQueue;
         if (d.quests) state.quests = d.quests;
         if (d.scrolls) state.scrolls = d.scrolls;
+        applyPlayerDelta(d);
         break;
       case 'queue_update':
         state.currentTask = d.currentTask;
@@ -61,6 +85,7 @@ export function createConnection(win) {
     if (m.type === 'batch') { for (const x of m.data || []) onPacket(x); return; }
     try { remember(m.type, m.data); } catch (e) { /* ignore */ }
     handle(m.type, m.data);
+    for (const fn of rawListeners) { try { fn(m.type, m.data || {}); } catch (e) { console.warn('[Planner]', e); } }
   }
 
   const NativeWS = win.WebSocket;
@@ -106,6 +131,8 @@ export function createConnection(win) {
   return {
     state, samples, send, waitFor, refreshCustomState,
     onChange: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+    /** Every game message (after the planner's own state is updated). fn(type, data) */
+    onMessage: fn => { rawListeners.add(fn); return () => rawListeners.delete(fn); },
     _handle: handle,
   };
 }

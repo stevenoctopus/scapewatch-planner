@@ -116,3 +116,8 @@
 - Fortress: roles feed army stats; Defense adds 1.5x shield to all lanes. Banner tier icons by minimum role level.
 - Equipment crafting is a separate action (craft_equipment) with XP = recipe xpPerCraft; whetstones need blueprints + alms level.
 - Potions are finished with potion_finish (unf + tier material); drink_potion; use_lamp; open_chest; alms_donate (gold → alms XP 1:1).
+
+## Verified against live data
+- Action duration formula reproduced a real Brew action exactly: 9.91 base − 0.09 vigor (lvl 17) − 0.0308 collector (73/2368) = 9.789172297 s.
+- XP per success: base successXP × (1 + bonus); the game shows integer XP and keeps the fraction in `xpRemainder`.
+- Scrap: processing without real inputs uses Scrap (always available, half XP, produces scrap items). Barter uses scrap coins when gold runs out (half XP).

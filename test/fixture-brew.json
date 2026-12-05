@@ -1,0 +1,11 @@
+{
+ "player": {
+  "skills": { "brew": { "level": 10, "xp": 5091 }, "vigor": { "level": 17, "xp": 12991 }, "luck": { "level": 4, "xp": 1472 }, "alms": { "level": 21, "xp": 20943 } },
+  "pets": {}, "capes": {}, "unlocks": { "relics": { "novice_lucky_protractor": true } },
+  "raidTrees": { "delve": { "allocated": ["delve_n1"] }, "fortify": { "allocated": ["fortify_n2"] } },
+  "collectionsCount": 73, "collectionsTotal": 2368
+ },
+ "currentTask": { "skill": "brew", "type": "processing", "activityId": "unf_mystic_potion", "tier": 0, "quantity": 78, "progress": 1, "nodeId": "shiverhaven_apothecary" },
+ "actionStart": { "skill": "brew", "activityId": "unf_mystic_potion", "duration": 9.789172297297297 },
+ "activitiesData": { "brew": { "type": "processing", "activities": [ { "id": "unf_mystic_potion", "tier": 0, "level": 1, "successXP": 10 } ] } }
+}
