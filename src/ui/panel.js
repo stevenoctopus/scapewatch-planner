@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, auto, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, auto, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -107,6 +107,12 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     }
     const rp = planner.rerollPolicy ? planner.rerollPolicy(m) : null;
     if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? ' (best option under ' + rp.threshold.toFixed(2) + ' h per task-hour; typical ' + rp.mean.toFixed(2) + '). A credit is worth ~' + (rp.creditHours || 0).toFixed(3) + ' h.' : ' — it needs about 30 rows of history in Value mode first (' + rp.samples + ' so far).'}</div>`;
+    const qa = questMgr ? questMgr.advise(m) : null;
+    if (qa) {
+      h += `<div class="sec">Quests <span class="help">(${qa.activeCount}/5 active)</span></div><div class="help">Quests are ranked by their rewards (XP at your best rates, items, unlocks, reroll credits) per step, since each step takes a task. ${qa.claim.length ? '<b>Ready to claim:</b> ' + qa.claim.map(c => esc(c.name)).join(', ') + '. ' : ''}${qa.start.length ? '<b>Start next:</b> ' + qa.start.map(c => esc(c.name) + ' (' + c.steps + ' steps, ' + c.hours.toFixed(1) + ' h' + (c.unlocks.length ? ', unlocks ' + esc(c.unlocks.join(', ')) : '') + ')').join('; ') + '.' : qa.activeCount >= 5 ? 'All 5 slots are in use.' : 'No other quests you can start yet.'}</div>`;
+      const nQ = qa.claim.length + qa.start.length;
+      h += `<div class="btns"><button class="go q-apply" ${nQ ? '' : 'disabled'}>${nQ ? 'Claim / start ' + nQ + ' quest' + (nQ === 1 ? '' : 's') : 'Quests are set'}</button></div>`;
+    }
     const gs = gear ? gear.suggest(m) : null;
     if (gs) {
       const nm = id => (id ? esc((m.items[id] && m.items[id].name) || id) : 'empty');
@@ -128,6 +134,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     }
     h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Re-plan the queue automatically when it changes</label>
+      <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? 'checked' : ''}>Claim finished quests and start the best new ones</label>
       <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? 'checked' : ''}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
     const lg = auto ? auto.log() : [];
     if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join('<br>') + '</div>';
@@ -265,6 +272,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     on('.run', () => go(true));
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
+    on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.gear-apply', () => { if (m) gear.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.su-apply', () => { if (m) supplies.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.lv-apply', () => { if (m) levers.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });

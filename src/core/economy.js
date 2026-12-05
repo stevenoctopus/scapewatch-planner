@@ -8,6 +8,8 @@
 //  - Other items: no use value known yet (0), except their collection-log value.
 
 const SCRAP_DIVISOR = 2;
+// Gems give combat XP when used (game constant GEM_COMBAT_XP).
+const GEM_XP = { feeble_gem: 1e3, dire_gem: 1e4, savage_gem: 25e3, fell_gem: 5e4, ancient_gem: 1e5, chaos_gem: 2e5 };
 
 export function createEconomy({ items, skilling }) {
   items = items || {};
@@ -110,6 +112,7 @@ export function createEconomy({ items, skilling }) {
       const goldH = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
       if (itemId === 'gold') v = goldH;
       else if (it && it.xpFlat) v = lampValue(itemId, it);
+      else if (GEM_XP[itemId]) v = lampValue(itemId + '_combat', { xpFlat: GEM_XP[itemId] });
       else {
         v = useValue(itemId);
         const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);

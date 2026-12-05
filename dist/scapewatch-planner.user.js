@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.13.0
+// @version      0.14.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1413,6 +1413,7 @@
 
   // src/core/economy.js
   var SCRAP_DIVISOR = 2;
+  var GEM_XP = { feeble_gem: 1e3, dire_gem: 1e4, savage_gem: 25e3, fell_gem: 5e4, ancient_gem: 1e5, chaos_gem: 2e5 };
   function createEconomy({ items, skilling }) {
     items = items || {};
     function context(ctx) {
@@ -1499,6 +1500,7 @@
         const goldH = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
         if (itemId === "gold") v = goldH;
         else if (it && it.xpFlat) v = lampValue(itemId, it);
+        else if (GEM_XP[itemId]) v = lampValue(itemId + "_combat", { xpFlat: GEM_XP[itemId] });
         else {
           v = useValue(itemId);
           const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);
@@ -1677,6 +1679,7 @@
     rerollReserve: 50,
     autoRun: false,
     autoLevers: false,
+    autoQuests: false,
     lastLeverApply: 0,
     tab: "queue",
     paceMin: 0.4,
@@ -2819,7 +2822,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false;
     const note = (msg) => {
@@ -2842,6 +2845,10 @@
             }
             lastSig = JSON.stringify(planner.filledSlots().map((s) => m.slotSig(s))) + "|" + JSON.stringify(cfg.locks) + cfg.mode;
           }
+        }
+        if (cfg.autoQuests && questMgr && !planner.isRunning()) {
+          const n = await questMgr.apply(m);
+          if (n) note("Quests: " + n + " claimed/started");
         }
         if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1e3 && !levers.isBusy()) {
           const sg = levers.suggest(m);
@@ -2869,7 +2876,7 @@
       }
     }
     function sync() {
-      const on = cfg.autoRun || cfg.autoLevers;
+      const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests;
       if (on && !timer) {
         timer = win.setInterval(tick, 2e4);
         note("Auto mode on");
@@ -3142,6 +3149,71 @@
     return { suggest, apply };
   }
 
+  // src/app/questManager.js
+  var MAX_ACTIVE = 5;
+  function createQuestManager({ conn, cfg, planner, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    function rewardHours(m, ctx, q) {
+      const p = S.player, rw = q.rewards || {};
+      let h = 0;
+      const almsBonus = 1 + Math.min(1, [25, 50, 75, 100].filter((l) => (p.skills.alms && p.skills.alms.level || 1) >= l).length * 0.25);
+      for (const [sk, xp] of Object.entries(rw.xp || {})) {
+        const left = m.valuation.xpLeft(p, sk);
+        const r = ctx.rates[sk];
+        if (r > 0) h += Math.min(xp * almsBonus, left) / r;
+      }
+      for (const it of rw.items || []) h += ctx.econ.gain(it.itemId, it.quantity || 1);
+      for (const id of rw.unlocks || []) h += m.items[id] ? ctx.econ.value(id) || 0.5 : 0.5;
+      h += (rw.rerollCredits || 0) * (ctx.o.creditHours || 0);
+      return h;
+    }
+    function advise(m) {
+      const qs = S.quests || {}, p = S.player;
+      const ctx = planner.valueContext(m);
+      if (!ctx || !m.quests || !p || !p.skills) return null;
+      const active = qs.active || {}, done = new Set(qs.completed || []);
+      const lv = (s) => p.skills[s] && p.skills[s].level || 1;
+      const claim = [];
+      for (const [id, st] of Object.entries(active)) {
+        const q = m.quests.find((x) => x.id === id);
+        if (q && (st.currentStep || 0) >= q.steps.length && !st.rewardClaimed) claim.push({ id, name: q.name });
+      }
+      const open = MAX_ACTIVE - Object.keys(active).length + claim.length;
+      const candidates = [];
+      for (const q of m.quests) {
+        if (done.has(q.id) || active[q.id]) continue;
+        if (!Object.entries(q.levelRequirements || {}).every(([s, l]) => lv(s) >= l)) continue;
+        if (!(q.questRequirements || []).every((id) => done.has(id))) continue;
+        const hrs = rewardHours(m, ctx, q);
+        candidates.push({ id: q.id, name: q.name, steps: q.steps.length, hours: hrs, perStep: hrs / Math.max(1, q.steps.length), unlocks: q.rewards && q.rewards.unlocks || [] });
+      }
+      candidates.sort((a, b) => b.perStep - a.perStep);
+      return { claim, start: candidates.slice(0, Math.max(0, open)), candidates: candidates.slice(0, 10), activeCount: Object.keys(active).length };
+    }
+    async function apply(m) {
+      const a = advise(m);
+      if (!a) return 0;
+      let n = 0;
+      for (const c of a.claim) {
+        await pace();
+        status("Claiming quest " + c.name + "\u2026");
+        conn.send("quest_claim_reward", { questId: c.id });
+        n++;
+      }
+      for (const c of a.start) {
+        await pace();
+        status("Starting quest " + c.name + "\u2026");
+        conn.send("quest_begin", { questId: c.id });
+        n++;
+      }
+      if (n) status("Quests: " + a.claim.length + " claimed, " + a.start.length + " started.");
+      return n;
+    }
+    return { advise, apply };
+  }
+
   // src/app/exportData.js
   var PRIVATE_KEYS = /token|email|password|session|auth|ip$|^ip|friends|muted|blocked|otherPlayers|chat|clan(Members|Chat)|steamId|discord/i;
   function scrub(v, depth) {
@@ -3227,7 +3299,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, auto, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, auto, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -3331,6 +3403,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const rp = planner.rerollPolicy ? planner.rerollPolicy(m) : null;
       if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
+      const qa = questMgr ? questMgr.advise(m) : null;
+      if (qa) {
+        h += `<div class="sec">Quests <span class="help">(${qa.activeCount}/5 active)</span></div><div class="help">Quests are ranked by their rewards (XP at your best rates, items, unlocks, reroll credits) per step, since each step takes a task. ${qa.claim.length ? "<b>Ready to claim:</b> " + qa.claim.map((c) => esc(c.name)).join(", ") + ". " : ""}${qa.start.length ? "<b>Start next:</b> " + qa.start.map((c) => esc(c.name) + " (" + c.steps + " steps, " + c.hours.toFixed(1) + " h" + (c.unlocks.length ? ", unlocks " + esc(c.unlocks.join(", ")) : "") + ")").join("; ") + "." : qa.activeCount >= 5 ? "All 5 slots are in use." : "No other quests you can start yet."}</div>`;
+        const nQ = qa.claim.length + qa.start.length;
+        h += `<div class="btns"><button class="go q-apply" ${nQ ? "" : "disabled"}>${nQ ? "Claim / start " + nQ + " quest" + (nQ === 1 ? "" : "s") : "Quests are set"}</button></div>`;
+      }
       const gs = gear ? gear.suggest(m) : null;
       if (gs) {
         const nm = (id) => id ? esc(m.items[id] && m.items[id].name || id) : "empty";
@@ -3352,6 +3430,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
+      <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? "checked" : ""}>Claim finished quests and start the best new ones</label>
       <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
       const lg = auto ? auto.log() : [];
       if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join("<br>") + "</div>";
@@ -3518,6 +3597,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rerender();
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".q-apply", () => {
+        if (m) questMgr.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+      });
       on(".gear-apply", () => {
         if (m) gear.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
       });
@@ -3838,7 +3920,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.13.0" : "dev";
+  var VERSION = true ? "0.14.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -3870,7 +3952,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
     const supplies = createSupplies({ conn, cfg, planner, status });
     const gear = createGearApp({ conn, cfg, planner, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, getModel, status });
+    const questMgr = createQuestManager({ conn, cfg, planner, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status });
     panel = createPanel({
       doc,
       win,
@@ -3880,6 +3963,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       levers,
       supplies,
       gear,
+      questMgr,
       auto,
       getModel,
       peekModel: () => model,

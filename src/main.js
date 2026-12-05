@@ -9,6 +9,7 @@ import { createAutoMode } from './app/autoMode.js';
 import { createKnowledge } from './app/knowledge.js';
 import { createSupplies } from './app/supplies.js';
 import { createGearApp } from './app/gearApp.js';
+import { createQuestManager } from './app/questManager.js';
 import { exportData } from './app/exportData.js';
 import { createPanel } from './ui/panel.js';
 import { openStore } from './app/store.js';
@@ -47,9 +48,10 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
   const supplies = createSupplies({ conn, cfg, planner, status });
   const gear = createGearApp({ conn, cfg, planner, status });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, getModel, status });
+  const questMgr = createQuestManager({ conn, cfg, planner, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status });
   panel = createPanel({
-    doc, win, conn, cfg, planner, levers, supplies, gear, auto, getModel, peekModel: () => model, version: VERSION,
+    doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry, knowledge }),
   });
