@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.8.0
+// @version      0.9.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1221,6 +1221,11 @@
           const food = combat.foods(p)[0];
           const eaten = f.foodPerKill * kills * (1 - saver(p, "food"));
           if (food && eaten > 0) add("Food eaten (" + Math.round(eaten) + " " + food.itemId + ")", -eaten * E.value(food.itemId));
+          const pots = Object.values(p.activePotions || {}).flat().filter((x) => x && x.potionId);
+          if (pots.length && (!p.combatPotionUse || p.combatPotionUse.combat !== false)) {
+            const doses = kills / 10;
+            add("Potions used (estimate)", -pots.reduce((sum, x) => sum + doses * E.value(x.potionId), 0));
+          }
           const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
           if (lo.ammo) {
             const shots = f.ttk / Math.max(0.5, f.player.interval) * kills;
@@ -1258,6 +1263,7 @@
         }
         const pet = p.pets && p.pets[t.skill];
         if (!(pet && pet.normal >= 1) && o.hoursLeft && o.hoursLeft[t.skill]) add("Pet chance", r.xp / 1e7 * 25e-4 * o.hoursLeft[t.skill]);
+        if (o.hoursLeft && o.hoursLeft[t.skill]) add("Tool drop chance (estimate)", r.xp / 1e6 * 0.01 * o.hoursLeft[t.skill]);
         extra = { scrapShare: r.scrapShare };
       }
       add("XP", xpHours(p, rates, xp, o.goal));
@@ -1288,8 +1294,8 @@
       }
       return best;
     }
-    function hoursToMax(p, activitiesData, goal, overhead, goldPerHour) {
-      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0);
+    function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
+      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
       if (hCache.key === key) return hCache.val;
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
@@ -1320,6 +1326,8 @@
           }
           per[s] = hrs * oh;
         } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+        if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
+        if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / guesses.fortifyXpPerHourGuess;
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
         if (isFinite(per[s])) h += per[s];
       }
@@ -1360,6 +1368,10 @@
         }
       }
       const cache = {};
+      const owned = (id) => {
+        const u = ctx.p.unlocks || {};
+        return Object.values(u).some((b) => b && typeof b === "object" && b[id]);
+      };
       const lvl = (s) => ctx.p.skills && ctx.p.skills[s] && ctx.p.skills[s].level || 1;
       function useValue(itemId, depth = 0) {
         let best = 0;
@@ -1409,9 +1421,17 @@
         if (itemId in cache) return cache[itemId];
         let v = 0;
         const it = items[itemId];
-        if (itemId === "gold") v = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
+        const goldH = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
+        if (itemId === "gold") v = goldH;
         else if (it && it.xpFlat) v = lampValue(itemId, it);
-        else v = useValue(itemId);
+        else {
+          v = useValue(itemId);
+          const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);
+          if (pm && items["unf_" + pm[1] + "_potion"]) v = Math.max(v, useValue("unf_" + pm[1] + "_potion") + (ctx.goldPerHour ? 0 : 0) + 1e-3 * (+pm[2] + 1));
+          if (it && it.type === "unlock" && !owned(itemId)) v = Math.max(v, (ctx.unlockShare || 2e-3) * (ctx.totalHoursLeft || 0));
+          else if (it && it.type === "equipment" && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
+          if (it && it.value) v = Math.max(v, it.value * (ctx.sellFactor != null ? ctx.sellFactor : 0.5) * goldH);
+        }
         cache[itemId] = v;
         return v;
       }
@@ -1494,9 +1514,19 @@
     leverLocks: {},
     innerLocks: {},
     questValue: 0.1,
-    goldPerHourGuess: 300,
+    goldPerHourGuess: 1e3,
     horizonHours: 100,
     creditHours: 0.01,
+    unlockShare: 2e-3,
+    gearUpgradeHours: 1,
+    sellFactor: 0.5,
+    delveXpPerHourGuess: 3e3,
+    fortifyXpPerHourGuess: 3e3,
+    goldSplitGuess: { plunder: 0.6, bard: 0.4 },
+    allowRerolls: true,
+    rerollMargin: 0.05,
+    maxRerolls: 3,
+    rerollReserve: 50,
     autoRun: false,
     autoLevers: false,
     lastLeverApply: 0,
@@ -1649,8 +1679,35 @@
       const have = (id) => V.have(p, id);
       const collected = V.collectedOf(p);
       const almsDone = (p.skills.alms && p.skills.alms.xp || 0) >= 5e7;
-      const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: cfg.horizonHours, almsDone });
-      const hoursLeft = V.hoursToMax(p, ad, null, null, goldPerHour).per;
+      const hm = V.hoursToMax(p, ad, null, null, goldPerHour, cfg);
+      const hoursLeft = hm.per;
+      const bestTier = {};
+      for (const lo of Object.values(p.equipmentLoadouts || {})) for (const [slot, id] of Object.entries(lo || {})) {
+        const it = m.items[id];
+        if (it) bestTier[slot] = Math.max(bestTier[slot] || 0, it.tier || 0);
+      }
+      const gearUpgrade = (id) => {
+        const it = m.items[id];
+        if (!it || !it.slot) return 0;
+        const d = (it.tier || 0) - (bestTier[it.slot] || 0);
+        return d > 0 ? d * cfg.gearUpgradeHours : 0;
+      };
+      const econ = m.economy.context({
+        p,
+        ad,
+        rates,
+        goldPerHour,
+        have,
+        collected,
+        logHours: cfg.logHours,
+        recipe,
+        horizonHours: cfg.horizonHours,
+        almsDone,
+        totalHoursLeft: hm.total,
+        unlockShare: cfg.unlockShare,
+        gearUpgrade,
+        sellFactor: cfg.sellFactor
+      });
       return {
         p,
         ad,
@@ -1782,6 +1839,49 @@
       }
       return steps;
     }
+    function rerollCandidates(m, rows) {
+      if (cfg.mode !== "value" || !cfg.allowRerolls) return [];
+      if (!valueOptions(m, rows)) return [];
+      const credits = S.customState && S.customState.rerollCredits || S.player.rerollCredits || 0;
+      const best = rows.map((r) => Math.max(...r.allowed.map((o) => o.value ? o.value.hours : -Infinity)));
+      const ok = best.filter(isFinite);
+      if (ok.length < 2) return [];
+      const typical = ok.reduce((a, b) => a + b, 0) / ok.length;
+      const cost = 5 * (cfg.creditHours || 0);
+      const out = [];
+      rows.forEach((r, i) => {
+        if (r.user || r.pinned || r.chainOpts || r.opts.some((o) => o.quests.length || o.scrolls.length)) return;
+        const b = isFinite(best[i]) ? best[i] : -Infinity;
+        if (typical - b > cost + cfg.rerollMargin) out.push({ index: i, best: b, typical });
+      });
+      out.sort((a, b) => a.best - b.best);
+      const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((credits - cfg.rerollReserve) / 10)));
+      return out.slice(0, allowedN);
+    }
+    async function doRerolls(m) {
+      const rows = analyse(m);
+      const cands = rerollCandidates(m, rows);
+      let n = 0;
+      for (const c of cands) {
+        if (run.stop) break;
+        const sig = rows[c.index].sig;
+        const idx = filledSlots().map((sl) => m.slotSig(sl)).indexOf(sig);
+        if (idx < 0) continue;
+        await pace();
+        status("Rerolling row " + (idx + 2) + " (best option " + c.best.toFixed(2) + " h vs typical " + c.typical.toFixed(2) + " h)\u2026");
+        conn.send("task_queue_reroll", { slotIndex: idx });
+        try {
+          await conn.waitFor(() => {
+            const q = S.taskQueue || [];
+            return q[idx] && m.slotSig(q[idx]) !== sig;
+          }, 5e3);
+          n++;
+        } catch (e) {
+          break;
+        }
+      }
+      return n;
+    }
     async function execute(doApply, onPlan) {
       if (run.active) {
         run.stop = true;
@@ -1792,12 +1892,19 @@
       try {
         if (!S.initialized) throw new Error("No game data yet. Reload the game page with the script enabled.");
         const m = await getModel();
+        let rerolled = 0;
+        if (doApply) rerolled = await doRerolls(m);
+        else {
+          const rc = rerollCandidates(m, analyse(m));
+          if (rc.length) status("Would reroll row " + rc.map((c) => c.index + 2).join(", ") + ".");
+        }
         for (let tries = 0; ; tries++) {
           const plan = buildPlan(m);
           onPlan(plan);
           if (plan.error) throw new Error(plan.error);
           if (!doApply) {
-            status("Check only: nothing was changed.");
+            const rc = rerollCandidates(m, analyse(m));
+            status("Check only: nothing was changed." + (rc.length ? " Run would reroll row " + rc.map((c) => c.index + 2).join(", ") + "." : ""));
             break;
           }
           if (plan.same || plan.currentValid && plan.cost >= plan.currentCost - 0.5) {
@@ -1807,7 +1914,7 @@
           try {
             const n = await applyPlan(m, plan);
             await sleep(400);
-            status("Done: " + n + " change" + (n === 1 ? "" : "s") + ". " + (plan.mode === "value" ? "Walk " + (plan.walkNow / plan.speed / 60).toFixed(1) + " \u2192 " + (plan.walk / plan.speed / 60).toFixed(1) + " min, value " + plan.valueHoursNow.toFixed(2) + " \u2192 " + plan.valueHours.toFixed(2) + " h." : "Route " + Math.round(plan.currentCost).toLocaleString() + " \u2192 " + Math.round(plan.cost).toLocaleString() + "."));
+            status("Done: " + (rerolled ? rerolled + " reroll" + (rerolled === 1 ? "" : "s") + ", " : "") + n + " change" + (n === 1 ? "" : "s") + ". " + (plan.mode === "value" ? "Walk " + (plan.walkNow / plan.speed / 60).toFixed(1) + " \u2192 " + (plan.walk / plan.speed / 60).toFixed(1) + " min, value " + plan.valueHoursNow.toFixed(2) + " \u2192 " + plan.valueHours.toFixed(2) + " h." : "Route " + Math.round(plan.currentCost).toLocaleString() + " \u2192 " + Math.round(plan.cost).toLocaleString() + "."));
             break;
           } catch (e) {
             if (e.message === "CHANGED" && tries < 2) {
@@ -1825,7 +1932,7 @@
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, valueContext, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -2052,15 +2159,16 @@
       }
       const goldMeasured = knowledge && knowledge.goldPerHour();
       const goldPerHour = goldMeasured || cfg.goldPerHourGuess;
-      const h0 = m.valuation.hoursToMax(p, ad, null, overhead, goldPerHour);
+      const h0 = m.valuation.hoursToMax(p, ad, null, overhead, goldPerHour, cfg);
       const h = { total: h0.total, per: { ...h0.per } };
       let goldSplit = null;
-      if (goldMeasured && isFinite(h.per.alms) && h.per.alms > 0 && knowledge) {
-        const g = {};
-        for (const [id, y] of Object.entries(knowledge.data().yields)) {
+      if (isFinite(h.per.alms) && h.per.alms > 0) {
+        let g = {};
+        if (knowledge) for (const [id, y] of Object.entries(knowledge.data().yields)) {
           const sk = id.split(":")[0];
           if (y.n >= 20 && y.items.gold) g[sk] = (g[sk] || 0) + y.items.gold / y.n;
         }
+        if (!Object.keys(g).length) g = { ...cfg.goldSplitGuess };
         const tot = Object.values(g).reduce((a, b) => a + b, 0);
         if (tot > 0) {
           goldSplit = {};
@@ -2080,8 +2188,9 @@
         quests,
         luckLevel: p.skills.luck && p.skills.luck.level || 1
       });
+      const outside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== "alms" && isFinite(v)).reduce((a, [, v]) => a + v, 0);
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { ...plan, current, hours: h.per, almsHours: h0.per.alms, goldPerHour, goldMeasured: !!goldMeasured, goldSplit, totalHours: h.total, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, val: { ...plan, current, hours: h.per, almsHours: h0.per.alms, goldPerHour, goldMeasured: !!goldMeasured, splitMeasured: !!(goldSplit && knowledge && Object.values(knowledge.data().yields).some((y) => y.n >= 20 && y.items.gold)), goldSplit, totalHours: h.total, totalNow: outside + plan.now.J, totalPlan: outside + plan.plan.J, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
     }
     async function apply(m) {
@@ -2443,8 +2552,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const nChanges = sg.moves.length + sg.innerMoves.length;
         const q = sg.quests;
         h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
-        <div class="help">Estimated hours to 99 in every skill: <b>${fmt(sg.now.J)}</b> \u2192 <b>${fmt(sg.plan.J)}</b> with the plan.
-        Gold ${sg.goldMeasured ? "measured" : "<b>guessed</b>"} at ${fmt(sg.goldPerHour)}/h \u2192 Alms (1 XP per gold donated) needs <b>${isFinite(sg.almsHours) ? fmt(sg.almsHours) : "?"} h</b>${sg.goldMeasured ? "" : " (not counted in the plan until about an hour of play is measured)"}.${sg.goldSplit ? " Spread over gold skills: " + Object.entries(sg.goldSplit).map(([k, v]) => k + " " + Math.round(v * 100) + "%").join(", ") + "." : ""}
+        <div class="help">Estimated hours to get every skill to 99 (incl. combat, Slay, raids, Alms): <b>${fmt(sg.totalNow)}</b> now \u2192 <b>${fmt(sg.totalPlan)}</b> with these points.
+        Gold ${sg.goldMeasured ? "measured" : "<b>guessed</b>"} at ${fmt(sg.goldPerHour)}/h \u2192 Alms (1 XP per gold donated) needs <b>${isFinite(sg.almsHours) ? fmt(sg.almsHours) : "?"} h</b>${sg.goldMeasured ? "" : " (estimate until about an hour of play is measured)"}.${sg.goldSplit ? " Counted under the skills that make gold" + (sg.splitMeasured ? "" : " (estimated split)") + ": " + Object.entries(sg.goldSplit).map(([k, v]) => k + " " + Math.round(v * 100) + "%").join(", ") + "." : ""}
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
@@ -2547,6 +2656,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         <label title="Lock the quest step you are on, plus later steps when every earlier step is also in your queue (kept in step order)"><input type="checkbox" data-k="lockQuests" ${cfg.lockQuests ? "checked" : ""}>Lock quest steps</label>
         <label title="Distance: shortest walk. Value: also weighs how much XP / progress each option gives vs. the time it takes.">Pick by <select data-s="mode"><option value="distance" ${cfg.mode !== "value" ? "selected" : ""}>Distance</option><option value="value" ${cfg.mode === "value" ? "selected" : ""}>Value</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" ${cfg.lockScrolls ? "checked" : ""}>Lock treasure scrolls</label>
+        <label title="In Value mode, Run rerolls rows whose best option is worth much less than your other rows (keeps ${cfg.rerollReserve} credits; never rows with locks, pins or quest/scroll steps)"><input type="checkbox" data-k="allowRerolls" ${cfg.allowRerolls ? "checked" : ""}>Reroll weak rows</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="${cfg.paceMin}">\u2013<input type="number" step="0.1" min="0" data-n="paceMax" value="${cfg.paceMax}"> s</div>
       </div>` + rowsHtml + `
       <div class="btns"><button class="chk" ${running ? "disabled" : ""} title="Work out the best route without changing anything">Check</button><button class="go run">${running ? "Stop" : "Run"}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
@@ -2921,7 +3031,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.8.0" : "dev";
+  var VERSION = true ? "0.9.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

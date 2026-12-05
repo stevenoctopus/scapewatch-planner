@@ -90,6 +90,12 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         const food = combat.foods(p)[0];
         const eaten = f.foodPerKill * kills * (1 - saver(p, 'food'));
         if (food && eaten > 0) add('Food eaten (' + Math.round(eaten) + ' ' + food.itemId + ')', -eaten * E.value(food.itemId));
+        // Potions: estimate one dose of each active combat potion per 10 kills, worth what it took to brew.
+        const pots = Object.values(p.activePotions || {}).flat().filter(x => x && x.potionId);
+        if (pots.length && (!p.combatPotionUse || p.combatPotionUse.combat !== false)) {
+          const doses = kills / 10;
+          add('Potions used (estimate)', -pots.reduce((sum, x) => sum + doses * E.value(x.potionId), 0));
+        }
         const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
         if (lo.ammo) {
           const shots = f.ttk / Math.max(0.5, f.player.interval) * kills;
@@ -128,6 +134,8 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
       // Pet chance (xp / 10M per action) — a pet adds XP in that skill for the rest of the way.
       const pet = p.pets && p.pets[t.skill];
       if (!(pet && pet.normal >= 1) && o.hoursLeft && o.hoursLeft[t.skill]) add('Pet chance', (r.xp / 1e7) * 0.0025 * o.hoursLeft[t.skill]);
+      // Lucky tool chance (xp / 1M per action); a tool adds about 0.5–2.5% XP in this skill (estimate: 1%).
+      if (o.hoursLeft && o.hoursLeft[t.skill]) add('Tool drop chance (estimate)', (r.xp / 1e6) * 0.01 * o.hoursLeft[t.skill]);
       extra = { scrapShare: r.scrapShare };
     }
     add('XP', xpHours(p, rates, xp, o.goal));
@@ -167,8 +175,8 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
    * without it, the current best rate is used for all remaining XP.
    * overhead: { skill: factor } — task time incl. walking and banking ÷ pure action time (default 1).
    */
-  function hoursToMax(p, activitiesData, goal, overhead, goldPerHour) {
-    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0);
+  function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
+    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
     if (hCache.key === key) return hCache.val;
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;
@@ -192,6 +200,9 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         }
         per[s] = hrs * oh;
       } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+      // Raid skills only level inside raids / the Fortress: estimated rates until measured.
+      if (s === 'delve' && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
+      if (s === 'fortify' && guesses && !(rates.fortify > 0)) per[s] = left / guesses.fortifyXpPerHourGuess;
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
       if (isFinite(per[s])) h += per[s];
     }

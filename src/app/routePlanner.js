@@ -119,8 +119,16 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const have = id => V.have(p, id);
     const collected = V.collectedOf(p);
     const almsDone = ((p.skills.alms && p.skills.alms.xp) || 0) >= 50e6;
-    const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: cfg.horizonHours, almsDone });
-    const hoursLeft = V.hoursToMax(p, ad, null, null, goldPerHour).per;
+    const hm = V.hoursToMax(p, ad, null, null, goldPerHour, cfg);
+    const hoursLeft = hm.per;
+    // Gear drops: worth an estimated cfg.gearUpgradeHours per tier above the best you have in that slot.
+    const bestTier = {};
+    for (const lo of Object.values(p.equipmentLoadouts || {})) for (const [slot, id] of Object.entries(lo || {})) {
+      const it = m.items[id]; if (it) bestTier[slot] = Math.max(bestTier[slot] || 0, it.tier || 0);
+    }
+    const gearUpgrade = id => { const it = m.items[id]; if (!it || !it.slot) return 0; const d = (it.tier || 0) - (bestTier[it.slot] || 0); return d > 0 ? d * cfg.gearUpgradeHours : 0; };
+    const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: cfg.horizonHours, almsDone,
+      totalHoursLeft: hm.total, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor });
     return {
       p, ad, econ, rates, speed: V.moveSpeed(p), goldMeasured: !!(knowledge && knowledge.goldPerHour()),
       o: { activitiesData: ad, econ, goldPerHour, hoursLeft, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected },
@@ -219,6 +227,48 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     return steps;
   }
 
+  /**
+   * Rows worth rerolling (value mode): the row's best allowed option is worth much less than a typical row.
+   * A typical new row is estimated as the average best value of your current rows. Rows with locks, pins or
+   * quest/scroll steps are never rerolled. Returns [{ index, best, typical }].
+   */
+  function rerollCandidates(m, rows) {
+    if (cfg.mode !== 'value' || !cfg.allowRerolls) return [];
+    if (!valueOptions(m, rows)) return [];
+    const credits = (S.customState && S.customState.rerollCredits) || S.player.rerollCredits || 0;
+    const best = rows.map(r => Math.max(...r.allowed.map(o => (o.value ? o.value.hours : -Infinity))));
+    const ok = best.filter(isFinite);
+    if (ok.length < 2) return [];
+    const typical = ok.reduce((a, b) => a + b, 0) / ok.length;
+    const cost = 5 * (cfg.creditHours || 0);
+    const out = [];
+    rows.forEach((r, i) => {
+      if (r.user || r.pinned || r.chainOpts || r.opts.some(o => o.quests.length || o.scrolls.length)) return;
+      const b = isFinite(best[i]) ? best[i] : -Infinity;
+      if (typical - b > cost + cfg.rerollMargin) out.push({ index: i, best: b, typical });
+    });
+    out.sort((a, b) => a.best - b.best);
+    const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((credits - cfg.rerollReserve) / 10)));
+    return out.slice(0, allowedN);
+  }
+
+  async function doRerolls(m) {
+    const rows = analyse(m);
+    const cands = rerollCandidates(m, rows);
+    let n = 0;
+    for (const c of cands) {
+      if (run.stop) break;
+      const sig = rows[c.index].sig;
+      const idx = filledSlots().map(sl => m.slotSig(sl)).indexOf(sig);
+      if (idx < 0) continue;
+      await pace();
+      status('Rerolling row ' + (idx + 2) + ' (best option ' + c.best.toFixed(2) + ' h vs typical ' + c.typical.toFixed(2) + ' h)…');
+      conn.send('task_queue_reroll', { slotIndex: idx });
+      try { await conn.waitFor(() => { const q = S.taskQueue || []; return q[idx] && m.slotSig(q[idx]) !== sig; }, 5000); n++; } catch (e) { break; }
+    }
+    return n;
+  }
+
   /** Check (doApply=false) or Run (doApply=true). Calls onPlan(plan) whenever a plan is made. */
   async function execute(doApply, onPlan) {
     if (run.active) { run.stop = true; return; }
@@ -226,16 +276,19 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     try {
       if (!S.initialized) throw new Error('No game data yet. Reload the game page with the script enabled.');
       const m = await getModel();
+      let rerolled = 0;
+      if (doApply) rerolled = await doRerolls(m);
+      else { const rc = rerollCandidates(m, analyse(m)); if (rc.length) status('Would reroll row ' + rc.map(c => c.index + 2).join(', ') + '.'); }
       for (let tries = 0; ; tries++) {
         const plan = buildPlan(m);
         onPlan(plan);
         if (plan.error) throw new Error(plan.error);
-        if (!doApply) { status('Check only: nothing was changed.'); break; }
+        if (!doApply) { const rc = rerollCandidates(m, analyse(m)); status('Check only: nothing was changed.' + (rc.length ? ' Run would reroll row ' + rc.map(c => c.index + 2).join(', ') + '.' : '')); break; }
         if (plan.same || (plan.currentValid && plan.cost >= plan.currentCost - 0.5)) { status(plan.mode === 'value' ? 'Already the best picks and order.' : 'Already the best route (' + Math.round(plan.currentCost).toLocaleString() + ').'); break; }
         try {
           const n = await applyPlan(m, plan);
           await sleep(400);
-          status('Done: ' + n + ' change' + (n === 1 ? '' : 's') + '. ' + (plan.mode === 'value'
+          status('Done: ' + (rerolled ? rerolled + ' reroll' + (rerolled === 1 ? '' : 's') + ', ' : '') + n + ' change' + (n === 1 ? '' : 's') + '. ' + (plan.mode === 'value'
             ? 'Walk ' + (plan.walkNow / plan.speed / 60).toFixed(1) + ' → ' + (plan.walk / plan.speed / 60).toFixed(1) + ' min, value ' + plan.valueHoursNow.toFixed(2) + ' → ' + plan.valueHours.toFixed(2) + ' h.'
             : 'Route ' + Math.round(plan.currentCost).toLocaleString() + ' → ' + Math.round(plan.cost).toLocaleString() + '.'));
           break;
@@ -251,5 +304,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     }
   }
 
-  return { analyse, valueOptions, valueContext, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }

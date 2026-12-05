@@ -31,6 +31,7 @@ export function createEconomy({ items, skilling }) {
       }
     }
     const cache = {};
+    const owned = id => { const u = ctx.p.unlocks || {}; return Object.values(u).some(b => b && typeof b === 'object' && b[id]); };
     const lvl = s => (ctx.p.skills && ctx.p.skills[s] && ctx.p.skills[s].level) || 1;
 
     function useValue(itemId, depth = 0) {
@@ -89,9 +90,19 @@ export function createEconomy({ items, skilling }) {
       if (itemId in cache) return cache[itemId];
       let v = 0;
       const it = items[itemId];
-      if (itemId === 'gold') v = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
+      const goldH = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
+      if (itemId === 'gold') v = goldH;
       else if (it && it.xpFlat) v = lampValue(itemId, it);
-      else v = useValue(itemId);
+      else {
+        v = useValue(itemId);
+        const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);
+        if (pm && items['unf_' + pm[1] + '_potion']) v = Math.max(v, useValue('unf_' + pm[1] + '_potion') + (ctx.goldPerHour ? 0 : 0) + 0.001 * (+pm[2] + 1));
+        // Estimates for items with no known use:
+        if (it && it.type === 'unlock' && !owned(itemId)) v = Math.max(v, (ctx.unlockShare || 0.002) * (ctx.totalHoursLeft || 0));
+        else if (it && it.type === 'equipment' && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
+        // Fallback: what it would sell for (lowest barter price), as gold.
+        if (it && it.value) v = Math.max(v, it.value * (ctx.sellFactor != null ? ctx.sellFactor : 0.5) * goldH);
+      }
       cache[itemId] = v;
       return v;
     }

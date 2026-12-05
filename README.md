@@ -13,8 +13,10 @@ Current features:
 - **Prediction checks** (Data tab). Records action times, success, XP and kill times in this browser and compares them with the planner's maths.
 
 - **Item economy.** Task values include every item: what a task makes (fish, bars, monster loot, rare drops, gold), what it uses (inputs, food eaten, ammo fired), XP lamps, pet chance, task credits and Vigor XP from walking. Gold is valued as Alms XP (1 per gold donated) at your measured gold income; processing inputs by the Scrap XP they save; food by its raw ingredient; extra stock beyond ~100 h of use counts for less. Recipes, items per action and gold income are learned while you play and saved in this browser.
+- **Estimates where the game gives no numbers yet** (all adjustable in settings, replaced by measured values as you play): gold income, which skills make the gold, Delve/Fortify XP per hour, potion use per kill, gear-upgrade value, unlock value, lucky-tool value, sell price of items with no other use.
+- **Rerolls** (Value mode). Run rerolls rows whose best option is worth much less than your other rows, keeping a credit reserve; never rows with locks, pins or quest/scroll steps.
 
-Still to come: rerolls, unlock and raid/Fortress timing, food and potion advice.
+Still to come: unlock and raid/Fortress timing, food and potion advice.
 
 ## Install
 
