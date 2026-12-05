@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.12.4
+// @version      0.13.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2819,7 +2819,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false;
     const note = (msg) => {
@@ -2852,6 +2852,10 @@
           if (supplies) {
             const n = await supplies.apply(m);
             if (n) note("Food/potion settings: " + n + " change(s)");
+          }
+          if (gear && !planner.isRunning()) {
+            const n = await gear.apply(m);
+            if (n) note("Combat setup: " + n + " change(s)");
           } else {
             cfg.lastLeverApply = Date.now();
             cfg.save();
@@ -2947,6 +2951,197 @@
     return { advise, apply };
   }
 
+  // src/core/gear.js
+  var SLOTS2 = ["head", "cape", "neck", "ammo", "mainhand", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"];
+  var FAMILIES = { melee: ["stab", "slash", "crush"], range: ["range", "crossbow"], magic: ["magic", "wand"] };
+  var AMMO = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
+  var famOfStyle = (s) => Object.keys(FAMILIES).find((f) => FAMILIES[f].includes(s)) || null;
+  function createGearPlanner({ items, combat }) {
+    function owned(p) {
+      const ids = /* @__PURE__ */ new Set();
+      for (const b of p.bank || []) if (b && b.qty > 0 && items[b.itemId] && items[b.itemId].slot) ids.add(b.itemId);
+      for (const lo of Object.values(p.equipmentLoadouts || {})) for (const id of Object.values(lo || {})) if (id && items[id]) ids.add(id);
+      return [...ids];
+    }
+    const fitsSlot = (it, slot) => it.slot === slot || /^ring/.test(slot) && it.slot === "ring";
+    let hpCost = 1e-7;
+    function score(p, set, lid, targets, weightOf) {
+      const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts, [lid]: set } };
+      let s = 0;
+      for (const t of targets) {
+        let best = 0;
+        for (const xpToggle of ["strength", "accuracy"]) {
+          const f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
+          if (!f || !f.safe || !f.hasAmmo || !isFinite(f.secPerKill)) continue;
+          const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill) / f.secPerKill;
+          if (v > best) best = v;
+        }
+        s += t.w * best;
+      }
+      return s;
+    }
+    function buildSet(p, lid, weapon, pool, targets, weightOf) {
+      const w = items[weapon];
+      const home = Object.values(p.equipmentLoadouts || {}).find((lo) => lo && lo.mainhand === weapon) || {};
+      const set = Object.fromEntries(SLOTS2.map((s) => [s, home[s] || null]));
+      set.mainhand = weapon;
+      const ammoType = AMMO[w.attackStyle];
+      const cand = (slot) => [null, ...pool.filter((id) => {
+        const it = items[id];
+        if (!fitsSlot(it, slot)) return false;
+        if (slot === "ammo") return ammoType && it.ammoType === ammoType;
+        if (slot === "offhand" && w.twoHanded) return false;
+        return slot !== "mainhand";
+      })];
+      for (let pass = 0; pass < 2; pass++) {
+        for (const slot of SLOTS2) {
+          if (slot === "mainhand") continue;
+          let bestId = set[slot], bestS = score(p, set, lid, targets, weightOf);
+          for (const id of cand(slot)) {
+            if (id === set[slot]) continue;
+            if (slot === "ring2" && id && id === set.ring1 && !(qtyOf(p, id) > 1)) continue;
+            const sc = score(p, { ...set, [slot]: id }, lid, targets, weightOf);
+            if (sc > bestS + 1e-12) {
+              bestS = sc;
+              bestId = id;
+            }
+          }
+          set[slot] = bestId;
+        }
+      }
+      return { set, score: score(p, set, lid, targets, weightOf) };
+    }
+    const qtyOf = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
+    function plan(p, targets, weightOf, opts = {}) {
+      hpCost = opts.hpCost || 1e-7;
+      const pool = owned(p);
+      const loadouts = {};
+      for (const fam of Object.keys(FAMILIES)) {
+        const lids = Object.keys(p.equipmentLoadouts || {}).filter((l) => l.startsWith(fam + "_")).sort();
+        if (!lids.length) continue;
+        const weapons = pool.filter((id) => items[id].slot === "mainhand" && famOfStyle(items[id].attackStyle) === fam);
+        if (!weapons.length) continue;
+        const built = weapons.map((wid) => ({ weapon: wid, ...buildSet(p, lids[0], wid, pool, targets, weightOf) })).filter((b) => b.score > 0).sort((a, b) => b.score - a.score);
+        const used = /* @__PURE__ */ new Set();
+        for (const lid of lids) {
+          const cur = p.equipmentLoadouts[lid] && p.equipmentLoadouts[lid].mainhand;
+          const b = built.find((x) => x.weapon === cur && !used.has(x.weapon));
+          if (b) {
+            loadouts[lid] = b;
+            used.add(b.weapon);
+          }
+        }
+        for (const lid of lids) {
+          if (loadouts[lid]) continue;
+          const b = built.find((x) => !used.has(x.weapon));
+          if (!b) break;
+          loadouts[lid] = b;
+          used.add(b.weapon);
+        }
+      }
+      const changes = [];
+      for (const [lid, b] of Object.entries(loadouts)) {
+        const cur = (p.equipmentLoadouts || {})[lid] || {};
+        for (const slot of SLOTS2) if ((cur[slot] || null) !== (b.set[slot] || null)) changes.push({ lid, slot, from: cur[slot] || null, to: b.set[slot] || null });
+      }
+      const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts } };
+      for (const [lid, b] of Object.entries(loadouts)) p2.equipmentLoadouts[lid] = b.set;
+      const auto = {}, autoChanges = [];
+      for (const t of targets) {
+        let best = null;
+        for (const lid of Object.keys(p2.equipmentLoadouts).filter((l) => /^(melee|range|magic)_/.test(l) && p2.equipmentLoadouts[l] && p2.equipmentLoadouts[l].mainhand)) {
+          for (const xpToggle of ["strength", "accuracy"]) {
+            const f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
+            if (!f || !f.safe || !f.hasAmmo) continue;
+            const v = Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) / f.secPerKill;
+            if (!best || v > best.v) best = { v, loadoutStyle: lid, xpToggle, secPerKill: f.secPerKill };
+          }
+        }
+        if (!best) continue;
+        auto[t.taskId] = best;
+        const cur = (p.autoLoadouts || {})[t.taskId] || {};
+        if (cur.loadoutStyle !== best.loadoutStyle || cur.xpToggle !== best.xpToggle) autoChanges.push({ taskId: t.taskId, from: cur, to: best });
+      }
+      return { loadouts, changes, auto, autoChanges };
+    }
+    return { plan };
+  }
+
+  // src/app/gearApp.js
+  function createGearApp({ conn, cfg, planner, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    let gp = null, gpModel = null, memo = { key: null, val: null };
+    function targets(m) {
+      const p = S.player, cs = S.customState || {};
+      const tiers = cs.slayData && cs.slayData.tierEncounters || {};
+      const ids = tiers[p.queueMaster || "tier1"] || Object.keys(p.autoLoadouts || {});
+      const slay = p.skills.slay && p.skills.slay.level || 1;
+      const lev = cs.weights && cs.weights.activities && cs.weights.activities.slay || {};
+      return ids.filter((id) => m.combat.encById[id] && (m.combat.encById[id].slayRequired || 1) <= slay).map((id) => ({ taskId: id, w: Math.pow(1.25, lev[id] && lev[id].weight || 0) }));
+    }
+    function suggest(m, force) {
+      const p = S.player;
+      if (!p || !p.equipmentLoadouts || !m || !m.combat) return null;
+      const ctx = planner.valueContext(m);
+      if (!ctx) return null;
+      const key = JSON.stringify([p.equipmentLoadouts, p.autoLoadouts, (p.bank || []).filter((b) => b && m.items[b.itemId] && m.items[b.itemId].slot).map((b) => b.itemId), Object.values(p.skills).map((s) => s.level), p.queueMaster, S.customState && S.customState.weights && S.customState.weights.activities && S.customState.weights.activities.slay]);
+      if (!force && memo.key === key) return memo.val;
+      if (gpModel !== m) {
+        gp = createGearPlanner({ items: m.items, combat: m.combat });
+        gpModel = m;
+      }
+      const rates = ctx.rates || {};
+      const PAIR = { strike: "heft", heft: "strike", sight: "draw", draw: "sight", focus: "surge", surge: "focus", dodge: "defend", defend: "dodge" };
+      const lv = (sk) => p.skills[sk] && p.skills[sk].level || 1;
+      const weightOf = (sk) => {
+        const xp = p.skills[sk] && p.skills[sk].xp || 0;
+        if (xp >= 5e7 || !rates[sk]) return 0;
+        const tilt = PAIR[sk] ? Math.max(0.5, Math.min(2, 1 + (lv(PAIR[sk]) - lv(sk)) / 10)) : 1;
+        return tilt / rates[sk];
+      };
+      const t = targets(m);
+      const food = m.combat.foods(p)[0];
+      const hpCost = food && ctx.econ ? Math.max(1e-7, ctx.econ.value(food.itemId) / food.heal) : 1e-7;
+      const val = t.length ? { ...gp.plan(p, t, weightOf, { hpCost }), targets: t, autoEnabled: p.autoLoadoutEnabled !== false } : null;
+      memo = { key, val };
+      return val;
+    }
+    async function apply(m) {
+      const g = suggest(m, true);
+      if (!g) return 0;
+      let n = 0;
+      const order = g.changes.slice().sort((a, b) => (a.slot === "mainhand" ? -1 : 0) - (b.slot === "mainhand" ? -1 : 0));
+      for (const c of order) {
+        await pace();
+        n++;
+        status("Gear: " + c.lid + " " + c.slot + " \u2192 " + (c.to || "empty") + "\u2026");
+        if (c.to) conn.send("equip_item", { loadoutStyle: c.lid, slot: c.slot, itemId: c.to });
+        else conn.send("unequip_item", { loadoutStyle: c.lid, slot: c.slot });
+        const lo = S.player.equipmentLoadouts[c.lid] || (S.player.equipmentLoadouts[c.lid] = {});
+        lo[c.slot] = c.to;
+      }
+      if (g.autoChanges.length && !g.autoEnabled) {
+        await pace();
+        conn.send("toggle_auto_loadout", {});
+        S.player.autoLoadoutEnabled = true;
+        n++;
+      }
+      for (const a of g.autoChanges) {
+        await pace();
+        n++;
+        status("Auto loadout: " + a.taskId + " \u2192 " + a.to.loadoutStyle + " / " + a.to.xpToggle + "\u2026");
+        conn.send("save_auto_loadout", { mobTaskId: a.taskId, loadoutStyle: a.to.loadoutStyle, xpToggle: a.to.xpToggle });
+        (S.player.autoLoadouts || (S.player.autoLoadouts = {}))[a.taskId] = { loadoutStyle: a.to.loadoutStyle, xpToggle: a.to.xpToggle };
+      }
+      memo.key = null;
+      status(n ? "Combat setup updated (" + n + " changes)." : "Combat setup already matches the plan.");
+      return n;
+    }
+    return { suggest, apply };
+  }
+
   // src/app/exportData.js
   var PRIVATE_KEYS = /token|email|password|session|auth|ip$|^ip|friends|muted|blocked|otherPlayers|chat|clan(Members|Chat)|steamId|discord/i;
   function scrub(v, depth) {
@@ -3032,7 +3227,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, auto, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, auto, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -3136,6 +3331,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const rp = planner.rerollPolicy ? planner.rerollPolicy(m) : null;
       if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
+      const gs = gear ? gear.suggest(m) : null;
+      if (gs) {
+        const nm = (id) => id ? esc(m.items[id] && m.items[id].name || id) : "empty";
+        h += '<div class="sec">Combat setup</div><div class="help">Gear is chosen from what you own for the monsters your Slay master gives you, by training value per second (XP into skills weighted by how long each still has to go; unsafe fights count as zero). Then each monster gets its best loadout and XP toggle.</div>';
+        const byL = {};
+        for (const c of gs.changes) (byL[c.lid] = byL[c.lid] || []).push(c);
+        for (const [lid, cs2] of Object.entries(byL)) h += `<details class="own"><summary><b>${esc(lid)}</b> <span class="help">${cs2.length} slot change${cs2.length === 1 ? "" : "s"}</span></summary><div class="help">${cs2.map((c) => esc(c.slot) + ": " + nm(c.from) + " \u2192 <b>" + nm(c.to) + "</b>").join("<br>")}</div></details>`;
+        if (gs.autoChanges.length) h += `<details class="own"><summary><b>Auto loadouts</b> <span class="help">${gs.autoChanges.length} monster${gs.autoChanges.length === 1 ? "" : "s"}</span></summary><div class="help">${gs.autoChanges.map((a) => esc(m.combat.encById[a.taskId] && m.combat.encById[a.taskId].name || a.taskId) + ": " + esc((a.from.loadoutStyle || "\u2014") + " / " + (a.from.xpToggle || "\u2014")) + " \u2192 <b>" + esc(a.to.loadoutStyle + " / " + a.to.xpToggle) + "</b> (" + a.to.secPerKill.toFixed(1) + " s/kill)").join("<br>")}</div></details>`;
+        const nG = gs.changes.length + gs.autoChanges.length;
+        h += `<div class="btns"><button class="go gear-apply" ${nG ? "" : "disabled"}>${nG ? "Apply " + nG + " combat change" + (nG === 1 ? "" : "s") : "Combat setup matches the plan"}</button></div>`;
+      }
       const su = supplies ? supplies.advise(m) : null;
       if (su) {
         h += '<div class="sec">Food &amp; potions</div><div class="help">';
@@ -3146,7 +3352,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
-      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep points and food/potion settings on plan (checks every 30 min)</label>`;
+      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
       const lg = auto ? auto.log() : [];
       if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join("<br>") + "</div>";
       h += priorities(m);
@@ -3312,6 +3518,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rerender();
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".gear-apply", () => {
+        if (m) gear.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+      });
       on(".su-apply", () => {
         if (m) supplies.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
       });
@@ -3629,7 +3838,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.12.4" : "dev";
+  var VERSION = true ? "0.13.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -3660,7 +3869,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
     const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
     const supplies = createSupplies({ conn, cfg, planner, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, getModel, status });
+    const gear = createGearApp({ conn, cfg, planner, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, getModel, status });
     panel = createPanel({
       doc,
       win,
@@ -3669,6 +3879,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       planner,
       levers,
       supplies,
+      gear,
       auto,
       getModel,
       peekModel: () => model,
@@ -3707,7 +3918,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (dirty) cfg.save();
     }, 3e4);
-    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, model: () => model };
+    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, model: () => model };
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => panel.mount());
     else panel.mount();
   })(window, document);

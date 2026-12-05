@@ -8,6 +8,7 @@ import { createLeverPlanner } from './app/leverPlanner.js';
 import { createAutoMode } from './app/autoMode.js';
 import { createKnowledge } from './app/knowledge.js';
 import { createSupplies } from './app/supplies.js';
+import { createGearApp } from './app/gearApp.js';
 import { exportData } from './app/exportData.js';
 import { createPanel } from './ui/panel.js';
 import { openStore } from './app/store.js';
@@ -45,9 +46,10 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
   const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
   const supplies = createSupplies({ conn, cfg, planner, status });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, getModel, status });
+  const gear = createGearApp({ conn, cfg, planner, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, getModel, status });
   panel = createPanel({
-    doc, win, conn, cfg, planner, levers, supplies, auto, getModel, peekModel: () => model, version: VERSION,
+    doc, win, conn, cfg, planner, levers, supplies, gear, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry, knowledge }),
   });
@@ -77,7 +79,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   }, 30000);
 
   // Debug handle for troubleshooting from the browser console.
-  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, model: () => model };
+  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, model: () => model };
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', () => panel.mount()); else panel.mount();
 })(window, document);

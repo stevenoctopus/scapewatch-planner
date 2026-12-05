@@ -19,6 +19,7 @@ Current features:
 - **Raids and the collection log.** Dungeon run time, Delve XP per hour, drops and log items per run from the game's raid data; monster-drop log hours; skill pets; all included in the total time and in Plan-tab suggestions for when to start raiding.
 
 - **Food & potions** (Plan tab). Checks whether combat potions pay for themselves (faster kills vs. potions used) and which foods auto-eat should use (cheapest per HP first), and applies the settings.
+- **Combat setup** (Plan tab). Builds the best gear set from what you own around each weapon for your melee/range/magic loadouts, scored against the monsters your Slay master gives you (training value per second, food cost of damage taken, unsafe fights count zero), then sets each monster's auto-loadout and XP toggle (accuracy/strength kept level with each other).
 
 Still to come: the Fortress (skilling raid) and Chaos raids are estimated, not modelled wave by wave.
 
