@@ -10,7 +10,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-  let recipes = null, loading = null, memo = { key: null, val: null };
+  let recipes = null, loading = null, memo = { key: null, val: null }, goalMemo = { key: null, val: [] };
 
   function grabObject(text, key) {
     const i = text.indexOf(key + ':{');
@@ -53,6 +53,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     const combatHours = (lv && lv.combatHours) || cfg.combatHoursGuess;
     const base = g.valuePerSec || 0;
     const out = [];
+    let checkedA = 0;
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       if (!it || !r.materials || r.requiresTrimmedCape) continue;
@@ -61,7 +62,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
       let cost = 0;
       for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0);
       let gain = 0, faster = 0;
-      if (it.slot) {
+      if (it.slot && promising(m, p, id) && ++checkedA <= 12) {
         const withIt = gear.planWith(m, [id]);
         if (withIt && base > 0 && withIt.valuePerSec > base) { faster = 1 - base / withIt.valuePerSec; gain += faster * combatHours; }
       }
@@ -80,8 +81,30 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
    * (the craft's net gain ÷ units still missing), so tasks that produce them score higher until you have enough.
    * Chains are followed one level (e.g. bars for a weapon also create demand for the ore through Smith).
    */
+  // Quick filter before the expensive gear check: the item must beat what you own for that slot on its family's
+  // attack/strength/defence stats.
+  const FAM_STATS = { melee: ['stabAttack', 'slashAttack', 'crushAttack', 'meleeStrength'], range: ['rangeAttack', 'rangeStrength'], magic: ['magicAttack', 'magicStrength'] };
+  const DEF = ['stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'magicDefense'];
+  function promising(m, p, id) {
+    const it = m.items[id];
+    const sum = x => Object.values(FAM_STATS).reduce((best, ks) => Math.max(best, ks.reduce((a, k) => a + (x[k] || 0), 0)), 0) + DEF.reduce((a, k) => a + (x[k] || 0), 0) * 0.3;
+    let bestOwned = -Infinity;
+    for (const b of p.bank || []) { const o = b && m.items[b.itemId]; if (o && o.slot === it.slot && b.qty > 0) bestOwned = Math.max(bestOwned, sum(o)); }
+    for (const lo of Object.values(p.equipmentLoadouts || {})) { const o = lo && m.items[lo[it.slot]]; if (o) bestOwned = Math.max(bestOwned, sum(o)); }
+    return sum(it) > bestOwned;
+  }
+
   function goals(m) {
     if (!recipes) return [];
+    const p = S.player;
+    const gk = p && JSON.stringify([(p.bank || []).map(b => b && b.itemId + ':' + b.qty), Object.values(p.skills || {}).map(s => s.level), p.equipmentLoadouts]);
+    if (gk && goalMemo.key === gk) return goalMemo.val;
+    const res = goalsRaw(m);
+    goalMemo = { key: gk, val: res };
+    return res;
+  }
+
+  function goalsRaw(m) {
     const p = S.player;
     const ctx = planner.valueContext(m);
     const g = gear && gear.suggest(m);
@@ -90,6 +113,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     const combatHours = (lv && lv.combatHours) || cfg.combatHoursGuess;
     const out = [];
     const slots = {};
+    let checked = 0;
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
@@ -99,6 +123,8 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
       const missing = r.materials.filter(x => qty(p, x.itemId) < (x.qty || 1)).map(x => ({ itemId: x.itemId, need: (x.qty || 1) - qty(p, x.itemId), total: x.qty || 1 }));
       if (!missing.length) continue;
       if (missing.some(x => x.itemId.endsWith('_gem') && !/^(feeble|dire)_gem$/.test(x.itemId))) continue; // far-off gems
+      if (!promising(m, p, id)) continue;
+      if (++checked > 12) break;
       const w = gear.planWith(m, [id]);
       if (!w || !(w.valuePerSec > g.valuePerSec)) continue;
       const gain = (1 - g.valuePerSec / w.valuePerSec) * combatHours;
@@ -133,8 +159,21 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
       if (!c.materials.every(x => qty(S.player, x.itemId) >= (x.qty || 1))) continue;
       await pace();
       status('Crafting ' + c.name + '…');
+      let reply = null;
+      const off = conn.onMessage((type, d) => { if (type === 'craft_result' || type === 'craft_rejected') reply = { type, d }; });
       conn.send('craft_equipment', { itemId: c.id, quantity: 1, skill: c.skill });
+      try { await conn.waitFor(() => reply, 10000, 'The game did not answer the craft.'); } finally { if (typeof off === 'function') off(); }
+      if (reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); break; }
+      // keep our copy of the bank right even if the game doesn't send a bank update
+      if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+        const bank = S.player.bank || (S.player.bank = []);
+        for (const x of c.materials) { const b = bank.find(e => e && e.itemId === x.itemId); if (b) b.qty = Math.max(0, (b.qty || 0) - (x.qty || 1)); }
+        const have = bank.find(e => e && e.itemId === c.id);
+        if (have) have.qty = (have.qty || 0) + 1; else bank.push({ itemId: c.id, qty: 1 });
+      }
+      memo.key = null; goalMemo.key = null;
       n++;
+      await sleep(800);
     }
     memo.key = null;
     if (n) status('Crafted ' + n + ' item' + (n === 1 ? '' : 's') + '.');

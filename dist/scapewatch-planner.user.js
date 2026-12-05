@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.17.0
+// @version      0.17.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -148,6 +148,11 @@
         case "bank_update":
           if (d.bank) state.player.bank = d.bank;
           if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+          break;
+        case "craft_result":
+          if (d.bank) state.player.bank = d.bank;
+          if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+          if (d.inventory) state.player.inventory = d.inventory;
           break;
         case "collection_unlocked":
           if (d.count !== void 0) state.player.collectionsCount = d.count;
@@ -3330,7 +3335,7 @@
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-    let recipes = null, loading = null, memo = { key: null, val: null };
+    let recipes = null, loading = null, memo = { key: null, val: null }, goalMemo = { key: null, val: [] };
     function grabObject(text, key) {
       const i = text.indexOf(key + ":{");
       if (i < 0) return null;
@@ -3397,6 +3402,7 @@
       const combatHours = lv && lv.combatHours || cfg.combatHoursGuess;
       const base = g.valuePerSec || 0;
       const out = [];
+      let checkedA = 0;
       for (const [id, r] of Object.entries(recipes)) {
         const it = m.items[id];
         if (!it || !r.materials || r.requiresTrimmedCape) continue;
@@ -3405,7 +3411,7 @@
         let cost = 0;
         for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0);
         let gain = 0, faster = 0;
-        if (it.slot) {
+        if (it.slot && promising(m, p, id) && ++checkedA <= 12) {
           const withIt = gear.planWith(m, [id]);
           if (withIt && base > 0 && withIt.valuePerSec > base) {
             faster = 1 - base / withIt.valuePerSec;
@@ -3421,8 +3427,32 @@
       memo = { key, val: out.slice(0, 8) };
       return memo.val;
     }
+    const FAM_STATS = { melee: ["stabAttack", "slashAttack", "crushAttack", "meleeStrength"], range: ["rangeAttack", "rangeStrength"], magic: ["magicAttack", "magicStrength"] };
+    const DEF = ["stabDefense", "slashDefense", "crushDefense", "rangeDefense", "magicDefense"];
+    function promising(m, p, id) {
+      const it = m.items[id];
+      const sum = (x) => Object.values(FAM_STATS).reduce((best, ks) => Math.max(best, ks.reduce((a, k) => a + (x[k] || 0), 0)), 0) + DEF.reduce((a, k) => a + (x[k] || 0), 0) * 0.3;
+      let bestOwned = -Infinity;
+      for (const b of p.bank || []) {
+        const o = b && m.items[b.itemId];
+        if (o && o.slot === it.slot && b.qty > 0) bestOwned = Math.max(bestOwned, sum(o));
+      }
+      for (const lo of Object.values(p.equipmentLoadouts || {})) {
+        const o = lo && m.items[lo[it.slot]];
+        if (o) bestOwned = Math.max(bestOwned, sum(o));
+      }
+      return sum(it) > bestOwned;
+    }
     function goals(m) {
       if (!recipes) return [];
+      const p = S.player;
+      const gk = p && JSON.stringify([(p.bank || []).map((b) => b && b.itemId + ":" + b.qty), Object.values(p.skills || {}).map((s) => s.level), p.equipmentLoadouts]);
+      if (gk && goalMemo.key === gk) return goalMemo.val;
+      const res = goalsRaw(m);
+      goalMemo = { key: gk, val: res };
+      return res;
+    }
+    function goalsRaw(m) {
       const p = S.player;
       const ctx = planner.valueContext(m);
       const g = gear && gear.suggest(m);
@@ -3431,6 +3461,7 @@
       const combatHours = lv && lv.combatHours || cfg.combatHoursGuess;
       const out = [];
       const slots = {};
+      let checked = 0;
       for (const [id, r] of Object.entries(recipes)) {
         const it = m.items[id];
         if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
@@ -3439,6 +3470,8 @@
         const missing = r.materials.filter((x) => qty(p, x.itemId) < (x.qty || 1)).map((x) => ({ itemId: x.itemId, need: (x.qty || 1) - qty(p, x.itemId), total: x.qty || 1 }));
         if (!missing.length) continue;
         if (missing.some((x) => x.itemId.endsWith("_gem") && !/^(feeble|dire)_gem$/.test(x.itemId))) continue;
+        if (!promising(m, p, id)) continue;
+        if (++checked > 12) break;
         const w = gear.planWith(m, [id]);
         if (!w || !(w.valuePerSec > g.valuePerSec)) continue;
         const gain = (1 - g.valuePerSec / w.valuePerSec) * combatHours;
@@ -3471,8 +3504,34 @@
         if (!c.materials.every((x) => qty(S.player, x.itemId) >= (x.qty || 1))) continue;
         await pace();
         status("Crafting " + c.name + "\u2026");
+        let reply = null;
+        const off = conn.onMessage((type, d) => {
+          if (type === "craft_result" || type === "craft_rejected") reply = { type, d };
+        });
         conn.send("craft_equipment", { itemId: c.id, quantity: 1, skill: c.skill });
+        try {
+          await conn.waitFor(() => reply, 1e4, "The game did not answer the craft.");
+        } finally {
+          if (typeof off === "function") off();
+        }
+        if (reply.type === "craft_rejected") {
+          status("The game refused to craft " + c.name + ": " + (reply.d && reply.d.reason || "no reason given") + ".", true);
+          break;
+        }
+        if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+          const bank = S.player.bank || (S.player.bank = []);
+          for (const x of c.materials) {
+            const b = bank.find((e) => e && e.itemId === x.itemId);
+            if (b) b.qty = Math.max(0, (b.qty || 0) - (x.qty || 1));
+          }
+          const have = bank.find((e) => e && e.itemId === c.id);
+          if (have) have.qty = (have.qty || 0) + 1;
+          else bank.push({ itemId: c.id, qty: 1 });
+        }
+        memo.key = null;
+        goalMemo.key = null;
         n++;
+        await sleep(800);
       }
       memo.key = null;
       if (n) status("Crafted " + n + " item" + (n === 1 ? "" : "s") + ".");
@@ -3832,11 +3891,46 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return h;
     }
+    const lazyCache = {};
+    let lazyQueue = [], lazyBusy = false;
+    function lazy(name, fn, maxAgeMs = 3e4) {
+      const c = lazyCache[name] || (lazyCache[name] = { val: void 0, at: 0, queued: false });
+      if (!c.queued && Date.now() - c.at > maxAgeMs) {
+        c.queued = true;
+        lazyQueue.push(() => {
+          try {
+            c.val = fn();
+          } catch (e) {
+            c.val = null;
+          }
+          c.at = Date.now();
+          c.queued = false;
+        });
+        if (!lazyBusy) runLazy();
+      }
+      return c.val;
+    }
+    function runLazy() {
+      lazyBusy = true;
+      const job = lazyQueue.shift();
+      if (!job) {
+        lazyBusy = false;
+        if (cfg.tab === "plan") render(true);
+        return;
+      }
+      win.setTimeout(() => {
+        job();
+        runLazy();
+      }, 30);
+    }
+    function lazyReset() {
+      for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0;
+    }
     function planTabHtml(m) {
       if (!m || !levers) return '<div class="help">Loading\u2026</div>';
-      const sg = levers.suggest(m);
+      const sg = lazy("levers", () => levers.suggest(m));
       let h = "";
-      if (!sg) h += '<div class="help">Waiting for your point settings from the game (arrives a few seconds after login).</div>';
+      if (!sg) h += '<div class="help">' + (S.customState ? "Working out the plan\u2026" : "Waiting for your point settings from the game (arrives a few seconds after login).") + "</div>";
       else {
         const rows = Object.keys(sg.current).map((k) => {
           const cur = sg.current[k] || 0, tgt = sg.target[k], hrs = sg.hours[k];
@@ -3865,15 +3959,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? "" : "disabled"}>${nChanges ? "Apply " + nChanges + " change" + (nChanges === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
       }
-      const rp = planner.rerollPolicy ? planner.rerollPolicy(m) : null;
+      const rp = planner.rerollPolicy ? lazy("reroll", () => planner.rerollPolicy(m)) : null;
       if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
-      const qa = questMgr ? questMgr.advise(m) : null;
+      const qa = questMgr ? lazy("quests", () => questMgr.advise(m)) : null;
       if (qa) {
         h += `<div class="sec">Quests <span class="help">(${qa.activeCount}/5 active)</span></div><div class="help">Quests are ranked by their rewards (XP at your best rates, items, unlocks, reroll credits) per step, since each step takes a task. ${qa.claim.length ? "<b>Ready to claim:</b> " + qa.claim.map((c) => esc(c.name)).join(", ") + ". " : ""}${qa.start.length ? "<b>Start next:</b> " + qa.start.map((c) => esc(c.name) + " (" + c.steps + " steps, " + c.hours.toFixed(1) + " h" + (c.unlocks.length ? ", unlocks " + esc(c.unlocks.join(", ")) : "") + ")").join("; ") + "." : qa.activeCount >= 5 ? "All 5 slots are in use." : "No other quests you can start yet."}</div>`;
         const nQ = qa.claim.length + qa.start.length;
         h += `<div class="btns"><button class="go q-apply" ${nQ ? "" : "disabled"}>${nQ ? "Claim / start " + nQ + " quest" + (nQ === 1 ? "" : "s") : "Quests are set"}</button></div>`;
       }
-      const gs = gear ? gear.suggest(m) : null;
+      const gs = gear ? lazy("gear", () => gear.suggest(m), 6e4) : null;
       if (gs) {
         const nm = (id) => id ? esc(m.items[id] && m.items[id].name || id) : "empty";
         h += '<div class="sec">Combat setup</div><div class="help">Gear is chosen from what you own for the monsters your Slay master gives you, by training value per second (XP into skills weighted by how long each still has to go; unsafe fights count as zero). Then each monster gets its best loadout and XP toggle.</div>';
@@ -3884,12 +3978,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const nG = gs.changes.length + gs.autoChanges.length;
         h += `<div class="btns"><button class="go gear-apply" ${nG ? "" : "disabled"}>${nG ? "Apply " + nG + " combat change" + (nG === 1 ? "" : "s") : "Combat setup matches the plan"}</button></div>`;
       }
-      const gl = crafting && crafting.goals ? crafting.goals(m) : [];
+      const gl = (crafting && crafting.goals ? lazy("goals", () => crafting.goals(m), 6e4) : null) || [];
       if (gl.length) {
         const nm2 = (id) => esc(m.items[id] && m.items[id].name || id);
         h += '<div class="sec">Gear goals</div><div class="help">Upgrades worth working toward (faster combat training for the rest of the way vs material value). Their missing materials are valued up, so tasks that make them score higher until you have enough:<br>' + gl.map((g) => "<b>" + nm2(g.id) + "</b> (+" + (g.gain - g.cost).toFixed(1) + " h): need " + g.missing.map((x) => x.need + "\xD7 " + nm2(x.itemId)).join(", ")).join("<br>") + "</div>";
       }
-      const ta = talents ? talents.advise(m) : null;
+      const ta = talents ? lazy("talents", () => talents.advise(m), 6e4) : null;
       if (ta) {
         h += `<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill's level. Each node is valued in hours saved (XP % \xD7 hours left in what it boosts; combat nodes by how much faster your training gets with your planned gear). Undoing a node costs 3 reroll credits, so a re-spec is only suggested when the better tree is worth more than the credits.</div>`;
         let nT = 0;
@@ -3905,7 +3999,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         h += `<div class="btns"><button class="go ta-apply" ${nT ? "" : "disabled"}>${nT ? "Apply " + nT + " talent change" + (nT === 1 ? "" : "s") : "Talents match the plan"}</button></div>`;
       }
-      const cr = crafting ? crafting.advise(m) : null;
+      const cr = crafting ? lazy("craft", () => crafting.advise(m), 6e4) : null;
       h += '<div class="sec">Crafting &amp; gem upgrades</div>';
       if (!cr) h += `<div class="help">Reading the game's recipes\u2026</div>`;
       else if (!cr.length) h += '<div class="help">Nothing worth crafting with what you have right now. Gem upgrades and new gear are suggested when the faster training (or XP / log item) is worth more than the materials \u2014 gems count at the combat XP you would get from using them instead.</div>';
@@ -3914,7 +4008,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         h += '<div class="help">' + cr.map((c) => "<b>" + nm(c.id) + "</b> from " + c.materials.map((x) => x.qty + "\xD7 " + nm(x.itemId)).join(" + ") + " \u2014 gains " + c.gain.toFixed(1) + " h" + (c.faster ? " (" + (c.faster * 100).toFixed(1) + "% faster combat training)" : "") + " vs materials " + c.cost.toFixed(1) + " h").join("<br>") + "</div>";
         h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? "" : "s"}</button></div>`;
       }
-      const su = supplies ? supplies.advise(m) : null;
+      const su = supplies ? lazy("supplies", () => supplies.advise(m), 6e4) : null;
       if (su) {
         h += '<div class="sec">Food &amp; potions</div><div class="help">';
         if (su.potions) h += "Potions on " + esc(su.potions.taskId) + ": " + su.potions.secOn.toFixed(1) + " s/kill with, " + su.potions.secOff.toFixed(1) + " s without" + (su.potions.safeOff ? "" : " (not safe without)") + ". Extra progress " + su.potions.gain.toFixed(3) + " h/h vs potion cost " + su.potions.cost.toFixed(3) + " h/h \u2192 <b>" + (su.potions.want ? "use them" : "don't use them") + "</b>.<br>";
@@ -3936,7 +4030,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const tips = [];
       const qa = S.quests && S.quests.active ? Object.keys(S.quests.active).length : 0;
       if (qa < 5) tips.push("Start more quests (" + qa + "/5 active): quest steps only show up in tasks for quests you have started.");
-      const sg2 = levers && m ? levers.suggest(m) : null;
+      const sg2 = lazy("levers", () => levers.suggest(m));
       if (sg2 && sg2.raid && sg2.raid.list.length) {
         for (const r of sg2.raid.list) {
           if (!r.available) continue;
@@ -4075,6 +4169,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         else cfg.pins[sig] = true;
         rerender();
       }));
+      const done = () => {
+        lazyReset();
+        render(true);
+      };
       const go = (apply) => {
         planner.execute(apply, setPlan).finally(() => render());
         render();
@@ -4092,22 +4190,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
       on(".ta-apply", () => {
-        if (m) talents.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+        if (m) talents.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".cr-apply", () => {
-        if (m) crafting.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+        if (m) crafting.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".q-apply", () => {
-        if (m) questMgr.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+        if (m) questMgr.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".gear-apply", () => {
-        if (m) gear.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+        if (m) gear.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".su-apply", () => {
-        if (m) supplies.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+        if (m) supplies.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".lv-apply", () => {
-        if (m) levers.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+        if (m) levers.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       b.querySelectorAll("[data-lvlock]").forEach((el) => el.addEventListener("change", () => {
         const k = el.dataset.lvlock;
@@ -4420,7 +4518,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.17.0" : "dev";
+  var VERSION = true ? "0.17.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

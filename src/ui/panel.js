@@ -72,11 +72,32 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     return h;
   }
 
+  // Heavy plan pieces are worked out one at a time in the background (each in its own short task), so the game
+  // keeps running smoothly; the panel shows the last result and refreshes when a new one is ready.
+  const lazyCache = {};
+  let lazyQueue = [], lazyBusy = false;
+  function lazy(name, fn, maxAgeMs = 30000) {
+    const c = lazyCache[name] || (lazyCache[name] = { val: undefined, at: 0, queued: false });
+    if (!c.queued && Date.now() - c.at > maxAgeMs) {
+      c.queued = true;
+      lazyQueue.push(() => { try { c.val = fn(); } catch (e) { c.val = null; } c.at = Date.now(); c.queued = false; });
+      if (!lazyBusy) runLazy();
+    }
+    return c.val;
+  }
+  function runLazy() {
+    lazyBusy = true;
+    const job = lazyQueue.shift();
+    if (!job) { lazyBusy = false; if (cfg.tab === 'plan') render(true); return; }
+    win.setTimeout(() => { job(); runLazy(); }, 30);
+  }
+  function lazyReset() { for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0; }
+
   function planTabHtml(m) {
     if (!m || !levers) return '<div class="help">Loading…</div>';
-    const sg = levers.suggest(m);
+    const sg = lazy('levers', () => levers.suggest(m));
     let h = '';
-    if (!sg) h += '<div class="help">Waiting for your point settings from the game (arrives a few seconds after login).</div>';
+    if (!sg) h += '<div class="help">' + (S.customState ? 'Working out the plan…' : 'Waiting for your point settings from the game (arrives a few seconds after login).') + '</div>';
     else {
       const rows = Object.keys(sg.current).map(k => {
         const cur = sg.current[k] || 0, tgt = sg.target[k], hrs = sg.hours[k];
@@ -105,15 +126,15 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? '' : 'disabled'}>${nChanges ? 'Apply ' + nChanges + ' change' + (nChanges === 1 ? '' : 's') : 'Points match the plan'}</button></div>`;
     }
-    const rp = planner.rerollPolicy ? planner.rerollPolicy(m) : null;
+    const rp = planner.rerollPolicy ? lazy('reroll', () => planner.rerollPolicy(m)) : null;
     if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? ' (best option under ' + rp.threshold.toFixed(2) + ' h per task-hour; typical ' + rp.mean.toFixed(2) + '). A credit is worth ~' + (rp.creditHours || 0).toFixed(3) + ' h.' : ' — it needs about 30 rows of history in Value mode first (' + rp.samples + ' so far).'}</div>`;
-    const qa = questMgr ? questMgr.advise(m) : null;
+    const qa = questMgr ? lazy('quests', () => questMgr.advise(m)) : null;
     if (qa) {
       h += `<div class="sec">Quests <span class="help">(${qa.activeCount}/5 active)</span></div><div class="help">Quests are ranked by their rewards (XP at your best rates, items, unlocks, reroll credits) per step, since each step takes a task. ${qa.claim.length ? '<b>Ready to claim:</b> ' + qa.claim.map(c => esc(c.name)).join(', ') + '. ' : ''}${qa.start.length ? '<b>Start next:</b> ' + qa.start.map(c => esc(c.name) + ' (' + c.steps + ' steps, ' + c.hours.toFixed(1) + ' h' + (c.unlocks.length ? ', unlocks ' + esc(c.unlocks.join(', ')) : '') + ')').join('; ') + '.' : qa.activeCount >= 5 ? 'All 5 slots are in use.' : 'No other quests you can start yet.'}</div>`;
       const nQ = qa.claim.length + qa.start.length;
       h += `<div class="btns"><button class="go q-apply" ${nQ ? '' : 'disabled'}>${nQ ? 'Claim / start ' + nQ + ' quest' + (nQ === 1 ? '' : 's') : 'Quests are set'}</button></div>`;
     }
-    const gs = gear ? gear.suggest(m) : null;
+    const gs = gear ? lazy('gear', () => gear.suggest(m), 60000) : null;
     if (gs) {
       const nm = id => (id ? esc((m.items[id] && m.items[id].name) || id) : 'empty');
       h += '<div class="sec">Combat setup</div><div class="help">Gear is chosen from what you own for the monsters your Slay master gives you, by training value per second (XP into skills weighted by how long each still has to go; unsafe fights count as zero). Then each monster gets its best loadout and XP toggle.</div>';
@@ -124,13 +145,13 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       const nG = gs.changes.length + gs.autoChanges.length;
       h += `<div class="btns"><button class="go gear-apply" ${nG ? '' : 'disabled'}>${nG ? 'Apply ' + nG + ' combat change' + (nG === 1 ? '' : 's') : 'Combat setup matches the plan'}</button></div>`;
     }
-    const gl = crafting && crafting.goals ? crafting.goals(m) : [];
+    const gl = (crafting && crafting.goals ? lazy('goals', () => crafting.goals(m), 60000) : null) || [];
     if (gl.length) {
       const nm2 = id => esc((m.items[id] && m.items[id].name) || id);
       h += '<div class="sec">Gear goals</div><div class="help">Upgrades worth working toward (faster combat training for the rest of the way vs material value). Their missing materials are valued up, so tasks that make them score higher until you have enough:<br>' +
         gl.map(g => '<b>' + nm2(g.id) + '</b> (+' + (g.gain - g.cost).toFixed(1) + ' h): need ' + g.missing.map(x => x.need + '× ' + nm2(x.itemId)).join(', ')).join('<br>') + '</div>';
     }
-    const ta = talents ? talents.advise(m) : null;
+    const ta = talents ? lazy('talents', () => talents.advise(m), 60000) : null;
     if (ta) {
       h += '<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill\'s level. Each node is valued in hours saved (XP % × hours left in what it boosts; combat nodes by how much faster your training gets with your planned gear). Undoing a node costs 3 reroll credits, so a re-spec is only suggested when the better tree is worth more than the credits.</div>';
       let nT = 0;
@@ -145,7 +166,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       }
       h += `<div class="btns"><button class="go ta-apply" ${nT ? '' : 'disabled'}>${nT ? 'Apply ' + nT + ' talent change' + (nT === 1 ? '' : 's') : 'Talents match the plan'}</button></div>`;
     }
-    const cr = crafting ? crafting.advise(m) : null;
+    const cr = crafting ? lazy('craft', () => crafting.advise(m), 60000) : null;
     h += '<div class="sec">Crafting &amp; gem upgrades</div>';
     if (!cr) h += '<div class="help">Reading the game\'s recipes…</div>';
     else if (!cr.length) h += '<div class="help">Nothing worth crafting with what you have right now. Gem upgrades and new gear are suggested when the faster training (or XP / log item) is worth more than the materials — gems count at the combat XP you would get from using them instead.</div>';
@@ -154,7 +175,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       h += '<div class="help">' + cr.map(c => '<b>' + nm(c.id) + '</b> from ' + c.materials.map(x => x.qty + '× ' + nm(x.itemId)).join(' + ') + ' — gains ' + c.gain.toFixed(1) + ' h' + (c.faster ? ' (' + (c.faster * 100).toFixed(1) + '% faster combat training)' : '') + ' vs materials ' + c.cost.toFixed(1) + ' h').join('<br>') + '</div>';
       h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? '' : 's'}</button></div>`;
     }
-    const su = supplies ? supplies.advise(m) : null;
+    const su = supplies ? lazy('supplies', () => supplies.advise(m), 60000) : null;
     if (su) {
       h += '<div class="sec">Food &amp; potions</div><div class="help">';
       if (su.potions) h += 'Potions on ' + esc(su.potions.taskId) + ': ' + su.potions.secOn.toFixed(1) + ' s/kill with, ' + su.potions.secOff.toFixed(1) + ' s without' + (su.potions.safeOff ? '' : ' (not safe without)') + '. Extra progress ' + su.potions.gain.toFixed(3) + ' h/h vs potion cost ' + su.potions.cost.toFixed(3) + ' h/h → <b>' + (su.potions.want ? 'use them' : "don't use them") + '</b>.<br>';
@@ -177,7 +198,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     const tips = [];
     const qa = S.quests && S.quests.active ? Object.keys(S.quests.active).length : 0;
     if (qa < 5) tips.push('Start more quests (' + qa + '/5 active): quest steps only show up in tasks for quests you have started.');
-    const sg2 = levers && m ? levers.suggest(m) : null;
+    const sg2 = lazy('levers', () => levers.suggest(m));
     if (sg2 && sg2.raid && sg2.raid.list.length) {
       for (const r of sg2.raid.list) {
         if (!r.available) continue;
@@ -296,18 +317,19 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       if (cfg.pins[sig]) delete cfg.pins[sig]; else cfg.pins[sig] = true;
       rerender();
     }));
+    const done = () => { lazyReset(); render(true); };
     const go = apply => { planner.execute(apply, setPlan).finally(() => render()); render(); };
     const on = (sel, fn) => { const el = b.querySelector(sel); if (el) el.addEventListener('click', fn); };
     on('.chk', () => go(false));
     on('.run', () => go(true));
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
-    on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
-    on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
-    on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
-    on('.gear-apply', () => { if (m) gear.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
-    on('.su-apply', () => { if (m) supplies.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
-    on('.lv-apply', () => { if (m) levers.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
+    on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
+    on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
+    on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
+    on('.gear-apply', () => { if (m) gear.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
+    on('.su-apply', () => { if (m) supplies.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
+    on('.lv-apply', () => { if (m) levers.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     b.querySelectorAll('[data-lvlock]').forEach(el => el.addEventListener('change', () => { const k = el.dataset.lvlock; if (el.checked) cfg.leverLocks[k] = true; else delete cfg.leverLocks[k]; rerender(); }));
     b.querySelectorAll('[data-auto]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.auto] = el.checked; cfg.save(); auto.sync(); render(true); }));
     const ack = b.querySelector('.ack');

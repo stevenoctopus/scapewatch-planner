@@ -73,6 +73,11 @@ export function createConnection(win) {
         if (d.bank) state.player.bank = d.bank;
         if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
         break;
+      case 'craft_result':
+        if (d.bank) state.player.bank = d.bank;
+        if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+        if (d.inventory) state.player.inventory = d.inventory;
+        break;
       case 'collection_unlocked':
         if (d.count !== undefined) state.player.collectionsCount = d.count;
         if (d.total !== undefined) state.player.collectionsTotal = d.total;
