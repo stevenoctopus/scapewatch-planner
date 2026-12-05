@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.7.0
+// @version      0.8.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1149,14 +1149,13 @@
 
   // src/core/valuation.js
   var XP_MAX = 5e7;
-  var XP_MAX_EXT = 4e8;
   var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
   function createValuation({ skilling, combat, encounters, xpTable }) {
     let hCache = { key: null, val: null };
     let cache = { key: null, rates: null };
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
     const xpOf = (p, s) => p.skills && p.skills[s] && p.skills[s].xp || 0;
-    const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : EXT_SKILLS.includes(s) ? XP_MAX_EXT : XP_MAX) - xpOf(p, s));
+    const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : XP_MAX) - xpOf(p, s));
     function moveSpeed(p) {
       const v = lvl(p, "vigor");
       return 10 + (v + 1) * (0.1 + 5e-4 * v);
@@ -1193,29 +1192,91 @@
       }
       return h;
     }
+    const ALMS_TIERS = { ammo: [10, 20, 45, 70, 85], arrow: [5, 15, 40, 65, 80], food: [10, 35, 45, 55, 80] };
+    const saver = (p, kind) => ALMS_TIERS[kind].filter((l) => lvl(p, "alms") >= l).length * (kind === "food" ? 0.02 : 0.05);
     function optionValue(p, opt, o = {}) {
-      const rates = bestRates(p, o.activitiesData);
+      const rates = { ...bestRates(p, o.activitiesData) };
+      if (o.goldPerHour) rates.alms = o.goldPerHour * (1 + skilling.xpBonus(p, "alms"));
+      const E = o.econ;
       const t = opt.task || {};
+      const parts = [];
+      const add = (label, h) => {
+        if (h && isFinite(h)) parts.push({ label, hours: h });
+      };
+      const credits = (o.creditHours || 0) * 2;
+      let xp = {}, spend = 0, extra = {};
       if (opt.kind === "slay") {
         if (!combat || !combat.encById[t.taskId]) return null;
         const f = combat.bestFight(p, t.taskId);
-        if (!f) return { hours: -1e3, unsafe: true, note: "No safe loadout" };
+        if (!f) return { hours: -1e3, unsafe: true, parts: [{ label: "No safe loadout", hours: -1e3 }] };
         const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
-        const xp = {};
-        for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * kills;
-        const spend2 = kills * f.secPerKill / 3600;
-        let logs = 0;
+        const mult = t.lucky ? 2 : 1;
+        for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * mult;
+        spend = kills * f.secPerKill / 3600;
         const enc = combat.encById[t.taskId];
-        if (enc && o.logHours && o.collectedOf) for (const d of enc.rareDrops || []) {
-          if (!o.collectedOf(d.itemId) && d.oneInChance) logs += kills / d.oneInChance;
+        if (E) {
+          let loot = 0;
+          for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * mult, d.rare ? kills / d.oneIn : 1);
+          add("Drops", loot);
+          const food = combat.foods(p)[0];
+          const eaten = f.foodPerKill * kills * (1 - saver(p, "food"));
+          if (food && eaten > 0) add("Food eaten (" + Math.round(eaten) + " " + food.itemId + ")", -eaten * E.value(food.itemId));
+          const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
+          if (lo.ammo) {
+            const shots = f.ttk / Math.max(0.5, f.player.interval) * kills;
+            const kind = /arrow/.test(lo.ammo) ? "arrow" : "ammo";
+            const used = shots * (1 - saver(p, kind));
+            add("Ammo used (" + Math.round(used) + ")", -used * E.value(lo.ammo));
+          }
         }
-        return { hours: xpHours(p, rates, xp, o.goal) - spend2 + logs * (o.logHours || 0), spend: spend2, xp, food: f.foodPerKill * kills, loadout: f.loadoutId };
+        extra = { food: f.foodPerKill * kills, loadout: f.loadoutId, kills };
+      } else {
+        if (!t.skill) return null;
+        const have2 = o.have || (() => Infinity);
+        const rec = o.recipe && o.recipe(t.skill, t.activityId) || {};
+        const input = t.input || rec.input;
+        const r = skilling.taskRates(p, t, { haveInputs: input && input !== "scrap_loot" ? have2(input) : Infinity });
+        if (r.xp == null || !isFinite(r.seconds)) return null;
+        xp = { [t.skill]: r.xp };
+        spend = r.seconds / 3600;
+        const remaining = Math.max(0, (t.quantity || 0) - (t.progress || 0));
+        if (E) {
+          const mult = t.lucky ? 2 : 1;
+          const y = o.yieldOf && o.yieldOf(t.skill, t.activityId);
+          let got = 0;
+          if (y && y.n >= 20) {
+            for (const [id, q] of Object.entries(y.items)) got += E.gain(id, q / y.n * r.actions * mult);
+          } else {
+            const out = t.output || rec.output || (t.type === "gathering" || !input ? t.activityId : null);
+            if (out && out !== "scrap_loot") got += E.gain(out, remaining * (1 - r.scrapShare) * mult);
+          }
+          add("Items made", got);
+          if (input && input !== "scrap_loot") {
+            const used = Math.min(have2(input), r.actions);
+            if (used > 0) add("Inputs used (" + Math.round(used) + " " + input + ")", -used * E.value(input));
+          }
+        }
+        const pet = p.pets && p.pets[t.skill];
+        if (!(pet && pet.normal >= 1) && o.hoursLeft && o.hoursLeft[t.skill]) add("Pet chance", r.xp / 1e7 * 25e-4 * o.hoursLeft[t.skill]);
+        extra = { scrapShare: r.scrapShare };
       }
-      if (!t.skill) return null;
-      const r = skilling.taskRates(p, t, { haveInputs: o.haveInputs ? o.haveInputs(t) : Infinity });
-      if (r.xp == null || !isFinite(r.seconds)) return null;
-      const spend = r.seconds / 3600;
-      return { hours: xpHours(p, rates, { [t.skill]: r.xp }, o.goal) - spend, spend, xp: { [t.skill]: r.xp }, scrapShare: r.scrapShare };
+      add("XP", xpHours(p, rates, xp, o.goal));
+      add("Time", -spend);
+      add("Credits", credits);
+      const hours = parts.reduce((s, x) => s + x.hours, 0);
+      return { hours, spend, xp, parts, ...extra };
+    }
+    function economyLoot(enc) {
+      const out = [];
+      const tbl = enc.lootTable || [];
+      const tot = tbl.reduce((s, e) => s + (e.weight || 0), 0);
+      for (const e of tbl) {
+        if (!e.itemId || !tot) continue;
+        const q = Array.isArray(e.quantity) ? (e.quantity[0] + e.quantity[1]) / 2 : e.quantity || 1;
+        out.push({ itemId: e.itemId, perKill: e.weight / tot * q, oneIn: tot / e.weight });
+      }
+      for (const d of enc.rareDrops || []) if (d.oneInChance) out.push({ itemId: d.itemId, perKill: (d.quantity || 1) / d.oneInChance, oneIn: d.oneInChance, rare: true });
+      return out;
     }
     function rateAtLevel(p, skill, sd, L, bonus) {
       const pl = { ...p, skills: { ...p.skills, [skill]: { ...p.skills && p.skills[skill], level: L } } };
@@ -1227,8 +1288,8 @@
       }
       return best;
     }
-    function hoursToMax(p, activitiesData, goal, overhead) {
-      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable;
+    function hoursToMax(p, activitiesData, goal, overhead, goldPerHour) {
+      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0);
       if (hCache.key === key) return hCache.val;
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
@@ -1259,6 +1320,7 @@
           }
           per[s] = hrs * oh;
         } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+        if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
         if (isFinite(per[s])) h += per[s];
       }
       hCache = { key, val: { total: h, per } };
@@ -1280,6 +1342,102 @@
     return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf };
   }
 
+  // src/core/economy.js
+  var SCRAP_DIVISOR = 2;
+  function createEconomy({ items, skilling }) {
+    items = items || {};
+    function context(ctx) {
+      const consumers = {};
+      const producers = {};
+      if (ctx.ad) for (const [skill, sd] of Object.entries(ctx.ad)) {
+        if (sd.type !== "processing") continue;
+        for (const a of sd.activities || []) {
+          const r = ctx.recipe && ctx.recipe(skill, a.id);
+          if (!r || !r.input || r.input === "scrap_loot") continue;
+          (consumers[r.input] = consumers[r.input] || []).push({ skill, a, sd });
+          const out = r.output || a.id;
+          (producers[out] = producers[out] || []).push({ skill, a, input: r.input });
+        }
+      }
+      const cache = {};
+      const lvl = (s) => ctx.p.skills && ctx.p.skills[s] && ctx.p.skills[s].level || 1;
+      function useValue(itemId, depth = 0) {
+        let best = 0;
+        for (const c of consumers[itemId] || []) {
+          if ((c.a.level || 1) > lvl(c.skill) + 10) continue;
+          if (!ctx.rates[c.skill]) continue;
+          const r = skilling.activityRate(ctx.p, c.skill, { ...c.a, level: Math.min(c.a.level || 1, lvl(c.skill)) });
+          if (!r) continue;
+          const saved = r.xpPerProgress * (1 - 1 / SCRAP_DIVISOR) / ctx.rates[c.skill];
+          if (saved > best) best = saved;
+        }
+        const it = items[itemId];
+        if (it && it.healHP && depth < 2) for (const pr of producers[itemId] || []) best = Math.max(best, useValue(pr.input, depth + 1));
+        if (best > 0 && ctx.horizonHours && ctx.have) {
+          const need = demandPerHour(itemId) * ctx.horizonHours;
+          const have = ctx.have(itemId);
+          if (need > 0 && have >= need) best *= Math.max(0.05, need / (have + 1));
+        }
+        return best;
+      }
+      function demandPerHour(itemId) {
+        const n = Object.keys(ctx.ad || {}).length || 16;
+        let d = 0;
+        for (const c of consumers[itemId] || []) {
+          if ((c.a.level || 1) > lvl(c.skill)) continue;
+          const r = skilling.activityRate(ctx.p, c.skill, c.a);
+          if (!r) continue;
+          const unlocked = (c.sd.activities || []).filter((a) => (a.level || 1) <= lvl(c.skill)).length || 1;
+          d += 1 / n * (1 / unlocked) * 3600 / r.secPerProgress;
+        }
+        return d;
+      }
+      const COMBAT = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
+      function lampValue(itemId, it) {
+        const combat = /combat/.test(itemId);
+        let worst = Infinity;
+        for (const [sk, r] of Object.entries(ctx.rates || {})) {
+          if (!r || COMBAT.includes(sk) !== combat || sk === "alms") continue;
+          const xp = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
+          if (xp >= 5e7) continue;
+          if (r < worst) worst = r;
+        }
+        return isFinite(worst) ? it.xpFlat / worst : 0;
+      }
+      function value(itemId) {
+        if (!itemId) return 0;
+        if (itemId in cache) return cache[itemId];
+        let v = 0;
+        const it = items[itemId];
+        if (itemId === "gold") v = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
+        else if (it && it.xpFlat) v = lampValue(itemId, it);
+        else v = useValue(itemId);
+        cache[itemId] = v;
+        return v;
+      }
+      function gain(itemId, qty, firstChance = 1) {
+        let v = qty * value(itemId);
+        if (ctx.logHours && ctx.collected && itemId && itemId !== "gold" && !ctx.collected(itemId) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
+        return v;
+      }
+      return { value, gain, useValue, demandPerHour, consumers, producers };
+    }
+    function lootPerKill(enc) {
+      const out = [];
+      if (!enc) return out;
+      const tbl = enc.lootTable || [];
+      const tot = tbl.reduce((s, e) => s + (e.weight || 0), 0);
+      for (const e of tbl) {
+        if (!e.itemId || !tot) continue;
+        const q = Array.isArray(e.quantity) ? (e.quantity[0] + e.quantity[1]) / 2 : e.quantity || 1;
+        out.push({ itemId: e.itemId, perKill: e.weight / tot * q, oneIn: tot / e.weight });
+      }
+      for (const r of enc.rareDrops || []) if (r.oneInChance) out.push({ itemId: r.itemId, perKill: (r.quantity || 1) / r.oneInChance, oneIn: r.oneInChance, rare: true });
+      return out;
+    }
+    return { context, lootPerKill };
+  }
+
   // src/core/model.js
   function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable }) {
     const geo = createGeo(nodes, paths);
@@ -1287,9 +1445,11 @@
     const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
     const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
     const valuation = createValuation({ skilling, combat, encounters, xpTable });
+    const economy = createEconomy({ items: items || {}, skilling });
     return {
       ...geo,
       valuation,
+      economy,
       ...tasks,
       skilling,
       combat,
@@ -1334,6 +1494,9 @@
     leverLocks: {},
     innerLocks: {},
     questValue: 0.1,
+    goldPerHourGuess: 300,
+    horizonHours: 100,
+    creditHours: 0.01,
     autoRun: false,
     autoLevers: false,
     lastLeverApply: 0,
@@ -1370,7 +1533,7 @@
   }
 
   // src/app/routePlanner.js
-  function createRoutePlanner({ conn, cfg, getModel, status }) {
+  function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const S = conn.state;
     function headOption() {
       if (S.currentTask) return { kind: "skill", task: S.currentTask };
@@ -1475,24 +1638,46 @@
       }
       return rows;
     }
-    function valueOptions(m, rows) {
+    function valueContext(m) {
       const V = m.valuation, p = S.player;
-      if (!V || !p || !p.skills) return false;
+      if (!V || !p || !p.skills) return null;
       const ad = m.skilling.getActivitiesData();
-      if (!ad) return false;
-      const speed = V.moveSpeed(p);
-      const o = { activitiesData: ad, haveInputs: (t) => t.input ? V.have(p, t.input) : Infinity, logHours: cfg.logHours, collectedOf: V.collectedOf(p) };
+      if (!ad) return null;
+      const goldPerHour = knowledge && knowledge.goldPerHour() || cfg.goldPerHourGuess;
+      const rates = { ...V.bestRates(p, ad), alms: goldPerHour };
+      const recipe = knowledge ? knowledge.recipe : () => null;
+      const have = (id) => V.have(p, id);
+      const collected = V.collectedOf(p);
+      const almsDone = (p.skills.alms && p.skills.alms.xp || 0) >= 5e7;
+      const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: cfg.horizonHours, almsDone });
+      const hoursLeft = V.hoursToMax(p, ad, null, null, goldPerHour).per;
+      return {
+        p,
+        ad,
+        econ,
+        rates,
+        speed: V.moveSpeed(p),
+        goldMeasured: !!(knowledge && knowledge.goldPerHour()),
+        o: { activitiesData: ad, econ, goldPerHour, hoursLeft, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected }
+      };
+    }
+    function valueOptions(m, rows) {
+      const c = valueContext(m);
+      if (!c) return false;
+      const vigorRate = c.rates.vigor;
+      const vigorBack = vigorRate ? Math.min(0.9, 3600 / 500 * c.speed / vigorRate) : 0;
+      const perHour = 3600 * c.speed / (1 - vigorBack);
       for (const r of rows) for (const opt of r.opts) {
         let v = null;
         try {
-          v = V.optionValue(p, opt.opt, o);
+          v = m.valuation.optionValue(c.p, opt.opt, c.o);
         } catch (e) {
           v = null;
         }
         opt.value = v;
-        opt.extra = v ? -v.hours * 3600 * speed : 0;
+        opt.extra = v ? -v.hours * perHour : 0;
       }
-      return { speed };
+      return { speed: c.speed / (1 - vigorBack), vigorBack };
     }
     function buildPlan(m) {
       const rows = analyse(m);
@@ -1640,7 +1825,7 @@
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -1784,7 +1969,7 @@
   }
 
   // src/app/leverPlanner.js
-  function createLeverPlanner({ conn, cfg, getModel, status }) {
+  function createLeverPlanner({ conn, cfg, getModel, status, knowledge }) {
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -1840,7 +2025,7 @@
       if (!cs || !cs.weights || !cs.weights.skills || !p || !p.skills || !m) return null;
       const ad = m.skilling.getActivitiesData();
       if (!ad) return null;
-      const key = JSON.stringify([cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map((s) => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
+      const key = JSON.stringify([knowledge && knowledge.goldPerHour(), cfg.goldPerHourGuess, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map((s) => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
       if (memo.key === key) return memo.val;
       const speed = m.valuation.moveSpeed(p);
       const invSize = 28 + 4 * Object.values(p.unlocks && p.unlocks.satchels || {}).filter(Boolean).length;
@@ -1865,7 +2050,26 @@
         inner[skill] = r;
         overhead[skill] = r.plan.overhead;
       }
-      const h = m.valuation.hoursToMax(p, ad, null, overhead);
+      const goldMeasured = knowledge && knowledge.goldPerHour();
+      const goldPerHour = goldMeasured || cfg.goldPerHourGuess;
+      const h0 = m.valuation.hoursToMax(p, ad, null, overhead, goldPerHour);
+      const h = { total: h0.total, per: { ...h0.per } };
+      let goldSplit = null;
+      if (goldMeasured && isFinite(h.per.alms) && h.per.alms > 0 && knowledge) {
+        const g = {};
+        for (const [id, y] of Object.entries(knowledge.data().yields)) {
+          const sk = id.split(":")[0];
+          if (y.n >= 20 && y.items.gold) g[sk] = (g[sk] || 0) + y.items.gold / y.n;
+        }
+        const tot = Object.values(g).reduce((a, b) => a + b, 0);
+        if (tot > 0) {
+          goldSplit = {};
+          for (const [sk, v] of Object.entries(g)) if (sk in h.per) {
+            goldSplit[sk] = v / tot;
+            h.per[sk] += h.per.alms * v / tot;
+          }
+        }
+      }
       const current = cs.weights.skills;
       const quests = "quests" in current ? questInfo(m, p, cs) : null;
       const plan = planSkillLevers({
@@ -1877,7 +2081,7 @@
         luckLevel: p.skills.luck && p.skills.luck.level || 1
       });
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { ...plan, current, hours: h.per, totalHours: h.total, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, val: { ...plan, current, hours: h.per, almsHours: h0.per.alms, goldPerHour, goldMeasured: !!goldMeasured, goldSplit, totalHours: h.total, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
     }
     async function apply(m) {
@@ -1978,6 +2182,122 @@
     return { sync, log: () => log.slice(), tick };
   }
 
+  // src/app/knowledge.js
+  var KEY2 = "swPlanner.knowledge.v1";
+  function createKnowledge({ win, conn }) {
+    let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
+    try {
+      Object.assign(k, JSON.parse(win.localStorage.getItem(KEY2) || "{}"));
+    } catch (e) {
+    }
+    let dirty = false, lastT = null, lastGold = null, current = null;
+    const save = () => {
+      if (!dirty) return;
+      dirty = false;
+      try {
+        win.localStorage.setItem(KEY2, JSON.stringify(k));
+      } catch (e) {
+      }
+    };
+    win.setInterval(save, 15e3);
+    const S = conn.state;
+    const goldNow = () => {
+      let n = 0;
+      const add = (list) => {
+        if (Array.isArray(list)) {
+          for (const x of list) if (x && x.itemId === "gold") n += x.qty || x.count || 0;
+        }
+      };
+      add(S.player.bank);
+      add(S.player.inventory);
+      return n;
+    };
+    function learnTask(t) {
+      if (!t || !t.skill || !t.activityId) return;
+      const id = t.skill + ":" + t.activityId;
+      const r = k.recipes[id] || (k.recipes[id] = {});
+      let ch = false;
+      if (t.input && r.input !== t.input) {
+        r.input = t.input;
+        ch = true;
+      }
+      if (t.output && r.output !== t.output) {
+        r.output = t.output;
+        ch = true;
+      }
+      if (t.type && r.type !== t.type) {
+        r.type = t.type;
+        ch = true;
+      }
+      if (ch) dirty = true;
+    }
+    function learnQueue() {
+      for (const sl of S.taskQueue || []) for (const o of sl && sl.options || []) if (o && o.kind === "skill") learnTask(o.task);
+      if (S.currentTask) {
+        learnTask(S.currentTask);
+        current = S.currentTask;
+      }
+    }
+    function tick() {
+      const now = Date.now();
+      if (lastT != null) {
+        const dt = Math.min(6e4, now - lastT);
+        k.gold.hours += dt / 36e5;
+        dirty = true;
+      }
+      lastT = now;
+      const g = goldNow();
+      if (lastGold != null && g > lastGold) {
+        k.gold.gained += g - lastGold;
+        dirty = true;
+      }
+      lastGold = g;
+    }
+    conn.onMessage((type, d) => {
+      if (type === "action" && d) {
+        const act = d.start && d.start.activityId ? d.start.skill + ":" + d.start.activityId : current ? current.skill + ":" + current.activityId : null;
+        for (const r of d.results || []) {
+          if (!r || !r.skill) continue;
+          const id = current && current.skill === r.skill ? r.skill + ":" + current.activityId : act;
+          if (!id) continue;
+          const y = k.yields[id] || (k.yields[id] = { n: 0, items: {} });
+          y.n++;
+          if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
+          if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
+          if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;
+          dirty = true;
+        }
+      }
+      if (type === "combat_encounter_clear") {
+        k.combat.kills++;
+        dirty = true;
+      }
+      if (type === "combat_eat") {
+        k.combat.eats++;
+        dirty = true;
+      }
+      if (type === "game_init") {
+        lastT = null;
+        lastGold = null;
+      }
+      if (type === "action" || type === "state_update" || type === "bank_update" || type === "combat_encounter_clear") tick();
+      if (type === "queue_update" || type === "game_init" || type === "state_update" && (d.taskQueue || d.currentTask)) learnQueue();
+    });
+    return {
+      data: () => k,
+      recipe: (skill, activityId) => k.recipes[skill + ":" + activityId] || null,
+      yieldOf: (skill, activityId) => k.yields[skill + ":" + activityId] || null,
+      /** Measured gold income per hour of play, or null until there is about an hour of data. */
+      goldPerHour: () => k.gold.hours >= 1 ? k.gold.gained / k.gold.hours : null,
+      goldHours: () => k.gold.hours,
+      reset: () => {
+        k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
+        dirty = true;
+        save();
+      }
+    };
+  }
+
   // src/app/exportData.js
   var PRIVATE_KEYS = /token|email|password|session|auth|ip$|^ip|friends|muted|blocked|otherPlayers|chat|clan(Members|Chat)|steamId|discord/i;
   function scrub(v, depth) {
@@ -1986,7 +2306,7 @@
     for (const k of Object.keys(v)) if (!PRIVATE_KEYS.test(k)) out[k] = scrub(v[k], depth + 1);
     return out;
   }
-  async function exportData({ conn, version, status, doc, telemetry }) {
+  async function exportData({ conn, version, status, doc, telemetry, knowledge }) {
     status("Collecting your data\u2026");
     let custom = null;
     try {
@@ -2002,6 +2322,7 @@
       latest: { currentTask: S.currentTask, taskQueue: S.taskQueue, slayTask: S.slayTask, quests: S.quests, scrolls: S.scrolls },
       messageExamples: Object.fromEntries(Object.entries(conn.samples).filter(([k]) => k !== "game_init")),
       predictionCheck: telemetry ? telemetry.summary() : null,
+      knowledge: knowledge ? knowledge.data() : null,
       recorded: telemetry ? await telemetry.exportAll().catch(() => null) : null
     };
     const blob = new Blob([JSON.stringify(out)], { type: "application/json" });
@@ -2099,8 +2420,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     function valueTip(v) {
       if (v.unsafe) return "No loadout can do this safely with your current gear and food.";
-      const xp = Object.entries(v.xp || {}).map(([s, x]) => s + " " + fmt(x) + " xp").join(", ");
-      return "Takes ~" + (v.spend * 60).toFixed(0) + " min (plus walking). Gives " + xp + "." + (v.scrapShare ? "\nNot enough inputs: " + Math.round(v.scrapShare * 100) + "% done with Scrap at half XP." : "") + (v.loadout ? "\nBest loadout: " + v.loadout : "");
+      const lines = (v.parts || []).slice().sort((x, y) => Math.abs(y.hours) - Math.abs(x.hours)).map((x) => (x.hours >= 0 ? "+" : "") + x.hours.toFixed(3) + " h  " + x.label);
+      const xp = Object.entries(v.xp || {}).map(([s, x]) => s + " " + fmt(x)).join(", ");
+      return "Value in hours of progress:\n" + lines.join("\n") + (xp ? "\nXP: " + xp : "") + (v.scrapShare ? "\nNot enough inputs: " + Math.round(v.scrapShare * 100) + "% done with Scrap at half XP." : "") + (v.loadout ? "\nBest loadout: " + v.loadout : "");
     }
     function planTabHtml(m) {
       if (!m || !levers) return '<div class="help">Loading\u2026</div>';
@@ -2122,6 +2444,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const q = sg.quests;
         h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
         <div class="help">Estimated hours to 99 in every skill: <b>${fmt(sg.now.J)}</b> \u2192 <b>${fmt(sg.plan.J)}</b> with the plan.
+        Gold ${sg.goldMeasured ? "measured" : "<b>guessed</b>"} at ${fmt(sg.goldPerHour)}/h \u2192 Alms (1 XP per gold donated) needs <b>${isFinite(sg.almsHours) ? fmt(sg.almsHours) : "?"} h</b>${sg.goldMeasured ? "" : " (not counted in the plan until about an hour of play is measured)"}.${sg.goldSplit ? " Spread over gold skills: " + Object.entries(sg.goldSplit).map(([k, v]) => k + " " + Math.round(v * 100) + "%").join(", ") + "." : ""}
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
@@ -2598,7 +2921,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.7.0" : "dev";
+  var VERSION = true ? "0.8.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -2625,8 +2948,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const store = openStore(win.indexedDB);
     const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
     telemetry.loadCounts();
-    const planner = createRoutePlanner({ conn, cfg, getModel, status });
-    const levers = createLeverPlanner({ conn, cfg, getModel, status });
+    const knowledge = createKnowledge({ win, conn });
+    const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
+    const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge });
     const auto = createAutoMode({ win, conn, cfg, planner, levers, getModel, status });
     panel = createPanel({
       doc,
@@ -2640,7 +2964,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       peekModel: () => model,
       version: VERSION,
       telemetry,
-      onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry })
+      onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry, knowledge })
     });
     let customTimer = null;
     const refreshCustom = () => {
@@ -2673,7 +2997,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (dirty) cfg.save();
     }, 3e4);
-    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, model: () => model };
+    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, model: () => model };
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => panel.mount());
     else panel.mount();
   })(window, document);

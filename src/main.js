@@ -6,6 +6,7 @@ import { loadSettings } from './app/settings.js';
 import { createRoutePlanner } from './app/routePlanner.js';
 import { createLeverPlanner } from './app/leverPlanner.js';
 import { createAutoMode } from './app/autoMode.js';
+import { createKnowledge } from './app/knowledge.js';
 import { exportData } from './app/exportData.js';
 import { createPanel } from './ui/panel.js';
 import { openStore } from './app/store.js';
@@ -39,13 +40,14 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   const store = openStore(win.indexedDB);
   const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
   telemetry.loadCounts();
-  const planner = createRoutePlanner({ conn, cfg, getModel, status });
-  const levers = createLeverPlanner({ conn, cfg, getModel, status });
+  const knowledge = createKnowledge({ win, conn });
+  const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
+  const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, getModel, status });
   panel = createPanel({
     doc, win, conn, cfg, planner, levers, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,
-    onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry }),
+    onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry, knowledge }),
   });
 
   // Point settings + activity XP data: the same read-only request the game's weights screen sends.
@@ -73,7 +75,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   }, 30000);
 
   // Debug handle for troubleshooting from the browser console.
-  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, model: () => model };
+  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, model: () => model };
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', () => panel.mount()); else panel.mount();
 })(window, document);

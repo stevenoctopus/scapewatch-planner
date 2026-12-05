@@ -12,7 +12,9 @@ Current features:
 - **Overnight mode** (Plan tab). Re-plans the queue whenever it changes and keeps skill points on plan, with a short log.
 - **Prediction checks** (Data tab). Records action times, success, XP and kill times in this browser and compares them with the planner's maths.
 
-Still to come: item value (inputs, food, monster drops), rerolls, unlock and raid/Fortress timing, food and potion advice.
+- **Item economy.** Task values include every item: what a task makes (fish, bars, monster loot, rare drops, gold), what it uses (inputs, food eaten, ammo fired), XP lamps, pet chance, task credits and Vigor XP from walking. Gold is valued as Alms XP (1 per gold donated) at your measured gold income; processing inputs by the Scrap XP they save; food by its raw ingredient; extra stock beyond ~100 h of use counts for less. Recipes, items per action and gold income are learned while you play and saved in this browser.
+
+Still to come: rerolls, unlock and raid/Fortress timing, food and potion advice.
 
 ## Install
 

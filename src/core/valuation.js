@@ -12,7 +12,8 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
 
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || 1;
   const xpOf = (p, s) => (p.skills && p.skills[s] && p.skills[s].xp) || 0;
-  const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : (EXT_SKILLS.includes(s) ? XP_MAX_EXT : XP_MAX)) - xpOf(p, s));
+  // Goal: every skill to 99 (50M XP). Pass goal { skill: xp } to aim elsewhere (e.g. 120 for extended skills).
+  const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : XP_MAX) - xpOf(p, s));
 
   /** Movement speed in px/s (base formula; multipliers from potions/relics are not included yet). */
   function moveSpeed(p) {
@@ -55,33 +56,98 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
     return h;
   }
 
+  const ALMS_TIERS = { ammo: [10, 20, 45, 70, 85], arrow: [5, 15, 40, 65, 80], food: [10, 35, 45, 55, 80] };
+  const saver = (p, kind) => ALMS_TIERS[kind].filter(l => lvl(p, 'alms') >= l).length * (kind === 'food' ? 0.02 : 0.05);
+
   /**
-   * Value of one task option, in hours. Returns null when we can't value it (missing data).
-   * opts: { activitiesData, haveInputs(task), logHours, goal }
+   * Value of one task option, in hours: everything it gives minus everything it uses, minus the time it takes.
+   * o: { activitiesData, econ (economy context), goldPerHour, hoursLeft, yieldOf(skill, act), recipe(skill, act),
+   *      have(itemId), creditHours, logHours, goal }
+   * Returns { hours, spend, xp, parts: [{ label, hours }], ... } or null when it can't be valued.
    */
   function optionValue(p, opt, o = {}) {
-    const rates = bestRates(p, o.activitiesData);
+    const rates = { ...bestRates(p, o.activitiesData) };
+    if (o.goldPerHour) rates.alms = o.goldPerHour * (1 + skilling.xpBonus(p, 'alms'));
+    const E = o.econ;
     const t = opt.task || {};
+    const parts = [];
+    const add = (label, h) => { if (h && isFinite(h)) parts.push({ label, hours: h }); };
+    const credits = (o.creditHours || 0) * 2; // +1 reroll credit and +1 skill credit per finished task
+    let xp = {}, spend = 0, extra = {};
     if (opt.kind === 'slay') {
       if (!combat || !combat.encById[t.taskId]) return null;
       const f = combat.bestFight(p, t.taskId);
-      if (!f) return { hours: -1e3, unsafe: true, note: 'No safe loadout' };
+      if (!f) return { hours: -1e3, unsafe: true, parts: [{ label: 'No safe loadout', hours: -1e3 }] };
       const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
-      const xp = {};
-      for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * kills;
-      const spend = kills * f.secPerKill / 3600;
-      let logs = 0;
+      const mult = t.lucky ? 2 : 1;
+      for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * mult;
+      spend = kills * f.secPerKill / 3600;
       const enc = combat.encById[t.taskId];
-      if (enc && o.logHours && o.collectedOf) for (const d of enc.rareDrops || []) {
-        if (!o.collectedOf(d.itemId) && d.oneInChance) logs += kills / d.oneInChance;
+      if (E) {
+        let loot = 0;
+        for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * mult, d.rare ? kills / d.oneIn : 1);
+        add('Drops', loot);
+        const food = combat.foods(p)[0];
+        const eaten = f.foodPerKill * kills * (1 - saver(p, 'food'));
+        if (food && eaten > 0) add('Food eaten (' + Math.round(eaten) + ' ' + food.itemId + ')', -eaten * E.value(food.itemId));
+        const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
+        if (lo.ammo) {
+          const shots = f.ttk / Math.max(0.5, f.player.interval) * kills;
+          const kind = /arrow/.test(lo.ammo) ? 'arrow' : 'ammo';
+          const used = shots * (1 - saver(p, kind));
+          add('Ammo used (' + Math.round(used) + ')', -used * E.value(lo.ammo));
+        }
       }
-      return { hours: xpHours(p, rates, xp, o.goal) - spend + logs * (o.logHours || 0), spend, xp, food: f.foodPerKill * kills, loadout: f.loadoutId };
+      extra = { food: f.foodPerKill * kills, loadout: f.loadoutId, kills };
+    } else {
+      if (!t.skill) return null;
+      const have = o.have || (() => Infinity);
+      const rec = (o.recipe && o.recipe(t.skill, t.activityId)) || {};
+      const input = t.input || rec.input;
+      const r = skilling.taskRates(p, t, { haveInputs: input && input !== 'scrap_loot' ? have(input) : Infinity });
+      if (r.xp == null || !isFinite(r.seconds)) return null;
+      xp = { [t.skill]: r.xp };
+      spend = r.seconds / 3600;
+      const remaining = Math.max(0, (t.quantity || 0) - (t.progress || 0));
+      if (E) {
+        const mult = t.lucky ? 2 : 1;
+        const y = o.yieldOf && o.yieldOf(t.skill, t.activityId);
+        let got = 0;
+        if (y && y.n >= 20) {
+          for (const [id, q] of Object.entries(y.items)) got += E.gain(id, q / y.n * r.actions * mult);
+        } else {
+          const out = t.output || rec.output || (t.type === 'gathering' || !input ? t.activityId : null);
+          if (out && out !== 'scrap_loot') got += E.gain(out, remaining * (1 - r.scrapShare) * mult);
+        }
+        add('Items made', got);
+        if (input && input !== 'scrap_loot') {
+          const used = Math.min(have(input), r.actions);
+          if (used > 0) add('Inputs used (' + Math.round(used) + ' ' + input + ')', -used * E.value(input));
+        }
+      }
+      // Pet chance (xp / 10M per action) — a pet adds XP in that skill for the rest of the way.
+      const pet = p.pets && p.pets[t.skill];
+      if (!(pet && pet.normal >= 1) && o.hoursLeft && o.hoursLeft[t.skill]) add('Pet chance', (r.xp / 1e7) * 0.0025 * o.hoursLeft[t.skill]);
+      extra = { scrapShare: r.scrapShare };
     }
-    if (!t.skill) return null;
-    const r = skilling.taskRates(p, t, { haveInputs: o.haveInputs ? o.haveInputs(t) : Infinity });
-    if (r.xp == null || !isFinite(r.seconds)) return null;
-    const spend = r.seconds / 3600;
-    return { hours: xpHours(p, rates, { [t.skill]: r.xp }, o.goal) - spend, spend, xp: { [t.skill]: r.xp }, scrapShare: r.scrapShare };
+    add('XP', xpHours(p, rates, xp, o.goal));
+    add('Time', -spend);
+    add('Credits', credits);
+    const hours = parts.reduce((s, x) => s + x.hours, 0);
+    return { hours, spend, xp, parts, ...extra };
+  }
+
+  function economyLoot(enc) {
+    const out = [];
+    const tbl = enc.lootTable || [];
+    const tot = tbl.reduce((s, e) => s + (e.weight || 0), 0);
+    for (const e of tbl) {
+      if (!e.itemId || !tot) continue;
+      const q = Array.isArray(e.quantity) ? (e.quantity[0] + e.quantity[1]) / 2 : (e.quantity || 1);
+      out.push({ itemId: e.itemId, perKill: (e.weight / tot) * q, oneIn: tot / e.weight });
+    }
+    for (const d of enc.rareDrops || []) if (d.oneInChance) out.push({ itemId: d.itemId, perKill: (d.quantity || 1) / d.oneInChance, oneIn: d.oneInChance, rare: true });
+    return out;
   }
 
   /** Best skilling XP/hour at a given level (activities unlocked by then, action time at that level). */
@@ -101,8 +167,8 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
    * without it, the current best rate is used for all remaining XP.
    * overhead: { skill: factor } — task time incl. walking and banking ÷ pure action time (default 1).
    */
-  function hoursToMax(p, activitiesData, goal, overhead) {
-    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable;
+  function hoursToMax(p, activitiesData, goal, overhead, goldPerHour) {
+    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.xp])) + JSON.stringify(overhead || {}) + !!activitiesData + !!xpTable + (goldPerHour || 0);
     if (hCache.key === key) return hCache.val;
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;
@@ -126,6 +192,7 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         }
         per[s] = hrs * oh;
       } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+      if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
       if (isFinite(per[s])) h += per[s];
     }
     hCache = { key, val: { total: h, per } };

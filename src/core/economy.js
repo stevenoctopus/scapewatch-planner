@@ -1,0 +1,125 @@
+// Item values, in hours of play, so every item a task gives or uses can be added to its value.
+//
+//  - Gold: 1 gold = 1 Alms XP when donated, so it is worth (1 / your gold per hour) hours while Alms is below 99.
+//  - Processing inputs: each one lets a processing action give full XP instead of the Scrap half, so it is worth
+//    the XP difference at that skill's best rate. Stock beyond what you'll use in the planning horizon is worth less.
+//  - Food: worth what its raw input is worth (cooking it gave XP already); eaten food costs that much.
+//  - Anything you haven't collected yet: + the collection-log value (once).
+//  - Other items: no use value known yet (0), except their collection-log value.
+
+const SCRAP_DIVISOR = 2;
+
+export function createEconomy({ items, skilling }) {
+  items = items || {};
+
+  /**
+   * ctx: { p, ad (activitiesData), rates (xp/h by skill), goldPerHour, have(itemId), collected(itemId), logHours,
+   *        recipe(skill, activityId), horizonHours, almsDone }
+   */
+  function context(ctx) {
+    // Consumers of each item, from learned recipes (input → [{ skill, activity }]).
+    const consumers = {};
+    const producers = {};
+    if (ctx.ad) for (const [skill, sd] of Object.entries(ctx.ad)) {
+      if (sd.type !== 'processing') continue;
+      for (const a of sd.activities || []) {
+        const r = ctx.recipe && ctx.recipe(skill, a.id);
+        if (!r || !r.input || r.input === 'scrap_loot') continue;
+        (consumers[r.input] = consumers[r.input] || []).push({ skill, a, sd });
+        const out = r.output || a.id;
+        (producers[out] = producers[out] || []).push({ skill, a, input: r.input });
+      }
+    }
+    const cache = {};
+    const lvl = s => (ctx.p.skills && ctx.p.skills[s] && ctx.p.skills[s].level) || 1;
+
+    function useValue(itemId, depth = 0) {
+      let best = 0;
+      for (const c of consumers[itemId] || []) {
+        if ((c.a.level || 1) > lvl(c.skill) + 10) continue; // too far off to matter now
+        if (!ctx.rates[c.skill]) continue;
+        const r = skilling.activityRate(ctx.p, c.skill, { ...c.a, level: Math.min(c.a.level || 1, lvl(c.skill)) });
+        if (!r) continue;
+        const saved = r.xpPerProgress * (1 - 1 / SCRAP_DIVISOR) / ctx.rates[c.skill];
+        if (saved > best) best = saved;
+      }
+      // Food: worth its raw ingredient.
+      const it = items[itemId];
+      if (it && it.healHP && depth < 2) for (const pr of producers[itemId] || []) best = Math.max(best, useValue(pr.input, depth + 1));
+      // Saturation: if you already hold more than you'll use in the horizon, extra units are worth little.
+      if (best > 0 && ctx.horizonHours && ctx.have) {
+        const need = demandPerHour(itemId) * ctx.horizonHours;
+        const have = ctx.have(itemId);
+        if (need > 0 && have >= need) best *= Math.max(0.05, need / (have + 1));
+      }
+      return best;
+    }
+
+    // Rough: inputs used per hour of play = Σ consumers (share of play in that skill × actions per hour).
+    function demandPerHour(itemId) {
+      const n = Object.keys(ctx.ad || {}).length || 16;
+      let d = 0;
+      for (const c of consumers[itemId] || []) {
+        if ((c.a.level || 1) > lvl(c.skill)) continue;
+        const r = skilling.activityRate(ctx.p, c.skill, c.a);
+        if (!r) continue;
+        const unlocked = (c.sd.activities || []).filter(a => (a.level || 1) <= lvl(c.skill)).length || 1;
+        d += (1 / n) * (1 / unlocked) * 3600 / r.secPerProgress;
+      }
+      return d;
+    }
+
+    // XP lamps: XP you choose where to put, so it goes to the slowest skill of its kind (combat lamps → combat skills).
+    const COMBAT = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'];
+    function lampValue(itemId, it) {
+      const combat = /combat/.test(itemId);
+      let worst = Infinity;
+      for (const [sk, r] of Object.entries(ctx.rates || {})) {
+        if (!r || COMBAT.includes(sk) !== combat || sk === 'alms') continue;
+        const xp = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
+        if (xp >= 50e6) continue;
+        if (r < worst) worst = r;
+      }
+      return isFinite(worst) ? it.xpFlat / worst : 0;
+    }
+
+    /** Hours one unit of this item is worth to you now (excluding the one-off collection-log bonus). */
+    function value(itemId) {
+      if (!itemId) return 0;
+      if (itemId in cache) return cache[itemId];
+      let v = 0;
+      const it = items[itemId];
+      if (itemId === 'gold') v = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
+      else if (it && it.xpFlat) v = lampValue(itemId, it);
+      else v = useValue(itemId);
+      cache[itemId] = v;
+      return v;
+    }
+
+    /** Value of receiving `qty` of an item, with `firstChance` = chance at least one arrives (for the log bonus). */
+    function gain(itemId, qty, firstChance = 1) {
+      let v = qty * value(itemId);
+      if (ctx.logHours && ctx.collected && itemId && itemId !== 'gold' && !ctx.collected(itemId) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
+      return v;
+    }
+
+    return { value, gain, useValue, demandPerHour, consumers, producers };
+  }
+
+  /** Expected items per kill from an encounter's loot table and rare drops: [{ itemId, perKill, oneIn }] */
+  function lootPerKill(enc) {
+    const out = [];
+    if (!enc) return out;
+    const tbl = enc.lootTable || [];
+    const tot = tbl.reduce((s, e) => s + (e.weight || 0), 0);
+    for (const e of tbl) {
+      if (!e.itemId || !tot) continue;
+      const q = Array.isArray(e.quantity) ? (e.quantity[0] + e.quantity[1]) / 2 : (e.quantity || 1);
+      out.push({ itemId: e.itemId, perKill: (e.weight / tot) * q, oneIn: tot / e.weight });
+    }
+    for (const r of enc.rareDrops || []) if (r.oneInChance) out.push({ itemId: r.itemId, perKill: (r.quantity || 1) / r.oneInChance, oneIn: r.oneInChance, rare: true });
+    return out;
+  }
+
+  return { context, lootPerKill };
+}

@@ -42,8 +42,9 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getMod
 
   function valueTip(v) {
     if (v.unsafe) return 'No loadout can do this safely with your current gear and food.';
-    const xp = Object.entries(v.xp || {}).map(([s, x]) => s + ' ' + fmt(x) + ' xp').join(', ');
-    return 'Takes ~' + (v.spend * 60).toFixed(0) + ' min (plus walking). Gives ' + xp + '.' + (v.scrapShare ? '\nNot enough inputs: ' + Math.round(v.scrapShare * 100) + '% done with Scrap at half XP.' : '') + (v.loadout ? '\nBest loadout: ' + v.loadout : '');
+    const lines = (v.parts || []).slice().sort((x, y) => Math.abs(y.hours) - Math.abs(x.hours)).map(x => (x.hours >= 0 ? '+' : '') + x.hours.toFixed(3) + ' h  ' + x.label);
+    const xp = Object.entries(v.xp || {}).map(([s, x]) => s + ' ' + fmt(x)).join(', ');
+    return 'Value in hours of progress:\n' + lines.join('\n') + (xp ? '\nXP: ' + xp : '') + (v.scrapShare ? '\nNot enough inputs: ' + Math.round(v.scrapShare * 100) + '% done with Scrap at half XP.' : '') + (v.loadout ? '\nBest loadout: ' + v.loadout : '');
   }
 
   function planTabHtml(m) {
@@ -66,6 +67,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getMod
       const q = sg.quests;
       h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
         <div class="help">Estimated hours to 99 in every skill: <b>${fmt(sg.now.J)}</b> → <b>${fmt(sg.plan.J)}</b> with the plan.
+        Gold ${sg.goldMeasured ? 'measured' : '<b>guessed</b>'} at ${fmt(sg.goldPerHour)}/h → Alms (1 XP per gold donated) needs <b>${isFinite(sg.almsHours) ? fmt(sg.almsHours) : '?'} h</b>${sg.goldMeasured ? '' : ' (not counted in the plan until about an hour of play is measured)'}.${sg.goldSplit ? ' Spread over gold skills: ' + Object.entries(sg.goldSplit).map(([k, v]) => k + ' ' + Math.round(v * 100) + '%').join(', ') + '.' : ''}
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% → ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} → ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ''}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">🔒</th><th title="Lock this skill's own points">🔒own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>

@@ -6,7 +6,7 @@ const LEGACY_KEY = 'swRouteOpt.v1';
 export const DEFAULTS = {
   allowSlay: true, lockQuests: true, lockScrolls: true,
   mode: 'distance', logHours: 1,
-  leverLocks: {}, innerLocks: {}, questValue: 0.1, autoRun: false, autoLevers: false, lastLeverApply: 0, tab: 'queue',
+  leverLocks: {}, innerLocks: {}, questValue: 0.1, goldPerHourGuess: 300, horizonHours: 100, creditHours: 0.01, autoRun: false, autoLevers: false, lastLeverApply: 0, tab: 'queue',
   paceMin: 0.4, paceMax: 1.2,
   locks: {}, pins: {},
   collapsed: false, x: 16, y: 120,

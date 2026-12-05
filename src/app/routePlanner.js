@@ -1,6 +1,6 @@
 // Route optimizer: decides option picks + row order for the task queue, and applies them at a human pace.
 
-export function createRoutePlanner({ conn, cfg, getModel, status }) {
+export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   const S = conn.state;
 
   function headOption() {
@@ -107,21 +107,41 @@ export function createRoutePlanner({ conn, cfg, getModel, status }) {
     return rows;
   }
 
+  /** Everything the valuation needs about you right now (shared with the points planner). */
+  function valueContext(m) {
+    const V = m.valuation, p = S.player;
+    if (!V || !p || !p.skills) return null;
+    const ad = m.skilling.getActivitiesData();
+    if (!ad) return null;
+    const goldPerHour = (knowledge && knowledge.goldPerHour()) || cfg.goldPerHourGuess;
+    const rates = { ...V.bestRates(p, ad), alms: goldPerHour };
+    const recipe = knowledge ? knowledge.recipe : () => null;
+    const have = id => V.have(p, id);
+    const collected = V.collectedOf(p);
+    const almsDone = ((p.skills.alms && p.skills.alms.xp) || 0) >= 50e6;
+    const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: cfg.horizonHours, almsDone });
+    const hoursLeft = V.hoursToMax(p, ad, null, null, goldPerHour).per;
+    return {
+      p, ad, econ, rates, speed: V.moveSpeed(p), goldMeasured: !!(knowledge && knowledge.goldPerHour()),
+      o: { activitiesData: ad, econ, goldPerHour, hoursLeft, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected },
+    };
+  }
+
   /** Value mode: each option's worth in hours, converted to walking-pixel equivalents for the optimizer. */
   function valueOptions(m, rows) {
-    const V = m.valuation, p = S.player;
-    if (!V || !p || !p.skills) return false;
-    const ad = m.skilling.getActivitiesData();
-    if (!ad) return false;
-    const speed = V.moveSpeed(p);
-    const o = { activitiesData: ad, haveInputs: t => (t.input ? V.have(p, t.input) : Infinity), logHours: cfg.logHours, collectedOf: V.collectedOf(p) };
+    const c = valueContext(m);
+    if (!c) return false;
+    // Walking also gives Vigor XP (1 per 500 px), which makes each pixel a little cheaper.
+    const vigorRate = c.rates.vigor;
+    const vigorBack = vigorRate ? Math.min(0.9, (3600 / 500) * c.speed / vigorRate) : 0;
+    const perHour = 3600 * c.speed / (1 - vigorBack);
     for (const r of rows) for (const opt of r.opts) {
       let v = null;
-      try { v = V.optionValue(p, opt.opt, o); } catch (e) { v = null; }
+      try { v = m.valuation.optionValue(c.p, opt.opt, c.o); } catch (e) { v = null; }
       opt.value = v;
-      opt.extra = v ? -v.hours * 3600 * speed : 0;
+      opt.extra = v ? -v.hours * perHour : 0;
     }
-    return { speed };
+    return { speed: c.speed / (1 - vigorBack), vigorBack };
   }
 
   function buildPlan(m) {
@@ -231,5 +251,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status }) {
     }
   }
 
-  return { analyse, valueOptions, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }
