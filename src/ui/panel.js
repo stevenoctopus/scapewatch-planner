@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, auto, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, auto, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -123,6 +123,15 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       if (gs.autoChanges.length) h += `<details class="own"><summary><b>Auto loadouts</b> <span class="help">${gs.autoChanges.length} monster${gs.autoChanges.length === 1 ? '' : 's'}</span></summary><div class="help">${gs.autoChanges.map(a => esc((m.combat.encById[a.taskId] && m.combat.encById[a.taskId].name) || a.taskId) + ': ' + esc((a.from.loadoutStyle || '—') + ' / ' + (a.from.xpToggle || '—')) + ' → <b>' + esc(a.to.loadoutStyle + ' / ' + a.to.xpToggle) + '</b> (' + a.to.secPerKill.toFixed(1) + ' s/kill)').join('<br>')}</div></details>`;
       const nG = gs.changes.length + gs.autoChanges.length;
       h += `<div class="btns"><button class="go gear-apply" ${nG ? '' : 'disabled'}>${nG ? 'Apply ' + nG + ' combat change' + (nG === 1 ? '' : 's') : 'Combat setup matches the plan'}</button></div>`;
+    }
+    const cr = crafting ? crafting.advise(m) : null;
+    h += '<div class="sec">Crafting &amp; gem upgrades</div>';
+    if (!cr) h += '<div class="help">Reading the game\'s recipes…</div>';
+    else if (!cr.length) h += '<div class="help">Nothing worth crafting with what you have right now. Gem upgrades and new gear are suggested when the faster training (or XP / log item) is worth more than the materials — gems count at the combat XP you would get from using them instead.</div>';
+    else {
+      const nm = id => esc((m.items[id] && m.items[id].name) || id);
+      h += '<div class="help">' + cr.map(c => '<b>' + nm(c.id) + '</b> from ' + c.materials.map(x => x.qty + '× ' + nm(x.itemId)).join(' + ') + ' — gains ' + c.gain.toFixed(1) + ' h' + (c.faster ? ' (' + (c.faster * 100).toFixed(1) + '% faster combat training)' : '') + ' vs materials ' + c.cost.toFixed(1) + ' h').join('<br>') + '</div>';
+      h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? '' : 's'}</button></div>`;
     }
     const su = supplies ? supplies.advise(m) : null;
     if (su) {
@@ -272,6 +281,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     on('.run', () => go(true));
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
+    on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.gear-apply', () => { if (m) gear.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.su-apply', () => { if (m) supplies.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });

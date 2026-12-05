@@ -12,8 +12,8 @@ const AMMO = { range: 'arrow', crossbow: 'arrow', magic: 'missile', wand: 'missi
 const famOfStyle = s => Object.keys(FAMILIES).find(f => FAMILIES[f].includes(s)) || null;
 
 export function createGearPlanner({ items, combat }) {
-  function owned(p) {
-    const ids = new Set();
+  function owned(p, extra) {
+    const ids = new Set(extra || []);
     for (const b of p.bank || []) if (b && b.qty > 0 && items[b.itemId] && items[b.itemId].slot) ids.add(b.itemId);
     for (const lo of Object.values(p.equipmentLoadouts || {})) for (const id of Object.values(lo || {})) if (id && items[id]) ids.add(id);
     return [...ids];
@@ -78,7 +78,7 @@ export function createGearPlanner({ items, combat }) {
    */
   function plan(p, targets, weightOf, opts = {}) {
     hpCost = opts.hpCost || 1e-7;
-    const pool = owned(p);
+    const pool = owned(p, opts.extra);
     const loadouts = {};
     for (const fam of Object.keys(FAMILIES)) {
       const lids = Object.keys(p.equipmentLoadouts || {}).filter(l => l.startsWith(fam + '_')).sort();
@@ -110,6 +110,7 @@ export function createGearPlanner({ items, combat }) {
     const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts } };
     for (const [lid, b] of Object.entries(loadouts)) p2.equipmentLoadouts[lid] = b.set;
     const auto = {}, autoChanges = [];
+    let total = 0;
     for (const t of targets) {
       let best = null;
       for (const lid of Object.keys(p2.equipmentLoadouts).filter(l => /^(melee|range|magic)_/.test(l) && p2.equipmentLoadouts[l] && p2.equipmentLoadouts[l].mainhand)) {
@@ -121,11 +122,13 @@ export function createGearPlanner({ items, combat }) {
         }
       }
       if (!best) continue;
+      total += t.w * best.v;
       auto[t.taskId] = best;
       const cur = (p.autoLoadouts || {})[t.taskId] || {};
       if (cur.loadoutStyle !== best.loadoutStyle || cur.xpToggle !== best.xpToggle) autoChanges.push({ taskId: t.taskId, from: cur, to: best });
     }
-    return { loadouts, changes, auto, autoChanges };
+    const wsum = targets.reduce((a, t) => a + t.w, 0) || 1;
+    return { loadouts, changes, auto, autoChanges, valuePerSec: total / wsum };
   }
 
   return { plan };

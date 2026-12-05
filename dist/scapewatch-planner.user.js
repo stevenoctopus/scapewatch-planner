@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.14.1
+// @version      0.15.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1672,6 +1672,7 @@
     fortifyXpPerHourGuess: 3e3,
     otherGoldPerHour: 20,
     foodReserveHp: 2e3,
+    combatHoursGuess: 5e3,
     skillTimeShare: 0.8,
     allowRerolls: true,
     typicalTaskHours: 0.4,
@@ -3055,8 +3056,8 @@
   var AMMO = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
   var famOfStyle = (s) => Object.keys(FAMILIES).find((f) => FAMILIES[f].includes(s)) || null;
   function createGearPlanner({ items, combat }) {
-    function owned(p) {
-      const ids = /* @__PURE__ */ new Set();
+    function owned(p, extra) {
+      const ids = new Set(extra || []);
       for (const b of p.bank || []) if (b && b.qty > 0 && items[b.itemId] && items[b.itemId].slot) ids.add(b.itemId);
       for (const lo of Object.values(p.equipmentLoadouts || {})) for (const id of Object.values(lo || {})) if (id && items[id]) ids.add(id);
       return [...ids];
@@ -3112,7 +3113,7 @@
     const qtyOf = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
     function plan(p, targets, weightOf, opts = {}) {
       hpCost = opts.hpCost || 1e-7;
-      const pool = owned(p);
+      const pool = owned(p, opts.extra);
       const loadouts = {};
       for (const fam of Object.keys(FAMILIES)) {
         const lids = Object.keys(p.equipmentLoadouts || {}).filter((l) => l.startsWith(fam + "_")).sort();
@@ -3145,6 +3146,7 @@
       const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts } };
       for (const [lid, b] of Object.entries(loadouts)) p2.equipmentLoadouts[lid] = b.set;
       const auto = {}, autoChanges = [];
+      let total = 0;
       for (const t of targets) {
         let best = null;
         for (const lid of Object.keys(p2.equipmentLoadouts).filter((l) => /^(melee|range|magic)_/.test(l) && p2.equipmentLoadouts[l] && p2.equipmentLoadouts[l].mainhand)) {
@@ -3156,11 +3158,13 @@
           }
         }
         if (!best) continue;
+        total += t.w * best.v;
         auto[t.taskId] = best;
         const cur = (p.autoLoadouts || {})[t.taskId] || {};
         if (cur.loadoutStyle !== best.loadoutStyle || cur.xpToggle !== best.xpToggle) autoChanges.push({ taskId: t.taskId, from: cur, to: best });
       }
-      return { loadouts, changes, auto, autoChanges };
+      const wsum = targets.reduce((a, t) => a + t.w, 0) || 1;
+      return { loadouts, changes, auto, autoChanges, valuePerSec: total / wsum };
     }
     return { plan };
   }
@@ -3170,7 +3174,7 @@
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-    let gp = null, gpModel = null, memo = { key: null, val: null };
+    let gp = null, gpModel = null, memo = { key: null, val: null }, lastWeightOf = null, lastHpCost = 1e-7;
     function targets(m) {
       const p = S.player, cs = S.customState || {};
       const tiers = cs.slayData && cs.slayData.tierEncounters || {};
@@ -3202,6 +3206,7 @@
       const t = targets(m);
       const food = m.combat.foods(p)[0];
       const hpCost = food && ctx.econ ? Math.max(1e-7, ctx.econ.value(food.itemId) / food.heal) : 1e-7;
+      lastHpCost = hpCost;
       const val = t.length ? { ...gp.plan(p, t, weightOf, { hpCost }), targets: t, autoEnabled: p.autoLoadoutEnabled !== false } : null;
       memo = { key, val };
       return val;
@@ -3237,7 +3242,129 @@
       status(n ? "Combat setup updated (" + n + " changes)." : "Combat setup already matches the plan.");
       return n;
     }
-    return { suggest, apply };
+    function planWith(m, extra) {
+      const p = S.player, ctx = planner.valueContext(m);
+      if (!gp || !ctx) return null;
+      if (!lastWeightOf) suggest(m);
+      const t = targets(m);
+      if (!t.length || !lastWeightOf) return null;
+      const pp = { ...p, bank: [...p.bank || [], ...extra.map((id) => ({ itemId: id, qty: 1 }))] };
+      return gp.plan(pp, t, lastWeightOf, { extra, hpCost: lastHpCost });
+    }
+    return { suggest, apply, planWith };
+  }
+
+  // src/app/crafting.js
+  function createCrafting({ win, conn, cfg, planner, gear, levers, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    let recipes = null, loading = null, memo = { key: null, val: null };
+    function grabObject(text, key) {
+      const i = text.indexOf(key + ":{");
+      if (i < 0) return null;
+      let j = i + key.length + 1, d = 0;
+      for (; j < text.length; j++) {
+        const c = text[j];
+        if (c === "{") d++;
+        else if (c === "}") {
+          d--;
+          if (d === 0) {
+            j++;
+            break;
+          }
+        }
+      }
+      const src = text.slice(i + key.length + 1, j);
+      if (!/^[\s\w{}[\]:,."'\-+!]*$/.test(src)) return null;
+      if (/\b(function|=>|new|this|window|document)\b/.test(src)) return null;
+      return new Function("return " + src)();
+    }
+    function load() {
+      if (recipes || loading) return loading;
+      loading = (async () => {
+        const html = await win.fetch("/", { credentials: "same-origin" }).then((r) => r.text());
+        const m = /src="([^"]*game\.[^"]+\.js)"/.exec(html);
+        if (!m) throw new Error("game script not found");
+        const cacheKey = "swPlanner.recipes." + m[1];
+        try {
+          const c = win.localStorage.getItem(cacheKey);
+          if (c) {
+            recipes = JSON.parse(c);
+            return recipes;
+          }
+        } catch (e) {
+        }
+        const text = await win.fetch(m[1]).then((r) => r.text());
+        recipes = grabObject(text, "EQUIPMENT_RECIPES") || {};
+        try {
+          for (const k of Object.keys(win.localStorage)) if (k.startsWith("swPlanner.recipes.")) win.localStorage.removeItem(k);
+          win.localStorage.setItem(cacheKey, JSON.stringify(recipes));
+        } catch (e) {
+        }
+        return recipes;
+      })().catch((e) => {
+        loading = null;
+        throw e;
+      });
+      return loading;
+    }
+    const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    function advise(m) {
+      if (!recipes) {
+        load().catch(() => {
+        });
+        return null;
+      }
+      const p = S.player;
+      const ctx = planner.valueContext(m);
+      const g = gear && gear.suggest(m);
+      if (!p || !ctx || !g) return null;
+      const key = JSON.stringify([(p.bank || []).map((b) => b && [b.itemId, b.qty]), Object.values(p.skills).map((s) => s.level)]);
+      if (memo.key === key) return memo.val;
+      const lv = levers && levers.suggest(m);
+      const combatHours = lv && lv.combatHours || cfg.combatHoursGuess;
+      const base = g.valuePerSec || 0;
+      const out = [];
+      for (const [id, r] of Object.entries(recipes)) {
+        const it = m.items[id];
+        if (!it || !r.materials || r.requiresTrimmedCape) continue;
+        if (qty(p, id) > 0) continue;
+        if (!r.materials.every((x) => qty(p, x.itemId) >= (x.qty || 1))) continue;
+        let cost = 0;
+        for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.value(x.itemId) || 0);
+        let gain = 0, faster = 0;
+        if (it.slot) {
+          const withIt = gear.planWith(m, [id]);
+          if (withIt && base > 0 && withIt.valuePerSec > base) {
+            faster = 1 - base / withIt.valuePerSec;
+            gain += faster * combatHours;
+          }
+        }
+        const sk = r.skill || r.skills && r.skills[0];
+        if (r.xpPerCraft && sk && ctx.rates[sk]) gain += r.xpPerCraft / ctx.rates[sk];
+        if (!ctx.o.collectedOf(id)) gain += cfg.logHours || 0;
+        if (gain > cost) out.push({ id, name: it.name || id, skill: sk, gain, cost, faster, materials: r.materials });
+      }
+      out.sort((a, b) => b.gain - b.cost - (a.gain - a.cost));
+      memo = { key, val: out.slice(0, 8) };
+      return memo.val;
+    }
+    async function apply(m, ids) {
+      const list = (advise(m) || []).filter((x) => !ids || ids.includes(x.id));
+      let n = 0;
+      for (const c of list) {
+        if (!c.materials.every((x) => qty(S.player, x.itemId) >= (x.qty || 1))) continue;
+        await pace();
+        status("Crafting " + c.name + "\u2026");
+        conn.send("craft_equipment", { itemId: c.id, quantity: 1, skill: c.skill });
+        n++;
+      }
+      memo.key = null;
+      if (n) status("Crafted " + n + " item" + (n === 1 ? "" : "s") + ".");
+      return n;
+    }
+    return { advise, apply, load };
   }
 
   // src/app/exportData.js
@@ -3325,7 +3452,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, auto, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, auto, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -3445,6 +3572,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (gs.autoChanges.length) h += `<details class="own"><summary><b>Auto loadouts</b> <span class="help">${gs.autoChanges.length} monster${gs.autoChanges.length === 1 ? "" : "s"}</span></summary><div class="help">${gs.autoChanges.map((a) => esc(m.combat.encById[a.taskId] && m.combat.encById[a.taskId].name || a.taskId) + ": " + esc((a.from.loadoutStyle || "\u2014") + " / " + (a.from.xpToggle || "\u2014")) + " \u2192 <b>" + esc(a.to.loadoutStyle + " / " + a.to.xpToggle) + "</b> (" + a.to.secPerKill.toFixed(1) + " s/kill)").join("<br>")}</div></details>`;
         const nG = gs.changes.length + gs.autoChanges.length;
         h += `<div class="btns"><button class="go gear-apply" ${nG ? "" : "disabled"}>${nG ? "Apply " + nG + " combat change" + (nG === 1 ? "" : "s") : "Combat setup matches the plan"}</button></div>`;
+      }
+      const cr = crafting ? crafting.advise(m) : null;
+      h += '<div class="sec">Crafting &amp; gem upgrades</div>';
+      if (!cr) h += `<div class="help">Reading the game's recipes\u2026</div>`;
+      else if (!cr.length) h += '<div class="help">Nothing worth crafting with what you have right now. Gem upgrades and new gear are suggested when the faster training (or XP / log item) is worth more than the materials \u2014 gems count at the combat XP you would get from using them instead.</div>';
+      else {
+        const nm = (id) => esc(m.items[id] && m.items[id].name || id);
+        h += '<div class="help">' + cr.map((c) => "<b>" + nm(c.id) + "</b> from " + c.materials.map((x) => x.qty + "\xD7 " + nm(x.itemId)).join(" + ") + " \u2014 gains " + c.gain.toFixed(1) + " h" + (c.faster ? " (" + (c.faster * 100).toFixed(1) + "% faster combat training)" : "") + " vs materials " + c.cost.toFixed(1) + " h").join("<br>") + "</div>";
+        h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? "" : "s"}</button></div>`;
       }
       const su = supplies ? supplies.advise(m) : null;
       if (su) {
@@ -3623,6 +3759,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rerender();
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".cr-apply", () => {
+        if (m) crafting.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+      });
       on(".q-apply", () => {
         if (m) questMgr.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
       });
@@ -3946,7 +4085,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.14.1" : "dev";
+  var VERSION = true ? "0.15.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -3979,6 +4118,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const supplies = createSupplies({ conn, cfg, planner, status });
     const gear = createGearApp({ conn, cfg, planner, status });
     const questMgr = createQuestManager({ conn, cfg, planner, status });
+    const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
     const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status });
     panel = createPanel({
       doc,
@@ -3990,6 +4130,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       supplies,
       gear,
       questMgr,
+      crafting,
       auto,
       getModel,
       peekModel: () => model,
@@ -4028,7 +4169,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (dirty) cfg.save();
     }, 3e4);
-    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, model: () => model };
+    win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, model: () => model };
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => panel.mount());
     else panel.mount();
   })(window, document);

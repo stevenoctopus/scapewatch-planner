@@ -10,6 +10,7 @@ import { createKnowledge } from './app/knowledge.js';
 import { createSupplies } from './app/supplies.js';
 import { createGearApp } from './app/gearApp.js';
 import { createQuestManager } from './app/questManager.js';
+import { createCrafting } from './app/crafting.js';
 import { exportData } from './app/exportData.js';
 import { createPanel } from './ui/panel.js';
 import { openStore } from './app/store.js';
@@ -49,9 +50,10 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   const supplies = createSupplies({ conn, cfg, planner, status });
   const gear = createGearApp({ conn, cfg, planner, status });
   const questMgr = createQuestManager({ conn, cfg, planner, status });
+  const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, getModel, status });
   panel = createPanel({
-    doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, auto, getModel, peekModel: () => model, version: VERSION,
+    doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry, knowledge }),
   });
@@ -81,7 +83,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   }, 30000);
 
   // Debug handle for troubleshooting from the browser console.
-  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, model: () => model };
+  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, model: () => model };
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', () => panel.mount()); else panel.mount();
 })(window, document);

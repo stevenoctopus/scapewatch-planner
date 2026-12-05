@@ -7,7 +7,7 @@ export function createGearApp({ conn, cfg, planner, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-  let gp = null, gpModel = null, memo = { key: null, val: null };
+  let gp = null, gpModel = null, memo = { key: null, val: null }, lastWeightOf = null, lastHpCost = 1e-7;
 
   function targets(m) {
     const p = S.player, cs = S.customState || {};
@@ -42,6 +42,7 @@ export function createGearApp({ conn, cfg, planner, status }) {
     // food cost per HP healed, in the same units as weightOf (hours)
     const food = m.combat.foods(p)[0];
     const hpCost = food && ctx.econ ? Math.max(1e-7, ctx.econ.value(food.itemId) / food.heal) : 1e-7;
+    lastHpCost = hpCost;
     const val = t.length ? { ...gp.plan(p, t, weightOf, { hpCost }), targets: t, autoEnabled: p.autoLoadoutEnabled !== false } : null;
     memo = { key, val };
     return val;
@@ -72,5 +73,16 @@ export function createGearApp({ conn, cfg, planner, status }) {
     return n;
   }
 
-  return { suggest, apply };
+  /** Same plan, as if you also owned these items (to test a craft). */
+  function planWith(m, extra) {
+    const p = S.player, ctx = planner.valueContext(m);
+    if (!gp || !ctx) return null;
+    if (!lastWeightOf) suggest(m);
+    const t = targets(m);
+    if (!t.length || !lastWeightOf) return null;
+    const pp = { ...p, bank: [...(p.bank || []), ...extra.map(id => ({ itemId: id, qty: 1 }))] };
+    return gp.plan(pp, t, lastWeightOf, { extra, hpCost: lastHpCost });
+  }
+
+  return { suggest, apply, planWith };
 }
