@@ -68,6 +68,12 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
       inner[skill] = r;
       overhead[skill] = r.plan.overhead;
     }
+    // Slay: the master's monsters are rolled by their own weight/quantity levers (Slay's own credits).
+    // Each monster is scored by everything a kill gives (XP, drops, new collection-log items, minus food, ammo,
+    // potions) per second of fighting; monsters you can't fight safely get as little weight as possible.
+    const ctx = planner.valueContext(m);
+    const slayPlan = ctx && !cfg.leverLocks['slay:inner'] ? planSlay(m, p, cs, ctx) : null;
+    if (slayPlan) inner.slay = slayPlan;
     const gold = planner.goldModel(m, p, ad);
     const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, cfg);
     const h = { total: h0.total, per: { ...h0.per } };
@@ -84,12 +90,89 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
       luckLevel: (p.skills.luck && p.skills.luck.level) || 1,
     });
     // Hours outside the shared pool's reach (combat, Slay, raid skills…); Alms is already inside the plan via gold skills.
-    const outside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== 'alms' && isFinite(v)).reduce((a, [, v]) => a + v, 0);
+    // Combat skills train together (each kill: chosen style skill, Life, Defend/Dodge, Slay, Spirit), so they are
+    // not simply added: the time is the longest of the parallel tracks.
+    const hp = s2 => (isFinite(h0.per[s2]) ? h0.per[s2] : 0);
+    const styleSkills = ['strike', 'heft', 'sight', 'draw', 'focus', 'surge'];
+    const combatHours = Math.max(styleSkills.reduce((a, s2) => a + hp(s2), 0), hp('life'), hp('slay'), hp('spirit'), hp('dodge') + hp('defend'));
+    const log = collectionLogHours(m, p, ctx);
+    const combatAndLog = Math.max(combatHours, log.killHours); // log farming kills also train combat
+    const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== 'alms' && isFinite(v) && ![...styleSkills, 'life', 'slay', 'spirit', 'dodge', 'defend'].includes(sk)).reduce((a, [, v]) => a + v, 0);
+    const outside = otherOutside + combatAndLog;
     // Alms fills in parallel from task gold: everything is done when the slower of the two finishes.
     const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
-    memo = { key, val: { ...plan, current, hours: h.per, gold, totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+    memo = { key, val: { ...plan, current, hours: h.per, gold, log, combatHours, totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
+  }
+
+  function planSlay(m, p, cs, ctx) {
+    const sd0 = cs.slayData;
+    const master = p.queueMaster || 'tier1';
+    const ids = (sd0 && sd0.tierEncounters && sd0.tierEncounters[master]) || [];
+    if (!ids.length || !m.combat) return null;
+    const slayLv = (p.skills.slay && p.skills.slay.level) || 1;
+    const acts = [];
+    for (const id of ids) {
+      const e = m.combat.encById[id];
+      if (!e || (e.slayRequired || 1) > slayLv) continue;
+      acts.push({ id, level: 1, baseQty: (sd0 && sd0.baseQuantity) || 40, successXP: 1 });
+    }
+    if (!acts.length) return null;
+    const perKill = {};
+    for (const a of acts) {
+      let v = null;
+      try { v = m.valuation.optionValue(p, { kind: 'slay', task: { taskId: a.id, killTarget: 100, killCount: 0 } }, ctx.o); } catch (e) { v = null; }
+      const f = m.combat.bestFight(p, a.id);
+      if (!v || v.unsafe || !f) { perKill[a.id] = { secPerProgress: 60, xpPerProgress: 1e-6 }; continue; }
+      const gross = v.parts.filter(x => x.label !== 'Time' && x.label !== 'Credits').reduce((s2, x) => s2 + x.hours, 0) / 100;
+      perKill[a.id] = { secPerProgress: f.secPerKill, xpPerProgress: Math.max(1e-6, gross * 3600) };
+    }
+    return planSkillInternals({
+      sd: { type: 'gathering', activities: acts }, acts: (cs.weights.activities || {}).slay || {}, nodeW: {}, nodes: [],
+      rate: a => perKill[a.id], travel: () => 0, speed: 10, free: (cs.individualSkillCredits || {}).slay || 0, locked: (cfg.innerLocks || {}).slay || {},
+    });
+  }
+
+  // Expected kills to collect every missing item a monster drops (they can come in any order), then hours at
+  // your best safe fight. Each item is counted at the monster where it's quickest. Monsters you can't fight
+  // safely yet are listed separately.
+  function collectionLogHours(m, p, ctx) {
+    const out = { killHours: 0, items: 0, blocked: 0, top: [] };
+    if (!m.combat || !ctx) return out;
+    const have = ctx.o.collectedOf || (() => false);
+    const best = {};
+    const fights = {};
+    for (const e of m.encounters) {
+      const f = m.combat.bestFight(p, e.taskId);
+      fights[e.taskId] = f;
+      const tbl = e.lootTable || [], tot = tbl.reduce((a, x) => a + (x.weight || 0), 0);
+      const drops = tbl.filter(x => x.itemId && tot).map(x => ({ itemId: x.itemId, p: x.weight / tot }))
+        .concat((e.rareDrops || []).filter(x => x.oneInChance).map(x => ({ itemId: x.itemId, p: 1 / x.oneInChance })));
+      for (const d of drops) {
+        if (have(d.itemId)) continue;
+        const cost = f ? f.secPerKill / d.p : Infinity;
+        if (!best[d.itemId] || cost < best[d.itemId].cost) best[d.itemId] = { enc: e.taskId, p: d.p, cost };
+      }
+    }
+    const byEnc = {};
+    for (const [id, b] of Object.entries(best)) (byEnc[b.enc] = byEnc[b.enc] || []).push(b.p);
+    for (const [enc, ps] of Object.entries(byEnc)) {
+      out.items += ps.length;
+      const f = fights[enc];
+      if (!f) { out.blocked += ps.length; continue; }
+      // E[kills to get all] = ∫ (1 − Π(1 − e^{−p t})) dt
+      const tMax = 12 / Math.min(...ps);
+      const n = 400;
+      let kills = 0;
+      for (let i = 0; i < n; i++) { const t = (i + 0.5) * tMax / n; kills += (1 - ps.reduce((a, q) => a * (1 - Math.exp(-q * t)), 1)) * tMax / n; }
+      const hrs = kills * f.secPerKill / 3600;
+      out.killHours += hrs;
+      out.top.push({ enc, items: ps.length, kills: Math.round(kills), hours: hrs });
+    }
+    out.top.sort((a, b) => b.hours - a.hours);
+    out.top = out.top.slice(0, 5);
+    return out;
   }
 
   async function apply(m) {
@@ -120,5 +203,5 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     } finally { busy = false; }
   }
 
-  return { suggest, apply, isBusy: () => busy };
+  return { suggest, apply, isBusy: () => busy, _test: { collectionLogHours, planSlay } };
 }

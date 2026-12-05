@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.9.5
+// @version      0.10.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2435,6 +2435,9 @@
         inner[skill] = r;
         overhead[skill] = r.plan.overhead;
       }
+      const ctx = planner.valueContext(m);
+      const slayPlan = ctx && !cfg.leverLocks["slay:inner"] ? planSlay(m, p, cs, ctx) : null;
+      if (slayPlan) inner.slay = slayPlan;
       const gold = planner.goldModel(m, p, ad);
       const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, cfg);
       const h = { total: h0.total, per: { ...h0.per } };
@@ -2452,11 +2455,99 @@
         quests,
         luckLevel: p.skills.luck && p.skills.luck.level || 1
       });
-      const outside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== "alms" && isFinite(v)).reduce((a, [, v]) => a + v, 0);
+      const hp = (s2) => isFinite(h0.per[s2]) ? h0.per[s2] : 0;
+      const styleSkills = ["strike", "heft", "sight", "draw", "focus", "surge"];
+      const combatHours = Math.max(styleSkills.reduce((a, s2) => a + hp(s2), 0), hp("life"), hp("slay"), hp("spirit"), hp("dodge") + hp("defend"));
+      const log = collectionLogHours(m, p, ctx);
+      const combatAndLog = Math.max(combatHours, log.killHours);
+      const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== "alms" && isFinite(v) && ![...styleSkills, "life", "slay", "spirit", "dodge", "defend"].includes(sk)).reduce((a, [, v]) => a + v, 0);
+      const outside = otherOutside + combatAndLog;
       const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { ...plan, current, hours: h.per, gold, totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, val: { ...plan, current, hours: h.per, gold, log, combatHours, totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
+    }
+    function planSlay(m, p, cs, ctx) {
+      const sd0 = cs.slayData;
+      const master = p.queueMaster || "tier1";
+      const ids = sd0 && sd0.tierEncounters && sd0.tierEncounters[master] || [];
+      if (!ids.length || !m.combat) return null;
+      const slayLv = p.skills.slay && p.skills.slay.level || 1;
+      const acts = [];
+      for (const id of ids) {
+        const e = m.combat.encById[id];
+        if (!e || (e.slayRequired || 1) > slayLv) continue;
+        acts.push({ id, level: 1, baseQty: sd0 && sd0.baseQuantity || 40, successXP: 1 });
+      }
+      if (!acts.length) return null;
+      const perKill = {};
+      for (const a of acts) {
+        let v = null;
+        try {
+          v = m.valuation.optionValue(p, { kind: "slay", task: { taskId: a.id, killTarget: 100, killCount: 0 } }, ctx.o);
+        } catch (e) {
+          v = null;
+        }
+        const f = m.combat.bestFight(p, a.id);
+        if (!v || v.unsafe || !f) {
+          perKill[a.id] = { secPerProgress: 60, xpPerProgress: 1e-6 };
+          continue;
+        }
+        const gross = v.parts.filter((x) => x.label !== "Time" && x.label !== "Credits").reduce((s2, x) => s2 + x.hours, 0) / 100;
+        perKill[a.id] = { secPerProgress: f.secPerKill, xpPerProgress: Math.max(1e-6, gross * 3600) };
+      }
+      return planSkillInternals({
+        sd: { type: "gathering", activities: acts },
+        acts: (cs.weights.activities || {}).slay || {},
+        nodeW: {},
+        nodes: [],
+        rate: (a) => perKill[a.id],
+        travel: () => 0,
+        speed: 10,
+        free: (cs.individualSkillCredits || {}).slay || 0,
+        locked: (cfg.innerLocks || {}).slay || {}
+      });
+    }
+    function collectionLogHours(m, p, ctx) {
+      const out = { killHours: 0, items: 0, blocked: 0, top: [] };
+      if (!m.combat || !ctx) return out;
+      const have = ctx.o.collectedOf || (() => false);
+      const best = {};
+      const fights = {};
+      for (const e of m.encounters) {
+        const f = m.combat.bestFight(p, e.taskId);
+        fights[e.taskId] = f;
+        const tbl = e.lootTable || [], tot = tbl.reduce((a, x) => a + (x.weight || 0), 0);
+        const drops = tbl.filter((x) => x.itemId && tot).map((x) => ({ itemId: x.itemId, p: x.weight / tot })).concat((e.rareDrops || []).filter((x) => x.oneInChance).map((x) => ({ itemId: x.itemId, p: 1 / x.oneInChance })));
+        for (const d of drops) {
+          if (have(d.itemId)) continue;
+          const cost = f ? f.secPerKill / d.p : Infinity;
+          if (!best[d.itemId] || cost < best[d.itemId].cost) best[d.itemId] = { enc: e.taskId, p: d.p, cost };
+        }
+      }
+      const byEnc = {};
+      for (const [id, b] of Object.entries(best)) (byEnc[b.enc] = byEnc[b.enc] || []).push(b.p);
+      for (const [enc, ps] of Object.entries(byEnc)) {
+        out.items += ps.length;
+        const f = fights[enc];
+        if (!f) {
+          out.blocked += ps.length;
+          continue;
+        }
+        const tMax = 12 / Math.min(...ps);
+        const n = 400;
+        let kills = 0;
+        for (let i = 0; i < n; i++) {
+          const t = (i + 0.5) * tMax / n;
+          kills += (1 - ps.reduce((a, q) => a * (1 - Math.exp(-q * t)), 1)) * tMax / n;
+        }
+        const hrs = kills * f.secPerKill / 3600;
+        out.killHours += hrs;
+        out.top.push({ enc, items: ps.length, kills: Math.round(kills), hours: hrs });
+      }
+      out.top.sort((a, b) => b.hours - a.hours);
+      out.top = out.top.slice(0, 5);
+      return out;
     }
     async function apply(m) {
       if (busy) return;
@@ -2494,7 +2585,7 @@
         busy = false;
       }
     }
-    return { suggest, apply, isBusy: () => busy };
+    return { suggest, apply, isBusy: () => busy, _test: { collectionLogHours, planSlay } };
   }
 
   // src/app/autoMode.js
@@ -2704,6 +2795,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         <div class="help">Estimated hours to get every skill to 99 (incl. combat, Slay, raids, Alms): <b>${fmt(sg.totalNow)}</b> now \u2192 <b>${fmt(sg.totalPlan)}</b> with these points.
         Alms (1 XP per gold donated) fills from the gold your tasks bring in \u2014 mostly Plunder and Bard (${Object.entries(sg.goldPerHourBySkill || {}).map(([k, v]) => k + " ~" + fmt(v) + " gold/h while doing it").join(", ")}${sg.gold.samples ? ", checked on " + sg.gold.samples + " tasks" : ", estimated until measured"}).
         Gold income ${fmt(sg.now.goldPerHour)} \u2192 ${fmt(sg.plan.goldPerHour)} gold/h; Alms ${fmt(sg.now.almsHours)} \u2192 <b>${fmt(sg.plan.almsHours)} h</b> vs other skills ${fmt(sg.now.skillHours)} \u2192 ${fmt(sg.plan.skillHours)} h.
+        Collection log from monster drops: ${fmt(sg.log.items)} missing items, about <b>${fmt(sg.log.killHours)} h</b> of kills for the ones you can fight safely now (${fmt(sg.log.blocked)} need stronger gear/levels)${sg.log.top.length ? " \u2014 longest: " + sg.log.top.map((x) => x.enc + " " + fmt(x.hours) + " h").join(", ") : ""}; combat training ${fmt(sg.combatHours)} h runs alongside it.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
@@ -3181,7 +3273,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.9.5" : "dev";
+  var VERSION = true ? "0.10.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
