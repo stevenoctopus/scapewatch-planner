@@ -1,0 +1,36 @@
+export const CSS = `
+:host{all:initial}
+.p{position:fixed;z-index:2147483000;width:360px;max-height:80vh;display:flex;flex-direction:column;background:#1d1a14ee;color:#eadfc8;
+   border:1px solid #8a6d2f;border-radius:8px;font:12px/1.35 system-ui,Segoe UI,sans-serif;box-shadow:0 6px 24px #000a}
+.h{display:flex;align-items:center;gap:6px;padding:6px 8px;background:#2b2418;border-bottom:1px solid #5b4720;cursor:move;border-radius:8px 8px 0 0;user-select:none}
+.h b{flex:1;color:#f3c55b;font-size:13px}
+.h small{color:#8f8166;font-weight:400}
+.h button{all:unset;cursor:pointer;padding:0 6px;color:#f3c55b;font-size:14px}
+.b{overflow:auto;padding:8px;display:flex;flex-direction:column;gap:8px}
+.notice{background:#4a3a12;border:1px solid #a07a20;border-radius:5px;padding:5px 7px;color:#ffe3a3}
+.set{display:grid;grid-template-columns:1fr 1fr;gap:3px 8px}
+.set label{display:flex;gap:5px;align-items:center;cursor:pointer}
+.pace{display:flex;gap:6px;align-items:center;grid-column:1/3}
+.pace input{width:44px;background:#0006;color:#eadfc8;border:1px solid #5b4720;border-radius:4px;padding:1px 3px}
+.row{border:1px solid #3d3220;border-radius:6px;padding:4px;background:#0003}
+.row.head{opacity:.8}
+.rh{display:flex;align-items:center;gap:6px;margin-bottom:3px;color:#bfae8a}
+.pin{all:unset;cursor:pointer;opacity:.35}.pin.on{opacity:1}
+.chips{display:flex;flex-direction:column;gap:2px}
+.chip{display:flex;gap:6px;align-items:center;padding:3px 5px;border-radius:4px;cursor:pointer;border:1px solid transparent}
+.chip:hover{background:#ffffff10}
+.chip.sel{border-color:#6f5a2c}
+.chip.plan{background:#3a5a2a55;border-color:#79b04f}
+.chip.off{opacity:.38}
+.chip .n{flex:1;min-width:0}
+.chip .n small{display:block;color:#a99a7c}
+.tag{font-size:10px;padding:0 4px;border-radius:3px;background:#5b4720;color:#ffe3a3;white-space:nowrap}
+.tag.q{background:#6b5310}.tag.s{background:#365a6e}.tag.u{background:#7a3b1d}
+.btns{display:flex;gap:6px}
+.btns button{flex:1;cursor:pointer;padding:6px;border-radius:5px;border:1px solid #8a6d2f;background:#3b2f19;color:#f3c55b;font-weight:600}
+.btns button.go{background:#56401a}
+.btns button.sm{flex:0 0 auto;font-weight:400;color:#bfae8a}
+.st{min-height:16px;color:#cfe3a8}.st.err{color:#ff9d7a}
+.plan{color:#bfae8a}
+.help{color:#8f8166;font-size:11px}
+`;

@@ -1,0 +1,24 @@
+// Settings and locks, saved in this browser only.
+
+const KEY = 'swPlanner.v1';
+const LEGACY_KEY = 'swRouteOpt.v1';
+
+export const DEFAULTS = {
+  allowSlay: true, lockQuests: true, lockScrolls: true,
+  paceMin: 0.4, paceMax: 1.2,
+  locks: {}, pins: {},
+  collapsed: false, x: 16, y: 120,
+  lastClientBuild: null,
+};
+
+export function loadSettings(storage) {
+  let saved = {};
+  try { saved = JSON.parse(storage.getItem(KEY) || storage.getItem(LEGACY_KEY) || '{}') || {}; } catch (e) { saved = {}; }
+  const cfg = Object.assign({}, DEFAULTS, saved);
+  cfg.locks = cfg.locks || {}; cfg.pins = cfg.pins || {};
+  cfg.save = () => {
+    const { save, ...plain } = cfg; // eslint-disable-line no-unused-vars
+    try { storage.setItem(KEY, JSON.stringify(plain)); } catch (e) { /* ignore */ }
+  };
+  return cfg;
+}

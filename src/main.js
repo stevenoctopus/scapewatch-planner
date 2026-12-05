@@ -1,0 +1,53 @@
+// Entry point. Runs at document-start so the socket hook is in place before the game connects.
+
+import { createConnection } from './game/connection.js';
+import { loadModel } from './core/model.js';
+import { loadSettings } from './app/settings.js';
+import { createRoutePlanner } from './app/routePlanner.js';
+import { exportData } from './app/exportData.js';
+import { createPanel } from './ui/panel.js';
+
+/* global __VERSION__ */
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
+
+(function start(win, doc) {
+  const conn = createConnection(win);
+  const cfg = loadSettings(win.localStorage);
+
+  let model = null, modelPromise = null;
+  const fetchJson = u => win.fetch(u, { credentials: 'same-origin' }).then(r => {
+    if (!r.ok) throw new Error('Could not load ' + u + ' (' + r.status + ')');
+    return r.json();
+  });
+  const getModel = () => {
+    if (model) return Promise.resolve(model);
+    if (!modelPromise) modelPromise = loadModel(fetchJson).then(m => (model = m)).catch(e => { modelPromise = null; throw e; });
+    return modelPromise;
+  };
+
+  let panel = null;
+  const status = (msg, err) => panel && panel.status(msg, err);
+  const planner = createRoutePlanner({ conn, cfg, getModel, status });
+  panel = createPanel({
+    doc, win, conn, cfg, planner, getModel, peekModel: () => model, version: VERSION,
+    onExport: () => exportData({ conn, version: VERSION, status, doc }),
+  });
+
+  conn.onChange(() => panel.scheduleRender());
+
+  // Forget locks/pins for rows that no longer exist so storage stays small.
+  win.setInterval(() => {
+    if (!conn.state.initialized || !model) return;
+    const live = new Set(planner.filledSlots().map(s => model.slotSig(s)));
+    if (!live.size) return;
+    let dirty = false;
+    for (const k of Object.keys(cfg.locks)) if (!live.has(k)) { delete cfg.locks[k]; dirty = true; }
+    for (const k of Object.keys(cfg.pins)) if (!live.has(k)) { delete cfg.pins[k]; dirty = true; }
+    if (dirty) cfg.save();
+  }, 30000);
+
+  // Debug handle for troubleshooting from the browser console.
+  win.__swPlanner = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan) };
+
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', () => panel.mount()); else panel.mount();
+})(window, document);

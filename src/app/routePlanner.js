@@ -1,0 +1,209 @@
+// Route optimizer: decides option picks + row order for the task queue, and applies them at a human pace.
+
+export function createRoutePlanner({ conn, cfg, getModel, status }) {
+  const S = conn.state;
+
+  function headOption() {
+    if (S.currentTask) return { kind: 'skill', task: S.currentTask };
+    if (S.slayTask && S.slayTask.active) return { kind: 'slay', task: S.slayTask.active };
+    return null;
+  }
+
+  function headNode(m) {
+    if (S.currentTask && S.currentTask.nodeId) return S.currentTask.nodeId;
+    const h = headOption();
+    return h ? m.nodeOfOption(h) : null;
+  }
+
+  function headKey() {
+    const t = S.currentTask, a = S.slayTask && S.slayTask.active;
+    return JSON.stringify([t && (t.activityId + t.nodeId), a && a.taskId]);
+  }
+
+  /** Rows of the queue that hold tasks (stops at the first empty row). */
+  function filledSlots() {
+    const q = S.taskQueue || [];
+    const out = [];
+    for (const sl of q) {
+      if (!sl || !sl.options || !sl.options.length || !sl.options.some(o => o && o.task)) break;
+      out.push(sl);
+    }
+    return out;
+  }
+
+  function describeOption(m, opt) {
+    const t = opt.task || {};
+    const node = m.nodeOfOption(opt);
+    const nodeName = node && m.nodesById[node] ? m.nodesById[node].name : (node || '?');
+    let name;
+    if (opt.kind === 'slay') {
+      const e = m.encById[t.taskId];
+      name = 'Kill ' + (t.killTarget || t.quantity || '') + ' ' + ((e && e.name) || t.mobName || t.taskId || 'mob');
+    } else if (t.skill) {
+      name = t.skill.charAt(0).toUpperCase() + t.skill.slice(1) + ' ' + (t.quantity || '') + ' ' + (t.activityName || t.activityId || '');
+    } else name = t.activityName || t.activityId || '?';
+    if (t.tier !== undefined && t.tier !== null) name = '[T' + t.tier + '] ' + name;
+    return { name: name.replace(/\s+/g, ' ').trim(), nodeName, node };
+  }
+
+  /** For every row: its options, which are allowed, and quest/scroll ordering constraints. */
+  function analyse(m) {
+    const rows = filledSlots().map((sl, i) => {
+      const sig = m.slotSig(sl);
+      const opts = sl.options.map((o, k) => ({
+        k, opt: o, key: m.optKey(o), ...describeOption(m, o),
+        quests: m.questStepsFor(o, S.quests), scrolls: m.scrollStepsFor(o, S.scrolls),
+        auto: false, slay: o.kind === 'slay', selected: (sl.selectedIndex || 0) === k,
+      }));
+      const user = opts.find(o => o.key === cfg.locks[sig]);
+      return { index: i, sig, opts, user, chainOpts: null, chainNotes: [], preds: [], pinned: !!cfg.pins[sig] };
+    });
+
+    // Quest / treasure scroll chains: the step you are on is always locked; a later step is locked only
+    // when every earlier step is covered by your current task or another row, and they stay in step order.
+    const head = headOption();
+    const matches = (o, chain, step) => chain.kind === 'quest'
+      ? m.questStepsFor(o, S.quests).some(q => q.questId === chain.id && q.step === step)
+      : m.scrollStepsFor(o, S.scrolls).some(q => q.scrollId === chain.id && q.step === step);
+    for (const chain of m.chainsFor(S.quests, S.scrolls, cfg.lockQuests, cfg.lockScrolls)) {
+      let prev = -1;
+      const used = new Set();
+      for (let si = 0; si < chain.steps.length; si++) {
+        const step = chain.steps[si];
+        if (si === 0 && head && matches(head, chain, step)) continue; // being done right now
+        let pickRow = -1, pickOpts = null;
+        for (const r of rows) {
+          if (used.has(r.index)) continue;
+          let cand = r.opts.filter(o => matches(o.opt, chain, step));
+          if (r.user) cand = cand.filter(o => o.key === r.user.key);
+          if (r.chainOpts) cand = cand.filter(o => r.chainOpts.some(x => x.k === o.k));
+          if (!cand.length) continue;
+          if (pickRow < 0 || (cand.some(o => o.selected) && !pickOpts.some(o => o.selected))) { pickRow = r.index; pickOpts = cand; }
+        }
+        if (pickRow < 0) break; // gap: later steps would not count yet
+        const r = rows[pickRow];
+        used.add(pickRow);
+        r.chainOpts = pickOpts;
+        r.chainNotes.push(chain.label + ' step ' + (step + 1) + '/' + chain.total);
+        if (prev >= 0 && r.preds.indexOf(prev) === -1) r.preds.push(prev);
+        prev = pickRow;
+      }
+    }
+
+    for (const r of rows) {
+      let allowed;
+      if (r.user) allowed = [r.user];
+      else if (r.chainOpts) { allowed = r.chainOpts; allowed.forEach(o => { o.auto = true; }); }
+      else {
+        allowed = cfg.allowSlay ? r.opts : r.opts.filter(o => !o.slay);
+        if (!allowed.length) allowed = r.opts.filter(o => o.selected);
+      }
+      allowed = allowed.filter(o => o.node);
+      if (!allowed.length) allowed = r.opts.filter(o => o.selected);
+      if (!allowed.length) allowed = [r.opts[0]];
+      r.allowed = allowed;
+      r.userKey = r.user ? r.user.key : null;
+    }
+    return rows;
+  }
+
+  function buildPlan(m) {
+    const rows = analyse(m);
+    const start = headNode(m);
+    const slots = rows.map((r, i) => ({
+      allowed: r.allowed.map(o => ({ optIndex: o.k, node: o.node })),
+      pinnedAt: r.pinned ? i : null,
+      preds: r.preds.slice(),
+    }));
+    const curPick = {};
+    rows.forEach((r, i) => { const s = r.opts.find(o => o.selected); curPick[i] = s ? s.k : 0; });
+    const curSlots = rows.map(r => ({ allowed: r.opts.map(o => ({ optIndex: o.k, node: o.node })) }));
+    const currentCost = m.routeCost(start, curSlots, rows.map((r, i) => i), curPick);
+    const res = m.optimize(start, slots, curPick);
+    if (!res) return { rows, error: 'No valid order fits your locks, pins and quest order.' };
+    const placed = new Set();
+    const currentValid = rows.every((r, i) => {
+      const ok = r.allowed.some(o => o.k === curPick[i]) && slots[i].preds.every(p => placed.has(p));
+      placed.add(i); return ok;
+    });
+    const same = res.order.every((s, i) => s === i) && res.order.every(s => res.pick[s] === curPick[s]);
+    return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey() };
+  }
+
+  // ---- applying ----
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+  const run = { active: false, stop: false };
+
+  async function applyPlan(m, plan) {
+    const targetSigs = plan.order.map(i => plan.rows[i].sig);
+    const wantKey = {};
+    plan.order.forEach(i => { wantKey[plan.rows[i].sig] = plan.rows[i].opts[plan.pick[i]].key; });
+    const sigSet = targetSigs.slice().sort().join('|');
+    const guard = () => {
+      if (run.stop) throw new Error('Stopped.');
+      if (headKey() !== plan.headKey) throw new Error('CHANGED');
+      const now = filledSlots().map(s => m.slotSig(s));
+      if (now.slice().sort().join('|') !== sigSet) throw new Error('CHANGED');
+      return now;
+    };
+    let steps = 0;
+    for (const sig of targetSigs) { // 1) option picks
+      const now = guard();
+      const idx = now.indexOf(sig);
+      const sl = S.taskQueue[idx];
+      const k = sl.options.findIndex(o => m.optKey(o) === wantKey[sig]);
+      if (k < 0 || (sl.selectedIndex || 0) === k) continue;
+      await pace(); guard();
+      status('Selecting option ' + (k + 1) + ' on row ' + (idx + 2) + '…');
+      conn.send('task_queue_select', { slotIndex: idx, optionIndex: k });
+      await conn.waitFor(() => { const q = S.taskQueue || []; return q[idx] && m.slotSig(q[idx]) === sig && (q[idx].selectedIndex || 0) === k; }, 5000);
+      steps++;
+    }
+    for (let p = 0; p < targetSigs.length; p++) { // 2) order: each row straight to its final place
+      const now = guard();
+      let cur = -1;
+      for (let i = p; i < now.length; i++) if (now[i] === targetSigs[p]) { cur = i; break; }
+      if (cur < 0 || cur === p) continue;
+      await pace(); guard();
+      status('Moving row ' + (cur + 2) + ' to row ' + (p + 2) + '…');
+      const queueSig = (S.taskQueue || []).map(s => m.slotSig(s));
+      conn.send('task_queue_reorder', { fromSlot: cur, toSlot: p, queueSig });
+      await conn.waitFor(() => filledSlots().map(s => m.slotSig(s))[p] === targetSigs[p], 5000);
+      steps++;
+    }
+    return steps;
+  }
+
+  /** Check (doApply=false) or Run (doApply=true). Calls onPlan(plan) whenever a plan is made. */
+  async function execute(doApply, onPlan) {
+    if (run.active) { run.stop = true; return; }
+    run.active = true; run.stop = false;
+    try {
+      if (!S.initialized) throw new Error('No game data yet. Reload the game page with the script enabled.');
+      const m = await getModel();
+      for (let tries = 0; ; tries++) {
+        const plan = buildPlan(m);
+        onPlan(plan);
+        if (plan.error) throw new Error(plan.error);
+        if (!doApply) { status('Check only: nothing was changed.'); break; }
+        if (plan.same || (plan.currentValid && plan.cost >= plan.currentCost - 0.5)) { status('Already the best route (' + Math.round(plan.currentCost).toLocaleString() + ').'); break; }
+        try {
+          const n = await applyPlan(m, plan);
+          await sleep(400);
+          status('Done: ' + n + ' change' + (n === 1 ? '' : 's') + '. Route ' + Math.round(plan.currentCost).toLocaleString() + ' → ' + Math.round(plan.cost).toLocaleString() + '.');
+          break;
+        } catch (e) {
+          if (e.message === 'CHANGED' && tries < 2) { status('Your queue changed; planning again…'); await sleep(800); continue; }
+          throw e.message === 'CHANGED' ? new Error('Your queue kept changing; stopped. Press Run again.') : e;
+        }
+      }
+    } catch (e) {
+      status(e.message || String(e), true);
+    } finally {
+      run.active = false; run.stop = false;
+    }
+  }
+
+  return { analyse, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+}

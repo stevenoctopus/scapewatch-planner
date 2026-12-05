@@ -1,0 +1,118 @@
+# Scapewatch mechanics (from client rules module `y`, game build 1ee9461a1122)
+
+## Levels / XP
+- Max level 99 = 50,000,000 XP (XP_AT_MAX_LEVEL). Extended to 120 (400M XP) for slay, delve, fortify, luck, alms. Hard cap 500M.
+- Life starts at level 10 (4,385 XP). Total level max 3075.
+- TIER_LEVELS (activity tiers 0..12): 1,10,20,30,40,50,60,70,80,90,99,99,99.
+
+## Skilling actions
+- Success XP for an activity: floor(baseXP * 2^(tier/2)) (activitySuccessXP(e,t)); fail XP = max(1, floor(e*0.1)) of base.
+- Base action duration = 10 - (level-1)*0.01 s.
+- Final duration = max(2, base - 0.1*durationSources - toolReduction - other) (actionDurationFinal). MAX_DURATION_REDUCTION_SOURCES 8.
+  Tool duration reductions by tier: [.1,.1,.2,.3,.4]; chaos tool .6; dtool/lucky/qtool .1 (dtool 2 or shiny lucky .1 at index1).
+  Overflow beyond the 2s floor converts: +3% double gather per excess sec, +1.5% material save per sec.
+- Vigor action reduction: (vigorLevel+1)*0.005 s.
+- Success rate % = min(100, 70 + (level - activityLevel) + successSources). Overflow above 100 → 0.05 s faster per %.
+- Double gather 1%/source, max 85%. Material save 0.5%/source, max 55%.
+- Banking deposit/withdraw durations are 0 (only walking to the bank costs time). Inventory 28 slots, satchel +4 each.
+- Movement speed px/s = 10 + (vigor+1)*(0.1 + 0.0005*vigor); multiplied by (1 + potion + telescope + gauntlet + beacon + compass + talent + collector + ancient + globe + questCape).
+- Vigor XP: 1 per 500 px walked (VIGOR_XP_PER_PIXELS).
+
+## Task rolls / points
+- Lever multiplier 1.25^points; points -5..+5 (processing min -3). Activity/node weight = 10*1.25^points.
+- Quantity: base + 10*qtyPoints (min 10), then uniform 50%-150%. Defaults: gather 60, process 40, slay 40.
+- Credits: total skill credits start 200 (+1 per level up); individual skill credits start 10 (+1 per task completed in that skill).
+  Cost to reach position p: total pool 25*(2^|p|-1); individual 5*(2^|p|-1) (per-step 25*2^(p-1) / 5*2^(p-1)).
+- Reroll: 5 credits (slay 10); +1 reroll credit per completed task. Start 200 reroll credits.
+- Queue rows: 5 base, +1 per 500 total level up to 3000 (TASK_QUEUE_LEVEL_STEP/CAP), max 12 (+ quest unlock rows). Slay queue 4.
+- 4th option unlock: 20% chance per new row. Lucky stamp/bounty seal (x2)/master's writ: once per day each (quest unlocks).
+- Lucky task chance = 0.5% + 0.2%/luck lever + 0.05%/unlock + 0.01%/level (+0.01% at 99), cap 5% (slay 3%). Lucky task = 2x task XP.
+- Quantity milestones every 100: bonus gather 6 / process 6 / slay 3 (meaning TBD).
+- Max active quests 5.
+
+## Combat core
+- SKILL_MULT 2. buildScore = floor(2*(level+boost)*spiritModifier) + equipmentBonus.
+- Spirit modifier = 1 + min(0.4, 0.1 + sources) when spirit active (SPIRIT_BASE_MODIFIER 1.1, +0.025/source, max 1.3); drains 2/attack, 1/hit taken; regen on kill max(3+x, floor(maxSpirit*(10%+x))).
+- Hit chance = clamp(0.6 + 0.003*(attackScore - defenseScore), 0.1, 1); overflow above 1 (cap 0.5) used elsewhere.
+- Max hit (no str bonus) = 2 + floor(level/5); with strength bonus t: max(1, floor((e*(t+64)+320)/640)).
+- Damage reduction = min(75%, floor(armour/10)/100). Final damage = max(1, ceil(dmg*(1-red))).
+- Attack interval = weaponSpeed * (1 - min(0.5, (vigor+1)*0.0025)).
+- Crit: 5% + 0.2%/source; crit dmg 120% + 0.25%/source. Mob crit: 5% + 0.2%/slay level of mob? (MOB_CRIT_*_PER_SLAY_LEVEL).
+- Combat XP: chosen style 0.5x, life 0.2x, secondary 0.2x (multipliers on damage?) — confirm.
+- Raid Delve XP tier mult: feeble .5, dire .75, savage 1, fell 1.25, ancient 1.5, chaos apex 1.75; completion XP 100..500.
+- Combat potions: +2(t+1) acc/str for style; attacks per potion: tier<=3 100, <=7 50, <=10 25. Defensive potions boost dodge/defend.
+- Food auto-eat at 75% HP, cooldown 5s, max waste 25%. Passive regen 1 HP & 1 spirit (per tick?).
+- Movement potions: swift +15% (5s?), fleet +30%, haste +50% (durations 5000/3000/1500 — units TBD).
+- Gem combat XP: feeble 1k, dire 10k, savage 25k, fell 50k, ancient 100k, chaos 200k, god 1M.
+
+## Alms (gold → XP 1:1) tiers
+- Arrow saver +5% at alms 5,15,40,65,80; missile saver 10,20,45,70,85; food saver +2% at 10,35,45,55,80;
+  potion efficiency +20% at 20,40,65,95,105,115 (max +120%); QUEST XP bonus +25% at alms 25,50,75,100 (max +100%).
+- Tool XP bonuses: skilling tools [.5,1,1.5,2,2.5]%, combat tools [1..5]%, lantern [.5..2.5]%.
+
+## Misc
+- Pet chance per action = xp/1e7; shiny 20% of pets. All-skills pet xp/1e8 (shiny /5e8).
+- Treasure scroll step chance (bard?) = 2% + (lvl-1)/98*8%; scroll steps = ceil((tier+1)/2); chest XP (tier+1)*250.
+- Barter cost discount 0.8 - (lvl-1)*0.4/98.
+
+## More from rules module
+- XP tables: level 99 = 50M XP (big!). Pets: chance per action = xp/1e7.
+- Credits cost to set a lever at position p: total pool 25*(2^|p|-1), individual pool 5*(2^|p|-1). (both pools? see weights UI)
+- Tools: skilling tool XP bonus by tier [.5,1,1.5,2,2.5]%, combat-skill & fortify tools [1..5]%, lantern (all skills) [.5..2.5]%;
+  chaos tool = last + step. Medallion XP [.25..1.25]%. Cape pet XP .25%/.5%.
+- Telescopes (relic): 11 tiers, 1/100 drop, shiny 1/5; per telescope +0.25% XP (shiny .5%), +1% quest chance, +0.05% luck, +0.5% move (shiny 1%).
+- Relics (novice/adept/expert = 1/100,1/500,1/1000 drops): auto-pick rules (luck task, quest task, closest skilling, closest slay,
+  highest tier, highest qty, has materials) with 50/75/100% chance — AUTOPICK CAN OVERRIDE OUR PICKS; respect relicToggles/priority order.
+  Questing sextant passive +2.5% quest-task chance per variant; protractor +0.1% luck chance per variant.
+- Chest: dtool one-in 300-20t (or 1500-100t), unlock one-in 100+50t; gear one-in table [150..15000]; plunder gauntlet one-in.
+- Almanacs (farm/brew): t1 one-in 4000-300*tier, t2 20000-1500*tier; each adds +1 to lever multiplier exponent count for that skill's activity rolls.
+- Ancient/Chaos shards 1/10000 each (6 / 12), +1% move & +1% combat XP each; slate: +5% move, all XP, combat XP, slay XP, respawn -1s, etc.
+- Alms path rewards (lamps, crystals=teleports, chests) every 5 levels; respawn reduction -1s at alms 30/60/90/120; luck-gated XP boost +1..5% at luck 25..120.
+- Teleport crystals (faulty/stable/perfect) skip walking for distances above 15000/12000/10000 px.
+- Combat: base mob respawn 8s; off-slay-task respawn x2. Slay corruption 1% (chaos x2), corruptor idol +1%/each.
+- CHAOS_LEVER_MULT 2 (chaos master doubles lever exponent?). Server tick 200ms.
+- Raids: wave respawn base 10s (min 3); rare one-in feeble 100, dire 200, savage 400, fell 800, ancient 1600. Delve XP tier mult & completion XP.
+  Loot qty +25% per milestone at 10..120 kc? (RAID_LOOT_QTY_MILESTONES).
+- Fortress (gauntlet): 5 roles (fish/cook→health, mine/smith→melee, forage/craft→range, invoke/imbue→magic, farm/brew→defense).
+  First wave after 120s, then every 20s. Deposit value = round(2*1.35^tier) per processed item (raw /3).
+  Wave HP = round(32*w*1.039^w*1.55^min(5,sec)*1.06^max(0,sec-5)) (late growth 1.022 after w100); attack round(w*1.06^w); def 1.5w. Spike every 20 waves.
+  Fortify XP: base 1 + 0.36/wave (fail 25%), completion XP = waves^2. Milestones: +0.25%*(tier+1) all XP & move; ledger -0.1s action.
+  Rare drop base 2.381e-5 per wave clear (beacons: +0.25% XP and haste -0.05s*(t+1) / swift move +0.5%*(t+1) / bounty / thrift; satchel +4 slots).
+- Potions: finishing recipe = unf potion + raw/processed tier material; XP 16..522.
+- Specials armory: owning special items gives crit chance/damage.
+- Gems give flat combat XP (feeble 1k .. god 1M).
+
+## Client state / aggregation (module d, CombatMath, RaidTreeEffects)
+- XP table: L10 4,385; L20 16,969; L50 387,574; L70 2.83M; L90 20.5M; L92 ~25M (half of 99); L99 50M; L120 400M.
+- Skills (30): life spirit strike heft sight draw focus surge dodge defend | rollable skilling: fish cook mine smith forage craft invoke imbue farm brew plunder barter bard discover vigor | slay luck alms delve fortify.
+- Activity successXP grows ~x1.41 per tier (data: 9,13,18,25,36,51,73…).
+- Skill XP bonus (getSkillXpBonus) = sum of: tools for that skill/all_skills (toolXPBonus), pet/cape .25%/.5% (+allSkills pet, max cape), luck+alms both >= 25/50/75/100/120 → +1..5%,
+  medallions, compasses (+0.25% each), telescopes, Fortress milestones (banners+ledgers: (tier+1)*0.25% each), beacons (+0.25% each),
+  COLLECTOR = (collectionsCount/collectionsTotal) * 10%, combat skills: glyphs+tablets (tier+1)*0.25% each,
+  raid trees: globalXpPct + (combat/slay/delve/fortify/skilling)XpPct. Holiday boost.
+- Duration reduction "sources" (max 8, 0.1 s each) = pets/capes for skill + allSkills pet + max capes. Tool duration reduction separate.
+- Flat duration reduction = ledgers*0.1 + haste beacons + collector*1s + vigor (lvl+1)*0.005 + talent actionTimeSec (Momentum).
+- Success sources = duration sources + tool count + Fortress milestone count + 'sure' beacons + collector*10 + talent successPct.
+- Double gather (gather skills) = (sources + tools + milestones + bounty beacons)*1% + talent + collector*10%; process skills material save 0.5%/source.
+- Gathering progress per action = success * (1+doubleGather); lucky tasks 2 progress/action, no fails, 2x XP & rewards, lucky XP also to Luck.
+- Combat bonus levels (getCombatBonus) per combat skill = pets/capes + allSkills + delve pet/cape + tools (chaos tool 2) + Battle Prowess effLevel.
+- CombatMath (shared with server): A = floor(2*(acc+bonus)*spiritMod)+equipAcc; S = same for str; D = dodge score (+style def bonus);
+  defend score → reduction = min(75%, floor(score/10)/100). maxHit = 2 + floor(S/5) + Onslaught + globe. hit = clamp(.6 + .003(A-D), .1, 1);
+  overflow above 1 raises min-hit floor = floor(overflow*maxHit) + Cleave. Interval = weaponSpeed*(1-min(.5,(vigor+1)*.0025))*(1-Swiftness%).
+  Crit 5%+0.2%/source (+Precision, collector, slates, specials) at 120%+0.25%/source. Spirit active = x1.1 (+0.025 per spirit cape/pet) on scores.
+  Ammo missing → scores halved. Mob crit from its slayLevel.
+- Kill time = mobHP(life*2) / DPS; kills/hr = 3600/(ttk + respawn), respawn = max(2, 8 - alms tiers - slates) on task (x2 off task).
+- Combat XP per kill: chosen skill (acc or str toggle) 0.5*mobHP, Life 0.2*mobHP, secondary (dodge if acc / defend if str) 0.2*mobHP,
+  + spiritXPOnKill + slayXPOnKill from mob data. Spirit drains 2/attack +1/hit taken; regen on kill.
+- Raid tree points = skill level (Delve tree uses Delve level, Fortify tree uses Fortify level); nodes have prereqs and requiresLevel. refund_talent costs 3 credits?(TALENT_REFUND_CREDIT_COST).
+- Diary (per bank): steps 'skill:<skill>:<activity>' and 'combat:<mob>' at that bank's nodes; tier = completion 20/40/60/80/100% → 1..5;
+  reward = free location (node) weight ±tier for nodes of that bank (no credit cost up to tier).
+- Points: skill levers cost TOTAL credits 25*(2^|p|-1); activity weight/qty and node levers cost that skill's INDIVIDUAL credits 5*(2^|p|-1);
+  lowering a lever REFUNDS the difference → re-spec is free. Messages: set_skill_lever{skillId,newValue}, set_activity_lever{skillId,activityId,leverType:'weight'|'quantity',newValue}, set_node_lever{skillId,nodeId,newValue}.
+- Quest roll: 'quests' skill weight competes with skills; when chosen, picks a random viable quest-step location, then rolls skill/activity/quantity there by normal weights.
+  Questing sextant/telescopes add flat % to quest roll.
+- Task automaters (relics): when a new row rolls, in priority order each enabled kind has 50/75/100% to auto-select (luck task, quest task, closest skilling/slay, highest tier, highest qty, has materials). Our planner should read/align with these (toggle via set_relic_toggle / set_priority_tool_order).
+- Raids: lobby-based (raid_create_lobby/raid_start); can add clones; difficulties need slay & delve levels (dire 30 … ancient 90; chaos 20).
+- Fortress: roles feed army stats; Defense adds 1.5x shield to all lanes. Banner tier icons by minimum role level.
+- Equipment crafting is a separate action (craft_equipment) with XP = recipe xpPerCraft; whetstones need blueprints + alms level.
+- Potions are finished with potion_finish (unf + tier material); drink_potion; use_lamp; open_chest; alms_donate (gold → alms XP 1:1).
