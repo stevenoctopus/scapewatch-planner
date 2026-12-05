@@ -7,7 +7,7 @@ export const DEFAULTS = {
   allowSlay: true, lockQuests: true, lockScrolls: true,
   mode: 'distance', logHours: 1,
   leverLocks: {}, innerLocks: {}, questValue: 0.1, goldPerHourGuess: 1000, horizonHours: 100, creditHours: 0.01,
-  unlockShare: 0.002, gearUpgradeHours: 1, sellFactor: 0.5, delveXpPerHourGuess: 3000, fortifyXpPerHourGuess: 3000,
+  unlockShare: 0.0005, gearUpgradeHours: 1, sellFactor: 0.5, delveXpPerHourGuess: 3000, fortifyXpPerHourGuess: 3000,
   otherGoldPerHour: 20, foodReserveHp: 2000, skillTimeShare: 0.8, allowRerolls: true, typicalTaskHours: 0.4, maxRerolls: 3, rerollReserve: 50, autoRun: false, autoLevers: false, lastLeverApply: 0, tab: 'queue',
   paceMin: 0.4, paceMax: 1.2,
   locks: {}, pins: {},
@@ -18,6 +18,7 @@ export const DEFAULTS = {
 export function loadSettings(storage) {
   let saved = {};
   try { saved = JSON.parse(storage.getItem(KEY) || storage.getItem(LEGACY_KEY) || '{}') || {}; } catch (e) { saved = {}; }
+  if (saved.unlockShare === 0.002) delete saved.unlockShare; // old default
   const cfg = Object.assign({}, DEFAULTS, saved);
   cfg.locks = cfg.locks || {}; cfg.pins = cfg.pins || {}; cfg.leverLocks = cfg.leverLocks || {}; cfg.innerLocks = cfg.innerLocks || {};
   cfg.save = () => {

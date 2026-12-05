@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.12.3
+// @version      0.12.4
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1477,6 +1477,20 @@
         }
         return isFinite(worst) ? it.xpFlat / worst : 0;
       }
+      const TOOL = [5e-3, 0.01, 0.015, 0.02, 0.025], CTOOL = [0.01, 0.02, 0.03, 0.04, 0.05], MEDAL = [25e-4, 5e-3, 75e-4, 0.01, 0.0125];
+      const COMBAT_SKILLS2 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
+      function unlockValue(it) {
+        const tier = Math.max(0, Math.min(4, it.tier || 0));
+        const all = ctx.totalHoursLeft || 0, hl = ctx.hoursLeft || {};
+        if (it.unlockType === "tool") {
+          if (it.unlockSkill === "all_skills") return TOOL[tier] * all;
+          const tbl = COMBAT_SKILLS2.includes(it.unlockSkill) || it.unlockSkill === "fortify" ? CTOOL : TOOL;
+          return tbl[tier] * (isFinite(hl[it.unlockSkill]) ? hl[it.unlockSkill] : 0);
+        }
+        if (it.unlockType === "medallion") return MEDAL[tier] * all;
+        if (it.unlockType === "compass") return 25e-4 * all;
+        return (ctx.unlockShare || 5e-4) * all;
+      }
       function value(itemId) {
         if (!itemId) return 0;
         if (itemId in cache) return cache[itemId];
@@ -1489,7 +1503,7 @@
           v = useValue(itemId);
           const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);
           if (pm && items["unf_" + pm[1] + "_potion"]) v = Math.max(v, useValue("unf_" + pm[1] + "_potion") + (ctx.goldPerHour ? 0 : 0) + 1e-3 * (+pm[2] + 1));
-          if (it && it.type === "unlock" && !owned(itemId)) v = Math.max(v, (ctx.unlockShare || 2e-3) * (ctx.totalHoursLeft || 0));
+          if (it && it.type === "unlock" && !owned(itemId)) v = Math.max(v, unlockValue(it));
           else if (it && it.type === "equipment" && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
           if (it && it.value) v = Math.max(v, it.value * (ctx.sellFactor != null ? ctx.sellFactor : 0.5) * goldH);
         }
@@ -1649,7 +1663,7 @@
     goldPerHourGuess: 1e3,
     horizonHours: 100,
     creditHours: 0.01,
-    unlockShare: 2e-3,
+    unlockShare: 5e-4,
     gearUpgradeHours: 1,
     sellFactor: 0.5,
     delveXpPerHourGuess: 3e3,
@@ -1681,6 +1695,7 @@
     } catch (e) {
       saved = {};
     }
+    if (saved.unlockShare === 2e-3) delete saved.unlockShare;
     const cfg = Object.assign({}, DEFAULTS, saved);
     cfg.locks = cfg.locks || {};
     cfg.pins = cfg.pins || {};
@@ -2105,6 +2120,7 @@
         horizonHours: cfg.horizonHours,
         almsDone,
         totalHoursLeft: hm.total,
+        hoursLeft: hm.per,
         unlockShare: cfg.unlockShare,
         gearUpgrade,
         sellFactor: cfg.sellFactor
@@ -3613,7 +3629,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.12.3" : "dev";
+  var VERSION = true ? "0.12.4" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

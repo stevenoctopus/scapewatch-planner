@@ -84,6 +84,23 @@ export function createEconomy({ items, skilling }) {
       return isFinite(worst) ? it.xpFlat / worst : 0;
     }
 
+    // Unlocks: XP tools/lanterns/medallions/compasses give a known % XP bonus for the rest of the way, so they are
+    // worth that % of the hours left in the skills they boost. Other unlock kinds use a small generic estimate.
+    const TOOL = [0.005, 0.01, 0.015, 0.02, 0.025], CTOOL = [0.01, 0.02, 0.03, 0.04, 0.05], MEDAL = [0.0025, 0.005, 0.0075, 0.01, 0.0125];
+    const COMBAT_SKILLS = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'];
+    function unlockValue(it) {
+      const tier = Math.max(0, Math.min(4, it.tier || 0));
+      const all = ctx.totalHoursLeft || 0, hl = ctx.hoursLeft || {};
+      if (it.unlockType === 'tool') {
+        if (it.unlockSkill === 'all_skills') return TOOL[tier] * all;
+        const tbl = COMBAT_SKILLS.includes(it.unlockSkill) || it.unlockSkill === 'fortify' ? CTOOL : TOOL;
+        return tbl[tier] * (isFinite(hl[it.unlockSkill]) ? hl[it.unlockSkill] : 0);
+      }
+      if (it.unlockType === 'medallion') return MEDAL[tier] * all;
+      if (it.unlockType === 'compass') return 0.0025 * all;
+      return (ctx.unlockShare || 0.0005) * all;
+    }
+
     /** Hours one unit of this item is worth to you now (excluding the one-off collection-log bonus). */
     function value(itemId) {
       if (!itemId) return 0;
@@ -98,7 +115,7 @@ export function createEconomy({ items, skilling }) {
         const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);
         if (pm && items['unf_' + pm[1] + '_potion']) v = Math.max(v, useValue('unf_' + pm[1] + '_potion') + (ctx.goldPerHour ? 0 : 0) + 0.001 * (+pm[2] + 1));
         // Estimates for items with no known use:
-        if (it && it.type === 'unlock' && !owned(itemId)) v = Math.max(v, (ctx.unlockShare || 0.002) * (ctx.totalHoursLeft || 0));
+        if (it && it.type === 'unlock' && !owned(itemId)) v = Math.max(v, unlockValue(it));
         else if (it && it.type === 'equipment' && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
         // Fallback: what it would sell for (lowest barter price), as gold.
         if (it && it.value) v = Math.max(v, it.value * (ctx.sellFactor != null ? ctx.sellFactor : 0.5) * goldH);
