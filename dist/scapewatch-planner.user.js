@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.9.3
+// @version      0.9.4
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1222,12 +1222,25 @@
           const food = combat.foods(p)[0];
           const eaten = f.foodPerKill * kills * (1 - saver(p, "food"));
           if (food && eaten > 0) add("Food eaten (" + Math.round(eaten) + " " + food.itemId + ")", -eaten * E.value(food.itemId));
-          const pots = Object.values(p.activePotions || {}).flat().filter((x) => x && x.potionId);
-          if (pots.length && (!p.combatPotionUse || p.combatPotionUse.combat !== false)) {
-            const st = p.stats || {};
-            const perKill = st.kills > 20 ? st.potions / st.kills : 1;
-            const doses = kills * perKill / pots.length;
-            add("Potions used (estimate)", -pots.reduce((sum, x) => sum + doses * E.value(x.potionId), 0));
+          if (!p.combatPotionUse || p.combatPotionUse.combat !== false) {
+            const family = { melee: "melee", range: "ranged", magic: "magic" }[String(f.loadoutId || "").split("_")[0]];
+            const eff = 1 + Math.min(1.2, [20, 40, 65, 95, 105, 115].filter((l) => lvl(p, "alms") >= l).length * 0.2);
+            const charges = (id) => {
+              const t2 = (/_t(\d+)$/.exec(id) || [])[1] | 0;
+              return (t2 <= 3 ? 100 : t2 <= 7 ? 50 : 25) * eff;
+            };
+            const attacks = f.ttk / Math.max(0.5, f.player.interval) * kills;
+            const hitsTaken = f.ttk / Math.max(0.5, f.mob.interval) * (f.mob.hitChance || 0) * kills;
+            let cost = 0, n = 0;
+            for (const [slot, list] of Object.entries(p.activePotions || {})) {
+              const doses = slot === "defensive" ? hitsTaken : slot === family ? attacks : 0;
+              for (const x of [].concat(list || [])) if (x && x.potionId && doses) {
+                const used = doses / charges(x.potionId);
+                cost += used * E.value(x.potionId);
+                n += used;
+              }
+            }
+            if (n) add("Potions used (~" + n.toFixed(1) + ")", -cost);
           }
           const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
           if (lo.ammo) {
@@ -3157,7 +3170,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.9.3" : "dev";
+  var VERSION = true ? "0.9.4" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

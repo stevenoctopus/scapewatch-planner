@@ -90,14 +90,21 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         const food = combat.foods(p)[0];
         const eaten = f.foodPerKill * kills * (1 - saver(p, 'food'));
         if (food && eaten > 0) add('Food eaten (' + Math.round(eaten) + ' ' + food.itemId + ')', -eaten * E.value(food.itemId));
-        // Potions: doses per kill from your lifetime stats (potions used ÷ kills), split over active potions;
-        // ~1 per kill in total until you have kills. Each is worth what it took to brew.
-        const pots = Object.values(p.activePotions || {}).flat().filter(x => x && x.potionId);
-        if (pots.length && (!p.combatPotionUse || p.combatPotionUse.combat !== false)) {
-          const st = p.stats || {};
-          const perKill = st.kills > 20 ? st.potions / st.kills : 1;
-          const doses = kills * perKill / pots.length;
-          add('Potions used (estimate)', -pots.reduce((sum, x) => sum + doses * E.value(x.potionId), 0));
+        // Potions: each attack uses one charge of the potion for your combat style; each hit taken uses one charge of a
+        // defensive potion. A potion holds 100 charges (tier 0-3), 50 (4-7) or 25 (8-10), +20% per Alms potion tier
+        // (levels 20/40/65/95/105/115, max +120%). Each potion is worth what it took to brew.
+        if (!p.combatPotionUse || p.combatPotionUse.combat !== false) {
+          const family = { melee: 'melee', range: 'ranged', magic: 'magic' }[String(f.loadoutId || '').split('_')[0]];
+          const eff = 1 + Math.min(1.2, [20, 40, 65, 95, 105, 115].filter(l => lvl(p, 'alms') >= l).length * 0.2);
+          const charges = id => { const t = (/_t(\d+)$/.exec(id) || [])[1] | 0; return (t <= 3 ? 100 : t <= 7 ? 50 : 25) * eff; };
+          const attacks = f.ttk / Math.max(0.5, f.player.interval) * kills;
+          const hitsTaken = f.ttk / Math.max(0.5, f.mob.interval) * (f.mob.hitChance || 0) * kills;
+          let cost = 0, n = 0;
+          for (const [slot, list] of Object.entries(p.activePotions || {})) {
+            const doses = slot === 'defensive' ? hitsTaken : slot === family ? attacks : 0;
+            for (const x of [].concat(list || [])) if (x && x.potionId && doses) { const used = doses / charges(x.potionId); cost += used * E.value(x.potionId); n += used; }
+          }
+          if (n) add('Potions used (~' + n.toFixed(1) + ')', -cost);
         }
         const lo = (p.equipmentLoadouts || {})[f.loadoutId] || {};
         if (lo.ammo) {
