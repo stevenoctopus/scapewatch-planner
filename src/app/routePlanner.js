@@ -107,19 +107,47 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     return rows;
   }
 
+  /**
+   * Gold and Alms. Gold comes in with tasks (their payout and drops), so Alms rises in parallel with everything else:
+   * it only costs time if it would finish after all the other skills. Each gold is worth 1/(gold per hour) hours
+   * while Alms is the last skill to finish, and less the further ahead of the rest it is.
+   */
+  function goldModel(m, p, ad) {
+    const V = m.valuation;
+    const measured = knowledge && knowledge.goldPerHour();
+    let perHour = measured;
+    if (!perHour) {
+      // Estimate: average payout of the tasks in your queue × tasks per hour.
+      const ts = [];
+      for (const sl of S.taskQueue || []) for (const o of (sl && sl.options) || []) if (o && o.kind === 'skill' && o.task) ts.push(o.task);
+      const avg = ts.length && knowledge ? ts.reduce((a, t) => a + knowledge.taskGold(t), 0) / ts.length : 0;
+      const th = ((S.customState && S.customState.taskHistory) || []).map(t => t.timestamp).filter(Boolean).sort((a, b) => a - b);
+      const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 3.6e6 : 0;
+      const tph = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
+      perHour = avg * tph || cfg.goldPerHourGuess;
+    }
+    const almsXp = (p.skills.alms && p.skills.alms.xp) || 0;
+    const almsHours = Math.max(0, 50e6 - almsXp) / (perHour * (1 + m.skilling.xpBonus(p, 'alms')));
+    const rest = V.hoursToMax(p, ad, null, null, null, cfg).total;
+    const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
+    return { goldPerHour: perHour, measured: !!measured, almsHours, restHours: rest, weight, goldValuePerHour: weight > 0 ? perHour / weight : 0,
+      finishHours: Math.max(rest, almsHours), scale: knowledge ? knowledge.goldScale() : 1, samples: knowledge ? knowledge.taskGoldSamples() : 0 };
+  }
+
   /** Everything the valuation needs about you right now (shared with the points planner). */
   function valueContext(m) {
     const V = m.valuation, p = S.player;
     if (!V || !p || !p.skills) return null;
     const ad = m.skilling.getActivitiesData();
     if (!ad) return null;
-    const goldPerHour = (knowledge && knowledge.goldPerHour()) || cfg.goldPerHourGuess;
+    const g = goldModel(m, p, ad);
+    const goldPerHour = g.goldValuePerHour;
     const rates = { ...V.bestRates(p, ad), alms: goldPerHour };
     const recipe = knowledge ? knowledge.recipe : () => null;
     const have = id => V.have(p, id);
     const collected = V.collectedOf(p);
     const almsDone = ((p.skills.alms && p.skills.alms.xp) || 0) >= 50e6;
-    const hm = V.hoursToMax(p, ad, null, null, goldPerHour, cfg);
+    const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, cfg);
     const hoursLeft = hm.per;
     // Gear drops: worth an estimated cfg.gearUpgradeHours per tier above the best you have in that slot.
     const bestTier = {};
@@ -131,7 +159,8 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       totalHoursLeft: hm.total, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor });
     return {
       p, ad, econ, rates, speed: V.moveSpeed(p), goldMeasured: !!(knowledge && knowledge.goldPerHour()),
-      o: { activitiesData: ad, econ, goldPerHour, hoursLeft, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected },
+      gold: g,
+      o: { activitiesData: ad, econ, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected },
     };
   }
 
@@ -304,5 +333,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     }
   }
 
-  return { analyse, valueOptions, valueContext, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, goldModel, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }

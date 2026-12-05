@@ -6,10 +6,21 @@
 
 const KEY = 'swPlanner.knowledge.v1';
 
+// Starting estimate: a task pays about quantity × the game's item value for its tier (processed items 1.5×),
+// doubled for lucky tasks. Replaced by the measured scale after a few finished tasks.
+export function estimateTaskGold(t) {
+  if (!t) return 0;
+  const tier = t.tier || 0;
+  const v = Math.round(3 * Math.pow(1.8, tier)) * (t.type === 'processing' ? 1.5 : 1);
+  return (t.quantity || 0) * v * (t.lucky ? 2 : 1);
+}
+
 export function createKnowledge({ win, conn }) {
-  let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
+  let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
   try { Object.assign(k, JSON.parse(win.localStorage.getItem(KEY) || '{}')); } catch (e) { /* fresh */ }
+  if (!k.taskGold) k.taskGold = { n: 0, actual: 0, est: 0, tasks: [] };
   let dirty = false, lastT = null, lastGold = null, current = null;
+  let taskTrack = null; // { key, task, goldStart, gained }
   const save = () => { if (!dirty) return; dirty = false; try { win.localStorage.setItem(KEY, JSON.stringify(k)); } catch (e) { /* ignore */ } };
   win.setInterval(save, 15000);
 
@@ -37,6 +48,29 @@ export function createKnowledge({ win, conn }) {
     if (S.currentTask) { learnTask(S.currentTask); current = S.currentTask; }
   }
 
+  // Gold paid out over a task (per-action gold + completion reward), compared with an estimate from the task's
+  // size and tier, so the estimate can be scaled to what the game really pays.
+  const taskKey = t => t ? [t.skill, t.activityId, t.nodeId, t.quantity].join(':') : null;
+  function trackTask() {
+    const t = S.currentTask && S.currentTask.skill ? S.currentTask : null;
+    const key = taskKey(t);
+    if (taskTrack && taskTrack.key !== key) {
+      // previous task ended (finished or swapped); count it only if it ran to completion
+      const done = taskTrack.task && taskTrack.lastProgress >= (taskTrack.task.quantity || Infinity) - 1;
+      if (done && taskTrack.gained >= 0) {
+        const est = estimateTaskGold(taskTrack.task);
+        const tg = k.taskGold;
+        tg.n++; tg.actual += taskTrack.gained; tg.est += est;
+        tg.tasks.push({ skill: taskTrack.task.skill, tier: taskTrack.task.tier, quantity: taskTrack.task.quantity, lucky: !!taskTrack.task.lucky, gold: taskTrack.gained, est });
+        if (tg.tasks.length > 200) tg.tasks.shift();
+        dirty = true;
+      }
+      taskTrack = null;
+    }
+    if (!taskTrack && t) taskTrack = { key, task: { ...t }, goldStart: goldNow(), gained: 0, lastProgress: t.progress || 0 };
+    if (taskTrack && t) taskTrack.lastProgress = Math.max(taskTrack.lastProgress, t.progress || 0);
+  }
+
   function tick() {
     const now = Date.now();
     if (lastT != null) {
@@ -45,8 +79,16 @@ export function createKnowledge({ win, conn }) {
     }
     lastT = now;
     const g = goldNow();
-    if (lastGold != null && g > lastGold) { k.gold.gained += g - lastGold; dirty = true; }
+    if (lastGold != null && g > lastGold) { k.gold.gained += g - lastGold; dirty = true; if (taskTrack) taskTrack.gained += g - lastGold; }
     lastGold = g;
+  }
+
+  function goldScale() {
+    const tg = k.taskGold;
+    if (tg.n < 3 || tg.est <= 0) return 1;
+    // blend toward the measured ratio as samples grow
+    const w = Math.min(1, tg.n / 20);
+    return (1 - w) + w * (tg.actual / tg.est);
   }
 
   conn.onMessage((type, d) => {
@@ -68,6 +110,7 @@ export function createKnowledge({ win, conn }) {
     if (type === 'combat_eat') { k.combat.eats++; dirty = true; }
     if (type === 'game_init') { lastT = null; lastGold = null; }
     if (type === 'action' || type === 'state_update' || type === 'bank_update' || type === 'combat_encounter_clear') tick();
+    if (type === 'action' || type === 'state_update' || type === 'game_init') trackTask();
     if (type === 'queue_update' || type === 'game_init' || (type === 'state_update' && (d.taskQueue || d.currentTask))) learnQueue();
   });
 
@@ -78,6 +121,10 @@ export function createKnowledge({ win, conn }) {
     /** Measured gold income per hour of play, or null until there is about an hour of data. */
     goldPerHour: () => (k.gold.hours >= 1 ? k.gold.gained / k.gold.hours : null),
     goldHours: () => k.gold.hours,
+    /** Gold a skilling task pays (whole task), scaled by what finished tasks really paid. */
+    taskGold: t => estimateTaskGold(t) * goldScale(),
+    goldScale,
+    taskGoldSamples: () => k.taskGold.n,
     reset: () => { k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
   };
 }

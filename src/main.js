@@ -42,7 +42,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   telemetry.loadCounts();
   const knowledge = createKnowledge({ win, conn });
   const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
-  const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge });
+  const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, getModel, status });
   panel = createPanel({
     doc, win, conn, cfg, planner, levers, auto, getModel, peekModel: () => model, version: VERSION,

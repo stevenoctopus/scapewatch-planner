@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.9.0
+// @version      0.9.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1250,12 +1250,16 @@
           const y = o.yieldOf && o.yieldOf(t.skill, t.activityId);
           let got = 0;
           if (y && y.n >= 20) {
-            for (const [id, q] of Object.entries(y.items)) got += E.gain(id, q / y.n * r.actions * mult);
+            for (const [id, q] of Object.entries(y.items)) if (id !== "gold") got += E.gain(id, q / y.n * r.actions * mult);
           } else {
             const out = t.output || rec.output || (t.type === "gathering" || !input ? t.activityId : null);
             if (out && out !== "scrap_loot") got += E.gain(out, remaining * (1 - r.scrapShare) * mult);
           }
           add("Items made", got);
+          if (o.taskGold) {
+            const g = o.taskGold({ ...t, quantity: remaining });
+            if (g > 0) add("Gold paid (~" + Math.round(g) + ")", E.gain("gold", g));
+          }
           if (input && input !== "scrap_loot") {
             const used = Math.min(have2(input), r.actions);
             if (used > 0) add("Inputs used (" + Math.round(used) + " " + input + ")", -used * E.value(input));
@@ -1329,7 +1333,7 @@
         if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
         if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / guesses.fortifyXpPerHourGuess;
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
-        if (isFinite(per[s])) h += per[s];
+        if (isFinite(per[s]) && s !== "alms") h += per[s];
       }
       hCache = { key, val: { total: h, per } };
       return hCache.val;
@@ -1668,18 +1672,48 @@
       }
       return rows;
     }
+    function goldModel(m, p, ad) {
+      const V = m.valuation;
+      const measured = knowledge && knowledge.goldPerHour();
+      let perHour = measured;
+      if (!perHour) {
+        const ts = [];
+        for (const sl of S.taskQueue || []) for (const o of sl && sl.options || []) if (o && o.kind === "skill" && o.task) ts.push(o.task);
+        const avg = ts.length && knowledge ? ts.reduce((a, t) => a + knowledge.taskGold(t), 0) / ts.length : 0;
+        const th = (S.customState && S.customState.taskHistory || []).map((t) => t.timestamp).filter(Boolean).sort((a, b) => a - b);
+        const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 36e5 : 0;
+        const tph = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
+        perHour = avg * tph || cfg.goldPerHourGuess;
+      }
+      const almsXp = p.skills.alms && p.skills.alms.xp || 0;
+      const almsHours = Math.max(0, 5e7 - almsXp) / (perHour * (1 + m.skilling.xpBonus(p, "alms")));
+      const rest = V.hoursToMax(p, ad, null, null, null, cfg).total;
+      const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
+      return {
+        goldPerHour: perHour,
+        measured: !!measured,
+        almsHours,
+        restHours: rest,
+        weight,
+        goldValuePerHour: weight > 0 ? perHour / weight : 0,
+        finishHours: Math.max(rest, almsHours),
+        scale: knowledge ? knowledge.goldScale() : 1,
+        samples: knowledge ? knowledge.taskGoldSamples() : 0
+      };
+    }
     function valueContext(m) {
       const V = m.valuation, p = S.player;
       if (!V || !p || !p.skills) return null;
       const ad = m.skilling.getActivitiesData();
       if (!ad) return null;
-      const goldPerHour = knowledge && knowledge.goldPerHour() || cfg.goldPerHourGuess;
+      const g = goldModel(m, p, ad);
+      const goldPerHour = g.goldValuePerHour;
       const rates = { ...V.bestRates(p, ad), alms: goldPerHour };
       const recipe = knowledge ? knowledge.recipe : () => null;
       const have = (id) => V.have(p, id);
       const collected = V.collectedOf(p);
       const almsDone = (p.skills.alms && p.skills.alms.xp || 0) >= 5e7;
-      const hm = V.hoursToMax(p, ad, null, null, goldPerHour, cfg);
+      const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, cfg);
       const hoursLeft = hm.per;
       const bestTier = {};
       for (const lo of Object.values(p.equipmentLoadouts || {})) for (const [slot, id] of Object.entries(lo || {})) {
@@ -1715,7 +1749,8 @@
         rates,
         speed: V.moveSpeed(p),
         goldMeasured: !!(knowledge && knowledge.goldPerHour()),
-        o: { activitiesData: ad, econ, goldPerHour, hoursLeft, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected }
+        gold: g,
+        o: { activitiesData: ad, econ, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: cfg.creditHours, logHours: cfg.logHours, collectedOf: collected }
       };
     }
     function valueOptions(m, rows) {
@@ -1932,7 +1967,7 @@
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, valueContext, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, goldModel, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -2076,7 +2111,7 @@
   }
 
   // src/app/leverPlanner.js
-  function createLeverPlanner({ conn, cfg, getModel, status, knowledge }) {
+  function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -2132,7 +2167,7 @@
       if (!cs || !cs.weights || !cs.weights.skills || !p || !p.skills || !m) return null;
       const ad = m.skilling.getActivitiesData();
       if (!ad) return null;
-      const key = JSON.stringify([knowledge && knowledge.goldPerHour(), cfg.goldPerHourGuess, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map((s) => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
+      const key = JSON.stringify([knowledge && knowledge.goldPerHour(), knowledge && knowledge.taskGoldSamples(), cfg.goldPerHourGuess, (S.taskQueue || []).length, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map((s) => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
       if (memo.key === key) return memo.val;
       const speed = m.valuation.moveSpeed(p);
       const invSize = 28 + 4 * Object.values(p.unlocks && p.unlocks.satchels || {}).filter(Boolean).length;
@@ -2157,27 +2192,9 @@
         inner[skill] = r;
         overhead[skill] = r.plan.overhead;
       }
-      const goldMeasured = knowledge && knowledge.goldPerHour();
-      const goldPerHour = goldMeasured || cfg.goldPerHourGuess;
-      const h0 = m.valuation.hoursToMax(p, ad, null, overhead, goldPerHour, cfg);
+      const gold = planner.goldModel(m, p, ad);
+      const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, cfg);
       const h = { total: h0.total, per: { ...h0.per } };
-      let goldSplit = null;
-      if (isFinite(h.per.alms) && h.per.alms > 0) {
-        let g = {};
-        if (knowledge) for (const [id, y] of Object.entries(knowledge.data().yields)) {
-          const sk = id.split(":")[0];
-          if (y.n >= 20 && y.items.gold) g[sk] = (g[sk] || 0) + y.items.gold / y.n;
-        }
-        if (!Object.keys(g).length) g = { ...cfg.goldSplitGuess };
-        const tot = Object.values(g).reduce((a, b) => a + b, 0);
-        if (tot > 0) {
-          goldSplit = {};
-          for (const [sk, v] of Object.entries(g)) if (sk in h.per) {
-            goldSplit[sk] = v / tot;
-            h.per[sk] += h.per.alms * v / tot;
-          }
-        }
-      }
       const current = cs.weights.skills;
       const quests = "quests" in current ? questInfo(m, p, cs) : null;
       const plan = planSkillLevers({
@@ -2189,8 +2206,9 @@
         luckLevel: p.skills.luck && p.skills.luck.level || 1
       });
       const outside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== "alms" && isFinite(v)).reduce((a, [, v]) => a + v, 0);
+      const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { ...plan, current, hours: h.per, almsHours: h0.per.alms, goldPerHour, goldMeasured: !!goldMeasured, splitMeasured: !!(goldSplit && knowledge && Object.values(knowledge.data().yields).some((y) => y.n >= 20 && y.items.gold)), goldSplit, totalHours: h.total, totalNow: outside + plan.now.J, totalPlan: outside + plan.plan.J, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, val: { ...plan, current, hours: h.per, gold, totalHours: h.total, totalNow: Math.max(outside + plan.now.J, almsH), totalPlan: Math.max(outside + plan.plan.J, almsH), moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
     }
     async function apply(m) {
@@ -2293,13 +2311,21 @@
 
   // src/app/knowledge.js
   var KEY2 = "swPlanner.knowledge.v1";
+  function estimateTaskGold(t) {
+    if (!t) return 0;
+    const tier = t.tier || 0;
+    const v = Math.round(3 * Math.pow(1.8, tier)) * (t.type === "processing" ? 1.5 : 1);
+    return (t.quantity || 0) * v * (t.lucky ? 2 : 1);
+  }
   function createKnowledge({ win, conn }) {
-    let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
+    let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
     try {
       Object.assign(k, JSON.parse(win.localStorage.getItem(KEY2) || "{}"));
     } catch (e) {
     }
+    if (!k.taskGold) k.taskGold = { n: 0, actual: 0, est: 0, tasks: [] };
     let dirty = false, lastT = null, lastGold = null, current = null;
+    let taskTrack = null;
     const save = () => {
       if (!dirty) return;
       dirty = false;
@@ -2347,6 +2373,27 @@
         current = S.currentTask;
       }
     }
+    const taskKey = (t) => t ? [t.skill, t.activityId, t.nodeId, t.quantity].join(":") : null;
+    function trackTask() {
+      const t = S.currentTask && S.currentTask.skill ? S.currentTask : null;
+      const key = taskKey(t);
+      if (taskTrack && taskTrack.key !== key) {
+        const done = taskTrack.task && taskTrack.lastProgress >= (taskTrack.task.quantity || Infinity) - 1;
+        if (done && taskTrack.gained >= 0) {
+          const est = estimateTaskGold(taskTrack.task);
+          const tg = k.taskGold;
+          tg.n++;
+          tg.actual += taskTrack.gained;
+          tg.est += est;
+          tg.tasks.push({ skill: taskTrack.task.skill, tier: taskTrack.task.tier, quantity: taskTrack.task.quantity, lucky: !!taskTrack.task.lucky, gold: taskTrack.gained, est });
+          if (tg.tasks.length > 200) tg.tasks.shift();
+          dirty = true;
+        }
+        taskTrack = null;
+      }
+      if (!taskTrack && t) taskTrack = { key, task: { ...t }, goldStart: goldNow(), gained: 0, lastProgress: t.progress || 0 };
+      if (taskTrack && t) taskTrack.lastProgress = Math.max(taskTrack.lastProgress, t.progress || 0);
+    }
     function tick() {
       const now = Date.now();
       if (lastT != null) {
@@ -2359,8 +2406,15 @@
       if (lastGold != null && g > lastGold) {
         k.gold.gained += g - lastGold;
         dirty = true;
+        if (taskTrack) taskTrack.gained += g - lastGold;
       }
       lastGold = g;
+    }
+    function goldScale() {
+      const tg = k.taskGold;
+      if (tg.n < 3 || tg.est <= 0) return 1;
+      const w = Math.min(1, tg.n / 20);
+      return 1 - w + w * (tg.actual / tg.est);
     }
     conn.onMessage((type, d) => {
       if (type === "action" && d) {
@@ -2390,6 +2444,7 @@
         lastGold = null;
       }
       if (type === "action" || type === "state_update" || type === "bank_update" || type === "combat_encounter_clear") tick();
+      if (type === "action" || type === "state_update" || type === "game_init") trackTask();
       if (type === "queue_update" || type === "game_init" || type === "state_update" && (d.taskQueue || d.currentTask)) learnQueue();
     });
     return {
@@ -2399,6 +2454,10 @@
       /** Measured gold income per hour of play, or null until there is about an hour of data. */
       goldPerHour: () => k.gold.hours >= 1 ? k.gold.gained / k.gold.hours : null,
       goldHours: () => k.gold.hours,
+      /** Gold a skilling task pays (whole task), scaled by what finished tasks really paid. */
+      taskGold: (t) => estimateTaskGold(t) * goldScale(),
+      goldScale,
+      taskGoldSamples: () => k.taskGold.n,
       reset: () => {
         k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
         dirty = true;
@@ -2553,7 +2612,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const q = sg.quests;
         h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
         <div class="help">Estimated hours to get every skill to 99 (incl. combat, Slay, raids, Alms): <b>${fmt(sg.totalNow)}</b> now \u2192 <b>${fmt(sg.totalPlan)}</b> with these points.
-        Gold ${sg.goldMeasured ? "measured" : "<b>guessed</b>"} at ${fmt(sg.goldPerHour)}/h \u2192 Alms (1 XP per gold donated) needs <b>${isFinite(sg.almsHours) ? fmt(sg.almsHours) : "?"} h</b>${sg.goldMeasured ? "" : " (estimate until about an hour of play is measured)"}.${sg.goldSplit ? " Counted under the skills that make gold" + (sg.splitMeasured ? "" : " (estimated split)") + ": " + Object.entries(sg.goldSplit).map(([k, v]) => k + " " + Math.round(v * 100) + "%").join(", ") + "." : ""}
+        Gold comes with tasks: ${sg.gold.measured ? "measured" : "<b>estimated</b>"} ${fmt(sg.gold.goldPerHour)} gold/h${sg.gold.samples ? " (task payouts checked on " + sg.gold.samples + " finished tasks, \xD7" + sg.gold.scale.toFixed(2) + " vs estimate)" : ""}. Alms (1 XP per gold donated) fills alongside everything else: <b>${isFinite(sg.gold.almsHours) ? fmt(sg.gold.almsHours) : "?"} h</b> vs <b>${fmt(sg.gold.restHours)} h</b> for the other skills${sg.gold.almsHours > sg.gold.restHours ? " \u2014 <b>Alms finishes last, so gold counts in full</b>" : " \u2014 gold only counts " + Math.round(sg.gold.weight * 100) + "% while Alms is ahead"}.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
@@ -3031,7 +3090,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.9.0" : "dev";
+  var VERSION = true ? "0.9.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -3060,7 +3119,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     telemetry.loadCounts();
     const knowledge = createKnowledge({ win, conn });
     const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
-    const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge });
+    const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
     const auto = createAutoMode({ win, conn, cfg, planner, levers, getModel, status });
     panel = createPanel({
       doc,

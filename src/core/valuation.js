@@ -120,12 +120,13 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         const y = o.yieldOf && o.yieldOf(t.skill, t.activityId);
         let got = 0;
         if (y && y.n >= 20) {
-          for (const [id, q] of Object.entries(y.items)) got += E.gain(id, q / y.n * r.actions * mult);
+          for (const [id, q] of Object.entries(y.items)) if (id !== 'gold') got += E.gain(id, q / y.n * r.actions * mult);
         } else {
           const out = t.output || rec.output || (t.type === 'gathering' || !input ? t.activityId : null);
           if (out && out !== 'scrap_loot') got += E.gain(out, remaining * (1 - r.scrapShare) * mult);
         }
         add('Items made', got);
+        if (o.taskGold) { const g = o.taskGold({ ...t, quantity: remaining }); if (g > 0) add('Gold paid (~' + Math.round(g) + ')', E.gain('gold', g)); }
         if (input && input !== 'scrap_loot') {
           const used = Math.min(have(input), r.actions);
           if (used > 0) add('Inputs used (' + Math.round(used) + ' ' + input + ')', -used * E.value(input));
@@ -204,7 +205,7 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
       if (s === 'delve' && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
       if (s === 'fortify' && guesses && !(rates.fortify > 0)) per[s] = left / guesses.fortifyXpPerHourGuess;
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
-      if (isFinite(per[s])) h += per[s];
+      if (isFinite(per[s]) && s !== 'alms') h += per[s]; // Alms fills in parallel from task gold (see finishHours)
     }
     hCache = { key, val: { total: h, per } };
     return hCache.val;

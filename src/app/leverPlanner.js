@@ -3,7 +3,7 @@
 
 import { planSkillLevers, planSkillInternals, leverMoves } from '../core/points.js';
 
-export function createLeverPlanner({ conn, cfg, getModel, status, knowledge }) {
+export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -49,7 +49,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge }) {
     if (!cs || !cs.weights || !cs.weights.skills || !p || !p.skills || !m) return null;
     const ad = m.skilling.getActivitiesData();
     if (!ad) return null;
-    const key = JSON.stringify([knowledge && knowledge.goldPerHour(), cfg.goldPerHourGuess, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map(s => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
+    const key = JSON.stringify([knowledge && knowledge.goldPerHour(), knowledge && knowledge.taskGoldSamples(), cfg.goldPerHourGuess, (S.taskQueue || []).length, cs.weights, cs.totalSkillCredits, cs.individualSkillCredits, Object.values(p.skills).map(s => s.xp), cfg.leverLocks, cfg.innerLocks, cfg.questValue, S.quests]);
     if (memo.key === key) return memo.val;
 
     const speed = m.valuation.moveSpeed(p);
@@ -68,26 +68,9 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge }) {
       inner[skill] = r;
       overhead[skill] = r.plan.overhead;
     }
-    const goldMeasured = knowledge && knowledge.goldPerHour();
-    const goldPerHour = goldMeasured || cfg.goldPerHourGuess;
-    const h0 = m.valuation.hoursToMax(p, ad, null, overhead, goldPerHour, cfg);
+    const gold = planner.goldModel(m, p, ad);
+    const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, cfg);
     const h = { total: h0.total, per: { ...h0.per } };
-    // Alms only rises by donating gold. Once gold income is measured, the Alms hours are spread over the skills
-    // that make gold (by how much gold per action each one gave), so the skill mix leans toward them.
-    let goldSplit = null;
-    if (isFinite(h.per.alms) && h.per.alms > 0) {
-      let g = {};
-      if (knowledge) for (const [id, y] of Object.entries(knowledge.data().yields)) {
-        const sk = id.split(':')[0];
-        if (y.n >= 20 && y.items.gold) g[sk] = (g[sk] || 0) + y.items.gold / y.n;
-      }
-      if (!Object.keys(g).length) g = { ...cfg.goldSplitGuess }; // estimate until gold per action is seen
-      const tot = Object.values(g).reduce((a, b) => a + b, 0);
-      if (tot > 0) {
-        goldSplit = {};
-        for (const [sk, v] of Object.entries(g)) if (sk in h.per) { goldSplit[sk] = v / tot; h.per[sk] += h.per.alms * v / tot; }
-      }
-    }
     const current = cs.weights.skills;
     const quests = 'quests' in current ? questInfo(m, p, cs) : null;
     const plan = planSkillLevers({
@@ -96,8 +79,10 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge }) {
     });
     // Hours outside the shared pool's reach (combat, Slay, raid skills…); Alms is already inside the plan via gold skills.
     const outside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== 'alms' && isFinite(v)).reduce((a, [, v]) => a + v, 0);
+    // Alms fills in parallel from task gold: everything is done when the slower of the two finishes.
+    const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
-    memo = { key, val: { ...plan, current, hours: h.per, almsHours: h0.per.alms, goldPerHour, goldMeasured: !!goldMeasured, splitMeasured: !!(goldSplit && knowledge && Object.values(knowledge.data().yields).some(y => y.n >= 20 && y.items.gold)), goldSplit, totalHours: h.total, totalNow: outside + plan.now.J, totalPlan: outside + plan.plan.J, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+    memo = { key, val: { ...plan, current, hours: h.per, gold, totalHours: h.total, totalNow: Math.max(outside + plan.now.J, almsH), totalPlan: Math.max(outside + plan.plan.J, almsH), moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
   }
 
