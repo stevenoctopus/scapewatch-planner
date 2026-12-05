@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.12.0
+// @version      0.12.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2951,6 +2951,8 @@
 .tag{font-size:10px;padding:0 4px;border-radius:3px;background:#5b4720;color:#ffe3a3;white-space:nowrap}
 .tag.q{background:#6b5310}.tag.s{background:#365a6e}.tag.u{background:#7a3b1d}.tag.v{background:#2f4d2a;color:#cfeec4}
 .tabs{display:flex;gap:4px;margin-bottom:6px}.tab{flex:1;background:#2a251c;border:1px solid #6d5a33;color:#eadfc8;border-radius:4px;padding:3px;cursor:pointer;font:inherit}.tab.on{background:#5b4720;color:#ffe3a3}
+.own{margin:2px 0}.own summary{cursor:pointer}
+.p.wide{width:460px}
 .sec{font-weight:600;margin:8px 0 4px;color:#ffe3a3}.blk{display:block;margin:2px 0}.log{max-height:120px;overflow:auto}
 table.lv{width:100%;border-collapse:collapse}table.lv td,table.lv th{padding:1px 4px;border-bottom:1px solid #3a3122;text-align:left}table.lv .r{text-align:right}table.lv .chg{color:#9fe08f;font-weight:700}
 select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3px;font:inherit}
@@ -3009,6 +3011,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const xp = Object.entries(v.xp || {}).map(([s, x]) => s + " " + fmt(x)).join(", ");
       return "Value in hours of progress:\n" + lines.join("\n") + (xp ? "\nXP: " + xp : "") + (v.scrapShare ? "\nNot enough inputs: " + Math.round(v.scrapShare * 100) + "% done with Scrap at half XP." : "") + (v.loadout ? "\nBest loadout: " + v.loadout : "");
     }
+    function ownPointsHtml(m, sg) {
+      const ad = m.skilling.getActivitiesData() || {};
+      const actName = (sk, id) => {
+        const a = (ad[sk] && ad[sk].activities || []).find((x) => x.id === id);
+        return a ? a.name : m.encById[id] ? m.encById[id].name : id;
+      };
+      const nodeName = (id) => m.nodesById[id] && m.nodesById[id].name || id;
+      const sign = (v) => v > 0 ? "+" + v : String(v);
+      const skills = Object.keys(sg.inner || {}).sort((a, b) => sg.inner[b].moves.length - sg.inner[a].moves.length || a.localeCompare(b));
+      if (!skills.length) return '<div class="help">Own points: waiting for game data.</div>';
+      const n = sg.innerMoves.length;
+      let h = `<div class="sec">Points inside each skill <span class="help">(${n} change${n === 1 ? "" : "s"} planned)</span></div>`;
+      for (const sk of skills) {
+        const r = sg.inner[sk];
+        const head = `<b>${esc(sk)}</b> <span class="help">${fmt(r.now.xpPerHour)} \u2192 ${fmt(r.plan.xpPerHour)} ${sk === "slay" ? "value" : "XP"}/h incl. walking \xB7 credits ${fmt(r.used)}/${fmt(r.budget)}</span>`;
+        if (!r.moves.length) {
+          h += `<div class="own">${head} <span class="help">\u2014 already best</span></div>`;
+          continue;
+        }
+        const lines = r.moves.map((mv) => mv.type === "node" ? "Location " + esc(nodeName(mv.id)) + ": " + sign(mv.from) + " \u2192 <b>" + sign(mv.to) + "</b>" : esc(actName(sk, mv.id)) + " " + (mv.leverType === "quantity" ? "task size" : "weight") + ": " + sign(mv.from) + " \u2192 <b>" + sign(mv.to) + "</b>");
+        h += `<details class="own" open><summary>${head}</summary><div class="help">${lines.join("<br>")}</div></details>`;
+      }
+      return h;
+    }
     function planTabHtml(m) {
       if (!m || !levers) return '<div class="help">Loading\u2026</div>';
       const sg = levers.suggest(m);
@@ -3036,7 +3062,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         Skill pets: ${sg.petsMissing} missing; most arrive by 99 (chance per action = XP \xF7 10M), the expected leftover is ${fmt(sg.petHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
-        <div class="help">Each skill's own points (activities, task size, locations) are in the "Own pts" column \u2014 hover a number for the exact changes. Bigger tasks walk less per XP, but every finished task is also worth about ${(sg.perTaskHours || 0).toFixed(3)} h on its own (credits, another queue row that may hold a quest step), so sizes are balanced, not maxed.</div>
+        ${ownPointsHtml(m, sg)}
+        <div class="help">Bigger tasks walk less per XP, but every finished task is also worth about ${(sg.perTaskHours || 0).toFixed(3)} h on its own (credits, another queue row that may hold a quest step), so sizes are balanced, not maxed.</div>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? "" : "disabled"}>${nChanges ? "Apply " + nChanges + " change" + (nChanges === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
@@ -3164,6 +3191,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       else if (tab === "plan") body = planTabHtml(m) + `<div class="st ${statusErr ? "err" : ""}">${esc(statusMsg)}</div>`;
       else body = dataHtml() + `<div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div><div class="st ${statusErr ? "err" : ""}">${esc(statusMsg)}</div>`;
       b.innerHTML = updateNoticeHtml() + tabs + body;
+      const pEl = root.querySelector(".p");
+      if (pEl) pEl.classList.toggle("wide", tab === "plan");
       b.querySelectorAll("[data-tab]").forEach((el) => el.addEventListener("click", () => {
         cfg.tab = el.dataset.tab;
         cfg.save();
@@ -3533,7 +3562,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.12.0" : "dev";
+  var VERSION = true ? "0.12.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

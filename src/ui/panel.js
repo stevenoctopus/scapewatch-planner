@@ -47,6 +47,28 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, au
     return 'Value in hours of progress:\n' + lines.join('\n') + (xp ? '\nXP: ' + xp : '') + (v.scrapShare ? '\nNot enough inputs: ' + Math.round(v.scrapShare * 100) + '% done with Scrap at half XP.' : '') + (v.loadout ? '\nBest loadout: ' + v.loadout : '');
   }
 
+  // Each skill's own points (activity weight, task size, location weight, Slay monsters), listed in full.
+  function ownPointsHtml(m, sg) {
+    const ad = m.skilling.getActivitiesData() || {};
+    const actName = (sk, id) => { const a = ((ad[sk] && ad[sk].activities) || []).find(x => x.id === id); return a ? a.name : (m.encById[id] ? m.encById[id].name : id); };
+    const nodeName = id => (m.nodesById[id] && m.nodesById[id].name) || id;
+    const sign = v => (v > 0 ? '+' + v : String(v));
+    const skills = Object.keys(sg.inner || {}).sort((a, b) => (sg.inner[b].moves.length - sg.inner[a].moves.length) || a.localeCompare(b));
+    if (!skills.length) return '<div class="help">Own points: waiting for game data.</div>';
+    const n = sg.innerMoves.length;
+    let h = `<div class="sec">Points inside each skill <span class="help">(${n} change${n === 1 ? '' : 's'} planned)</span></div>`;
+    for (const sk of skills) {
+      const r = sg.inner[sk];
+      const head = `<b>${esc(sk)}</b> <span class="help">${fmt(r.now.xpPerHour)} → ${fmt(r.plan.xpPerHour)} ${sk === 'slay' ? 'value' : 'XP'}/h incl. walking · credits ${fmt(r.used)}/${fmt(r.budget)}</span>`;
+      if (!r.moves.length) { h += `<div class="own">${head} <span class="help">— already best</span></div>`; continue; }
+      const lines = r.moves.map(mv => mv.type === 'node'
+        ? 'Location ' + esc(nodeName(mv.id)) + ': ' + sign(mv.from) + ' → <b>' + sign(mv.to) + '</b>'
+        : esc(actName(sk, mv.id)) + ' ' + (mv.leverType === 'quantity' ? 'task size' : 'weight') + ': ' + sign(mv.from) + ' → <b>' + sign(mv.to) + '</b>');
+      h += `<details class="own" open><summary>${head}</summary><div class="help">${lines.join('<br>')}</div></details>`;
+    }
+    return h;
+  }
+
   function planTabHtml(m) {
     if (!m || !levers) return '<div class="help">Loading…</div>';
     const sg = levers.suggest(m);
@@ -74,7 +96,8 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, au
         Skill pets: ${sg.petsMissing} missing; most arrive by 99 (chance per action = XP ÷ 10M), the expected leftover is ${fmt(sg.petHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% → ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} → ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ''}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">🔒</th><th title="Lock this skill's own points">🔒own</th></tr>${rows}</table>
-        <div class="help">Each skill's own points (activities, task size, locations) are in the "Own pts" column — hover a number for the exact changes. Bigger tasks walk less per XP, but every finished task is also worth about ${(sg.perTaskHours || 0).toFixed(3)} h on its own (credits, another queue row that may hold a quest step), so sizes are balanced, not maxed.</div>
+        ${ownPointsHtml(m, sg)}
+        <div class="help">Bigger tasks walk less per XP, but every finished task is also worth about ${(sg.perTaskHours || 0).toFixed(3)} h on its own (credits, another queue row that may hold a quest step), so sizes are balanced, not maxed.</div>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? '' : 'disabled'}>${nChanges ? 'Apply ' + nChanges + ' change' + (nChanges === 1 ? '' : 's') : 'Points match the plan'}</button></div>`;
@@ -204,6 +227,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, au
     else if (tab === 'plan') body = planTabHtml(m) + `<div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div>`;
     else body = dataHtml() + `<div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div><div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div>`;
     b.innerHTML = updateNoticeHtml() + tabs + body;
+    const pEl = root.querySelector('.p'); if (pEl) pEl.classList.toggle('wide', tab === 'plan');
     b.querySelectorAll('[data-tab]').forEach(el => el.addEventListener('click', () => { cfg.tab = el.dataset.tab; cfg.save(); render(true); }));
 
     const rerender = () => { cfg.save(); lastPlan = null; render(); };
