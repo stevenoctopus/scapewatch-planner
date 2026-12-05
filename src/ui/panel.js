@@ -62,7 +62,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     let h = `<div class="sec">Points inside each skill <span class="help">(${n} change${n === 1 ? '' : 's'} planned)</span></div>`;
     for (const sk of skills) {
       const r = sg.inner[sk];
-      const head = `<b>${esc(sk)}</b> <span class="help">${fmt(r.now.xpPerHour)} → ${fmt(r.plan.xpPerHour)} ${sk === 'slay' ? 'value' : 'XP'}/h incl. walking · credits ${fmt(r.used)}/${fmt(r.budget)}</span>`;
+      const head = `<b>${esc(sk)}</b> <span class="help">${fmt(r.now.xpPerHour)} → ${fmt(r.plan.xpPerHour)} ${sk === 'slay' ? 'value' : 'XP-equivalent'}/h incl. walking and items · credits ${fmt(r.used)}/${fmt(r.budget)}</span>`;
       if (!r.moves.length) { h += `<div class="own">${head} <span class="help">— already best</span></div>`; continue; }
       const lines = r.moves.map(mv => mv.type === 'node'
         ? 'Location ' + esc(nodeName(mv.id)) + ': ' + sign(mv.from) + ' → <b>' + sign(mv.to) + '</b>'

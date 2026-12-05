@@ -68,7 +68,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
       const bonus = m.skilling.xpBonus(p, skill);
       const r = planSkillInternals({
         sd, acts: (cs.weights.activities || {})[skill] || {}, nodeW: (cs.weights.nodes || {})[skill] || {},
-        nodes: (cs.nodesData || {})[skill] || [], rate: a => m.skilling.activityRate(p, skill, a, bonus),
+        nodes: (cs.nodesData || {})[skill] || [], rate: a => itemAwareRate(m, p, ctx, skill, sd, a, bonus),
         travel, speed, invSize, free: (cs.individualSkillCredits || {})[skill] || 0, locked: (cfg.innerLocks || {})[skill] || {},
         perTaskXp: perTaskHours * ((ctx && ctx.rates && ctx.rates[skill]) || 0),
       });
@@ -126,6 +126,20 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
     memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
+  }
+
+  // An activity's worth per unit of progress = its XP plus what it makes minus what it uses (at their current value,
+  // which includes demand from your gear and brewing goals), all in this skill's XP so the own-point planner can
+  // weigh activities by everything they give.
+  function itemAwareRate(m, p, ctx, skill, sd, a, bonus) {
+    const r = m.skilling.activityRate(p, skill, a, bonus);
+    if (!r || !ctx || !ctx.econ || !(ctx.rates && ctx.rates[skill])) return r;
+    const rec = (knowledge && knowledge.recipe(skill, a.id)) || {};
+    const out = rec.output || (sd.type === 'gathering' ? a.id : null);
+    let hours = 0;
+    if (out && out !== 'scrap_loot') hours += ctx.econ.value(out);
+    if (rec.input && rec.input !== 'scrap_loot' && rec.input !== 'gold') hours -= ctx.econ.value(rec.input);
+    return { ...r, xpPerProgress: Math.max(r.xpPerProgress * 0.05, r.xpPerProgress + hours * ctx.rates[skill]) };
   }
 
   function planSlay(m, p, cs, ctx, perTaskHours = 0) {

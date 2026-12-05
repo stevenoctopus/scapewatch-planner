@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.17.1
+// @version      0.18.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2149,7 +2149,7 @@
         collected,
         logHours: cfg.logHours,
         recipe,
-        horizonHours: cfg.horizonHours,
+        horizonHours: hm.total || cfg.horizonHours,
         almsDone,
         goals: goalValues,
         totalHoursLeft: hm.total,
@@ -2724,7 +2724,7 @@
           acts: (cs.weights.activities || {})[skill] || {},
           nodeW: (cs.weights.nodes || {})[skill] || {},
           nodes: (cs.nodesData || {})[skill] || [],
-          rate: (a) => m.skilling.activityRate(p, skill, a, bonus),
+          rate: (a) => itemAwareRate(m, p, ctx, skill, sd, a, bonus),
           travel,
           speed,
           invSize,
@@ -2779,6 +2779,16 @@
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
       memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp("delve"), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
+    }
+    function itemAwareRate(m, p, ctx, skill, sd, a, bonus) {
+      const r = m.skilling.activityRate(p, skill, a, bonus);
+      if (!r || !ctx || !ctx.econ || !(ctx.rates && ctx.rates[skill])) return r;
+      const rec = knowledge && knowledge.recipe(skill, a.id) || {};
+      const out = rec.output || (sd.type === "gathering" ? a.id : null);
+      let hours = 0;
+      if (out && out !== "scrap_loot") hours += ctx.econ.value(out);
+      if (rec.input && rec.input !== "scrap_loot" && rec.input !== "gold") hours -= ctx.econ.value(rec.input);
+      return { ...r, xpPerProgress: Math.max(r.xpPerProgress * 0.05, r.xpPerProgress + hours * ctx.rates[skill]) };
     }
     function planSlay(m, p, cs, ctx, perTaskHours = 0) {
       const sd0 = cs.slayData;
@@ -3018,7 +3028,7 @@
   }
 
   // src/app/supplies.js
-  function createSupplies({ conn, cfg, planner, status }) {
+  function createSupplies({ conn, cfg, planner, levers, status }) {
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -3098,7 +3108,9 @@
           const tier = +((/_t(\d+)$/.exec(x.potionId) || [])[1] || 0);
           const charges = tier <= 3 ? 100 : tier <= 7 ? 50 : 25;
           const potsPerHour = perHour / charges;
-          const need = Math.ceil(potsPerHour * cfg.potionHorizonHours);
+          const lv = levers && levers.suggest(m);
+          const combatLeft = lv && (lv.log ? Math.max(lv.combatHours || 0, lv.log.killHours || 0) : lv.combatHours) || cfg.combatHoursGuess;
+          const need = Math.ceil(potsPerHour * combatLeft);
           const unit = a.potions.gain / Math.max(1e-6, potsPerHour) / (Object.keys(p.activePotions).length || 1);
           map[x.potionId] = { need, unit };
           const base = x.potionId.replace(/_t\d+$/, "");
@@ -3881,7 +3893,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let h = `<div class="sec">Points inside each skill <span class="help">(${n} change${n === 1 ? "" : "s"} planned)</span></div>`;
       for (const sk of skills) {
         const r = sg.inner[sk];
-        const head = `<b>${esc(sk)}</b> <span class="help">${fmt(r.now.xpPerHour)} \u2192 ${fmt(r.plan.xpPerHour)} ${sk === "slay" ? "value" : "XP"}/h incl. walking \xB7 credits ${fmt(r.used)}/${fmt(r.budget)}</span>`;
+        const head = `<b>${esc(sk)}</b> <span class="help">${fmt(r.now.xpPerHour)} \u2192 ${fmt(r.plan.xpPerHour)} ${sk === "slay" ? "value" : "XP-equivalent"}/h incl. walking and items \xB7 credits ${fmt(r.used)}/${fmt(r.budget)}</span>`;
         if (!r.moves.length) {
           h += `<div class="own">${head} <span class="help">\u2014 already best</span></div>`;
           continue;
@@ -4518,7 +4530,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.17.1" : "dev";
+  var VERSION = true ? "0.18.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -4548,7 +4560,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const knowledge = createKnowledge({ win, conn });
     const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
     const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
-    const supplies = createSupplies({ conn, cfg, planner, status });
+    const levers0 = { suggest: (m) => levers.suggest(m) };
+    const supplies = createSupplies({ conn, cfg, planner, levers: levers0, status });
     const gear = createGearApp({ conn, cfg, planner, status });
     const questMgr = createQuestManager({ conn, cfg, planner, status });
     const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });

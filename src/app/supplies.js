@@ -1,7 +1,7 @@
 // Food and potion settings: work out whether combat potions pay for themselves and which foods to let auto-eat use,
 // and apply the changes (same messages as the game's food / potion filters).
 
-export function createSupplies({ conn, cfg, planner, status }) {
+export function createSupplies({ conn, cfg, planner, levers, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -63,9 +63,10 @@ export function createSupplies({ conn, cfg, planner, status }) {
   }
 
   /**
-   * Brewing goals: when potions are worth using, keep enough for cfg.potionHorizonHours of fighting. Each missing
-   * potion is worth the extra progress it buys (gain per hour ÷ potions used per hour); the unfinished potion it is
-   * finished from gets the same demand (and through it the herb).
+   * Brewing goals: when potions speed up combat, make enough for ALL the combat you still have to do (every combat
+   * skill to 99, Slay, the collection log). Brew has to reach 99 anyway, so those potions come out of training you
+   * need regardless. Each missing potion is worth the extra progress it buys (gain per hour ÷ potions used per
+   * hour); the unfinished potion it is finished from gets the same demand (and through it the herb).
    */
   function potionGoals(m) {
     const a = advise(m);
@@ -85,7 +86,9 @@ export function createSupplies({ conn, cfg, planner, status }) {
         const tier = +((/_t(\d+)$/.exec(x.potionId) || [])[1] || 0);
         const charges = tier <= 3 ? 100 : tier <= 7 ? 50 : 25;
         const potsPerHour = perHour / charges;
-        const need = Math.ceil(potsPerHour * cfg.potionHorizonHours);
+        const lv = levers && levers.suggest(m);
+        const combatLeft = (lv && (lv.log ? Math.max(lv.combatHours || 0, lv.log.killHours || 0) : lv.combatHours)) || cfg.combatHoursGuess;
+        const need = Math.ceil(potsPerHour * combatLeft);
         const unit = a.potions.gain / Math.max(1e-6, potsPerHour) / (Object.keys(p.activePotions).length || 1);
         map[x.potionId] = { need, unit };
         const base = x.potionId.replace(/_t\d+$/, '');
