@@ -1,0 +1,73 @@
+// Raids (Dungeons): run time, Delve XP, drops and collection-log items per run, from raids.json and the game's rules.
+//
+// Rules used (raids.json comment + Constants):
+//  - 5-player party (clones fill empty seats); play order: waves, corrupted wave, boss wave; 10 s between waves, 30 s countdown.
+//  - Corrupted mobs: stats ×1.25 (outer) / ×1.5 (centre); boss = tier's BOSS_LIFE_MULT × the mob's HP (5× Feeble … 7.5× Ancient).
+//  - Rares: one roll per completed run, every rare in the dungeon at RAID_RARE_ONE_IN (100/200/400/800/1600).
+//  - Commons: up to maxQuantity scaled by your damage share (estimate: 1/5 of the party's damage → 20%).
+//  - Delve XP: damage dealt × tier multiplier (0.5 … 1.5) + completion XP (100 … 500).
+//  - Milestones: glyph for finishing under a time, tablet after a kill count of runs.
+// Estimates: party damage = 5 × your own damage per second; you must be able to fight every mob safely.
+
+const RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
+const DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 };
+const DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
+const BOSS_MULT = { feeble: 5, dire: 5.625, savage: 6.25, fell: 6.875, ancient: 7.5 };
+const PARTY = 5;
+
+export function createRaidModel({ raids, combat, mobTypes }) {
+  const list = (raids && raids.raids) || [];
+
+  function mobFight(p, mobTypeId) {
+    if (!combat.encById[mobTypeId] && mobTypes[mobTypeId]) combat.encById[mobTypeId] = { taskId: mobTypeId, name: mobTypeId, mobs: [{ mobType: mobTypeId }] };
+    return combat.bestFight(p, mobTypeId) || null;
+  }
+
+  /** One run of a tiered dungeon: { available, safe, seconds, delveXp, rares: [{itemId,p}], commons, milestones, blockers } */
+  function run(p, raid) {
+    const slay = (p.skills && p.skills.slay && p.skills.slay.level) || 1;
+    const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1), safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
+    if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) return null; // chaos / fortress: endless modes
+    const waves = [...raid.waves.map(w => ({ w, kind: 'normal' })), { w: raid.corruptedWave || [], kind: 'corrupted' }, { w: raid.bossWave || [], kind: 'boss' }];
+    let secs = 30 + 10 * (waves.length - 1);
+    let hpTotal = 0;
+    for (const { w, kind } of waves) {
+      let waveHp = 0, dps = 0, n = 0;
+      w.forEach((id, slot) => {
+        const mob = mobTypes[id];
+        const f = mobFight(p, id);
+        let hp = ((mob && mob.life) || 10) * 2;
+        if (kind === 'corrupted' || (kind === 'boss' && slot !== 2)) hp *= slot === 2 ? 1.5 : 1.25;
+        if (kind === 'boss' && slot === 2 && !mob) hp *= BOSS_MULT[raid.id];
+        waveHp += hp;
+        if (!f) { out.safe = false; if (out.blockers.length < 3) out.blockers.push(id); return; }
+        dps += f.player.dps; n++;
+      });
+      const partyDps = n ? PARTY * dps / n : 0;
+      secs += partyDps > 0 ? waveHp / partyDps : 600;
+      hpTotal += waveHp;
+    }
+    out.seconds = secs;
+    out.damage = hpTotal / PARTY;
+    out.delveXp = out.damage * DELVE_MULT[raid.id] + DELVE_DONE[raid.id];
+    const dt = raid.dropTable || {};
+    out.rares = (dt.rare || []).map(r => ({ itemId: r.itemId, p: 1 / (RARE_ONE_IN[raid.id] || r.oneInChance || 100) }));
+    out.commons = (dt.common || []).map(c => ({ itemId: c.itemId, qty: (c.maxQuantity || 1) * 0.2 }));
+    out.milestones = dt.milestone || [];
+    return out;
+  }
+
+  function runs(p) { return list.map(r => run(p, r)).filter(Boolean); }
+
+  /** Expected runs to collect every item in ps (independent chances per run, any order). */
+  function runsToCollect(ps) {
+    if (!ps.length) return 0;
+    const tMax = 12 / Math.min(...ps);
+    const n = 400;
+    let e = 0;
+    for (let i = 0; i < n; i++) { const t = (i + 0.5) * tMax / n; e += (1 - ps.reduce((a, q) => a * (1 - Math.exp(-q * t)), 1)) * tMax / n; }
+    return e;
+  }
+
+  return { runs, run, runsToCollect, list };
+}

@@ -8,18 +8,21 @@ import { createSkillingModel } from './skilling.js';
 import { createCombatModel } from './combat.js';
 import { createValuation } from './valuation.js';
 import { createEconomy } from './economy.js';
+import { createRaidModel } from './raids.js';
 
-export function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable }) {
+export function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable, raids }) {
   const geo = createGeo(nodes, paths);
   const tasks = createTaskModel(geo, encounters, quests);
   const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
   const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
   const valuation = createValuation({ skilling, combat, encounters, xpTable });
   const economy = createEconomy({ items: items || {}, skilling });
+  const raidModel = createRaidModel({ raids, combat, mobTypes: mobTypes || {} });
   return {
     ...geo,
     valuation,
     economy,
+    raids: raidModel,
     xpTable: xpTable || null,
     ...tasks,
     skilling,
@@ -39,6 +42,7 @@ export async function loadModel(fetchJson) {
     fetchJson('/shared/data/mobs.json'), fetchJson('/shared/data/quests.json'),
     fetchJson('/shared/data/items.json'), fetchJson('/shared/data/raid-trees.json')]);
   const xpTable = await fetchJson('/shared/data/xp-table.json').catch(() => null);
+  const raids = await fetchJson('/shared/data/raids.json').catch(() => null);
   return createModel({
     nodes: nodes.nodes || nodes,
     paths,
@@ -48,5 +52,6 @@ export async function loadModel(fetchJson) {
     items: items.items || items,
     raidTrees,
     xpTable,
+    raids,
   });
 }

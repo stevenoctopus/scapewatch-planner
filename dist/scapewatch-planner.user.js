@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.10.0
+// @version      0.11.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1487,18 +1487,86 @@
     return { context, lootPerKill };
   }
 
+  // src/core/raids.js
+  var RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
+  var DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 };
+  var DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
+  var BOSS_MULT = { feeble: 5, dire: 5.625, savage: 6.25, fell: 6.875, ancient: 7.5 };
+  var PARTY = 5;
+  function createRaidModel({ raids, combat, mobTypes }) {
+    const list = raids && raids.raids || [];
+    function mobFight(p, mobTypeId) {
+      if (!combat.encById[mobTypeId] && mobTypes[mobTypeId]) combat.encById[mobTypeId] = { taskId: mobTypeId, name: mobTypeId, mobs: [{ mobType: mobTypeId }] };
+      return combat.bestFight(p, mobTypeId) || null;
+    }
+    function run(p, raid) {
+      const slay = p.skills && p.skills.slay && p.skills.slay.level || 1;
+      const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1), safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
+      if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) return null;
+      const waves = [...raid.waves.map((w) => ({ w, kind: "normal" })), { w: raid.corruptedWave || [], kind: "corrupted" }, { w: raid.bossWave || [], kind: "boss" }];
+      let secs = 30 + 10 * (waves.length - 1);
+      let hpTotal = 0;
+      for (const { w, kind } of waves) {
+        let waveHp = 0, dps = 0, n = 0;
+        w.forEach((id, slot) => {
+          const mob = mobTypes[id];
+          const f = mobFight(p, id);
+          let hp = (mob && mob.life || 10) * 2;
+          if (kind === "corrupted" || kind === "boss" && slot !== 2) hp *= slot === 2 ? 1.5 : 1.25;
+          if (kind === "boss" && slot === 2 && !mob) hp *= BOSS_MULT[raid.id];
+          waveHp += hp;
+          if (!f) {
+            out.safe = false;
+            if (out.blockers.length < 3) out.blockers.push(id);
+            return;
+          }
+          dps += f.player.dps;
+          n++;
+        });
+        const partyDps = n ? PARTY * dps / n : 0;
+        secs += partyDps > 0 ? waveHp / partyDps : 600;
+        hpTotal += waveHp;
+      }
+      out.seconds = secs;
+      out.damage = hpTotal / PARTY;
+      out.delveXp = out.damage * DELVE_MULT[raid.id] + DELVE_DONE[raid.id];
+      const dt = raid.dropTable || {};
+      out.rares = (dt.rare || []).map((r) => ({ itemId: r.itemId, p: 1 / (RARE_ONE_IN[raid.id] || r.oneInChance || 100) }));
+      out.commons = (dt.common || []).map((c) => ({ itemId: c.itemId, qty: (c.maxQuantity || 1) * 0.2 }));
+      out.milestones = dt.milestone || [];
+      return out;
+    }
+    function runs(p) {
+      return list.map((r) => run(p, r)).filter(Boolean);
+    }
+    function runsToCollect(ps) {
+      if (!ps.length) return 0;
+      const tMax = 12 / Math.min(...ps);
+      const n = 400;
+      let e = 0;
+      for (let i = 0; i < n; i++) {
+        const t = (i + 0.5) * tMax / n;
+        e += (1 - ps.reduce((a, q) => a * (1 - Math.exp(-q * t)), 1)) * tMax / n;
+      }
+      return e;
+    }
+    return { runs, run, runsToCollect, list };
+  }
+
   // src/core/model.js
-  function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable }) {
+  function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable, raids }) {
     const geo2 = createGeo(nodes, paths);
     const tasks = createTaskModel(geo2, encounters, quests);
     const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo2.nodesById, activitiesData: activitiesData || null });
     const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
     const valuation = createValuation({ skilling, combat, encounters, xpTable });
     const economy = createEconomy({ items: items || {}, skilling });
+    const raidModel = createRaidModel({ raids, combat, mobTypes: mobTypes || {} });
     return {
       ...geo2,
       valuation,
       economy,
+      raids: raidModel,
       xpTable: xpTable || null,
       ...tasks,
       skilling,
@@ -1520,6 +1588,7 @@
       fetchJson("/shared/data/raid-trees.json")
     ]);
     const xpTable = await fetchJson("/shared/data/xp-table.json").catch(() => null);
+    const raids = await fetchJson("/shared/data/raids.json").catch(() => null);
     return createModel({
       nodes: nodes.nodes || nodes,
       paths,
@@ -1528,7 +1597,8 @@
       quests: quests.quests || [],
       items: items.items || items,
       raidTrees,
-      xpTable
+      xpTable,
+      raids
     });
   }
 
@@ -1553,6 +1623,7 @@
     delveXpPerHourGuess: 3e3,
     fortifyXpPerHourGuess: 3e3,
     otherGoldPerHour: 20,
+    foodReserveHp: 2e3,
     skillTimeShare: 0.8,
     allowRerolls: true,
     rerollMargin: 0.05,
@@ -2439,7 +2510,9 @@
       const slayPlan = ctx && !cfg.leverLocks["slay:inner"] ? planSlay(m, p, cs, ctx) : null;
       if (slayPlan) inner.slay = slayPlan;
       const gold = planner.goldModel(m, p, ad);
-      const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, cfg);
+      const raid = raidSummary(m, p, ctx);
+      const guesses = { ...cfg, delveXpPerHourGuess: raid.bestDelvePerHour || cfg.delveXpPerHourGuess };
+      const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, guesses);
       const h = { total: h0.total, per: { ...h0.per } };
       const current = cs.weights.skills;
       const quests = "quests" in current ? questInfo(m, p, cs) : null;
@@ -2460,11 +2533,22 @@
       const combatHours = Math.max(styleSkills.reduce((a, s2) => a + hp(s2), 0), hp("life"), hp("slay"), hp("spirit"), hp("dodge") + hp("defend"));
       const log = collectionLogHours(m, p, ctx);
       const combatAndLog = Math.max(combatHours, log.killHours);
-      const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== "alms" && isFinite(v) && ![...styleSkills, "life", "slay", "spirit", "dodge", "defend"].includes(sk)).reduce((a, [, v]) => a + v, 0);
-      const outside = otherOutside + combatAndLog;
+      const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== "alms" && isFinite(v) && ![...styleSkills, "life", "slay", "spirit", "dodge", "defend", "delve"].includes(sk)).reduce((a, [, v]) => a + v, 0);
+      const raidTrack = Math.max(hp("delve"), raid.logHours);
+      let petHours = 0, petsMissing = 0;
+      for (const [sk, sd] of Object.entries(ad)) {
+        const pet = p.pets && p.pets[sk];
+        if (pet && pet.normal >= 1) continue;
+        petsMissing++;
+        const left = m.valuation.xpLeft(p, sk);
+        const rate = ctx && ctx.rates && ctx.rates[sk] || 0;
+        if (rate > 0) petHours += Math.exp(-left / 1e7) * 1e7 / rate;
+        void sd;
+      }
+      const outside = otherOutside + combatAndLog + raidTrack + petHours;
       const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
       const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map((mv) => ({ ...mv, skill })));
-      memo = { key, val: { ...plan, current, hours: h.per, gold, log, combatHours, totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+      memo = { key, val: { ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp("delve"), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
       return memo.val;
     }
     function planSlay(m, p, cs, ctx) {
@@ -2549,6 +2633,46 @@
       out.top = out.top.slice(0, 5);
       return out;
     }
+    function raidSummary(m, p, ctx) {
+      const out = { list: [], bestDelvePerHour: 0, logHours: 0, logItems: 0, blockedItems: 0, best: null };
+      if (!m.raids || !m.raids.list.length) return out;
+      const have = ctx && ctx.o.collectedOf || (() => false);
+      const E = ctx && ctx.econ;
+      for (const r of m.raids.runs(p)) {
+        const hrs = r.seconds / 3600;
+        const missing = r.rares.filter((x) => !have(x.itemId));
+        const ms = (r.milestones || []).filter((x) => !have(x.itemId));
+        const kcRuns = Math.max(0, ...ms.filter((x) => x.kind === "kc").map((x) => x.threshold || 0));
+        const runsNeeded = Math.max(m.raids.runsToCollect(missing.map((x) => x.p)), kcRuns);
+        let value = 0;
+        if (E) {
+          for (const c of r.commons) value += E.gain(c.itemId, c.qty);
+          for (const x of r.rares) value += E.gain(x.itemId, x.p, x.p);
+        }
+        const delveRate = ctx && ctx.rates && ctx.rates.delve;
+        const row = {
+          id: r.id,
+          name: r.name,
+          available: r.available,
+          safe: r.safe,
+          minutes: r.seconds / 60,
+          delvePerHour: r.delveXp / hrs,
+          valuePerHour: value / hrs,
+          logItems: missing.length + ms.length,
+          logHours: runsNeeded * hrs,
+          blockers: r.blockers
+        };
+        out.list.push(row);
+        if (r.available && r.safe) {
+          out.bestDelvePerHour = Math.max(out.bestDelvePerHour, row.delvePerHour);
+          out.logHours += row.logHours;
+          if (!out.best || row.delvePerHour > out.best.delvePerHour) out.best = row;
+        } else out.blockedItems += row.logItems;
+        out.logItems += row.logItems;
+        void delveRate;
+      }
+      return out;
+    }
     async function apply(m) {
       if (busy) return;
       const sg = suggest(m);
@@ -2589,7 +2713,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false;
     const note = (msg) => {
@@ -2615,9 +2739,13 @@
         }
         if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1e3 && !levers.isBusy()) {
           const sg = levers.suggest(m);
-          if (sg && sg.moves.length) {
+          if (sg && (sg.moves.length || sg.innerMoves.length)) {
             await levers.apply(m);
-            note("Skill points: " + sg.moves.map((x) => x.skillId + " " + x.from + "\u2192" + x.to).join(", "));
+            note("Points: " + sg.moves.map((x) => x.skillId + " " + x.from + "\u2192" + x.to).join(", ") + (sg.innerMoves.length ? " + " + sg.innerMoves.length + " own-point changes" : ""));
+          }
+          if (supplies) {
+            const n = await supplies.apply(m);
+            if (n) note("Food/potion settings: " + n + " change(s)");
           } else {
             cfg.lastLeverApply = Date.now();
             cfg.save();
@@ -2645,6 +2773,72 @@
     }
     sync();
     return { sync, log: () => log.slice(), tick };
+  }
+
+  // src/app/supplies.js
+  function createSupplies({ conn, cfg, planner, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    function advise(m) {
+      const ctx = planner.valueContext(m);
+      const p = S.player;
+      if (!ctx || !p || !m.combat) return null;
+      const out = { potions: null, foods: [], changes: [] };
+      const taskId = S.slayTask && S.slayTask.active && S.slayTask.active.taskId || Object.keys(p.autoLoadouts || {})[0];
+      const best = taskId && m.combat.bestFight(p, taskId);
+      if (best) {
+        const on = m.combat.fight(p, taskId, { loadoutId: best.loadoutId, xpToggle: best.xpToggle, usePotions: true });
+        const off = m.combat.fight(p, taskId, { loadoutId: best.loadoutId, xpToggle: best.xpToggle, usePotions: false });
+        if (on && off) {
+          const valOn = m.valuation.optionValue({ ...p, combatPotionUse: { ...p.combatPotionUse || {}, combat: true } }, { kind: "slay", task: { taskId, killTarget: 100, killCount: 0 } }, ctx.o);
+          const perHour = (f, v) => (v ? v.parts.filter((x) => x.label === "XP").reduce((a, x) => a + x.hours, 0) : 0) / (100 * f.secPerKill / 3600);
+          const xpOn = perHour(on, valOn);
+          const xpOff = xpOn * (on.secPerKill / off.secPerKill);
+          const potCost = valOn ? -valOn.parts.filter((x) => /^Potions/.test(x.label)).reduce((a, x) => a + x.hours, 0) / (100 * on.secPerKill / 3600) : 0;
+          const worth = xpOn - potCost > xpOff && on.safe;
+          const want = worth || !off.safe && on.safe;
+          out.potions = { taskId, secOn: on.secPerKill, secOff: off.secPerKill, safeOff: off.safe, gain: xpOn - xpOff, cost: potCost, want };
+          const cur = !(p.combatPotionUse && p.combatPotionUse.combat === false);
+          if (cur !== want) out.changes.push({ type: "potion", enabled: want, text: (want ? "Turn combat potions on" : "Turn combat potions off") + " (kills " + on.secPerKill.toFixed(1) + " s with vs " + off.secPerKill.toFixed(1) + " s without" + (!off.safe ? "; unsafe without" : "") + ")" });
+        }
+      }
+      const disabled = p.disabledFoods || {};
+      const foods = (p.bank || []).filter((b) => b && b.qty > 0 && m.items[b.itemId] && m.items[b.itemId].healHP).map((b) => ({ itemId: b.itemId, qty: b.qty, heal: m.items[b.itemId].healHP, perHp: ctx.econ.value(b.itemId) / m.items[b.itemId].healHP, enabled: !disabled[b.itemId] })).sort((a, b) => a.perHp - b.perHp);
+      out.foods = foods;
+      if (foods.length > 1) {
+        const cheap = foods[0];
+        const cheapEnough = foods.filter((f) => f.perHp <= cheap.perHp * 2 + 1e-9).reduce((a, f) => a + f.qty * f.heal, 0);
+        for (const f of foods) {
+          const want = f.perHp <= cheap.perHp * 2 + 1e-9 || cheapEnough < cfg.foodReserveHp;
+          if (want !== f.enabled) out.changes.push({ type: "food", itemId: f.itemId, enabled: want, text: (want ? "Allow " : "Stop auto-eating ") + f.itemId + (want ? "" : " (worth more as an ingredient / gold than as food)") });
+        }
+      }
+      return out;
+    }
+    async function apply(m) {
+      const a = advise(m);
+      if (!a || !a.changes.length) {
+        status("Food and potion settings already match the plan.");
+        return 0;
+      }
+      for (const c of a.changes) {
+        await pace();
+        status(c.text + "\u2026");
+        if (c.type === "potion") conn.send("set_combat_potion_use", { combat: c.enabled });
+        else conn.send("set_food_eligibility", { itemId: c.itemId, enabled: c.enabled });
+        if (c.type === "potion") {
+          S.player.combatPotionUse = { ...S.player.combatPotionUse || {}, combat: c.enabled };
+        } else {
+          const d = S.player.disabledFoods || (S.player.disabledFoods = {});
+          if (c.enabled) delete d[c.itemId];
+          else d[c.itemId] = true;
+        }
+      }
+      status("Food and potion settings updated (" + a.changes.length + ").");
+      return a.changes.length;
+    }
+    return { advise, apply };
   }
 
   // src/app/exportData.js
@@ -2730,7 +2924,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, levers, auto, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, auto, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -2796,15 +2990,25 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         Alms (1 XP per gold donated) fills from the gold your tasks bring in \u2014 mostly Plunder and Bard (${Object.entries(sg.goldPerHourBySkill || {}).map(([k, v]) => k + " ~" + fmt(v) + " gold/h while doing it").join(", ")}${sg.gold.samples ? ", checked on " + sg.gold.samples + " tasks" : ", estimated until measured"}).
         Gold income ${fmt(sg.now.goldPerHour)} \u2192 ${fmt(sg.plan.goldPerHour)} gold/h; Alms ${fmt(sg.now.almsHours)} \u2192 <b>${fmt(sg.plan.almsHours)} h</b> vs other skills ${fmt(sg.now.skillHours)} \u2192 ${fmt(sg.plan.skillHours)} h.
         Collection log from monster drops: ${fmt(sg.log.items)} missing items, about <b>${fmt(sg.log.killHours)} h</b> of kills for the ones you can fight safely now (${fmt(sg.log.blocked)} need stronger gear/levels)${sg.log.top.length ? " \u2014 longest: " + sg.log.top.map((x) => x.enc + " " + fmt(x.hours) + " h").join(", ") : ""}; combat training ${fmt(sg.combatHours)} h runs alongside it.
+        Raids: Delve ${fmt(sg.delveHours)} h${sg.raid.bestDelvePerHour ? " at " + fmt(sg.raid.bestDelvePerHour) + " XP/h (" + sg.raid.best.name + ")" : " (estimated \u2014 no dungeon you can run safely yet)"}; dungeon log items ${fmt(sg.raid.logItems)} (${fmt(sg.raid.logHours)} h of runs for open ones, ${fmt(sg.raid.blockedItems)} locked).
+        Skill pets: ${sg.petsMissing} missing; most arrive by 99 (chance per action = XP \xF7 10M), the expected leftover is ${fmt(sg.petHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% \u2192 ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} \u2192 ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ""}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">\u{1F512}</th><th title="Lock this skill's own points">\u{1F512}own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? "" : "disabled"}>${nChanges ? "Apply " + nChanges + " change" + (nChanges === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
       }
+      const su = supplies ? supplies.advise(m) : null;
+      if (su) {
+        h += '<div class="sec">Food &amp; potions</div><div class="help">';
+        if (su.potions) h += "Potions on " + esc(su.potions.taskId) + ": " + su.potions.secOn.toFixed(1) + " s/kill with, " + su.potions.secOff.toFixed(1) + " s without" + (su.potions.safeOff ? "" : " (not safe without)") + ". Extra progress " + su.potions.gain.toFixed(3) + " h/h vs potion cost " + su.potions.cost.toFixed(3) + " h/h \u2192 <b>" + (su.potions.want ? "use them" : "don't use them") + "</b>.<br>";
+        if (su.foods.length) h += "Food, cheapest per HP first: " + su.foods.map((f) => esc(f.itemId) + " \xD7" + fmt(f.qty) + (f.enabled ? "" : " (off)")).join(", ") + ".";
+        h += "</div>";
+        h += `<div class="btns"><button class="go su-apply" ${su.changes.length ? "" : "disabled"} title="${esc(su.changes.map((c) => c.text).join("\n"))}">${su.changes.length ? "Apply " + su.changes.length + " food/potion change" + (su.changes.length === 1 ? "" : "s") : "Food & potions match the plan"}</button></div>`;
+      }
       h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
-      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep skill points on plan (checks every 30 min)</label>`;
+      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep points and food/potion settings on plan (checks every 30 min)</label>`;
       const lg = auto ? auto.log() : [];
       if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join("<br>") + "</div>";
       h += priorities(m);
@@ -2815,8 +3019,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const tips = [];
       const qa = S.quests && S.quests.active ? Object.keys(S.quests.active).length : 0;
       if (qa < 5) tips.push("Start more quests (" + qa + "/5 active): quest steps only show up in tasks for quests you have started.");
-      if (lv("slay") >= 10 && lv("slay") < 20) tips.push("Feeble raids open at Slay 10 \u2014 worth trying once your safe-kill list (Value mode, slay tags) shows Feeble mobs as safe.");
-      if (lv("slay") >= 20 || lv("delve") >= 20) tips.push("Chaos raids are open (Slay/Delve 20). Their tree points speed up everything \u2014 worth a look now.");
+      const sg2 = levers && m ? levers.suggest(m) : null;
+      if (sg2 && sg2.raid && sg2.raid.list.length) {
+        for (const r of sg2.raid.list) {
+          if (!r.available) continue;
+          tips.push(r.name + ": " + (r.safe ? "open and safe with your gear \u2014 about " + r.minutes.toFixed(1) + " min a run, " + fmt(r.delvePerHour) + " Delve XP/h, " + r.logItems + " log items left (~" + fmt(r.logHours) + " h of runs). Delve only levels in raids, so start running it now; it is in the plan." : "open, but not safe yet (" + r.blockers.join(", ") + " would beat you). Train combat / upgrade gear first."));
+        }
+        const next = sg2.raid.list.find((r) => !r.available);
+        if (next) tips.push("Next dungeon: " + next.name + " (needs higher Slay).");
+      }
+      if (lv("slay") >= 20 || lv("delve") >= 20) tips.push("Chaos raids are open (Slay/Delve 20): endless waves with milestone tablets/glyphs every 20 waves.");
       if (!tips.length) return "";
       return '<div class="sec">Suggestions</div><div class="help">' + tips.map(esc).join("<br>") + "</div>";
     }
@@ -2959,6 +3171,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rerender();
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".su-apply", () => {
+        if (m) supplies.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+      });
       on(".lv-apply", () => {
         if (m) levers.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
       });
@@ -3273,7 +3488,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.10.0" : "dev";
+  var VERSION = true ? "0.11.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -3303,7 +3518,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const knowledge = createKnowledge({ win, conn });
     const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
     const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, getModel, status });
+    const supplies = createSupplies({ conn, cfg, planner, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, getModel, status });
     panel = createPanel({
       doc,
       win,
@@ -3311,6 +3527,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       cfg,
       planner,
       levers,
+      supplies,
       auto,
       getModel,
       peekModel: () => model,

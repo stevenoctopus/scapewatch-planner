@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, auto, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -70,15 +70,25 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getMod
         Alms (1 XP per gold donated) fills from the gold your tasks bring in — mostly Plunder and Bard (${Object.entries(sg.goldPerHourBySkill || {}).map(([k, v]) => k + ' ~' + fmt(v) + ' gold/h while doing it').join(', ')}${sg.gold.samples ? ', checked on ' + sg.gold.samples + ' tasks' : ', estimated until measured'}).
         Gold income ${fmt(sg.now.goldPerHour)} → ${fmt(sg.plan.goldPerHour)} gold/h; Alms ${fmt(sg.now.almsHours)} → <b>${fmt(sg.plan.almsHours)} h</b> vs other skills ${fmt(sg.now.skillHours)} → ${fmt(sg.plan.skillHours)} h.
         Collection log from monster drops: ${fmt(sg.log.items)} missing items, about <b>${fmt(sg.log.killHours)} h</b> of kills for the ones you can fight safely now (${fmt(sg.log.blocked)} need stronger gear/levels)${sg.log.top.length ? ' — longest: ' + sg.log.top.map(x => x.enc + ' ' + fmt(x.hours) + ' h').join(', ') : ''}; combat training ${fmt(sg.combatHours)} h runs alongside it.
+        Raids: Delve ${fmt(sg.delveHours)} h${sg.raid.bestDelvePerHour ? ' at ' + fmt(sg.raid.bestDelvePerHour) + ' XP/h (' + sg.raid.best.name + ')' : ' (estimated — no dungeon you can run safely yet)'}; dungeon log items ${fmt(sg.raid.logItems)} (${fmt(sg.raid.logHours)} h of runs for open ones, ${fmt(sg.raid.blockedItems)} locked).
+        Skill pets: ${sg.petsMissing} missing; most arrive by 99 (chance per action = XP ÷ 10M), the expected leftover is ${fmt(sg.petHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% → ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} → ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ''}</div>
         <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">🔒</th><th title="Lock this skill's own points">🔒own</th></tr>${rows}</table>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? '' : 'disabled'}>${nChanges ? 'Apply ' + nChanges + ' change' + (nChanges === 1 ? '' : 's') : 'Points match the plan'}</button></div>`;
     }
+    const su = supplies ? supplies.advise(m) : null;
+    if (su) {
+      h += '<div class="sec">Food &amp; potions</div><div class="help">';
+      if (su.potions) h += 'Potions on ' + esc(su.potions.taskId) + ': ' + su.potions.secOn.toFixed(1) + ' s/kill with, ' + su.potions.secOff.toFixed(1) + ' s without' + (su.potions.safeOff ? '' : ' (not safe without)') + '. Extra progress ' + su.potions.gain.toFixed(3) + ' h/h vs potion cost ' + su.potions.cost.toFixed(3) + ' h/h → <b>' + (su.potions.want ? 'use them' : "don't use them") + '</b>.<br>';
+      if (su.foods.length) h += 'Food, cheapest per HP first: ' + su.foods.map(f => esc(f.itemId) + ' ×' + fmt(f.qty) + (f.enabled ? '' : ' (off)')).join(', ') + '.';
+      h += '</div>';
+      h += `<div class="btns"><button class="go su-apply" ${su.changes.length ? '' : 'disabled'} title="${esc(su.changes.map(c => c.text).join('\n'))}">${su.changes.length ? 'Apply ' + su.changes.length + ' food/potion change' + (su.changes.length === 1 ? '' : 's') : 'Food & potions match the plan'}</button></div>`;
+    }
     h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Re-plan the queue automatically when it changes</label>
-      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? 'checked' : ''}>Keep skill points on plan (checks every 30 min)</label>`;
+      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? 'checked' : ''}>Keep points and food/potion settings on plan (checks every 30 min)</label>`;
     const lg = auto ? auto.log() : [];
     if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join('<br>') + '</div>';
     h += priorities(m);
@@ -90,8 +100,18 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getMod
     const tips = [];
     const qa = S.quests && S.quests.active ? Object.keys(S.quests.active).length : 0;
     if (qa < 5) tips.push('Start more quests (' + qa + '/5 active): quest steps only show up in tasks for quests you have started.');
-    if (lv('slay') >= 10 && lv('slay') < 20) tips.push('Feeble raids open at Slay 10 — worth trying once your safe-kill list (Value mode, slay tags) shows Feeble mobs as safe.');
-    if (lv('slay') >= 20 || lv('delve') >= 20) tips.push('Chaos raids are open (Slay/Delve 20). Their tree points speed up everything — worth a look now.');
+    const sg2 = levers && m ? levers.suggest(m) : null;
+    if (sg2 && sg2.raid && sg2.raid.list.length) {
+      for (const r of sg2.raid.list) {
+        if (!r.available) continue;
+        tips.push(r.name + ': ' + (r.safe
+          ? 'open and safe with your gear — about ' + r.minutes.toFixed(1) + ' min a run, ' + fmt(r.delvePerHour) + ' Delve XP/h, ' + r.logItems + ' log items left (~' + fmt(r.logHours) + ' h of runs). Delve only levels in raids, so start running it now; it is in the plan.'
+          : 'open, but not safe yet (' + r.blockers.join(', ') + ' would beat you). Train combat / upgrade gear first.'));
+      }
+      const next = sg2.raid.list.find(r => !r.available);
+      if (next) tips.push('Next dungeon: ' + next.name + ' (needs higher Slay).');
+    }
+    if (lv('slay') >= 20 || lv('delve') >= 20) tips.push('Chaos raids are open (Slay/Delve 20): endless waves with milestone tablets/glyphs every 20 waves.');
     if (!tips.length) return '';
     return '<div class="sec">Suggestions</div><div class="help">' + tips.map(esc).join('<br>') + '</div>';
   }
@@ -203,6 +223,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getMod
     on('.run', () => go(true));
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
+    on('.su-apply', () => { if (m) supplies.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     on('.lv-apply', () => { if (m) levers.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
     b.querySelectorAll('[data-lvlock]').forEach(el => el.addEventListener('change', () => { const k = el.dataset.lvlock; if (el.checked) cfg.leverLocks[k] = true; else delete cfg.leverLocks[k]; rerender(); }));
     b.querySelectorAll('[data-auto]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.auto] = el.checked; cfg.save(); auto.sync(); render(true); }));

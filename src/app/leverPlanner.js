@@ -75,7 +75,9 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const slayPlan = ctx && !cfg.leverLocks['slay:inner'] ? planSlay(m, p, cs, ctx) : null;
     if (slayPlan) inner.slay = slayPlan;
     const gold = planner.goldModel(m, p, ad);
-    const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, cfg);
+    const raid = raidSummary(m, p, ctx);
+    const guesses = { ...cfg, delveXpPerHourGuess: raid.bestDelvePerHour || cfg.delveXpPerHourGuess };
+    const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, guesses);
     const h = { total: h0.total, per: { ...h0.per } };
     const current = cs.weights.skills;
     const quests = 'quests' in current ? questInfo(m, p, cs) : null;
@@ -97,12 +99,25 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const combatHours = Math.max(styleSkills.reduce((a, s2) => a + hp(s2), 0), hp('life'), hp('slay'), hp('spirit'), hp('dodge') + hp('defend'));
     const log = collectionLogHours(m, p, ctx);
     const combatAndLog = Math.max(combatHours, log.killHours); // log farming kills also train combat
-    const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== 'alms' && isFinite(v) && ![...styleSkills, 'life', 'slay', 'spirit', 'dodge', 'defend'].includes(sk)).reduce((a, [, v]) => a + v, 0);
-    const outside = otherOutside + combatAndLog;
+    const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== 'alms' && isFinite(v) && ![...styleSkills, 'life', 'slay', 'spirit', 'dodge', 'defend', 'delve'].includes(sk)).reduce((a, [, v]) => a + v, 0);
+    const raidTrack = Math.max(hp('delve'), raid.logHours); // raid runs for the log also give Delve XP
+    // Skill pets (chance per action = XP / 10M): odds you'll have each one by 99, and the expected extra time
+    // at your best rate for the ones you won't. (Lucky tools at XP / 1M are near-certain by 99.)
+    let petHours = 0, petsMissing = 0;
+    for (const [sk, sd] of Object.entries(ad)) {
+      const pet = p.pets && p.pets[sk];
+      if (pet && pet.normal >= 1) continue;
+      petsMissing++;
+      const left = m.valuation.xpLeft(p, sk);
+      const rate = (ctx && ctx.rates && ctx.rates[sk]) || 0;
+      if (rate > 0) petHours += Math.exp(-left / 1e7) * 1e7 / rate;
+      void sd;
+    }
+    const outside = otherOutside + combatAndLog + raidTrack + petHours;
     // Alms fills in parallel from task gold: everything is done when the slower of the two finishes.
     const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
-    memo = { key, val: { ...plan, current, hours: h.per, gold, log, combatHours, totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+    memo = { key, val: { ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
   }
 
@@ -172,6 +187,38 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     }
     out.top.sort((a, b) => b.hours - a.hours);
     out.top = out.top.slice(0, 5);
+    return out;
+  }
+
+  // Raids: per dungeon you can enter, run time, Delve XP/h, value per hour, and hours to collect its log items.
+  function raidSummary(m, p, ctx) {
+    const out = { list: [], bestDelvePerHour: 0, logHours: 0, logItems: 0, blockedItems: 0, best: null };
+    if (!m.raids || !m.raids.list.length) return out;
+    const have = (ctx && ctx.o.collectedOf) || (() => false);
+    const E = ctx && ctx.econ;
+    for (const r of m.raids.runs(p)) {
+      const hrs = r.seconds / 3600;
+      const missing = r.rares.filter(x => !have(x.itemId));
+      const ms = (r.milestones || []).filter(x => !have(x.itemId));
+      const kcRuns = Math.max(0, ...ms.filter(x => x.kind === 'kc').map(x => x.threshold || 0));
+      const runsNeeded = Math.max(m.raids.runsToCollect(missing.map(x => x.p)), kcRuns);
+      let value = 0;
+      if (E) {
+        for (const c of r.commons) value += E.gain(c.itemId, c.qty);
+        for (const x of r.rares) value += E.gain(x.itemId, x.p, x.p);
+      }
+      const delveRate = ctx && ctx.rates && ctx.rates.delve;
+      const row = { id: r.id, name: r.name, available: r.available, safe: r.safe, minutes: r.seconds / 60, delvePerHour: r.delveXp / hrs,
+        valuePerHour: value / hrs, logItems: missing.length + ms.length, logHours: runsNeeded * hrs, blockers: r.blockers };
+      out.list.push(row);
+      if (r.available && r.safe) {
+        out.bestDelvePerHour = Math.max(out.bestDelvePerHour, row.delvePerHour);
+        out.logHours += row.logHours;
+        if (!out.best || row.delvePerHour > out.best.delvePerHour) out.best = row;
+      } else out.blockedItems += row.logItems;
+      out.logItems += row.logItems;
+      void delveRate;
+    }
     return out;
   }
 

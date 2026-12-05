@@ -16,7 +16,11 @@ Current features:
 - **Estimates where the game gives no numbers yet** (all adjustable in settings, replaced by measured values as you play): gold income, which skills make the gold, Delve/Fortify XP per hour, potion use per kill, gear-upgrade value, unlock value, lucky-tool value, sell price of items with no other use.
 - **Rerolls** (Value mode). Run rerolls rows whose best option is worth much less than your other rows, keeping a credit reserve; never rows with locks, pins or quest/scroll steps.
 
-Still to come: unlock and raid/Fortress timing, food and potion advice.
+- **Raids and the collection log.** Dungeon run time, Delve XP per hour, drops and log items per run from the game's raid data; monster-drop log hours; skill pets; all included in the total time and in Plan-tab suggestions for when to start raiding.
+
+- **Food & potions** (Plan tab). Checks whether combat potions pay for themselves (faster kills vs. potions used) and which foods auto-eat should use (cheapest per HP first), and applies the settings.
+
+Still to come: the Fortress (skilling raid) and Chaos raids are estimated, not modelled wave by wave.
 
 ## Install
 
