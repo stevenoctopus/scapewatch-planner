@@ -2,6 +2,7 @@
 // and applies them at a human pace, using the same messages as the game's weights screen.
 
 import { planSkillLevers, planSkillInternals, leverMoves } from '../core/points.js';
+import { questStatus } from './questManager.js';
 
 export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
   const S = conn.state;
@@ -32,9 +33,8 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     for (const q of m.quests || []) {
       if (done.has(q.id)) continue;
       if (active[q.id]) { remainingSteps += q.steps.length - (active[q.id].currentStep || 0); continue; }
-      const lvOk = Object.entries(q.levelRequirements || {}).every(([s, l]) => lv(s) >= l);
-      const qOk = (q.questRequirements || []).every(id => done.has(id));
-      if (lvOk && qOk) remainingSteps += q.steps.length;
+      const st = questStatus(q, p, qs, m);
+      if (st.canStart && st.doableNow) remainingSteps += q.steps.length;
     }
     const th = (cs.taskHistory || []).map(t => t.timestamp).filter(Boolean).sort((a, b) => a - b);
     const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 3.6e6 : 0;

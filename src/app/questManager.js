@@ -4,6 +4,30 @@
 
 const MAX_ACTIVE = 5;
 
+/**
+ * Same rules as the game's quest panel: skill levels, earlier quests, total level, number of quests done, and
+ * owned unlocks (e.g. dungeon glyphs/tablets). Also checks you can do every step now: kill steps need a monster
+ * your Slay level allows, raid steps a dungeon you can enter.
+ */
+export function questStatus(q, p, questState, m) {
+  const lv = s => (p.skills && p.skills[s] && p.skills[s].level) || 1;
+  const done = new Set((questState && questState.completed) || []);
+  const missing = [];
+  for (const [s, l] of Object.entries(q.levelRequirements || {})) if (lv(s) < l) missing.push(s + ' ' + l);
+  for (const id of q.questRequirements || []) if (!done.has(id)) missing.push('quest ' + id);
+  if (q.totalLevelRequirement) { const tot = Object.values(p.skills || {}).reduce((a, v) => a + (v.level || 1), 0); if (tot < q.totalLevelRequirement) missing.push('total level ' + q.totalLevelRequirement); }
+  if (q.questCountRequirement && done.size < q.questCountRequirement) missing.push(q.questCountRequirement + ' quests done');
+  const owned = id => Object.values(p.unlocks || {}).some(b => b && typeof b === 'object' && b[id]);
+  for (const id of q.unlockRequirements || []) if (!owned(id)) missing.push(id);
+  const blocked = [];
+  const slay = lv('slay');
+  for (const st of q.steps || []) {
+    if (st.type === 'kill') { const e = m && m.combat && m.combat.encById[st.mobId]; const req = e ? (e.slayRequired || 1) : Infinity; if (slay < req) blocked.push('kill ' + st.mobId + ' (Slay ' + (isFinite(req) ? req : '?') + ')'); }
+    if (st.type === 'raid') { const r = m && m.raids && m.raids.list.find(x => x.id === st.raidId); if (!r || slay < (r.slayLevelRequired || 1)) blocked.push('raid ' + st.raidId); }
+  }
+  return { canStart: !missing.length, missing, doableNow: !blocked.length, blocked };
+}
+
 export function createQuestManager({ conn, cfg, planner, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -29,7 +53,6 @@ export function createQuestManager({ conn, cfg, planner, status }) {
     const ctx = planner.valueContext(m);
     if (!ctx || !m.quests || !p || !p.skills) return null;
     const active = qs.active || {}, done = new Set(qs.completed || []);
-    const lv = s => (p.skills[s] && p.skills[s].level) || 1;
     const claim = [];
     for (const [id, st] of Object.entries(active)) {
       const q = m.quests.find(x => x.id === id);
@@ -39,8 +62,8 @@ export function createQuestManager({ conn, cfg, planner, status }) {
     const candidates = [];
     for (const q of m.quests) {
       if (done.has(q.id) || active[q.id]) continue;
-      if (!Object.entries(q.levelRequirements || {}).every(([s, l]) => lv(s) >= l)) continue;
-      if (!(q.questRequirements || []).every(id => done.has(id))) continue;
+      const st = questStatus(q, p, qs, m);
+      if (!st.canStart || !st.doableNow) continue; // a quest you can't finish yet would just block a slot
       const hrs = rewardHours(m, ctx, q);
       candidates.push({ id: q.id, name: q.name, steps: q.steps.length, hours: hrs, perStep: hrs / Math.max(1, q.steps.length), unlocks: (q.rewards && q.rewards.unlocks) || [] });
     }
