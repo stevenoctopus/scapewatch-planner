@@ -124,6 +124,12 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       const nG = gs.changes.length + gs.autoChanges.length;
       h += `<div class="btns"><button class="go gear-apply" ${nG ? '' : 'disabled'}>${nG ? 'Apply ' + nG + ' combat change' + (nG === 1 ? '' : 's') : 'Combat setup matches the plan'}</button></div>`;
     }
+    const gl = crafting && crafting.goals ? crafting.goals(m) : [];
+    if (gl.length) {
+      const nm2 = id => esc((m.items[id] && m.items[id].name) || id);
+      h += '<div class="sec">Gear goals</div><div class="help">Upgrades worth working toward (faster combat training for the rest of the way vs material value). Their missing materials are valued up, so tasks that make them score higher until you have enough:<br>' +
+        gl.map(g => '<b>' + nm2(g.id) + '</b> (+' + (g.gain - g.cost).toFixed(1) + ' h): need ' + g.missing.map(x => x.need + '× ' + nm2(x.itemId)).join(', ')).join('<br>') + '</div>';
+    }
     const ta = talents ? talents.advise(m) : null;
     if (ta) {
       h += '<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill\'s level. Each node is valued in hours saved (XP % × hours left in what it boosts; combat nodes by how much faster your training gets with your planned gear). Undoing a node costs 3 reroll credits, so a re-spec is only suggested when the better tree is worth more than the credits.</div>';

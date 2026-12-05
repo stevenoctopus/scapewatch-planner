@@ -183,6 +183,8 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
 
   /** Everything the valuation needs about you right now (shared with the points planner). */
   let ctxMemo = { at: 0, val: null, key: null };
+  let goalValues = null; // { itemId: { need, unit } } from planned crafts / brews
+  function setGoals(g) { goalValues = g; ctxMemo.val = null; }
   function valueContext(m) {
     const ck = JSON.stringify([cfg.logHours, cfg.horizonHours, cfg.mode, (S.player && S.player.bank || []).length]);
     if (ctxMemo.val && ctxMemo.key === ck && Date.now() - ctxMemo.at < 15000) return ctxMemo.val;
@@ -211,7 +213,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     }
     const gearUpgrade = id => { const it = m.items[id]; if (!it || !it.slot) return 0; const d = (it.tier || 0) - (bestTier[it.slot] || 0); return d > 0 ? d * cfg.gearUpgradeHours : 0; };
     const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: cfg.horizonHours, almsDone,
-      totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor });
+      goals: goalValues, totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor });
     return {
       p, ad, econ, rates, speed: V.moveSpeed(p), goldMeasured: !!(knowledge && knowledge.goldPerHour()),
       gold: g,
@@ -416,5 +418,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     }
   }
 
-  return { analyse, valueOptions, valueContext, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, setGoals, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }

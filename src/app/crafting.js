@@ -59,7 +59,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
       if (qty(p, id) > 0) continue; // already own one
       if (!r.materials.every(x => qty(p, x.itemId) >= (x.qty || 1))) continue;
       let cost = 0;
-      for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.value(x.itemId) || 0);
+      for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0);
       let gain = 0, faster = 0;
       if (it.slot) {
         const withIt = gear.planWith(m, [id]);
@@ -73,6 +73,57 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     out.sort((a, b) => (b.gain - b.cost) - (a.gain - a.cost));
     memo = { key, val: out.slice(0, 8) };
     return memo.val;
+  }
+
+  /**
+   * Goals: crafts worth doing that you can't make yet. Their missing materials get demand: each unit is worth
+   * (the craft's net gain ÷ units still missing), so tasks that produce them score higher until you have enough.
+   * Chains are followed one level (e.g. bars for a weapon also create demand for the ore through Smith).
+   */
+  function goals(m) {
+    if (!recipes) return [];
+    const p = S.player;
+    const ctx = planner.valueContext(m);
+    const g = gear && gear.suggest(m);
+    if (!p || !ctx || !g || !g.valuePerSec) return [];
+    const lv = levers && levers.suggest(m);
+    const combatHours = (lv && lv.combatHours) || cfg.combatHoursGuess;
+    const out = [];
+    const slots = {};
+    for (const [id, r] of Object.entries(recipes)) {
+      const it = m.items[id];
+      if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
+      // only the next step: base item owned (for gem upgrades) or raw-material gear of your tier range
+      const baseItem = r.materials.find(x => m.items[x.itemId] && m.items[x.itemId].slot);
+      if (baseItem && qty(p, baseItem.itemId) < 1 && !Object.values(p.equipmentLoadouts || {}).some(lo => lo && Object.values(lo).includes(baseItem.itemId))) continue;
+      const missing = r.materials.filter(x => qty(p, x.itemId) < (x.qty || 1)).map(x => ({ itemId: x.itemId, need: (x.qty || 1) - qty(p, x.itemId), total: x.qty || 1 }));
+      if (!missing.length) continue;
+      if (missing.some(x => x.itemId.endsWith('_gem') && !/^(feeble|dire)_gem$/.test(x.itemId))) continue; // far-off gems
+      const w = gear.planWith(m, [id]);
+      if (!w || !(w.valuePerSec > g.valuePerSec)) continue;
+      const gain = (1 - g.valuePerSec / w.valuePerSec) * combatHours;
+      let cost = 0;
+      for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0);
+      if (gain <= cost) continue;
+      out.push({ id, name: it.name || id, slot: it.slot, gain, cost, missing });
+    }
+    out.sort((a, b) => (b.gain - b.cost) - (a.gain - a.cost));
+    // keep the best goal per slot
+    return out.filter(o => (slots[o.slot] ? false : (slots[o.slot] = true))).slice(0, 6);
+  }
+
+  function goalValues(m) {
+    const gs = goals(m);
+    const map = {};
+    for (const gl of gs) {
+      const units = gl.missing.reduce((a, x) => a + x.need, 0) || 1;
+      const unit = (gl.gain - gl.cost) / units;
+      for (const x of gl.missing) {
+        const e = map[x.itemId] || (map[x.itemId] = { need: 0, unit: 0 });
+        e.need += x.total; e.unit = Math.max(e.unit, unit);
+      }
+    }
+    return { goals: gs, map };
   }
 
   async function apply(m, ids) {
@@ -90,5 +141,5 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     return n;
   }
 
-  return { advise, apply, load };
+  return { advise, apply, load, goals, goalValues };
 }

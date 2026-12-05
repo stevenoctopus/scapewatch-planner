@@ -103,8 +103,26 @@ export function createEconomy({ items, skilling }) {
       return (ctx.unlockShare || 0.0005) * all;
     }
 
-    /** Hours one unit of this item is worth to you now (excluding the one-off collection-log bonus). */
+    /** Hours one unit is worth, including demand from your planned crafts / brews (goals). */
     function value(itemId) {
+      const b = baseValue(itemId);
+      const goals = ctx.goals;
+      if (!goals) return b;
+      const have = id => (ctx.have ? ctx.have(id) : 0);
+      let v = b;
+      const g = goals[itemId];
+      if (g && have(itemId) < g.need) v = Math.max(v, g.unit);
+      // one step down the chain: an input of something a goal needs (ore for bars, herbs for unfinished potions)
+      for (const [out, list] of Object.entries(producers)) {
+        const go = goals[out];
+        if (!go || have(out) >= go.need) continue;
+        if (list.some(pr => pr.input === itemId)) v = Math.max(v, go.unit);
+      }
+      return v;
+    }
+
+    /** Hours one unit of this item is worth to you now (excluding the one-off collection-log bonus and goals). */
+    function baseValue(itemId) {
       if (!itemId) return 0;
       if (itemId in cache) return cache[itemId];
       let v = 0;
@@ -134,7 +152,7 @@ export function createEconomy({ items, skilling }) {
       return v;
     }
 
-    return { value, gain, useValue, demandPerHour, consumers, producers };
+    return { value, baseValue, gain, useValue, demandPerHour, consumers, producers };
   }
 
   /** Expected items per kill from an encounter's loot table and rare drops: [{ itemId, perKill, oneIn }] */

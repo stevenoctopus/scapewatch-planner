@@ -52,3 +52,13 @@ test('a slay task counts drops (gold, ore) and the food it eats', () => {
   assert.ok(v && !v.unsafe);
   assert.ok(v.parts.some(x => x.label === 'XP'));
 });
+
+test('goals raise the value of missing materials and their inputs until you have enough', () => {
+  const recipe2 = (s, a) => (s === 'cook' && a === 'shrimp' ? { input: 'raw_shrimp', output: 'shrimp' } : null);
+  const mk = (stock, goals) => econ.context({ p, ad, rates: { ...V.bestRates(p, ad) }, goldPerHour: 500, have: id => stock[id] || 0, collected: () => true, recipe: recipe2, horizonHours: 100, goals });
+  const base = mk({}, null);
+  const withGoal = mk({}, { shrimp: { need: 10, unit: 5 } });
+  assert.equal(withGoal.value('shrimp'), 5);
+  assert.equal(withGoal.value('raw_shrimp'), 5); // input of a goal item
+  assert.equal(mk({ shrimp: 10 }, { shrimp: { need: 10, unit: 5 } }).value('shrimp'), base.value('shrimp'));
+});

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.16.0
+// @version      0.17.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1494,6 +1494,21 @@
         return (ctx.unlockShare || 5e-4) * all;
       }
       function value(itemId) {
+        const b = baseValue(itemId);
+        const goals = ctx.goals;
+        if (!goals) return b;
+        const have = (id) => ctx.have ? ctx.have(id) : 0;
+        let v = b;
+        const g = goals[itemId];
+        if (g && have(itemId) < g.need) v = Math.max(v, g.unit);
+        for (const [out, list] of Object.entries(producers)) {
+          const go = goals[out];
+          if (!go || have(out) >= go.need) continue;
+          if (list.some((pr) => pr.input === itemId)) v = Math.max(v, go.unit);
+        }
+        return v;
+      }
+      function baseValue(itemId) {
         if (!itemId) return 0;
         if (itemId in cache) return cache[itemId];
         let v = 0;
@@ -1518,7 +1533,7 @@
         if (ctx.logHours && ctx.collected && itemId && itemId !== "gold" && !ctx.collected(itemId) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
         return v;
       }
-      return { value, gain, useValue, demandPerHour, consumers, producers };
+      return { value, baseValue, gain, useValue, demandPerHour, consumers, producers };
     }
     function lootPerKill(enc) {
       const out = [];
@@ -1675,6 +1690,7 @@
     otherGoldPerHour: 20,
     foodReserveHp: 2e3,
     combatHoursGuess: 5e3,
+    potionHorizonHours: 20,
     skillTimeShare: 0.8,
     allowRerolls: true,
     typicalTaskHours: 0.4,
@@ -2082,6 +2098,11 @@
       };
     }
     let ctxMemo = { at: 0, val: null, key: null };
+    let goalValues = null;
+    function setGoals(g) {
+      goalValues = g;
+      ctxMemo.val = null;
+    }
     function valueContext(m) {
       const ck = JSON.stringify([cfg.logHours, cfg.horizonHours, cfg.mode, (S.player && S.player.bank || []).length]);
       if (ctxMemo.val && ctxMemo.key === ck && Date.now() - ctxMemo.at < 15e3) return ctxMemo.val;
@@ -2125,6 +2146,7 @@
         recipe,
         horizonHours: cfg.horizonHours,
         almsDone,
+        goals: goalValues,
         totalHoursLeft: hm.total,
         hoursLeft: hm.per,
         unlockShare: cfg.unlockShare,
@@ -2380,7 +2402,7 @@
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, valueContext, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, setGoals, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -3053,7 +3075,34 @@
       status("Food and potion settings updated (" + a.changes.length + ").");
       return a.changes.length;
     }
-    return { advise, apply };
+    function potionGoals(m) {
+      const a = advise(m);
+      const p = S.player;
+      if (!a || !a.potions || !a.potions.want || !(a.potions.gain > 0)) return {};
+      const map = {};
+      const on = m.combat.fight(p, a.potions.taskId, {});
+      if (!on) return {};
+      const attacksPerHour = 3600 / Math.max(0.5, on.player.interval) * (on.ttk / on.secPerKill);
+      const hitsPerHour = 3600 / Math.max(0.5, on.mob.interval) * (on.mob.hitChance || 0) * (on.ttk / on.secPerKill);
+      const family = { melee: "melee", range: "ranged", magic: "magic" }[String(on.loadoutId || "").split("_")[0]];
+      for (const [slot, list] of Object.entries(p.activePotions || {})) {
+        const perHour = slot === "defensive" ? hitsPerHour : slot === family ? attacksPerHour : 0;
+        if (!perHour) continue;
+        for (const x of [].concat(list || [])) {
+          if (!x || !x.potionId) continue;
+          const tier = +((/_t(\d+)$/.exec(x.potionId) || [])[1] || 0);
+          const charges = tier <= 3 ? 100 : tier <= 7 ? 50 : 25;
+          const potsPerHour = perHour / charges;
+          const need = Math.ceil(potsPerHour * cfg.potionHorizonHours);
+          const unit = a.potions.gain / Math.max(1e-6, potsPerHour) / (Object.keys(p.activePotions).length || 1);
+          map[x.potionId] = { need, unit };
+          const base = x.potionId.replace(/_t\d+$/, "");
+          map["unf_" + base] = { need, unit: unit * 0.8 };
+        }
+      }
+      return map;
+    }
+    return { advise, apply, potionGoals };
   }
 
   // src/core/gear.js
@@ -3354,7 +3403,7 @@
         if (qty(p, id) > 0) continue;
         if (!r.materials.every((x) => qty(p, x.itemId) >= (x.qty || 1))) continue;
         let cost = 0;
-        for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.value(x.itemId) || 0);
+        for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0);
         let gain = 0, faster = 0;
         if (it.slot) {
           const withIt = gear.planWith(m, [id]);
@@ -3372,6 +3421,49 @@
       memo = { key, val: out.slice(0, 8) };
       return memo.val;
     }
+    function goals(m) {
+      if (!recipes) return [];
+      const p = S.player;
+      const ctx = planner.valueContext(m);
+      const g = gear && gear.suggest(m);
+      if (!p || !ctx || !g || !g.valuePerSec) return [];
+      const lv = levers && levers.suggest(m);
+      const combatHours = lv && lv.combatHours || cfg.combatHoursGuess;
+      const out = [];
+      const slots = {};
+      for (const [id, r] of Object.entries(recipes)) {
+        const it = m.items[id];
+        if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
+        const baseItem = r.materials.find((x) => m.items[x.itemId] && m.items[x.itemId].slot);
+        if (baseItem && qty(p, baseItem.itemId) < 1 && !Object.values(p.equipmentLoadouts || {}).some((lo) => lo && Object.values(lo).includes(baseItem.itemId))) continue;
+        const missing = r.materials.filter((x) => qty(p, x.itemId) < (x.qty || 1)).map((x) => ({ itemId: x.itemId, need: (x.qty || 1) - qty(p, x.itemId), total: x.qty || 1 }));
+        if (!missing.length) continue;
+        if (missing.some((x) => x.itemId.endsWith("_gem") && !/^(feeble|dire)_gem$/.test(x.itemId))) continue;
+        const w = gear.planWith(m, [id]);
+        if (!w || !(w.valuePerSec > g.valuePerSec)) continue;
+        const gain = (1 - g.valuePerSec / w.valuePerSec) * combatHours;
+        let cost = 0;
+        for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0);
+        if (gain <= cost) continue;
+        out.push({ id, name: it.name || id, slot: it.slot, gain, cost, missing });
+      }
+      out.sort((a, b) => b.gain - b.cost - (a.gain - a.cost));
+      return out.filter((o) => slots[o.slot] ? false : slots[o.slot] = true).slice(0, 6);
+    }
+    function goalValues(m) {
+      const gs = goals(m);
+      const map = {};
+      for (const gl of gs) {
+        const units = gl.missing.reduce((a, x) => a + x.need, 0) || 1;
+        const unit = (gl.gain - gl.cost) / units;
+        for (const x of gl.missing) {
+          const e = map[x.itemId] || (map[x.itemId] = { need: 0, unit: 0 });
+          e.need += x.total;
+          e.unit = Math.max(e.unit, unit);
+        }
+      }
+      return { goals: gs, map };
+    }
     async function apply(m, ids) {
       const list = (advise(m) || []).filter((x) => !ids || ids.includes(x.id));
       let n = 0;
@@ -3386,7 +3478,7 @@
       if (n) status("Crafted " + n + " item" + (n === 1 ? "" : "s") + ".");
       return n;
     }
-    return { advise, apply, load };
+    return { advise, apply, load, goals, goalValues };
   }
 
   // src/core/talents.js
@@ -3791,6 +3883,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (gs.autoChanges.length) h += `<details class="own"><summary><b>Auto loadouts</b> <span class="help">${gs.autoChanges.length} monster${gs.autoChanges.length === 1 ? "" : "s"}</span></summary><div class="help">${gs.autoChanges.map((a) => esc(m.combat.encById[a.taskId] && m.combat.encById[a.taskId].name || a.taskId) + ": " + esc((a.from.loadoutStyle || "\u2014") + " / " + (a.from.xpToggle || "\u2014")) + " \u2192 <b>" + esc(a.to.loadoutStyle + " / " + a.to.xpToggle) + "</b> (" + a.to.secPerKill.toFixed(1) + " s/kill)").join("<br>")}</div></details>`;
         const nG = gs.changes.length + gs.autoChanges.length;
         h += `<div class="btns"><button class="go gear-apply" ${nG ? "" : "disabled"}>${nG ? "Apply " + nG + " combat change" + (nG === 1 ? "" : "s") : "Combat setup matches the plan"}</button></div>`;
+      }
+      const gl = crafting && crafting.goals ? crafting.goals(m) : [];
+      if (gl.length) {
+        const nm2 = (id) => esc(m.items[id] && m.items[id].name || id);
+        h += '<div class="sec">Gear goals</div><div class="help">Upgrades worth working toward (faster combat training for the rest of the way vs material value). Their missing materials are valued up, so tasks that make them score higher until you have enough:<br>' + gl.map((g) => "<b>" + nm2(g.id) + "</b> (+" + (g.gain - g.cost).toFixed(1) + " h): need " + g.missing.map((x) => x.need + "\xD7 " + nm2(x.itemId)).join(", ")).join("<br>") + "</div>";
       }
       const ta = talents ? talents.advise(m) : null;
       if (ta) {
@@ -4323,7 +4420,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.16.0" : "dev";
+  var VERSION = true ? "0.17.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -4394,6 +4491,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     conn.onMessage((type) => {
       if (type === "action" || type === "action_start" || type === "action_result") win.setTimeout(() => panel.refreshData(), 0);
     });
+    win.setInterval(() => {
+      if (!conn.state.initialized || !model) return;
+      try {
+        const craft = crafting.goalValues(model).map || {};
+        const brew = supplies.potionGoals(model) || {};
+        const map = { ...craft };
+        for (const [k, v] of Object.entries(brew)) map[k] = map[k] ? { need: map[k].need + v.need, unit: Math.max(map[k].unit, v.unit) } : v;
+        planner.setGoals(Object.keys(map).length ? map : null);
+      } catch (e) {
+      }
+    }, 6e4);
     win.setInterval(() => {
       if (!conn.state.initialized || !model) return;
       const live = new Set(planner.filledSlots().map((s) => model.slotSig(s)));

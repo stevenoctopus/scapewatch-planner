@@ -73,6 +73,19 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   conn.onChange(() => panel.scheduleRender());
   conn.onMessage(type => { if (type === 'action' || type === 'action_start' || type === 'action_result') win.setTimeout(() => panel.refreshData(), 0); });
 
+  // Goals: planned crafts (gear and gem upgrades) and brews create demand for their materials, which raises those
+  // materials' value everywhere (task values, rerolls, food/potion choices) until you have enough.
+  win.setInterval(() => {
+    if (!conn.state.initialized || !model) return;
+    try {
+      const craft = crafting.goalValues(model).map || {};
+      const brew = supplies.potionGoals(model) || {};
+      const map = { ...craft };
+      for (const [k, v] of Object.entries(brew)) map[k] = map[k] ? { need: map[k].need + v.need, unit: Math.max(map[k].unit, v.unit) } : v;
+      planner.setGoals(Object.keys(map).length ? map : null);
+    } catch (e) { /* data not ready */ }
+  }, 60000);
+
   // Forget locks/pins for rows that no longer exist so storage stays small.
   win.setInterval(() => {
     if (!conn.state.initialized || !model) return;

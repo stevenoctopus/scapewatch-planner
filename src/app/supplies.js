@@ -62,5 +62,38 @@ export function createSupplies({ conn, cfg, planner, status }) {
     return a.changes.length;
   }
 
-  return { advise, apply };
+  /**
+   * Brewing goals: when potions are worth using, keep enough for cfg.potionHorizonHours of fighting. Each missing
+   * potion is worth the extra progress it buys (gain per hour ÷ potions used per hour); the unfinished potion it is
+   * finished from gets the same demand (and through it the herb).
+   */
+  function potionGoals(m) {
+    const a = advise(m);
+    const p = S.player;
+    if (!a || !a.potions || !a.potions.want || !(a.potions.gain > 0)) return {};
+    const map = {};
+    const on = m.combat.fight(p, a.potions.taskId, {});
+    if (!on) return {};
+    const attacksPerHour = 3600 / Math.max(0.5, on.player.interval) * (on.ttk / on.secPerKill);
+    const hitsPerHour = 3600 / Math.max(0.5, on.mob.interval) * (on.mob.hitChance || 0) * (on.ttk / on.secPerKill);
+    const family = { melee: 'melee', range: 'ranged', magic: 'magic' }[String(on.loadoutId || '').split('_')[0]];
+    for (const [slot, list] of Object.entries(p.activePotions || {})) {
+      const perHour = slot === 'defensive' ? hitsPerHour : slot === family ? attacksPerHour : 0;
+      if (!perHour) continue;
+      for (const x of [].concat(list || [])) {
+        if (!x || !x.potionId) continue;
+        const tier = +((/_t(\d+)$/.exec(x.potionId) || [])[1] || 0);
+        const charges = tier <= 3 ? 100 : tier <= 7 ? 50 : 25;
+        const potsPerHour = perHour / charges;
+        const need = Math.ceil(potsPerHour * cfg.potionHorizonHours);
+        const unit = a.potions.gain / Math.max(1e-6, potsPerHour) / (Object.keys(p.activePotions).length || 1);
+        map[x.potionId] = { need, unit };
+        const base = x.potionId.replace(/_t\d+$/, '');
+        map['unf_' + base] = { need, unit: unit * 0.8 };
+      }
+    }
+    return map;
+  }
+
+  return { advise, apply, potionGoals };
 }
