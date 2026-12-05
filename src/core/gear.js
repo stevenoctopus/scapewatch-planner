@@ -22,16 +22,26 @@ export function createGearPlanner({ items, combat }) {
 
   /** score(p, set, loadoutId, targets[{taskId, w}], weightOf) → training value per second over the targets */
   // hpCost: value of 1 HP of damage taken (the food it costs to heal); also breaks ties in favour of armour.
-  let hpCost = 1e-7;
+  let hpCost = 1e-7, itemValue = () => 0, taskKills = 60;
+  // Ammo: a loadout that fires ammo only counts if you hold enough for a whole task, and each shot costs the ammo's
+  // value (what it takes to craft).
+  const ammoOk = (p, ammoId, f) => {
+    if (!ammoId || !f.hasAmmo) return false;
+    const shots = f.ttk / Math.max(0.5, f.player.interval) * taskKills;
+    return qtyOf(p, ammoId) >= shots;
+  };
+  const ammoCostPerKill = (ammoId, f) => (ammoId ? itemValue(ammoId) * f.ttk / Math.max(0.5, f.player.interval) : 0);
   function score(p, set, lid, targets, weightOf) {
     const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts, [lid]: set } };
     let s = 0;
     for (const t of targets) {
       let best = 0;
       for (const xpToggle of ['strength', 'accuracy']) {
-        const f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
-        if (!f || !f.safe || !f.hasAmmo || !isFinite(f.secPerKill)) continue;
-        const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill) / f.secPerKill;
+        let f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
+        if (!f || !f.safe || !isFinite(f.secPerKill)) continue;
+        let ammo = needsAmmo(set) ? set.ammo : null;
+        if (ammo && !ammoOk(p, ammo, f)) { f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle, noAmmo: true }); ammo = null; if (!f || !f.safe) continue; }
+        const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill - ammoCostPerKill(ammo, f)) / f.secPerKill;
         if (v > best) best = v;
       }
       s += t.w * best;
@@ -70,6 +80,7 @@ export function createGearPlanner({ items, combat }) {
     }
     return { set, score: score(p, set, lid, targets, weightOf) };
   }
+  const needsAmmo = set => { const w = set && items[set.mainhand]; return !!(w && AMMO[w.attackStyle]); };
   const qtyOf = (p, id) => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
 
   /**
@@ -78,6 +89,8 @@ export function createGearPlanner({ items, combat }) {
    */
   function plan(p, targets, weightOf, opts = {}) {
     hpCost = opts.hpCost || 1e-7;
+    itemValue = opts.itemValue || (() => 0);
+    taskKills = opts.taskKills || 60;
     const pool = owned(p, opts.extra);
     const loadouts = {};
     for (const fam of Object.keys(FAMILIES)) {
@@ -115,9 +128,12 @@ export function createGearPlanner({ items, combat }) {
       let best = null;
       for (const lid of Object.keys(p2.equipmentLoadouts).filter(l => /^(melee|range|magic)_/.test(l) && p2.equipmentLoadouts[l] && p2.equipmentLoadouts[l].mainhand)) {
         for (const xpToggle of ['strength', 'accuracy']) {
-          const f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
-          if (!f || !f.safe || !f.hasAmmo) continue;
-          const v = Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) / f.secPerKill;
+          let f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
+          const set = p2.equipmentLoadouts[lid];
+          if (!f || !f.safe) continue;
+          let ammo = needsAmmo(set) ? set.ammo : null;
+          if (ammo && !ammoOk(p, ammo, f)) { f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle, noAmmo: true }); ammo = null; if (!f || !f.safe) continue; }
+          const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill - ammoCostPerKill(ammo, f)) / f.secPerKill;
           if (!best || v > best.v) best = { v, loadoutStyle: lid, xpToggle, secPerKill: f.secPerKill };
         }
       }

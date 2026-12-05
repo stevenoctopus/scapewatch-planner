@@ -187,7 +187,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const tal = skilling ? skilling.talents(p) : {};
     const collector = p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0;
     const crit = critSources(p);
-    const hasAmmo = !sm.ammo || (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0);
+    const hasAmmo = !opts.noAmmo && (!sm.ammo || (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0));
     const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? C.SPIRIT_BASE_MODIFIER : 1; // simplification: spirit assumed active
 
     const player = {
@@ -276,8 +276,15 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const ids = Object.keys(p.equipmentLoadouts || {}).filter(id => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
     for (const id of ids.length ? ids : [p.equippedLoadout || 'melee_1']) {
       for (const xpToggle of ['strength', 'accuracy']) {
-        const f = fight(p, taskId, { loadoutId: id, xpToggle });
+        let f = fight(p, taskId, { loadoutId: id, xpToggle });
         if (!f || !f.safe || !isFinite(f.ttk)) continue;
+        // not enough ammo for a whole task (~60 kills)? then judge it as the game would fight once ammo runs out
+        const lsA = loadoutStats(p, id);
+        if (STYLE_MAP[f.style] && STYLE_MAP[f.style].ammo && f.hasAmmo && bankQty(p, lsA.ammo) < f.ttk / Math.max(0.5, f.player.interval) * 60) {
+          const f2 = fight(p, taskId, { loadoutId: id, xpToggle, noAmmo: true });
+          if (!f2 || !f2.safe || !isFinite(f2.ttk)) continue;
+          f = f2;
+        }
         const score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
         if (!best || score > best.score) best = { ...f, score };
       }

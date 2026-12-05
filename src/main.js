@@ -55,6 +55,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   const questMgr = createQuestManager({ conn, cfg, planner, status });
   const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
   craftingRef = crafting;
+  planner.setCraftCost(id => (model ? crafting.craftCost(model, id) : 0));
   const talents = createTalentApp({ conn, cfg, levers, gear, status });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status });
   panel = createPanel({

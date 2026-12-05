@@ -7,7 +7,7 @@ export function createGearApp({ conn, cfg, planner, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-  let gp = null, gpModel = null, memo = { key: null, val: null }, lastWeightOf = null, lastHpCost = 1e-7;
+  let gp = null, gpModel = null, memo = { key: null, val: null }, lastWeightOf = null, lastHpCost = 1e-7, lastOpts = {};
 
   function targets(m) {
     const p = S.player, cs = S.customState || {};
@@ -43,7 +43,9 @@ export function createGearApp({ conn, cfg, planner, status }) {
     const food = m.combat.foods(p)[0];
     const hpCost = food && ctx.econ ? Math.max(1e-7, ctx.econ.value(food.itemId) / food.heal) : 1e-7;
     lastHpCost = hpCost;
-    const val = t.length ? { ...gp.plan(p, t, weightOf, { hpCost }), targets: t, autoEnabled: p.autoLoadoutEnabled !== false } : null;
+    const taskKills = Math.round(((S.customState && S.customState.slayData && S.customState.slayData.baseQuantity) || 46) * 1.5);
+    lastOpts = { hpCost, itemValue: id => ctx.econ.value(id), taskKills };
+    const val = t.length ? { ...gp.plan(p, t, weightOf, lastOpts), targets: t, autoEnabled: p.autoLoadoutEnabled !== false } : null;
     memo = { key, val };
     return val;
   }
@@ -81,7 +83,7 @@ export function createGearApp({ conn, cfg, planner, status }) {
     const t = targets(m);
     if (!t.length || !lastWeightOf) return null;
     const pp = { ...p, bank: [...(p.bank || []), ...extra.map(id => ({ itemId: id, qty: 1 }))] };
-    return gp.plan(pp, t, lastWeightOf, { extra, hpCost: lastHpCost });
+    return gp.plan(pp, t, lastWeightOf, { ...lastOpts, extra });
   }
 
   /** Training value per second with the planned gear and per-monster choices, for a changed player (e.g. talents). */

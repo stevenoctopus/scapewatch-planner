@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.19.0
+// @version      0.19.2
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1036,7 +1036,7 @@
       const tal = skilling ? skilling.talents(p) : {};
       const collector = p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0;
       const crit = critSources(p);
-      const hasAmmo = !sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0;
+      const hasAmmo = !opts.noAmmo && (!sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0);
       const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? C.SPIRIT_BASE_MODIFIER : 1;
       const player = {
         accLevel: lvl(p, sm.acc),
@@ -1173,8 +1173,14 @@
       const ids = Object.keys(p.equipmentLoadouts || {}).filter((id) => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
       for (const id of ids.length ? ids : [p.equippedLoadout || "melee_1"]) {
         for (const xpToggle of ["strength", "accuracy"]) {
-          const f = fight(p, taskId, { loadoutId: id, xpToggle });
+          let f = fight(p, taskId, { loadoutId: id, xpToggle });
           if (!f || !f.safe || !isFinite(f.ttk)) continue;
+          const lsA = loadoutStats(p, id);
+          if (STYLE_MAP[f.style] && STYLE_MAP[f.style].ammo && f.hasAmmo && bankQty(p, lsA.ammo) < f.ttk / Math.max(0.5, f.player.interval) * 60) {
+            const f2 = fight(p, taskId, { loadoutId: id, xpToggle, noAmmo: true });
+            if (!f2 || !f2.safe || !isFinite(f2.ttk)) continue;
+            f = f2;
+          }
           const score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
           if (!best || score > best.score) best = { ...f, score };
         }
@@ -1528,6 +1534,10 @@
           if (pm && items["unf_" + pm[1] + "_potion"]) v = Math.max(v, useValue("unf_" + pm[1] + "_potion") + (ctx.goldPerHour ? 0 : 0) + 1e-3 * (+pm[2] + 1));
           if (it && it.type === "unlock" && !owned(itemId)) v = Math.max(v, unlockValue(it));
           else if (it && it.type === "equipment" && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
+          if (it && it.slot && ctx.craftCost) {
+            const c = ctx.craftCost(itemId);
+            if (c > 0) v = Math.max(v, c);
+          }
           if (it && it.value) v = Math.max(v, it.value * (ctx.sellFactor != null ? ctx.sellFactor : 0.5) * goldH);
         }
         cache[itemId] = v;
@@ -2108,6 +2118,11 @@
       goalValues = g;
       ctxMemo.val = null;
     }
+    let craftCostFn = null;
+    function setCraftCost(fn) {
+      craftCostFn = fn;
+      ctxMemo.val = null;
+    }
     function valueContext(m) {
       const ck = JSON.stringify([cfg.logHours, cfg.horizonHours, cfg.mode, (S.player && S.player.bank || []).length]);
       if (ctxMemo.val && ctxMemo.key === ck && Date.now() - ctxMemo.at < 15e3) return ctxMemo.val;
@@ -2152,6 +2167,7 @@
         horizonHours: hm.total || cfg.horizonHours,
         almsDone,
         goals: goalValues,
+        craftCost: craftCostFn,
         totalHoursLeft: hm.total,
         hoursLeft: hm.per,
         unlockShare: cfg.unlockShare,
@@ -2407,7 +2423,7 @@
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, valueContext, setGoals, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, setGoals, setCraftCost, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -3197,16 +3213,28 @@
       return [...ids];
     }
     const fitsSlot = (it, slot) => it.slot === slot || /^ring/.test(slot) && it.slot === "ring";
-    let hpCost = 1e-7;
+    let hpCost = 1e-7, itemValue = () => 0, taskKills = 60;
+    const ammoOk = (p, ammoId, f) => {
+      if (!ammoId || !f.hasAmmo) return false;
+      const shots = f.ttk / Math.max(0.5, f.player.interval) * taskKills;
+      return qtyOf(p, ammoId) >= shots;
+    };
+    const ammoCostPerKill = (ammoId, f) => ammoId ? itemValue(ammoId) * f.ttk / Math.max(0.5, f.player.interval) : 0;
     function score(p, set, lid, targets, weightOf) {
       const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts, [lid]: set } };
       let s = 0;
       for (const t of targets) {
         let best = 0;
         for (const xpToggle of ["strength", "accuracy"]) {
-          const f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
-          if (!f || !f.safe || !f.hasAmmo || !isFinite(f.secPerKill)) continue;
-          const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill) / f.secPerKill;
+          let f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
+          if (!f || !f.safe || !isFinite(f.secPerKill)) continue;
+          let ammo = needsAmmo(set) ? set.ammo : null;
+          if (ammo && !ammoOk(p, ammo, f)) {
+            f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle, noAmmo: true });
+            ammo = null;
+            if (!f || !f.safe) continue;
+          }
+          const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill - ammoCostPerKill(ammo, f)) / f.secPerKill;
           if (v > best) best = v;
         }
         s += t.w * best;
@@ -3244,9 +3272,15 @@
       }
       return { set, score: score(p, set, lid, targets, weightOf) };
     }
+    const needsAmmo = (set) => {
+      const w = set && items[set.mainhand];
+      return !!(w && AMMO[w.attackStyle]);
+    };
     const qtyOf = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
     function plan(p, targets, weightOf, opts = {}) {
       hpCost = opts.hpCost || 1e-7;
+      itemValue = opts.itemValue || (() => 0);
+      taskKills = opts.taskKills || 60;
       const pool = owned(p, opts.extra);
       const loadouts = {};
       for (const fam of Object.keys(FAMILIES)) {
@@ -3285,9 +3319,16 @@
         let best = null;
         for (const lid of Object.keys(p2.equipmentLoadouts).filter((l) => /^(melee|range|magic)_/.test(l) && p2.equipmentLoadouts[l] && p2.equipmentLoadouts[l].mainhand)) {
           for (const xpToggle of ["strength", "accuracy"]) {
-            const f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
-            if (!f || !f.safe || !f.hasAmmo) continue;
-            const v = Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) / f.secPerKill;
+            let f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
+            const set = p2.equipmentLoadouts[lid];
+            if (!f || !f.safe) continue;
+            let ammo = needsAmmo(set) ? set.ammo : null;
+            if (ammo && !ammoOk(p, ammo, f)) {
+              f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle, noAmmo: true });
+              ammo = null;
+              if (!f || !f.safe) continue;
+            }
+            const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill - ammoCostPerKill(ammo, f)) / f.secPerKill;
             if (!best || v > best.v) best = { v, loadoutStyle: lid, xpToggle, secPerKill: f.secPerKill };
           }
         }
@@ -3308,7 +3349,7 @@
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-    let gp = null, gpModel = null, memo = { key: null, val: null }, lastWeightOf = null, lastHpCost = 1e-7;
+    let gp = null, gpModel = null, memo = { key: null, val: null }, lastWeightOf = null, lastHpCost = 1e-7, lastOpts = {};
     function targets(m) {
       const p = S.player, cs = S.customState || {};
       const tiers = cs.slayData && cs.slayData.tierEncounters || {};
@@ -3341,7 +3382,9 @@
       const food = m.combat.foods(p)[0];
       const hpCost = food && ctx.econ ? Math.max(1e-7, ctx.econ.value(food.itemId) / food.heal) : 1e-7;
       lastHpCost = hpCost;
-      const val = t.length ? { ...gp.plan(p, t, weightOf, { hpCost }), targets: t, autoEnabled: p.autoLoadoutEnabled !== false } : null;
+      const taskKills = Math.round((S.customState && S.customState.slayData && S.customState.slayData.baseQuantity || 46) * 1.5);
+      lastOpts = { hpCost, itemValue: (id) => ctx.econ.value(id), taskKills };
+      const val = t.length ? { ...gp.plan(p, t, weightOf, lastOpts), targets: t, autoEnabled: p.autoLoadoutEnabled !== false } : null;
       memo = { key, val };
       return val;
     }
@@ -3383,7 +3426,7 @@
       const t = targets(m);
       if (!t.length || !lastWeightOf) return null;
       const pp = { ...p, bank: [...p.bank || [], ...extra.map((id) => ({ itemId: id, qty: 1 }))] };
-      return gp.plan(pp, t, lastWeightOf, { extra, hpCost: lastHpCost });
+      return gp.plan(pp, t, lastWeightOf, { ...lastOpts, extra });
     }
     function valueWith(m, pOverride) {
       const g = suggest(m);
@@ -3471,7 +3514,20 @@
       return loading;
     }
     const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
-    function levelOk(p, r, it) {
+    const WHET_BP = { copper_whetstone: 1, tin_whetstone: 1, iron_whetstone: 2, aluminum_whetstone: 2, mithril_whetstone: 3, titanium_whetstone: 3, platinum_whetstone: 4, iridium_whetstone: 4, tungsten_whetstone: 5, obsidian_whetstone: 5, starfallen_whetstone: 5 };
+    const BP_ALMS = [15, 35, 55, 70, 85];
+    function whetOk(p, id) {
+      const n = WHET_BP[id];
+      if (!n && !/whetstone/.test(id)) return true;
+      if (!n) return false;
+      const bp = p.unlocks && p.unlocks.blueprints || {};
+      const alms = p.skills.alms && p.skills.alms.level || 1;
+      if (alms < BP_ALMS[n - 1]) return false;
+      for (let i = 1; i <= n; i++) if (!bp["whetstone_blueprint_" + i]) return false;
+      return true;
+    }
+    function levelOk(p, r, it, id) {
+      if (id && !whetOk(p, id)) return false;
       const tier = it && it.tier || 0;
       const need = TIER_LEVELS[Math.min(12, tier)] || 1;
       const skills = r.skills || (r.skill ? [r.skill] : []);
@@ -3498,7 +3554,7 @@
       for (const [id, r] of Object.entries(recipes)) {
         const it = m.items[id];
         if (!it || !r.materials || r.requiresTrimmedCape) continue;
-        if (!levelOk(p, r, it)) continue;
+        if (!levelOk(p, r, it, id)) continue;
         if (qty(p, id) > 0) continue;
         if (!r.materials.every((x) => qty(p, x.itemId) >= (x.qty || 1))) continue;
         let cost = 0;
@@ -3558,7 +3614,7 @@
       for (const [id, r] of Object.entries(recipes)) {
         const it = m.items[id];
         if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
-        if (!levelOk(p, r, it)) continue;
+        if (!levelOk(p, r, it, id)) continue;
         const baseItem = r.materials.find((x) => m.items[x.itemId] && m.items[x.itemId].slot);
         if (baseItem && qty(p, baseItem.itemId) < 1 && !Object.values(p.equipmentLoadouts || {}).some((lo) => lo && Object.values(lo).includes(baseItem.itemId))) continue;
         const missing = r.materials.filter((x) => qty(p, x.itemId) < (x.qty || 1)).map((x) => ({ itemId: x.itemId, need: (x.qty || 1) - qty(p, x.itemId), total: x.qty || 1 }));
@@ -3631,7 +3687,21 @@
       if (n) status("Crafted " + n + " item" + (n === 1 ? "" : "s") + ".");
       return n;
     }
-    return { advise, apply, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
+    let costDepth = 0;
+    function craftCost(m, id) {
+      const r = recipes && recipes[id];
+      const it = m.items[id];
+      if (!r || !r.materials || costDepth > 2) return 0;
+      const ctx = planner.valueContext(m);
+      if (!ctx) return 0;
+      costDepth++;
+      try {
+        return r.materials.reduce((a, x) => a + (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0), 0) / (it && it.batchSize || 1);
+      } finally {
+        costDepth--;
+      }
+    }
+    return { craftCost, advise, apply, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
     }), null) };
   }
 
@@ -4629,7 +4699,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.19.0" : "dev";
+  var VERSION = true ? "0.19.2" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -4666,6 +4736,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const questMgr = createQuestManager({ conn, cfg, planner, status });
     const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
     craftingRef = crafting;
+    planner.setCraftCost((id) => model ? crafting.craftCost(model, id) : 0);
     const talents = createTalentApp({ conn, cfg, levers, gear, status });
     const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status });
     panel = createPanel({

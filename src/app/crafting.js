@@ -44,7 +44,21 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
 
   // Game rule (crafting panel): a tier needs the craft skill at TIER_LEVELS[tier]; tier 12 also a trimmed cape.
   const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
-  function levelOk(p, r, it) {
+  // Whetstones also need whetstone blueprints 1..n (from the Alms Path at Alms 15/35/55/70/85) and that Alms level.
+  const WHET_BP = { copper_whetstone: 1, tin_whetstone: 1, iron_whetstone: 2, aluminum_whetstone: 2, mithril_whetstone: 3, titanium_whetstone: 3, platinum_whetstone: 4, iridium_whetstone: 4, tungsten_whetstone: 5, obsidian_whetstone: 5, starfallen_whetstone: 5 };
+  const BP_ALMS = [15, 35, 55, 70, 85];
+  function whetOk(p, id) {
+    const n = WHET_BP[id];
+    if (!n && !/whetstone/.test(id)) return true;
+    if (!n) return false; // chaos/god whetstones: endgame, not planned
+    const bp = (p.unlocks && p.unlocks.blueprints) || {};
+    const alms = (p.skills.alms && p.skills.alms.level) || 1;
+    if (alms < BP_ALMS[n - 1]) return false;
+    for (let i = 1; i <= n; i++) if (!bp['whetstone_blueprint_' + i]) return false;
+    return true;
+  }
+  function levelOk(p, r, it, id) {
+    if (id && !whetOk(p, id)) return false;
     const tier = (it && it.tier) || 0;
     const need = TIER_LEVELS[Math.min(12, tier)] || 1;
     const skills = r.skills || (r.skill ? [r.skill] : []);
@@ -69,7 +83,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       if (!it || !r.materials || r.requiresTrimmedCape) continue;
-      if (!levelOk(p, r, it)) continue; // the game won't let you craft it yet
+      if (!levelOk(p, r, it, id)) continue; // the game won't let you craft it yet
       if (qty(p, id) > 0) continue; // already own one
       if (!r.materials.every(x => qty(p, x.itemId) >= (x.qty || 1))) continue;
       let cost = 0;
@@ -130,7 +144,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
-      if (!levelOk(p, r, it)) continue;
+      if (!levelOk(p, r, it, id)) continue;
       // only the next step: base item owned (for gem upgrades) or raw-material gear of your tier range
       const baseItem = r.materials.find(x => m.items[x.itemId] && m.items[x.itemId].slot);
       if (baseItem && qty(p, baseItem.itemId) < 1 && !Object.values(p.equipmentLoadouts || {}).some(lo => lo && Object.values(lo).includes(baseItem.itemId))) continue;
@@ -194,5 +208,17 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     return n;
   }
 
-  return { advise, apply, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
+  // Value of one crafted item = its materials' value ÷ how many one craft makes (ammo comes in batches).
+  let costDepth = 0;
+  function craftCost(m, id) {
+    const r = recipes && recipes[id];
+    const it = m.items[id];
+    if (!r || !r.materials || costDepth > 2) return 0;
+    const ctx = planner.valueContext(m);
+    if (!ctx) return 0;
+    costDepth++;
+    try { return r.materials.reduce((a, x) => a + (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0), 0) / ((it && it.batchSize) || 1); } finally { costDepth--; }
+  }
+
+  return { craftCost, advise, apply, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
 }

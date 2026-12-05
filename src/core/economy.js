@@ -138,6 +138,8 @@ export function createEconomy({ items, skilling }) {
         // Estimates for items with no known use:
         if (it && it.type === 'unlock' && !owned(itemId)) v = Math.max(v, unlockValue(it));
         else if (it && it.type === 'equipment' && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
+        // Crafted items (e.g. arrows, missiles): worth what their materials cost, per item made.
+        if (it && it.slot && ctx.craftCost) { const c = ctx.craftCost(itemId); if (c > 0) v = Math.max(v, c); }
         // Fallback: what it would sell for (lowest barter price), as gold.
         if (it && it.value) v = Math.max(v, it.value * (ctx.sellFactor != null ? ctx.sellFactor : 0.5) * goldH);
       }
