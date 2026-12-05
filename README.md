@@ -22,6 +22,8 @@ Current features:
 - **Combat setup** (Plan tab). Builds the best gear set from what you own around each weapon for your melee/range/magic loadouts, scored against the monsters your Slay master gives you (training value per second, food cost of damage taken, unsafe fights count zero), then sets each monster's auto-loadout and XP toggle (accuracy/strength kept level with each other).
 - **Quests** (Plan tab). Claims finished quests and fills your 5 quest slots with the quests worth the most per step (XP at your best rates, items, unlocks, reroll credits). Gems are valued by the combat XP they give.
 - **Crafting & gem upgrades** (Plan tab). Reads the game's 733 equipment recipes (new gear and Feeble→Dire→… gem upgrades) and suggests crafts where faster combat training for the rest of the way, crafting XP and a new log item are worth more than the materials (gems count at the combat XP you'd get from using them).
+- **Potion plan**. From the game's finishing recipes, picks the potion tier per combat style and for defence with the best net value (faster training minus making cost), makes enough for all remaining combat (finishing and drinking them), and raises the value of their materials.
+- **Finishing estimate**. Hours to get everything to 99 plus the collection log, now vs with the whole plan (points, gear goals, potions).
 
 Still to come: the Fortress (skilling raid) and Chaos raids are estimated, not modelled wave by wave.
 

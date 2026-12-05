@@ -126,6 +126,14 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? '' : 'disabled'}>${nChanges ? 'Apply ' + nChanges + ' change' + (nChanges === 1 ? '' : 's') : 'Points match the plan'}</button></div>`;
     }
+    // Whole-plan estimate: points (above) plus the time your gear goals and potion plan save on combat.
+    if (sg) {
+      const gl0 = (crafting && crafting.goals ? lazy('goals', () => crafting.goals(m), 60000) : null) || [];
+      const pp0 = supplies && supplies.potionPlan ? lazy('potions', () => supplies.potionPlan(m), 60000) : null;
+      const gearSave = gl0.reduce((a, g) => a + Math.max(0, g.gain - g.cost), 0);
+      const potSave = pp0 ? Object.values(pp0.slots).reduce((a, x) => a + Math.max(0, x.net) * pp0.combatLeft, 0) : 0;
+      h += `<div class="sec">Finishing estimate</div><div class="help">Everything to 99 + collection log: <b>${fmt(sg.totalNow)} h</b> as you are now → <b>${fmt(Math.max(0, sg.totalPlan - gearSave - potSave))} h</b> with this plan (points ${fmt(sg.totalNow - sg.totalPlan)} h, gear goals ${fmt(gearSave)} h, potions ${fmt(potSave)} h saved).</div>`;
+    }
     const rp = planner.rerollPolicy ? lazy('reroll', () => planner.rerollPolicy(m)) : null;
     if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? ' (best option under ' + rp.threshold.toFixed(2) + ' h per task-hour; typical ' + rp.mean.toFixed(2) + '). A credit is worth ~' + (rp.creditHours || 0).toFixed(3) + ' h.' : ' — it needs about 30 rows of history in Value mode first (' + rp.samples + ' so far).'}</div>`;
     const qa = questMgr ? lazy('quests', () => questMgr.advise(m)) : null;
@@ -174,6 +182,12 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       const nm = id => esc((m.items[id] && m.items[id].name) || id);
       h += '<div class="help">' + cr.map(c => '<b>' + nm(c.id) + '</b> from ' + c.materials.map(x => x.qty + '× ' + nm(x.itemId)).join(' + ') + ' — gains ' + c.gain.toFixed(1) + ' h' + (c.faster ? ' (' + (c.faster * 100).toFixed(1) + '% faster combat training)' : '') + ' vs materials ' + c.cost.toFixed(1) + ' h').join('<br>') + '</div>';
       h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? '' : 's'}</button></div>`;
+    }
+    const pp = supplies && supplies.potionPlan ? lazy('potions', () => supplies.potionPlan(m), 60000) : null;
+    if (pp) {
+      const sl = Object.values(pp.slots);
+      h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map(x => '<b>' + esc(x.slot) + '</b>: ' + esc(x.recipe.resultId) + ' (+' + (x.recipe.tier + 1) * 2 + ' acc/str) — net ' + x.net.toFixed(3) + ' h per combat hour, ' + x.potsPerHour.toFixed(2) + ' potions/h; need ' + fmt(x.need) + ' for the rest of the game, have ' + fmt(x.have)).join('<br>') : 'Potions don\'t pay for themselves on your current fights.') + '</div>';
+      if (sl.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink planned potions</button></div>';
     }
     const su = supplies ? lazy('supplies', () => supplies.advise(m), 60000) : null;
     if (su) {
@@ -324,6 +338,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     on('.run', () => go(true));
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
+    on('.pot-apply', () => { if (m) supplies.applyPotions(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });

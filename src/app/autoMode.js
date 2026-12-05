@@ -26,7 +26,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear
       if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1000 && !levers.isBusy()) {
         const sg = levers.suggest(m);
         if (sg && (sg.moves.length || sg.innerMoves.length)) { await levers.apply(m); note('Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' own-point changes' : '')); }
-        if (supplies) { const n = await supplies.apply(m); if (n) note('Food/potion settings: ' + n + ' change(s)'); }
+        if (supplies) { const n = await supplies.apply(m); if (n) note('Food/potion settings: ' + n + ' change(s)'); const k = await supplies.applyPotions(m); if (k) note('Potions: ' + k + ' finish/drink action(s)'); }
         if (talents) { const n = await talents.apply(m); if (n) note('Talents: ' + n + ' change(s)'); }
         if (gear && !planner.isRunning()) { const n = await gear.apply(m); if (n) note('Combat setup: ' + n + ' change(s)'); }
         else { cfg.lastLeverApply = Date.now(); cfg.save(); }

@@ -49,10 +49,12 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
   const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
   const levers0 = { suggest: m => levers.suggest(m) };
-  const supplies = createSupplies({ conn, cfg, planner, levers: levers0, status });
+  let craftingRef = null;
+  const supplies = createSupplies({ conn, cfg, planner, levers: levers0, crafting: { finishingRecipes: () => (craftingRef ? craftingRef.finishingRecipes() : null) }, status });
   const gear = createGearApp({ conn, cfg, planner, status });
   const questMgr = createQuestManager({ conn, cfg, planner, status });
   const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
+  craftingRef = crafting;
   const talents = createTalentApp({ conn, cfg, levers, gear, status });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status });
   panel = createPanel({

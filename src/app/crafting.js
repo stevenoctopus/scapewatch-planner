@@ -12,11 +12,13 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
   let recipes = null, loading = null, memo = { key: null, val: null }, goalMemo = { key: null, val: [] };
 
+  let finishing = null;
   function grabObject(text, key) {
-    const i = text.indexOf(key + ':{');
+    let i = text.indexOf(key + ':{'), open = '{', close = '}';
+    if (i < 0) { i = text.indexOf(key + ':['); open = '['; close = ']'; }
     if (i < 0) return null;
     let j = i + key.length + 1, d = 0;
-    for (; j < text.length; j++) { const c = text[j]; if (c === '{') d++; else if (c === '}') { d--; if (d === 0) { j++; break; } } }
+    for (; j < text.length; j++) { const c = text[j]; if (c === open) d++; else if (c === close) { d--; if (d === 0) { j++; break; } } }
     const src = text.slice(i + key.length + 1, j);
     if (!/^[\s\w{}[\]:,."'\-+!]*$/.test(src)) return null; // plain data only (no calls / functions)
     if (/\b(function|=>|new|this|window|document)\b/.test(src)) return null;
@@ -30,13 +32,23 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
       const m = /src="([^"]*game\.[^"]+\.js)"/.exec(html);
       if (!m) throw new Error('game script not found');
       const cacheKey = 'swPlanner.recipes.' + m[1];
-      try { const c = win.localStorage.getItem(cacheKey); if (c) { recipes = JSON.parse(c); return recipes; } } catch (e) { /* ignore */ }
+      try { const c = win.localStorage.getItem(cacheKey); if (c) { const o = JSON.parse(c); if (o && o.equipment) { recipes = o.equipment; finishing = o.finishing || []; return recipes; } } } catch (e) { /* ignore */ }
       const text = await win.fetch(m[1]).then(r => r.text());
       recipes = grabObject(text, 'EQUIPMENT_RECIPES') || {};
-      try { for (const k of Object.keys(win.localStorage)) if (k.startsWith('swPlanner.recipes.')) win.localStorage.removeItem(k); win.localStorage.setItem(cacheKey, JSON.stringify(recipes)); } catch (e) { /* ignore */ }
+      finishing = grabObject(text, 'FINISHING_RECIPES') || [];
+      try { for (const k of Object.keys(win.localStorage)) if (k.startsWith('swPlanner.recipes.')) win.localStorage.removeItem(k); win.localStorage.setItem(cacheKey, JSON.stringify({ equipment: recipes, finishing })); } catch (e) { /* ignore */ }
       return recipes;
     })().catch(e => { loading = null; throw e; });
     return loading;
+  }
+
+  // Game rule (crafting panel): a tier needs the craft skill at TIER_LEVELS[tier]; tier 12 also a trimmed cape.
+  const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
+  function levelOk(p, r, it) {
+    const tier = (it && it.tier) || 0;
+    const need = TIER_LEVELS[Math.min(12, tier)] || 1;
+    const skills = r.skills || (r.skill ? [r.skill] : []);
+    return skills.every(sk => ((p.skills[sk] && p.skills[sk].level) || 1) >= need) && (tier < 12 || skills.every(sk => p.capes && p.capes[sk] && p.capes[sk].trimmedCape));
   }
 
   const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
@@ -57,6 +69,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       if (!it || !r.materials || r.requiresTrimmedCape) continue;
+      if (!levelOk(p, r, it)) continue; // the game won't let you craft it yet
       if (qty(p, id) > 0) continue; // already own one
       if (!r.materials.every(x => qty(p, x.itemId) >= (x.qty || 1))) continue;
       let cost = 0;
@@ -117,6 +130,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
+      if (!levelOk(p, r, it)) continue;
       // only the next step: base item owned (for gem upgrades) or raw-material gear of your tier range
       const baseItem = r.materials.find(x => m.items[x.itemId] && m.items[x.itemId].slot);
       if (baseItem && qty(p, baseItem.itemId) < 1 && !Object.values(p.equipmentLoadouts || {}).some(lo => lo && Object.values(lo).includes(baseItem.itemId))) continue;
@@ -180,5 +194,5 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     return n;
   }
 
-  return { advise, apply, load, goals, goalValues };
+  return { advise, apply, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
 }

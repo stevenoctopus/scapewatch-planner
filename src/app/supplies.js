@@ -1,7 +1,7 @@
 // Food and potion settings: work out whether combat potions pay for themselves and which foods to let auto-eat use,
 // and apply the changes (same messages as the game's food / potion filters).
 
-export function createSupplies({ conn, cfg, planner, levers, status }) {
+export function createSupplies({ conn, cfg, planner, levers, crafting, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -62,41 +62,93 @@ export function createSupplies({ conn, cfg, planner, levers, status }) {
     return a.changes.length;
   }
 
+  // Potions: per combat style you use and for defence, pick the tier (from the game's FINISHING_RECIPES: unfinished
+  // potion + that tier's raw + processed material → potion; boost +2 accuracy/strength per tier step; 100/50/25
+  // charges) with the best net value per hour of combat: faster training minus what the potions cost to make
+  // (their materials, less the Brew XP finishing gives). Then make enough for all the combat you have left.
+  const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
+  const charges = t => (t <= 3 ? 100 : t <= 7 ? 50 : 25);
+  function potionPlan(m) {
+    const fin = crafting && crafting.finishingRecipes();
+    const ctx = planner.valueContext(m);
+    const p = S.player;
+    if (!fin || !ctx || !p || !m.combat) return null;
+    const taskId = (S.slayTask && S.slayTask.active && S.slayTask.active.taskId) || Object.keys(p.autoLoadouts || {})[0];
+    const best = taskId && m.combat.bestFight(p, taskId);
+    if (!best) return null;
+    const family = { melee: 'melee', range: 'ranged', magic: 'magic' }[String(best.loadoutId || '').split('_')[0]];
+    const brewLv = (p.skills.brew && p.skills.brew.level) || 1;
+    const brewRate = ctx.rates.brew || 0;
+    const lv = levers && levers.suggest(m);
+    const combatLeft = (lv && Math.max(lv.combatHours || 0, (lv.log && lv.log.killHours) || 0)) || cfg.combatHoursGuess;
+    const weight = sk => (ctx.rates[sk] ? 1 / ctx.rates[sk] : 0);
+    const valuePerHour = (pp) => {
+      const f = m.combat.fight(pp, taskId, { loadoutId: best.loadoutId, xpToggle: best.xpToggle, usePotions: true });
+      if (!f || !f.safe) return { v: 0, f };
+      return { v: Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weight(sk), 0) * 3600 / f.secPerKill, f };
+    };
+    const without = { ...p, activePotions: {} };
+    const base = valuePerHour(without);
+    const out = {};
+    for (const slot of [family, 'defensive']) {
+      if (!slot) continue;
+      let pick = null;
+      for (const r of fin.filter(x => x.style === slot)) {
+        if (brewLv < (TIER_LEVELS[r.tier] || 1)) continue;
+        const pp = { ...p, activePotions: { [slot]: [{ potionId: r.resultId }] } };
+        const w = valuePerHour(pp);
+        if (!w.f || !w.f.safe) continue;
+        const gain = w.v - base.v;
+        const use = slot === 'defensive' ? 3600 / Math.max(0.5, w.f.mob.interval) * (w.f.mob.hitChance || 0) * (w.f.ttk / w.f.secPerKill)
+          : 3600 / Math.max(0.5, w.f.player.interval) * (w.f.ttk / w.f.secPerKill);
+        const potsPerHour = use / charges(r.tier);
+        const make = ctx.econ.baseValue(r.unfPotionId) + (r.rawId ? ctx.econ.baseValue(r.rawId) : 0) + (r.procId ? ctx.econ.baseValue(r.procId) : 0) - (brewRate ? (r.xp || 0) / brewRate : 0);
+        const net = gain - potsPerHour * Math.max(0, make);
+        if (!pick || net > pick.net) pick = { slot, recipe: r, gain, potsPerHour, costEach: make, net, need: Math.ceil(potsPerHour * combatLeft), have: ctx.o.have(r.resultId) };
+      }
+      if (pick && pick.net > 0) out[slot] = pick;
+    }
+    return { taskId, family, combatLeft, slots: out };
+  }
+
   /**
-   * Brewing goals: when potions speed up combat, make enough for ALL the combat you still have to do (every combat
-   * skill to 99, Slay, the collection log). Brew has to reach 99 anyway, so those potions come out of training you
-   * need regardless. Each missing potion is worth the extra progress it buys (gain per hour ÷ potions used per
-   * hour); the unfinished potion it is finished from gets the same demand (and through it the herb).
+   * Brewing goals: make enough of each planned potion for ALL the combat you still have to do (every combat skill to
+   * 99, Slay, the collection log). Brew has to reach 99 anyway, so those potions come out of training you need
+   * regardless. Each missing potion is worth its net gain per potion; its unfinished potion and tier materials get
+   * the same demand (and through them the herbs, ore and bars).
    */
   function potionGoals(m) {
-    const a = advise(m);
-    const p = S.player;
-    if (!a || !a.potions || !a.potions.want || !(a.potions.gain > 0)) return {};
+    const pl = potionPlan(m);
     const map = {};
-    const on = m.combat.fight(p, a.potions.taskId, {});
-    if (!on) return {};
-    const attacksPerHour = 3600 / Math.max(0.5, on.player.interval) * (on.ttk / on.secPerKill);
-    const hitsPerHour = 3600 / Math.max(0.5, on.mob.interval) * (on.mob.hitChance || 0) * (on.ttk / on.secPerKill);
-    const family = { melee: 'melee', range: 'ranged', magic: 'magic' }[String(on.loadoutId || '').split('_')[0]];
-    for (const [slot, list] of Object.entries(p.activePotions || {})) {
-      const perHour = slot === 'defensive' ? hitsPerHour : slot === family ? attacksPerHour : 0;
-      if (!perHour) continue;
-      for (const x of [].concat(list || [])) {
-        if (!x || !x.potionId) continue;
-        const tier = +((/_t(\d+)$/.exec(x.potionId) || [])[1] || 0);
-        const charges = tier <= 3 ? 100 : tier <= 7 ? 50 : 25;
-        const potsPerHour = perHour / charges;
-        const lv = levers && levers.suggest(m);
-        const combatLeft = (lv && (lv.log ? Math.max(lv.combatHours || 0, lv.log.killHours || 0) : lv.combatHours)) || cfg.combatHoursGuess;
-        const need = Math.ceil(potsPerHour * combatLeft);
-        const unit = a.potions.gain / Math.max(1e-6, potsPerHour) / (Object.keys(p.activePotions).length || 1);
-        map[x.potionId] = { need, unit };
-        const base = x.potionId.replace(/_t\d+$/, '');
-        map['unf_' + base] = { need, unit: unit * 0.8 };
-      }
+    if (!pl) return map;
+    for (const x of Object.values(pl.slots)) {
+      const unit = x.potsPerHour > 0 ? (x.gain / x.potsPerHour) : 0;
+      if (!(unit > 0)) continue;
+      const add = (id, u) => { if (!id) return; const e = map[id] || (map[id] = { need: 0, unit: 0 }); e.need += x.need; e.unit = Math.max(e.unit, u); };
+      add(x.recipe.resultId, unit);
+      add(x.recipe.unfPotionId, unit * 0.6);
+      add(x.recipe.rawId, unit * 0.2);
+      add(x.recipe.procId, unit * 0.2);
     }
     return map;
   }
 
-  return { advise, apply, potionGoals };
+  // Finish planned potions you have materials for, and drink one when that slot is empty or a weaker tier.
+  async function applyPotions(m) {
+    const pl = potionPlan(m);
+    if (!pl) return 0;
+    const p = S.player, have = id => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    let n = 0;
+    for (const x of Object.values(pl.slots)) {
+      const r = x.recipe;
+      const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, x.need - have(r.resultId)), 200);
+      if (can > 0) { await pace(); status('Finishing ' + can + '× ' + r.resultId + '…'); conn.send('potion_finish', { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: can }); n++; await sleep(800); }
+      const act = (p.activePotions && p.activePotions[x.slot]) || [];
+      const curTier = act.length ? +((/_t(\d+)$/.exec(act[0].potionId) || [])[1] || -1) : -1;
+      if ((!act.length || curTier < r.tier) && have(r.resultId) > 0) { await pace(); status('Drinking ' + r.resultId + '…'); conn.send('drink_potion', { potionId: r.resultId }); n++; }
+    }
+    return n;
+  }
+
+  return { advise, apply, potionGoals, potionPlan, applyPotions };
 }

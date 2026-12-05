@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.18.0
+// @version      0.19.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2990,6 +2990,8 @@
           if (supplies) {
             const n = await supplies.apply(m);
             if (n) note("Food/potion settings: " + n + " change(s)");
+            const k = await supplies.applyPotions(m);
+            if (k) note("Potions: " + k + " finish/drink action(s)");
           }
           if (talents) {
             const n = await talents.apply(m);
@@ -3028,7 +3030,7 @@
   }
 
   // src/app/supplies.js
-  function createSupplies({ conn, cfg, planner, levers, status }) {
+  function createSupplies({ conn, cfg, planner, levers, crafting, status }) {
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -3090,36 +3092,96 @@
       status("Food and potion settings updated (" + a.changes.length + ").");
       return a.changes.length;
     }
-    function potionGoals(m) {
-      const a = advise(m);
+    const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
+    const charges = (t) => t <= 3 ? 100 : t <= 7 ? 50 : 25;
+    function potionPlan(m) {
+      const fin = crafting && crafting.finishingRecipes();
+      const ctx = planner.valueContext(m);
       const p = S.player;
-      if (!a || !a.potions || !a.potions.want || !(a.potions.gain > 0)) return {};
-      const map = {};
-      const on = m.combat.fight(p, a.potions.taskId, {});
-      if (!on) return {};
-      const attacksPerHour = 3600 / Math.max(0.5, on.player.interval) * (on.ttk / on.secPerKill);
-      const hitsPerHour = 3600 / Math.max(0.5, on.mob.interval) * (on.mob.hitChance || 0) * (on.ttk / on.secPerKill);
-      const family = { melee: "melee", range: "ranged", magic: "magic" }[String(on.loadoutId || "").split("_")[0]];
-      for (const [slot, list] of Object.entries(p.activePotions || {})) {
-        const perHour = slot === "defensive" ? hitsPerHour : slot === family ? attacksPerHour : 0;
-        if (!perHour) continue;
-        for (const x of [].concat(list || [])) {
-          if (!x || !x.potionId) continue;
-          const tier = +((/_t(\d+)$/.exec(x.potionId) || [])[1] || 0);
-          const charges = tier <= 3 ? 100 : tier <= 7 ? 50 : 25;
-          const potsPerHour = perHour / charges;
-          const lv = levers && levers.suggest(m);
-          const combatLeft = lv && (lv.log ? Math.max(lv.combatHours || 0, lv.log.killHours || 0) : lv.combatHours) || cfg.combatHoursGuess;
-          const need = Math.ceil(potsPerHour * combatLeft);
-          const unit = a.potions.gain / Math.max(1e-6, potsPerHour) / (Object.keys(p.activePotions).length || 1);
-          map[x.potionId] = { need, unit };
-          const base = x.potionId.replace(/_t\d+$/, "");
-          map["unf_" + base] = { need, unit: unit * 0.8 };
+      if (!fin || !ctx || !p || !m.combat) return null;
+      const taskId = S.slayTask && S.slayTask.active && S.slayTask.active.taskId || Object.keys(p.autoLoadouts || {})[0];
+      const best = taskId && m.combat.bestFight(p, taskId);
+      if (!best) return null;
+      const family = { melee: "melee", range: "ranged", magic: "magic" }[String(best.loadoutId || "").split("_")[0]];
+      const brewLv = p.skills.brew && p.skills.brew.level || 1;
+      const brewRate = ctx.rates.brew || 0;
+      const lv = levers && levers.suggest(m);
+      const combatLeft = lv && Math.max(lv.combatHours || 0, lv.log && lv.log.killHours || 0) || cfg.combatHoursGuess;
+      const weight = (sk) => ctx.rates[sk] ? 1 / ctx.rates[sk] : 0;
+      const valuePerHour = (pp) => {
+        const f = m.combat.fight(pp, taskId, { loadoutId: best.loadoutId, xpToggle: best.xpToggle, usePotions: true });
+        if (!f || !f.safe) return { v: 0, f };
+        return { v: Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weight(sk), 0) * 3600 / f.secPerKill, f };
+      };
+      const without = { ...p, activePotions: {} };
+      const base = valuePerHour(without);
+      const out = {};
+      for (const slot of [family, "defensive"]) {
+        if (!slot) continue;
+        let pick = null;
+        for (const r of fin.filter((x) => x.style === slot)) {
+          if (brewLv < (TIER_LEVELS[r.tier] || 1)) continue;
+          const pp = { ...p, activePotions: { [slot]: [{ potionId: r.resultId }] } };
+          const w = valuePerHour(pp);
+          if (!w.f || !w.f.safe) continue;
+          const gain = w.v - base.v;
+          const use = slot === "defensive" ? 3600 / Math.max(0.5, w.f.mob.interval) * (w.f.mob.hitChance || 0) * (w.f.ttk / w.f.secPerKill) : 3600 / Math.max(0.5, w.f.player.interval) * (w.f.ttk / w.f.secPerKill);
+          const potsPerHour = use / charges(r.tier);
+          const make = ctx.econ.baseValue(r.unfPotionId) + (r.rawId ? ctx.econ.baseValue(r.rawId) : 0) + (r.procId ? ctx.econ.baseValue(r.procId) : 0) - (brewRate ? (r.xp || 0) / brewRate : 0);
+          const net = gain - potsPerHour * Math.max(0, make);
+          if (!pick || net > pick.net) pick = { slot, recipe: r, gain, potsPerHour, costEach: make, net, need: Math.ceil(potsPerHour * combatLeft), have: ctx.o.have(r.resultId) };
         }
+        if (pick && pick.net > 0) out[slot] = pick;
+      }
+      return { taskId, family, combatLeft, slots: out };
+    }
+    function potionGoals(m) {
+      const pl = potionPlan(m);
+      const map = {};
+      if (!pl) return map;
+      for (const x of Object.values(pl.slots)) {
+        const unit = x.potsPerHour > 0 ? x.gain / x.potsPerHour : 0;
+        if (!(unit > 0)) continue;
+        const add = (id, u) => {
+          if (!id) return;
+          const e = map[id] || (map[id] = { need: 0, unit: 0 });
+          e.need += x.need;
+          e.unit = Math.max(e.unit, u);
+        };
+        add(x.recipe.resultId, unit);
+        add(x.recipe.unfPotionId, unit * 0.6);
+        add(x.recipe.rawId, unit * 0.2);
+        add(x.recipe.procId, unit * 0.2);
       }
       return map;
     }
-    return { advise, apply, potionGoals };
+    async function applyPotions(m) {
+      const pl = potionPlan(m);
+      if (!pl) return 0;
+      const p = S.player, have = (id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+      let n = 0;
+      for (const x of Object.values(pl.slots)) {
+        const r = x.recipe;
+        const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, x.need - have(r.resultId)), 200);
+        if (can > 0) {
+          await pace();
+          status("Finishing " + can + "\xD7 " + r.resultId + "\u2026");
+          conn.send("potion_finish", { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: can });
+          n++;
+          await sleep(800);
+        }
+        const act = p.activePotions && p.activePotions[x.slot] || [];
+        const curTier = act.length ? +((/_t(\d+)$/.exec(act[0].potionId) || [])[1] || -1) : -1;
+        if ((!act.length || curTier < r.tier) && have(r.resultId) > 0) {
+          await pace();
+          status("Drinking " + r.resultId + "\u2026");
+          conn.send("drink_potion", { potionId: r.resultId });
+          n++;
+        }
+      }
+      return n;
+    }
+    return { advise, apply, potionGoals, potionPlan, applyPotions };
   }
 
   // src/core/gear.js
@@ -3348,14 +3410,20 @@
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
     let recipes = null, loading = null, memo = { key: null, val: null }, goalMemo = { key: null, val: [] };
+    let finishing = null;
     function grabObject(text, key) {
-      const i = text.indexOf(key + ":{");
+      let i = text.indexOf(key + ":{"), open = "{", close = "}";
+      if (i < 0) {
+        i = text.indexOf(key + ":[");
+        open = "[";
+        close = "]";
+      }
       if (i < 0) return null;
       let j = i + key.length + 1, d = 0;
       for (; j < text.length; j++) {
         const c = text[j];
-        if (c === "{") d++;
-        else if (c === "}") {
+        if (c === open) d++;
+        else if (c === close) {
           d--;
           if (d === 0) {
             j++;
@@ -3378,16 +3446,21 @@
         try {
           const c = win.localStorage.getItem(cacheKey);
           if (c) {
-            recipes = JSON.parse(c);
-            return recipes;
+            const o = JSON.parse(c);
+            if (o && o.equipment) {
+              recipes = o.equipment;
+              finishing = o.finishing || [];
+              return recipes;
+            }
           }
         } catch (e) {
         }
         const text = await win.fetch(m[1]).then((r) => r.text());
         recipes = grabObject(text, "EQUIPMENT_RECIPES") || {};
+        finishing = grabObject(text, "FINISHING_RECIPES") || [];
         try {
           for (const k of Object.keys(win.localStorage)) if (k.startsWith("swPlanner.recipes.")) win.localStorage.removeItem(k);
-          win.localStorage.setItem(cacheKey, JSON.stringify(recipes));
+          win.localStorage.setItem(cacheKey, JSON.stringify({ equipment: recipes, finishing }));
         } catch (e) {
         }
         return recipes;
@@ -3396,6 +3469,13 @@
         throw e;
       });
       return loading;
+    }
+    const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
+    function levelOk(p, r, it) {
+      const tier = it && it.tier || 0;
+      const need = TIER_LEVELS[Math.min(12, tier)] || 1;
+      const skills = r.skills || (r.skill ? [r.skill] : []);
+      return skills.every((sk) => (p.skills[sk] && p.skills[sk].level || 1) >= need) && (tier < 12 || skills.every((sk) => p.capes && p.capes[sk] && p.capes[sk].trimmedCape));
     }
     const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
     function advise(m) {
@@ -3418,6 +3498,7 @@
       for (const [id, r] of Object.entries(recipes)) {
         const it = m.items[id];
         if (!it || !r.materials || r.requiresTrimmedCape) continue;
+        if (!levelOk(p, r, it)) continue;
         if (qty(p, id) > 0) continue;
         if (!r.materials.every((x) => qty(p, x.itemId) >= (x.qty || 1))) continue;
         let cost = 0;
@@ -3477,6 +3558,7 @@
       for (const [id, r] of Object.entries(recipes)) {
         const it = m.items[id];
         if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
+        if (!levelOk(p, r, it)) continue;
         const baseItem = r.materials.find((x) => m.items[x.itemId] && m.items[x.itemId].slot);
         if (baseItem && qty(p, baseItem.itemId) < 1 && !Object.values(p.equipmentLoadouts || {}).some((lo) => lo && Object.values(lo).includes(baseItem.itemId))) continue;
         const missing = r.materials.filter((x) => qty(p, x.itemId) < (x.qty || 1)).map((x) => ({ itemId: x.itemId, need: (x.qty || 1) - qty(p, x.itemId), total: x.qty || 1 }));
@@ -3549,7 +3631,8 @@
       if (n) status("Crafted " + n + " item" + (n === 1 ? "" : "s") + ".");
       return n;
     }
-    return { advise, apply, load, goals, goalValues };
+    return { advise, apply, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
+    }), null) };
   }
 
   // src/core/talents.js
@@ -3971,6 +4054,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         <div class="pace" title="How many hours of play one hour of earlier quest completion is worth (quest XP, lamps and unlocks arriving sooner). This is an estimate; raise it to favour quests.">Quest value <input type="number" step="0.05" min="0" data-n="questValue" value="${cfg.questValue}"> h per h sooner</div>
         <div class="btns"><button class="go lv-apply" ${nChanges ? "" : "disabled"}>${nChanges ? "Apply " + nChanges + " change" + (nChanges === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
       }
+      if (sg) {
+        const gl0 = (crafting && crafting.goals ? lazy("goals", () => crafting.goals(m), 6e4) : null) || [];
+        const pp0 = supplies && supplies.potionPlan ? lazy("potions", () => supplies.potionPlan(m), 6e4) : null;
+        const gearSave = gl0.reduce((a, g) => a + Math.max(0, g.gain - g.cost), 0);
+        const potSave = pp0 ? Object.values(pp0.slots).reduce((a, x) => a + Math.max(0, x.net) * pp0.combatLeft, 0) : 0;
+        h += `<div class="sec">Finishing estimate</div><div class="help">Everything to 99 + collection log: <b>${fmt(sg.totalNow)} h</b> as you are now \u2192 <b>${fmt(Math.max(0, sg.totalPlan - gearSave - potSave))} h</b> with this plan (points ${fmt(sg.totalNow - sg.totalPlan)} h, gear goals ${fmt(gearSave)} h, potions ${fmt(potSave)} h saved).</div>`;
+      }
       const rp = planner.rerollPolicy ? lazy("reroll", () => planner.rerollPolicy(m)) : null;
       if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
       const qa = questMgr ? lazy("quests", () => questMgr.advise(m)) : null;
@@ -4019,6 +4109,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const nm = (id) => esc(m.items[id] && m.items[id].name || id);
         h += '<div class="help">' + cr.map((c) => "<b>" + nm(c.id) + "</b> from " + c.materials.map((x) => x.qty + "\xD7 " + nm(x.itemId)).join(" + ") + " \u2014 gains " + c.gain.toFixed(1) + " h" + (c.faster ? " (" + (c.faster * 100).toFixed(1) + "% faster combat training)" : "") + " vs materials " + c.cost.toFixed(1) + " h").join("<br>") + "</div>";
         h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? "" : "s"}</button></div>`;
+      }
+      const pp = supplies && supplies.potionPlan ? lazy("potions", () => supplies.potionPlan(m), 6e4) : null;
+      if (pp) {
+        const sl = Object.values(pp.slots);
+        h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map((x) => "<b>" + esc(x.slot) + "</b>: " + esc(x.recipe.resultId) + " (+" + (x.recipe.tier + 1) * 2 + " acc/str) \u2014 net " + x.net.toFixed(3) + " h per combat hour, " + x.potsPerHour.toFixed(2) + " potions/h; need " + fmt(x.need) + " for the rest of the game, have " + fmt(x.have)).join("<br>") : "Potions don't pay for themselves on your current fights.") + "</div>";
+        if (sl.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink planned potions</button></div>';
       }
       const su = supplies ? lazy("supplies", () => supplies.advise(m), 6e4) : null;
       if (su) {
@@ -4201,6 +4297,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rerender();
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".pot-apply", () => {
+        if (m) supplies.applyPotions(m).catch((e) => status(e.message || String(e), true)).finally(done);
+      });
       on(".ta-apply", () => {
         if (m) talents.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
@@ -4530,7 +4629,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.18.0" : "dev";
+  var VERSION = true ? "0.19.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -4561,10 +4660,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
     const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
     const levers0 = { suggest: (m) => levers.suggest(m) };
-    const supplies = createSupplies({ conn, cfg, planner, levers: levers0, status });
+    let craftingRef = null;
+    const supplies = createSupplies({ conn, cfg, planner, levers: levers0, crafting: { finishingRecipes: () => craftingRef ? craftingRef.finishingRecipes() : null }, status });
     const gear = createGearApp({ conn, cfg, planner, status });
     const questMgr = createQuestManager({ conn, cfg, planner, status });
     const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
+    craftingRef = crafting;
     const talents = createTalentApp({ conn, cfg, levers, gear, status });
     const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status });
     panel = createPanel({
