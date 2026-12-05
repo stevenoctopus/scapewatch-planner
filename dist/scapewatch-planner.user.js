@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.5.0
+// @version      0.6.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -143,6 +143,18 @@
           break;
         case "custom_state":
           state.customState = d;
+          break;
+        case "bank_update":
+          if (d.bank) state.player.bank = d.bank;
+          if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+          break;
+        case "collection_unlocked":
+          if (d.count !== void 0) state.player.collectionsCount = d.count;
+          if (d.total !== void 0) state.player.collectionsTotal = d.total;
+          if (d.taskId && d.slotKey) {
+            const c = state.player.collections || (state.player.collections = {});
+            (c[d.taskId] || (c[d.taskId] = {}))[d.slotKey] = true;
+          }
           break;
         default:
           return;
@@ -380,7 +392,7 @@
     for (const s of order) {
       const a = slots[s].allowed.find((x) => x.optIndex === pick[s]);
       const nd = a ? a.node : null;
-      c += cost(prev, nd);
+      c += cost(prev, nd) + (a && a.extra || 0);
       prev = nd;
     }
     return c;
@@ -389,7 +401,7 @@
     const n = slots.length;
     if (n === 0) return { cost: 0, order: [], pick: {} };
     const CHANGE_EPS = 1e-3;
-    const optCost = (s, a) => currentPick && currentPick[s] !== a.optIndex ? CHANGE_EPS : 0;
+    const optCost = (s, a) => (a.extra || 0) + (currentPick && currentPick[s] !== a.optIndex ? CHANGE_EPS : 0);
     const predMask = slots.map((s) => (s.preds || []).reduce((m, p) => m | 1 << p, 0));
     const pinAt = new Array(n).fill(-1);
     slots.forEach((s, i) => {
@@ -801,18 +813,443 @@
     }
     return { talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
       activitiesData = a;
-    } };
+    }, getActivitiesData: () => activitiesData };
+  }
+
+  // src/core/combat.js
+  var C = {
+    SKILL_MULT: 2,
+    HIT_BASELINE: 0.6,
+    HIT_SLOPE: 3e-3,
+    HIT_FLOOR: 0.1,
+    HIT_CEILING: 1,
+    OVERFLOW_CAP: 0.5,
+    MAX_HIT_BASE: 2,
+    MAX_HIT_DIVISOR: 5,
+    REDUCTION_DIVISOR: 10,
+    REDUCTION_CAP: 0.75,
+    LIFE_HP_MULT: 2,
+    SPIRIT_BASE_MODIFIER: 1.1,
+    VIGOR_SLOPE: 25e-4,
+    VIGOR_REDUCTION_CAP: 0.5,
+    CRIT_BASE_CHANCE_PCT: 5,
+    CRIT_BASE_DAMAGE_MULT_PCT: 120,
+    CRIT_CHANCE_PER_SOURCE_PCT: 0.2,
+    CRIT_DAMAGE_PER_SOURCE_PCT: 0.25,
+    MOB_CRIT_CHANCE_PER_SLAY_LEVEL: 0.2,
+    MOB_CRIT_DAMAGE_PER_SLAY_LEVEL: 0.25,
+    COMBAT_XP_CHOSEN_MULTIPLIER: 0.5,
+    COMBAT_XP_LIFE_MULTIPLIER: 0.2,
+    COMBAT_XP_SECONDARY_MULTIPLIER: 0.2,
+    COMBAT_BASE_RESPAWN_TIME: 8,
+    COMBAT_OFF_SLAY_RESPAWN_MULT: 2,
+    MIN_RESPAWN: 2,
+    RESPAWN_REDUCTION_ALMS: [30, 60, 90, 120],
+    UNARMED_SPEED: 10,
+    UNARMED_STYLE: "crush",
+    COLLECTOR_MAX_CRIT_CHANCE_PCT: 10,
+    COLLECTOR_MAX_CRIT_DAMAGE_PCT: 10,
+    FOOD_AUTO_EAT_COOLDOWN_S: 5
+  };
+  var STYLE_MAP = {
+    stab: { acc: "strike", str: "heft", accBonus: "stabAttack", defBonus: "stabDefense", strBonus: "meleeStrength", potion: "melee" },
+    slash: { acc: "strike", str: "heft", accBonus: "slashAttack", defBonus: "slashDefense", strBonus: "meleeStrength", potion: "melee" },
+    crush: { acc: "strike", str: "heft", accBonus: "crushAttack", defBonus: "crushDefense", strBonus: "meleeStrength", potion: "melee" },
+    range: { acc: "sight", str: "draw", accBonus: "rangeAttack", defBonus: "rangeDefense", strBonus: "rangeStrength", potion: "ranged", ammo: "arrow" },
+    magic: { acc: "focus", str: "surge", accBonus: "magicAttack", defBonus: "magicDefense", strBonus: "magicStrength", potion: "magic", ammo: "missile" },
+    crossbow: { acc: "sight", str: "draw", accBonus: "rangeAttack", defBonus: "stabDefense", strBonus: "rangeStrength", potion: "ranged", ammo: "arrow" },
+    wand: { acc: "focus", str: "surge", accBonus: "magicAttack", defBonus: "slashDefense", strBonus: "magicStrength", potion: "magic", ammo: "missile" }
+  };
+  var FAMILY_DEFAULT_STYLE = { melee: "crush", range: "range", magic: "magic" };
+  var STAT_KEYS = ["stabAttack", "slashAttack", "crushAttack", "rangeAttack", "magicAttack", "stabDefense", "slashDefense", "crushDefense", "rangeDefense", "magicDefense", "meleeStrength", "rangeStrength", "magicStrength"];
+  var SLOTS = ["head", "cape", "neck", "ammo", "mainhand", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"];
+  var COMBAT_SKILLS = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
+  var buildScore = (level, equip, bonuses, spiritMod) => Math.floor(C.SKILL_MULT * ((level || 0) + (bonuses || 0)) * spiritMod) + (equip || 0);
+  var maxHitFromScore = (s) => C.MAX_HIT_BASE + Math.floor((s || 0) / C.MAX_HIT_DIVISOR);
+  var reductionFromScore = (s) => Math.min(C.REDUCTION_CAP, Math.floor(s / C.REDUCTION_DIVISOR) / 100);
+  var finalDamage = (d, red) => Math.max(1, Math.ceil(d * (1 - red)));
+  var critDamage = (dmg, multPct) => Math.max(dmg + 1, Math.floor(dmg * multPct / 100));
+  function swing(a, d) {
+    let A = buildScore(a.accLevel, a.equipAcc, a.accBonus, a.spiritMod);
+    let S = buildScore(a.strLevel, a.equipStr, a.strBonus, a.spiritMod);
+    if (a.ammoPenalty) {
+      A = Math.floor(A / 2);
+      S = Math.floor(S / 2);
+    }
+    const D = buildScore(d.dodgeLevel, d.equipDef, d.dodgeBonus, d.spiritMod);
+    const Sd = buildScore(d.defendLevel, d.equipDef, d.defendBonus, d.spiritMod);
+    const maxHit = maxHitFromScore(S) + (a.maxHitBonus || 0);
+    const red = reductionFromScore(Sd);
+    const raw = C.HIT_BASELINE + C.HIT_SLOPE * (A - D);
+    const hit = Math.max(C.HIT_FLOOR, Math.min(C.HIT_CEILING, raw));
+    const overflow = Math.max(0, Math.min(C.OVERFLOW_CAP, raw - 1));
+    let minHit = Math.max(1, Math.floor(overflow * maxHit));
+    if (a.minHitBonus) minHit = Math.min(maxHit, minHit + a.minHitBonus);
+    let sum = 0, sumCrit = 0;
+    const n = Math.max(1, maxHit - minHit + 1);
+    for (let k = minHit; k <= maxHit; k++) {
+      sum += finalDamage(k, red);
+      sumCrit += finalDamage(critDamage(k, a.critMultPct), red);
+    }
+    const avgHit = sum / n, avgCrit = sumCrit / n;
+    const avgLand = (1 - a.critChance) * avgHit + a.critChance * avgCrit;
+    const interval = a.speed * (1 - Math.min(C.VIGOR_REDUCTION_CAP, ((a.vigorScore || 0) + 1) * C.VIGOR_SLOPE)) * (1 - (a.swiftPct || 0) / 100);
+    return { A, D, maxHit, minHit, hitChance: hit, reduction: red, avgPerLand: avgLand, interval, dps: avgLand * hit / interval };
+  }
+  function createCombatModel({ items, mobTypes, encounters, skilling }) {
+    const itemsById = items || {};
+    const encById = {};
+    for (const e of encounters || []) encById[e.taskId] = e;
+    const toolItems = Object.entries(itemsById).filter(([, it]) => it && it.unlockType === "tool");
+    const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || (s === "life" ? 10 : 1);
+    const owned = (p, bucket, id) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+    function combatBonus(p, skill) {
+      let t = 0;
+      const add = (pet, cape) => {
+        if (pet) {
+          if (pet.normal >= 1) t++;
+          if (pet.shiny >= 1) t++;
+        }
+        if (cape) {
+          if (cape.skillCape) t++;
+          if (cape.trimmedCape) t++;
+        }
+      };
+      add(p.pets && p.pets[skill], p.capes && p.capes[skill]);
+      add(p.pets && p.pets.allSkills, null);
+      if (p.capes && p.capes.maxCape) t++;
+      if (p.capes && p.capes.trimmedMaxCape) t++;
+      add(p.pets && p.pets.delve, p.capes && p.capes.delve);
+      for (const [id, it] of toolItems) if ((it.unlockSkill === skill || it.unlockSkill === "all_skills") && owned(p, "tools", id)) t += it.ctool ? 2 : 1;
+      const tal = skilling ? skilling.talents(p) : null;
+      if (tal && tal.effLevel && tal.effLevel[skill]) t += tal.effLevel[skill];
+      return t;
+    }
+    function critSources(p) {
+      const skills = COMBAT_SKILLS.concat(["delve"]);
+      const toolSkills = COMBAT_SKILLS.concat(["delve", "slay", "vigor"]);
+      let f = 0;
+      for (const s of skills) {
+        const pet = p.pets && p.pets[s], cape = p.capes && p.capes[s];
+        if (pet) {
+          if (pet.normal >= 1) f++;
+          if (pet.shiny >= 1) f++;
+        }
+        if (cape) {
+          if (cape.skillCape) f++;
+          if (cape.trimmedCape) f++;
+        }
+      }
+      const all = p.pets && p.pets.allSkills;
+      if (all) {
+        if (all.normal >= 1) f++;
+        if (all.shiny >= 1) f++;
+      }
+      if (p.capes && p.capes.maxCape) f++;
+      if (p.capes && p.capes.trimmedMaxCape) f++;
+      for (const [id, it] of toolItems) if (owned(p, "tools", id) && (it.unlockSkill === "all_skills" || toolSkills.includes(it.unlockSkill))) f += it.ctool ? 2 : 1;
+      for (const b of ["glyphs", "tablets"]) for (const k of Object.keys(p.unlocks && p.unlocks[b] || {})) if (p.unlocks[b][k]) f++;
+      return f;
+    }
+    function loadoutStats(p, loadoutId) {
+      const t = { attackSpeed: C.UNARMED_SPEED, attackStyle: C.UNARMED_STYLE, ammo: null };
+      for (const k of STAT_KEYS) t[k] = 0;
+      const lo = p.equipmentLoadouts && p.equipmentLoadouts[loadoutId];
+      if (!lo) return t;
+      for (const slot of SLOTS) {
+        const id = lo[slot];
+        const it = id && itemsById[id];
+        if (!it) continue;
+        for (const k of STAT_KEYS) if (it[k]) t[k] += it[k];
+        if (slot === "mainhand") {
+          if (it.attackSpeed != null) t.attackSpeed = it.attackSpeed;
+          if (it.attackStyle) t.attackStyle = it.attackStyle;
+        }
+        if (slot === "ammo") t.ammo = id;
+      }
+      return t;
+    }
+    function resolveStyle(weaponStyle, loadoutId) {
+      const fam = /^melee/.test(loadoutId) ? "melee" : /^range/.test(loadoutId) ? "range" : /^magic/.test(loadoutId) ? "magic" : null;
+      const famOf = (s) => STYLE_MAP[s] ? STYLE_MAP[s].strBonus === "rangeStrength" ? "range" : STYLE_MAP[s].strBonus === "magicStrength" ? "magic" : "melee" : null;
+      if (fam) return weaponStyle && famOf(weaponStyle) === fam ? weaponStyle : FAMILY_DEFAULT_STYLE[fam];
+      return STYLE_MAP[weaponStyle] ? weaponStyle : C.UNARMED_STYLE;
+    }
+    function potionBoosts(p, usePotions) {
+      const out = {};
+      if (!usePotions || !p.activePotions) return out;
+      const map = { melee: ["strike", "heft"], ranged: ["sight", "draw"], magic: ["focus", "surge"], defensive: ["dodge", "defend"] };
+      for (const style in map) {
+        const list = p.activePotions[style];
+        if (!list || !list.length) continue;
+        const tier = itemsById[list[0].potionId] && itemsById[list[0].potionId].tier || 0;
+        const boost = 2 * (tier + 1);
+        out[map[style][0]] = (out[map[style][0]] || 0) + boost;
+        out[map[style][1]] = (out[map[style][1]] || 0) + boost;
+      }
+      return out;
+    }
+    function bankQty(p, id) {
+      const b = (p.bank || []).find((x) => x && x.itemId === id);
+      return b ? b.qty || 0 : 0;
+    }
+    function respawnTime(p, onTask = true) {
+      const alms = lvl(p, "alms");
+      let red = C.RESPAWN_REDUCTION_ALMS.filter((l) => alms >= l).length;
+      if (owned(p, "ancientShards", "ancient_slate")) red++;
+      if (owned(p, "chaosShards", "chaos_slate")) red++;
+      return Math.max(C.MIN_RESPAWN, C.COMBAT_BASE_RESPAWN_TIME - red) * (onTask ? 1 : C.COMBAT_OFF_SLAY_RESPAWN_MULT);
+    }
+    function foods(p) {
+      const disabled = p.disabledFoods || {};
+      return (p.bank || []).filter((b) => b && b.qty > 0 && itemsById[b.itemId] && itemsById[b.itemId].healHP && !disabled[b.itemId]).map((b) => ({ itemId: b.itemId, heal: itemsById[b.itemId].healHP, qty: b.qty })).sort((x, y) => y.heal - x.heal);
+    }
+    function fight(p, taskId, opts = {}) {
+      const enc = encById[taskId];
+      const mobTypeId = enc && enc.mobs && enc.mobs[0] && enc.mobs[0].mobType;
+      const mob = mobTypes && mobTypes[mobTypeId];
+      if (!mob) return null;
+      const auto = p.autoLoadouts && p.autoLoadouts[taskId] || {};
+      const loadoutId = opts.loadoutId || auto.loadoutStyle || p.equippedLoadout || "melee_1";
+      const xpToggle = opts.xpToggle || auto.xpToggle || "strength";
+      const usePotions = opts.usePotions != null ? opts.usePotions : !(p.combatPotionUse && p.combatPotionUse.combat === false);
+      const ls = loadoutStats(p, loadoutId);
+      const style = resolveStyle(ls.attackStyle, loadoutId);
+      const sm = STYLE_MAP[style];
+      const pot = potionBoosts(p, usePotions);
+      const tal = skilling ? skilling.talents(p) : {};
+      const collector = p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0;
+      const crit = critSources(p);
+      const hasAmmo = !sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0;
+      const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? C.SPIRIT_BASE_MODIFIER : 1;
+      const player = {
+        accLevel: lvl(p, sm.acc),
+        accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
+        strLevel: lvl(p, sm.str),
+        strBonus: combatBonus(p, sm.str) + (pot[sm.str] || 0),
+        equipAcc: ls[sm.accBonus] || 0,
+        equipStr: ls[sm.strBonus] || 0,
+        spiritMod,
+        speed: ls.attackSpeed,
+        vigorScore: lvl(p, "vigor") + combatBonus(p, "vigor"),
+        swiftPct: tal.attackSpeedPct || 0,
+        critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit) / 100 + (tal.critChancePct || 0) / 100 + collector * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100),
+        critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0) + collector * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT,
+        maxHitBonus: tal.maxHit || 0,
+        minHitBonus: tal.minHit || 0,
+        ammoPenalty: !hasAmmo
+      };
+      const mobStyle = STYLE_MAP[mob.attackStyle] || STYLE_MAP.slash;
+      const mobDefVsPlayer = { dodgeLevel: mob.dodge, dodgeBonus: 0, defendLevel: mob.defend, defendBonus: 0, equipDef: mob[sm.defBonus] || 0, spiritMod: 1 };
+      const pSwing = swing(player, mobDefVsPlayer);
+      const mobAtt = {
+        accLevel: mob[mobStyle.acc],
+        accBonus: 0,
+        strLevel: mob[mobStyle.str],
+        strBonus: 0,
+        equipAcc: mob[mobStyle.accBonus] || 0,
+        equipStr: mob[mobStyle.strBonus] || 0,
+        spiritMod: 1,
+        speed: mob.attackSpeed || 4,
+        vigorScore: mob.vigor || 0,
+        swiftPct: 0,
+        critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.MOB_CRIT_CHANCE_PER_SLAY_LEVEL * (mob.slayLevel || 0)) / 100),
+        critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.MOB_CRIT_DAMAGE_PER_SLAY_LEVEL * (mob.slayLevel || 0)
+      };
+      const playerDef = {
+        dodgeLevel: lvl(p, "dodge"),
+        dodgeBonus: combatBonus(p, "dodge") + (pot.dodge || 0),
+        defendLevel: lvl(p, "defend"),
+        defendBonus: combatBonus(p, "defend") + (pot.defend || 0),
+        equipDef: ls[mobStyle.defBonus] || 0,
+        spiritMod
+      };
+      const mSwing = swing(mobAtt, playerDef);
+      const mobHP = (mob.life || 1) * C.LIFE_HP_MULT;
+      const playerHP = C.LIFE_HP_MULT * (lvl(p, "life") + combatBonus(p, "life"));
+      const ttk = pSwing.dps > 0 ? mobHP / pSwing.dps : Infinity;
+      const respawn = respawnTime(p, opts.onTask !== false);
+      const dmgPerKill = mSwing.dps * ttk;
+      const secondary = xpToggle === "accuracy" ? "dodge" : "defend";
+      const chosen = xpToggle === "accuracy" ? sm.acc : sm.str;
+      const bonus = (s) => 1 + (skilling ? skilling.xpBonus(p, s) : 0);
+      const xpPerKill = {};
+      const addXp = (s, v) => {
+        if (v) xpPerKill[s] = (xpPerKill[s] || 0) + v * bonus(s);
+      };
+      addXp(chosen, Math.round(C.COMBAT_XP_CHOSEN_MULTIPLIER * mobHP));
+      addXp("life", Math.round(C.COMBAT_XP_LIFE_MULTIPLIER * mobHP));
+      addXp(secondary, Math.round(C.COMBAT_XP_SECONDARY_MULTIPLIER * mobHP));
+      addXp("spirit", mob.spiritXPOnKill || 0);
+      addXp("slay", mob.slayXPOnKill || 0);
+      const secPerKill = ttk + respawn;
+      const food = foods(p);
+      const avgHeal = food.length ? food[0].heal : 0;
+      const foodPerKill = avgHeal > 0 ? Math.max(
+        0,
+        dmgPerKill - secPerKill * 1
+        /* passive 1 HP/s regen, approx */
+      ) / avgHeal : 0;
+      const totalFood = food.reduce((s, f) => s + f.qty, 0);
+      const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
+      const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
+      const sustainable = dmgPerKill < playerHP * 0.7 || avgHeal > 0 && mSwing.dps < eatHps;
+      const fed = foodPerKill === 0 || totalFood >= foodPerKill * 10;
+      const safe = noBurst && sustainable && fed;
+      const risk = !noBurst ? "burst" : !sustainable ? "damage" : !fed ? "food" : null;
+      return {
+        taskId,
+        mobTypeId,
+        name: enc.name,
+        loadoutId,
+        style,
+        xpToggle,
+        player: pSwing,
+        mob: mSwing,
+        mobHP,
+        playerHP,
+        ttk,
+        respawn,
+        secPerKill,
+        killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0,
+        xpPerKill,
+        dmgPerKill,
+        foodPerKill,
+        totalFood,
+        safe,
+        risk,
+        hasAmmo
+      };
+    }
+    function bestFight(p, taskId, weightOf) {
+      let best = null;
+      const ids = Object.keys(p.equipmentLoadouts || {}).filter((id) => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
+      for (const id of ids.length ? ids : [p.equippedLoadout || "melee_1"]) {
+        for (const xpToggle of ["strength", "accuracy"]) {
+          const f = fight(p, taskId, { loadoutId: id, xpToggle });
+          if (!f || !f.safe || !isFinite(f.ttk)) continue;
+          const score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
+          if (!best || score > best.score) best = { ...f, score };
+        }
+      }
+      return best;
+    }
+    return { fight, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
+  }
+
+  // src/core/valuation.js
+  var XP_MAX = 5e7;
+  var XP_MAX_EXT = 4e8;
+  var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
+  function createValuation({ skilling, combat, encounters }) {
+    let cache = { key: null, rates: null };
+    const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
+    const xpOf = (p, s) => p.skills && p.skills[s] && p.skills[s].xp || 0;
+    const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : EXT_SKILLS.includes(s) ? XP_MAX_EXT : XP_MAX) - xpOf(p, s));
+    function moveSpeed(p) {
+      const v = lvl(p, "vigor");
+      return 10 + (v + 1) * (0.1 + 5e-4 * v);
+    }
+    function bestRates(p, activitiesData) {
+      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level])) + "|" + !!activitiesData;
+      if (cache.key === key) return cache.rates;
+      const rates = {};
+      if (activitiesData) for (const [skill, sd] of Object.entries(activitiesData)) {
+        for (const a of sd.activities || []) {
+          if ((a.level || 1) > lvl(p, skill)) continue;
+          const dur = skilling.durationFor(p, skill, a.level || 1);
+          const succ = skilling.successChance(p, skill, a.level || 1);
+          const xph = succ * a.successXP * (1 + skilling.xpBonus(p, skill)) * 3600 / dur;
+          if (!(rates[skill] >= xph)) rates[skill] = xph;
+        }
+      }
+      if (combat) for (const e of encounters || []) {
+        const f = combat.bestFight(p, e.taskId);
+        if (!f) continue;
+        for (const [s, x] of Object.entries(f.xpPerKill)) {
+          const xph = x * f.killsPerHour;
+          if (!(rates[s] >= xph)) rates[s] = xph;
+        }
+      }
+      cache = { key, rates };
+      return rates;
+    }
+    function xpHours(p, rates, xpBySkill, goal) {
+      let h = 0;
+      for (const [s, x] of Object.entries(xpBySkill)) {
+        if (!x || !rates[s]) continue;
+        h += Math.min(x, xpLeft(p, s, goal)) / rates[s];
+      }
+      return h;
+    }
+    function optionValue(p, opt, o = {}) {
+      const rates = bestRates(p, o.activitiesData);
+      const t = opt.task || {};
+      if (opt.kind === "slay") {
+        if (!combat || !combat.encById[t.taskId]) return null;
+        const f = combat.bestFight(p, t.taskId);
+        if (!f) return { hours: -1e3, unsafe: true, note: "No safe loadout" };
+        const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+        const xp = {};
+        for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * kills;
+        const spend2 = kills * f.secPerKill / 3600;
+        let logs = 0;
+        const enc = combat.encById[t.taskId];
+        if (enc && o.logHours && o.collectedOf) for (const d of enc.rareDrops || []) {
+          if (!o.collectedOf(d.itemId) && d.oneInChance) logs += kills / d.oneInChance;
+        }
+        return { hours: xpHours(p, rates, xp, o.goal) - spend2 + logs * (o.logHours || 0), spend: spend2, xp, food: f.foodPerKill * kills, loadout: f.loadoutId };
+      }
+      if (!t.skill) return null;
+      const r = skilling.taskRates(p, t, { haveInputs: o.haveInputs ? o.haveInputs(t) : Infinity });
+      if (r.xp == null || !isFinite(r.seconds)) return null;
+      const spend = r.seconds / 3600;
+      return { hours: xpHours(p, rates, { [t.skill]: r.xp }, o.goal) - spend, spend, xp: { [t.skill]: r.xp }, scrapShare: r.scrapShare };
+    }
+    function hoursToMax(p, activitiesData, goal) {
+      const rates = bestRates(p, activitiesData);
+      let h = 0;
+      const per = {};
+      for (const s of Object.keys(p.skills || {})) {
+        const left = xpLeft(p, s, goal);
+        if (!left) continue;
+        per[s] = rates[s] ? left / rates[s] : Infinity;
+        if (isFinite(per[s])) h += per[s];
+      }
+      return { total: h, per };
+    }
+    function have(p, itemId) {
+      let n = 0;
+      const add = (list) => {
+        if (Array.isArray(list)) for (const x of list) {
+          if (x && x.itemId === itemId) n += x.qty || x.quantity || 0;
+        }
+        else if (list && typeof list === "object" && list[itemId]) n += typeof list[itemId] === "number" ? list[itemId] : list[itemId].qty || 0;
+      };
+      add(p.bank);
+      add(p.inventory);
+      return n;
+    }
+    const collectedOf = (p) => (id) => Object.values(p.collections || {}).some((c) => c && c[id]);
+    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf };
   }
 
   // src/core/model.js
-  function createModel({ nodes, paths, encounters, quests, items, raidTrees, activitiesData }) {
+  function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData }) {
     const geo = createGeo(nodes, paths);
     const tasks = createTaskModel(geo, encounters, quests);
     const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
+    const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
+    const valuation = createValuation({ skilling, combat, encounters });
     return {
       ...geo,
+      valuation,
       ...tasks,
       skilling,
+      combat,
+      items: items || {},
+      encounters: encounters || [],
+      quests: quests || [],
       optimize: (start2, slots, currentPick) => optimize(geo.dist, start2, slots, currentPick),
       routeCost: (start2, slots, order, pick) => routeCost(geo.dist, start2, slots, order, pick)
     };
@@ -830,6 +1267,7 @@
       nodes: nodes.nodes || nodes,
       paths,
       encounters: mobs.encounters || [],
+      mobTypes: mobs.mobTypes || {},
       quests: quests.quests || [],
       items: items.items || items,
       raidTrees
@@ -843,6 +1281,13 @@
     allowSlay: true,
     lockQuests: true,
     lockScrolls: true,
+    mode: "distance",
+    logHours: 1,
+    leverLocks: {},
+    autoRun: false,
+    autoLevers: false,
+    lastLeverApply: 0,
+    tab: "queue",
     paceMin: 0.4,
     paceMax: 1.2,
     locks: {},
@@ -862,6 +1307,7 @@
     const cfg = Object.assign({}, DEFAULTS, saved);
     cfg.locks = cfg.locks || {};
     cfg.pins = cfg.pins || {};
+    cfg.leverLocks = cfg.leverLocks || {};
     cfg.save = () => {
       const { save, ...plain } = cfg;
       try {
@@ -978,11 +1424,32 @@
       }
       return rows;
     }
+    function valueOptions(m, rows) {
+      const V = m.valuation, p = S.player;
+      if (!V || !p || !p.skills) return false;
+      const ad = m.skilling.getActivitiesData();
+      if (!ad) return false;
+      const speed = V.moveSpeed(p);
+      const o = { activitiesData: ad, haveInputs: (t) => t.input ? V.have(p, t.input) : Infinity, logHours: cfg.logHours, collectedOf: V.collectedOf(p) };
+      for (const r of rows) for (const opt of r.opts) {
+        let v = null;
+        try {
+          v = V.optionValue(p, opt.opt, o);
+        } catch (e) {
+          v = null;
+        }
+        opt.value = v;
+        opt.extra = v ? -v.hours * 3600 * speed : 0;
+      }
+      return { speed };
+    }
     function buildPlan(m) {
       const rows = analyse(m);
       const start2 = headNode(m);
+      const val = cfg.mode === "value" ? valueOptions(m, rows) : false;
+      const ex = (o) => val ? o.extra || 0 : 0;
       const slots = rows.map((r, i) => ({
-        allowed: r.allowed.map((o) => ({ optIndex: o.k, node: o.node })),
+        allowed: r.allowed.map((o) => ({ optIndex: o.k, node: o.node, extra: ex(o) })),
         pinnedAt: r.pinned ? i : null,
         preds: r.preds.slice()
       }));
@@ -991,7 +1458,7 @@
         const s = r.opts.find((o) => o.selected);
         curPick[i] = s ? s.k : 0;
       });
-      const curSlots = rows.map((r) => ({ allowed: r.opts.map((o) => ({ optIndex: o.k, node: o.node })) }));
+      const curSlots = rows.map((r) => ({ allowed: r.opts.map((o) => ({ optIndex: o.k, node: o.node, extra: ex(o) })) }));
       const currentCost = m.routeCost(start2, curSlots, rows.map((r, i) => i), curPick);
       const res = m.optimize(start2, slots, curPick);
       if (!res) return { rows, error: "No valid order fits your locks, pins and quest order." };
@@ -1002,7 +1469,30 @@
         return ok;
       });
       const same = res.order.every((s, i) => s === i) && res.order.every((s) => res.pick[s] === curPick[s]);
-      return { rows, start: start2, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey() };
+      const plain = rows.map((r) => ({ allowed: r.opts.map((o) => ({ optIndex: o.k, node: o.node })) }));
+      const walk = m.routeCost(start2, plain, res.order, res.pick), walkNow = m.routeCost(start2, plain, rows.map((r, i) => i), curPick);
+      const hours = (pk) => val ? rows.reduce((h, r, i) => {
+        const op = r.opts.find((x) => x.k === pk[i]);
+        return h + (op && op.value && op.value.hours || 0);
+      }, 0) : null;
+      return {
+        rows,
+        start: start2,
+        currentCost,
+        currentValid,
+        same,
+        cost: res.cost,
+        order: res.order,
+        pick: res.pick,
+        headKey: headKey(),
+        mode: val ? "value" : "distance",
+        walk,
+        walkNow,
+        speed: val ? val.speed : null,
+        valueHours: hours(res.pick),
+        valueHoursNow: hours(curPick),
+        valueFallback: cfg.mode === "value" && !val
+      };
     }
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -1075,13 +1565,13 @@
             break;
           }
           if (plan.same || plan.currentValid && plan.cost >= plan.currentCost - 0.5) {
-            status("Already the best route (" + Math.round(plan.currentCost).toLocaleString() + ").");
+            status(plan.mode === "value" ? "Already the best picks and order." : "Already the best route (" + Math.round(plan.currentCost).toLocaleString() + ").");
             break;
           }
           try {
             const n = await applyPlan(m, plan);
             await sleep(400);
-            status("Done: " + n + " change" + (n === 1 ? "" : "s") + ". Route " + Math.round(plan.currentCost).toLocaleString() + " \u2192 " + Math.round(plan.cost).toLocaleString() + ".");
+            status("Done: " + n + " change" + (n === 1 ? "" : "s") + ". " + (plan.mode === "value" ? "Walk " + (plan.walkNow / plan.speed / 60).toFixed(1) + " \u2192 " + (plan.walk / plan.speed / 60).toFixed(1) + " min, value " + plan.valueHoursNow.toFixed(2) + " \u2192 " + plan.valueHours.toFixed(2) + " h." : "Route " + Math.round(plan.currentCost).toLocaleString() + " \u2192 " + Math.round(plan.cost).toLocaleString() + "."));
             break;
           } catch (e) {
             if (e.message === "CHANGED" && tries < 2) {
@@ -1099,7 +1589,166 @@
         run.stop = false;
       }
     }
-    return { analyse, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  }
+
+  // src/core/points.js
+  var LEVER_MIN = -5;
+  var LEVER_MAX = 5;
+  var leverCost = (p) => 25 * (Math.pow(2, Math.abs(p)) - 1);
+  function planSkillLevers({ current, hoursLeft, free, locked = {} }) {
+    const skills = Object.keys(current);
+    const budget = skills.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
+    const fixed = (k) => locked[k] || k === "quests" || k === "luck" || !(k in hoursLeft) || !isFinite(hoursLeft[k]);
+    const tunable = skills.filter((k) => !fixed(k));
+    const target = {};
+    for (const k of skills) target[k] = fixed(k) ? current[k] || 0 : 0;
+    const totalH = tunable.reduce((s, k) => s + Math.max(0, hoursLeft[k]), 0);
+    if (!tunable.length || totalH <= 0) return { target: { ...current }, budget, used: budget - (free || 0), unchanged: true };
+    const want = {};
+    for (const k of tunable) want[k] = Math.max(0, hoursLeft[k]) / totalH;
+    const loss = (t) => {
+      const z2 = tunable.reduce((s, k) => s + Math.pow(1.25, t[k]), 0);
+      let L2 = 0;
+      for (const k of tunable) {
+        const sh = Math.pow(1.25, t[k]) / z2;
+        L2 += (sh - want[k]) * (sh - want[k]);
+      }
+      return L2;
+    };
+    const spent = (t) => skills.reduce((s, k) => s + leverCost(t[k] || 0), 0);
+    let L = loss(target);
+    for (let iter = 0; iter < 200; iter++) {
+      let best = null;
+      for (const k of tunable) for (const d of [1, -1]) {
+        const v = target[k] + d;
+        if (v < LEVER_MIN || v > LEVER_MAX) continue;
+        const t2 = { ...target, [k]: v };
+        const c = spent(t2);
+        if (c > budget) continue;
+        const L2 = loss(t2);
+        const gain = L - L2;
+        if (gain <= 1e-9) continue;
+        const dc = Math.max(1, c - spent(target));
+        const score = gain / dc;
+        if (!best || score > best.score) best = { k, v, L2, score };
+      }
+      if (!best) break;
+      target[best.k] = best.v;
+      L = best.L2;
+    }
+    const z = (t) => tunable.reduce((s, k) => s + Math.pow(1.25, t[k]), 0);
+    const share = {};
+    const zt = z(target);
+    for (const k of tunable) share[k] = Math.pow(1.25, target[k]) / zt;
+    return { target, budget, used: spent(target), share, wantShare: want };
+  }
+  function leverMoves(current, target) {
+    const moves = Object.keys(target).filter((k) => (current[k] || 0) !== target[k]).map((k) => ({ skillId: k, from: current[k] || 0, to: target[k] }));
+    return moves.sort((a, b) => leverCost(b.from) - leverCost(b.to) - (leverCost(a.from) - leverCost(a.to)));
+  }
+
+  // src/app/leverPlanner.js
+  function createLeverPlanner({ conn, cfg, getModel, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    let busy = false;
+    function suggest(m) {
+      const cs = S.customState, p = S.player;
+      if (!cs || !cs.weights || !cs.weights.skills || !p || !p.skills || !m) return null;
+      const ad = m.skilling.getActivitiesData();
+      if (!ad) return null;
+      const h = m.valuation.hoursToMax(p, ad);
+      const current = cs.weights.skills;
+      const plan = planSkillLevers({ current, hoursLeft: h.per, free: cs.totalSkillCredits || 0, locked: cfg.leverLocks || {} });
+      return { ...plan, current, hours: h.per, totalHours: h.total, moves: leverMoves(current, plan.target) };
+    }
+    async function apply(m) {
+      if (busy) return;
+      const sg = suggest(m);
+      if (!sg || !sg.moves.length) {
+        status("Skill points already match the plan.");
+        return;
+      }
+      busy = true;
+      try {
+        for (const mv of sg.moves) {
+          await pace();
+          status("Setting " + mv.skillId + " " + mv.from + " \u2192 " + mv.to + "\u2026");
+          conn.send("set_skill_lever", { skillId: mv.skillId, newValue: mv.to });
+        }
+        await sleep(600);
+        await conn.refreshCustomState().catch(() => {
+        });
+        const left = (suggest(m) || { moves: [] }).moves;
+        status(left.length ? "Some lever changes did not stick (" + left.map((x) => x.skillId).join(", ") + ") \u2014 not enough credits?" : "Skill points updated.", !!left.length);
+        cfg.lastLeverApply = Date.now();
+        cfg.save();
+      } finally {
+        busy = false;
+      }
+    }
+    return { suggest, apply, isBusy: () => busy };
+  }
+
+  // src/app/autoMode.js
+  function createAutoMode({ win, conn, cfg, planner, levers, getModel, status }) {
+    const log = [];
+    let timer = null, lastSig = null, running = false;
+    const note = (msg) => {
+      log.unshift((/* @__PURE__ */ new Date()).toLocaleTimeString() + " " + msg);
+      log.length = Math.min(log.length, 40);
+    };
+    async function tick() {
+      if (running || !conn.state.initialized || planner.isRunning()) return;
+      running = true;
+      try {
+        const m = await getModel();
+        if (cfg.autoRun) {
+          const sig = JSON.stringify(planner.filledSlots().map((s) => m.slotSig(s))) + "|" + JSON.stringify(cfg.locks) + cfg.mode;
+          if (sig !== lastSig) {
+            const plan = planner.buildPlan(m);
+            if (!plan.error && !plan.same) {
+              await planner.execute(true, () => {
+              });
+              note("Queue re-planned" + (plan.mode === "value" ? " (value " + plan.valueHours.toFixed(2) + " h)" : " (route " + Math.round(plan.cost) + ")"));
+            }
+            lastSig = JSON.stringify(planner.filledSlots().map((s) => m.slotSig(s))) + "|" + JSON.stringify(cfg.locks) + cfg.mode;
+          }
+        }
+        if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1e3 && !levers.isBusy()) {
+          const sg = levers.suggest(m);
+          if (sg && sg.moves.length) {
+            await levers.apply(m);
+            note("Skill points: " + sg.moves.map((x) => x.skillId + " " + x.from + "\u2192" + x.to).join(", "));
+          } else {
+            cfg.lastLeverApply = Date.now();
+            cfg.save();
+          }
+        }
+      } catch (e) {
+        note("Error: " + (e.message || e));
+        status(e.message || String(e), true);
+      } finally {
+        running = false;
+      }
+    }
+    function sync() {
+      const on = cfg.autoRun || cfg.autoLevers;
+      if (on && !timer) {
+        timer = win.setInterval(tick, 2e4);
+        note("Auto mode on");
+        tick();
+      }
+      if (!on && timer) {
+        win.clearInterval(timer);
+        timer = null;
+        note("Auto mode off");
+      }
+    }
+    sync();
+    return { sync, log: () => log.slice(), tick };
   }
 
   // src/app/exportData.js
@@ -1167,7 +1816,11 @@
 .chip .n{flex:1;min-width:0}
 .chip .n small{display:block;color:#a99a7c}
 .tag{font-size:10px;padding:0 4px;border-radius:3px;background:#5b4720;color:#ffe3a3;white-space:nowrap}
-.tag.q{background:#6b5310}.tag.s{background:#365a6e}.tag.u{background:#7a3b1d}
+.tag.q{background:#6b5310}.tag.s{background:#365a6e}.tag.u{background:#7a3b1d}.tag.v{background:#2f4d2a;color:#cfeec4}
+.tabs{display:flex;gap:4px;margin-bottom:6px}.tab{flex:1;background:#2a251c;border:1px solid #6d5a33;color:#eadfc8;border-radius:4px;padding:3px;cursor:pointer;font:inherit}.tab.on{background:#5b4720;color:#ffe3a3}
+.sec{font-weight:600;margin:8px 0 4px;color:#ffe3a3}.blk{display:block;margin:2px 0}.log{max-height:120px;overflow:auto}
+table.lv{width:100%;border-collapse:collapse}table.lv td,table.lv th{padding:1px 4px;border-bottom:1px solid #3a3122;text-align:left}table.lv .r{text-align:right}table.lv .chg{color:#9fe08f;font-weight:700}
+select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3px;font:inherit}
 .btns{display:flex;gap:6px}
 .btns button{flex:1;cursor:pointer;padding:6px;border-radius:5px;border:1px solid #8a6d2f;background:#3b2f19;color:#f3c55b;font-weight:600}
 .btns button.go{background:#56401a}
@@ -1180,7 +1833,7 @@
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, auto, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -1207,8 +1860,55 @@
     function planHtml(plan) {
       if (!plan) return "";
       if (plan.error) return esc(plan.error);
+      const orderTxt = '<br><span class="help">Planned order: ' + plan.order.map((i) => esc(plan.rows[i].opts[plan.pick[i]].name)).join(" \u2192 ") + "</span>";
+      if (plan.mode === "value") {
+        const min = (px) => (px / plan.speed / 60).toFixed(1) + " min";
+        const h = (v) => (v >= 0 ? "+" : "") + v.toFixed(2) + " h";
+        return "Walking <b>" + min(plan.walkNow) + "</b> \u2192 <b>" + min(plan.walk) + "</b> \xB7 task value <b>" + h(plan.valueHoursNow) + "</b> \u2192 <b>" + h(plan.valueHours) + '</b><br><span class="help">Value = hours of your best training each task is worth, minus the hours it takes.</span>' + orderTxt;
+      }
+      const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) \u2014 used distance for now.</span><br>' : "";
       const gain = plan.currentCost - plan.cost;
-      return "Route now <b>" + fmt(plan.currentCost) + "</b> \u2192 best <b>" + fmt(plan.cost) + "</b>" + (gain > 0.5 ? " (\u2212" + fmt(gain) + ")" : gain < -0.5 ? " (+" + fmt(-gain) + " to respect your locks)" : "") + '<br><span class="help">Planned order: ' + plan.order.map((i) => esc(plan.rows[i].opts[plan.pick[i]].name)).join(" \u2192 ") + "</span>";
+      return fb + "Route now <b>" + fmt(plan.currentCost) + "</b> \u2192 best <b>" + fmt(plan.cost) + "</b>" + (gain > 0.5 ? " (\u2212" + fmt(gain) + ")" : gain < -0.5 ? " (+" + fmt(-gain) + " to respect your locks)" : "") + orderTxt;
+    }
+    function valueTip(v) {
+      if (v.unsafe) return "No loadout can do this safely with your current gear and food.";
+      const xp = Object.entries(v.xp || {}).map(([s, x]) => s + " " + fmt(x) + " xp").join(", ");
+      return "Takes ~" + (v.spend * 60).toFixed(0) + " min (plus walking). Gives " + xp + "." + (v.scrapShare ? "\nNot enough inputs: " + Math.round(v.scrapShare * 100) + "% done with Scrap at half XP." : "") + (v.loadout ? "\nBest loadout: " + v.loadout : "");
+    }
+    function planTabHtml(m) {
+      if (!m || !levers) return '<div class="help">Loading\u2026</div>';
+      const sg = levers.suggest(m);
+      let h = "";
+      if (!sg) h += '<div class="help">Waiting for your point settings from the game (arrives a few seconds after login).</div>';
+      else {
+        const rows = Object.keys(sg.current).map((k) => {
+          const cur = sg.current[k] || 0, tgt = sg.target[k], hrs = sg.hours[k];
+          const ch = cur !== tgt;
+          return `<tr><td>${esc(k)}</td><td class="r">${isFinite(hrs) ? fmt(hrs) + " h" : "\u2014"}</td><td class="r">${cur}</td><td class="r ${ch ? "chg" : ""}">${tgt}</td>
+          <td><input type="checkbox" data-lvlock="${esc(k)}" ${cfg.leverLocks[k] ? "checked" : ""} title="Keep this lever as it is"></td></tr>`;
+        }).join("");
+        h += `<div class="sec">Skill points <span class="help">(credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
+        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best current rate">Left</th><th class="r">Now</th><th class="r">Plan</th><th title="Lock">\u{1F512}</th></tr>${rows}</table>
+        <div class="help">Skills with more hours left get more weight so their tasks come up more. Quests and Luck are left as you set them. Lowering a lever refunds its credits, so changing is free.</div>
+        <div class="btns"><button class="go lv-apply" ${sg.moves.length ? "" : "disabled"}>${sg.moves.length ? "Apply " + sg.moves.length + " change" + (sg.moves.length === 1 ? "" : "s") : "Points match the plan"}</button></div>`;
+      }
+      h += `<div class="sec">Overnight mode</div>
+      <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
+      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep skill points on plan (checks every 30 min)</label>`;
+      const lg = auto ? auto.log() : [];
+      if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join("<br>") + "</div>";
+      h += priorities(m);
+      return h;
+    }
+    function priorities(m) {
+      const p = S.player || {}, lv = (s) => p.skills && p.skills[s] && p.skills[s].level || 1;
+      const tips = [];
+      const qa = S.quests && S.quests.active ? Object.keys(S.quests.active).length : 0;
+      if (qa < 5) tips.push("Start more quests (" + qa + "/5 active): quest steps only show up in tasks for quests you have started.");
+      if (lv("slay") >= 10 && lv("slay") < 20) tips.push("Feeble raids open at Slay 10 \u2014 worth trying once your safe-kill list (Value mode, slay tags) shows Feeble mobs as safe.");
+      if (lv("slay") >= 20 || lv("delve") >= 20) tips.push("Chaos raids are open (Slay/Delve 20). Their tree points speed up everything \u2014 worth a look now.");
+      if (!tips.length) return "";
+      return '<div class="sec">Suggestions</div><div class="help">' + tips.map(esc).join("<br>") + "</div>";
     }
     function updateNoticeHtml() {
       if (!S.clientBuild) return "";
@@ -1227,6 +1927,7 @@
       if (s.duration) parts.push(`Action time prediction: avg error ${s.duration.avgErr} (max ${s.duration.maxErr}, ${s.duration.n} checked)`);
       if (s.success) parts.push(`Success chance: predicted ${s.success.predicted} \xB7 actual ${s.success.actual} (${s.success.n})`);
       if (s.xp) parts.push(`XP per success: predicted ${s.xp.predicted} \xB7 actual ${s.xp.actual} (${s.xp.n})`);
+      if (s.kill) parts.push(`Seconds per kill (incl. respawn): predicted ${s.kill.predicted} \xB7 actual ${s.kill.actual} (${s.kill.n})`);
       if (!s.duration && conn.state.initialized) parts.push("Prediction checks start with your next skilling action.");
       return `<div class="help data" title="Stored in this browser only. Used to check the planner's maths against your game.">` + parts.map(esc).join("<br>") + "</div>";
     }
@@ -1251,6 +1952,7 @@
       else if (!m) rowsHtml = '<div class="help">Loading map data\u2026</div>';
       else {
         const rows = planner.analyse(m);
+        if (cfg.mode === "value") planner.valueOptions(m, rows);
         const planFor = lastPlan && !lastPlan.error && lastPlan.rows.length === rows.length && lastPlan.rows.every((r, i) => r.sig === rows[i].sig) ? lastPlan : null;
         if (planFor) viewPlan = planFor;
         const headOpt = planner.headOption();
@@ -1269,6 +1971,7 @@
             if (o.quests.length) tags.push(`<span class="tag q" title="${esc(o.quests.map((q) => q.questName + " step " + (q.step + 1) + "/" + q.total).join("\n") + lockedNote)}">${o.auto && !r.userKey ? "\u{1F512} " : ""}Quest</span>`);
             if (o.scrolls.length) tags.push(`<span class="tag s" title="${esc(o.scrolls.map((q) => "T" + q.tier + " Treasure Scroll step " + (q.step + 1) + "/" + q.total).join("\n") + lockedNote)}">${o.auto && !r.userKey ? "\u{1F512} " : ""}Scroll</span>`);
             if (o.slay) tags.push('<span class="tag">Slay</span>');
+            if (o.value) tags.push(`<span class="tag v" title="${esc(valueTip(o.value))}">${o.value.hours >= 0 ? "+" : ""}${o.value.hours.toFixed(2)}h</span>`);
             rowsHtml += `<div class="chip ${o.selected ? "sel" : ""} ${planned ? "plan" : ""} ${allowedKeys.has(o.key) ? "" : "off"}" data-sig="${esc(r.sig)}" data-key="${esc(o.key)}" title="Click to lock this option (click again to unlock)">
             <span class="n">${o.selected ? "\u25CF " : ""}${esc(o.name)}<small>${esc(o.nodeName)}</small></span>${tags.join("")}</div>`;
           });
@@ -1276,18 +1979,28 @@
         });
       }
       const running = planner.isRunning();
-      b.innerHTML = updateNoticeHtml() + `
+      const tab = cfg.tab || "queue";
+      const tabs = `<div class="tabs">${[["queue", "Queue"], ["plan", "Plan"], ["data", "Data"]].map(([k, n]) => `<button class="tab ${tab === k ? "on" : ""}" data-tab="${k}">${n}</button>`).join("")}</div>`;
+      let body = "";
+      if (tab === "queue") body = `
       <div class="set">
         <label><input type="checkbox" data-k="allowSlay" ${cfg.allowSlay ? "checked" : ""}>Allow slay tasks</label>
         <label title="Lock the quest step you are on, plus later steps when every earlier step is also in your queue (kept in step order)"><input type="checkbox" data-k="lockQuests" ${cfg.lockQuests ? "checked" : ""}>Lock quest steps</label>
+        <label title="Distance: shortest walk. Value: also weighs how much XP / progress each option gives vs. the time it takes.">Pick by <select data-s="mode"><option value="distance" ${cfg.mode !== "value" ? "selected" : ""}>Distance</option><option value="value" ${cfg.mode === "value" ? "selected" : ""}>Value</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" ${cfg.lockScrolls ? "checked" : ""}>Lock treasure scrolls</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="${cfg.paceMin}">\u2013<input type="number" step="0.1" min="0" data-n="paceMax" value="${cfg.paceMax}"> s</div>
       </div>` + rowsHtml + `
       <div class="btns"><button class="chk" ${running ? "disabled" : ""} title="Work out the best route without changing anything">Check</button><button class="go run">${running ? "Stop" : "Run"}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
-      <div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div>
       <div class="st ${statusErr ? "err" : ""}">${esc(statusMsg)}</div><div class="plan">${planHtml(viewPlan)}</div>
-      ${dataHtml()}
       <div class="help">\u25CF = picked now \xB7 green = planned \xB7 click an option to \u{1F512} it \xB7 \u{1F4CC} keeps a row in place \xB7 faded = not allowed by your settings</div>`;
+      else if (tab === "plan") body = planTabHtml(m) + `<div class="st ${statusErr ? "err" : ""}">${esc(statusMsg)}</div>`;
+      else body = dataHtml() + `<div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div><div class="st ${statusErr ? "err" : ""}">${esc(statusMsg)}</div>`;
+      b.innerHTML = updateNoticeHtml() + tabs + body;
+      b.querySelectorAll("[data-tab]").forEach((el) => el.addEventListener("click", () => {
+        cfg.tab = el.dataset.tab;
+        cfg.save();
+        render(true);
+      }));
       const rerender = () => {
         cfg.save();
         lastPlan = null;
@@ -1295,6 +2008,10 @@
       };
       b.querySelectorAll("input[type=checkbox]").forEach((el) => el.addEventListener("change", () => {
         cfg[el.dataset.k] = el.checked;
+        rerender();
+      }));
+      b.querySelectorAll("select[data-s]").forEach((el) => el.addEventListener("change", () => {
+        cfg[el.dataset.s] = el.value;
         rerender();
       }));
       b.querySelectorAll("input[type=number]").forEach((el) => el.addEventListener("change", () => {
@@ -1318,14 +2035,33 @@
         planner.execute(apply, setPlan).finally(() => render());
         render();
       };
-      b.querySelector(".chk").addEventListener("click", () => go(false));
-      b.querySelector(".run").addEventListener("click", () => go(true));
-      b.querySelector(".clr").addEventListener("click", () => {
+      const on = (sel, fn) => {
+        const el = b.querySelector(sel);
+        if (el) el.addEventListener("click", fn);
+      };
+      on(".chk", () => go(false));
+      on(".run", () => go(true));
+      on(".clr", () => {
         cfg.locks = {};
         cfg.pins = {};
         rerender();
       });
-      b.querySelector(".exp").addEventListener("click", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".lv-apply", () => {
+        if (m) levers.apply(m).catch((e) => status(e.message || String(e), true)).finally(() => render(true));
+      });
+      b.querySelectorAll("[data-lvlock]").forEach((el) => el.addEventListener("change", () => {
+        const k = el.dataset.lvlock;
+        if (el.checked) cfg.leverLocks[k] = true;
+        else delete cfg.leverLocks[k];
+        rerender();
+      }));
+      b.querySelectorAll("[data-auto]").forEach((el) => el.addEventListener("change", () => {
+        cfg[el.dataset.auto] = el.checked;
+        cfg.save();
+        auto.sync();
+        render(true);
+      }));
       const ack = b.querySelector(".ack");
       if (ack) ack.addEventListener("click", () => {
         cfg.lastClientBuild = S.clientBuild;
@@ -1434,8 +2170,16 @@
       succActual: 0,
       xpN: 0,
       xpPred: 0,
-      xpActual: 0
+      xpActual: 0,
+      kills: 0,
+      killN: 0,
+      killPredSum: 0,
+      killActualSum: 0,
+      eats: 0,
+      deaths: 0
     };
+    let fightStart = null;
+    let lastClear = null;
     let pendingPrediction = null;
     let prevSigs = null;
     let weightsKey = null;
@@ -1532,7 +2276,48 @@
       store.put("weights", { t: Date.now(), weights: cs.weights }, k).catch(() => {
       });
     }
+    function noteCombatStart(d) {
+      const m = peekModel();
+      const taskId = d.encounterTaskId;
+      let predicted = null;
+      try {
+        if (m && m.combat && taskId) {
+          const f = m.combat.fight(S.player || {}, taskId, { loadoutId: d.loadoutStyle, xpToggle: d.xpToggle });
+          if (f) predicted = f.secPerKill;
+        }
+      } catch (e) {
+      }
+      fightStart = { t: Date.now(), taskId, predicted };
+      lastClear = Date.now();
+    }
+    function noteEncounterClear(d) {
+      const now = Date.now();
+      stats.kills++;
+      if (fightStart && lastClear && fightStart.predicted && (!d.encounterTaskId || d.encounterTaskId === fightStart.taskId)) {
+        const actual = (now - lastClear) / 1e3;
+        if (actual > 0.5 && actual < 600) {
+          stats.killN++;
+          stats.killPredSum += fightStart.predicted;
+          stats.killActualSum += actual;
+        }
+        store.add("results", { t: now, kind: "kill", taskId: fightStart.taskId, seconds: actual, predicted: fightStart.predicted }).catch(() => {
+        });
+      }
+      lastClear = now;
+    }
     conn.onMessage((type, d) => {
+      if (type === "combat_start") noteCombatStart(d);
+      else if (type === "combat_encounter_clear") noteEncounterClear(d);
+      else if (type === "combat_eat") {
+        stats.eats++;
+      } else if (type === "combat_player_died") {
+        stats.deaths++;
+        store.add("results", { t: Date.now(), kind: "death", taskId: fightStart && fightStart.taskId }).catch(() => {
+        });
+      } else if (type === "combat_ended") {
+        fightStart = null;
+        lastClear = null;
+      }
       if (type === "action") {
         noteResults(d.results);
         if (d.start) noteDuration(d.start);
@@ -1563,7 +2348,9 @@
         counts: { actions: stats.actions, results: stats.results, rows: stats.rows },
         duration: stats.durN ? { n: stats.durN, avgErr: pct(stats.durAbsErr / stats.durN), maxErr: pct(stats.durMaxErr), misses: stats.durMisses } : null,
         success: stats.succN ? { n: stats.succN, predicted: pct(stats.succPred / stats.succN), actual: pct(stats.succActual / stats.succN) } : null,
-        xp: stats.xpN ? { n: stats.xpN, predicted: (stats.xpPred / stats.xpN).toFixed(2), actual: (stats.xpActual / stats.xpN).toFixed(2) } : null
+        xp: stats.xpN ? { n: stats.xpN, predicted: (stats.xpPred / stats.xpN).toFixed(2), actual: (stats.xpActual / stats.xpN).toFixed(2) } : null,
+        kill: stats.killN ? { n: stats.killN, predicted: (stats.killPredSum / stats.killN).toFixed(1), actual: (stats.killActualSum / stats.killN).toFixed(1) } : null,
+        combat: { kills: stats.kills, eats: stats.eats, deaths: stats.deaths }
       };
     }
     async function exportAll() {
@@ -1574,7 +2361,7 @@
   }
 
   // src/main.js
-  var VERSION = true ? "0.5.0" : "dev";
+  var VERSION = true ? "0.6.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -1602,12 +2389,16 @@
     const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
     telemetry.loadCounts();
     const planner = createRoutePlanner({ conn, cfg, getModel, status });
+    const levers = createLeverPlanner({ conn, cfg, getModel, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, getModel, status });
     panel = createPanel({
       doc,
       win,
       conn,
       cfg,
       planner,
+      levers,
+      auto,
       getModel,
       peekModel: () => model,
       version: VERSION,

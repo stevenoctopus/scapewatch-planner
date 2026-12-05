@@ -1,0 +1,41 @@
+// Overnight mode: re-plans the queue whenever it changes (new row, task finished) and keeps skill points on plan.
+// Everything goes through the same paced Run as the button; a short log is kept for when you come back.
+
+export function createAutoMode({ win, conn, cfg, planner, levers, getModel, status }) {
+  const log = [];
+  let timer = null, lastSig = null, running = false;
+  const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
+
+  async function tick() {
+    if (running || !conn.state.initialized || planner.isRunning()) return;
+    running = true;
+    try {
+      const m = await getModel();
+      if (cfg.autoRun) {
+        const sig = JSON.stringify(planner.filledSlots().map(s => m.slotSig(s))) + '|' + JSON.stringify(cfg.locks) + cfg.mode;
+        if (sig !== lastSig) {
+          const plan = planner.buildPlan(m);
+          if (!plan.error && !plan.same) {
+            await planner.execute(true, () => {});
+            note('Queue re-planned' + (plan.mode === 'value' ? ' (value ' + plan.valueHours.toFixed(2) + ' h)' : ' (route ' + Math.round(plan.cost) + ')'));
+          }
+          lastSig = JSON.stringify(planner.filledSlots().map(s => m.slotSig(s))) + '|' + JSON.stringify(cfg.locks) + cfg.mode;
+        }
+      }
+      if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1000 && !levers.isBusy()) {
+        const sg = levers.suggest(m);
+        if (sg && sg.moves.length) { await levers.apply(m); note('Skill points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ')); }
+        else { cfg.lastLeverApply = Date.now(); cfg.save(); }
+      }
+    } catch (e) { note('Error: ' + (e.message || e)); status(e.message || String(e), true); }
+    finally { running = false; }
+  }
+
+  function sync() {
+    const on = cfg.autoRun || cfg.autoLevers;
+    if (on && !timer) { timer = win.setInterval(tick, 20000); note('Auto mode on'); tick(); }
+    if (!on && timer) { win.clearInterval(timer); timer = null; note('Auto mode off'); }
+  }
+  sync();
+  return { sync, log: () => log.slice(), tick };
+}

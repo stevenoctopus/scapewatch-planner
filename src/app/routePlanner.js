@@ -107,17 +107,36 @@ export function createRoutePlanner({ conn, cfg, getModel, status }) {
     return rows;
   }
 
+  /** Value mode: each option's worth in hours, converted to walking-pixel equivalents for the optimizer. */
+  function valueOptions(m, rows) {
+    const V = m.valuation, p = S.player;
+    if (!V || !p || !p.skills) return false;
+    const ad = m.skilling.getActivitiesData();
+    if (!ad) return false;
+    const speed = V.moveSpeed(p);
+    const o = { activitiesData: ad, haveInputs: t => (t.input ? V.have(p, t.input) : Infinity), logHours: cfg.logHours, collectedOf: V.collectedOf(p) };
+    for (const r of rows) for (const opt of r.opts) {
+      let v = null;
+      try { v = V.optionValue(p, opt.opt, o); } catch (e) { v = null; }
+      opt.value = v;
+      opt.extra = v ? -v.hours * 3600 * speed : 0;
+    }
+    return { speed };
+  }
+
   function buildPlan(m) {
     const rows = analyse(m);
     const start = headNode(m);
+    const val = cfg.mode === 'value' ? valueOptions(m, rows) : false;
+    const ex = o => (val ? o.extra || 0 : 0);
     const slots = rows.map((r, i) => ({
-      allowed: r.allowed.map(o => ({ optIndex: o.k, node: o.node })),
+      allowed: r.allowed.map(o => ({ optIndex: o.k, node: o.node, extra: ex(o) })),
       pinnedAt: r.pinned ? i : null,
       preds: r.preds.slice(),
     }));
     const curPick = {};
     rows.forEach((r, i) => { const s = r.opts.find(o => o.selected); curPick[i] = s ? s.k : 0; });
-    const curSlots = rows.map(r => ({ allowed: r.opts.map(o => ({ optIndex: o.k, node: o.node })) }));
+    const curSlots = rows.map(r => ({ allowed: r.opts.map(o => ({ optIndex: o.k, node: o.node, extra: ex(o) })) }));
     const currentCost = m.routeCost(start, curSlots, rows.map((r, i) => i), curPick);
     const res = m.optimize(start, slots, curPick);
     if (!res) return { rows, error: 'No valid order fits your locks, pins and quest order.' };
@@ -127,7 +146,12 @@ export function createRoutePlanner({ conn, cfg, getModel, status }) {
       placed.add(i); return ok;
     });
     const same = res.order.every((s, i) => s === i) && res.order.every(s => res.pick[s] === curPick[s]);
-    return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey() };
+    const plain = rows.map(r => ({ allowed: r.opts.map(o => ({ optIndex: o.k, node: o.node })) }));
+    const walk = m.routeCost(start, plain, res.order, res.pick), walkNow = m.routeCost(start, plain, rows.map((r, i) => i), curPick);
+    const hours = pk => val ? rows.reduce((h, r, i) => { const op = r.opts.find(x => x.k === pk[i]); return h + ((op && op.value && op.value.hours) || 0); }, 0) : null;
+    return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey(),
+      mode: val ? 'value' : 'distance', walk, walkNow, speed: val ? val.speed : null, valueHours: hours(res.pick), valueHoursNow: hours(curPick),
+      valueFallback: cfg.mode === 'value' && !val };
   }
 
   // ---- applying ----
@@ -187,11 +211,13 @@ export function createRoutePlanner({ conn, cfg, getModel, status }) {
         onPlan(plan);
         if (plan.error) throw new Error(plan.error);
         if (!doApply) { status('Check only: nothing was changed.'); break; }
-        if (plan.same || (plan.currentValid && plan.cost >= plan.currentCost - 0.5)) { status('Already the best route (' + Math.round(plan.currentCost).toLocaleString() + ').'); break; }
+        if (plan.same || (plan.currentValid && plan.cost >= plan.currentCost - 0.5)) { status(plan.mode === 'value' ? 'Already the best picks and order.' : 'Already the best route (' + Math.round(plan.currentCost).toLocaleString() + ').'); break; }
         try {
           const n = await applyPlan(m, plan);
           await sleep(400);
-          status('Done: ' + n + ' change' + (n === 1 ? '' : 's') + '. Route ' + Math.round(plan.currentCost).toLocaleString() + ' → ' + Math.round(plan.cost).toLocaleString() + '.');
+          status('Done: ' + n + ' change' + (n === 1 ? '' : 's') + '. ' + (plan.mode === 'value'
+            ? 'Walk ' + (plan.walkNow / plan.speed / 60).toFixed(1) + ' → ' + (plan.walk / plan.speed / 60).toFixed(1) + ' min, value ' + plan.valueHoursNow.toFixed(2) + ' → ' + plan.valueHours.toFixed(2) + ' h.'
+            : 'Route ' + Math.round(plan.currentCost).toLocaleString() + ' → ' + Math.round(plan.cost).toLocaleString() + '.'));
           break;
         } catch (e) {
           if (e.message === 'CHANGED' && tries < 2) { status('Your queue changed; planning again…'); await sleep(800); continue; }
@@ -205,5 +231,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status }) {
     }
   }
 
-  return { analyse, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }

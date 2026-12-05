@@ -5,15 +5,24 @@ import { createGeo } from './geo.js';
 import { createTaskModel } from './tasks.js';
 import { optimize, routeCost } from './routeOptimizer.js';
 import { createSkillingModel } from './skilling.js';
+import { createCombatModel } from './combat.js';
+import { createValuation } from './valuation.js';
 
-export function createModel({ nodes, paths, encounters, quests, items, raidTrees, activitiesData }) {
+export function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData }) {
   const geo = createGeo(nodes, paths);
   const tasks = createTaskModel(geo, encounters, quests);
   const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
+  const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
+  const valuation = createValuation({ skilling, combat, encounters });
   return {
     ...geo,
+    valuation,
     ...tasks,
     skilling,
+    combat,
+    items: items || {},
+    encounters: encounters || [],
+    quests: quests || [],
     optimize: (start, slots, currentPick) => optimize(geo.dist, start, slots, currentPick),
     routeCost: (start, slots, order, pick) => routeCost(geo.dist, start, slots, order, pick),
   };
@@ -29,6 +38,7 @@ export async function loadModel(fetchJson) {
     nodes: nodes.nodes || nodes,
     paths,
     encounters: mobs.encounters || [],
+    mobTypes: mobs.mobTypes || {},
     quests: quests.quests || [],
     items: items.items || items,
     raidTrees,

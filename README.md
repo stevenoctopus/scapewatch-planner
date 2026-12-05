@@ -7,8 +7,12 @@ Current features:
 - **Route optimizer.** Picks the best option in every task-queue row and the order of the rows for the shortest walk. Distances use the game's own path network, so they match the game's numbers exactly.
 - **Locks.** Click an option to lock it. A 📌 keeps a row where it is. Quest and treasure-scroll steps are locked automatically, and kept in step order when the earlier steps are also in your queue.
 - **Paced changes.** Changes are applied one at a time with a short random pause. Each change waits for the game to confirm it.
+- **Value mode** (Queue tab → Pick by: Value). Each option gets a value in hours: the XP it gives, measured in hours of your best current training for that skill, minus the time the task takes. Walking time is added at your movement speed. Slay options use a combat model (hit chance, max hit, attack speed, armour, food, safety) and the best of your loadouts. Processing tasks without enough inputs are valued with Scrap at half XP.
+- **Skill points** (Plan tab). Suggests skill-lever points so the skills with the most hours left come up more often, within your credits. You can lock any lever and apply the suggestions at the same paced speed.
+- **Overnight mode** (Plan tab). Re-plans the queue whenever it changes and keeps skill points on plan, with a short log.
+- **Prediction checks** (Data tab). Records action times, success, XP and kill times in this browser and compares them with the planner's maths.
 
-The full planner (task values, points, unlocks, raids/Fortress timing, overnight mode) is still being built.
+Still to come: activity/location points, rerolls, unlock and raid/Fortress timing, food and potion advice.
 
 ## Install
 
@@ -21,8 +25,8 @@ Tampermonkey checks this repository for new versions and updates the script auto
 ## How it works
 
 - `src/game/connection.js`: reads the game's WebSocket messages and sends the game's normal requests (`task_queue_select`, `task_queue_reorder`).
-- `src/core/`: map distances, task helpers and the optimizer (exact for up to 13 rows). This code has no browser dependencies and is unit-tested.
-- `src/app/`: settings, route planning and applying changes, data export.
+- `src/core/`: map distances, task helpers, the optimizer (exact for up to 13 rows), game rules, skilling and combat models, task valuation and the skill-point planner. This code has no browser dependencies and is unit-tested.
+- `src/app/`: settings, route planning, skill points, overnight mode, telemetry, data export.
 - `src/ui/`: the panel.
 
 Static game data (map, monsters, quests) is fetched live from the game's own `/shared/data/*.json`, so new content needs no update. The panel also shows a notice when the game client is updated.

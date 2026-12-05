@@ -25,7 +25,11 @@ export const CSS = `
 .chip .n{flex:1;min-width:0}
 .chip .n small{display:block;color:#a99a7c}
 .tag{font-size:10px;padding:0 4px;border-radius:3px;background:#5b4720;color:#ffe3a3;white-space:nowrap}
-.tag.q{background:#6b5310}.tag.s{background:#365a6e}.tag.u{background:#7a3b1d}
+.tag.q{background:#6b5310}.tag.s{background:#365a6e}.tag.u{background:#7a3b1d}.tag.v{background:#2f4d2a;color:#cfeec4}
+.tabs{display:flex;gap:4px;margin-bottom:6px}.tab{flex:1;background:#2a251c;border:1px solid #6d5a33;color:#eadfc8;border-radius:4px;padding:3px;cursor:pointer;font:inherit}.tab.on{background:#5b4720;color:#ffe3a3}
+.sec{font-weight:600;margin:8px 0 4px;color:#ffe3a3}.blk{display:block;margin:2px 0}.log{max-height:120px;overflow:auto}
+table.lv{width:100%;border-collapse:collapse}table.lv td,table.lv th{padding:1px 4px;border-bottom:1px solid #3a3122;text-align:left}table.lv .r{text-align:right}table.lv .chg{color:#9fe08f;font-weight:700}
+select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3px;font:inherit}
 .btns{display:flex;gap:6px}
 .btns button{flex:1;cursor:pointer;padding:6px;border-radius:5px;border:1px solid #8a6d2f;background:#3b2f19;color:#f3c55b;font-weight:600}
 .btns button.go{background:#56401a}

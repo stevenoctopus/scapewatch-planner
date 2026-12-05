@@ -69,6 +69,18 @@ export function createConnection(win) {
       case 'scroll_drop': case 'scroll_update': state.scrolls[d.scrollId] = d.scrollData; break;
       case 'scroll_complete': delete state.scrolls[d.scrollId]; break;
       case 'custom_state': state.customState = d; break;
+      case 'bank_update':
+        if (d.bank) state.player.bank = d.bank;
+        if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+        break;
+      case 'collection_unlocked':
+        if (d.count !== undefined) state.player.collectionsCount = d.count;
+        if (d.total !== undefined) state.player.collectionsTotal = d.total;
+        if (d.taskId && d.slotKey) {
+          const c = state.player.collections || (state.player.collections = {});
+          (c[d.taskId] || (c[d.taskId] = {}))[d.slotKey] = true;
+        }
+        break;
       default: return;
     }
     emit(type);

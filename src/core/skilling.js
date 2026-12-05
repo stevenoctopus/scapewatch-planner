@@ -171,5 +171,5 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     };
   }
 
-  return { talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; } };
+  return { talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; }, getActivitiesData: () => activitiesData };
 }

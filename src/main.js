@@ -4,6 +4,8 @@ import { createConnection } from './game/connection.js';
 import { loadModel } from './core/model.js';
 import { loadSettings } from './app/settings.js';
 import { createRoutePlanner } from './app/routePlanner.js';
+import { createLeverPlanner } from './app/leverPlanner.js';
+import { createAutoMode } from './app/autoMode.js';
 import { exportData } from './app/exportData.js';
 import { createPanel } from './ui/panel.js';
 import { openStore } from './app/store.js';
@@ -38,8 +40,10 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
   telemetry.loadCounts();
   const planner = createRoutePlanner({ conn, cfg, getModel, status });
+  const levers = createLeverPlanner({ conn, cfg, getModel, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, getModel, status });
   panel = createPanel({
-    doc, win, conn, cfg, planner, getModel, peekModel: () => model, version: VERSION,
+    doc, win, conn, cfg, planner, levers, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry }),
   });

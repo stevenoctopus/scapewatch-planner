@@ -1,7 +1,8 @@
 // Picks one option per row and an order for the rows that minimises total cost.
 // Exact (dynamic programming over subsets) for up to 13 rows; local search beyond that.
 //
-// slots: [{ allowed: [{ optIndex, node }], pinnedAt: number|null, preds: [slotIndex...] }]
+// slots: [{ allowed: [{ optIndex, node, extra? }], pinnedAt: number|null, preds: [slotIndex...] }]
+//   extra — optional cost of choosing this option (same units as cost(); may be negative for valuable options)
 //   pinnedAt — row must stay at this position; preds — rows that must come before this one.
 // cost(fromNode, toNode) — travel cost between nodes.
 // Returns { cost, order: [slotIndex], pick: { slotIndex: optIndex } } or null if constraints conflict.
@@ -13,7 +14,7 @@ export function routeCost(cost, startNode, slots, order, pick) {
   for (const s of order) {
     const a = slots[s].allowed.find(x => x.optIndex === pick[s]);
     const nd = a ? a.node : null;
-    c += cost(prev, nd);
+    c += cost(prev, nd) + ((a && a.extra) || 0);
     prev = nd;
   }
   return c;
@@ -23,7 +24,7 @@ export function optimize(cost, startNode, slots, currentPick) {
   const n = slots.length;
   if (n === 0) return { cost: 0, order: [], pick: {} };
   const CHANGE_EPS = 0.001; // prefer keeping the current option on exact ties
-  const optCost = (s, a) => (currentPick && currentPick[s] !== a.optIndex ? CHANGE_EPS : 0);
+  const optCost = (s, a) => (a.extra || 0) + (currentPick && currentPick[s] !== a.optIndex ? CHANGE_EPS : 0);
   const predMask = slots.map(s => (s.preds || []).reduce((m, p) => m | (1 << p), 0));
   const pinAt = new Array(n).fill(-1);
   slots.forEach((s, i) => { if (s.pinnedAt != null) pinAt[s.pinnedAt] = i; });

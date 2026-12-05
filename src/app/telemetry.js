@@ -15,7 +15,10 @@ export function createTelemetry({ conn, store, getModel, peekModel }) {
     durN: 0, durAbsErr: 0, durMaxErr: 0, durMisses: [],
     succN: 0, succPred: 0, succActual: 0,
     xpN: 0, xpPred: 0, xpActual: 0,
+    kills: 0, killN: 0, killPredSum: 0, killActualSum: 0, eats: 0, deaths: 0,
   };
+  let fightStart = null; // { t, taskId, loadoutId, xpToggle, predicted }
+  let lastClear = null;
   let pendingPrediction = null; // prediction for the action currently running
   let prevSigs = null;
   let weightsKey = null;
@@ -105,7 +108,37 @@ export function createTelemetry({ conn, store, getModel, peekModel }) {
     store.put('weights', { t: Date.now(), weights: cs.weights }, k).catch(() => {});
   }
 
+  function noteCombatStart(d) {
+    const m = peekModel();
+    const taskId = d.encounterTaskId;
+    let predicted = null;
+    try {
+      if (m && m.combat && taskId) {
+        const f = m.combat.fight(S.player || {}, taskId, { loadoutId: d.loadoutStyle, xpToggle: d.xpToggle });
+        if (f) predicted = f.secPerKill;
+      }
+    } catch (e) { /* ignore */ }
+    fightStart = { t: Date.now(), taskId, predicted };
+    lastClear = Date.now();
+  }
+
+  function noteEncounterClear(d) {
+    const now = Date.now();
+    stats.kills++;
+    if (fightStart && lastClear && fightStart.predicted && (!d.encounterTaskId || d.encounterTaskId === fightStart.taskId)) {
+      const actual = (now - lastClear) / 1000;
+      if (actual > 0.5 && actual < 600) { stats.killN++; stats.killPredSum += fightStart.predicted; stats.killActualSum += actual; }
+      store.add('results', { t: now, kind: 'kill', taskId: fightStart.taskId, seconds: actual, predicted: fightStart.predicted }).catch(() => {});
+    }
+    lastClear = now;
+  }
+
   conn.onMessage((type, d) => {
+    if (type === 'combat_start') noteCombatStart(d);
+    else if (type === 'combat_encounter_clear') noteEncounterClear(d);
+    else if (type === 'combat_eat') { stats.eats++; }
+    else if (type === 'combat_player_died') { stats.deaths++; store.add('results', { t: Date.now(), kind: 'death', taskId: fightStart && fightStart.taskId }).catch(() => {}); }
+    else if (type === 'combat_ended') { fightStart = null; lastClear = null; }
     if (type === 'action') { noteResults(d.results); if (d.start) noteDuration(d.start); }
     else if (type === 'action_start') noteDuration(d);
     else if (type === 'action_result') noteResults([d]);
@@ -132,6 +165,8 @@ export function createTelemetry({ conn, store, getModel, peekModel }) {
       duration: stats.durN ? { n: stats.durN, avgErr: pct(stats.durAbsErr / stats.durN), maxErr: pct(stats.durMaxErr), misses: stats.durMisses } : null,
       success: stats.succN ? { n: stats.succN, predicted: pct(stats.succPred / stats.succN), actual: pct(stats.succActual / stats.succN) } : null,
       xp: stats.xpN ? { n: stats.xpN, predicted: (stats.xpPred / stats.xpN).toFixed(2), actual: (stats.xpActual / stats.xpN).toFixed(2) } : null,
+      kill: stats.killN ? { n: stats.killN, predicted: (stats.killPredSum / stats.killN).toFixed(1), actual: (stats.killActualSum / stats.killN).toFixed(1) } : null,
+      combat: { kills: stats.kills, eats: stats.eats, deaths: stats.deaths },
     };
   }
 

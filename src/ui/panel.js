@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ doc, win, conn, cfg, planner, levers, auto, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -26,10 +26,61 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
   function planHtml(plan) {
     if (!plan) return '';
     if (plan.error) return esc(plan.error);
+    const orderTxt = '<br><span class="help">Planned order: ' + plan.order.map(i => esc(plan.rows[i].opts[plan.pick[i]].name)).join(' → ') + '</span>';
+    if (plan.mode === 'value') {
+      const min = px => (px / plan.speed / 60).toFixed(1) + ' min';
+      const h = v => (v >= 0 ? '+' : '') + v.toFixed(2) + ' h';
+      return 'Walking <b>' + min(plan.walkNow) + '</b> → <b>' + min(plan.walk) + '</b> · task value <b>' + h(plan.valueHoursNow) + '</b> → <b>' + h(plan.valueHours) + '</b>' +
+        '<br><span class="help">Value = hours of your best training each task is worth, minus the hours it takes.</span>' + orderTxt;
+    }
+    const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) — used distance for now.</span><br>' : '';
     const gain = plan.currentCost - plan.cost;
-    return 'Route now <b>' + fmt(plan.currentCost) + '</b> → best <b>' + fmt(plan.cost) + '</b>' +
+    return fb + 'Route now <b>' + fmt(plan.currentCost) + '</b> → best <b>' + fmt(plan.cost) + '</b>' +
       (gain > 0.5 ? ' (−' + fmt(gain) + ')' : gain < -0.5 ? ' (+' + fmt(-gain) + ' to respect your locks)' : '') +
-      '<br><span class="help">Planned order: ' + plan.order.map(i => esc(plan.rows[i].opts[plan.pick[i]].name)).join(' → ') + '</span>';
+      orderTxt;
+  }
+
+  function valueTip(v) {
+    if (v.unsafe) return 'No loadout can do this safely with your current gear and food.';
+    const xp = Object.entries(v.xp || {}).map(([s, x]) => s + ' ' + fmt(x) + ' xp').join(', ');
+    return 'Takes ~' + (v.spend * 60).toFixed(0) + ' min (plus walking). Gives ' + xp + '.' + (v.scrapShare ? '\nNot enough inputs: ' + Math.round(v.scrapShare * 100) + '% done with Scrap at half XP.' : '') + (v.loadout ? '\nBest loadout: ' + v.loadout : '');
+  }
+
+  function planTabHtml(m) {
+    if (!m || !levers) return '<div class="help">Loading…</div>';
+    const sg = levers.suggest(m);
+    let h = '';
+    if (!sg) h += '<div class="help">Waiting for your point settings from the game (arrives a few seconds after login).</div>';
+    else {
+      const rows = Object.keys(sg.current).map(k => {
+        const cur = sg.current[k] || 0, tgt = sg.target[k], hrs = sg.hours[k];
+        const ch = cur !== tgt;
+        return `<tr><td>${esc(k)}</td><td class="r">${isFinite(hrs) ? fmt(hrs) + ' h' : '—'}</td><td class="r">${cur}</td><td class="r ${ch ? 'chg' : ''}">${tgt}</td>
+          <td><input type="checkbox" data-lvlock="${esc(k)}" ${cfg.leverLocks[k] ? 'checked' : ''} title="Keep this lever as it is"></td></tr>`;
+      }).join('');
+      h += `<div class="sec">Skill points <span class="help">(credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
+        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best current rate">Left</th><th class="r">Now</th><th class="r">Plan</th><th title="Lock">🔒</th></tr>${rows}</table>
+        <div class="help">Skills with more hours left get more weight so their tasks come up more. Quests and Luck are left as you set them. Lowering a lever refunds its credits, so changing is free.</div>
+        <div class="btns"><button class="go lv-apply" ${sg.moves.length ? '' : 'disabled'}>${sg.moves.length ? 'Apply ' + sg.moves.length + ' change' + (sg.moves.length === 1 ? '' : 's') : 'Points match the plan'}</button></div>`;
+    }
+    h += `<div class="sec">Overnight mode</div>
+      <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Re-plan the queue automatically when it changes</label>
+      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? 'checked' : ''}>Keep skill points on plan (checks every 30 min)</label>`;
+    const lg = auto ? auto.log() : [];
+    if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join('<br>') + '</div>';
+    h += priorities(m);
+    return h;
+  }
+
+  function priorities(m) {
+    const p = S.player || {}, lv = s => (p.skills && p.skills[s] && p.skills[s].level) || 1;
+    const tips = [];
+    const qa = S.quests && S.quests.active ? Object.keys(S.quests.active).length : 0;
+    if (qa < 5) tips.push('Start more quests (' + qa + '/5 active): quest steps only show up in tasks for quests you have started.');
+    if (lv('slay') >= 10 && lv('slay') < 20) tips.push('Feeble raids open at Slay 10 — worth trying once your safe-kill list (Value mode, slay tags) shows Feeble mobs as safe.');
+    if (lv('slay') >= 20 || lv('delve') >= 20) tips.push('Chaos raids are open (Slay/Delve 20). Their tree points speed up everything — worth a look now.');
+    if (!tips.length) return '';
+    return '<div class="sec">Suggestions</div><div class="help">' + tips.map(esc).join('<br>') + '</div>';
   }
 
   function updateNoticeHtml() {
@@ -46,6 +97,7 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
     if (s.duration) parts.push(`Action time prediction: avg error ${s.duration.avgErr} (max ${s.duration.maxErr}, ${s.duration.n} checked)`);
     if (s.success) parts.push(`Success chance: predicted ${s.success.predicted} · actual ${s.success.actual} (${s.success.n})`);
     if (s.xp) parts.push(`XP per success: predicted ${s.xp.predicted} · actual ${s.xp.actual} (${s.xp.n})`);
+    if (s.kill) parts.push(`Seconds per kill (incl. respawn): predicted ${s.kill.predicted} · actual ${s.kill.actual} (${s.kill.n})`);
     if (!s.duration && conn.state.initialized) parts.push('Prediction checks start with your next skilling action.');
     return '<div class="help data" title="Stored in this browser only. Used to check the planner\'s maths against your game.">' + parts.map(esc).join('<br>') + '</div>';
   }
@@ -68,6 +120,7 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
     else if (!m) rowsHtml = '<div class="help">Loading map data…</div>';
     else {
       const rows = planner.analyse(m);
+      if (cfg.mode === 'value') planner.valueOptions(m, rows);
       const planFor = lastPlan && !lastPlan.error && lastPlan.rows.length === rows.length && lastPlan.rows.every((r, i) => r.sig === rows[i].sig) ? lastPlan : null;
       if (planFor) viewPlan = planFor;
       const headOpt = planner.headOption();
@@ -88,6 +141,7 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
           if (o.quests.length) tags.push(`<span class="tag q" title="${esc(o.quests.map(q => q.questName + ' step ' + (q.step + 1) + '/' + q.total).join('\n') + lockedNote)}">${o.auto && !r.userKey ? '🔒 ' : ''}Quest</span>`);
           if (o.scrolls.length) tags.push(`<span class="tag s" title="${esc(o.scrolls.map(q => 'T' + q.tier + ' Treasure Scroll step ' + (q.step + 1) + '/' + q.total).join('\n') + lockedNote)}">${o.auto && !r.userKey ? '🔒 ' : ''}Scroll</span>`);
           if (o.slay) tags.push('<span class="tag">Slay</span>');
+          if (o.value) tags.push(`<span class="tag v" title="${esc(valueTip(o.value))}">${o.value.hours >= 0 ? '+' : ''}${o.value.hours.toFixed(2)}h</span>`);
           rowsHtml += `<div class="chip ${o.selected ? 'sel' : ''} ${planned ? 'plan' : ''} ${allowedKeys.has(o.key) ? '' : 'off'}" data-sig="${esc(r.sig)}" data-key="${esc(o.key)}" title="Click to lock this option (click again to unlock)">
             <span class="n">${o.selected ? '● ' : ''}${esc(o.name)}<small>${esc(o.nodeName)}</small></span>${tags.join('')}</div>`;
         });
@@ -96,21 +150,28 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
     }
 
     const running = planner.isRunning();
-    b.innerHTML = updateNoticeHtml() + `
+    const tab = cfg.tab || 'queue';
+    const tabs = `<div class="tabs">${[['queue', 'Queue'], ['plan', 'Plan'], ['data', 'Data']].map(([k, n]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${n}</button>`).join('')}</div>`;
+    let body = '';
+    if (tab === 'queue') body = `
       <div class="set">
         <label><input type="checkbox" data-k="allowSlay" ${cfg.allowSlay ? 'checked' : ''}>Allow slay tasks</label>
         <label title="Lock the quest step you are on, plus later steps when every earlier step is also in your queue (kept in step order)"><input type="checkbox" data-k="lockQuests" ${cfg.lockQuests ? 'checked' : ''}>Lock quest steps</label>
+        <label title="Distance: shortest walk. Value: also weighs how much XP / progress each option gives vs. the time it takes.">Pick by <select data-s="mode"><option value="distance" ${cfg.mode !== 'value' ? 'selected' : ''}>Distance</option><option value="value" ${cfg.mode === 'value' ? 'selected' : ''}>Value</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" ${cfg.lockScrolls ? 'checked' : ''}>Lock treasure scrolls</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="${cfg.paceMin}">–<input type="number" step="0.1" min="0" data-n="paceMax" value="${cfg.paceMax}"> s</div>
       </div>` + rowsHtml + `
       <div class="btns"><button class="chk" ${running ? 'disabled' : ''} title="Work out the best route without changing anything">Check</button><button class="go run">${running ? 'Stop' : 'Run'}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
-      <div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div>
       <div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div><div class="plan">${planHtml(viewPlan)}</div>
-      ${dataHtml()}
       <div class="help">● = picked now · green = planned · click an option to 🔒 it · 📌 keeps a row in place · faded = not allowed by your settings</div>`;
+    else if (tab === 'plan') body = planTabHtml(m) + `<div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div>`;
+    else body = dataHtml() + `<div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div><div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div>`;
+    b.innerHTML = updateNoticeHtml() + tabs + body;
+    b.querySelectorAll('[data-tab]').forEach(el => el.addEventListener('click', () => { cfg.tab = el.dataset.tab; cfg.save(); render(true); }));
 
     const rerender = () => { cfg.save(); lastPlan = null; render(); };
     b.querySelectorAll('input[type=checkbox]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.k] = el.checked; rerender(); }));
+    b.querySelectorAll('select[data-s]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.s] = el.value; rerender(); }));
     b.querySelectorAll('input[type=number]').forEach(el => el.addEventListener('change', () => { const v = parseFloat(el.value); if (!isNaN(v) && v >= 0) cfg[el.dataset.n] = v; cfg.save(); }));
     b.querySelectorAll('.chip[data-key]').forEach(el => el.addEventListener('click', () => {
       const { sig, key } = el.dataset;
@@ -123,10 +184,14 @@ export function createPanel({ doc, win, conn, cfg, planner, getModel, peekModel,
       rerender();
     }));
     const go = apply => { planner.execute(apply, setPlan).finally(() => render()); render(); };
-    b.querySelector('.chk').addEventListener('click', () => go(false));
-    b.querySelector('.run').addEventListener('click', () => go(true));
-    b.querySelector('.clr').addEventListener('click', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
-    b.querySelector('.exp').addEventListener('click', () => onExport().catch(e => status(e.message || String(e), true)));
+    const on = (sel, fn) => { const el = b.querySelector(sel); if (el) el.addEventListener('click', fn); };
+    on('.chk', () => go(false));
+    on('.run', () => go(true));
+    on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
+    on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
+    on('.lv-apply', () => { if (m) levers.apply(m).catch(e => status(e.message || String(e), true)).finally(() => render(true)); });
+    b.querySelectorAll('[data-lvlock]').forEach(el => el.addEventListener('change', () => { const k = el.dataset.lvlock; if (el.checked) cfg.leverLocks[k] = true; else delete cfg.leverLocks[k]; rerender(); }));
+    b.querySelectorAll('[data-auto]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.auto] = el.checked; cfg.save(); auto.sync(); render(true); }));
     const ack = b.querySelector('.ack');
     if (ack) ack.addEventListener('click', () => { cfg.lastClientBuild = S.clientBuild; cfg.save(); render(); });
   }

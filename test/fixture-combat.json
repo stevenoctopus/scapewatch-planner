@@ -1,0 +1,31 @@
+{
+ "items": {
+  "dim_hat": {"slot":"head","stabDefense":1,"slashDefense":1,"crushDefense":2,"magicDefense":2,"rangeDefense":1},
+  "dim_missile": {"slot":"ammo","ammoType":"missile","magicStrength":1},
+  "dim_staff": {"slot":"mainhand","magicAttack":16,"magicStrength":14,"rangeAttack":-1,"attackSpeed":3.3,"attackStyle":"magic"},
+  "dim_robe_top": {"slot":"body","stabDefense":3,"slashDefense":3,"crushDefense":4,"magicDefense":5,"rangeDefense":1,"rangeAttack":-1},
+  "dim_gauntlets": {"slot":"hands","magicAttack":4,"slashDefense":1,"crushDefense":1,"magicDefense":1,"magicStrength":4,"stabDefense":1,"rangeDefense":1},
+  "dim_sash": {"slot":"belt","magicDefense":1,"stabDefense":1,"slashDefense":1,"crushDefense":1,"rangeDefense":1},
+  "dim_robe_bottom": {"slot":"legs","stabDefense":2,"slashDefense":2,"crushDefense":3,"magicDefense":4,"rangeDefense":1,"rangeAttack":-1},
+  "shrimp": {"healHP":6}, "perch": {"healHP":12},
+  "mystic_potion_t0": {"tier":0}, "shell_potion_t0": {"tier":0}
+ },
+ "encounters": [
+  {"taskId":"feeble_acid_slime","name":"Feeble Acid Slime","nodeId":"feeble_acid_slime","mobs":[{"mobType":"feeble_acid_slime"}],"rareDrops":[{"itemId":"feeble_gem","oneInChance":500}]},
+  {"taskId":"feeble_golem","name":"Feeble Golem","nodeId":"feeble_golem","mobs":[{"mobType":"feeble_golem"}],"rareDrops":[]}
+ ],
+ "mobTypes": {
+  "feeble_acid_slime":{"slayLevel":1,"life":10,"spirit":1,"strike":1,"heft":1,"sight":1,"draw":1,"focus":1,"surge":1,"dodge":1,"defend":1,"vigor":1,"attackStyle":"slash","attackSpeed":4.5,"slashAttack":5,"stabDefense":1,"slashDefense":3,"crushDefense":2,"magicDefense":3,"rangeDefense":1,"meleeStrength":2,"spiritXPOnKill":3,"slayXPOnKill":4},
+  "feeble_golem":{"slayLevel":23,"life":64,"spirit":22,"strike":19,"heft":19,"sight":1,"draw":1,"focus":1,"surge":1,"dodge":17,"defend":29,"vigor":5,"attackStyle":"crush","attackSpeed":4.5,"crushAttack":47,"stabDefense":40,"slashDefense":38,"crushDefense":1,"magicDefense":2,"rangeDefense":17,"meleeStrength":47,"spiritXPOnKill":23,"slayXPOnKill":25}
+ },
+ "player": {
+  "skills": {"life":{"level":11},"spirit":{"level":3},"focus":{"level":3},"surge":{"level":9},"dodge":{"level":1},"defend":{"level":3},"vigor":{"level":17},"alms":{"level":21},"luck":{"level":4}},
+  "equipmentLoadouts": {"magic_1": {"head":"dim_hat","ammo":"dim_missile","mainhand":"dim_staff","body":"dim_robe_top","hands":"dim_gauntlets","belt":"dim_sash","legs":"dim_robe_bottom"}},
+  "equippedLoadout": "magic_1",
+  "autoLoadouts": {"feeble_acid_slime":{"loadoutStyle":"magic_1","xpToggle":"strength"}},
+  "activePotions": {"magic":[{"potionId":"mystic_potion_t0"}],"defensive":[{"potionId":"shell_potion_t0"}]},
+  "combatPotionUse": {"combat":true},
+  "bank": [{"itemId":"dim_missile","qty":1309},{"itemId":"shrimp","qty":318},{"itemId":"perch","qty":72}],
+  "spiritPoints": 3, "pets": {}, "capes": {}, "unlocks": {}, "raidTrees": {}, "collectionsCount": 73, "collectionsTotal": 2368
+ }
+}
