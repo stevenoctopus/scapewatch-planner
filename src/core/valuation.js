@@ -147,6 +147,12 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
           if (used > 0) add('Inputs used (' + Math.round(used) + ' ' + input + ')', -used * E.value(input));
         }
       }
+      // Plunder: each failed action hits you for tier+1 HP, which auto-eat pays back with food.
+      if (E && t.skill === 'plunder' && combat) {
+        const food = combat.foods(p)[0];
+        const dmg = r.actions * (1 - r.success) * ((t.tier || 0) + 1);
+        if (food && dmg > 0) add('Food eaten (~' + Math.round(dmg / food.heal) + ' ' + food.itemId + ')', -(dmg / food.heal) * (1 - saver(p, 'food')) * E.value(food.itemId));
+      }
       // Pet chance (xp / 10M per action) — a pet adds XP in that skill for the rest of the way.
       const pet = p.pets && p.pets[t.skill];
       if (!(pet && pet.normal >= 1) && o.hoursLeft && o.hoursLeft[t.skill]) add('Pet chance', (r.xp / 1e7) * 0.0025 * o.hoursLeft[t.skill]);

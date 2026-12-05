@@ -6,15 +6,23 @@
 
 const KEY = 'swPlanner.knowledge.v1';
 
-// Gold comes from Plunder and Bard actions (and monster drops / quests), not from finishing tasks: your 4,098 gold
-// after 104 tasks is about quest rewards (1,200) plus ~13 Plunder/Bard tasks and 204 kills.
-// Starting estimate per action: ~0.7× the game's raw item value for the tier (≈2 gold at tier 0), Bard ×0.66 for the
-// share of its rolls that are gold. Doubled for lucky tasks. Scaled to what finished tasks really paid once measured.
-export const GOLD_PER_ACTION_EST = { plunder: 0.7, bard: 0.7 * 195 / 297 };
+// Gold comes from Plunder and Bard actions (and monster drops / quests), not from finishing tasks.
+// Plunder, from the game's changelog (v0.7.7 ×5, then v0.7.12 halved): common gold per successful action
+// Tier 0 (Highwaymen) 2.5–12.5, Tier 10 (Syndicate Bosses) 77.5–212.5; rare jackpots 250 (T0) to 4,000 (T10).
+// Tiers in between are interpolated geometrically. Jackpot chance isn't published (estimate 1 in 200).
+// Bard rolls gold 195 of 297 times; its amounts aren't published, so the Plunder table is used for those rolls.
+// All of this is scaled to the gold you actually receive once measured.
+export const PLUNDER_GOLD = { t0: 7.5, t10: 145, jackpotT0: 250, jackpotT10: 4000, jackpotOneIn: 200 };
+const geo = (a, b, t) => a * Math.pow(b / a, Math.max(0, Math.min(10, t)) / 10);
+export function goldPerSuccess(skill, tier = 0) {
+  if (skill !== 'plunder' && skill !== 'bard') return 0;
+  const g = geo(PLUNDER_GOLD.t0, PLUNDER_GOLD.t10, tier) + geo(PLUNDER_GOLD.jackpotT0, PLUNDER_GOLD.jackpotT10, tier) / PLUNDER_GOLD.jackpotOneIn;
+  return skill === 'bard' ? g * 195 / 297 : g;
+}
+export const GOLD_PER_ACTION_EST = { plunder: 1, bard: 195 / 297 };
 export function estimateTaskGold(t) {
   if (!t || !GOLD_PER_ACTION_EST[t.skill]) return 0;
-  const tier = t.tier || 0;
-  return (t.quantity || 0) * Math.round(3 * Math.pow(1.8, tier)) * GOLD_PER_ACTION_EST[t.skill] * (t.lucky ? 2 : 1);
+  return (t.quantity || 0) * goldPerSuccess(t.skill, t.tier || 0) * (t.lucky ? 2 : 1);
 }
 
 export function createKnowledge({ win, conn }) {

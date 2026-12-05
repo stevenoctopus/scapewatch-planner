@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.9.4
+// @version      0.9.5
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -307,7 +307,7 @@
   }
 
   // src/core/tasks.js
-  function createTaskModel(geo, encounters, questsData) {
+  function createTaskModel(geo2, encounters, questsData) {
     const encById = {};
     for (const e of encounters || []) encById[e.taskId] = e;
     const quests = questsData || [];
@@ -330,7 +330,7 @@
       const out = [];
       if (!questState || !questState.active) return out;
       const node = nodeOfOption(opt);
-      const bank = node ? geo.nearestBank(node) : null;
+      const bank = node ? geo2.nearestBank(node) : null;
       const mobId = opt.kind === "slay" ? opt.task.taskId : null;
       for (const qid in questState.active) {
         const q = quests.find((x) => x.id === qid);
@@ -349,7 +349,7 @@
       const out = [];
       const node = nodeOfOption(opt);
       if (!node || !scrolls) return out;
-      const bank = geo.nearestBank(node);
+      const bank = geo2.nearestBank(node);
       for (const id in scrolls) {
         const sc = scrolls[id];
         const steps = sc && sc.steps || [];
@@ -1285,6 +1285,11 @@
             if (used > 0) add("Inputs used (" + Math.round(used) + " " + input + ")", -used * E.value(input));
           }
         }
+        if (E && t.skill === "plunder" && combat) {
+          const food = combat.foods(p)[0];
+          const dmg = r.actions * (1 - r.success) * ((t.tier || 0) + 1);
+          if (food && dmg > 0) add("Food eaten (~" + Math.round(dmg / food.heal) + " " + food.itemId + ")", -(dmg / food.heal) * (1 - saver(p, "food")) * E.value(food.itemId));
+        }
         const pet = p.pets && p.pets[t.skill];
         if (!(pet && pet.normal >= 1) && o.hoursLeft && o.hoursLeft[t.skill]) add("Pet chance", r.xp / 1e7 * 25e-4 * o.hoursLeft[t.skill]);
         if (o.hoursLeft && o.hoursLeft[t.skill]) add("Tool drop chance (estimate)", r.xp / 1e6 * 0.01 * o.hoursLeft[t.skill]);
@@ -1484,14 +1489,14 @@
 
   // src/core/model.js
   function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable }) {
-    const geo = createGeo(nodes, paths);
-    const tasks = createTaskModel(geo, encounters, quests);
-    const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
+    const geo2 = createGeo(nodes, paths);
+    const tasks = createTaskModel(geo2, encounters, quests);
+    const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo2.nodesById, activitiesData: activitiesData || null });
     const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
     const valuation = createValuation({ skilling, combat, encounters, xpTable });
     const economy = createEconomy({ items: items || {}, skilling });
     return {
-      ...geo,
+      ...geo2,
       valuation,
       economy,
       xpTable: xpTable || null,
@@ -1501,8 +1506,8 @@
       items: items || {},
       encounters: encounters || [],
       quests: quests || [],
-      optimize: (start2, slots, currentPick) => optimize(geo.dist, start2, slots, currentPick),
-      routeCost: (start2, slots, order, pick) => routeCost(geo.dist, start2, slots, order, pick)
+      optimize: (start2, slots, currentPick) => optimize(geo2.dist, start2, slots, currentPick),
+      routeCost: (start2, slots, order, pick) => routeCost(geo2.dist, start2, slots, order, pick)
     };
   }
   async function loadModel(fetchJson) {
@@ -1590,11 +1595,17 @@
 
   // src/app/knowledge.js
   var KEY2 = "swPlanner.knowledge.v1";
-  var GOLD_PER_ACTION_EST = { plunder: 0.7, bard: 0.7 * 195 / 297 };
+  var PLUNDER_GOLD = { t0: 7.5, t10: 145, jackpotT0: 250, jackpotT10: 4e3, jackpotOneIn: 200 };
+  var geo = (a, b, t) => a * Math.pow(b / a, Math.max(0, Math.min(10, t)) / 10);
+  function goldPerSuccess(skill, tier = 0) {
+    if (skill !== "plunder" && skill !== "bard") return 0;
+    const g = geo(PLUNDER_GOLD.t0, PLUNDER_GOLD.t10, tier) + geo(PLUNDER_GOLD.jackpotT0, PLUNDER_GOLD.jackpotT10, tier) / PLUNDER_GOLD.jackpotOneIn;
+    return skill === "bard" ? g * 195 / 297 : g;
+  }
+  var GOLD_PER_ACTION_EST = { plunder: 1, bard: 195 / 297 };
   function estimateTaskGold(t) {
     if (!t || !GOLD_PER_ACTION_EST[t.skill]) return 0;
-    const tier = t.tier || 0;
-    return (t.quantity || 0) * Math.round(3 * Math.pow(1.8, tier)) * GOLD_PER_ACTION_EST[t.skill] * (t.lucky ? 2 : 1);
+    return (t.quantity || 0) * goldPerSuccess(t.skill, t.tier || 0) * (t.lucky ? 2 : 1);
   }
   function createKnowledge({ win, conn }) {
     let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
@@ -3170,7 +3181,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.9.4" : "dev";
+  var VERSION = true ? "0.9.5" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
