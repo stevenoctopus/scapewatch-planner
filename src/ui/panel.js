@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, auto, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -136,6 +136,12 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     }
     const rp = planner.rerollPolicy ? lazy('reroll', () => planner.rerollPolicy(m)) : null;
     if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? ' (best option under ' + rp.threshold.toFixed(2) + ' h per task-hour; typical ' + rp.mean.toFixed(2) + '). A credit is worth ~' + (rp.creditHours || 0).toFixed(3) + ' h.' : ' — it needs about 30 rows of history in Value mode first (' + rp.samples + ' so far).'}</div>`;
+    const al = alms ? lazy('alms', () => alms.advise(m), 15000) : null;
+    if (al) {
+      h += `<div class="sec">Alms</div><div class="help">Donate spare gold as soon as you have it: Alms levels unlock perks, and Alms rises alongside everything else. Keeping ${fmt(al.reserve)} gold back (death cost ${fmt(al.death)}${al.barter ? ', Barter tasks in your queue ' + fmt(al.barter) : ''}). You have ${fmt(al.bankGold)} in the bank → <b>donate ${fmt(al.donate)}</b> (Alms ${al.levelNow} → ${al.levelAfter}).${al.next ? ' Next perk at Alms ' + al.next[0] + ': ' + esc(al.next[1]) + ' (' + fmt(al.goldToNext) + ' gold).' : ''}${al.claim.length ? ' Alms Path rewards to claim: levels ' + al.claim.join(', ') + '.' : ''}</div>`;
+      const nA = (al.donate >= (cfg.almsMinDonation || 100) ? 1 : 0) + (al.claim.length ? 1 : 0);
+      h += `<div class="btns"><button class="go al-apply" ${nA ? '' : 'disabled'}>${nA ? 'Donate / claim' : 'Nothing to donate yet'}</button></div>`;
+    }
     const qa = questMgr ? lazy('quests', () => questMgr.advise(m)) : null;
     if (qa) {
       h += `<div class="sec">Quests <span class="help">(${qa.activeCount}/5 active)</span></div><div class="help">Quests are ranked by their rewards (XP at your best rates, items, unlocks, reroll credits) per step, since each step takes a task. ${qa.claim.length ? '<b>Ready to claim:</b> ' + qa.claim.map(c => esc(c.name)).join(', ') + '. ' : ''}${qa.start.length ? '<b>Start next:</b> ' + qa.start.map(c => esc(c.name) + ' (' + c.steps + ' steps, ' + c.hours.toFixed(1) + ' h' + (c.unlocks.length ? ', unlocks ' + esc(c.unlocks.join(', ')) : '') + ')').join('; ') + '.' : qa.activeCount >= 5 ? 'All 5 slots are in use.' : 'No other quests you can start yet.'}</div>`;
@@ -199,6 +205,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     }
     h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Re-plan the queue automatically when it changes</label>
+      <label class="blk"><input type="checkbox" data-auto="autoAlms" ${cfg.autoAlms ? 'checked' : ''}>Donate spare gold to Alms and claim Alms Path rewards</label>
       <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? 'checked' : ''}>Claim finished quests and start the best new ones</label>
       <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? 'checked' : ''}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
     const lg = auto ? auto.log() : [];
@@ -338,6 +345,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     on('.run', () => go(true));
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
+    on('.al-apply', () => { if (m) alms.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.pot-apply', () => { if (m) supplies.applyPotions(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });

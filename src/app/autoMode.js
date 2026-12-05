@@ -1,7 +1,7 @@
 // Overnight mode: re-plans the queue whenever it changes (new row, task finished) and keeps skill points on plan.
 // Everything goes through the same paced Run as the button; a short log is kept for when you come back.
 
-export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status }) {
+export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
@@ -23,6 +23,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear
         }
       }
       if (cfg.autoQuests && questMgr && !planner.isRunning()) { const n = await questMgr.apply(m); if (n) note('Quests: ' + n + ' claimed/started'); }
+      if (cfg.autoAlms && alms && !planner.isRunning()) { const n = await alms.apply(m); if (n) note('Alms: donated / claimed'); }
       if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1000 && !levers.isBusy()) {
         const sg = levers.suggest(m);
         if (sg && (sg.moves.length || sg.innerMoves.length)) { await levers.apply(m); note('Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' own-point changes' : '')); }
@@ -36,7 +37,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear
   }
 
   function sync() {
-    const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests;
+    const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests || cfg.autoAlms;
     if (on && !timer) { timer = win.setInterval(tick, 20000); note('Auto mode on'); tick(); }
     if (!on && timer) { win.clearInterval(timer); timer = null; note('Auto mode off'); }
   }

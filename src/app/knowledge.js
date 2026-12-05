@@ -29,8 +29,12 @@ export function createKnowledge({ win, conn }) {
   let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
   try { Object.assign(k, JSON.parse(win.localStorage.getItem(KEY) || '{}')); } catch (e) { /* fresh */ }
   if (!k.taskGold) k.taskGold = { n: 0, actual: 0, est: 0, tasks: [] };
+  // v2 gold tracking (net change + known spending); older numbers double-counted gold moving between bag and bank
+  if (!k.goldV2) { k.gold = { hours: 0, gained: 0 }; k.goldV2 = true; }
+  if (!k.kills) k.kills = {}; // taskId → { n, secs, eats }
   let dirty = false, lastT = null, lastGold = null, current = null;
   let taskTrack = null; // { key, task, goldStart, gained }
+  let spent = 0, lastClear = null, fightTask = null;
   const save = () => { if (!dirty) return; dirty = false; try { win.localStorage.setItem(KEY, JSON.stringify(k)); } catch (e) { /* ignore */ } };
   win.setInterval(save, 15000);
 
@@ -90,7 +94,10 @@ export function createKnowledge({ win, conn }) {
     }
     lastT = now;
     const g = goldNow();
-    if (lastGold != null && g > lastGold) { k.gold.gained += g - lastGold; dirty = true; if (taskTrack) taskTrack.gained += g - lastGold; }
+    // Income = net change in gold (bag + bank) plus gold you spent (Barter, donations); moving gold between bag and
+    // bank nets out.
+    if (lastGold != null && g !== lastGold) { const inc = g - lastGold + spent; spent = 0; if (inc > 0) { k.gold.gained += inc; if (taskTrack) taskTrack.gained += inc; } dirty = true; }
+    else if (lastGold != null) spent = 0;
     lastGold = g;
   }
 
@@ -114,12 +121,20 @@ export function createKnowledge({ win, conn }) {
         if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
         if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
         if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;
-        if (r.goldConsumed) y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed;
+        if (r.goldConsumed) { y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed; spent += r.goldConsumed; }
         dirty = true;
       }
     }
-    if (type === 'combat_encounter_clear') { k.combat.kills++; dirty = true; }
-    if (type === 'combat_eat') { k.combat.eats++; dirty = true; }
+    if (type === 'alms_donate_result' || type === 'alms_donated') { const a = (d && (d.amount || d.goldSpent)) || 0; spent += a; }
+    if (type === 'combat_start') { fightTask = (d && d.encounterTaskId) || null; lastClear = Date.now(); }
+    if (type === 'combat_ended') { fightTask = null; lastClear = null; }
+    if (type === 'combat_encounter_clear') {
+      k.combat.kills++; dirty = true;
+      const now = Date.now(), id = (d && d.encounterTaskId) || fightTask;
+      if (id && lastClear) { const s2 = (now - lastClear) / 1000; if (s2 > 0.5 && s2 < 600) { const e = k.kills[id] || (k.kills[id] = { n: 0, secs: 0, eats: 0 }); e.n++; e.secs += s2; } }
+      lastClear = now;
+    }
+    if (type === 'combat_eat') { k.combat.eats++; dirty = true; const id = fightTask; if (id && k.kills[id]) k.kills[id].eats++; }
     if (type === 'game_init') { lastT = null; lastGold = null; }
     if (type === 'action' || type === 'state_update' || type === 'bank_update' || type === 'combat_encounter_clear') tick();
     if (type === 'action' || type === 'state_update' || type === 'game_init') trackTask();
@@ -146,6 +161,7 @@ export function createKnowledge({ win, conn }) {
       const keys = Object.keys(r.seen); if (keys.length > 600) for (const x of keys.slice(0, 300)) delete r.seen[x];
       dirty = true;
     },
+    killStats: () => k.kills || {},
     rowRates: () => ((k.rows && k.rows.list) || []).slice(),
     reset: () => { k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
   };

@@ -232,11 +232,12 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     addXp(secondary, Math.round(C.COMBAT_XP_SECONDARY_MULTIPLIER * mobHP));
     addXp('spirit', mob.spiritXPOnKill || 0);
     addXp('slay', mob.slayXPOnKill || 0);
-    const secPerKill = ttk + respawn;
+    const secPerKill = (ttk + respawn) * killFactor;
     // Food: damage beyond passive regen must be eaten back (auto-eat keeps HP above the threshold).
     const food = foods(p);
     const avgHeal = food.length ? food[0].heal : 0;
-    const foodPerKill = avgHeal > 0 ? Math.max(0, dmgPerKill - secPerKill * 1 /* passive 1 HP/s regen, approx */) / avgHeal : 0;
+    // No passive healing during fights (your recorded fights: ~0.5 food eaten per kill on Feeble slimes).
+    const foodPerKill = avgHeal > 0 ? dmgPerKill / avgHeal : 0;
     const totalFood = food.reduce((s, f) => s + f.qty, 0);
     // Danger: can the mob take the player from full HP to 0 within one kill even with eating every 5s?
     const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
@@ -260,6 +261,10 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   const fightKey = p => JSON.stringify([Object.entries(p.skills || {}).map(([k, v]) => v.level), p.equipmentLoadouts, p.activePotions && Object.keys(p.activePotions).map(k => (p.activePotions[k] || []).map(x => x && x.potionId)),
     p.combatPotionUse, p.disabledFoods, (p.bank || []).filter(b => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map(b => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]), p.spiritPoints > 0, p.collectionsCount, p.raidTrees]);
   let cacheKey = null, cacheAt = 0;
+  // Measured kill times run a little longer than the maths (time between kills in your recorded fights); the app
+  // sets this factor from them.
+  let killFactor = 1;
+  function setKillFactor(f) { if (isFinite(f) && f > 0.7 && f < 1.5 && Math.abs(f - killFactor) > 0.005) { killFactor = f; fightCache.clear(); } }
   function bestFight(p, taskId, weightOf) {
     const now = Date.now();
     if (!weightOf) {
@@ -292,5 +297,5 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return best;
   }
 
-  return { fight, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
+  return { setKillFactor, getKillFactor: () => killFactor, fight, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
 }

@@ -24,6 +24,7 @@ Current features:
 - **Crafting & gem upgrades** (Plan tab). Reads the game's 733 equipment recipes (new gear and Feeble→Dire→… gem upgrades) and suggests crafts where faster combat training for the rest of the way, crafting XP and a new log item are worth more than the materials (gems count at the combat XP you'd get from using them).
 - **Potion plan**. From the game's finishing recipes, picks the potion tier per combat style and for defence with the best net value (faster training minus making cost), makes enough for all remaining combat (finishing and drinking them), and raises the value of their materials.
 - **Finishing estimate**. Hours to get everything to 99 plus the collection log, now vs with the whole plan (points, gear goals, potions).
+- **Alms** (Plan tab). Donates spare gold as soon as you have it (keeping a reserve for the death cost and Barter tasks in your queue), shows the next Alms perk, and claims Alms Path rewards.
 
 Still to come: the Fortress (skilling raid) and Chaos raids are estimated, not modelled wave by wave.
 

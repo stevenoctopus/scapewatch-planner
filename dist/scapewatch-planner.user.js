@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.19.2
+// @version      0.20.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1098,14 +1098,10 @@
       addXp(secondary, Math.round(C.COMBAT_XP_SECONDARY_MULTIPLIER * mobHP));
       addXp("spirit", mob.spiritXPOnKill || 0);
       addXp("slay", mob.slayXPOnKill || 0);
-      const secPerKill = ttk + respawn;
+      const secPerKill = (ttk + respawn) * killFactor;
       const food = foods(p);
       const avgHeal = food.length ? food[0].heal : 0;
-      const foodPerKill = avgHeal > 0 ? Math.max(
-        0,
-        dmgPerKill - secPerKill * 1
-        /* passive 1 HP/s regen, approx */
-      ) / avgHeal : 0;
+      const foodPerKill = avgHeal > 0 ? dmgPerKill / avgHeal : 0;
       const totalFood = food.reduce((s, f) => s + f.qty, 0);
       const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
       const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
@@ -1150,6 +1146,13 @@
       p.raidTrees
     ]);
     let cacheKey = null, cacheAt = 0;
+    let killFactor = 1;
+    function setKillFactor(f) {
+      if (isFinite(f) && f > 0.7 && f < 1.5 && Math.abs(f - killFactor) > 5e-3) {
+        killFactor = f;
+        fightCache.clear();
+      }
+    }
     function bestFight(p, taskId, weightOf) {
       const now = Date.now();
       if (!weightOf) {
@@ -1187,7 +1190,7 @@
       }
       return best;
     }
-    return { fight, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
+    return { setKillFactor, getKillFactor: () => killFactor, fight, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
   }
 
   // src/core/valuation.js
@@ -1714,6 +1717,9 @@
     autoRun: false,
     autoLevers: false,
     autoQuests: false,
+    autoAlms: false,
+    almsMinDonation: 100,
+    almsExtraReserve: 0,
     lastLeverApply: 0,
     tab: "queue",
     paceMin: 0.4,
@@ -1769,8 +1775,14 @@
     } catch (e) {
     }
     if (!k.taskGold) k.taskGold = { n: 0, actual: 0, est: 0, tasks: [] };
+    if (!k.goldV2) {
+      k.gold = { hours: 0, gained: 0 };
+      k.goldV2 = true;
+    }
+    if (!k.kills) k.kills = {};
     let dirty = false, lastT = null, lastGold = null, current = null;
     let taskTrack = null;
+    let spent = 0, lastClear = null, fightTask = null;
     const save = () => {
       if (!dirty) return;
       dirty = false;
@@ -1849,11 +1861,15 @@
       }
       lastT = now;
       const g = goldNow();
-      if (lastGold != null && g > lastGold) {
-        k.gold.gained += g - lastGold;
+      if (lastGold != null && g !== lastGold) {
+        const inc = g - lastGold + spent;
+        spent = 0;
+        if (inc > 0) {
+          k.gold.gained += inc;
+          if (taskTrack) taskTrack.gained += inc;
+        }
         dirty = true;
-        if (taskTrack) taskTrack.gained += g - lastGold;
-      }
+      } else if (lastGold != null) spent = 0;
       lastGold = g;
     }
     function goldScale() {
@@ -1874,17 +1890,44 @@
           if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
           if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
           if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;
-          if (r.goldConsumed) y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed;
+          if (r.goldConsumed) {
+            y.goldConsumed = (y.goldConsumed || 0) + r.goldConsumed;
+            spent += r.goldConsumed;
+          }
           dirty = true;
         }
+      }
+      if (type === "alms_donate_result" || type === "alms_donated") {
+        const a = d && (d.amount || d.goldSpent) || 0;
+        spent += a;
+      }
+      if (type === "combat_start") {
+        fightTask = d && d.encounterTaskId || null;
+        lastClear = Date.now();
+      }
+      if (type === "combat_ended") {
+        fightTask = null;
+        lastClear = null;
       }
       if (type === "combat_encounter_clear") {
         k.combat.kills++;
         dirty = true;
+        const now = Date.now(), id = d && d.encounterTaskId || fightTask;
+        if (id && lastClear) {
+          const s2 = (now - lastClear) / 1e3;
+          if (s2 > 0.5 && s2 < 600) {
+            const e = k.kills[id] || (k.kills[id] = { n: 0, secs: 0, eats: 0 });
+            e.n++;
+            e.secs += s2;
+          }
+        }
+        lastClear = now;
       }
       if (type === "combat_eat") {
         k.combat.eats++;
         dirty = true;
+        const id = fightTask;
+        if (id && k.kills[id]) k.kills[id].eats++;
       }
       if (type === "game_init") {
         lastT = null;
@@ -1918,6 +1961,7 @@
         if (keys.length > 600) for (const x of keys.slice(0, 300)) delete r.seen[x];
         dirty = true;
       },
+      killStats: () => k.kills || {},
       rowRates: () => (k.rows && k.rows.list || []).slice(),
       reset: () => {
         k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } };
@@ -2969,7 +3013,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false;
     const note = (msg) => {
@@ -2996,6 +3040,10 @@
         if (cfg.autoQuests && questMgr && !planner.isRunning()) {
           const n = await questMgr.apply(m);
           if (n) note("Quests: " + n + " claimed/started");
+        }
+        if (cfg.autoAlms && alms && !planner.isRunning()) {
+          const n = await alms.apply(m);
+          if (n) note("Alms: donated / claimed");
         }
         if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1e3 && !levers.isBusy()) {
           const sg = levers.suggest(m);
@@ -3029,7 +3077,7 @@
       }
     }
     function sync() {
-      const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests;
+      const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests || cfg.autoAlms;
       if (on && !timer) {
         timer = win.setInterval(tick, 2e4);
         note("Auto mode on");
@@ -3902,6 +3950,83 @@
     return { advise, apply };
   }
 
+  // src/app/alms.js
+  var PERKS = [
+    [10, "Food Saver +2%, Missile Saver +5%"],
+    [15, "Whetstone blueprint 1, Arrow Saver +5%"],
+    [20, "Potion efficiency +20%, Missile Saver +5%"],
+    [25, "+5% XP (with Luck 25), quest XP +25%"],
+    [35, "Food Saver +2%, blueprint 2"],
+    [40, "Potion efficiency +20%, Arrow Saver +5%"],
+    [45, "Food/Missile Saver"],
+    [50, "+XP tier (with Luck 50), quest XP +25%"],
+    [55, "Food Saver, blueprint 3"],
+    [65, "Potion efficiency, Arrow Saver"],
+    [70, "Blueprint 4, Missile Saver"],
+    [75, "+XP tier (with Luck 75), quest XP +25%"],
+    [80, "Food/Arrow Saver"],
+    [85, "Blueprint 5, Missile Saver"],
+    [95, "Potion efficiency"],
+    [100, "quest XP +25%"]
+  ];
+  function createAlms({ conn, cfg, planner, knowledge, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    function advise(m) {
+      const p = S.player;
+      if (!p || !p.skills || !m.xpTable) return null;
+      const bankGold = (p.bank || []).filter((b) => b && b.itemId === "gold").reduce((a, b) => a + (b.qty || 0), 0);
+      const totalLevel = Object.values(p.skills).reduce((a, s) => a + (s.level || 1), 0);
+      const death = 10 * totalLevel;
+      let barter = 0;
+      for (const sl of S.taskQueue || []) for (const o of sl && sl.options || []) {
+        const t = o && o.task;
+        if (!t || t.skill !== "barter") continue;
+        const y = knowledge && knowledge.yieldOf("barter", t.activityId);
+        const gpa = y && y.n >= 10 && y.goldConsumed ? y.goldConsumed / y.n : Math.round(3 * Math.pow(1.8, t.tier || 0));
+        barter = Math.max(barter, gpa * (t.quantity || 0) * 1.3);
+      }
+      const reserve = Math.ceil(death + barter + (cfg.almsExtraReserve || 0));
+      const donate = Math.max(0, bankGold - reserve);
+      const alms = p.skills.alms || { xp: 0, level: 1 };
+      const ctx = planner.valueContext(m);
+      const bonus = ctx ? 0 : 0;
+      const mult = 1 + (m.skilling.xpBonus(p, "alms") || 0) + bonus;
+      const xpAfter = (alms.xp || 0) + donate * mult;
+      let lvlAfter = alms.level || 1;
+      while (m.xpTable.xpForLevel[lvlAfter + 1] != null && xpAfter >= m.xpTable.xpForLevel[lvlAfter + 1]) lvlAfter++;
+      const next = PERKS.find(([l]) => l > (alms.level || 1));
+      const goldToNext = next ? Math.max(0, Math.ceil((m.xpTable.xpForLevel[next[0]] - (alms.xp || 0)) / mult)) : 0;
+      const claimed = p.collections && p.collections.alms_rewards || {};
+      const claim = [];
+      for (let l = 5; l <= Math.min(lvlAfter, 120); l += 5) if (!claimed["lv" + l]) claim.push(l);
+      return { bankGold, reserve, death, barter: Math.round(barter), donate, levelNow: alms.level || 1, levelAfter: lvlAfter, next, goldToNext, claim, mult };
+    }
+    async function apply(m) {
+      const a = advise(m);
+      if (!a) return 0;
+      let n = 0;
+      if (a.donate >= (cfg.almsMinDonation || 100)) {
+        await pace();
+        status("Donating " + a.donate.toLocaleString() + " gold to Alms\u2026");
+        conn.send("alms_donate", { amount: a.donate });
+        n++;
+        await sleep(1200);
+      }
+      const after = advise(m) || a;
+      const levels = after.claim.filter((l) => l <= (S.player.skills.alms && S.player.skills.alms.level || 1));
+      if (levels.length) {
+        await pace();
+        status("Claiming Alms Path rewards (levels " + levels.join(", ") + ")\u2026");
+        conn.send("alms_claim", { levels });
+        n++;
+      }
+      return n;
+    }
+    return { advise, apply };
+  }
+
   // src/app/exportData.js
   var PRIVATE_KEYS = /token|email|password|session|auth|ip$|^ip|friends|muted|blocked|otherPlayers|chat|clan(Members|Chat)|steamId|discord/i;
   function scrub(v, depth) {
@@ -3987,7 +4112,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, auto, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -4133,6 +4258,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const rp = planner.rerollPolicy ? lazy("reroll", () => planner.rerollPolicy(m)) : null;
       if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
+      const al = alms ? lazy("alms", () => alms.advise(m), 15e3) : null;
+      if (al) {
+        h += `<div class="sec">Alms</div><div class="help">Donate spare gold as soon as you have it: Alms levels unlock perks, and Alms rises alongside everything else. Keeping ${fmt(al.reserve)} gold back (death cost ${fmt(al.death)}${al.barter ? ", Barter tasks in your queue " + fmt(al.barter) : ""}). You have ${fmt(al.bankGold)} in the bank \u2192 <b>donate ${fmt(al.donate)}</b> (Alms ${al.levelNow} \u2192 ${al.levelAfter}).${al.next ? " Next perk at Alms " + al.next[0] + ": " + esc(al.next[1]) + " (" + fmt(al.goldToNext) + " gold)." : ""}${al.claim.length ? " Alms Path rewards to claim: levels " + al.claim.join(", ") + "." : ""}</div>`;
+        const nA = (al.donate >= (cfg.almsMinDonation || 100) ? 1 : 0) + (al.claim.length ? 1 : 0);
+        h += `<div class="btns"><button class="go al-apply" ${nA ? "" : "disabled"}>${nA ? "Donate / claim" : "Nothing to donate yet"}</button></div>`;
+      }
       const qa = questMgr ? lazy("quests", () => questMgr.advise(m)) : null;
       if (qa) {
         h += `<div class="sec">Quests <span class="help">(${qa.activeCount}/5 active)</span></div><div class="help">Quests are ranked by their rewards (XP at your best rates, items, unlocks, reroll credits) per step, since each step takes a task. ${qa.claim.length ? "<b>Ready to claim:</b> " + qa.claim.map((c) => esc(c.name)).join(", ") + ". " : ""}${qa.start.length ? "<b>Start next:</b> " + qa.start.map((c) => esc(c.name) + " (" + c.steps + " steps, " + c.hours.toFixed(1) + " h" + (c.unlocks.length ? ", unlocks " + esc(c.unlocks.join(", ")) : "") + ")").join("; ") + "." : qa.activeCount >= 5 ? "All 5 slots are in use." : "No other quests you can start yet."}</div>`;
@@ -4196,6 +4327,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
+      <label class="blk"><input type="checkbox" data-auto="autoAlms" ${cfg.autoAlms ? "checked" : ""}>Donate spare gold to Alms and claim Alms Path rewards</label>
       <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? "checked" : ""}>Claim finished quests and start the best new ones</label>
       <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
       const lg = auto ? auto.log() : [];
@@ -4367,6 +4499,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rerender();
       });
       on(".exp", () => onExport().catch((e) => status(e.message || String(e), true)));
+      on(".al-apply", () => {
+        if (m) alms.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
+      });
       on(".pot-apply", () => {
         if (m) supplies.applyPotions(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
@@ -4699,7 +4834,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.19.2" : "dev";
+  var VERSION = true ? "0.20.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -4738,7 +4873,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     craftingRef = crafting;
     planner.setCraftCost((id) => model ? crafting.craftCost(model, id) : 0);
     const talents = createTalentApp({ conn, cfg, levers, gear, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status });
+    const alms = createAlms({ conn, cfg, planner, knowledge, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status });
     panel = createPanel({
       doc,
       win,
@@ -4751,6 +4887,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       questMgr,
       crafting,
       talents,
+      alms,
       auto,
       getModel,
       peekModel: () => model,
@@ -4785,6 +4922,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } catch (e) {
       }
     }, 6e4);
+    win.setInterval(() => {
+      if (!model || !conn.state.initialized || !conn.state.player.skills) return;
+      const ks = knowledge.killStats();
+      let a = 0, b = 0;
+      const f0 = model.combat.getKillFactor();
+      for (const [id, e] of Object.entries(ks)) {
+        if (e.n < 20 || !model.combat.encById[id]) continue;
+        const f = model.combat.bestFight(conn.state.player, id);
+        if (!f) continue;
+        a += e.secs;
+        b += e.n * f.secPerKill / f0;
+      }
+      if (b > 0) model.combat.setKillFactor(a / b);
+    }, 12e4);
     win.setInterval(() => {
       if (!conn.state.initialized || !model) return;
       const live = new Set(planner.filledSlots().map((s) => model.slotSig(s)));

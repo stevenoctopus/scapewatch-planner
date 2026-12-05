@@ -12,6 +12,7 @@ import { createGearApp } from './app/gearApp.js';
 import { createQuestManager } from './app/questManager.js';
 import { createCrafting } from './app/crafting.js';
 import { createTalentApp } from './app/talentApp.js';
+import { createAlms } from './app/alms.js';
 import { exportData } from './app/exportData.js';
 import { createPanel } from './ui/panel.js';
 import { openStore } from './app/store.js';
@@ -57,9 +58,10 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   craftingRef = crafting;
   planner.setCraftCost(id => (model ? crafting.craftCost(model, id) : 0));
   const talents = createTalentApp({ conn, cfg, levers, gear, status });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, getModel, status });
+  const alms = createAlms({ conn, cfg, planner, knowledge, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status });
   panel = createPanel({
-    doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, auto, getModel, peekModel: () => model, version: VERSION,
+    doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, doc, telemetry, knowledge }),
   });
@@ -89,6 +91,22 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
       planner.setGoals(Object.keys(map).length ? map : null);
     } catch (e) { /* data not ready */ }
   }, 60000);
+
+  // Calibrate kill times: compare measured seconds per kill (time between kills in your fights) with the maths for
+  // the same monsters, and scale the model by the average ratio once there are enough kills.
+  win.setInterval(() => {
+    if (!model || !conn.state.initialized || !conn.state.player.skills) return;
+    const ks = knowledge.killStats();
+    let a = 0, b = 0;
+    const f0 = model.combat.getKillFactor();
+    for (const [id, e] of Object.entries(ks)) {
+      if (e.n < 20 || !model.combat.encById[id]) continue;
+      const f = model.combat.bestFight(conn.state.player, id);
+      if (!f) continue;
+      a += e.secs; b += e.n * f.secPerKill / f0;
+    }
+    if (b > 0) model.combat.setKillFactor(a / b);
+  }, 120000);
 
   // Forget locks/pins for rows that no longer exist so storage stays small.
   win.setInterval(() => {
