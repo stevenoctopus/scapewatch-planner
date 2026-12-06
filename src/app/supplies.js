@@ -152,19 +152,38 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     return map;
   }
 
-  // Finish planned potions you have materials for, and drink one when that slot is empty or a weaker tier.
+  // Finish planned potions you have materials for (enough for the next cfg.potionStockHours of fighting — the brewing
+  // goal still counts everything you'll need), then drink one when that slot is empty or holds a weaker tier.
   async function applyPotions(m) {
     const pl = potionPlan(m);
     if (!pl) return 0;
-    const p = S.player, have = id => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    const p = S.player;
+    const have = id => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    const adjust = (id, d) => { const b = (p.bank || []).find(e => e && e.itemId === id); if (b) b.qty = Math.max(0, (b.qty || 0) + d); else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d }); };
     let n = 0;
     for (const x of Object.values(pl.slots)) {
       const r = x.recipe;
-      const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, x.need - have(r.resultId)), 200);
-      if (can > 0) { await pace(); status('Finishing ' + can + '× ' + r.resultId + '…'); conn.send('potion_finish', { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: can }); n++; await sleep(800); }
+      const stock = Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
+      const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, stock - have(r.resultId)), 200);
+      if (can > 0) {
+        await pace(); status('Finishing ' + can + '× ' + r.resultId + '…');
+        let reply = null;
+        const off = conn.onMessage((type, d) => { if (type === 'finish_result' || type === 'finish_all_result') reply = d || {}; });
+        conn.send('potion_finish', { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: can });
+        try { await conn.waitFor(() => reply, 8000, 'no answer'); } catch (e) { /* keep going with our own count */ } finally { if (typeof off === 'function') off(); }
+        if (!(reply && (reply.bank || reply.bankDelta))) { adjust(r.unfPotionId, -can); if (r.rawId) adjust(r.rawId, -can); if (r.procId) adjust(r.procId, -can); adjust(r.resultId, can); }
+        n++;
+      }
       const act = (p.activePotions && p.activePotions[x.slot]) || [];
       const curTier = act.length ? +((/_t(\d+)$/.exec(act[0].potionId) || [])[1] || -1) : -1;
-      if ((!act.length || curTier < r.tier) && have(r.resultId) > 0) { await pace(); status('Drinking ' + r.resultId + '…'); conn.send('drink_potion', { potionId: r.resultId }); n++; }
+      if ((!act.length || curTier < r.tier) && have(r.resultId) > 0) {
+        await pace(); status('Drinking ' + r.resultId + '…');
+        let res = null;
+        const off = conn.onMessage((type, d) => { if (type === 'drink_result') res = d || {}; });
+        conn.send('drink_potion', { potionId: r.resultId });
+        try { await conn.waitFor(() => res, 8000, 'no answer'); } catch (e) { status('The game did not confirm drinking ' + r.resultId + '.', true); } finally { if (typeof off === 'function') off(); }
+        n++;
+      }
     }
     return n;
   }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.21.3
+// @version      0.21.4
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -150,6 +150,15 @@
           state.customState = d;
           break;
         case "bank_update":
+          if (d.bank) state.player.bank = d.bank;
+          if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+          break;
+        case "drink_result":
+        case "potion_expired":
+          if (d.activePotions) state.player.activePotions = d.activePotions;
+          break;
+        case "finish_result":
+        case "finish_all_result":
           if (d.bank) state.player.bank = d.bank;
           if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
           break;
@@ -1781,6 +1790,7 @@
     foodReserveHp: 2e3,
     combatHoursGuess: 5e3,
     potionHorizonHours: 20,
+    potionStockHours: 20,
     skillTimeShare: 0.8,
     allowRerolls: true,
     typicalTaskHours: 0.4,
@@ -3313,24 +3323,57 @@
     async function applyPotions(m) {
       const pl = potionPlan(m);
       if (!pl) return 0;
-      const p = S.player, have = (id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+      const p = S.player;
+      const have = (id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+      const adjust = (id, d) => {
+        const b = (p.bank || []).find((e) => e && e.itemId === id);
+        if (b) b.qty = Math.max(0, (b.qty || 0) + d);
+        else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d });
+      };
       let n = 0;
       for (const x of Object.values(pl.slots)) {
         const r = x.recipe;
-        const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, x.need - have(r.resultId)), 200);
+        const stock = Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
+        const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, stock - have(r.resultId)), 200);
         if (can > 0) {
           await pace();
           status("Finishing " + can + "\xD7 " + r.resultId + "\u2026");
+          let reply = null;
+          const off = conn.onMessage((type, d) => {
+            if (type === "finish_result" || type === "finish_all_result") reply = d || {};
+          });
           conn.send("potion_finish", { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: can });
+          try {
+            await conn.waitFor(() => reply, 8e3, "no answer");
+          } catch (e) {
+          } finally {
+            if (typeof off === "function") off();
+          }
+          if (!(reply && (reply.bank || reply.bankDelta))) {
+            adjust(r.unfPotionId, -can);
+            if (r.rawId) adjust(r.rawId, -can);
+            if (r.procId) adjust(r.procId, -can);
+            adjust(r.resultId, can);
+          }
           n++;
-          await sleep(800);
         }
         const act = p.activePotions && p.activePotions[x.slot] || [];
         const curTier = act.length ? +((/_t(\d+)$/.exec(act[0].potionId) || [])[1] || -1) : -1;
         if ((!act.length || curTier < r.tier) && have(r.resultId) > 0) {
           await pace();
           status("Drinking " + r.resultId + "\u2026");
+          let res = null;
+          const off = conn.onMessage((type, d) => {
+            if (type === "drink_result") res = d || {};
+          });
           conn.send("drink_potion", { potionId: r.resultId });
+          try {
+            await conn.waitFor(() => res, 8e3, "no answer");
+          } catch (e) {
+            status("The game did not confirm drinking " + r.resultId + ".", true);
+          } finally {
+            if (typeof off === "function") off();
+          }
           n++;
         }
       }
@@ -4405,7 +4448,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pp = supplies && supplies.potionPlan ? lazy("potions", () => supplies.potionPlan(m), 6e4) : null;
       if (pp) {
         const sl = Object.values(pp.slots);
-        h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map((x) => "<b>" + esc(x.slot) + "</b>: " + esc(x.recipe.resultId) + " (+" + (x.recipe.tier + 1) * 2 + " acc/str) \u2014 net " + x.net.toFixed(3) + " h per combat hour, " + x.potsPerHour.toFixed(2) + " potions/h; need " + fmt(x.need) + " for the rest of the game, have " + fmt(x.have)).join("<br>") : "Potions don't pay for themselves on your current fights.") + "</div>";
+        h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map((x) => "<b>" + esc(x.slot) + "</b>: " + esc(x.recipe.resultId) + " (+" + (x.recipe.tier + 1) * 2 + " acc/str) \u2014 net " + x.net.toFixed(3) + " h per combat hour, " + x.potsPerHour.toFixed(2) + " potions/h; need " + fmt(x.need) + " for the rest of the game (brewing goal), have " + fmt(x.have) + "; finishes enough for the next " + (cfg.potionStockHours || 20) + " h of fighting at a time").join("<br>") : "Potions don't pay for themselves on your current fights.") + "</div>";
         if (sl.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink planned potions</button></div>';
       }
       const su = supplies ? lazy("supplies", () => supplies.advise(m), 6e4) : null;
@@ -4925,7 +4968,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.21.3" : "dev";
+  var VERSION = true ? "0.21.4" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

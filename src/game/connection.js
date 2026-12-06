@@ -73,6 +73,15 @@ export function createConnection(win) {
         if (d.bank) state.player.bank = d.bank;
         if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
         break;
+      case 'drink_result':
+      case 'potion_expired':
+        if (d.activePotions) state.player.activePotions = d.activePotions;
+        break;
+      case 'finish_result':
+      case 'finish_all_result':
+        if (d.bank) state.player.bank = d.bank;
+        if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+        break;
       case 'craft_result':
         if (d.bank) state.player.bank = d.bank;
         if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];

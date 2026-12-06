@@ -192,7 +192,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     const pp = supplies && supplies.potionPlan ? lazy('potions', () => supplies.potionPlan(m), 60000) : null;
     if (pp) {
       const sl = Object.values(pp.slots);
-      h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map(x => '<b>' + esc(x.slot) + '</b>: ' + esc(x.recipe.resultId) + ' (+' + (x.recipe.tier + 1) * 2 + ' acc/str) — net ' + x.net.toFixed(3) + ' h per combat hour, ' + x.potsPerHour.toFixed(2) + ' potions/h; need ' + fmt(x.need) + ' for the rest of the game, have ' + fmt(x.have)).join('<br>') : 'Potions don\'t pay for themselves on your current fights.') + '</div>';
+      h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map(x => '<b>' + esc(x.slot) + '</b>: ' + esc(x.recipe.resultId) + ' (+' + (x.recipe.tier + 1) * 2 + ' acc/str) — net ' + x.net.toFixed(3) + ' h per combat hour, ' + x.potsPerHour.toFixed(2) + ' potions/h; need ' + fmt(x.need) + ' for the rest of the game (brewing goal), have ' + fmt(x.have) + '; finishes enough for the next ' + (cfg.potionStockHours || 20) + ' h of fighting at a time').join('<br>') : 'Potions don\'t pay for themselves on your current fights.') + '</div>';
       if (sl.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink planned potions</button></div>';
     }
     const su = supplies ? lazy('supplies', () => supplies.advise(m), 60000) : null;
