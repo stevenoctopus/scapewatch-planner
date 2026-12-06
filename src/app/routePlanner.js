@@ -3,7 +3,7 @@
 import { GOLD_PER_ACTION_EST, estimateTaskGold } from './knowledge.js';
 import { questRewardsLeft } from './questManager.js';
 import { createUnlockValuer } from './unlockValue.js';
-import { luckChanceFor, collectionLuckXp } from '../core/rules.js';
+import { luckChanceFor, luckChanceEnd, collectionLuckXp } from '../core/rules.js';
 
 export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   const unlockValuer = createUnlockValuer({ cfg, knowledge });
@@ -222,7 +222,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const lever = (S.customState && S.customState.weights && S.customState.weights.skills && S.customState.weights.skills.luck) || 0;
     const luckLv = (p.skills.luck && p.skills.luck.level) || 1;
     const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
-    const guesses = { ...cfg, questXp: questRewardsLeft(m, S.quests).xp, luck: { chance: luckChanceFor(p, lever, false), logXp: logLeft * collectionLuckXp((luckLv + 99) / 2) } };
+    const guesses = { ...cfg, questXp: questRewardsLeft(m, S.quests).xp, luck: { chance: (luckChanceFor(p, lever, false, null, m.items) + luckChanceEnd(lever)) / 2, logXp: logLeft * collectionLuckXp((luckLv + 99) / 2) } };
     const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, guesses);
     const hoursLeft = hm.per;
     // Gear drops: worth an estimated cfg.gearUpgradeHours per tier above the best you have in that slot.

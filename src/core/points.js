@@ -55,8 +55,20 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
       goldPerHour += gold.base || 0;
       almsHours = goldPerHour > 0 ? gold.left / goldPerHour : Infinity;
     }
-    // Luck levels from lucky tasks: chance c × the XP per hour you're training (luck: { left, xpPerHour, extra })
-    const luckHours = luck && luck.left > 0 ? luck.left / Math.max(1e-9, (Math.min(LUCK.max, LUCK.base + LUCK.perLever * (t.luck || 0) + LUCK.perLevel * luckLevel) + (luck.extra || 0)) * luck.xpPerHour) : 0;
+    // Luck levels from lucky tasks: chance × the XP per hour you're training. The chance grows over the game (Luck
+    // level, luck unlocks, telescopes, lucky tools), so the game's own training is counted at the average of now and
+    // the end; whatever Luck is still missing after that is trained at the end-game chance and rate.
+    // luck: { left, xpPerHour, extra, inCap, gameHours, endExtra, endRate }
+    let luckHours = 0;
+    if (luck && luck.left > 0) {
+      const cNow = Math.min(LUCK.max, LUCK.base + LUCK.perLever * (t.luck || 0) + LUCK.perLevel * luckLevel + (luck.inCap || 0)) + (luck.extra || 0);
+      if (luck.endRate > 0 && luck.gameHours > 0) {
+        const cEnd = Math.min(LUCK.max, LUCK.base + LUCK.perLever * (t.luck || 0) + 0.0121 + 0.016) + (luck.endExtra || 0);
+        const cAvg = (cNow + cEnd) / 2;
+        const during = cAvg * luck.xpPerHour * luck.gameHours;
+        luckHours = during >= luck.left ? luck.left / Math.max(1e-9, cAvg * luck.xpPerHour) : luck.gameHours + (luck.left - during) / (cEnd * luck.endRate);
+      } else luckHours = luck.left / Math.max(1e-9, cNow * luck.xpPerHour);
+    }
     const finish = Math.max(skillHours + questHours, almsHours, luckHours);
     // tiny tie-break so improvements on the non-binding side still count a little
     return { J: finish + 0.01 * (skillHours + questHours + almsHours + luckHours - finish), skillHours, questHours, almsHours, luckHours, goldPerHour, luck: c, qShare, stepsPerHour, chi };

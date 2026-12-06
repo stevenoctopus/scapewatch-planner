@@ -26,7 +26,9 @@
 - Reroll: 5 credits (slay 10); +1 reroll credit per completed task. Start 200 reroll credits.
 - Queue rows: 5 base, +1 per 500 total level up to 3000 (TASK_QUEUE_LEVEL_STEP/CAP), max 12 (+ quest unlock rows). Slay queue 4.
 - 4th option unlock: 20% chance per new row. Lucky stamp/bounty seal (x2)/master's writ: once per day each (quest unlocks).
-- Lucky task chance = 0.5% + 0.2%/luck lever + 0.05%/unlock + 0.01%/level (+0.01% at 99), cap 5% (slay 3%). Lucky task = 2x task XP.
+- Lucky task chance = 0.5% + 0.2%/luck lever + 0.05%/unlock + 0.01%/level (+0.01% at 99), cap 5% (slay 3%, lever ignored). Lucky task = 2x task XP.
+  Unlock count (_getLuckUnlockCount): Lucky Charm + Enchanted Lantern t1-5, d1, d2, q1 (1 each), their lucky/shiny-lucky versions (2 each), Luck pet + all-skills pet (+shinies), Luck cape + trim, max cape + trim = 32 max.
+  On top of the cap: novice and expert Lucky Protractor +0.1% each when enabled (adept adds none), +0.05% per telescope, +0.5% per lucky/shiny-lucky tool of the task's skill (non-combat skills only).
 - Quantity milestones every 100: bonus gather 6 / process 6 / slay 3 (meaning TBD).
 - Max active quests 5.
 

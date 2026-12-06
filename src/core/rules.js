@@ -158,18 +158,55 @@ export function toolXPBonus(item) {
 
 
 /**
- * Lucky-task chance, as the game works it out: 0.5% + 0.2% per Luck point + 0.01% per Luck level (+0.01% at 99),
- * capped at 5% (3% for slay); on top of the cap: +0.1% per Lucky Protractor variant owned and enabled, +0.05% per
- * telescope.
+ * Things that each add +0.05% to the lucky-task chance (inside the cap), as the game counts them: every Lucky Charm
+ * and Enchanted Lantern tier and dungeon/quest version, their lucky and shiny-lucky versions (counted twice), the
+ * Luck pet and the all-skills pet (and their shinies), the Luck cape and trimmed cape, the max cape and its trim.
  */
-export function luckChanceFor(p, lever, slay) {
-  const L = (p.skills && p.skills.luck && p.skills.luck.level) || 1;
-  let c = 0.005 + (lever || 0) * 0.002 + L * 0.0001 + (L >= 99 ? 0.0001 : 0);
-  c = Math.max(0, Math.min(slay ? 0.03 : 0.05, c));
-  const toggles = p.relicToggles || {};
-  if (toggles.lucky_protractor !== false) for (const v of ['novice', 'adept', 'expert']) if (ownsUnlock(p, 'relics', v + '_lucky_protractor')) c += 0.001;
-  for (let t = 0; t <= 10; t++) { if (ownsUnlock(p, 'relics', 'telescope_t' + t)) c += 0.0005; if (ownsUnlock(p, 'relics', 'shiny_telescope_t' + t)) c += 0.0005; }
-  return c;
+export function luckUnlockCount(p) {
+  const t = (p.unlocks && p.unlocks.tools) || {};
+  let n = 0;
+  for (const base of ['lucky_charm', 'enchanted_lantern']) {
+    for (let i = 1; i <= 5; i++) if (t[base + '_t' + i]) n++;
+    for (const v of ['_d1', '_d2', '_q1']) if (t[base + v]) n++;
+    for (const v of ['_lucky', '_shiny_lucky']) if (t[base + v]) n += 2;
+  }
+  for (const k of ['luck', 'allSkills']) { const pet = p.pets && p.pets[k]; if (pet) { if (pet.normal >= 1) n++; if (pet.shiny >= 1) n++; } }
+  const c = p.capes || {};
+  if (c.luck) { if (c.luck.skillCape) n++; if (c.luck.trimmedCape) n++; }
+  if (c.maxCape) n++;
+  if (c.trimmedMaxCape) n++;
+  return n;
 }
+export const LUCK_UNLOCKS_MAX = 32;
+const NO_TOOL_LUCK = ['luck', 'all_skills', 'life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'];
+/** +0.5% lucky-task chance per lucky (or shiny lucky) tool you own for that skill; none for combat skills. */
+export function luckyToolBonus(p, skill, items) {
+  if (!skill || !items || NO_TOOL_LUCK.includes(skill)) return 0;
+  const t = (p.unlocks && p.unlocks.tools) || {};
+  let b = 0;
+  for (const id of Object.keys(t)) { const it = t[id] && items[id]; if (it && it.unlockType === 'tool' && it.lucky && it.unlockSkill === skill) b += 0.005; }
+  return b;
+}
+/**
+ * Lucky-task chance, as the game works it out: 0.5% + 0.2% per Luck point + 0.05% per luck unlock + 0.01% per Luck
+ * level (+0.01% at 99), capped at 5% (3% for slay, which ignores the lever); on top of the cap: +0.1% for the novice
+ * and for the expert Lucky Protractor when enabled, +0.05% per telescope, +0.5% per lucky tool of the task's skill.
+ */
+export function luckChanceFor(p, lever, slay, skill, items) {
+  const L = (p.skills && p.skills.luck && p.skills.luck.level) || 1;
+  let c = 0.005 + (slay ? 0 : (lever || 0)) * 0.002 + luckUnlockCount(p) * 0.0005 + L * 0.0001 + (L >= 99 ? 0.0001 : 0);
+  c = Math.max(0, Math.min(slay ? 0.03 : 0.05, c));
+  return c + luckExtra(p, slay ? 'slay' : skill, items);
+}
+/** The part of the lucky-task chance that sits on top of the cap. */
+export function luckExtra(p, skill, items) {
+  let c = 0;
+  const toggles = p.relicToggles || {};
+  if (toggles.lucky_protractor !== false) for (const v of ['novice', 'expert']) if (ownsUnlock(p, 'relics', v + '_lucky_protractor')) c += 0.001;
+  for (let t = 0; t <= 10; t++) { if (ownsUnlock(p, 'relics', 'telescope_t' + t)) c += 0.0005; if (ownsUnlock(p, 'relics', 'shiny_telescope_t' + t)) c += 0.0005; }
+  return c + luckyToolBonus(p, skill, items);
+}
+/** The chance once everything is collected (Luck 120, all luck unlocks, protractors, 22 telescopes, both lucky tools). */
+export const luckChanceEnd = (lever, skilling = true) => Math.min(0.05, 0.005 + (lever || 0) * 0.002 + LUCK_UNLOCKS_MAX * 0.0005 + 0.0121) + 0.002 + 22 * 0.0005 + (skilling ? 0.01 : 0);
 /** Luck XP from each new collection-log entry: 10 × your Luck level. */
 export const collectionLuckXp = luckLevel => Math.floor(Math.max(1, luckLevel)) * 10;

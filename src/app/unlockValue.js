@@ -108,7 +108,7 @@ export function createUnlockValuer({ cfg, knowledge }) {
       if (type === 'masters_writ') h += days * Math.max(0, top - e3) * th; // one task a day replaced by the best you can pick
       if (type === 'relic') {
         const kind = it.relicKind;
-        if (kind === 'lucky_protractor') h += tasks * 0.001 * e3 * th; // +0.1% Luck task chance
+        if (kind === 'lucky_protractor' && !/^adept_/.test(id || it.id || '')) h += tasks * 0.001 * e3 * th; // +0.1% Luck task chance (novice and expert only)
         if (kind === 'questing_sextant') h += tasks * 0.025 * (cfg.questValue || 0.1) * th; // +2.5% quest-task chance
       }
     }

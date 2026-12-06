@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.39.0
+// Scapewatch Planner whole-game simulation v0.39.1
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -471,19 +471,58 @@
     if (item.dtool || item.lucky || item.qtool) return t[0];
     return t[item.tier] || 0;
   }
-  function luckChanceFor(p, lever, slay) {
+  function luckUnlockCount(p) {
+    const t = p.unlocks && p.unlocks.tools || {};
+    let n = 0;
+    for (const base of ["lucky_charm", "enchanted_lantern"]) {
+      for (let i = 1; i <= 5; i++) if (t[base + "_t" + i]) n++;
+      for (const v of ["_d1", "_d2", "_q1"]) if (t[base + v]) n++;
+      for (const v of ["_lucky", "_shiny_lucky"]) if (t[base + v]) n += 2;
+    }
+    for (const k of ["luck", "allSkills"]) {
+      const pet = p.pets && p.pets[k];
+      if (pet) {
+        if (pet.normal >= 1) n++;
+        if (pet.shiny >= 1) n++;
+      }
+    }
+    const c = p.capes || {};
+    if (c.luck) {
+      if (c.luck.skillCape) n++;
+      if (c.luck.trimmedCape) n++;
+    }
+    if (c.maxCape) n++;
+    if (c.trimmedMaxCape) n++;
+    return n;
+  }
+  var NO_TOOL_LUCK = ["luck", "all_skills", "life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
+  function luckyToolBonus(p, skill, items) {
+    if (!skill || !items || NO_TOOL_LUCK.includes(skill)) return 0;
+    const t = p.unlocks && p.unlocks.tools || {};
+    let b = 0;
+    for (const id of Object.keys(t)) {
+      const it = t[id] && items[id];
+      if (it && it.unlockType === "tool" && it.lucky && it.unlockSkill === skill) b += 5e-3;
+    }
+    return b;
+  }
+  function luckChanceFor(p, lever, slay, skill, items) {
     const L = p.skills && p.skills.luck && p.skills.luck.level || 1;
-    let c = 5e-3 + (lever || 0) * 2e-3 + L * 1e-4 + (L >= 99 ? 1e-4 : 0);
+    let c = 5e-3 + (slay ? 0 : lever || 0) * 2e-3 + luckUnlockCount(p) * 5e-4 + L * 1e-4 + (L >= 99 ? 1e-4 : 0);
     c = Math.max(0, Math.min(slay ? 0.03 : 0.05, c));
+    return c + luckExtra(p, slay ? "slay" : skill, items);
+  }
+  function luckExtra(p, skill, items) {
+    let c = 0;
     const toggles = p.relicToggles || {};
     if (toggles.lucky_protractor !== false) {
-      for (const v of ["novice", "adept", "expert"]) if (ownsUnlock(p, "relics", v + "_lucky_protractor")) c += 1e-3;
+      for (const v of ["novice", "expert"]) if (ownsUnlock(p, "relics", v + "_lucky_protractor")) c += 1e-3;
     }
     for (let t = 0; t <= 10; t++) {
       if (ownsUnlock(p, "relics", "telescope_t" + t)) c += 5e-4;
       if (ownsUnlock(p, "relics", "shiny_telescope_t" + t)) c += 5e-4;
     }
-    return c;
+    return c + luckyToolBonus(p, skill, items);
   }
 
   // src/core/skilling.js
