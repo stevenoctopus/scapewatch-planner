@@ -22,7 +22,7 @@ const FAMILY_SKILL = { smith: 'melee', craft: 'range', imbue: 'magic' };
 const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
 const ALMS_PERKS = [10, 15, 20, 25, 35, 40, 45, 50, 55, 65, 70, 75, 80, 85, 95];
 
-export function simulate({ model: m, player, activitiesData: ad, recipes = {}, finishing = [], opts = {} }) {
+export async function simulate({ model: m, player, activitiesData: ad, recipes = {}, finishing = [], opts = {} }) {
   const seg = opts.segmentHours || 25;
   const maxHours = opts.maxHours || 300000;
   const overhead = opts.overhead || 1.3;           // walking + banking on top of action time
@@ -118,8 +118,17 @@ export function simulate({ model: m, player, activitiesData: ad, recipes = {}, f
     return (m.encounters || []).filter(e => e.isSlay !== false && (e.slayRequired || 1) <= slayLv).sort((a, b) => (a.slayRequired || 1) - (b.slayRequired || 1));
   }
 
+  // Combat and raid choices only change meaningfully every few levels, so they are cached per 5-level bucket.
+  const cache = new Map();
+  const bucket = () => JSON.stringify([gearKey, ...COMBAT.map(s => Math.floor((skills[s] ? skills[s].level : 1) / 5))]);
+  function cached(name, fn) {
+    const k = name + '|' + bucket();
+    if (!cache.has(k)) { cache.set(k, fn()); if (cache.size > 5000) cache.clear(); }
+    return cache.get(k);
+  }
+  const combatFor = styleSkill => cached('c:' + styleSkill, () => combatForRaw(styleSkill));
   // best fight to train a given style skill (or anything, if none given)
-  function combatFor(styleSkill) {
+  function combatForRaw(styleSkill) {
     const fam = Object.keys(STYLE).find(f => STYLE[f].includes(styleSkill));
     const lid = fam ? fam + '_1' : null;
     let best = null;
@@ -148,7 +157,8 @@ export function simulate({ model: m, player, activitiesData: ad, recipes = {}, f
     return g.weight / tot * q;
   }
 
-  function delveRate() {
+  const delveRate = () => cached('delve', delveRateRaw);
+  function delveRateRaw() {
     let best = null;
     if (!m.raids) return null;
     for (const r of m.raids.runs(p)) {
@@ -167,7 +177,9 @@ export function simulate({ model: m, player, activitiesData: ad, recipes = {}, f
   const note = (key, text) => { if (!seen.has(key)) { seen.add(key); events.push({ hour: Math.round(t), text }); } };
   setLv();
 
+  let segs = 0;
   while (t < maxHours) {
+    if (++segs % 5 === 0) { if (opts.onProgress) opts.onProgress({ hour: Math.round(t), segs }); await new Promise(r => setTimeout(r, 0)); }
     setLv();
     const g = setGear();
     if (g) {

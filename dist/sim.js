@@ -1586,7 +1586,7 @@
   var FAMILY_SKILL = { smith: "melee", craft: "range", imbue: "magic" };
   var TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
   var ALMS_PERKS = [10, 15, 20, 25, 35, 40, 45, 50, 55, 65, 70, 75, 80, 85, 95];
-  function simulate({ model: m, player, activitiesData: ad, recipes = {}, finishing = [], opts = {} }) {
+  async function simulate({ model: m, player, activitiesData: ad, recipes = {}, finishing = [], opts = {} }) {
     const seg = opts.segmentHours || 25;
     const maxHours = opts.maxHours || 3e5;
     const overhead = opts.overhead || 1.3;
@@ -1681,7 +1681,18 @@
       const slayLv = skills.slay ? skills.slay.level : 1;
       return (m.encounters || []).filter((e) => e.isSlay !== false && (e.slayRequired || 1) <= slayLv).sort((a, b) => (a.slayRequired || 1) - (b.slayRequired || 1));
     }
-    function combatFor(styleSkill) {
+    const cache = /* @__PURE__ */ new Map();
+    const bucket = () => JSON.stringify([gearKey, ...COMBAT.map((s) => Math.floor((skills[s] ? skills[s].level : 1) / 5))]);
+    function cached(name, fn) {
+      const k = name + "|" + bucket();
+      if (!cache.has(k)) {
+        cache.set(k, fn());
+        if (cache.size > 5e3) cache.clear();
+      }
+      return cache.get(k);
+    }
+    const combatFor = (styleSkill) => cached("c:" + styleSkill, () => combatForRaw(styleSkill));
+    function combatForRaw(styleSkill) {
       const fam = Object.keys(STYLE).find((f) => STYLE[f].includes(styleSkill));
       const lid = fam ? fam + "_1" : null;
       let best = null;
@@ -1708,7 +1719,8 @@
       const q = Array.isArray(g.quantity) ? (g.quantity[0] + g.quantity[1]) / 2 : g.quantity || 1;
       return g.weight / tot * q;
     }
-    function delveRate() {
+    const delveRate = () => cached("delve", delveRateRaw);
+    function delveRateRaw() {
       let best = null;
       if (!m.raids) return null;
       for (const r of m.raids.runs(p)) {
@@ -1729,7 +1741,12 @@
       }
     };
     setLv();
+    let segs = 0;
     while (t < maxHours) {
+      if (++segs % 5 === 0) {
+        if (opts.onProgress) opts.onProgress({ hour: Math.round(t), segs });
+        await new Promise((r) => setTimeout(r, 0));
+      }
       setLv();
       const g = setGear();
       if (g) {
