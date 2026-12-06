@@ -461,13 +461,21 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const credits = creditsNow + questCredits;
     if (finishHours == null) { const ad = m.skilling.getActivitiesData(); finishHours = ad ? goldModel(m, S.player, ad).finishHours : 20000; }
     const th = ((S.customState && S.customState.taskHistory) || []).map(t => t.timestamp).filter(Boolean).sort((a, b) => a - b);
-    const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 3.6e6 : 0;
-    const tph = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
+    // your pace over the last 20 tasks (early-game tasks were much shorter)
+    const rec = th.slice(-21);
+    const span = rec.length > 5 ? (rec[rec.length - 1] - rec[0]) / 3.6e6 : 0;
+    const tph = span > 1 ? Math.max(0.5, Math.min(10, (rec.length - 1) / span)) : 2;
     const tasksLeft = Math.max(1000, tph * (finishHours || 20000));
-    const share = Math.min(0.5, 1 / 5 + Math.max(0, credits - cfg.rerollReserve) / 5 / tasksLeft);
+    // Credits per task over the rest of the game (game rules: 1 per finished task, 10 per free reward every 12 h,
+    // 20 per quest, plus what you hold), at 5 per reroll. A rerolled row is replaced by a new row that can be
+    // rerolled too, so r rerolls per task means r / (1 + r) of all rows seen get rerolled.
+    const perTask = 1 + (10 * (finishHours || 20000) / 12 + Math.max(0, credits - cfg.rerollReserve)) / tasksLeft;
+    const share = Math.min(0.5, (perTask / 5) / (1 + perTask / 5));
     const rates = knowledge ? knowledge.rowRates() : [];
     const sorted = rates.slice().sort((a, b) => a - b);
-    const q = sorted.length >= 30 ? sorted[Math.floor(share * (sorted.length - 1))] : null;
+    // 8 rows are enough to tell a bottom-fifth row from a typical one; waiting for 30 left credits unused for days
+    // (tasks take 20-40 minutes each, and the history restarts whenever task values are re-based)
+    const q = sorted.length >= 8 ? sorted[Math.floor(share * (sorted.length - 1))] : null;
     const mean = sorted.length ? sorted.reduce((a, b) => a + b, 0) / sorted.length : null;
     // What one credit is worth: a reroll swaps a row from the bottom share for a typical one (rate gain × a typical
     // task's length), and costs 5 credits.
@@ -485,7 +493,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     if (!valueOptions(m, rows)) return [];
     const best = rows.map(r => r.bestRate);
     const pol = rerollPolicy(m);
-    if (pol.threshold == null) return []; // need ~30 rows of history first
+    if (pol.threshold == null) return []; // need 8 rows of history first
     const out = [];
     rows.forEach((r, i) => {
       if (r.user || r.pinned || r.chainOpts || r.opts.some(o => o.quests.length || o.scrolls.length)) return;
