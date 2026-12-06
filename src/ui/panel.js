@@ -189,6 +189,13 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       h += '<div class="help">' + cr.map(c => '<b>' + nm(c.id) + '</b> from ' + c.materials.map(x => x.qty + '× ' + nm(x.itemId)).join(' + ') + ' — gains ' + c.gain.toFixed(1) + ' h' + (c.faster ? ' (' + (c.faster * 100).toFixed(1) + '% faster combat training)' : '') + ' vs materials ' + c.cost.toFixed(1) + ' h').join('<br>') + '</div>';
       h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? '' : 's'}</button></div>`;
     }
+    const rv = crafting && crafting.reservations ? lazy('reserve', () => crafting.reservations(m), 60000) : null;
+    if (rv) {
+      const nm = id => esc((m.items[id] && m.items[id].name) || id);
+      const have = id => [].concat(S.player.bank || [], S.player.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
+      const rows = Object.entries(rv.units).filter(([id]) => have(id) > 0).sort((a, b) => b[1] - a[1]).slice(0, 10);
+      if (rows.length) h += '<div class="help"><b>Materials kept for later</b> (not used for XP crafts or finishes): ' + rows.map(([id, n]) => nm(id) + ' ' + fmt(Math.min(n, have(id))) + '/' + fmt(n) + ' (' + Object.keys(rv.why[id]).join(', ') + ')').join('; ') + '.</div>';
+    }
     const xc = crafting && crafting.xpCrafts ? lazy('xpcraft', () => crafting.xpCrafts(m), 60000) : null;
     if (xc && xc.length) {
       const nm = id => esc((m.items[id] && m.items[id].name) || id);

@@ -203,6 +203,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     if (!rate || ((p.skills.brew && p.skills.brew.xp) || 0) >= 50e6) return [];
     const have = id => ctx.o.have(id);
     const pl = potionPlan(m);
+    const rs = crafting && crafting.reservations ? crafting.reservations(m) : null;
     const reserved = {};
     if (pl) for (const x of Object.values(pl.slots)) reserved[x.recipe.unfPotionId] = (reserved[x.recipe.unfPotionId] || 0) + Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
     const out = [];
@@ -213,7 +214,9 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
       const cost = (r.rawId ? ctx.econ.baseValue(r.rawId) : 0) + (r.procId ? ctx.econ.baseValue(r.procId) : 0);
       const gain = r.xp / rate;
       if (gain <= cost) continue;
-      const n = Math.min(spare, r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, 500);
+      // ore and bars other uses still need (gear, collection log, potions you'll drink, tasks) stay in the bank
+      const free = id => have(id) - ((rs && rs.units[id]) || 0) + ((rs && rs.why[id] && rs.why[id].potions) || 0); // finishing is what the potion share is for
+      const n = Math.min(spare, r.rawId ? free(r.rawId) : Infinity, r.procId ? free(r.procId) : Infinity, 500);
       if (n > 0) out.push({ recipe: r, count: n, xp: n * r.xp, gainEach: gain, costEach: cost });
     }
     // best XP per potion first; one recipe per unfinished potion (they share the same unfinished potions)

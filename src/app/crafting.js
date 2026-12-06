@@ -6,7 +6,7 @@
 //         without, applied to your remaining combat hours), crafting XP, and a new collection-log item;
 //  uses:  its materials at their value (gems are worth the combat XP you'd get from using them instead).
 
-export function createCrafting({ win, conn, cfg, planner, gear, levers, status }) {
+export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -221,6 +221,84 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
   }
 
   /**
+   * Materials kept back for everything they're still needed for, for the rest of the game:
+   *  - gear goals and the one-off crafts suggested above;
+   *  - the collection log: one of every craftable item you haven't collected and can't craft yet (higher tiers,
+   *    whetstones waiting on blueprints, …) — so bars of a tier you'll need later aren't used up now;
+   *  - potions: ore and bars for every potion tier you'll finish, for all remaining combat, spread over the Brew
+   *    levels where each tier is the best one, and capped by the unfinished potions Brew will make;
+   *  - tasks that use the item as an input (processing), for the planning horizon.
+   * Returns { units: {itemId: n}, why: {itemId: {source: n}} }.
+   */
+  let resMemo = { key: null, at: 0, val: null };
+  function reservations(m) {
+    if (!recipes) return null;
+    const p = S.player;
+    const ctx = planner.valueContext(m);
+    if (!p || !ctx) return null;
+    const key = JSON.stringify([(p.bank || []).length, Object.values(p.skills || {}).map(s => s.level)]);
+    if (resMemo.key === key && Date.now() - resMemo.at < 60000) return resMemo.val;
+    const units = {}, why = {};
+    const add = (id, n, src) => { n = Math.ceil(n); if (!id || !(n > 0)) return; units[id] = (units[id] || 0) + n; const w = why[id] || (why[id] = {}); w[src] = (w[src] || 0) + n; };
+    const plainMat = id => { const mi = m.items[id]; return mi && !mi.slot; };
+
+    for (const [id, e] of Object.entries(goalValues(m).map || {})) add(id, e.need, 'gear goals');
+    for (const c of advise(m) || []) for (const x of c.materials) add(x.itemId, x.qty || 1, 'planned crafts');
+
+    for (const [id, r] of Object.entries(recipes)) {
+      const it = m.items[id];
+      if (!it || ctx.o.collectedOf(id) || qty(p, id) > 0 || levelOk(p, r, it, id)) continue;
+      const mats = [].concat(r.materials || [], (r.materialsBySkill && r.materialsBySkill[r.skill]) || []);
+      for (const x of mats) if (plainMat(x.itemId)) add(x.itemId, x.qty || 1, 'collection log');
+    }
+
+    const pl = supplies && supplies.potionPlan && supplies.potionPlan(m);
+    if (pl && finishing && finishing.length) {
+      const xpT = (m.xpTable && m.xpTable.xpForLevel) || {};
+      const xpAt = lv => xpT[lv] || 0;
+      const brew = p.skills.brew || {};
+      const xpNow = brew.xp || 0, xpEnd = xpAt(99) || 50e6;
+      const span = Math.max(1, xpEnd - xpNow);
+      const bad = (ctx.ad && ctx.ad.brew && ctx.ad.brew.activities) || [];
+      let unfPerHour = 0;
+      for (const a of bad) { if ((a.level || 1) > (brew.level || 1)) continue; const r = m.skilling.activityRate(p, 'brew', a); if (r && r.secPerProgress) unfPerHour = Math.max(unfPerHour, 3600 / r.secPerProgress); }
+      // unfinished potions are brewed one style at a time: melee, ranged, magic, defensive, movement
+      const unfTypes = 5;
+      const brewHours = (ctx.o.hoursLeft && ctx.o.hoursLeft.brew) || 0;
+      const charges = t => (t <= 3 ? 100 : t <= 7 ? 50 : 25);
+      // Every combat style has to reach 99, so the attack potions are spread over melee, ranged and magic (a third
+      // of the fighting each); defence potions over all of it.
+      const lines = [];
+      for (const x of Object.values(pl.slots)) {
+        if (x.recipe.style === 'defensive') lines.push({ x, style: 'defensive', share: 1 });
+        else for (const st of ['melee', 'ranged', 'magic']) lines.push({ x, style: st, share: 1 / 3 });
+      }
+      for (const { x, style, share } of lines) {
+        const line = finishing.filter(f => f.style === style && f.tier <= 10).sort((a, b) => a.tier - b.tier);
+        for (let i = 0; i < line.length; i++) {
+          const f = line[i];
+          const lo = TIER_LEVELS[f.tier] || 1, hi = i + 1 < line.length ? TIER_LEVELS[line[i + 1].tier] : 100;
+          let window;
+          if ((brew.level || 1) >= 99) window = i === line.length - 1 ? 1 : 0;
+          else window = Math.max(0, Math.min(hi >= 100 ? xpEnd : xpAt(hi), xpEnd) - Math.max(xpAt(lo), xpNow)) / span;
+          if (!(window > 0)) continue;
+          const pots = x.potsPerHour * charges(x.recipe.tier) / charges(f.tier);
+          const unfCap = ctx.o.have(f.unfPotionId) + brewHours * unfPerHour / unfTypes * window;
+          const need = Math.min(pots * pl.combatLeft * share * window, unfCap) - ctx.o.have(f.resultId);
+          add(f.rawId, need, 'potions'); add(f.procId, need, 'potions');
+        }
+      }
+    }
+
+    const econ = ctx.econ;
+    const horizon = cfg.horizonHours || 50;
+    if (econ && econ.consumers && econ.demandPerHour) for (const id of Object.keys(econ.consumers)) add(id, econ.demandPerHour(id) * horizon, 'tasks that use it');
+
+    resMemo = { key, at: Date.now(), val: { units, why } };
+    return resMemo.val;
+  }
+
+  /**
    * Crafting for XP: every Smith/Craft/Imbue recipe pays XP per craft (about 2 XP per bar or strip). Spare materials
    * are crafted when that XP is worth more than the materials (valued with goals, so bars a gear goal needs stay
    * expensive). Materials that gear goals or the one-off crafts above still need are kept back. Ammo recipes come
@@ -231,12 +309,20 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     const p = S.player;
     const ctx = planner.valueContext(m);
     if (!p || !ctx) return null;
+    const rs = reservations(m) || { units: {} };
     const left = {};
-    const avail = id => (id in left ? left[id] : (left[id] = qty(p, id)));
-    // keep back what goals and the one-off crafts need
-    const gv = goalValues(m);
-    for (const [id, e] of Object.entries(gv.map || {})) left[id] = avail(id) - e.need;
-    for (const c of advise(m) || []) for (const x of c.materials) left[x.itemId] = avail(x.itemId) - (x.qty || 1);
+    const avail = id => (id in left ? left[id] : (left[id] = qty(p, id) - (rs.units[id] || 0)));
+    const out = [];
+    // Collection log first: one of every item you can craft now and haven't collected (it needs one of each anyway).
+    for (const [id, r] of Object.entries(recipes)) {
+      const it = m.items[id];
+      if (!it || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !r.skill) continue;
+      if (ctx.o.collectedOf(id) || qty(p, id) > 0 || !levelOk(p, r, it, id)) continue;
+      if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) continue;
+      if (!r.materials.every(x => avail(x.itemId) >= (x.qty || 1))) continue;
+      for (const x of r.materials) left[x.itemId] -= (x.qty || 1);
+      out.push({ id, name: it.name || id, skill: r.skill, count: 1, xp: r.xpPerCraft || 0, materials: r.materials, net: 0, log: true });
+    }
     const cands = [];
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
@@ -256,7 +342,6 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     }
     // ammo first, then best net value per material; bigger items first among equals (fewer crafts)
     cands.sort((a, b) => (b.ammo - a.ammo) || (b.per - a.per) || (b.r.xpPerCraft - a.r.xpPerCraft));
-    const out = [];
     for (const c of cands) {
       const n = Math.min(1000, ...c.r.materials.map(x => Math.floor(avail(x.itemId) / (x.qty || 1))));
       if (!(n > 0)) continue;
@@ -291,5 +376,5 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     return n;
   }
 
-  return { craftCost, advise, apply, xpCrafts, applyXpCrafts, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
+  return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
 }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.23.0
+// @version      0.24.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3395,6 +3395,7 @@
       if (!rate || (p.skills.brew && p.skills.brew.xp || 0) >= 5e7) return [];
       const have = (id) => ctx.o.have(id);
       const pl = potionPlan(m);
+      const rs = crafting && crafting.reservations ? crafting.reservations(m) : null;
       const reserved = {};
       if (pl) for (const x of Object.values(pl.slots)) reserved[x.recipe.unfPotionId] = (reserved[x.recipe.unfPotionId] || 0) + Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
       const out = [];
@@ -3405,7 +3406,8 @@
         const cost = (r.rawId ? ctx.econ.baseValue(r.rawId) : 0) + (r.procId ? ctx.econ.baseValue(r.procId) : 0);
         const gain = r.xp / rate;
         if (gain <= cost) continue;
-        const n = Math.min(spare, r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, 500);
+        const free = (id) => have(id) - (rs && rs.units[id] || 0) + (rs && rs.why[id] && rs.why[id].potions || 0);
+        const n = Math.min(spare, r.rawId ? free(r.rawId) : Infinity, r.procId ? free(r.procId) : Infinity, 500);
         if (n > 0) out.push({ recipe: r, count: n, xp: n * r.xp, gainEach: gain, costEach: cost });
       }
       out.sort((a, b) => b.gainEach - b.costEach - (a.gainEach - a.costEach));
@@ -3684,7 +3686,7 @@
   }
 
   // src/app/crafting.js
-  function createCrafting({ win, conn, cfg, planner, gear, levers, status }) {
+  function createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status }) {
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -3937,6 +3939,79 @@
         costDepth--;
       }
     }
+    let resMemo = { key: null, at: 0, val: null };
+    function reservations(m) {
+      if (!recipes) return null;
+      const p = S.player;
+      const ctx = planner.valueContext(m);
+      if (!p || !ctx) return null;
+      const key = JSON.stringify([(p.bank || []).length, Object.values(p.skills || {}).map((s) => s.level)]);
+      if (resMemo.key === key && Date.now() - resMemo.at < 6e4) return resMemo.val;
+      const units = {}, why = {};
+      const add = (id, n, src) => {
+        n = Math.ceil(n);
+        if (!id || !(n > 0)) return;
+        units[id] = (units[id] || 0) + n;
+        const w = why[id] || (why[id] = {});
+        w[src] = (w[src] || 0) + n;
+      };
+      const plainMat = (id) => {
+        const mi = m.items[id];
+        return mi && !mi.slot;
+      };
+      for (const [id, e] of Object.entries(goalValues(m).map || {})) add(id, e.need, "gear goals");
+      for (const c of advise(m) || []) for (const x of c.materials) add(x.itemId, x.qty || 1, "planned crafts");
+      for (const [id, r] of Object.entries(recipes)) {
+        const it = m.items[id];
+        if (!it || ctx.o.collectedOf(id) || qty(p, id) > 0 || levelOk(p, r, it, id)) continue;
+        const mats = [].concat(r.materials || [], r.materialsBySkill && r.materialsBySkill[r.skill] || []);
+        for (const x of mats) if (plainMat(x.itemId)) add(x.itemId, x.qty || 1, "collection log");
+      }
+      const pl = supplies && supplies.potionPlan && supplies.potionPlan(m);
+      if (pl && finishing && finishing.length) {
+        const xpT = m.xpTable && m.xpTable.xpForLevel || {};
+        const xpAt = (lv) => xpT[lv] || 0;
+        const brew = p.skills.brew || {};
+        const xpNow = brew.xp || 0, xpEnd = xpAt(99) || 5e7;
+        const span = Math.max(1, xpEnd - xpNow);
+        const bad = ctx.ad && ctx.ad.brew && ctx.ad.brew.activities || [];
+        let unfPerHour = 0;
+        for (const a of bad) {
+          if ((a.level || 1) > (brew.level || 1)) continue;
+          const r = m.skilling.activityRate(p, "brew", a);
+          if (r && r.secPerProgress) unfPerHour = Math.max(unfPerHour, 3600 / r.secPerProgress);
+        }
+        const unfTypes = 5;
+        const brewHours = ctx.o.hoursLeft && ctx.o.hoursLeft.brew || 0;
+        const charges = (t) => t <= 3 ? 100 : t <= 7 ? 50 : 25;
+        const lines = [];
+        for (const x of Object.values(pl.slots)) {
+          if (x.recipe.style === "defensive") lines.push({ x, style: "defensive", share: 1 });
+          else for (const st of ["melee", "ranged", "magic"]) lines.push({ x, style: st, share: 1 / 3 });
+        }
+        for (const { x, style, share } of lines) {
+          const line = finishing.filter((f) => f.style === style && f.tier <= 10).sort((a, b) => a.tier - b.tier);
+          for (let i = 0; i < line.length; i++) {
+            const f = line[i];
+            const lo = TIER_LEVELS[f.tier] || 1, hi = i + 1 < line.length ? TIER_LEVELS[line[i + 1].tier] : 100;
+            let window2;
+            if ((brew.level || 1) >= 99) window2 = i === line.length - 1 ? 1 : 0;
+            else window2 = Math.max(0, Math.min(hi >= 100 ? xpEnd : xpAt(hi), xpEnd) - Math.max(xpAt(lo), xpNow)) / span;
+            if (!(window2 > 0)) continue;
+            const pots = x.potsPerHour * charges(x.recipe.tier) / charges(f.tier);
+            const unfCap = ctx.o.have(f.unfPotionId) + brewHours * unfPerHour / unfTypes * window2;
+            const need = Math.min(pots * pl.combatLeft * share * window2, unfCap) - ctx.o.have(f.resultId);
+            add(f.rawId, need, "potions");
+            add(f.procId, need, "potions");
+          }
+        }
+      }
+      const econ = ctx.econ;
+      const horizon = cfg.horizonHours || 50;
+      if (econ && econ.consumers && econ.demandPerHour) for (const id of Object.keys(econ.consumers)) add(id, econ.demandPerHour(id) * horizon, "tasks that use it");
+      resMemo = { key, at: Date.now(), val: { units, why } };
+      return resMemo.val;
+    }
     function xpCrafts(m) {
       if (!recipes) {
         load().catch(() => {
@@ -3946,11 +4021,22 @@
       const p = S.player;
       const ctx = planner.valueContext(m);
       if (!p || !ctx) return null;
+      const rs = reservations(m) || { units: {} };
       const left = {};
-      const avail = (id) => id in left ? left[id] : left[id] = qty(p, id);
-      const gv = goalValues(m);
-      for (const [id, e] of Object.entries(gv.map || {})) left[id] = avail(id) - e.need;
-      for (const c of advise(m) || []) for (const x of c.materials) left[x.itemId] = avail(x.itemId) - (x.qty || 1);
+      const avail = (id) => id in left ? left[id] : left[id] = qty(p, id) - (rs.units[id] || 0);
+      const out = [];
+      for (const [id, r] of Object.entries(recipes)) {
+        const it = m.items[id];
+        if (!it || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !r.skill) continue;
+        if (ctx.o.collectedOf(id) || qty(p, id) > 0 || !levelOk(p, r, it, id)) continue;
+        if (r.materials.some((x) => {
+          const mi = m.items[x.itemId];
+          return !mi || mi.slot || /_gem$/.test(x.itemId);
+        })) continue;
+        if (!r.materials.every((x) => avail(x.itemId) >= (x.qty || 1))) continue;
+        for (const x of r.materials) left[x.itemId] -= x.qty || 1;
+        out.push({ id, name: it.name || id, skill: r.skill, count: 1, xp: r.xpPerCraft || 0, materials: r.materials, net: 0, log: true });
+      }
       const cands = [];
       for (const [id, r] of Object.entries(recipes)) {
         const it = m.items[id];
@@ -3972,7 +4058,6 @@
         cands.push({ id, r, sk, ammo, gain, cost, per: (gain - cost) / units });
       }
       cands.sort((a, b) => b.ammo - a.ammo || b.per - a.per || b.r.xpPerCraft - a.r.xpPerCraft);
-      const out = [];
       for (const c of cands) {
         const n = Math.min(1e3, ...c.r.materials.map((x) => Math.floor(avail(x.itemId) / (x.qty || 1))));
         if (!(n > 0)) continue;
@@ -4021,7 +4106,7 @@
       }
       return n;
     }
-    return { craftCost, advise, apply, xpCrafts, applyXpCrafts, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
+    return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
     }), null) };
   }
 
@@ -4583,6 +4668,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         h += '<div class="help">' + cr.map((c) => "<b>" + nm(c.id) + "</b> from " + c.materials.map((x) => x.qty + "\xD7 " + nm(x.itemId)).join(" + ") + " \u2014 gains " + c.gain.toFixed(1) + " h" + (c.faster ? " (" + (c.faster * 100).toFixed(1) + "% faster combat training)" : "") + " vs materials " + c.cost.toFixed(1) + " h").join("<br>") + "</div>";
         h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? "" : "s"}</button></div>`;
       }
+      const rv = crafting && crafting.reservations ? lazy("reserve", () => crafting.reservations(m), 6e4) : null;
+      if (rv) {
+        const nm = (id) => esc(m.items[id] && m.items[id].name || id);
+        const have = (id) => [].concat(S.player.bank || [], S.player.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
+        const rows = Object.entries(rv.units).filter(([id]) => have(id) > 0).sort((a, b) => b[1] - a[1]).slice(0, 10);
+        if (rows.length) h += '<div class="help"><b>Materials kept for later</b> (not used for XP crafts or finishes): ' + rows.map(([id, n]) => nm(id) + " " + fmt(Math.min(n, have(id))) + "/" + fmt(n) + " (" + Object.keys(rv.why[id]).join(", ") + ")").join("; ") + ".</div>";
+      }
       const xc = crafting && crafting.xpCrafts ? lazy("xpcraft", () => crafting.xpCrafts(m), 6e4) : null;
       if (xc && xc.length) {
         const nm = (id) => esc(m.items[id] && m.items[id].name || id);
@@ -5117,7 +5209,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.23.0" : "dev";
+  var VERSION = true ? "0.24.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -5149,10 +5241,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
     const levers0 = { suggest: (m) => levers.suggest(m) };
     let craftingRef = null;
-    const supplies = createSupplies({ conn, cfg, planner, levers: levers0, crafting: { finishingRecipes: () => craftingRef ? craftingRef.finishingRecipes() : null }, status });
+    const supplies = createSupplies({ conn, cfg, planner, levers: levers0, crafting: { finishingRecipes: () => craftingRef ? craftingRef.finishingRecipes() : null, reservations: (mm) => craftingRef ? craftingRef.reservations(mm) : null }, status });
     const gear = createGearApp({ conn, cfg, planner, status });
     const questMgr = createQuestManager({ conn, cfg, planner, status });
-    const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, status });
+    const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status });
     craftingRef = crafting;
     planner.setCraftCost((id) => model ? crafting.craftCost(model, id) : 0);
     const talents = createTalentApp({ conn, cfg, levers, gear, status });
