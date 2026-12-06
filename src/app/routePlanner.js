@@ -164,14 +164,14 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   }
 
   /**
-   * Gold per hour once the gold skills are at 99 and you do nothing but the best of them (Plunder's top tier):
+   * Gold per hour on the finished account doing nothing but the best gold activity (Plunder's top tier):
    * what Alms still needs after the rest of the game is earned at this rate.
    */
   function goldEndRate(m, p, ad) {
     let best = 0;
     for (const sk of Object.keys(GOLD_PER_ACTION_EST)) {
       const sd = ad[sk]; if (!sd) continue;
-      const pl = { ...p, skills: { ...p.skills, [sk]: { ...(p.skills[sk] || {}), level: 99 } } };
+      const pl = endPlayer(m, p); // the finished account: every speed source, skills at 99
       for (const a of sd.activities || []) {
         const r = m.skilling.activityRate(pl, sk, a);
         if (!r) continue;

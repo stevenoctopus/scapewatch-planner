@@ -3,6 +3,7 @@
 // earned late, at end-game speed: what matters for the plan is the end rate, and when each dungeon opens.
 
 import { FORTRESS } from '../core/fortress.js';
+import { endPlayer } from '../core/endState.js';
 
 const ROLE_SKILLS = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
 let memo = { key: null, val: null };
@@ -46,8 +47,11 @@ export function raidRates(m, p, knowledge) {
     const now = bestRun(p);
     if (now) out.delveNow = now.delveXp / (now.seconds / 3600);
     if (m.combatCurve && m.combatCurve.ready()) {
+      const pe = endPlayer(m, p);
       for (const L of [30, 50, 70, 90, 99, 120]) {
-        const pp = m.combatCurve.projected(p, L);
+        // by 99 the account is close to finished: its unlocks, pets, capes and trees are used from there on
+        const base = L >= 99 ? { ...p, unlocks: pe.unlocks, pets: pe.pets, capes: pe.capes, raidTrees: pe.raidTrees, collectionsCount: pe.collectionsCount } : p;
+        const pp = m.combatCurve.projected(base, L);
         const r = pp && bestRun(pp);
         const rate = r ? r.delveXp / (r.seconds / 3600) : 0;
         out.delveSteps.push({ level: L, rate, run: r ? r.name : null });
@@ -65,7 +69,7 @@ export function raidRates(m, p, knowledge) {
       out.fortNow = m.fortress.best(p, cal);
       const skills = { ...p.skills };
       for (const s of ROLE_SKILLS) skills[s] = { ...(skills[s] || {}), level: Math.max(lv(s), 99) };
-      out.fortEnd = m.fortress.best({ ...p, skills }, cal);
+      out.fortEnd = m.fortress.best({ ...endPlayer(m, p), skills: { ...endPlayer(m, p).skills, ...skills } }, cal);
       out.fortifyNow = out.fortNow.xp.xpPerHour;
       out.fortifyEnd = Math.max(out.fortifyNow, out.fortEnd.xp.xpPerHour);
     } catch (e) { /* estimate only */ }

@@ -136,9 +136,9 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const skillsT = Math.max(1, cmb0 + Object.entries(h0.per).filter(([sk]) => ![...st0, 'life', 'slay', 'spirit', 'dodge', 'defend', 'luck', 'alms'].includes(sk)).reduce((a, [, v]) => a + (isFinite(v) ? v : 0), 0));
     let xpAll = 0;
     for (const s2 of Object.keys(p.skills)) if (s2 !== 'luck' && s2 !== 'alms' && isFinite(h0.per[s2]) && h0.per[s2] > 0) xpAll += Math.max(0, T(s2) - ((p.skills[s2] && p.skills[s2].xp) || 0));
-    // end-game Luck training: the fastest skilling skill at 99, with both of its lucky tools (+1%)
+    // end-game Luck training: the fastest skilling skill at 99 on the finished account, with both of its lucky tools (+1%)
     let endRate = 0;
-    for (const s2 of Object.keys(ad || {})) { const r2 = m.valuation.rateAt(p, s2, 99, ad) || 0; if (r2 > endRate) endRate = r2; }
+    for (const s2 of Object.keys(ad || {})) { const r2 = m.valuation.rateAt(endPlayer(m, p), s2, 99, ad) || 0; if (r2 > endRate) endRate = r2; }
     const luckIn = p.skills.luck ? { left: luckLeft, xpPerHour: xpAll / skillsT, gameHours: skillsT, extra: luckExtra(p, null, m.items), inCap: luckUnlockCount(p) * 0.0005, endExtra: 0.002 + 22 * 0.0005 + 0.01, endRate } : null;
     const goldIn = { left: almsLeft, perHour: goldPerHour, base: cfg.otherGoldPerHour, skillShare: cfg.skillTimeShare, gameHours: skillsT, endRate: planner.goldEndRate(m, p, ad) };
     const plan = planSkillLevers({
