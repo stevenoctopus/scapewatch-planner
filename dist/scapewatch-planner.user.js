@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.21.0
+// @version      0.21.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3083,7 +3083,7 @@
   // src/app/autoMode.js
   function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status }) {
     const log = [];
-    let timer = null, lastSig = null, running = false;
+    let timer = null, lastSig = null, running = false, lastPotions = 0;
     const note = (msg) => {
       log.unshift((/* @__PURE__ */ new Date()).toLocaleTimeString() + " " + msg);
       log.length = Math.min(log.length, 40);
@@ -3113,6 +3113,11 @@
           const n = await alms.apply(m);
           if (n) note("Alms: donated / claimed");
         }
+        if (cfg.autoLevers && supplies && !planner.isRunning() && Date.now() - lastPotions > 5 * 60 * 1e3) {
+          lastPotions = Date.now();
+          const k = await supplies.applyPotions(m);
+          if (k) note("Potions: " + k + " finish/drink action(s)");
+        }
         if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1e3 && !levers.isBusy()) {
           const sg = levers.suggest(m);
           if (sg && (sg.moves.length || sg.innerMoves.length)) {
@@ -3122,8 +3127,6 @@
           if (supplies) {
             const n = await supplies.apply(m);
             if (n) note("Food/potion settings: " + n + " change(s)");
-            const k = await supplies.applyPotions(m);
-            if (k) note("Potions: " + k + " finish/drink action(s)");
           }
           if (talents) {
             const n = await talents.apply(m);
@@ -4902,7 +4905,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.21.0" : "dev";
+  var VERSION = true ? "0.21.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
