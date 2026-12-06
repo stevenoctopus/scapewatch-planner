@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.24.1
+// @version      0.25.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3328,8 +3328,8 @@
     }
     async function applyPotions(m) {
       const pl = potionPlan(m);
-      if (!pl) return 0;
       const p = S.player;
+      if (!p) return 0;
       const have = (id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
       const adjust = (id, d) => {
         const b = (p.bank || []).find((e) => e && e.itemId === id);
@@ -3337,7 +3337,7 @@
         else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d });
       };
       let n = 0;
-      for (const x of Object.values(pl.slots)) {
+      for (const x of Object.values(pl && pl.slots || {})) {
         const r = x.recipe;
         const stock = Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
         const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, stock - have(r.resultId)), 200);
@@ -3363,25 +3363,29 @@
           }
           n++;
         }
-        const act = p.activePotions && p.activePotions[x.slot] || [];
-        const curTier = act.length ? +((/_t(\d+)$/.exec(act[0].potionId) || [])[1] || -1) : -1;
-        if ((!act.length || curTier < r.tier) && have(r.resultId) > 0) {
-          await pace();
-          status("Drinking " + r.resultId + "\u2026");
-          let res = null;
-          const off = conn.onMessage((type, d) => {
-            if (type === "drink_result") res = d || {};
-          });
-          conn.send("drink_potion", { potionId: r.resultId });
-          try {
-            await conn.waitFor(() => res, 8e3, "no answer");
-          } catch (e) {
-            status("The game did not confirm drinking " + r.resultId + ".", true);
-          } finally {
-            if (typeof off === "function") off();
-          }
-          n++;
+      }
+      const fin = crafting && crafting.finishingRecipes() || [];
+      const styleOf = {};
+      for (const f of fin) if (/^(melee|ranged|magic|defensive)$/.test(f.style)) styleOf[f.resultId] = f.style;
+      for (const b of [].concat(p.bank || [], p.inventory || [])) {
+        if (!b || !styleOf[b.itemId] || !((b.qty || 0) > 0)) continue;
+        const q = b.qty;
+        await pace();
+        status("Drinking " + q + "\xD7 " + b.itemId + "\u2026");
+        let res = null;
+        const off = conn.onMessage((type, d) => {
+          if (type === "drink_result") res = d || {};
+        });
+        conn.send("drink_potion", { potionId: b.itemId, quantity: q });
+        try {
+          await conn.waitFor(() => res, 8e3, "no answer");
+        } catch (e) {
+          status("The game did not confirm drinking " + b.itemId + ".", true);
+        } finally {
+          if (typeof off === "function") off();
         }
+        if (!(res && (res.bank || res.bankDelta))) adjust(b.itemId, -q);
+        n++;
       }
       return n;
     }
@@ -5232,7 +5236,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.24.1" : "dev";
+  var VERSION = true ? "0.25.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

@@ -156,12 +156,12 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
   // goal still counts everything you'll need), then drink one when that slot is empty or holds a weaker tier.
   async function applyPotions(m) {
     const pl = potionPlan(m);
-    if (!pl) return 0;
     const p = S.player;
+    if (!p) return 0;
     const have = id => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
     const adjust = (id, d) => { const b = (p.bank || []).find(e => e && e.itemId === id); if (b) b.qty = Math.max(0, (b.qty || 0) + d); else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d }); };
     let n = 0;
-    for (const x of Object.values(pl.slots)) {
+    for (const x of Object.values((pl && pl.slots) || {})) {
       const r = x.recipe;
       const stock = Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
       const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, stock - have(r.resultId)), 200);
@@ -174,16 +174,23 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
         if (!(reply && (reply.bank || reply.bankDelta))) { adjust(r.unfPotionId, -can); if (r.rawId) adjust(r.rawId, -can); if (r.procId) adjust(r.procId, -can); adjust(r.resultId, can); }
         n++;
       }
-      const act = (p.activePotions && p.activePotions[x.slot]) || [];
-      const curTier = act.length ? +((/_t(\d+)$/.exec(act[0].potionId) || [])[1] || -1) : -1;
-      if ((!act.length || curTier < r.tier) && have(r.resultId) > 0) {
-        await pace(); status('Drinking ' + r.resultId + '…');
-        let res = null;
-        const off = conn.onMessage((type, d) => { if (type === 'drink_result') res = d || {}; });
-        conn.send('drink_potion', { potionId: r.resultId });
-        try { await conn.waitFor(() => res, 8000, 'no answer'); } catch (e) { status('The game did not confirm drinking ' + r.resultId + '.', true); } finally { if (typeof off === 'function') off(); }
-        n++;
-      }
+    }
+    // Drink every combat potion in the bank. Drinking just moves its charges into that style's slot (they stack, best
+    // tier used first, one charge per attack in that style), so a potion does nothing in the bank and the slot never
+    // runs dry between checks. Movement, teleport and discovery potions are left alone.
+    const fin = (crafting && crafting.finishingRecipes()) || [];
+    const styleOf = {};
+    for (const f of fin) if (/^(melee|ranged|magic|defensive)$/.test(f.style)) styleOf[f.resultId] = f.style;
+    for (const b of [].concat(p.bank || [], p.inventory || [])) {
+      if (!b || !styleOf[b.itemId] || !((b.qty || 0) > 0)) continue;
+      const q = b.qty;
+      await pace(); status('Drinking ' + q + '× ' + b.itemId + '…');
+      let res = null;
+      const off = conn.onMessage((type, d) => { if (type === 'drink_result') res = d || {}; });
+      conn.send('drink_potion', { potionId: b.itemId, quantity: q });
+      try { await conn.waitFor(() => res, 8000, 'no answer'); } catch (e) { status('The game did not confirm drinking ' + b.itemId + '.', true); } finally { if (typeof off === 'function') off(); }
+      if (!(res && (res.bank || res.bankDelta))) adjust(b.itemId, -q);
+      n++;
     }
     return n;
   }
