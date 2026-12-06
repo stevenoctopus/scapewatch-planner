@@ -181,25 +181,30 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
   }
 
   async function apply(m, ids) {
-    const list = (advise(m) || []).filter(x => !ids || ids.includes(x.id));
     let n = 0;
-    for (const c of list) {
-      if (!c.materials.every(x => qty(S.player, x.itemId) >= (x.qty || 1))) continue;
+    const skip = new Set();
+    for (let round = 0; round < 20; round++) {
+      memo.key = null;
+      // re-check after every craft: what's worth crafting changes as materials are used and items are made
+      const c = (advise(m) || []).find(x => (!ids || ids.includes(x.id)) && !skip.has(x.id) && x.materials.every(y => qty(S.player, y.itemId) >= (y.qty || 1)));
+      if (!c) break;
       await pace();
       status('Crafting ' + c.name + '…');
       let reply = null;
       const off = conn.onMessage((type, d) => { if (type === 'craft_result' || type === 'craft_rejected') reply = { type, d }; });
       conn.send('craft_equipment', { itemId: c.id, quantity: 1, skill: c.skill });
-      try { await conn.waitFor(() => reply, 10000, 'The game did not answer the craft.'); } finally { if (typeof off === 'function') off(); }
-      if (reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); break; }
-      // keep our copy of the bank right even if the game doesn't send a bank update
-      if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+      try { await conn.waitFor(() => reply, 10000, 'no answer'); } catch (e) { /* look at the bank below */ } finally { if (typeof off === 'function') off(); }
+      if (reply && reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); skip.add(c.id); continue; }
+      if (!reply) { await sleep(1500); if (qty(S.player, c.id) < 1) { skip.add(c.id); continue; } } // no answer and nothing made: move on
+      else if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+        // keep our copy of the bank right even if the game doesn't send a bank update
         const bank = S.player.bank || (S.player.bank = []);
         for (const x of c.materials) { const b = bank.find(e => e && e.itemId === x.itemId); if (b) b.qty = Math.max(0, (b.qty || 0) - (x.qty || 1)); }
         const have = bank.find(e => e && e.itemId === c.id);
         if (have) have.qty = (have.qty || 0) + 1; else bank.push({ itemId: c.id, qty: 1 });
       }
-      memo.key = null; goalMemo.key = null;
+      skip.add(c.id); // one of each per run
+      goalMemo.key = null; resMemo.key = null;
       n++;
       await sleep(800);
     }
@@ -239,7 +244,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     const key = JSON.stringify([(p.bank || []).length, Object.values(p.skills || {}).map(s => s.level)]);
     if (resMemo.key === key && Date.now() - resMemo.at < 60000) return resMemo.val;
     const units = {}, why = {};
-    const add = (id, n, src) => { n = Math.ceil(n); if (!id || !(n > 0)) return; units[id] = (units[id] || 0) + n; const w = why[id] || (why[id] = {}); w[src] = (w[src] || 0) + n; };
+    const add = (id, n, src) => { n = Math.ceil(n); if (!id || id === 'gold' || !(n > 0)) return; units[id] = (units[id] || 0) + n; const w = why[id] || (why[id] = {}); w[src] = (w[src] || 0) + n; };
     const plainMat = id => { const mi = m.items[id]; return mi && !mi.slot; };
 
     for (const [id, e] of Object.entries(goalValues(m).map || {})) add(id, e.need, 'gear goals');
@@ -371,7 +376,8 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     cands.sort((a, b) => (b.ammo - a.ammo) || (b.per - a.per) || (b.r.xpPerCraft - a.r.xpPerCraft));
     for (const c of cands) {
       const n = Math.min(1000, ...c.r.materials.map(x => Math.floor(avail(x.itemId) / (x.qty || 1))));
-      if (!(n > 0)) continue;
+      // wait for a batch of at least 10 materials, so a task that is making them isn't followed by 1–2 crafts each time
+      if (!(n > 0) || n * c.r.materials.reduce((a, x) => a + (x.qty || 1), 0) < 10) continue;
       for (const x of c.r.materials) left[x.itemId] -= n * (x.qty || 1);
       out.push({ id: c.id, name: m.items[c.id].name || c.id, skill: c.sk, count: n, xp: n * c.r.xpPerCraft, materials: c.r.materials, net: n * (c.gain - c.cost) });
     }
@@ -380,16 +386,20 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
 
   async function applyXpCrafts(m) {
     let n = 0;
-    for (const c of xpCrafts(m) || []) {
-      if (!c.materials.every(x => qty(S.player, x.itemId) >= c.count * (x.qty || 1))) continue;
+    const skip = new Set();
+    for (let round = 0; round < 30; round++) {
+      resMemo.key = null;
+      const c = (xpCrafts(m) || []).find(x => !skip.has(x.id) && x.materials.every(y => qty(S.player, y.itemId) >= x.count * (y.qty || 1)));
+      if (!c) break;
+      skip.add(c.id);
       await pace();
       status('Crafting ' + c.count + '× ' + c.name + ' for ' + c.skill + ' XP…');
       let reply = null;
       const off = conn.onMessage((type, d) => { if (type === 'craft_result' || type === 'craft_rejected') reply = { type, d }; });
       conn.send('craft_equipment', { itemId: c.id, quantity: c.count, skill: c.skill });
-      try { await conn.waitFor(() => reply, 15000, 'The game did not answer the craft.'); } catch (e) { break; } finally { if (typeof off === 'function') off(); }
-      if (reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); break; }
-      if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+      try { await conn.waitFor(() => reply, 15000, 'no answer'); } catch (e) { /* check the bank below */ } finally { if (typeof off === 'function') off(); }
+      if (reply && reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); continue; }
+      if (reply && !(reply.d && (reply.d.bank || reply.d.bankDelta))) {
         const bank = S.player.bank || (S.player.bank = []);
         for (const x of c.materials) { const b = bank.find(e => e && e.itemId === x.itemId); if (b) b.qty = Math.max(0, (b.qty || 0) - c.count * (x.qty || 1)); }
         const made = c.count * ((m.items[c.id] && m.items[c.id].batchSize) || 1);
@@ -400,6 +410,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       n++;
       await sleep(800);
     }
+    resMemo.key = null;
     return n;
   }
 

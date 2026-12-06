@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.26.0
+// @version      0.26.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3921,10 +3921,12 @@
       return { goals: gs, map };
     }
     async function apply(m, ids) {
-      const list = (advise(m) || []).filter((x) => !ids || ids.includes(x.id));
       let n = 0;
-      for (const c of list) {
-        if (!c.materials.every((x) => qty(S.player, x.itemId) >= (x.qty || 1))) continue;
+      const skip = /* @__PURE__ */ new Set();
+      for (let round = 0; round < 20; round++) {
+        memo.key = null;
+        const c = (advise(m) || []).find((x) => (!ids || ids.includes(x.id)) && !skip.has(x.id) && x.materials.every((y) => qty(S.player, y.itemId) >= (y.qty || 1)));
+        if (!c) break;
         await pace();
         status("Crafting " + c.name + "\u2026");
         let reply = null;
@@ -3933,15 +3935,23 @@
         });
         conn.send("craft_equipment", { itemId: c.id, quantity: 1, skill: c.skill });
         try {
-          await conn.waitFor(() => reply, 1e4, "The game did not answer the craft.");
+          await conn.waitFor(() => reply, 1e4, "no answer");
+        } catch (e) {
         } finally {
           if (typeof off === "function") off();
         }
-        if (reply.type === "craft_rejected") {
+        if (reply && reply.type === "craft_rejected") {
           status("The game refused to craft " + c.name + ": " + (reply.d && reply.d.reason || "no reason given") + ".", true);
-          break;
+          skip.add(c.id);
+          continue;
         }
-        if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+        if (!reply) {
+          await sleep(1500);
+          if (qty(S.player, c.id) < 1) {
+            skip.add(c.id);
+            continue;
+          }
+        } else if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
           const bank = S.player.bank || (S.player.bank = []);
           for (const x of c.materials) {
             const b = bank.find((e) => e && e.itemId === x.itemId);
@@ -3951,8 +3961,9 @@
           if (have) have.qty = (have.qty || 0) + 1;
           else bank.push({ itemId: c.id, qty: 1 });
         }
-        memo.key = null;
+        skip.add(c.id);
         goalMemo.key = null;
+        resMemo.key = null;
         n++;
         await sleep(800);
       }
@@ -3985,7 +3996,7 @@
       const units = {}, why = {};
       const add = (id, n, src) => {
         n = Math.ceil(n);
-        if (!id || !(n > 0)) return;
+        if (!id || id === "gold" || !(n > 0)) return;
         units[id] = (units[id] || 0) + n;
         const w = why[id] || (why[id] = {});
         w[src] = (w[src] || 0) + n;
@@ -4118,7 +4129,7 @@
       cands.sort((a, b) => b.ammo - a.ammo || b.per - a.per || b.r.xpPerCraft - a.r.xpPerCraft);
       for (const c of cands) {
         const n = Math.min(1e3, ...c.r.materials.map((x) => Math.floor(avail(x.itemId) / (x.qty || 1))));
-        if (!(n > 0)) continue;
+        if (!(n > 0) || n * c.r.materials.reduce((a, x) => a + (x.qty || 1), 0) < 10) continue;
         for (const x of c.r.materials) left[x.itemId] -= n * (x.qty || 1);
         out.push({ id: c.id, name: m.items[c.id].name || c.id, skill: c.sk, count: n, xp: n * c.r.xpPerCraft, materials: c.r.materials, net: n * (c.gain - c.cost) });
       }
@@ -4126,8 +4137,12 @@
     }
     async function applyXpCrafts(m) {
       let n = 0;
-      for (const c of xpCrafts(m) || []) {
-        if (!c.materials.every((x) => qty(S.player, x.itemId) >= c.count * (x.qty || 1))) continue;
+      const skip = /* @__PURE__ */ new Set();
+      for (let round = 0; round < 30; round++) {
+        resMemo.key = null;
+        const c = (xpCrafts(m) || []).find((x) => !skip.has(x.id) && x.materials.every((y) => qty(S.player, y.itemId) >= x.count * (y.qty || 1)));
+        if (!c) break;
+        skip.add(c.id);
         await pace();
         status("Crafting " + c.count + "\xD7 " + c.name + " for " + c.skill + " XP\u2026");
         let reply = null;
@@ -4136,17 +4151,16 @@
         });
         conn.send("craft_equipment", { itemId: c.id, quantity: c.count, skill: c.skill });
         try {
-          await conn.waitFor(() => reply, 15e3, "The game did not answer the craft.");
+          await conn.waitFor(() => reply, 15e3, "no answer");
         } catch (e) {
-          break;
         } finally {
           if (typeof off === "function") off();
         }
-        if (reply.type === "craft_rejected") {
+        if (reply && reply.type === "craft_rejected") {
           status("The game refused to craft " + c.name + ": " + (reply.d && reply.d.reason || "no reason given") + ".", true);
-          break;
+          continue;
         }
-        if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+        if (reply && !(reply.d && (reply.d.bank || reply.d.bankDelta))) {
           const bank = S.player.bank || (S.player.bank = []);
           for (const x of c.materials) {
             const b = bank.find((e) => e && e.itemId === x.itemId);
@@ -4162,6 +4176,7 @@
         n++;
         await sleep(800);
       }
+      resMemo.key = null;
       return n;
     }
     return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
@@ -4598,10 +4613,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const lazyCache = {};
     let lazyQueue = [], lazyBusy = false;
+    const bankSig = () => {
+      const p = S.player;
+      return p ? (p.bank || []).reduce((a, b) => a + (b ? b.qty || 0 : 0), 0) + ":" + (p.bank || []).length : "";
+    };
+    const BANK_LAZY = { craft: 1, xpcraft: 1, reserve: 1, goals: 1, xpfin: 1, potions: 1 };
     function lazy(name, fn, maxAgeMs = 3e4) {
-      const c = lazyCache[name] || (lazyCache[name] = { val: void 0, at: 0, queued: false });
-      if (!c.queued && Date.now() - c.at > maxAgeMs) {
+      const c = lazyCache[name] || (lazyCache[name] = { val: void 0, at: 0, queued: false, sig: null });
+      const sig = BANK_LAZY[name] ? bankSig() : null;
+      if (!c.queued && (Date.now() - c.at > maxAgeMs || sig !== null && sig !== c.sig && Date.now() - c.at > 1e4)) {
         c.queued = true;
+        c.sig = sig;
         lazyQueue.push(() => {
           try {
             c.val = fn();
@@ -4730,7 +4752,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (rv) {
         const nm = (id) => esc(m.items[id] && m.items[id].name || id);
         const have = (id) => [].concat(S.player.bank || [], S.player.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
-        const rows = Object.entries(rv.units).filter(([id]) => have(id) > 0).sort((a, b) => b[1] - a[1]).slice(0, 10);
+        const rows = Object.entries(rv.units).filter(([id]) => id !== "gold" && have(id) > 0).sort((a, b) => b[1] - a[1]).slice(0, 10);
         if (rows.length) h += '<div class="help"><b>Materials kept for later</b> (not used for XP crafts or finishes): ' + rows.map(([id, n]) => nm(id) + " " + fmt(Math.min(n, have(id))) + "/" + fmt(n) + " (" + Object.keys(rv.why[id]).join(", ") + ")").join("; ") + ".</div>";
       }
       const xc = crafting && crafting.xpCrafts ? lazy("xpcraft", () => crafting.xpCrafts(m), 6e4) : null;
@@ -5267,7 +5289,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.26.0" : "dev";
+  var VERSION = true ? "0.26.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
