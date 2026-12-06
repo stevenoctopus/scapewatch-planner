@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.28.3
+// @version      0.29.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1812,6 +1812,7 @@
     autoLevers: false,
     autoQuests: false,
     autoAlms: false,
+    autoRewards: true,
     almsMinDonation: 100,
     almsExtraReserve: 0,
     lastLeverApply: 0,
@@ -3152,7 +3153,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, gear, questMgr, talents, alms, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, gear, questMgr, talents, alms, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false, lastPotions = 0;
     const note = (msg) => {
@@ -3179,6 +3180,10 @@
         if (cfg.autoQuests && questMgr && !planner.isRunning()) {
           const n = await questMgr.apply(m);
           if (n) note("Quests: " + n + " claimed/started");
+        }
+        if (cfg.autoRewards !== false && rewards && !planner.isRunning()) {
+          const n = await rewards.apply();
+          if (n) note("Free rewards: Thank You reward / treasure chests (" + n + ")");
         }
         if (cfg.autoAlms && alms && !planner.isRunning()) {
           const n = await alms.apply(m);
@@ -3225,7 +3230,7 @@
       }
     }
     function sync() {
-      const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests || cfg.autoAlms;
+      const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests || cfg.autoAlms || cfg.autoRewards;
       if (on && !timer) {
         timer = win.setInterval(tick, 2e4);
         note("Auto mode on");
@@ -4247,6 +4252,81 @@
     }), null) };
   }
 
+  // src/app/rewards.js
+  var MAX_CHESTS_PER_OPEN = 50;
+  function createRewards({ conn, cfg, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    let thanks = { eligible: false, readyAt: null };
+    const first = conn.samples && conn.samples.thanks_status;
+    if (first) thanks = { eligible: !!first.eligible, readyAt: first.eligible ? Date.now() : Date.now() + (first.secondsUntilNext || 0) * 1e3 };
+    let lastTry = 0;
+    const log = [];
+    conn.onMessage((type, d) => {
+      if (type === "thanks_status" && d) thanks = { eligible: !!d.eligible, readyAt: d.eligible ? Date.now() : Date.now() + (d.secondsUntilNext || 0) * 1e3 };
+      if (type === "thanks_reward" && d) {
+        thanks = { eligible: false, readyAt: Date.now() + 12 * 36e5 };
+        log.unshift({ t: Date.now(), kind: "thanks", gold: d.gold || 0, credits: d.rerollCredits || 0, almsXp: d.almsXp || 0 });
+      }
+      if (type === "chest_opened" && d) log.unshift({ t: Date.now(), kind: "chest", tier: d.tier, xp: d.discoverXP || 0 });
+      if (log.length > 30) log.length = 30;
+    });
+    const chests = () => [].concat(S.player && S.player.bank || []).filter((b) => b && /^treasure_chest_t\d+$/.test(b.itemId) && (b.qty || 0) > 0);
+    function status_() {
+      const ready = thanks.eligible || thanks.readyAt != null && Date.now() >= thanks.readyAt;
+      return { thanksReady: ready, thanksIn: thanks.readyAt && !ready ? (thanks.readyAt - Date.now()) / 36e5 : 0, chests: chests().map((b) => ({ id: b.itemId, qty: b.qty })), log: log.slice() };
+    }
+    async function apply() {
+      let n = 0;
+      const st = status_();
+      if (st.thanksReady && Date.now() - lastTry > 10 * 6e4) {
+        lastTry = Date.now();
+        await pace();
+        status("Claiming the Thank You reward\u2026");
+        let got = null;
+        const off = conn.onMessage((type) => {
+          if (type === "thanks_reward" || type === "thanks_status") got = type;
+        });
+        conn.send("thanks_claim", {});
+        try {
+          await conn.waitFor(() => got, 8e3, "no answer");
+        } catch (e) {
+        } finally {
+          if (typeof off === "function") off();
+        }
+        if (got === "thanks_reward") n++;
+        else if (!got) thanks = { eligible: false, readyAt: Date.now() + 36e5 };
+      }
+      for (const b of chests()) {
+        let left = b.qty;
+        while (left > 0) {
+          const q = Math.min(MAX_CHESTS_PER_OPEN, left);
+          await pace();
+          status("Opening " + q + "\xD7 " + b.itemId + "\u2026");
+          let got = false;
+          const off = conn.onMessage((type) => {
+            if (type === "chest_opened") got = true;
+          });
+          conn.send("open_chest", q > 1 ? { chestItemId: b.itemId, quantity: q } : { chestItemId: b.itemId });
+          try {
+            await conn.waitFor(() => got, 8e3, "no answer");
+          } catch (e) {
+            left = 0;
+            break;
+          } finally {
+            if (typeof off === "function") off();
+          }
+          left -= q;
+          n++;
+          await sleep(1500);
+        }
+      }
+      return n;
+    }
+    return { status: status_, apply };
+  }
+
   // src/core/talents.js
   var REFUND_CREDITS = 3;
   function planTree({ tree, allocated = [], level = 1, nodeValue, creditHours = 0 }) {
@@ -4844,6 +4924,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
       <label class="blk"><input type="checkbox" data-auto="autoAlms" ${cfg.autoAlms ? "checked" : ""}>Donate spare gold to Alms and claim Alms Path rewards</label>
+      <label class="blk"><input type="checkbox" data-auto="autoRewards" ${cfg.autoRewards !== false ? "checked" : ""}>Claim the 12-hour Thank You reward and open treasure chests</label>
       <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? "checked" : ""}>Claim finished quests and start the best new ones</label>
       <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
       const lg = auto ? auto.log() : [];
@@ -5353,7 +5434,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.28.3" : "dev";
+  var VERSION = true ? "0.29.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -5393,7 +5474,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     planner.setCraftCost((id) => model ? crafting.craftCost(model, id) : 0);
     const talents = createTalentApp({ conn, cfg, levers, gear, status });
     const alms = createAlms({ conn, cfg, planner, knowledge, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, gear, questMgr, talents, alms, getModel, status });
+    const rewards = createRewards({ conn, cfg, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, gear, questMgr, talents, alms, getModel, status });
     panel = createPanel({
       doc,
       win,

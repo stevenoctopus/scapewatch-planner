@@ -11,6 +11,7 @@ import { createSupplies } from './app/supplies.js';
 import { createGearApp } from './app/gearApp.js';
 import { createQuestManager } from './app/questManager.js';
 import { createCrafting } from './app/crafting.js';
+import { createRewards } from './app/rewards.js';
 import { createTalentApp } from './app/talentApp.js';
 import { createAlms } from './app/alms.js';
 import { exportData } from './app/exportData.js';
@@ -59,7 +60,8 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   planner.setCraftCost(id => (model ? crafting.craftCost(model, id) : 0));
   const talents = createTalentApp({ conn, cfg, levers, gear, status });
   const alms = createAlms({ conn, cfg, planner, knowledge, status });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, gear, questMgr, talents, alms, getModel, status });
+  const rewards = createRewards({ conn, cfg, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, gear, questMgr, talents, alms, getModel, status });
   panel = createPanel({
     doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,
