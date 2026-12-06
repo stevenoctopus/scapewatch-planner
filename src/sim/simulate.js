@@ -266,6 +266,7 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
         if (qProgress[q.id] >= q.steps.length - 1e-9) {
           completed.add(q.id);
           for (const [sk, x] of Object.entries((q.rewards && q.rewards.xp) || {})) addXp(sk, x);
+          for (const it of (q.rewards && q.rewards.items) || []) if (it.itemId === 'gold') gold += it.quantity || 0; // donated to Alms
           if ((q.rewards && q.rewards.unlocks || []).length) note('qu:' + q.id, `Quest ${q.name} done → ${q.rewards.unlocks.join(', ')}`);
         }
       }

@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.28.0
+// Scapewatch Planner whole-game simulation v0.28.1
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1769,6 +1769,7 @@
           if (qProgress[q.id] >= q.steps.length - 1e-9) {
             completed.add(q.id);
             for (const [sk, x] of Object.entries(q.rewards && q.rewards.xp || {})) addXp(sk, x);
+            for (const it of q.rewards && q.rewards.items || []) if (it.itemId === "gold") gold += it.quantity || 0;
             if ((q.rewards && q.rewards.unlocks || []).length) note("qu:" + q.id, `Quest ${q.name} done \u2192 ${q.rewards.unlocks.join(", ")}`);
           }
         }
