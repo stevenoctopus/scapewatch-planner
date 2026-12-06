@@ -285,7 +285,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       const xpT = (m.xpTable && m.xpTable.xpForLevel) || {};
       const xpAt = lv => xpT[lv] || 0;
       const brew = p.skills.brew || {};
-      const xpNow = brew.xp || 0, xpEnd = xpAt(99) || 50e6;
+      const xpNow = brew.xp || 0, xpEnd = m.valuation.targetXp('brew');
       const span = Math.max(1, xpEnd - xpNow);
       const bad = (ctx.ad && ctx.ad.brew && ctx.ad.brew.activities) || [];
       let unfPerHour = 0;
@@ -330,7 +330,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       for (const [sk, sd] of Object.entries(ctx.ad || {})) {
         if (!sd || sd.type !== 'processing') continue;
         const acts = sd.activities || [];
-        const xpNow = (p.skills[sk] && p.skills[sk].xp) || 0, xpEnd = xpAt(99) || 50e6;
+        const xpNow = (p.skills[sk] && p.skills[sk].xp) || 0, xpEnd = m.valuation.targetXp(sk);
         if (xpNow >= xpEnd) continue;
         const levels = [...new Set(acts.map(a => a.level || 1))].sort((a, b) => a - b);
         for (const a of acts) {
@@ -383,7 +383,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       const it = m.items[id];
       const sk = r.skill;
       if (!it || !(r.xpPerCraft > 0) || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !sk) continue;
-      if (((p.skills[sk] && p.skills[sk].level) || 1) >= 99 || !ctx.rates[sk]) continue;
+      if (((p.skills[sk] && p.skills[sk].xp) || 0) >= m.valuation.targetXp(sk) || !ctx.rates[sk]) continue;
       if (!levelOk(p, r, it, id)) continue;
       if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) continue; // never use up gear or gems
       let cost = 0;

@@ -21,7 +21,7 @@ export function createConsumables({ conn, cfg, planner, status }) {
     if (!p) return [];
     const ctx = planner.valueContext(m);
     const lvl = s => (p.skills[s] && p.skills[s].level) || 1;
-    const left = s => Math.max(0, 50e6 - ((p.skills[s] && p.skills[s].xp) || 0));
+    const left = s => Math.max(0, m.valuation.targetXp(s) - ((p.skills[s] && p.skills[s].xp) || 0));
     const hl = (ctx && ctx.o.hoursLeft) || {};
     const out = [];
     const crystals = [];
@@ -45,7 +45,7 @@ export function createConsumables({ conn, cfg, planner, status }) {
         for (const sk of Object.keys(ctx.ad || {})) {
           if (!p.skills[sk] || sk === 'alms') continue;
           const xp = (p.skills[sk].xp) || 0, L = lvl(sk);
-          if (xp >= 50e6) continue;
+          if (xp >= m.valuation.targetXp(sk)) continue;
           const gain = mult * L;
           if (gain > left(sk)) continue;
           const h0 = m.valuation.skillHoursFrom(p, sk, xp, ctx.ad), h1 = m.valuation.skillHoursFrom(p, sk, xp + gain, ctx.ad);

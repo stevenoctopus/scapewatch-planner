@@ -8,7 +8,7 @@ Current features:
 - **Locks.** Click an option to lock it. A 📌 keeps a row where it is. Quest and treasure-scroll steps are locked automatically, and kept in step order when the earlier steps are also in your queue.
 - **Paced changes.** Changes are applied one at a time with a short random pause. Each change waits for the game to confirm it.
 - **Value mode** (Queue tab → Pick by: Value). Each option gets a value in hours: the XP it gives, measured in hours of your best current training for that skill, minus the time the task takes. Walking time is added at your movement speed. Slay options use a combat model (hit chance, max hit, attack speed, armour, food, safety) and the best of your loadouts. Processing tasks without enough inputs are valued with Scrap at half XP.
-- **Points** (Plan tab). Plans every lever. Shared credits go to the skill mix, Luck and Quests, whichever saves the most estimated hours to 99. Each skill's own credits go to activities, task sizes and locations with the best XP per hour after walking and banking. Hours left use the game's XP table, so rates improve as you level. Any lever can be locked; changes are applied at the paced speed.
+- **Points** (Plan tab). Plans every lever. Shared credits go to the skill mix, Luck and Quests, whichever saves the most estimated hours to the goal (collection log by default: 100M XP per skill, level 120 in Slay/Delve/Fortify/Luck/Alms; or level 99). Each skill's own credits go to activities, task sizes and locations with the best XP per hour after walking and banking. Hours left use the game's XP table, so rates improve as you level. Any lever can be locked; changes are applied at the paced speed.
 - **Overnight mode** (Plan tab). Re-plans the queue whenever it changes and keeps skill points on plan, with a short log.
 - **Prediction checks** (Data tab). Records action times, success, XP and kill times in this browser and compares them with the planner's maths.
 
@@ -23,7 +23,7 @@ Current features:
 - **Quests** (Plan tab). Claims finished quests and fills your 5 quest slots with the quests worth the most per step (XP at your best rates, items, unlocks, reroll credits). Gems are valued by the combat XP they give.
 - **Crafting & gem upgrades** (Plan tab). Reads the game's 733 equipment recipes (new gear and Feeble→Dire→… gem upgrades) and suggests crafts where faster combat training for the rest of the way, crafting XP and a new log item are worth more than the materials (gems count at the combat XP you'd get from using them).
 - **Potion plan**. From the game's finishing recipes, picks the potion tier per combat style and for defence with the best net value (faster training minus making cost), makes enough for all remaining combat (finishing and drinking them), and raises the value of their materials.
-- **Finishing estimate**. Hours to get everything to 99 plus the collection log, now vs with the whole plan (points, gear goals, potions).
+- **Finishing estimate**. Hours to the goal XP, now vs with the whole plan (points, gear goals, potions).
 - **Alms** (Plan tab). Donates spare gold as soon as you have it (keeping a reserve for the death cost and Barter tasks in your queue), shows the next Alms perk, and claims Alms Path rewards.
 
 Still to come: the Fortress (skilling raid) and Chaos raids are estimated, not modelled wave by wave.

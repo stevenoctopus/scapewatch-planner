@@ -1,3 +1,4 @@
+import { collectionLogStatus } from '../app/collectionLog.js';
 // The planner panel's contents. Runs in the background worker: it builds the HTML and handles the clicks; the page
 // side (ui/shell.js) only shows it, so the game never waits on the planner's maths.
 
@@ -114,14 +115,14 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       const nChanges = sg.moves.length + sg.innerMoves.length;
       const q = sg.quests;
       h += `<div class="sec">Points <span class="help">(shared credits ${fmt(sg.used)} / ${fmt(sg.budget)})</span></div>
-        <div class="help">Estimated hours to get every skill to 99 (incl. combat, Slay, raids, Alms): <b>${fmt(sg.totalNow)}</b> now → <b>${fmt(sg.totalPlan)}</b> with these points.
+        <div class="help">Estimated hours to your goal — collection log: 100M XP per skill, level 120 in Slay/Delve/Fortify/Luck/Alms; or level 99 (incl. combat, Slay, raids, Alms): <b>${fmt(sg.totalNow)}</b> now → <b>${fmt(sg.totalPlan)}</b> with these points.
         Alms (1 XP per gold donated) fills from the gold your tasks bring in — mostly Plunder and Bard (${Object.entries(sg.goldPerHourBySkill || {}).map(([k, v]) => k + ' ~' + fmt(v) + ' gold/h while doing it').join(', ')}${sg.gold.samples ? ', checked on ' + sg.gold.samples + ' tasks' : ', estimated until measured'}).
         Gold income ${fmt(sg.now.goldPerHour)} → ${fmt(sg.plan.goldPerHour)} gold/h; Alms ${fmt(sg.now.almsHours)} → <b>${fmt(sg.plan.almsHours)} h</b> vs other skills ${fmt(sg.now.skillHours)} → ${fmt(sg.plan.skillHours)} h.
         Collection log from monster drops: ${fmt(sg.log.items)} missing items, about <b>${fmt(sg.log.killHours)} h</b> of kills for the ones you can fight safely now (${fmt(sg.log.blocked)} need stronger gear/levels)${sg.log.top.length ? ' — longest: ' + sg.log.top.map(x => x.enc + ' ' + fmt(x.hours) + ' h').join(', ') : ''}; combat training ${fmt(sg.combatHours)} h runs alongside it.
         Raids: Delve ${fmt(sg.delveHours)} h${sg.raid.bestDelvePerHour ? ' at ' + fmt(sg.raid.bestDelvePerHour) + ' XP/h (' + sg.raid.best.name + ')' : ' (estimated — no dungeon you can run safely yet)'}; dungeon log items ${fmt(sg.raid.logItems)} (${fmt(sg.raid.logHours)} h of runs for open ones, ${fmt(sg.raid.blockedItems)} locked).
         Skill pets: ${sg.petsMissing} missing; most arrive by 99 (chance per action = XP ÷ 10M), the expected leftover is ${fmt(sg.petHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% → ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} → ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ''}</div>
-        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to 99 at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">🔒</th><th title="Lock this skill's own points">🔒own</th></tr>${rows}</table>
+        <table class="lv"><tr><th>Skill</th><th class="r" title="Hours to the goal XP at your best rates as you level, incl. walking">Left</th><th class="r">Now</th><th class="r">Plan</th><th class="r" title="XP/h of this skill's tasks; hover for its own point changes">Own pts</th><th title="Lock skill lever">🔒</th><th title="Lock this skill's own points">🔒own</th></tr>${rows}</table>
         ${ownPointsHtml(m, sg)}
         <div class="help">Bigger tasks walk less per XP, but every finished task is also worth about ${(sg.perTaskHours || 0).toFixed(3)} h on its own (credits, another queue row that may hold a quest step), so sizes are balanced, not maxed.</div>
         <div class="help">Shared credits go where they save the most hours: the skill mix (skills with more hours left come up more), Luck (more double-XP lucky tasks) and Quests (quest steps come up more, so quest XP, lamps and unlocks arrive sooner). Each skill's own credits go to the activities, task sizes and locations with the best XP per hour after walking. Lowering a lever refunds its credits.</div>
@@ -134,9 +135,14 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       const pp0 = supplies && supplies.potionPlan ? lazy('potions', () => supplies.potionPlan(m), 60000) : null;
       const gearSave = gl0.reduce((a, g) => a + Math.max(0, g.gain - g.cost), 0);
       const potSave = pp0 ? Object.values(pp0.slots).reduce((a, x) => a + Math.max(0, x.net) * pp0.combatLeft, 0) : 0;
-      h += `<div class="sec">Finishing estimate</div><div class="help">Everything to 99 + collection log: <b>${fmt(sg.totalNow)} h</b> as you are now → <b>${fmt(Math.max(0, sg.totalPlan - gearSave - potSave))} h</b> with this plan (points ${fmt(sg.totalNow - sg.totalPlan)} h, gear goals ${fmt(gearSave)} h, potions ${fmt(potSave)} h saved).</div>`;
+      h += `<div class="sec">Finishing estimate</div><div class="help">Goal (${cfg.goal === '99' ? 'level 99' : 'collection log XP'}): <b>${fmt(sg.totalNow)} h</b> as you are now → <b>${fmt(Math.max(0, sg.totalPlan - gearSave - potSave))} h</b> with this plan (points ${fmt(sg.totalNow - sg.totalPlan)} h, gear goals ${fmt(gearSave)} h, potions ${fmt(potSave)} h saved).</div>`;
     }
     const rp = planner.rerollPolicy ? lazy('reroll', () => planner.rerollPolicy(m)) : null;
+    const cl = lazy('clog', () => collectionLogStatus(m, S.player, S.quests), 60000);
+    if (cl) {
+      h += `<div class="sec">Collection log <span class="help">(${fmt(cl.gameCount != null ? cl.gameCount : cl.have)} / ${fmt(cl.gameTotal || cl.sum)}${cl.gameTotal && cl.gameTotal !== cl.sum ? ' — the game now counts ' + cl.gameTotal + ', this list ' + cl.sum + ': the game was updated' : ''})</span></div>`;
+      h += '<details class="own"><summary class="help">What it takes: ' + cl.rows.length + ' sections</summary><table class="lv">' + cl.rows.map(r => `<tr><td title="${esc(r.note)}">${esc(r.label)}</td><td class="r ${r.have >= r.total ? '' : 'chg'}">${r.have}/${r.total}</td></tr>`).join('') + '</table></details>';
+    }
     if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.creditsNow ?? rp.credits)} credits now + ${fmt(rp.questCredits || 0)} still to come from quests. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? ' (best option under ' + rp.threshold.toFixed(2) + ' h per task-hour; typical ' + rp.mean.toFixed(2) + '). A credit is worth ~' + (rp.creditHours || 0).toFixed(3) + ' h.' : ' — it needs about 30 rows of history in Value mode first (' + rp.samples + ' so far).'}</div>`;
     const al = alms ? lazy('alms', () => alms.advise(m), 15000) : null;
     if (al) {
@@ -332,6 +338,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
         <label><input type="checkbox" data-k="allowSlay" ${cfg.allowSlay ? 'checked' : ''}>Allow slay tasks</label>
         <label title="Lock the quest step you are on, plus later steps when every earlier step is also in your queue (kept in step order)"><input type="checkbox" data-k="lockQuests" ${cfg.lockQuests ? 'checked' : ''}>Lock quest steps</label>
         <label title="Distance: shortest walk. Value: also weighs how much XP / progress each option gives vs. the time it takes.">Pick by <select data-s="mode"><option value="distance" ${cfg.mode !== 'value' ? 'selected' : ''}>Distance</option><option value="value" ${cfg.mode === 'value' ? 'selected' : ''}>Value</option></select></label>
+        <label title="Collection log: every trimmed cape too — 100M XP per skill, level 120 (400M XP) in Slay, Delve, Fortify, Luck and Alms. Level 99: stop at 50M XP per skill.">Goal <select data-s="goal"><option value="log" ${cfg.goal !== '99' ? 'selected' : ''}>Collection log</option><option value="99" ${cfg.goal === '99' ? 'selected' : ''}>Level 99</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" ${cfg.lockScrolls ? 'checked' : ''}>Lock treasure scrolls</label>
         <label title="In Value mode, Run rerolls rows whose best option is worth much less than your other rows (keeps ${cfg.rerollReserve} credits; never rows with locks, pins or quest/scroll steps)"><input type="checkbox" data-k="allowRerolls" ${cfg.allowRerolls ? 'checked' : ''}>Reroll weak rows</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="${cfg.paceMin}">–<input type="number" step="0.1" min="0" data-n="paceMax" value="${cfg.paceMax}"> s</div>

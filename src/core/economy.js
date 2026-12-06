@@ -81,7 +81,7 @@ export function createEconomy({ items, skilling }) {
       for (const [sk, r] of Object.entries(ctx.rates || {})) {
         if (!r || COMBAT.includes(sk) !== combat || sk === 'alms') continue;
         const xp = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
-        if (xp >= 50e6) continue;
+        if (xp >= (ctx.targetXp ? ctx.targetXp(sk) : 50e6)) continue;
         if (r < worst) worst = r;
       }
       // skill lamps give xpMultiplier × the chosen skill's level, so they're saved for a high level (~95)
@@ -160,9 +160,10 @@ export function createEconomy({ items, skilling }) {
     }
 
     /** Value of receiving `qty` of an item, with `firstChance` = chance at least one arrives (for the log bonus). */
-    function gain(itemId, qty, firstChance = 1) {
+    // source: the log entry's section (a monster's taskId for its rare drops); '-' = not a log source (common loot).
+    function gain(itemId, qty, firstChance = 1, source) {
       let v = qty * value(itemId);
-      if (ctx.logHours && ctx.collected && itemId && itemId !== 'gold' && !ctx.collected(itemId) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
+      if (ctx.logHours && ctx.collected && source !== '-' && itemId && itemId !== 'gold' && !ctx.collected(itemId, source) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
       return v;
     }
 

@@ -34,7 +34,7 @@ export function createGearApp({ conn, cfg, planner, status }) {
     const lv = sk => (p.skills[sk] && p.skills[sk].level) || 1;
     const weightOf = sk => {
       const xp = (p.skills[sk] && p.skills[sk].xp) || 0;
-      if (xp >= 50e6 || !rates[sk]) return 0;
+      if (xp >= m.valuation.targetXp(sk) || !rates[sk]) return 0;
       const tilt = PAIR[sk] ? Math.max(0.5, Math.min(2, 1 + (lv(PAIR[sk]) - lv(sk)) / 10)) : 1;
       return tilt / rates[sk];
     };

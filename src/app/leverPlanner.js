@@ -105,6 +105,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // potions) per second of fighting; monsters you can't fight safely get as little weight as possible.
     const slayPlan = ctx && !cfg.leverLocks['slay:inner'] ? planSlay(m, p, cs, ctx, perTaskHours) : null;
     if (slayPlan) inner.slay = slayPlan;
+    const T = m.valuation.targetXp;
     const gold = planner.goldModel(m, p, ad);
     const raid = raidSummary(m, p, ctx);
     const qr = questRewardsLeft(m, S.quests);
@@ -116,15 +117,15 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // Gold per hour while doing each gold skill's tasks: gold per action (learned, else estimate) × actions per hour,
     // with that skill's walking overhead.
     const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
-    const almsLeft = Math.max(0, 50e6 - ((p.skills.alms && p.skills.alms.xp) || 0) - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, 'alms'));
+    const almsLeft = Math.max(0, T('alms') - ((p.skills.alms && p.skills.alms.xp) || 0) - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, 'alms'));
     // Luck: what's left after quest rewards and the collection log (10 × Luck level per entry), and the XP per hour
     // of training over the rest of the game (lucky tasks pay Luck XP equal to their own XP)
     const lvLuck = (p.skills.luck && p.skills.luck.level) || 1;
     const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
-    const luckLeft = Math.max(0, 50e6 - ((p.skills.luck && p.skills.luck.xp) || 0) - (qr.xp.luck || 0) - logLeft * collectionLuckXp((lvLuck + 99) / 2));
+    const luckLeft = Math.max(0, T('luck') - ((p.skills.luck && p.skills.luck.xp) || 0) - (qr.xp.luck || 0) - logLeft * collectionLuckXp((lvLuck + 110) / 2));
     const skillsT = h0.skillsTotal || h0.total || 1;
     let xpAll = 0;
-    for (const s2 of Object.keys(p.skills)) if (s2 !== 'luck' && s2 !== 'alms' && isFinite(h0.per[s2]) && h0.per[s2] > 0) xpAll += Math.max(0, 50e6 - ((p.skills[s2] && p.skills[s2].xp) || 0));
+    for (const s2 of Object.keys(p.skills)) if (s2 !== 'luck' && s2 !== 'alms' && isFinite(h0.per[s2]) && h0.per[s2] > 0) xpAll += Math.max(0, T(s2) - ((p.skills[s2] && p.skills[s2].xp) || 0));
     const luckIn = p.skills.luck ? { left: luckLeft, xpPerHour: xpAll / skillsT, extra: luckChanceFor(p, 0, false) - luckChanceFor({ ...p, relicToggles: { lucky_protractor: false }, unlocks: {} }, 0, false) } : null;
     const goldIn = { left: almsLeft, perHour: goldPerHour, base: cfg.otherGoldPerHour, skillShare: cfg.skillTimeShare };
     const plan = planSkillLevers({
@@ -218,13 +219,12 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     for (const e of m.encounters) {
       const f = m.combat.bestFight(p, e.taskId);
       fights[e.taskId] = f;
-      const tbl = e.lootTable || [], tot = tbl.reduce((a, x) => a + (x.weight || 0), 0);
-      const drops = tbl.filter(x => x.itemId && tot).map(x => ({ itemId: x.itemId, p: x.weight / tot }))
-        .concat((e.rareDrops || []).filter(x => x.oneInChance).map(x => ({ itemId: x.itemId, p: 1 / x.oneInChance })));
-      for (const d of drops) {
-        if (have(d.itemId)) continue;
-        const cost = f ? f.secPerKill / d.p : Infinity;
-        if (!best[d.itemId] || cost < best[d.itemId].cost) best[d.itemId] = { enc: e.taskId, p: d.p, cost };
+      // The log has one entry per monster per rare drop (common loot isn't in it), so every monster's own list
+      // has to be finished — the same item from another monster doesn't count.
+      if (e.isSlay === false) continue;
+      for (const d of (e.rareDrops || []).filter(x => x.oneInChance)) {
+        if (have(d.itemId, e.taskId)) continue;
+        best[e.taskId + '|' + d.itemId] = { enc: e.taskId, p: 1 / d.oneInChance };
       }
     }
     const byEnc = {};

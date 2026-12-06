@@ -121,3 +121,13 @@
 - Action duration formula reproduced a real Brew action exactly: 9.91 base − 0.09 vigor (lvl 17) − 0.0308 collector (73/2368) = 9.789172297 s.
 - XP per success: base successXP × (1 + bonus); the game shows integer XP and keeps the fraction in `xpRemainder`.
 - Scrap: processing without real inputs uses Scrap (always available, half XP, produces scrap items). Barter uses scrap coins when gold runs out (half XP).
+
+
+## Collection log (verified against game build bb1d2538, 6 Dec 2026)
+- 2,368 entries = monsters 819 (feeble 138, dire 124, savage 141, fell 118, ancient 121, chaos 177; one entry per monster per rare drop, common loot not included) + gathering/processing 175 + creating 427 + chest drops 56 + chest D1/D2 tools 62 + plunder gauntlets 11 + relics/telescopes 43 + Alms Path 24 + quest unlocks 41 + almanacs 4 + dungeons 5 × 18 + Chaos Dungeon 140 + Fortress 90 + quests 200 + pets 62 + capes 62 + lucky tools 62. Holiday pets are shown but not counted.
+- Capes: skill cape at 50M XP; trimmed cape at 100M XP, except Slay/Delve/Fortify/Luck/Alms where it needs level 120 (400M XP) (trimmedCapeEarned). So the log needs 100M XP in 25 skills and 400M in those five.
+- Pets: chance per action = XP ÷ 10M, 20% of drops shiny; all-skills pet XP ÷ 100M (shiny ÷ 500M). Lucky tools XP ÷ 1M; lantern ÷ 10M (shiny ÷ 50M).
+- Chests: each unlock 1 in (100 + 50 × tier) per loot roll; D1 tool 1 in (300 − 20 × tier), D2 1 in (1,500 − 100 × tier); loot rolls per chest = ceil((tier + 1) / 2).
+- Thief's Gauntlets: 1 in 500 (T0), 1 in 1,000 × tier per successful Plunder action. Dungeon rares: one roll per run at 1 in 100/200/400/800/1,600. Chaos monsters need Slay 100.
+- Quest XP bonus: +25% at Alms 25/50/75/100 (QUEST_XP_BONUS_TIERS).
+- The whole-game simulation (src/sim) still stops at 50M XP per skill; the live planner uses the collection-log targets.

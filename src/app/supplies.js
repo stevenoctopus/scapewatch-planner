@@ -207,7 +207,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     if (!fin || !ctx || !p) return [];
     const brewLv = (p.skills.brew && p.skills.brew.level) || 1;
     const rate = ctx.rates.brew;
-    if (!rate || ((p.skills.brew && p.skills.brew.xp) || 0) >= 50e6) return [];
+    if (!rate || ((p.skills.brew && p.skills.brew.xp) || 0) >= m.valuation.targetXp('brew')) return [];
     const have = id => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0); // the bank, not the bag
     const pl = potionPlan(m);
     const rs = crafting && crafting.reservations ? crafting.reservations(m) : null;

@@ -7,6 +7,7 @@ import { R, shardEffects, globeBonuses, unlockCount, ownsUnlock, luckChanceFor }
 
 const XP_MAX = 50e6;           // level 99
 const XP_MAX_EXT = 400e6;      // level 120 skills
+const XP_TRIM = 100e6;         // trimmed cape (non-extended skills)
 const EXT_SKILLS = ['slay', 'delve', 'fortify', 'luck', 'alms'];
 
 export function createValuation({ skilling, combat, encounters, xpTable, items }) {
@@ -16,7 +17,12 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || 1;
   const xpOf = (p, s) => (p.skills && p.skills[s] && p.skills[s].xp) || 0;
   // Goal: every skill to 99 (50M XP). Pass goal { skill: xp } to aim elsewhere (e.g. 120 for extended skills).
-  const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : XP_MAX) - xpOf(p, s));
+  // Goal. 'log' (default): the whole collection log, which includes every trimmed cape — 100M XP in each skill, and
+  // level 120 (400M XP) in Slay, Delve, Fortify, Luck and Alms (game: trimmedCapeEarned). '99': level 99 only.
+  let goalMode = 'log';
+  const targetXp = s => (goalMode === '99' ? XP_MAX : EXT_SKILLS.includes(s) ? XP_MAX_EXT : XP_TRIM);
+  const setGoalMode = g => { if (g && g !== goalMode) { goalMode = g; hCache.clear(); cache = { key: null, rates: null }; } };
+  const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : targetXp(s)) - xpOf(p, s));
 
   /**
    * Movement speed in px/s, as the game works it out (totalMovementSpeed): the Vigor base × (1 + telescopes +
@@ -121,7 +127,7 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
         // corrupted kills roll the loot 2 more times; Coin Purses add 1% each to mob gold
         const lootMult = mult * (1 + 2 * (f.corrupt || 0));
         const purse = 1 + unlockCount(p, 'coinPurses') * R.COIN_PURSE_GOLD_BONUS_PER;
-        for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * lootMult * (d.itemId === 'gold' ? purse : 1), d.rare ? kills / d.oneIn : 1);
+        for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * lootMult * (d.itemId === 'gold' ? purse : 1), d.rare ? kills * lootMult / mult / d.oneIn : 1, d.rare ? t.taskId : '-');
         add('Drops', loot);
         const food = combat.foods(p)[0];
         const eaten = f.foodPerKill * kills * (1 - saver(p, 'food'));
@@ -237,17 +243,19 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
     const tbl = xpTable && xpTable.xpForLevel;
     const sd = activitiesData && activitiesData[skill];
     if (!tbl || !sd) return null;
-    const end = XP_MAX;
-    let L = 1; while (L < 99 && tbl[L + 1] != null && tbl[L + 1] <= xp) L++;
+    const end = targetXp(skill);
+    const maxL = EXT_SKILLS.includes(skill) ? 120 : 99;
+    let L = 1; while (L < maxL && tbl[L + 1] != null && tbl[L + 1] <= xp) L++;
     const bonus = skilling.xpBonus(p, skill);
     let hrs = 0, x = xp;
-    for (; L < 99 && x < end; L++) {
+    for (; L < maxL && x < end; L++) {
       const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
       const r = rateAtLevel(p, skill, sd, L, bonus);
       if (!r) return Infinity;
       if (next > x) hrs += (next - x) / r;
       x = Math.max(x, next);
     }
+    if (x < end) { const r = rateAtLevel(p, skill, sd, maxL, bonus); if (!r) return Infinity; hrs += (end - x) / r; } // XP past the last level
     return hrs;
   }
   /** XP per hour at a given level of a skilling skill (best activity then). */
@@ -286,6 +294,7 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
           if (next > xp) hrs += (next - xp) / r;
           xp = Math.max(xp, next);
         }
+        if (isFinite(hrs) && xp < end) { const r = rateAtLevel(p, s, sd, Math.max(lvl(p, s), max), bonus) || rateAtLevel(p, s, sd, 99, bonus); hrs = r ? hrs + (end - xp) / r : Infinity; } // XP past the last level
         per[s] = hrs * oh;
       } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
       // Raid skills only level inside raids / the Fortress: estimated rates until measured.
@@ -320,7 +329,9 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
     add(p.bank); add(p.inventory);
     return n;
   }
-  const collectedOf = p => id => Object.values(p.collections || {}).some(c => c && c[id]);
+  // The log is per source: each monster, chest tier, dungeon… has its own entry for an item (a Feeble Gem from one
+  // slime doesn't tick the Feeble Gem of another). With a source key, only that source's entry counts.
+  const collectedOf = p => (id, source) => (source ? !!(p.collections && p.collections[source] && p.collections[source][id]) : Object.values(p.collections || {}).some(c => c && c[id]));
 
-  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt };
+  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, targetXp, setGoalMode, goalMode: () => goalMode };
 }

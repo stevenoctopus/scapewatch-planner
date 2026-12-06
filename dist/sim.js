@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.37.4
+// Scapewatch Planner whole-game simulation v0.38.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1217,13 +1217,24 @@
 
   // src/core/valuation.js
   var XP_MAX = 5e7;
+  var XP_MAX_EXT = 4e8;
+  var XP_TRIM = 1e8;
   var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
   function createValuation({ skilling, combat, encounters, xpTable, items }) {
     const hCache = /* @__PURE__ */ new Map();
     let cache = { key: null, rates: null };
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
     const xpOf = (p, s) => p.skills && p.skills[s] && p.skills[s].xp || 0;
-    const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : XP_MAX) - xpOf(p, s));
+    let goalMode = "log";
+    const targetXp = (s) => goalMode === "99" ? XP_MAX : EXT_SKILLS.includes(s) ? XP_MAX_EXT : XP_TRIM;
+    const setGoalMode = (g) => {
+      if (g && g !== goalMode) {
+        goalMode = g;
+        hCache.clear();
+        cache = { key: null, rates: null };
+      }
+    };
+    const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : targetXp(s)) - xpOf(p, s));
     function moveSpeed(p) {
       const v = lvl(p, "vigor");
       const base = 10 + (v + 1) * (0.1 + 5e-4 * v);
@@ -1308,7 +1319,7 @@
           let loot = 0;
           const lootMult = mult * (1 + 2 * (f.corrupt || 0));
           const purse = 1 + unlockCount(p, "coinPurses") * R.COIN_PURSE_GOLD_BONUS_PER;
-          for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * lootMult * (d.itemId === "gold" ? purse : 1), d.rare ? kills / d.oneIn : 1);
+          for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * lootMult * (d.itemId === "gold" ? purse : 1), d.rare ? kills * lootMult / mult / d.oneIn : 1, d.rare ? t.taskId : "-");
           add("Drops", loot);
           const food = combat.foods(p)[0];
           const eaten = f.foodPerKill * kills * (1 - saver(p, "food"));
@@ -1420,17 +1431,23 @@
       const tbl = xpTable && xpTable.xpForLevel;
       const sd = activitiesData && activitiesData[skill];
       if (!tbl || !sd) return null;
-      const end = XP_MAX;
+      const end = targetXp(skill);
+      const maxL = EXT_SKILLS.includes(skill) ? 120 : 99;
       let L = 1;
-      while (L < 99 && tbl[L + 1] != null && tbl[L + 1] <= xp) L++;
+      while (L < maxL && tbl[L + 1] != null && tbl[L + 1] <= xp) L++;
       const bonus = skilling.xpBonus(p, skill);
       let hrs = 0, x = xp;
-      for (; L < 99 && x < end; L++) {
+      for (; L < maxL && x < end; L++) {
         const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
         const r = rateAtLevel(p, skill, sd, L, bonus);
         if (!r) return Infinity;
         if (next > x) hrs += (next - x) / r;
         x = Math.max(x, next);
+      }
+      if (x < end) {
+        const r = rateAtLevel(p, skill, sd, maxL, bonus);
+        if (!r) return Infinity;
+        hrs += (end - x) / r;
       }
       return hrs;
     }
@@ -1469,6 +1486,10 @@
             if (next > xp) hrs += (next - xp) / r;
             xp = Math.max(xp, next);
           }
+          if (isFinite(hrs) && xp < end) {
+            const r = rateAtLevel(p, s, sd, Math.max(lvl(p, s), max), bonus) || rateAtLevel(p, s, sd, 99, bonus);
+            hrs = r ? hrs + (end - xp) / r : Infinity;
+          }
           per[s] = hrs * oh;
         } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
         if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
@@ -1502,8 +1523,8 @@
       add(p.inventory);
       return n;
     }
-    const collectedOf = (p) => (id) => Object.values(p.collections || {}).some((c) => c && c[id]);
-    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt };
+    const collectedOf = (p) => (id, source) => source ? !!(p.collections && p.collections[source] && p.collections[source][id]) : Object.values(p.collections || {}).some((c) => c && c[id]);
+    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, targetXp, setGoalMode, goalMode: () => goalMode };
   }
 
   // src/core/economy.js
@@ -1568,7 +1589,7 @@
         for (const [sk, r] of Object.entries(ctx.rates || {})) {
           if (!r || COMBAT2.includes(sk) !== combat || sk === "alms") continue;
           const xp2 = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
-          if (xp2 >= 5e7) continue;
+          if (xp2 >= (ctx.targetXp ? ctx.targetXp(sk) : 5e7)) continue;
           if (r < worst) worst = r;
         }
         const xp = it.xpFlat || (it.xpMultiplier ? it.xpMultiplier * 95 + (it.allSkillBonus || 0) * 95 * 10 : 0);
@@ -1637,9 +1658,9 @@
         cache[itemId] = v;
         return v;
       }
-      function gain(itemId, qty, firstChance = 1) {
+      function gain(itemId, qty, firstChance = 1, source) {
         let v = qty * value(itemId);
-        if (ctx.logHours && ctx.collected && itemId && itemId !== "gold" && !ctx.collected(itemId) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
+        if (ctx.logHours && ctx.collected && source !== "-" && itemId && itemId !== "gold" && !ctx.collected(itemId, source) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
         return v;
       }
       return { value, baseValue, gain, useValue, demandPerHour, consumers, producers };

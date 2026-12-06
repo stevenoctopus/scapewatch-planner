@@ -181,7 +181,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const almsXp = (p.skills.alms && p.skills.alms.xp) || 0;
     const qr = questRewardsLeft(m, S.quests);
     // quest rewards still to come: their Alms XP and their gold (donated) count towards Alms
-    const almsHours = Math.max(0, 50e6 - almsXp - (qr.xp.alms || 0) - qr.gold) / (perHour * (1 + m.skilling.xpBonus(p, 'alms')));
+    const almsHours = Math.max(0, V.targetXp('alms') - almsXp - (qr.xp.alms || 0) - qr.gold) / (perHour * (1 + m.skilling.xpBonus(p, 'alms')));
     const rest = V.hoursToMax(p, ad, null, null, null, { ...cfg, questXp: qr.xp }).total;
     const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
     return { goldPerHour: perHour, measuredNow: measured || null, bySkill: by, measured: !!measured, almsHours, restHours: rest, weight, goldValuePerHour: weight > 0 ? perHour / weight : 0,
@@ -209,6 +209,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   function valueContextRaw(m) {
     const V = m.valuation, p = S.player;
     if (!V || !p || !p.skills) return null;
+    V.setGoalMode(cfg.goal || 'log');
     const ad = m.skilling.getActivitiesData();
     if (!ad) return null;
     const g = goldModel(m, p, ad);
@@ -217,7 +218,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const recipe = knowledge ? knowledge.recipe : () => null;
     const have = id => V.have(p, id);
     const collected = V.collectedOf(p);
-    const almsDone = ((p.skills.alms && p.skills.alms.xp) || 0) >= 50e6;
+    const almsDone = ((p.skills.alms && p.skills.alms.xp) || 0) >= V.targetXp('alms');
     const lever = (S.customState && S.customState.weights && S.customState.weights.skills && S.customState.weights.skills.luck) || 0;
     const luckLv = (p.skills.luck && p.skills.luck.level) || 1;
     const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
@@ -240,7 +241,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const unlockCtx = { m, p, ad, V, hm, g, guesses, foodHours: 0, ammoHours: {}, tasksLeft: 0, taskHours: cfg.typicalTaskHours };
     const unlockHours = id => unlockValuer.hours(unlockCtx, id);
     const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: hm.total || cfg.horizonHours, almsDone,
-      goals: goalValues, craftCost: craftCostFn, totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor, unlockHours });
+      goals: goalValues, craftCost: craftCostFn, totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor, unlockHours, targetXp: V.targetXp });
     unlockCtx.econ = econ;
     if (ref && isFinite(ref.secPerKill)) {
       const food = m.combat.foods(p)[0];
