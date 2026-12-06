@@ -65,7 +65,15 @@ export function createConnection(win) {
       case 'slay_state': state.slayTask = d; break;
       case 'quest_begun': if (state.quests) state.quests.active[d.questId] = { currentStep: 0, status: 'active' }; break;
       case 'quest_step_complete': if (state.quests && state.quests.active[d.questId]) state.quests.active[d.questId].currentStep = d.stepIndex + 1; break;
-      case 'quest_reward_claimed': if (state.quests) delete state.quests.active[d.questId]; break;
+      case 'quest_reward_claimed':
+        // as the game does: out of the active list and into the completed one (else it looks startable again)
+        if (state.quests) {
+          delete state.quests.active[d.questId];
+          if (!Array.isArray(state.quests.completed)) state.quests.completed = [];
+          if (!state.quests.completed.includes(d.questId)) state.quests.completed.push(d.questId);
+          if (d.rerollCredits && state.player) state.player.rerollCredits = (state.player.rerollCredits || 0) + d.rerollCredits;
+        }
+        break;
       case 'scroll_drop': case 'scroll_update': state.scrolls[d.scrollId] = d.scrollData; break;
       case 'scroll_complete': delete state.scrolls[d.scrollId]; break;
       case 'custom_state': state.customState = d; break;
