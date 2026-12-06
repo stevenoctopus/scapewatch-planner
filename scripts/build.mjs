@@ -47,7 +47,3 @@ mkdirSync('dist', { recursive: true });
 writeFileSync('dist/scapewatch-planner.user.js', header + '\n' + result.outputFiles[0].text);
 writeFileSync('dist/scapewatch-planner.meta.js', header);
 console.log(`Built v${pkg.version} → dist/scapewatch-planner.user.js`);
-
-const sim = await build({ entryPoints: ['src/sim/entry.js'], bundle: true, format: 'iife', target: 'es2020', write: false, legalComments: 'none', define: { __VERSION__: JSON.stringify(pkg.version) } });
-writeFileSync('dist/sim.js', '// Scapewatch Planner whole-game simulation v' + pkg.version + '\n' + sim.outputFiles[0].text);
-console.log('Built dist/sim.js');

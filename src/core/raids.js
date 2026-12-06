@@ -98,17 +98,3 @@ export function createRaidModel({ raids, combat, mobTypes }) {
 
   return { runs, run, runsToCollect, list };
 }
-
-// Fortress (skilling raid) Fortify XP per hour — estimate from the game's constants:
-// each deposit action gives 1 + 0.36 × wave XP (25% on a fail), finishing gives waves² XP; waves come every 20 s
-// after a 120 s start. Unknowns (estimates): ~4 s per deposit, and the wave you reach ≈ 20 + the average level of
-// the Fortress role skills (fish/cook, mine/smith, forage/craft, invoke/imbue, farm/brew).
-export function fortifyRateEstimate(p) {
-  const roles = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
-  const avg = roles.reduce((a, s) => a + ((p.skills && p.skills[s] && p.skills[s].level) || 1), 0) / roles.length;
-  const W = 20 + avg;
-  const T = 120 + 20 * W;                    // seconds per run
-  const actions = T / 4;
-  const xpActions = actions * (1 + 0.36 * W / 2) * (0.75 + 0.25 * 0.25);
-  return (xpActions + W * W) / (T / 3600);
-}

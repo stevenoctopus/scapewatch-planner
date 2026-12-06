@@ -1,4 +1,3 @@
-import { fortifyRateEstimate } from './raids.js';
 import { STYLE_MAP } from './combat.js';
 import { R, shardEffects, globeBonuses, unlockCount, ownsUnlock, luckChanceFor } from './rules.js';
 // Values task options in "hours of progress": how many hours of your best training each option is worth,
@@ -415,8 +414,7 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
       // the planner has seen a run the hours are left out (and listed as unknown) rather than guessed.
       if (s === 'fortify' && guesses && !(rates.fortify > 0)) {
         if (guesses.fortifyXpPerHour > 0) per[s] = left / guesses.fortifyXpPerHour;
-        else if (guesses.fortifyMeasured === false) { per[s] = 0; unknown.push('fortify'); }
-        else per[s] = left / fortifyRateEstimate(p);
+        else { per[s] = 0; unknown.push('fortify'); }
       }
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
       if (isFinite(per[s]) && s !== 'alms' && s !== 'luck') h += per[s]; // Alms and Luck fill in parallel (below)

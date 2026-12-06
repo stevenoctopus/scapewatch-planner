@@ -132,7 +132,6 @@
 - Chests: each unlock 1 in (100 + 50 × tier) per loot roll; D1 tool 1 in (300 − 20 × tier), D2 1 in (1,500 − 100 × tier); loot rolls per chest = ceil((tier + 1) / 2).
 - Thief's Gauntlets are hands-slot equipment (attack + strength for all styles, tier 0-10); T10 is a material for Phantom Gauntlets. Drop: 1 in 500 (T0), 1 in 1,000 × tier per successful Plunder action. Dungeon rares: one roll per run at 1 in 100/200/400/800/1,600. Chaos monsters need Slay 100.
 - Quest XP bonus: +25% at Alms 25/50/75/100 (QUEST_XP_BONUS_TIERS).
-- The whole-game simulation (src/sim) still stops at 50M XP per skill; the live planner uses the collection-log targets.
 
 - Teleport charges: no off switch in the client (the potions-panel checkbox only filters the list); a charge fires on any trip past its tier's threshold, highest tier first. Planner price of a charge = average saving over all far trips on the map (T2 about 14,800 px, T1 about 6,900 px, T3 about 14,200 px).
 
