@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.28.2
+// @version      0.28.3
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3858,7 +3858,17 @@
       const skills = r.skills || (r.skill ? [r.skill] : []);
       return skills.every((sk) => (p.skills[sk] && p.skills[sk].level || 1) >= need) && (tier < 12 || skills.every((sk) => p.capes && p.capes[sk] && p.capes[sk].trimmedCape));
     }
-    const ownedAny = (p, id) => qty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some((lo) => lo && Object.values(lo).includes(id));
+    const has = (p, id) => qty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some((lo) => lo && Object.values(lo).includes(id));
+    let upgradesOf = null;
+    const ownedAny = (p, id, depth = 0) => {
+      if (has(p, id)) return true;
+      if (!recipes || depth > 6) return false;
+      if (!upgradesOf) {
+        upgradesOf = {};
+        for (const [uid, r] of Object.entries(recipes)) for (const x of r.materials || []) if (recipes[x.itemId]) (upgradesOf[x.itemId] = upgradesOf[x.itemId] || []).push(uid);
+      }
+      return (upgradesOf[id] || []).some((u) => ownedAny(p, u, depth + 1));
+    };
     const isUpgrade = (m, r) => (r.materials || []).some((x) => m.items[x.itemId] && m.items[x.itemId].slot);
     const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
     function advise(m) {
@@ -5343,7 +5353,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.28.2" : "dev";
+  var VERSION = true ? "0.28.3" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

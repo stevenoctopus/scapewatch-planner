@@ -66,7 +66,15 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
   }
 
   // Owned anywhere: in the bank or bag, or equipped in one of your loadouts (equipping takes it out of the bank).
-  const ownedAny = (p, id) => qty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some(lo => lo && Object.values(lo).includes(id));
+  // An upgrade replaces the item it was made from (Feeble Copper Axe ← Copper Axe), so owning the upgrade counts too.
+  const has = (p, id) => qty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some(lo => lo && Object.values(lo).includes(id));
+  let upgradesOf = null;
+  const ownedAny = (p, id, depth = 0) => {
+    if (has(p, id)) return true;
+    if (!recipes || depth > 6) return false;
+    if (!upgradesOf) { upgradesOf = {}; for (const [uid, r] of Object.entries(recipes)) for (const x of r.materials || []) if (recipes[x.itemId]) (upgradesOf[x.itemId] = upgradesOf[x.itemId] || []).push(uid); }
+    return (upgradesOf[id] || []).some(u => ownedAny(p, u, depth + 1));
+  };
   // Gem upgrades (a gear piece + a gem) aren't collection-log entries: yours never show up in the log after crafting.
   const isUpgrade = (m, r) => (r.materials || []).some(x => m.items[x.itemId] && m.items[x.itemId].slot);
   const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
