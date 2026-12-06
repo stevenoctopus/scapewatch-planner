@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.36.3
+// Scapewatch Planner whole-game simulation v0.36.4
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -68,11 +68,15 @@
       if (tier === 2) return Math.min(d, bankToNode(b));
       return randomBankTo(b);
     }
+    let chargeFactor = 0.7;
     function travel(a, b) {
-      return travelTier(a, b, teleTier);
+      const d = dist(a, b);
+      if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
+      return travelTier(a, b, teleTier) + chargeFactor * TELE_THRESHOLD[teleTier];
     }
-    function setTeleport(list) {
+    function setTeleport(list, factor) {
       teleTier = 0;
+      if (factor != null && isFinite(factor)) chargeFactor = factor;
       const tierOf = { faulty_crystal: 1, stable_crystal: 2, perfect_crystal: 3 };
       for (const x of [].concat(list || [])) {
         if (!x) continue;

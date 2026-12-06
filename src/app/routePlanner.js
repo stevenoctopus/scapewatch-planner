@@ -53,7 +53,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
 
   /** For every row: its options, which are allowed, and quest/scroll ordering constraints. */
   function analyse(m) {
-    if (m.setTeleport) m.setTeleport(S.player && S.player.activePotions && S.player.activePotions.teleport);
+    if (m.setTeleport) m.setTeleport(S.player && S.player.activePotions && S.player.activePotions.teleport, cfg.teleportChargeFactor);
     const rows = filledSlots().map((sl, i) => {
       const sig = m.slotSig(sl);
       const opts = sl.options.map((o, k) => ({

@@ -74,10 +74,19 @@ export function createGeo(nodesList, pathsData) {
     if (tier === 2) return Math.min(d, bankToNode(b));
     return randomBankTo(b); // a random bank, then walk: the game teleports even when that ends up longer
   }
-  function travel(a, b) { return travelTier(a, b, teleTier); }
+  // A charge is finite and the game spends one on every trip past the threshold, so in route costs a teleport also
+  // costs the charge: worth what it would save on a later far trip (chargeFactor × the threshold, in walking px).
+  // That keeps the planner from picking far tasks just because a teleport makes them look free.
+  let chargeFactor = 0.7;
+  function travel(a, b) {
+    const d = dist(a, b);
+    if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
+    return travelTier(a, b, teleTier) + chargeFactor * TELE_THRESHOLD[teleTier];
+  }
   /** activePotions.teleport from the game: the highest tier with charges left counts. */
-  function setTeleport(list) {
+  function setTeleport(list, factor) {
     teleTier = 0;
+    if (factor != null && isFinite(factor)) chargeFactor = factor;
     const tierOf = { faulty_crystal: 1, stable_crystal: 2, perfect_crystal: 3 };
     for (const x of [].concat(list || [])) {
       if (!x) continue;
