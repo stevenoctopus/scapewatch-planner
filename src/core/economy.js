@@ -1,3 +1,4 @@
+import { toolXPBonus, toolDurationReduction } from './rules.js';
 // Item values, in hours of play, so every item a task gives or uses can be added to its value.
 //
 //  - Gold: 1 gold = 1 Alms XP when donated, so it is worth (1 / your gold per hour) hours while Alms is below 99.
@@ -95,8 +96,16 @@ export function createEconomy({ items, skilling }) {
       const all = ctx.totalHoursLeft || 0, hl = ctx.hoursLeft || {};
       if (it.unlockType === 'tool') {
         if (it.unlockSkill === 'all_skills') return TOOL[tier] * all;
-        const tbl = COMBAT_SKILLS.includes(it.unlockSkill) || it.unlockSkill === 'fortify' ? CTOOL : TOOL;
-        return tbl[tier] * (isFinite(hl[it.unlockSkill]) ? hl[it.unlockSkill] : 0);
+        // Worth the hours it saves in its skill over the best tool you already own there: its XP bonus, and for
+        // skilling tools also shorter actions (quest tools, Q1, are +XP and 10% shorter actions).
+        const sk = it.unlockSkill;
+        const combatSk = COMBAT_SKILLS.includes(sk);
+        const speed = x => (1 + toolXPBonus(x)) / (1 - (combatSk ? 0 : toolDurationReduction(x)));
+        let have = 1;
+        for (const [oid, o] of Object.entries(items)) if (o && o.unlockType === 'tool' && o.unlockSkill === sk && owned(oid)) have = Math.max(have, speed(o));
+        const gain = speed(it) / have;
+        const h = isFinite(hl[sk]) && hl[sk] > 0 ? hl[sk] : 0;
+        return gain > 1 ? h * (1 - 1 / gain) : 0;
       }
       if (it.unlockType === 'medallion') return MEDAL[tier] * all;
       if (it.unlockType === 'compass') return 0.0025 * all;

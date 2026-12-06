@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.26.2
+// @version      0.27.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1652,8 +1652,14 @@
         const all = ctx.totalHoursLeft || 0, hl = ctx.hoursLeft || {};
         if (it.unlockType === "tool") {
           if (it.unlockSkill === "all_skills") return TOOL[tier] * all;
-          const tbl = COMBAT_SKILLS2.includes(it.unlockSkill) || it.unlockSkill === "fortify" ? CTOOL : TOOL;
-          return tbl[tier] * (isFinite(hl[it.unlockSkill]) ? hl[it.unlockSkill] : 0);
+          const sk = it.unlockSkill;
+          const combatSk = COMBAT_SKILLS2.includes(sk);
+          const speed = (x) => (1 + toolXPBonus(x)) / (1 - (combatSk ? 0 : toolDurationReduction(x)));
+          let have = 1;
+          for (const [oid, o] of Object.entries(items)) if (o && o.unlockType === "tool" && o.unlockSkill === sk && owned(oid)) have = Math.max(have, speed(o));
+          const gain2 = speed(it) / have;
+          const h = isFinite(hl[sk]) && hl[sk] > 0 ? hl[sk] : 0;
+          return gain2 > 1 ? h * (1 - 1 / gain2) : 0;
         }
         if (it.unlockType === "medallion") return MEDAL[tier] * all;
         if (it.unlockType === "compass") return 25e-4 * all;
@@ -2604,7 +2610,7 @@
     };
     const spent = (t) => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
     const target = { ...current };
-    if ("quests" in target && !locked.quests && !(quests && quests.remainingSteps > 0)) target.quests = 0;
+    if ("quests" in target && !locked.quests && !(quests && quests.remainingSteps > 0 && (quests.unlockValue ?? 1) > 0)) target.quests = 0;
     let cur = parts(target);
     for (let iter = 0; iter < 400; iter++) {
       let best = null;
@@ -2828,7 +2834,7 @@
         return v;
       };
     }
-    function questInfo(m, p, cs) {
+    function questInfo(m, p, cs, ctx) {
       const qs = S.quests || {};
       const active = qs.active || {}, done = new Set(qs.completed || []);
       const lv = (s) => p.skills && p.skills[s] && p.skills[s].level || 1;
@@ -2847,7 +2853,27 @@
       const tasksPerHour = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
       const rows = (S.taskQueue || []).filter((sl) => sl && sl.options && sl.options.length);
       const skillOptionsPerRow = rows.length ? rows.reduce((s, sl) => s + sl.options.filter((o) => o && o.kind === "skill").length, 0) / rows.length : 2;
-      return { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue: cfg.questValue };
+      let unlockValue = cfg.questValue;
+      if (ctx && ctx.econ && remainingSteps > 0) {
+        const total = Object.values(ctx.o.hoursLeft || {}).filter((x) => isFinite(x) && x > 0).reduce((a, b) => a + b, 0) || 1;
+        const uh = (q, depth) => {
+          let h = 0;
+          for (const id of q.rewards && q.rewards.unlocks || []) h += ctx.econ.value(id) || 0;
+          if (depth < 2) {
+            for (const q2 of m.quests || []) if (!done.has(q2.id) && (q2.questRequirements || []).includes(q.id)) h += 0.5 * uh(q2, depth + 1);
+          }
+          return h;
+        };
+        let sum = 0;
+        for (const q of m.quests || []) {
+          if (done.has(q.id)) continue;
+          const st = questStatus(q, p, qs, m);
+          const steps = active[q.id] ? st.doableNow ? q.steps.length - (active[q.id].currentStep || 0) : 0 : st.canStart && st.doableNow ? q.steps.length : 0;
+          if (steps > 0) sum += uh(q, 0) / total * steps;
+        }
+        unlockValue = sum / remainingSteps;
+      }
+      return { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue };
     }
     function suggest(m, force) {
       const cs = S.customState, p = S.player;
@@ -2862,8 +2888,8 @@
       const travel = travelFn(m, cs);
       const inner = {}, overhead = {};
       const ctx = planner.valueContext(m);
-      const qi = "quests" in cs.weights.skills ? questInfo(m, p, cs) : null;
-      const perTaskHours = 2 * (ctx && ctx.o.creditHours || 0) + (qi && qi.remainingSteps ? (cfg.questValue || 0) / (qi.tasksPerHour || 2) : 0);
+      const qi = "quests" in cs.weights.skills ? questInfo(m, p, cs, ctx) : null;
+      const perTaskHours = 2 * (ctx && ctx.o.creditHours || 0) + (qi && qi.remainingSteps ? (qi.unlockValue || 0) / (qi.tasksPerHour || 2) : 0);
       for (const [skill, sd] of Object.entries(ad)) {
         if (cfg.leverLocks[skill + ":inner"]) continue;
         const bonus = m.skilling.xpBonus(p, skill);
@@ -5290,7 +5316,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.26.2" : "dev";
+  var VERSION = true ? "0.27.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.26.2
+// Scapewatch Planner whole-game simulation v0.27.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1375,8 +1375,14 @@
         const all = ctx.totalHoursLeft || 0, hl = ctx.hoursLeft || {};
         if (it.unlockType === "tool") {
           if (it.unlockSkill === "all_skills") return TOOL[tier] * all;
-          const tbl = COMBAT_SKILLS2.includes(it.unlockSkill) || it.unlockSkill === "fortify" ? CTOOL : TOOL;
-          return tbl[tier] * (isFinite(hl[it.unlockSkill]) ? hl[it.unlockSkill] : 0);
+          const sk = it.unlockSkill;
+          const combatSk = COMBAT_SKILLS2.includes(sk);
+          const speed = (x) => (1 + toolXPBonus(x)) / (1 - (combatSk ? 0 : toolDurationReduction(x)));
+          let have = 1;
+          for (const [oid, o] of Object.entries(items)) if (o && o.unlockType === "tool" && o.unlockSkill === sk && owned(oid)) have = Math.max(have, speed(o));
+          const gain2 = speed(it) / have;
+          const h = isFinite(hl[sk]) && hl[sk] > 0 ? hl[sk] : 0;
+          return gain2 > 1 ? h * (1 - 1 / gain2) : 0;
         }
         if (it.unlockType === "medallion") return MEDAL[tier] * all;
         if (it.unlockType === "compass") return 25e-4 * all;

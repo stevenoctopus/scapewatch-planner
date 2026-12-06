@@ -25,7 +25,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     };
   }
 
-  function questInfo(m, p, cs) {
+  function questInfo(m, p, cs, ctx) {
     const qs = S.quests || {};
     const active = qs.active || {}, done = new Set(qs.completed || []);
     const lv = s => (p.skills && p.skills[s] && p.skills[s].level) || 1;
@@ -42,7 +42,28 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const tasksPerHour = span > 1 ? Math.min(10, (th.length - 1) / span) : 2;
     const rows = (S.taskQueue || []).filter(sl => sl && sl.options && sl.options.length);
     const skillOptionsPerRow = rows.length ? rows.reduce((s, sl) => s + sl.options.filter(o => o && o.kind === 'skill').length, 0) / rows.length : 2;
-    return { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue: cfg.questValue };
+    // What finishing quests sooner is worth: XP, items and credits are the same whenever they arrive, but unlocks
+    // (quest tools, charms, an extra queue row, …) save time from the moment you have them. So each hour a quest
+    // finishes earlier saves (its unlocks' hours ÷ hours left in the game); quests it opens up count at half.
+    let unlockValue = cfg.questValue;
+    if (ctx && ctx.econ && remainingSteps > 0) {
+      const total = Object.values(ctx.o.hoursLeft || {}).filter(x => isFinite(x) && x > 0).reduce((a, b) => a + b, 0) || 1;
+      const uh = (q, depth) => {
+        let h = 0;
+        for (const id of (q.rewards && q.rewards.unlocks) || []) h += ctx.econ.value(id) || 0;
+        if (depth < 2) for (const q2 of m.quests || []) if (!done.has(q2.id) && (q2.questRequirements || []).includes(q.id)) h += 0.5 * uh(q2, depth + 1);
+        return h;
+      };
+      let sum = 0;
+      for (const q of m.quests || []) {
+        if (done.has(q.id)) continue;
+        const st = questStatus(q, p, qs, m);
+        const steps = active[q.id] ? (st.doableNow ? q.steps.length - (active[q.id].currentStep || 0) : 0) : (st.canStart && st.doableNow ? q.steps.length : 0);
+        if (steps > 0) sum += (uh(q, 0) / total) * steps;
+      }
+      unlockValue = sum / remainingSteps;
+    }
+    return { remainingSteps, tasksPerHour, skillOptionsPerRow, unlockValue };
   }
 
   function suggest(m, force) {
@@ -60,10 +81,10 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const travel = travelFn(m, cs);
     const inner = {}, overhead = {};
     const ctx = planner.valueContext(m);
-    const qi = 'quests' in cs.weights.skills ? questInfo(m, p, cs) : null;
+    const qi = 'quests' in cs.weights.skills ? questInfo(m, p, cs, ctx) : null;
     // Hours every finished task is worth on top of its own XP: +1 reroll and +1 skill credit, and one more queue
     // row that may hold a quest step.
-    const perTaskHours = 2 * ((ctx && ctx.o.creditHours) || 0) + (qi && qi.remainingSteps ? (cfg.questValue || 0) / (qi.tasksPerHour || 2) : 0);
+    const perTaskHours = 2 * ((ctx && ctx.o.creditHours) || 0) + (qi && qi.remainingSteps ? (qi.unlockValue || 0) / (qi.tasksPerHour || 2) : 0);
     for (const [skill, sd] of Object.entries(ad)) {
       if (cfg.leverLocks[skill + ':inner']) continue;
       const bonus = m.skilling.xpBonus(p, skill);
