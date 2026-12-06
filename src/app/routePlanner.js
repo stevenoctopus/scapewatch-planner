@@ -188,7 +188,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   }
 
   /** Everything the valuation needs about you right now (shared with the points planner). */
-  let ctxMemo = { at: 0, val: null, key: null };
+  let ctxMemo = { at: 0, val: null, key: null }, ctxBuilding = false;
   let goalValues = null; // { itemId: { need, unit } } from planned crafts / brews
   function setGoals(g) { goalValues = g; ctxMemo.val = null; }
   let craftCostFn = null;
@@ -196,7 +196,12 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   function valueContext(m) {
     const ck = JSON.stringify([cfg.logHours, cfg.horizonHours, cfg.mode, (S.player && S.player.bank || []).length]);
     if (ctxMemo.val && ctxMemo.key === ck && Date.now() - ctxMemo.at < 15000) return ctxMemo.val;
-    const v = valueContextRaw(m);
+    // While it's being built, item values used inside (e.g. a craft's cost) ask for it again: give them the last one
+    // (or none) instead of starting over, which would recurse forever.
+    if (ctxBuilding) return ctxMemo.val || null;
+    ctxBuilding = true;
+    let v;
+    try { v = valueContextRaw(m); } finally { ctxBuilding = false; }
     ctxMemo = { at: Date.now(), val: v, key: ck };
     return v;
   }
