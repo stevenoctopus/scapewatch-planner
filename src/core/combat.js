@@ -205,7 +205,11 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const crit = critSources(p);
     const sh = shardEffects(p), gl = globeBonuses(p); // slates: crit; Globes of Skills: min/max hit, crit damage
     const hasAmmo = !opts.noAmmo && (!sm.ammo || (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0));
-    const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? C.SPIRIT_BASE_MODIFIER : 1; // simplification: spirit assumed active
+    // Spirit modifier (game: spiritModifier): 1 + min(40%, 10% + 2.5% per source) while you have Spirit. Sources: Spirit
+    // pet, shiny pet, cape, trimmed cape, max cape, trimmed max cape, all-skills pet and its shiny.
+    const sp = (p.pets && p.pets.spirit) || {}, sc = (p.capes && p.capes.spirit) || {}, ap = (p.pets && p.pets.allSkills) || {};
+    const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
+    const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources) : 1;
 
     const player = {
       accLevel: lvl(p, sm.acc), accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
@@ -299,7 +303,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   // Cache: a fight only changes with levels, gear, potions, food and spirit — not every XP tick.
   const fightCache = new Map();
   const fightKey = p => JSON.stringify([Object.entries(p.skills || {}).map(([k, v]) => v.level), p.equipmentLoadouts, p.activePotions && Object.keys(p.activePotions).map(k => (p.activePotions[k] || []).map(x => x && x.potionId)),
-    p.combatPotionUse, p.disabledFoods, p.unlocks, (p.bank || []).filter(b => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map(b => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]), p.spiritPoints > 0, p.collectionsCount, p.raidTrees]);
+    p.combatPotionUse, p.disabledFoods, p.unlocks, p.pets && p.pets.spirit, p.capes && p.capes.spirit, (p.bank || []).filter(b => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map(b => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]), p.spiritPoints > 0, p.collectionsCount, p.raidTrees]);
   let cacheKey = null, cacheAt = 0;
   // Measured kill times run a little longer than the maths (time between kills in your recorded fights); the app
   // sets this factor from them.

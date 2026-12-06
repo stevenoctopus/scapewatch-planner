@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.38.0
+// Scapewatch Planner whole-game simulation v0.39.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -939,7 +939,9 @@
       const crit = critSources(p);
       const sh = shardEffects(p), gl = globeBonuses(p);
       const hasAmmo = !opts.noAmmo && (!sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0);
-      const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? C.SPIRIT_BASE_MODIFIER : 1;
+      const sp = p.pets && p.pets.spirit || {}, sc = p.capes && p.capes.spirit || {}, ap = p.pets && p.pets.allSkills || {};
+      const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
+      const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources) : 1;
       const player = {
         accLevel: lvl(p, sm.acc),
         accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
@@ -1062,6 +1064,8 @@
       p.combatPotionUse,
       p.disabledFoods,
       p.unlocks,
+      p.pets && p.pets.spirit,
+      p.capes && p.capes.spirit,
       (p.bank || []).filter((b) => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map((b) => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]),
       p.spiritPoints > 0,
       p.collectionsCount,
@@ -1220,7 +1224,7 @@
   var XP_MAX_EXT = 4e8;
   var XP_TRIM = 1e8;
   var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
-  function createValuation({ skilling, combat, encounters, xpTable, items }) {
+  function createValuation({ skilling, combat, encounters, xpTable, items, combatCurve }) {
     const hCache = /* @__PURE__ */ new Map();
     let cache = { key: null, rates: null };
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
@@ -1455,9 +1459,48 @@
       const sd = activitiesData && activitiesData[skill];
       return sd ? rateAtLevel(p, skill, sd, L, skilling.xpBonus(p, skill)) : 0;
     }
+    function rateAfter(p, s, activitiesData, frac) {
+      const tbl = xpTable && xpTable.xpForLevel;
+      const now = bestRates(p, activitiesData)[s] || 0;
+      if (!tbl || !(frac > 0)) return now;
+      const maxL = EXT_SKILLS.includes(s) ? 120 : 99;
+      const end = targetXp(s);
+      const sd = activitiesData && activitiesData[s];
+      const steps = [];
+      let x = xpOf(p, s);
+      if (sd) {
+        const bonus = skilling.xpBonus(p, s);
+        for (let L = lvl(p, s); x < end; L++) {
+          const next = L < maxL ? Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end) : end;
+          const r = rateAtLevel(p, s, sd, Math.min(L, maxL), bonus);
+          if (!r) break;
+          if (next > x) steps.push([(next - x) / r, r]);
+          x = Math.max(x, next);
+          if (L >= maxL) break;
+        }
+      } else {
+        const cv = combatCurve && combatCurve.rates(p);
+        const arr = cv && cv.rate[s];
+        if (!arr) return now;
+        for (let i = 0; i < cv.bands.length && x < end; i++) {
+          const hi = i + 1 < cv.bands.length && cv.bands[i + 1] <= maxL ? Math.min(end, tbl[cv.bands[i + 1]] || end) : end;
+          if (!(hi > x)) continue;
+          const r = Math.max(arr[i] || 0, steps.length ? 0 : now);
+          if (r > 0) steps.push([(hi - x) / r, r]);
+          x = hi;
+        }
+      }
+      const total = steps.reduce((a, st) => a + st[0], 0);
+      let acc = 0;
+      for (const [h, r] of steps) {
+        acc += h;
+        if (acc >= frac * total) return Math.max(r, now);
+      }
+      return steps.length ? Math.max(steps[steps.length - 1][1], now) : now;
+    }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
       const qx = guesses && guesses.questXp || {};
-      const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
+      const key = (combatCurve && combatCurve.ready() ? "c" : "") + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
       if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
@@ -1491,7 +1534,25 @@
             hrs = r ? hrs + (end - xp) / r : Infinity;
           }
           per[s] = hrs * oh;
-        } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+        } else {
+          const cv = combatCurve && combatCurve.rates(p);
+          const arr = cv && cv.rate[s];
+          if (arr && tbl) {
+            const xp0 = xpOf(p, s), end = xp0 + left;
+            const L0 = lvl(p, s);
+            let hrs = 0;
+            for (let i = 0; i < cv.bands.length; i++) {
+              const lo = Math.max(xp0, tbl[cv.bands[i]] || 0), hi = Math.min(end, i + 1 < cv.bands.length ? tbl[cv.bands[i + 1]] != null ? tbl[cv.bands[i + 1]] : end : end);
+              const hiX = i + 1 < cv.bands.length && cv.bands[i + 1] > (EXT_SKILLS.includes(s) ? 120 : 99) ? end : hi;
+              if (!(hiX > lo)) continue;
+              const inBand = L0 >= cv.bands[i] && (i + 1 >= cv.bands.length || L0 < cv.bands[i + 1]);
+              const r = Math.max(arr[i] || 0, inBand ? rates[s] || 0 : 0);
+              hrs += r > 0 ? (hiX - lo) / r : Infinity;
+              if (hiX >= end) break;
+            }
+            per[s] = hrs * oh;
+          } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+        }
         if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
         if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / fortifyRateEstimate(p);
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
@@ -1524,7 +1585,105 @@
       return n;
     }
     const collectedOf = (p) => (id, source) => source ? !!(p.collections && p.collections[source] && p.collections[source][id]) : Object.values(p.collections || {}).some((c) => c && c[id]);
-    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, targetXp, setGoalMode, goalMode: () => goalMode };
+    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, rateAfter, targetXp, setGoalMode, goalMode: () => goalMode };
+  }
+
+  // src/core/combatCurve.js
+  var BANDS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 110, 120];
+  var TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+  var FAMILY_SKILL = { smith: "melee", craft: "range", imbue: "magic" };
+  var COMBAT = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
+  var ATK = { melee: ["stabAttack", "slashAttack", "crushAttack", "meleeStrength"], range: ["rangeAttack", "rangeStrength"], magic: ["magicAttack", "magicStrength"] };
+  var DEF = ["stabDefense", "slashDefense", "crushDefense", "rangeDefense", "magicDefense"];
+  var AMMO = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
+  function createCombatCurve({ items, combat, encounters }) {
+    let byFam = null, memo = { key: null, val: null };
+    function setRecipes(recipes) {
+      if (byFam || !recipes) return;
+      const f = { melee: [], range: [], magic: [] };
+      for (const [id, r] of Object.entries(recipes)) {
+        const it = items[id], fam = FAMILY_SKILL[r.skill];
+        if (!it || !it.slot || !fam || it.gemTier || r.requiresTrimmedCape || (it.tier || 0) > 10) continue;
+        if ((r.materials || []).some((x) => /_gem$/.test(x.itemId) || items[x.itemId] && items[x.itemId].slot)) continue;
+        f[fam].push({ id, tier: it.tier || 0 });
+      }
+      byFam = f;
+      memo.key = null;
+    }
+    function projected(p, L) {
+      const tier = TIER_LEVELS.reduce((t, lv, i) => L >= lv ? i : t, 0);
+      const skills = { ...p.skills };
+      for (const s of COMBAT) skills[s] = { ...skills[s] || {}, level: Math.max(skills[s] && skills[s].level || 1, Math.min(99, L)) };
+      skills.slay = { ...skills.slay || {}, level: Math.max(skills.slay && skills.slay.level || 1, L) };
+      const bank = (p.bank || []).filter((b) => b && items[b.itemId] && !items[b.itemId].healHP && !items[b.itemId].ammoType);
+      const sets = {};
+      for (const fam of ["melee", "range", "magic"]) {
+        const bestTier = {};
+        const slotKey = (id) => items[id].slot + "|" + (items[id].ammoType || "") + "|" + (items[id].attackStyle || "");
+        for (const x of byFam[fam]) if (x.tier <= tier) bestTier[slotKey(x.id)] = Math.max(bestTier[slotKey(x.id)] ?? -1, x.tier);
+        const ids = byFam[fam].filter((x) => x.tier === bestTier[slotKey(x.id)]).map((x) => x.id);
+        const score = (id) => ATK[fam].reduce((a, k) => a + (items[id][k] || 0), 0) * 3 + DEF.reduce((a, k) => a + (items[id][k] || 0), 0);
+        const weapons = ids.filter((id) => items[id].slot === "mainhand" && items[id].attackStyle).sort((x, y) => score(y) - score(x));
+        const cur = Object.values(p.equipmentLoadouts || {}).filter((lo) => lo && lo.mainhand && items[lo.mainhand] && ATK[fam].some((k) => (items[lo.mainhand][k] || 0) > 0) && ids.length);
+        if (!weapons.length) continue;
+        const w = items[weapons[0]];
+        const set = { mainhand: weapons[0] };
+        for (const slot of ["head", "cape", "neck", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"]) {
+          if (slot === "offhand" && w.twoHanded) continue;
+          const c = ids.filter((id) => items[id].slot === slot || /^ring/.test(slot) && items[id].slot === "ring").sort((x, y) => score(y) - score(x));
+          let pick = c[0] || null;
+          if (!pick) {
+            for (const lo of cur) if (lo[slot]) {
+              pick = lo[slot];
+              break;
+            }
+          }
+          if (pick) set[slot] = pick;
+        }
+        const at = AMMO[w.attackStyle];
+        if (at) {
+          const am = ids.filter((id) => items[id].ammoType === at).sort((x, y) => score(y) - score(x));
+          if (am[0]) {
+            set.ammo = am[0];
+            bank.push({ itemId: am[0], qty: 1e7 });
+          }
+        }
+        sets[fam + "_1"] = set;
+      }
+      let food = null;
+      for (const [id, it] of Object.entries(items)) if (it && it.healHP && (it.tier || 0) <= tier && it.type !== "potion" && (!food || it.healHP > items[food].healHP)) food = id;
+      if (food) bank.push({ itemId: food, qty: 1e6 });
+      return { ...p, skills, bank, equipmentLoadouts: sets, autoLoadouts: {}, disabledFoods: {}, spiritPoints: 1, maxSpirit: 0 };
+    }
+    function rates(p) {
+      if (!byFam || !p || !p.skills) return null;
+      const key = JSON.stringify([COMBAT.map((s) => Math.floor((p.skills[s] && p.skills[s].level || 1) / 5)), Math.floor((p.skills.slay && p.skills.slay.level || 1) / 5), Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0), combat.getKillFactor()]);
+      if (memo.key === key) return memo.val;
+      const out = { bands: BANDS, rate: {} };
+      BANDS.forEach((L, bi) => {
+        const pp = projected(p, L);
+        const slay = pp.skills.slay.level;
+        const mobs = (encounters || []).filter((e) => e.isSlay !== false && (e.slayRequired || 1) <= slay).sort((a, b) => (a.slayRequired || 1) - (b.slayRequired || 1)).slice(-12);
+        for (const e of mobs) for (const lid of Object.keys(pp.equipmentLoadouts)) for (const xpToggle of ["strength", "accuracy"]) {
+          let f = null;
+          try {
+            f = combat.fight(pp, e.taskId, { loadoutId: lid, xpToggle, usePotions: true });
+          } catch (er) {
+            f = null;
+          }
+          if (!f || !f.safe || !isFinite(f.secPerKill) || !(f.secPerKill > 0)) continue;
+          for (const [s, x] of Object.entries(f.xpPerKill)) {
+            const r = x * 3600 / f.secPerKill;
+            const arr = out.rate[s] || (out.rate[s] = BANDS.map(() => 0));
+            if (r > arr[bi]) arr[bi] = r;
+          }
+        }
+      });
+      for (const arr of Object.values(out.rate)) for (let i = 1; i < arr.length; i++) if (arr[i] < arr[i - 1]) arr[i] = arr[i - 1];
+      memo = { key, val: out };
+      return out;
+    }
+    return { setRecipes, rates, ready: () => !!byFam, BANDS };
   }
 
   // src/core/economy.js
@@ -1582,12 +1741,12 @@
         }
         return d;
       }
-      const COMBAT2 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
+      const COMBAT3 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
       function lampValue(itemId, it) {
         const combat = /combat/.test(itemId);
         let worst = Infinity;
         for (const [sk, r] of Object.entries(ctx.rates || {})) {
-          if (!r || COMBAT2.includes(sk) !== combat || sk === "alms") continue;
+          if (!r || COMBAT3.includes(sk) !== combat || sk === "alms") continue;
           const xp2 = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
           if (xp2 >= (ctx.targetXp ? ctx.targetXp(sk) : 5e7)) continue;
           if (r < worst) worst = r;
@@ -1687,12 +1846,14 @@
     const tasks = createTaskModel(geo2, encounters, quests);
     const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo2.nodesById, activitiesData: activitiesData || null });
     const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
-    const valuation = createValuation({ skilling, combat, encounters, xpTable, items });
+    const combatCurve = createCombatCurve({ items: items || {}, combat, encounters });
+    const valuation = createValuation({ skilling, combat, encounters, xpTable, items, combatCurve });
     const economy = createEconomy({ items: items || {}, skilling });
     const raidModel = createRaidModel({ raids, combat, mobTypes: mobTypes || {} });
     return {
       ...geo2,
       valuation,
+      combatCurve,
       economy,
       raids: raidModel,
       raidTrees: raidTrees || {},
@@ -1747,10 +1908,10 @@
 
   // src/sim/simulate.js
   var MAX = 5e7;
-  var COMBAT = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend", "slay"];
+  var COMBAT2 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend", "slay"];
   var STYLE = { melee: ["strike", "heft"], range: ["sight", "draw"], magic: ["focus", "surge"] };
-  var FAMILY_SKILL = { smith: "melee", craft: "range", imbue: "magic" };
-  var TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+  var FAMILY_SKILL2 = { smith: "melee", craft: "range", imbue: "magic" };
+  var TIER_LEVELS2 = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
   var ALMS_PERKS = [10, 15, 20, 25, 35, 40, 45, 50, 55, 65, 70, 75, 80, 85, 95];
   async function simulate({ model: m, player, activitiesData: ad, recipes = {}, finishing = [], opts = {} }) {
     const seg = opts.segmentHours || 25;
@@ -1782,7 +1943,7 @@
     const byFam = { melee: [], range: [], magic: [] };
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
-      const fam = FAMILY_SKILL[r.skill];
+      const fam = FAMILY_SKILL2[r.skill];
       if (!it || !it.slot || !fam || it.gemTier || r.requiresTrimmedCape) continue;
       if ((r.materials || []).some((x) => /_gem$/.test(x.itemId))) continue;
       byFam[fam].push({ id, tier: it.tier || 0 });
@@ -1790,7 +1951,7 @@
     const craftTier = (s) => {
       const L = skills[s].level || 1;
       let t2 = 0;
-      for (let i = 0; i < TIER_LEVELS.length; i++) if (L >= TIER_LEVELS[i]) t2 = i;
+      for (let i = 0; i < TIER_LEVELS2.length; i++) if (L >= TIER_LEVELS2[i]) t2 = i;
       return t2;
     };
     let gearKey = null;
@@ -1826,17 +1987,17 @@
       const brew = skills.brew ? skills.brew.level : 1;
       const act = {};
       for (const r of finishing) {
-        if (!["melee", "ranged", "magic", "defensive"].includes(r.style) || brew < (TIER_LEVELS[r.tier] || 1)) continue;
+        if (!["melee", "ranged", "magic", "defensive"].includes(r.style) || brew < (TIER_LEVELS2[r.tier] || 1)) continue;
         if (!act[r.style] || r.tier > act[r.style].tier) act[r.style] = { tier: r.tier, potionId: r.resultId };
       }
       p.activePotions = Object.fromEntries(Object.entries(act).map(([k, v]) => [k, [{ potionId: v.potionId }]]));
       p.combatPotionUse = { combat: true };
-      const AMMO = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
-      const ATK = { melee: ["stabAttack", "slashAttack", "crushAttack", "meleeStrength"], range: ["rangeAttack", "rangeStrength"], magic: ["magicAttack", "magicStrength"] };
+      const AMMO2 = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
+      const ATK2 = { melee: ["stabAttack", "slashAttack", "crushAttack", "meleeStrength"], range: ["rangeAttack", "rangeStrength"], magic: ["magicAttack", "magicStrength"] };
       p.equipmentLoadouts = {};
       for (const fam of ["melee", "range", "magic"]) {
         const items = bank.map((b) => b.itemId).filter((id) => byFam[fam].some((x) => x.id === id));
-        const score = (id) => ATK[fam].reduce((a, k) => a + (m.items[id][k] || 0), 0) * 3 + ["stabDefense", "slashDefense", "crushDefense", "rangeDefense", "magicDefense"].reduce((a, k) => a + (m.items[id][k] || 0), 0);
+        const score = (id) => ATK2[fam].reduce((a, k) => a + (m.items[id][k] || 0), 0) * 3 + ["stabDefense", "slashDefense", "crushDefense", "rangeDefense", "magicDefense"].reduce((a, k) => a + (m.items[id][k] || 0), 0);
         const weapons = items.filter((id) => m.items[id].slot === "mainhand" && m.items[id].attackStyle).sort((x, y) => score(y) - score(x));
         if (!weapons.length) continue;
         const w = m.items[weapons[0]];
@@ -1846,7 +2007,7 @@
           const c = items.filter((id) => m.items[id].slot === slot || /^ring/.test(slot) && m.items[id].slot === "ring").sort((x, y) => score(y) - score(x));
           if (c.length) set[slot] = c[0];
         }
-        const ammoType = AMMO[w.attackStyle];
+        const ammoType = AMMO2[w.attackStyle];
         if (ammoType) {
           const am = items.filter((id) => m.items[id].ammoType === ammoType).sort((x, y) => score(y) - score(x));
           if (am.length) set.ammo = am[0];
@@ -1860,7 +2021,7 @@
       return (m.encounters || []).filter((e) => e.isSlay !== false && (e.slayRequired || 1) <= slayLv).sort((a, b) => (a.slayRequired || 1) - (b.slayRequired || 1));
     }
     const cache = /* @__PURE__ */ new Map();
-    const bucket = () => JSON.stringify([gearKey, ...COMBAT.map((s) => Math.floor((skills[s] ? skills[s].level : 1) / 5))]);
+    const bucket = () => JSON.stringify([gearKey, ...COMBAT2.map((s) => Math.floor((skills[s] ? skills[s].level : 1) / 5))]);
     function cached(name, fn) {
       const k = name + "|" + bucket();
       if (!cache.has(k)) {
@@ -1935,12 +2096,12 @@
       setLv();
       const g = timed("gear", setGear);
       if (g) {
-        for (const [fam, tier] of Object.entries(g.tiers)) note("gear:" + fam + ":" + tier, `Craft tier ${tier} ${fam} gear (Smith/Craft/Imbue level ${TIER_LEVELS[tier]})`);
-        for (const [style, tier] of Object.entries(g.potions)) note("pot:" + style + ":" + tier, `Use tier ${tier} ${style} potions (Brew ${TIER_LEVELS[tier]})`);
+        for (const [fam, tier] of Object.entries(g.tiers)) note("gear:" + fam + ":" + tier, `Craft tier ${tier} ${fam} gear (Smith/Craft/Imbue level ${TIER_LEVELS2[tier]})`);
+        for (const [style, tier] of Object.entries(g.potions)) note("pot:" + style + ":" + tier, `Use tier ${tier} ${style} potions (Brew ${TIER_LEVELS2[tier]})`);
       }
       const tracks = {};
       for (const s of Object.keys(ad)) {
-        if (done(s) || COMBAT.includes(s)) continue;
+        if (done(s) || COMBAT2.includes(s)) continue;
         const r = timed("skill", () => skillRate(s));
         if (r.xph > 0) tracks[s] = { kind: "skill", ...r, hours: (MAX - skills[s].xp) / r.xph };
       }

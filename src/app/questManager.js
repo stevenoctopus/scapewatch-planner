@@ -70,6 +70,43 @@ export function createQuestManager({ conn, cfg, planner, status }) {
     return h;
   }
 
+  /**
+   * Start a quest now, or wait for the next Alms quest-XP tier (+25% at Alms 25/50/75/100)? A finished quest can't be
+   * held unclaimed (it blocks one of the 5 slots), so the choice is made when starting. XP now is worth more hours
+   * than the same XP later, because every skill trains faster later; waiting only wins when the extra 25% beats that.
+   * Quests that give an unlock, or lead to one, always start now.
+   */
+  const ALMS_QUEST_TIERS = [25, 50, 75, 100];
+  function leadsToUnlock(m, q, done, depth) {
+    if (((q.rewards && q.rewards.unlocks) || []).length) return true;
+    if (depth >= 3) return false;
+    return (m.quests || []).some(q2 => !done.has(q2.id) && (q2.questRequirements || []).includes(q.id) && leadsToUnlock(m, q2, done, depth + 1));
+  }
+  function startTiming(m, ctx, q) {
+    const p = S.player;
+    const done = new Set((S.quests && S.quests.completed) || []);
+    if (leadsToUnlock(m, q, done, 0)) return { now: true };
+    const alms = (p.skills.alms && p.skills.alms.level) || 1;
+    const next = ALMS_QUEST_TIERS.find(l => l > alms);
+    const tbl = m.xpTable && m.xpTable.xpForLevel;
+    const g = ctx.gold || {};
+    if (!next || !tbl || !(g.goldPerHour > 0)) return { now: true };
+    const b0 = ALMS_QUEST_TIERS.filter(l => alms >= l).length * 0.25, b1 = b0 + 0.25;
+    const wait = Math.max(0, (tbl[next] || 0) - ((p.skills.alms && p.skills.alms.xp) || 0)) / (g.goldPerHour * (1 + m.skilling.xpBonus(p, 'alms')));
+    const total = Math.max(1, g.finishHours || 1);
+    if (wait >= total) return { now: true };
+    let nowH = 0, laterH = 0;
+    for (const [sk, xp] of Object.entries((q.rewards && q.rewards.xp) || {})) {
+      const r0 = ctx.rates[sk];
+      if (!(r0 > 0)) continue;
+      const hl = (ctx.o.hoursLeft && ctx.o.hoursLeft[sk]) || 0;
+      const r1 = sk === 'alms' || !(hl > 0) ? r0 : m.valuation.rateAfter(p, sk, ctx.ad, Math.min(1, wait / total));
+      nowH += xp * (1 + b0) / r0;
+      laterH += xp * (1 + b1) / Math.max(r0, r1);
+    }
+    return laterH > nowH * 1.02 ? { now: false, why: 'worth ' + laterH.toFixed(1) + ' h at Alms ' + next + ' (~' + Math.round(wait) + ' h away) vs ' + nowH.toFixed(1) + ' h now' } : { now: true };
+  }
+
   function advise(m) {
     const qs = S.quests || {}, p = S.player;
     const ctx = planner.valueContext(m);
@@ -81,16 +118,18 @@ export function createQuestManager({ conn, cfg, planner, status }) {
       if (q && (st.currentStep || 0) >= q.steps.length && !st.rewardClaimed) claim.push({ id, name: q.name });
     }
     const open = MAX_ACTIVE - Object.keys(active).length + claim.length;
-    const candidates = [];
+    const candidates = [], waiting = [];
     for (const q of m.quests) {
       if (done.has(q.id) || active[q.id]) continue;
       const st = questStatus(q, p, qs, m);
       if (!st.canStart || !st.doableNow) continue; // a quest you can't finish yet would just block a slot
       const hrs = rewardHours(m, ctx, q);
+      const timing = startTiming(m, ctx, q);
+      if (!timing.now) { waiting.push({ id: q.id, name: q.name, why: timing.why }); continue; }
       candidates.push({ id: q.id, name: q.name, steps: q.steps.length, hours: hrs, perStep: hrs / Math.max(1, q.steps.length), unlocks: (q.rewards && q.rewards.unlocks) || [] });
     }
     candidates.sort((a, b) => b.perStep - a.perStep);
-    return { claim, start: candidates.slice(0, Math.max(0, open)), candidates: candidates.slice(0, 10), activeCount: Object.keys(active).length };
+    return { claim, start: candidates.slice(0, Math.max(0, open)), candidates: candidates.slice(0, 10), waiting, activeCount: Object.keys(active).length };
   }
 
   async function apply(m) {

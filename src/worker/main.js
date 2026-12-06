@@ -82,7 +82,7 @@ export function startWorker(win, ui) {
   const refreshCustom = () => { conn.refreshCustomState().catch(() => {}); };
   conn.onMessage(type => {
     if (type !== 'game_init') return;
-    getModel().catch(() => {});
+    getModel().then(mm => { crafting.feedCurve(mm); win.setTimeout(() => crafting.feedCurve(mm), 8000); }).catch(() => {});
     win.setTimeout(refreshCustom, 3000);
     if (!customTimer) customTimer = win.setInterval(refreshCustom, 15 * 60 * 1000);
   });
@@ -94,6 +94,7 @@ export function startWorker(win, ui) {
   // materials' value everywhere (task values, rerolls, food/potion choices) until you have enough.
   win.setInterval(() => {
     if (!conn.state.initialized || !model) return;
+    try { crafting.feedCurve(model); } catch (e) { /* later */ }
     try {
       const craft = crafting.goalValues(model).map || {};
       const brew = { ...(supplies.potionGoals(model) || {}) };

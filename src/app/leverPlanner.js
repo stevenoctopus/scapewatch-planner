@@ -4,6 +4,7 @@
 import { planSkillLevers, planSkillInternals, leverMoves } from '../core/points.js';
 import { questStatus, questRewardsLeft } from './questManager.js';
 import { luckChanceFor, collectionLuckXp } from '../core/rules.js';
+import { endGoals } from './collectionLog.js';
 
 export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
   const S = conn.state;
@@ -123,7 +124,11 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const lvLuck = (p.skills.luck && p.skills.luck.level) || 1;
     const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
     const luckLeft = Math.max(0, T('luck') - ((p.skills.luck && p.skills.luck.xp) || 0) - (qr.xp.luck || 0) - logLeft * collectionLuckXp((lvLuck + 110) / 2));
-    const skillsT = h0.skillsTotal || h0.total || 1;
+    // play time those hours take: combat skills train in parallel (same kills), everything else adds up
+    const hp0 = s2 => (isFinite(h0.per[s2]) ? h0.per[s2] : 0);
+    const st0 = ['strike', 'heft', 'sight', 'draw', 'focus', 'surge'];
+    const cmb0 = Math.max(st0.reduce((a, s2) => a + hp0(s2), 0), hp0('life'), hp0('slay'), hp0('spirit'), hp0('dodge') + hp0('defend'));
+    const skillsT = Math.max(1, cmb0 + Object.entries(h0.per).filter(([sk]) => ![...st0, 'life', 'slay', 'spirit', 'dodge', 'defend', 'luck', 'alms'].includes(sk)).reduce((a, [, v]) => a + (isFinite(v) ? v : 0), 0));
     let xpAll = 0;
     for (const s2 of Object.keys(p.skills)) if (s2 !== 'luck' && s2 !== 'alms' && isFinite(h0.per[s2]) && h0.per[s2] > 0) xpAll += Math.max(0, T(s2) - ((p.skills[s2] && p.skills[s2].xp) || 0));
     const luckIn = p.skills.luck ? { left: luckLeft, xpPerHour: xpAll / skillsT, extra: luckChanceFor(p, 0, false) - luckChanceFor({ ...p, relicToggles: { lucky_protractor: false }, unlocks: {} }, 0, false) } : null;
@@ -142,7 +147,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const combatHours = Math.max(styleSkills.reduce((a, s2) => a + hp(s2), 0), hp('life'), hp('slay'), hp('spirit'), hp('dodge') + hp('defend'));
     const log = collectionLogHours(m, p, ctx);
     const combatAndLog = Math.max(combatHours, log.killHours); // log farming kills also train combat
-    const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== 'alms' && isFinite(v) && ![...styleSkills, 'life', 'slay', 'spirit', 'dodge', 'defend', 'delve'].includes(sk)).reduce((a, [, v]) => a + v, 0);
+    const otherOutside = Object.entries(h0.per).filter(([sk, v]) => !(sk in current) && sk !== 'alms' && sk !== 'luck' && isFinite(v) && ![...styleSkills, 'life', 'slay', 'spirit', 'dodge', 'defend', 'delve'].includes(sk)).reduce((a, [, v]) => a + v, 0);
     const raidTrack = Math.max(hp('delve'), raid.logHours); // raid runs for the log also give Delve XP
     // Skill pets (chance per action = XP / 10M): odds you'll have each one by 99, and the expected extra time
     // at your best rate for the ones you won't. (Lucky tools at XP / 1M are near-certain by 99.)
@@ -156,11 +161,15 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
       if (rate > 0) petHours += Math.exp(-left / 1e7) * 1e7 / rate;
       void sd;
     }
-    const outside = otherOutside + combatAndLog + raidTrack + petHours;
+    // luck-based log sections (pets, chests, gauntlets…): never chased early, farmed at the end for whatever is missing
+    let endLog = { rows: [], hours: 0 };
+    try { endLog = endGoals(m, p, ctx); } catch (e) { /* estimate only */ }
+    void petHours;
+    const outside = otherOutside + combatAndLog + raidTrack + endLog.hours;
     // Alms fills in parallel from task gold: everything is done when the slower of the two finishes.
     const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
-    memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+    memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, endLog, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours, plan.now.luckHours || 0), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours, plan.plan.luckHours || 0), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
   }
 

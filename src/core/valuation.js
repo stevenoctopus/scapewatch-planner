@@ -10,7 +10,7 @@ const XP_MAX_EXT = 400e6;      // level 120 skills
 const XP_TRIM = 100e6;         // trimmed cape (non-extended skills)
 const EXT_SKILLS = ['slay', 'delve', 'fortify', 'luck', 'alms'];
 
-export function createValuation({ skilling, combat, encounters, xpTable, items }) {
+export function createValuation({ skilling, combat, encounters, xpTable, items, combatCurve }) {
   const hCache = new Map();
   let cache = { key: null, rates: null };
 
@@ -265,13 +265,53 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
   }
 
   /**
+   * XP per hour a skill will train at once `frac` (0..1) of its remaining hours have passed (rates rise as you level).
+   */
+  function rateAfter(p, s, activitiesData, frac) {
+    const tbl = xpTable && xpTable.xpForLevel;
+    const now = bestRates(p, activitiesData)[s] || 0;
+    if (!tbl || !(frac > 0)) return now;
+    const maxL = EXT_SKILLS.includes(s) ? 120 : 99;
+    const end = targetXp(s);
+    const sd = activitiesData && activitiesData[s];
+    const steps = []; // [hours, rate]
+    let x = xpOf(p, s);
+    if (sd) {
+      const bonus = skilling.xpBonus(p, s);
+      for (let L = lvl(p, s); x < end; L++) {
+        const next = L < maxL ? Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end) : end;
+        const r = rateAtLevel(p, s, sd, Math.min(L, maxL), bonus);
+        if (!r) break;
+        if (next > x) steps.push([(next - x) / r, r]);
+        x = Math.max(x, next);
+        if (L >= maxL) break;
+      }
+    } else {
+      const cv = combatCurve && combatCurve.rates(p);
+      const arr = cv && cv.rate[s];
+      if (!arr) return now;
+      for (let i = 0; i < cv.bands.length && x < end; i++) {
+        const hi = i + 1 < cv.bands.length && cv.bands[i + 1] <= maxL ? Math.min(end, tbl[cv.bands[i + 1]] || end) : end;
+        if (!(hi > x)) continue;
+        const r = Math.max(arr[i] || 0, steps.length ? 0 : now);
+        if (r > 0) steps.push([(hi - x) / r, r]);
+        x = hi;
+      }
+    }
+    const total = steps.reduce((a, st) => a + st[0], 0);
+    let acc = 0;
+    for (const [h, r] of steps) { acc += h; if (acc >= frac * total) return Math.max(r, now); }
+    return steps.length ? Math.max(steps[steps.length - 1][1], now) : now;
+  }
+
+  /**
    * Hours left to max each skill. With the XP table, rates improve as you level (new activities, faster actions);
    * without it, the current best rate is used for all remaining XP.
    * overhead: { skill: factor } — task time incl. walking and banking ÷ pure action time (default 1).
    */
   function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
     const qx = (guesses && guesses.questXp) || {};
-    const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
+    const key = (combatCurve && combatCurve.ready() ? 'c' : '') + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
     if (hCache.has(key)) return hCache.get(key);
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;
@@ -296,7 +336,27 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
         }
         if (isFinite(hrs) && xp < end) { const r = rateAtLevel(p, s, sd, Math.max(lvl(p, s), max), bonus) || rateAtLevel(p, s, sd, 99, bonus); hrs = r ? hrs + (end - xp) / r : Infinity; } // XP past the last level
         per[s] = hrs * oh;
-      } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+      } else {
+        // Combat skills and Slay: rates rise with levels, gear tiers and stronger monsters (combatCurve). The band you
+        // are in uses your real rate today when there is one.
+        const cv = combatCurve && combatCurve.rates(p);
+        const arr = cv && cv.rate[s];
+        if (arr && tbl) {
+          const xp0 = xpOf(p, s), end = xp0 + left;
+          const L0 = lvl(p, s);
+          let hrs = 0;
+          for (let i = 0; i < cv.bands.length; i++) {
+            const lo = Math.max(xp0, tbl[cv.bands[i]] || 0), hi = Math.min(end, i + 1 < cv.bands.length ? (tbl[cv.bands[i + 1]] != null ? tbl[cv.bands[i + 1]] : end) : end);
+            const hiX = i + 1 < cv.bands.length && cv.bands[i + 1] > (EXT_SKILLS.includes(s) ? 120 : 99) ? end : hi;
+            if (!(hiX > lo)) continue;
+            const inBand = L0 >= cv.bands[i] && (i + 1 >= cv.bands.length || L0 < cv.bands[i + 1]);
+            const r = Math.max(arr[i] || 0, inBand ? (rates[s] || 0) : 0);
+            hrs += r > 0 ? (hiX - lo) / r : Infinity;
+            if (hiX >= end) break;
+          }
+          per[s] = hrs * oh;
+        } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
+      }
       // Raid skills only level inside raids / the Fortress: estimated rates until measured.
       if (s === 'delve' && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
       if (s === 'fortify' && guesses && !(rates.fortify > 0)) per[s] = left / fortifyRateEstimate(p);
@@ -333,5 +393,5 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
   // slime doesn't tick the Feeble Gem of another). With a source key, only that source's entry counts.
   const collectedOf = p => (id, source) => (source ? !!(p.collections && p.collections[source] && p.collections[source][id]) : Object.values(p.collections || {}).some(c => c && c[id]));
 
-  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, targetXp, setGoalMode, goalMode: () => goalMode };
+  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, rateAfter, targetXp, setGoalMode, goalMode: () => goalMode };
 }

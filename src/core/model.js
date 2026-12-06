@@ -7,6 +7,7 @@ import { optimize, routeCost } from './routeOptimizer.js';
 import { createSkillingModel } from './skilling.js';
 import { createCombatModel } from './combat.js';
 import { createValuation } from './valuation.js';
+import { createCombatCurve } from './combatCurve.js';
 import { createEconomy } from './economy.js';
 import { createRaidModel } from './raids.js';
 
@@ -15,12 +16,14 @@ export function createModel({ nodes, paths, encounters, mobTypes, quests, items,
   const tasks = createTaskModel(geo, encounters, quests);
   const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
   const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
-  const valuation = createValuation({ skilling, combat, encounters, xpTable, items });
+  const combatCurve = createCombatCurve({ items: items || {}, combat, encounters });
+  const valuation = createValuation({ skilling, combat, encounters, xpTable, items, combatCurve });
   const economy = createEconomy({ items: items || {}, skilling });
   const raidModel = createRaidModel({ raids, combat, mobTypes: mobTypes || {} });
   return {
     ...geo,
     valuation,
+    combatCurve,
     economy,
     raids: raidModel,
     raidTrees: raidTrees || {},

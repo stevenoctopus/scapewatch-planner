@@ -48,3 +48,76 @@ export function collectionLogStatus(m, p, questState) {
   const sum = rows.reduce((a, r) => a + r.total, 0), have = rows.reduce((a, r) => a + r.have, 0);
   return { rows, sum, have, gameTotal: p.collectionsTotal || null, gameCount: p.collectionsCount || null };
 }
+
+/**
+ * Luck-based sections, as extra hours beyond the XP goals. None of these is chased early: upgrades come first, most of
+ * these arrive on the way to 100M XP, and what's still missing is farmed at the end, when every action is fastest.
+ * Each row: { label, hours (expected extra, at end-game speed), note }.
+ */
+export function endGoals(m, p, ctx) {
+  const rows = [];
+  if (!ctx) return { rows, hours: 0 };
+  const col = p.collections || {};
+  const ad = ctx.ad || {};
+  const T = m.valuation.targetXp;
+  const xpOf = s => (p.skills[s] && p.skills[s].xp) || 0;
+  const at99 = s => ({ ...p, skills: { ...p.skills, [s]: { ...(p.skills[s] || {}), level: 99 } } });
+  const endRate = s => (ad[s] ? m.valuation.rateAt(p, s, 99, ad) : m.valuation.rateAfter(p, s, ad, 1)) || ctx.rates[s] || 0;
+  const collect = ps => (ps.length && m.raids && m.raids.runsToCollect ? m.raids.runsToCollect(ps) : 0);
+
+  // Shiny pets (1 in 5 pet drops → one per 50M XP on average) and pets (one per 10M XP)
+  let petH = 0, missing = 0;
+  for (const s of Object.keys(p.skills || {})) {
+    const pet = (p.pets && p.pets[s]) || {};
+    const left = Math.max(0, T(s) - xpOf(s)), r = endRate(s);
+    if (!(r > 0)) continue;
+    if (!(pet.shiny >= 1)) { petH += Math.exp(-left / 5e7) * 5e7 / r; missing++; }
+    else if (!(pet.normal >= 1)) petH += Math.exp(-left / 1e7) * 1e7 / r;
+  }
+  rows.push({ label: 'Pets and shiny pets still missing at the XP goal', hours: petH, note: missing + ' shiny pets to go; each has about a 1 in ' + Math.round(Math.exp(1e8 / 5e7)) + ' chance of not showing by 100M XP' });
+
+  // Chests: loot rolls needed per tier vs the chests Discover makes on the way
+  const disc = (ad.discover && ad.discover.activities) || [];
+  const tbl = (m.xpTable && m.xpTable.xpForLevel) || {};
+  const TL = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+  let chestH = 0, rollsAll = 0;
+  for (let t = 0; t <= 10; t++) {
+    const have = Object.values(col['chest_t' + t] || {}).filter(Boolean).length;
+    const ps = [1, 1, 1, 1].map(() => 1 / (100 + 50 * t)).concat(t % 2 === 0 ? [1, 1].map(() => 1 / (300 - 20 * t)) : []);
+    const need = collect(ps.slice(0, Math.max(0, ps.length - have)));
+    const rollsPer = Math.ceil((t + 1) / 2);
+    const a = disc.find(x => (x.tier || 0) === t);
+    const r = a && m.skilling.activityRate(at99('discover'), 'discover', a);
+    if (!r) continue;
+    // chests made while this tier is your best Discover activity (from now on)
+    const lo = Math.max(xpOf('discover'), tbl[TL[t]] || 0), hi = t < 10 ? (tbl[TL[t + 1]] || 0) : T('discover');
+    const natural = Math.max(0, hi - lo) / Math.max(1, r.xpPerProgress);
+    const extra = Math.max(0, need / rollsPer - natural);
+    rollsAll += (natural + extra) * rollsPer;
+    chestH += extra * r.secPerProgress / 3600;
+  }
+  // D1/D2 tools: 31 each, a random unowned one per hit; best odds from T10 chests (1 in 100 / 1 in 500 per roll)
+  const dHave = k => Object.values(col[k] || {}).filter(Boolean).length;
+  const dRolls = (31 - dHave('chest_d1')) * 100 + (31 - dHave('chest_d2')) * 500;
+  const a10 = disc.find(x => (x.tier || 0) === 10), r10 = a10 && m.skilling.activityRate(at99('discover'), 'discover', a10);
+  const dExtra = r10 ? Math.max(0, dRolls - rollsAll) / 6 * r10.secPerProgress / 3600 : 0;
+  rows.push({ label: 'Treasure chest drops and D1/D2 tools', hours: chestH + dExtra, note: 'extra low-tier Discover tasks for the chest tiers you out-level before their drops are done' });
+
+  // Thief's Gauntlets: successful Plunder actions at each tier (1 in 500 at T0, 1 in 1,000 × tier)
+  const pl = (ad.plunder && ad.plunder.activities) || [];
+  let gH = 0;
+  for (let t = 0; t <= 10; t++) {
+    if (col.plunder_gauntlets && col.plunder_gauntlets['thiefs_gauntlets_t' + t]) continue;
+    const a = pl.find(x => (x.tier || 0) === t);
+    const r = a && m.skilling.activityRate(at99('plunder'), 'plunder', a);
+    if (!r) continue;
+    const need = t === 0 ? 500 : 1000 * t;
+    const lo = Math.max(xpOf('plunder'), tbl[TL[t]] || 0), hi = t < 10 ? (tbl[TL[t + 1]] || 0) : T('plunder');
+    const natural = Math.max(0, hi - lo) / Math.max(1, r.xpPerProgress);
+    gH += Math.max(0, need - natural) * r.secPerProgress / 3600;
+  }
+  rows.push({ label: "Thief's Gauntlets T0–T10", hours: gH, note: 'extra Plunder at the tiers you out-level first' });
+  rows.push({ label: 'Lucky tools, relics, telescopes, almanacs', hours: 0, note: 'expected on the way: tools at XP ÷ 1M per action, relics 1 in 100–1,000 per finished task, almanacs from Barter (1 in 1,000–5,000 at tier 10)' });
+  rows.push({ label: 'Fortress and Chaos Dungeon rares', hours: null, note: 'not estimated yet: their runs are not modelled wave by wave' });
+  return { rows, hours: rows.reduce((a, r) => a + (r.hours || 0), 0) };
+}

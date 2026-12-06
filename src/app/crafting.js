@@ -35,6 +35,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       try { const c = win.localStorage.getItem(cacheKey); if (c) { const o = JSON.parse(c); if (o && o.equipment) { recipes = o.equipment; finishing = o.finishing || []; return recipes; } } } catch (e) { /* ignore */ }
       const text = await win.fetch(m[1]).then(r => r.text());
       recipes = grabObject(text, 'EQUIPMENT_RECIPES') || {};
+      curveFed = false;
       finishing = grabObject(text, 'FINISHING_RECIPES') || [];
       try { for (const k of Object.keys(win.localStorage)) if (k.startsWith('swPlanner.recipes.')) win.localStorage.removeItem(k); win.localStorage.setItem(cacheKey, JSON.stringify({ equipment: recipes, finishing })); } catch (e) { /* ignore */ }
       return recipes;
@@ -81,8 +82,11 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
   const qty = (p, id) => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
   const bagQty = (p, id) => (p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
 
+  let curveFed = false;
+  const feedCurve = m => { if (!curveFed && recipes && m && m.combatCurve) { m.combatCurve.setRecipes(recipes); curveFed = true; } };
   function advise(m) {
     if (!recipes) { load().catch(() => {}); return null; }
+    feedCurve(m);
     const p = S.player;
     const ctx = planner.valueContext(m);
     const g = gear && gear.suggest(m);
@@ -484,5 +488,5 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     return n;
   }
 
-  return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
+  return { feedCurve: m => { if (!recipes) { load().catch(() => {}); return; } feedCurve(m); }, craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
 }
