@@ -167,7 +167,10 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
         const y = o.yieldOf && o.yieldOf(t.skill, t.activityId);
         let got = 0;
         if (y && y.n >= 20) {
-          for (const [id, q] of Object.entries(y.items)) if (id !== 'gold') got += E.gain(id, q / y.n * r.actions * mult);
+          // learned yields come from tasks done with real inputs; actions done on Scrap (no input left) make scrap
+          // items, not the real product, so the product part shrinks with the scrap share
+          const real = input && input !== 'scrap_loot' ? (1 - (r.scrapShare || 0)) : 1;
+          for (const [id, q] of Object.entries(y.items)) if (id !== 'gold' && !/^scrap_/.test(id)) got += E.gain(id, q / y.n * r.actions * mult * real);
         } else {
           const out = t.output || rec.output || (t.type === 'gathering' || !input ? t.activityId : null);
           if (out && out !== 'scrap_loot') got += E.gain(out, remaining * (1 - r.scrapShare) * mult);

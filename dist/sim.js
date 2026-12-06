@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.37.3
+// Scapewatch Planner whole-game simulation v0.37.4
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1358,7 +1358,8 @@
           const y = o.yieldOf && o.yieldOf(t.skill, t.activityId);
           let got = 0;
           if (y && y.n >= 20) {
-            for (const [id, q] of Object.entries(y.items)) if (id !== "gold") got += E.gain(id, q / y.n * r.actions * mult);
+            const real = input && input !== "scrap_loot" ? 1 - (r.scrapShare || 0) : 1;
+            for (const [id, q] of Object.entries(y.items)) if (id !== "gold" && !/^scrap_/.test(id)) got += E.gain(id, q / y.n * r.actions * mult * real);
           } else {
             const out = t.output || rec.output || (t.type === "gathering" || !input ? t.activityId : null);
             if (out && out !== "scrap_loot") got += E.gain(out, remaining * (1 - r.scrapShare) * mult);
