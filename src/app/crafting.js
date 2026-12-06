@@ -444,7 +444,8 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
   /**
    * Scrapping gem upgrades: destroys an upgraded weapon and gives back the gems used on it, for gold (100 / 250 / 500 /
    * 1,000 / 5,000 by how many gem tiers it has). Worth it for an upgrade you've outgrown (not equipped, and you own a
-   * better weapon for that slot) when the gems are worth more than the gold.
+   * better weapon for that slot) when the gems are worth more than the gold, and for moving a gem into the same
+   * weapon one tier up when that one is craftable except for the gem.
    */
   const GEM_ORDER = ['feeble_gem', 'dire_gem', 'savage_gem', 'fell_gem', 'ancient_gem'];
   const SCRAP_COST = [0, 100, 250, 500, 1000, 5000];
@@ -472,11 +473,57 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       const cost = gold * (ctx.econ.value('gold') || 0) + (ctx.econ.baseValue(b.itemId) || 0);
       if (gain > cost && qty(p, 'gold') >= gold) out.push({ id: b.itemId, name: it.name || b.itemId, gold, gems: gems.map(x => x.itemId), gain, cost });
     }
+    // Gem swaps: a gem sitting in a low-tier weapon is worth more in the same weapon one tier up. When you can
+    // craft that one except for the gem (level and other materials are there), scrap the old weapon for its gem,
+    // even if it's equipped, and craft the better one with it.
+    const g = gear && gear.suggest(m);
+    const lv = levers && levers.suggest(m);
+    const combatHours = (lv && lv.combatHours) || cfg.combatHoursGuess;
+    const base = (g && g.valuePerSec) || 0;
+    const family = id => id.split('_').pop();
+    const gemsOf = r => (r.materials || []).filter(x => GEM_ORDER.includes(x.itemId));
+    const owned = new Set([...(p.bank || []).filter(b => b && b.qty > 0).map(b => b.itemId), ...equipped]);
+    const used = new Set(out.map(x => x.id));
+    if (base > 0) for (const id of owned) {
+      const r = recipes[id], it = m.items[id];
+      if (!id || used.has(id) || !r || !it || !it.slot || !isUpgrade(m, r)) continue;
+      const mine = gemsOf(r);
+      if (!mine.length) continue;
+      let bestSwap = null;
+      for (const [id2, r2] of Object.entries(recipes)) {
+        const it2 = m.items[id2];
+        if (!it2 || id2 === id || it2.slot !== it.slot || family(id2) !== family(id) || !isUpgrade(m, r2) || r2.requiresTrimmedCape) continue;
+        if (!((it2.tier || 0) > (it.tier || 0)) || ownedAny(p, id2) || !levelOk(p, r2, it2, id2)) continue;
+        const need = gemsOf(r2);
+        // the gems it needs are exactly what the old weapon gives back (beyond what's already in the bank)
+        if (!need.length || !need.every(x => qty(p, x.itemId) + (mine.find(y => y.itemId === x.itemId) || { qty: 0 }).qty * 1 >= (x.qty || 1) && (mine.some(y => y.itemId === x.itemId) || qty(p, x.itemId) >= (x.qty || 1)))) continue;
+        if (need.every(x => qty(p, x.itemId) >= (x.qty || 1))) continue; // gems already in the bank: a plain craft, not a swap
+        if (!(r2.materials || []).filter(x => !GEM_ORDER.includes(x.itemId)).every(x => qty(p, x.itemId) >= (x.qty || 1))) continue;
+        const withIt = gear.planWith(m, [id2]);
+        if (!withIt || !(withIt.valuePerSec > base)) continue;
+        const gold = SCRAP_COST[Math.min(SCRAP_COST.length - 1, mine.length)];
+        if (qty(p, 'gold') < gold) continue;
+        const gain = (1 - base / withIt.valuePerSec) * combatHours;
+        const cost = gold * (ctx.econ.value('gold') || 0) + (r2.materials || []).filter(x => !GEM_ORDER.includes(x.itemId)).reduce((a, x) => a + (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0), 0);
+        if (gain > cost && (!bestSwap || gain - cost > bestSwap.gain - bestSwap.cost)) bestSwap = { id, name: it.name || id, gold, gems: mine.map(x => x.itemId), gain, cost, swapTo: id2, swapName: it2.name || id2 };
+      }
+      if (bestSwap) {
+        bestSwap.unequip = [];
+        for (const [lid, lo] of Object.entries(p.equipmentLoadouts || {})) for (const [slot, v] of Object.entries(lo || {})) if (v === id) bestSwap.unequip.push({ lid, slot });
+        out.push(bestSwap);
+      }
+    }
     return out.sort((a, c) => (c.gain - c.cost) - (a.gain - a.cost));
   }
   async function applyScrap(m) {
     let n = 0;
     for (const x of scrapPlan(m)) {
+      if (x.swapTo) {
+        // never mid-fight: the weapon leaves your hands for a few seconds
+        if (S.currentTask && (S.currentTask.taskId || S.currentTask.kind === 'slay' || S.currentTask.mobName)) continue;
+        for (const u of x.unequip || []) { await pace(); status('Taking off ' + x.name + ' to move its gem to ' + x.swapName + '…'); conn.send('unequip_item', { loadoutStyle: u.lid, slot: u.slot }); await sleep(800); }
+        try { await conn.waitFor(() => qty(S.player, x.id) > 0, 6000, 'not in the bank'); } catch (e) { continue; }
+      }
       await pace(); status('Scrapping ' + x.name + ' for its gems (' + x.gold + ' gold)…');
       let got = null;
       const off = conn.onMessage(type => { if (type === 'scrap_gems_result' || type === 'scrap_gems_failed') got = type; });
@@ -484,6 +531,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       try { await conn.waitFor(() => got, 8000, 'no answer'); } catch (e) { /* move on */ } finally { if (typeof off === 'function') off(); }
       if (got === 'scrap_gems_result') n++; else break;
       await sleep(1200);
+      if (x.swapTo) { try { await apply(m, [x.swapTo]); } catch (e) { /* the next update crafts it */ } }
     }
     return n;
   }

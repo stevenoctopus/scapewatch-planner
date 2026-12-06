@@ -215,6 +215,11 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       const rows = Object.entries(rv.units).filter(([id]) => id !== 'gold' && have(id) > 0).sort((a, b) => b[1] - a[1]).slice(0, 10);
       if (rows.length) h += '<div class="help"><b>Materials kept for later</b> (not used for XP crafts or finishes): ' + rows.map(([id, n]) => nm(id) + ' ' + fmt(Math.min(n, have(id))) + '/' + fmt(n) + ' (' + Object.keys(rv.why[id]).join(', ') + ')').join('; ') + '.</div>';
     }
+    const scr = crafting && crafting.scrapPlan ? lazy('scrap', () => crafting.scrapPlan(m), 60000) : null;
+    if (scr && scr.length) {
+      h += '<div class="help">Gems to take back: ' + scr.map(x => esc(x.name) + (x.swapTo ? ' → its gem goes into ' + esc(x.swapName) : ' (outgrown)') + ' for ' + fmt(x.gold) + ' gold').join('; ') + '.</div>';
+      h += `<div class="btns"><button class="go scr-apply">Scrap ${scr.length} for ${scr.length === 1 ? 'its gem' : 'their gems'}</button></div>`;
+    }
     const xc = crafting && crafting.xpCrafts ? lazy('xpcraft', () => crafting.xpCrafts(m), 60000) : null;
     if (xc && xc.length) {
       const nm = id => esc((m.items[id] && m.items[id].name) || id);
@@ -383,7 +388,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     if (!m) return;
     const acts = {
       'al-apply': () => alms.apply(m), 'pot-apply': () => supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)),
-      'ta-apply': () => talents.apply(m), 'crx-apply': () => crafting.applyXpCrafts(m), 'cr-apply': () => crafting.apply(m),
+      'ta-apply': () => talents.apply(m), 'crx-apply': () => crafting.applyXpCrafts(m), 'cr-apply': () => crafting.apply(m), 'scr-apply': () => crafting.applyScrap(m),
       'q-apply': () => questMgr.apply(m), 'gear-apply': () => gear.apply(m), 'su-apply': () => supplies.apply(m), 'lv-apply': () => levers.apply(m),
     };
     for (const [c, fn] of Object.entries(acts)) if (has(c)) return fn().catch(fail).finally(done);
