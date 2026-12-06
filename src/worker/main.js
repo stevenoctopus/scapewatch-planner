@@ -1,0 +1,137 @@
+// The planner itself, running in a background worker so the game never waits on it. The page side (src/main.js)
+// forwards the game's socket messages here and sends what this asks it to; the panel is drawn there from HTML built here.
+
+import { createConnection } from '../game/connection.js';
+import { loadModel } from '../core/model.js';
+import { loadSettings } from '../app/settings.js';
+import { createRoutePlanner } from '../app/routePlanner.js';
+import { createLeverPlanner } from '../app/leverPlanner.js';
+import { createAutoMode } from '../app/autoMode.js';
+import { createKnowledge } from '../app/knowledge.js';
+import { createSupplies } from '../app/supplies.js';
+import { createGearApp } from '../app/gearApp.js';
+import { createQuestManager } from '../app/questManager.js';
+import { createCrafting } from '../app/crafting.js';
+import { createRewards } from '../app/rewards.js';
+import { createConsumables } from '../app/consumables.js';
+import { createSlayLane } from '../app/slayLane.js';
+import { createDailyTools } from '../app/dailyTools.js';
+import { createBarterPanel } from '../app/barterPanel.js';
+import { createTalentApp } from '../app/talentApp.js';
+import { createAlms } from '../app/alms.js';
+import { exportData } from '../app/exportData.js';
+import { createPanel } from '../ui/panel.js';
+import { openStore } from '../app/store.js';
+import { createTelemetry } from '../app/telemetry.js';
+
+/* global __VERSION__ */
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
+
+export function startWorker(win, ui) {
+  const conn = createConnection(win);
+  const cfg = loadSettings(win.localStorage);
+
+  let model = null, modelPromise = null;
+  const fetchJson = u => win.fetch(u, { credentials: 'same-origin' }).then(r => {
+    if (!r.ok) throw new Error('Could not load ' + u + ' (' + r.status + ')');
+    return r.json();
+  });
+  const getModel = () => {
+    if (model) return Promise.resolve(model);
+    if (!modelPromise) modelPromise = loadModel(fetchJson).then(m => {
+      model = m;
+      const cs = conn.state.customState;
+      if (cs && cs.activitiesData) m.skilling.setActivitiesData(cs.activitiesData);
+      return m;
+    }).catch(e => { modelPromise = null; throw e; });
+    return modelPromise;
+  };
+
+  let panel = null;
+  const status = (msg, err) => panel && panel.status(msg, err);
+  const store = openStore(win.indexedDB);
+  const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
+  telemetry.loadCounts();
+  const knowledge = createKnowledge({ win, conn });
+  const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
+  const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
+  const levers0 = { suggest: m => levers.suggest(m) };
+  let craftingRef = null;
+  const supplies = createSupplies({ conn, cfg, planner, levers: levers0, crafting: { finishingRecipes: () => (craftingRef ? craftingRef.finishingRecipes() : null), reservations: mm => (craftingRef ? craftingRef.reservations(mm) : null) }, status });
+  const gear = createGearApp({ conn, cfg, planner, status });
+  const questMgr = createQuestManager({ conn, cfg, planner, status });
+  const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status });
+  craftingRef = crafting;
+  planner.setCraftCost(id => (model ? crafting.craftCost(model, id) : 0));
+  const talents = createTalentApp({ conn, cfg, levers, gear, status });
+  const alms = createAlms({ conn, cfg, planner, knowledge, status });
+  const rewards = createRewards({ conn, cfg, status });
+  const consumables = createConsumables({ conn, cfg, planner, status });
+  const slayLane = createSlayLane({ conn, cfg, planner, knowledge, status });
+  const dailyTools = createDailyTools({ conn, cfg, planner, status });
+  const barterPanel = createBarterPanel({ conn, cfg, planner, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, getModel, status });
+  panel = createPanel({
+    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, slayLane, consumables, getModel, peekModel: () => model, version: VERSION,
+    telemetry,
+    onExport: () => exportData({ conn, version: VERSION, status, ui, telemetry, knowledge }),
+  });
+
+  // Point settings + activity XP data: the same read-only request the game's weights screen sends.
+  let customTimer = null;
+  const refreshCustom = () => { conn.refreshCustomState().catch(() => {}); };
+  conn.onMessage(type => {
+    if (type !== 'game_init') return;
+    getModel().catch(() => {});
+    win.setTimeout(refreshCustom, 3000);
+    if (!customTimer) customTimer = win.setInterval(refreshCustom, 15 * 60 * 1000);
+  });
+
+  conn.onChange(() => panel.scheduleRender());
+  conn.onMessage(type => { if (type === 'action' || type === 'action_start' || type === 'action_result') win.setTimeout(() => panel.refreshData(), 0); });
+
+  // Goals: planned crafts (gear and gem upgrades) and brews create demand for their materials, which raises those
+  // materials' value everywhere (task values, rerolls, food/potion choices) until you have enough.
+  win.setInterval(() => {
+    if (!conn.state.initialized || !model) return;
+    try {
+      const craft = crafting.goalValues(model).map || {};
+      const brew = { ...(supplies.potionGoals(model) || {}) };
+      for (const [k, v] of Object.entries(supplies.foodGoals(model) || {})) brew[k] = brew[k] ? { need: brew[k].need + v.need, unit: Math.max(brew[k].unit, v.unit) } : v;
+      const map = { ...craft };
+      for (const [k, v] of Object.entries(brew)) map[k] = map[k] ? { need: map[k].need + v.need, unit: Math.max(map[k].unit, v.unit) } : v;
+      planner.setGoals(Object.keys(map).length ? map : null);
+    } catch (e) { /* data not ready */ }
+  }, 60000);
+
+  // Calibrate kill times: compare measured seconds per kill (time between kills in your fights) with the maths for
+  // the same monsters, and scale the model by the average ratio once there are enough kills.
+  win.setInterval(() => {
+    if (!model || !conn.state.initialized || !conn.state.player.skills) return;
+    const ks = knowledge.killStats();
+    let a = 0, b = 0;
+    const f0 = model.combat.getKillFactor();
+    for (const [id, e] of Object.entries(ks)) {
+      if (e.n < 20 || !model.combat.encById[id]) continue;
+      const f = model.combat.bestFight(conn.state.player, id);
+      if (!f) continue;
+      a += e.secs; b += e.n * f.secPerKill / f0;
+    }
+    if (b > 0) model.combat.setKillFactor(a / b);
+  }, 120000);
+
+  // Forget locks/pins for rows that no longer exist so storage stays small.
+  win.setInterval(() => {
+    if (!conn.state.initialized || !model) return;
+    const live = new Set(planner.filledSlots().map(s => model.slotSig(s)));
+    if (!live.size) return;
+    let dirty = false;
+    for (const k of Object.keys(cfg.locks)) if (!live.has(k)) { delete cfg.locks[k]; dirty = true; }
+    for (const k of Object.keys(cfg.pins)) if (!live.has(k)) { delete cfg.pins[k]; dirty = true; }
+    if (dirty) cfg.save();
+  }, 30000);
+
+  // Debug handle (the page's __swPlanner.query(code) runs code here with these in scope).
+  const debug = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, talents, slayLane, consumables, dailyTools, barterPanel, rewards, model: () => model };
+  return { panel, debug };
+}
