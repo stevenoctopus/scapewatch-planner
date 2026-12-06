@@ -80,6 +80,8 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
       const f = combat.bestFight(p, t.taskId);
       if (!f) return { hours: -1e3, unsafe: true, parts: [{ label: 'No safe loadout', hours: -1e3 }] };
       const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+      // Food: a slay task you can't finish without dying is worse than useless (you die, respawn far away and walk back).
+      if (kills > (f.maxKills ?? Infinity)) return { hours: -50, unsafe: true, noFood: true, parts: [{ label: 'Not enough food: you would die after ~' + f.maxKills + ' of ' + kills + ' kills', hours: -50 }] };
       const mult = t.lucky ? 2 : 1;
       for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * mult;
       spend = kills * f.secPerKill / 3600;

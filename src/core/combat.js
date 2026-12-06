@@ -254,6 +254,9 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // No passive healing during fights (your recorded fights: ~0.5 food eaten per kill on Feeble slimes).
     const foodPerKill = avgHeal > 0 ? dmgPerKill / avgHeal : 0;
     const totalFood = food.reduce((s, f) => s + f.qty, 0);
+    // How many kills before you die: HP doesn't come back during a task, so it's your HP plus all the healing you carry.
+    const totalHeal = food.reduce((s, f) => s + f.qty * f.heal, 0);
+    const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + totalHeal) / dmgPerKill) : Infinity;
     // Danger: can the mob take the player from full HP to 0 within one kill even with eating every 5s?
     const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
     // Safe needs: no burst (two max hits in a row can't kill from full), sustainable damage, and enough food for ~10 kills.
@@ -266,7 +269,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       taskId, mobTypeId, name: enc.name, loadoutId, style, xpToggle,
       player: pSwing, mob: mSwing, mobHP, playerHP, ttk, respawn, secPerKill,
       killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0,
-      xpPerKill, dmgPerKill, foodPerKill, totalFood, safe, risk, hasAmmo,
+      xpPerKill, dmgPerKill, foodPerKill, totalFood, totalHeal, maxKills, safe, risk, hasAmmo,
     };
   }
 

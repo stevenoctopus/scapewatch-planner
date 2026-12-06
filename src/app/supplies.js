@@ -246,5 +246,37 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     return n;
   }
 
-  return { advise, apply, potionGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
+  /**
+   * Food goals: fights need food (HP doesn't come back during a task), so keep enough for cfg.foodStockHours of
+   * fighting at your usual monster. The best food you can cook gets demand worth twice the time it takes to catch and
+   * cook one, so Fish and Cook tasks score higher while you're short, until the stock is there.
+   */
+  function foodGoals(m) {
+    const p = S.player;
+    const ctx = planner.valueContext(m);
+    if (!p || !ctx) return {};
+    const taskId = referenceMonster(m, p);
+    const f = taskId && m.combat.bestFight(p, taskId);
+    if (!f || !(f.dmgPerKill > 0)) return {};
+    const ad = ctx.ad || {};
+    const lvl = s => (p.skills[s] && p.skills[s].level) || 1;
+    let best = null;
+    for (const a of (ad.cook && ad.cook.activities) || []) {
+      const it = m.items[a.id];
+      if (!it || !it.healHP || (a.level || 1) > lvl('cook')) continue;
+      const fishA = ((ad.fish && ad.fish.activities) || []).find(x => x.id === 'raw_' + a.id);
+      if (!fishA || (fishA.level || 1) > lvl('fish')) continue;
+      if (!best || it.healHP > best.heal) best = { id: a.id, raw: fishA.id, heal: it.healHP, cookA: a, fishA };
+    }
+    if (!best) return {};
+    const rc = m.skilling.activityRate(p, 'cook', best.cookA), rf = m.skilling.activityRate(p, 'fish', best.fishA);
+    const make = ((rc ? rc.secPerProgress : 10) + (rf ? rf.secPerProgress : 10)) / 3600;
+    const foodPerHour = f.dmgPerKill * (3600 / f.secPerKill) / best.heal;
+    const need = Math.ceil(foodPerHour * (cfg.foodStockHours || 10));
+    const healHave = m.combat.foods(p).reduce((a, x) => a + x.qty * x.heal, 0);
+    if (healHave >= need * best.heal) return {};
+    return { [best.id]: { need, unit: make * 2 }, [best.raw]: { need, unit: make } };
+  }
+
+  return { advise, apply, potionGoals, foodGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
 }

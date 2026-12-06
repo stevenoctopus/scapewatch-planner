@@ -85,7 +85,8 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
     if (!conn.state.initialized || !model) return;
     try {
       const craft = crafting.goalValues(model).map || {};
-      const brew = supplies.potionGoals(model) || {};
+      const brew = { ...(supplies.potionGoals(model) || {}) };
+      for (const [k, v] of Object.entries(supplies.foodGoals(model) || {})) brew[k] = brew[k] ? { need: brew[k].need + v.need, unit: Math.max(brew[k].unit, v.unit) } : v;
       const map = { ...craft };
       for (const [k, v] of Object.entries(brew)) map[k] = map[k] ? { need: map[k].need + v.need, unit: Math.max(map[k].unit, v.unit) } : v;
       planner.setGoals(Object.keys(map).length ? map : null);

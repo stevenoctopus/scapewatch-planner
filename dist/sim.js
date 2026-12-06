@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.25.0
+// Scapewatch Planner whole-game simulation v0.26.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -888,6 +888,8 @@
       const avgHeal = food.length ? food[0].heal : 0;
       const foodPerKill = avgHeal > 0 ? dmgPerKill / avgHeal : 0;
       const totalFood = food.reduce((s, f) => s + f.qty, 0);
+      const totalHeal = food.reduce((s, f) => s + f.qty * f.heal, 0);
+      const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + totalHeal) / dmgPerKill) : Infinity;
       const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
       const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
       const sustainable = dmgPerKill < playerHP * 0.7 || avgHeal > 0 && mSwing.dps < eatHps;
@@ -913,6 +915,8 @@
         dmgPerKill,
         foodPerKill,
         totalFood,
+        totalHeal,
+        maxKills,
         safe,
         risk,
         hasAmmo
@@ -1126,6 +1130,7 @@
         const f = combat.bestFight(p, t.taskId);
         if (!f) return { hours: -1e3, unsafe: true, parts: [{ label: "No safe loadout", hours: -1e3 }] };
         const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+        if (kills > (f.maxKills ?? Infinity)) return { hours: -50, unsafe: true, noFood: true, parts: [{ label: "Not enough food: you would die after ~" + f.maxKills + " of " + kills + " kills", hours: -50 }] };
         const mult = t.lucky ? 2 : 1;
         for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * mult;
         spend = kills * f.secPerKill / 3600;

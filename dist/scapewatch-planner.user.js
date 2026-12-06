@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.25.0
+// @version      0.26.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1165,6 +1165,8 @@
       const avgHeal = food.length ? food[0].heal : 0;
       const foodPerKill = avgHeal > 0 ? dmgPerKill / avgHeal : 0;
       const totalFood = food.reduce((s, f) => s + f.qty, 0);
+      const totalHeal = food.reduce((s, f) => s + f.qty * f.heal, 0);
+      const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + totalHeal) / dmgPerKill) : Infinity;
       const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
       const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
       const sustainable = dmgPerKill < playerHP * 0.7 || avgHeal > 0 && mSwing.dps < eatHps;
@@ -1190,6 +1192,8 @@
         dmgPerKill,
         foodPerKill,
         totalFood,
+        totalHeal,
+        maxKills,
         safe,
         risk,
         hasAmmo
@@ -1403,6 +1407,7 @@
         const f = combat.bestFight(p, t.taskId);
         if (!f) return { hours: -1e3, unsafe: true, parts: [{ label: "No safe loadout", hours: -1e3 }] };
         const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+        if (kills > (f.maxKills ?? Infinity)) return { hours: -50, unsafe: true, noFood: true, parts: [{ label: "Not enough food: you would die after ~" + f.maxKills + " of " + kills + " kills", hours: -50 }] };
         const mult = t.lucky ? 2 : 1;
         for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * mult;
         spend = kills * f.secPerKill / 3600;
@@ -3439,7 +3444,33 @@
       }
       return n;
     }
-    return { advise, apply, potionGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
+    function foodGoals(m) {
+      const p = S.player;
+      const ctx = planner.valueContext(m);
+      if (!p || !ctx) return {};
+      const taskId = referenceMonster(m, p);
+      const f = taskId && m.combat.bestFight(p, taskId);
+      if (!f || !(f.dmgPerKill > 0)) return {};
+      const ad = ctx.ad || {};
+      const lvl = (s) => p.skills[s] && p.skills[s].level || 1;
+      let best = null;
+      for (const a of ad.cook && ad.cook.activities || []) {
+        const it = m.items[a.id];
+        if (!it || !it.healHP || (a.level || 1) > lvl("cook")) continue;
+        const fishA = (ad.fish && ad.fish.activities || []).find((x) => x.id === "raw_" + a.id);
+        if (!fishA || (fishA.level || 1) > lvl("fish")) continue;
+        if (!best || it.healHP > best.heal) best = { id: a.id, raw: fishA.id, heal: it.healHP, cookA: a, fishA };
+      }
+      if (!best) return {};
+      const rc = m.skilling.activityRate(p, "cook", best.cookA), rf = m.skilling.activityRate(p, "fish", best.fishA);
+      const make = ((rc ? rc.secPerProgress : 10) + (rf ? rf.secPerProgress : 10)) / 3600;
+      const foodPerHour = f.dmgPerKill * (3600 / f.secPerKill) / best.heal;
+      const need = Math.ceil(foodPerHour * (cfg.foodStockHours || 10));
+      const healHave = m.combat.foods(p).reduce((a, x) => a + x.qty * x.heal, 0);
+      if (healHave >= need * best.heal) return {};
+      return { [best.id]: { need, unit: make * 2 }, [best.raw]: { need, unit: make } };
+    }
+    return { advise, apply, potionGoals, foodGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
   }
 
   // src/core/gear.js
@@ -5236,7 +5267,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.25.0" : "dev";
+  var VERSION = true ? "0.26.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -5317,7 +5348,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!conn.state.initialized || !model) return;
       try {
         const craft = crafting.goalValues(model).map || {};
-        const brew = supplies.potionGoals(model) || {};
+        const brew = { ...supplies.potionGoals(model) || {} };
+        for (const [k, v] of Object.entries(supplies.foodGoals(model) || {})) brew[k] = brew[k] ? { need: brew[k].need + v.need, unit: Math.max(brew[k].unit, v.unit) } : v;
         const map = { ...craft };
         for (const [k, v] of Object.entries(brew)) map[k] = map[k] ? { need: map[k].need + v.need, unit: Math.max(map[k].unit, v.unit) } : v;
         planner.setGoals(Object.keys(map).length ? map : null);
