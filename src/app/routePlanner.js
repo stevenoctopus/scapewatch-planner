@@ -334,11 +334,23 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       placed.add(i); return ok;
     });
     const same = res.order.every((s, i) => s === i) && res.order.every(s => res.pick[s] === curPick[s]);
-    const plain = rows.map(r => ({ allowed: r.opts.map(o => ({ optIndex: o.k, node: o.node })) }));
-    const walk = m.routeCost(start, plain, res.order, res.pick), walkNow = m.routeCost(start, plain, rows.map((r, i) => i), curPick);
+    // real walking and teleport charges of a route (route costs above also carry the price of each charge spent)
+    const legs = (order, pk) => {
+      let prev = start, px = 0, tp = 0;
+      const tier = m.teleportTier ? m.teleportTier() : 0;
+      for (const i of order) {
+        const op = rows[i].opts.find(x => x.k === pk[i]);
+        if (!op || !op.node) continue;
+        const d = m.dist(prev, op.node);
+        if (tier && d > m.TELE_THRESHOLD[tier]) { tp++; px += m.travelTier(prev, op.node, tier); } else px += d;
+        prev = op.node;
+      }
+      return { px, tp };
+    };
+    const legsPlan = legs(res.order, res.pick), legsNow = legs(rows.map((r, i) => i), curPick);
     const hours = pk => val ? rows.reduce((h, r, i) => { const op = r.opts.find(x => x.k === pk[i]); return h + ((op && op.value && op.value.hours) || 0); }, 0) : null;
     return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey(),
-      mode: val ? 'value' : 'distance', walk, walkNow, speed: val ? val.speed : null, valueHours: hours(res.pick), valueHoursNow: hours(curPick),
+      mode: val ? 'value' : 'distance', walk: legsPlan.px, walkNow: legsNow.px, teleports: legsPlan.tp, teleportsNow: legsNow.tp, chargeWorth: m.teleportTier && m.teleportTier() && m.chargeWorth ? m.chargeWorth(m.teleportTier()) : 0, speed: val ? val.speed : null, valueHours: hours(res.pick), valueHoursNow: hours(curPick),
       valueFallback: cfg.mode === 'value' && !val };
   }
 

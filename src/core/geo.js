@@ -74,14 +74,31 @@ export function createGeo(nodesList, pathsData) {
     if (tier === 2) return Math.min(d, bankToNode(b));
     return randomBankTo(b); // a random bank, then walk: the game teleports even when that ends up longer
   }
-  // A charge is finite and the game spends one on every trip past the threshold, so in route costs a teleport also
-  // costs the charge: worth what it would save on a later far trip (chargeFactor × the threshold, in walking px).
-  // That keeps the planner from picking far tasks just because a teleport makes them look free.
-  let chargeFactor = 0.7;
+  // A charge is finite and the game spends one on every trip past the threshold, so a teleport now takes one away
+  // from a later far trip. What that later teleport would have saved is the charge's price: the average saving over
+  // all far trips on the map (chargeWorth). A trip only just past the threshold saves less than that, so it costs
+  // more than walking would and the planner avoids it; a really long trip saves more and is worth the charge.
+  let chargeFactor = 1;
+  const worth = {};
+  function chargeWorth(tier) {
+    if (worth[tier] != null) return worth[tier];
+    const ids = nodesList.filter(n => n.type !== 'bank').map(n => n.id);
+    const step = Math.max(1, Math.floor(ids.length / 150));
+    const sample = ids.filter((_, i) => i % step === 0);
+    let sum = 0, n = 0;
+    for (const x of sample) for (const y of sample) {
+      if (x === y) continue;
+      const d = dist(x, y);
+      if (d <= TELE_THRESHOLD[tier]) continue;
+      sum += d - travelTier(x, y, tier); n++;
+    }
+    worth[tier] = n ? Math.max(0, sum / n) : TELE_THRESHOLD[tier];
+    return worth[tier];
+  }
   function travel(a, b) {
     const d = dist(a, b);
     if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
-    return travelTier(a, b, teleTier) + chargeFactor * TELE_THRESHOLD[teleTier];
+    return travelTier(a, b, teleTier) + chargeFactor * chargeWorth(teleTier);
   }
   /** activePotions.teleport from the game: the highest tier with charges left counts. */
   function setTeleport(list, factor) {
@@ -97,5 +114,5 @@ export function createGeo(nodesList, pathsData) {
     return teleTier;
   }
 
-  return { nodesById, waypoints, dist, nearestBank, travel, travelTier, setTeleport, teleportTier: () => teleTier, TELE_THRESHOLD };
+  return { nodesById, waypoints, dist, nearestBank, travel, travelTier, chargeWorth, setTeleport, teleportTier: () => teleTier, TELE_THRESHOLD };
 }

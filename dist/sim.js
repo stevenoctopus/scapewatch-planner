@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.39.1
+// Scapewatch Planner whole-game simulation v0.39.2
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -68,11 +68,28 @@
       if (tier === 2) return Math.min(d, bankToNode(b));
       return randomBankTo(b);
     }
-    let chargeFactor = 0.7;
+    let chargeFactor = 1;
+    const worth = {};
+    function chargeWorth(tier) {
+      if (worth[tier] != null) return worth[tier];
+      const ids = nodesList.filter((n2) => n2.type !== "bank").map((n2) => n2.id);
+      const step = Math.max(1, Math.floor(ids.length / 150));
+      const sample = ids.filter((_, i) => i % step === 0);
+      let sum = 0, n = 0;
+      for (const x of sample) for (const y of sample) {
+        if (x === y) continue;
+        const d = dist(x, y);
+        if (d <= TELE_THRESHOLD[tier]) continue;
+        sum += d - travelTier(x, y, tier);
+        n++;
+      }
+      worth[tier] = n ? Math.max(0, sum / n) : TELE_THRESHOLD[tier];
+      return worth[tier];
+    }
     function travel(a, b) {
       const d = dist(a, b);
       if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
-      return travelTier(a, b, teleTier) + chargeFactor * TELE_THRESHOLD[teleTier];
+      return travelTier(a, b, teleTier) + chargeFactor * chargeWorth(teleTier);
     }
     function setTeleport(list, factor) {
       teleTier = 0;
@@ -86,7 +103,7 @@
       }
       return teleTier;
     }
-    return { nodesById, waypoints, dist, nearestBank, travel, travelTier, setTeleport, teleportTier: () => teleTier, TELE_THRESHOLD };
+    return { nodesById, waypoints, dist, nearestBank, travel, travelTier, chargeWorth, setTeleport, teleportTier: () => teleTier, TELE_THRESHOLD };
   }
 
   // src/core/tasks.js

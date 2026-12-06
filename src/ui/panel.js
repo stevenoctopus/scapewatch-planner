@@ -33,6 +33,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       const min = px => (px / plan.speed / 60).toFixed(1) + ' min';
       const h = v => (v >= 0 ? '+' : '') + v.toFixed(2) + ' h';
       return 'Walking <b>' + min(plan.walkNow) + '</b> → <b>' + min(plan.walk) + '</b> · task value <b>' + h(plan.valueHoursNow) + '</b> → <b>' + h(plan.valueHours) + '</b>' +
+        (plan.teleports || plan.teleportsNow ? '<br>Teleport charges used: <b>' + plan.teleportsNow + '</b> → <b>' + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + ' of walking, what it saves on an average far trip, so only longer trips are worth one)</span>' : '') +
         '<br><span class="help">Value = hours of your best training each task is worth, minus the hours it takes.</span>' + orderTxt;
     }
     const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) — used distance for now.</span><br>' : '';
