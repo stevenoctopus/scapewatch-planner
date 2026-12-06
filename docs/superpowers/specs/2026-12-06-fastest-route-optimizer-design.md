@@ -93,6 +93,12 @@ Inputs per track come only from:
 - measurements in `knowledge.js` and `telemetry.js` (gold per action, item yields, Fortress and Chaos runs);
 - nothing else. A track with no source is marked **unknown**, with the measurement that would fill it.
 
+The log's 2,368 entries, with their source, rate and requirements, are listed in the project's collection-log catalog
+(`collection-log/collection-log-catalog.json`, read from client build bb1d2538). The simulation reads the same game
+data live, so the catalog is used as a test fixture and a cross-check, not as a second source. Its 202 server-side
+rates (Chaos Dungeon specials, Fortress rares) are the starting "measure this" list. Its 460 inferred crafting levels
+must be confirmed from recipe data before the simulation uses them.
+
 ### 3. Optimizer (`src/core/sim/optimize.js`)
 
 The decisions:
