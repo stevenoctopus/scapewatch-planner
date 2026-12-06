@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.21.1
+// @version      0.21.2
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3174,7 +3174,7 @@
       const p = S.player;
       if (!ctx || !p || !m.combat) return null;
       const out = { potions: null, foods: [], changes: [] };
-      const taskId = S.slayTask && S.slayTask.active && S.slayTask.active.taskId || Object.keys(p.autoLoadouts || {})[0];
+      const taskId = referenceMonster(m, p);
       const best = taskId && m.combat.bestFight(p, taskId);
       if (best) {
         const on = m.combat.fight(p, taskId, { loadoutId: best.loadoutId, xpToggle: best.xpToggle, usePotions: true });
@@ -3229,12 +3229,28 @@
     }
     const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
     const charges = (t) => t <= 3 ? 100 : t <= 7 ? 50 : 25;
+    function referenceMonster(m, p) {
+      const st = S.slayTask || {};
+      if (st.active && st.active.taskId && m.combat.encById[st.active.taskId]) return st.active.taskId;
+      const count = {};
+      for (const row of st.queue || []) {
+        const o = (row.options || [])[row.selectedIndex != null ? row.selectedIndex : 0];
+        if (o && o.taskId && m.combat.encById[o.taskId]) count[o.taskId] = (count[o.taskId] || 0) + 1;
+      }
+      const top = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+      if (top) return top[0];
+      const auto = Object.keys(p.autoLoadouts || {}).find((id) => m.combat.encById[id]);
+      if (auto) return auto;
+      const slay = p.skills.slay && p.skills.slay.level || 1;
+      const e = (m.encounters || []).filter((x) => (x.slayRequired || 1) <= slay && m.combat.bestFight(p, x.taskId)).pop();
+      return e ? e.taskId : null;
+    }
     function potionPlan(m) {
       const fin = crafting && crafting.finishingRecipes();
       const ctx = planner.valueContext(m);
       const p = S.player;
       if (!fin || !ctx || !p || !m.combat) return null;
-      const taskId = S.slayTask && S.slayTask.active && S.slayTask.active.taskId || Object.keys(p.autoLoadouts || {})[0];
+      const taskId = referenceMonster(m, p);
       const best = taskId && m.combat.bestFight(p, taskId);
       if (!best) return null;
       const family = { melee: "melee", range: "ranged", magic: "magic" }[String(best.loadoutId || "").split("_")[0]];
@@ -4905,7 +4921,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.21.1" : "dev";
+  var VERSION = true ? "0.21.2" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

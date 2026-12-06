@@ -12,7 +12,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     if (!ctx || !p || !m.combat) return null;
     const out = { potions: null, foods: [], changes: [] };
     // Potions: compare your usual fight (current slay task, else the auto-loadout target) with and without potions.
-    const taskId = (S.slayTask && S.slayTask.active && S.slayTask.active.taskId) || Object.keys(p.autoLoadouts || {})[0];
+    const taskId = referenceMonster(m, p);
     const best = taskId && m.combat.bestFight(p, taskId);
     if (best) {
       const on = m.combat.fight(p, taskId, { loadoutId: best.loadoutId, xpToggle: best.xpToggle, usePotions: true });
@@ -68,12 +68,31 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
   // (their materials, less the Brew XP finishing gives). Then make enough for all the combat you have left.
   const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99];
   const charges = t => (t <= 3 ? 100 : t <= 7 ? 50 : 25);
+  // The monster to plan potions for: your current slay task, else the ones picked in your slay queue, else the
+  // most common one in it, else any monster you can fight.
+  function referenceMonster(m, p) {
+    const st = S.slayTask || {};
+    if (st.active && st.active.taskId && m.combat.encById[st.active.taskId]) return st.active.taskId;
+    const count = {};
+    for (const row of st.queue || []) {
+      const o = (row.options || [])[row.selectedIndex != null ? row.selectedIndex : 0];
+      if (o && o.taskId && m.combat.encById[o.taskId]) count[o.taskId] = (count[o.taskId] || 0) + 1;
+    }
+    const top = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+    if (top) return top[0];
+    const auto = Object.keys(p.autoLoadouts || {}).find(id => m.combat.encById[id]);
+    if (auto) return auto;
+    const slay = (p.skills.slay && p.skills.slay.level) || 1;
+    const e = (m.encounters || []).filter(x => (x.slayRequired || 1) <= slay && m.combat.bestFight(p, x.taskId)).pop();
+    return e ? e.taskId : null;
+  }
+
   function potionPlan(m) {
     const fin = crafting && crafting.finishingRecipes();
     const ctx = planner.valueContext(m);
     const p = S.player;
     if (!fin || !ctx || !p || !m.combat) return null;
-    const taskId = (S.slayTask && S.slayTask.active && S.slayTask.active.taskId) || Object.keys(p.autoLoadouts || {})[0];
+    const taskId = referenceMonster(m, p);
     const best = taskId && m.combat.bestFight(p, taskId);
     if (!best) return null;
     const family = { melee: 'melee', range: 'ranged', magic: 'magic' }[String(best.loadoutId || '').split('_')[0]];
