@@ -112,8 +112,17 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       if (!isUpgrade(m, r) && !ctx.o.collectedOf(id)) gain += cfg.logHours || 0;
       if (gain > cost) out.push({ id, name: it.name || id, skill: sk, gain, cost, faster, materials: r.materials });
     }
+    // Best first, and only what your materials cover together: crafts that need the same bars/thread compete, so a
+    // lower one is dropped once the better ones have used what it needs.
     out.sort((a, b) => (b.gain - b.cost) - (a.gain - a.cost));
-    memo = { key, val: out.slice(0, 8) };
+    const left = {};
+    const take = [];
+    for (const c of out) {
+      if (!c.materials.every(x => (left[x.itemId] ?? qty(p, x.itemId)) >= (x.qty || 1))) continue;
+      for (const x of c.materials) left[x.itemId] = (left[x.itemId] ?? qty(p, x.itemId)) - (x.qty || 1);
+      take.push(c);
+    }
+    memo = { key, val: take.slice(0, 8) };
     return memo.val;
   }
 

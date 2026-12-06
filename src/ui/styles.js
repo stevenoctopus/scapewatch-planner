@@ -37,6 +37,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 .btns button.go{background:#56401a}
 .btns button.sm{flex:0 0 auto;font-weight:400;color:#bfae8a}
 .st{min-height:16px;color:#cfe3a8}.st.err{color:#ff9d7a}
+.hst{padding:4px 8px;background:#1d2a14;color:#cfe3a8;border-bottom:1px solid #3a4a2a;font-size:12px;position:sticky;top:0}.hst.err{background:#3a1a14;color:#ff9d7a}
+.spin{display:inline-block;width:9px;height:9px;margin-right:6px;border:2px solid #cfe3a8;border-top-color:transparent;border-radius:50%;animation:swspin .8s linear infinite;vertical-align:-1px}@keyframes swspin{to{transform:rotate(360deg)}}
 .plan{color:#bfae8a}
 .help{color:#8f8166;font-size:11px}
 `;
