@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.29.0
+// @version      0.29.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3392,7 +3392,7 @@
       const pl = potionPlan(m);
       const p = S.player;
       if (!p) return 0;
-      const have = (id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+      const have = (id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
       const adjust = (id, d) => {
         const b = (p.bank || []).find((e) => e && e.itemId === id);
         if (b) b.qty = Math.max(0, (b.qty || 0) + d);
@@ -3429,7 +3429,7 @@
       const fin = crafting && crafting.finishingRecipes() || [];
       const styleOf = {};
       for (const f of fin) if (/^(melee|ranged|magic|defensive)$/.test(f.style)) styleOf[f.resultId] = f.style;
-      for (const b of [].concat(p.bank || [], p.inventory || [])) {
+      for (const b of [].concat(p.bank || [])) {
         if (!b || !styleOf[b.itemId] || !((b.qty || 0) > 0)) continue;
         const q = b.qty;
         await pace();
@@ -3459,7 +3459,7 @@
       const brewLv = p.skills.brew && p.skills.brew.level || 1;
       const rate = ctx.rates.brew;
       if (!rate || (p.skills.brew && p.skills.brew.xp || 0) >= 5e7) return [];
-      const have = (id) => ctx.o.have(id);
+      const have = (id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
       const pl = potionPlan(m);
       const rs = crafting && crafting.reservations ? crafting.reservations(m) : null;
       const reserved = {};
@@ -3863,7 +3863,7 @@
       const skills = r.skills || (r.skill ? [r.skill] : []);
       return skills.every((sk) => (p.skills[sk] && p.skills[sk].level || 1) >= need) && (tier < 12 || skills.every((sk) => p.capes && p.capes[sk] && p.capes[sk].trimmedCape));
     }
-    const has = (p, id) => qty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some((lo) => lo && Object.values(lo).includes(id));
+    const has = (p, id) => qty(p, id) + bagQty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some((lo) => lo && Object.values(lo).includes(id));
     let upgradesOf = null;
     const ownedAny = (p, id, depth = 0) => {
       if (has(p, id)) return true;
@@ -3875,7 +3875,8 @@
       return (upgradesOf[id] || []).some((u) => ownedAny(p, u, depth + 1));
     };
     const isUpgrade = (m, r) => (r.materials || []).some((x) => m.items[x.itemId] && m.items[x.itemId].slot);
-    const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    const qty = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    const bagQty = (p, id) => (p.inventory || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
     function advise(m) {
       if (!recipes) {
         load().catch(() => {
@@ -5434,7 +5435,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.29.0" : "dev";
+  var VERSION = true ? "0.29.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

@@ -67,7 +67,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
 
   // Owned anywhere: in the bank or bag, or equipped in one of your loadouts (equipping takes it out of the bank).
   // An upgrade replaces the item it was made from (Feeble Copper Axe ← Copper Axe), so owning the upgrade counts too.
-  const has = (p, id) => qty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some(lo => lo && Object.values(lo).includes(id));
+  const has = (p, id) => qty(p, id) + bagQty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some(lo => lo && Object.values(lo).includes(id));
   let upgradesOf = null;
   const ownedAny = (p, id, depth = 0) => {
     if (has(p, id)) return true;
@@ -77,7 +77,9 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
   };
   // Gem upgrades (a gear piece + a gem) aren't collection-log entries: yours never show up in the log after crafting.
   const isUpgrade = (m, r) => (r.materials || []).some(x => m.items[x.itemId] && m.items[x.itemId].slot);
-  const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+  // Crafting uses what's in the bank (like the game's crafting panel); items still in your bag don't count until banked.
+  const qty = (p, id) => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+  const bagQty = (p, id) => (p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
 
   function advise(m) {
     if (!recipes) { load().catch(() => {}); return null; }

@@ -158,7 +158,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     const pl = potionPlan(m);
     const p = S.player;
     if (!p) return 0;
-    const have = id => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    const have = id => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0); // finishing uses the bank
     const adjust = (id, d) => { const b = (p.bank || []).find(e => e && e.itemId === id); if (b) b.qty = Math.max(0, (b.qty || 0) + d); else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d }); };
     let n = 0;
     for (const x of Object.values((pl && pl.slots) || {})) {
@@ -181,7 +181,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     const fin = (crafting && crafting.finishingRecipes()) || [];
     const styleOf = {};
     for (const f of fin) if (/^(melee|ranged|magic|defensive)$/.test(f.style)) styleOf[f.resultId] = f.style;
-    for (const b of [].concat(p.bank || [], p.inventory || [])) {
+    for (const b of [].concat(p.bank || [])) {
       if (!b || !styleOf[b.itemId] || !((b.qty || 0) > 0)) continue;
       const q = b.qty;
       await pace(); status('Drinking ' + q + '× ' + b.itemId + '…');
@@ -208,7 +208,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     const brewLv = (p.skills.brew && p.skills.brew.level) || 1;
     const rate = ctx.rates.brew;
     if (!rate || ((p.skills.brew && p.skills.brew.xp) || 0) >= 50e6) return [];
-    const have = id => ctx.o.have(id);
+    const have = id => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0); // the bank, not the bag
     const pl = potionPlan(m);
     const rs = crafting && crafting.reservations ? crafting.reservations(m) : null;
     const reserved = {};
