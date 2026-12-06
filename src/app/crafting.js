@@ -65,6 +65,10 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     return skills.every(sk => ((p.skills[sk] && p.skills[sk].level) || 1) >= need) && (tier < 12 || skills.every(sk => p.capes && p.capes[sk] && p.capes[sk].trimmedCape));
   }
 
+  // Owned anywhere: in the bank or bag, or equipped in one of your loadouts (equipping takes it out of the bank).
+  const ownedAny = (p, id) => qty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some(lo => lo && Object.values(lo).includes(id));
+  // Gem upgrades (a gear piece + a gem) aren't collection-log entries: yours never show up in the log after crafting.
+  const isUpgrade = (m, r) => (r.materials || []).some(x => m.items[x.itemId] && m.items[x.itemId].slot);
   const qty = (p, id) => [].concat(p.bank || [], p.inventory || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
 
   function advise(m) {
@@ -84,7 +88,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       const it = m.items[id];
       if (!it || !r.materials || r.requiresTrimmedCape) continue;
       if (!levelOk(p, r, it, id)) continue; // the game won't let you craft it yet
-      if (qty(p, id) > 0) continue; // already own one
+      if (ownedAny(p, id)) continue; // already own one (bank or equipped)
       if (!r.materials.every(x => qty(p, x.itemId) >= (x.qty || 1))) continue;
       let cost = 0;
       for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0);
@@ -95,7 +99,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       }
       const sk = r.skill || (r.skills && r.skills[0]);
       if (r.xpPerCraft && sk && ctx.rates[sk]) gain += r.xpPerCraft / ctx.rates[sk];
-      if (!ctx.o.collectedOf(id)) gain += cfg.logHours || 0;
+      if (!isUpgrade(m, r) && !ctx.o.collectedOf(id)) gain += cfg.logHours || 0;
       if (gain > cost) out.push({ id, name: it.name || id, skill: sk, gain, cost, faster, materials: r.materials });
     }
     out.sort((a, b) => (b.gain - b.cost) - (a.gain - a.cost));
@@ -143,7 +147,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     let checked = 0;
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
-      if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || qty(p, id) > 0) continue;
+      if (!it || !it.slot || !r.materials || r.requiresTrimmedCape || ownedAny(p, id)) continue;
       if (!levelOk(p, r, it, id)) continue;
       // only the next step: base item owned (for gem upgrades) or raw-material gear of your tier range
       const baseItem = r.materials.find(x => m.items[x.itemId] && m.items[x.itemId].slot);
@@ -252,7 +256,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
 
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
-      if (!it || ctx.o.collectedOf(id) || qty(p, id) > 0 || levelOk(p, r, it, id)) continue;
+      if (!it || isUpgrade(m, r) || ctx.o.collectedOf(id) || ownedAny(p, id) || levelOk(p, r, it, id)) continue;
       const mats = [].concat(r.materials || [], (r.materialsBySkill && r.materialsBySkill[r.skill]) || []);
       for (const x of mats) if (plainMat(x.itemId)) add(x.itemId, x.qty || 1, 'collection log');
     }
@@ -349,7 +353,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       if (!it || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !r.skill) continue;
-      if (ctx.o.collectedOf(id) || qty(p, id) > 0 || !levelOk(p, r, it, id)) continue;
+      if (ctx.o.collectedOf(id) || ownedAny(p, id) || !levelOk(p, r, it, id)) continue;
       if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) continue;
       if (!r.materials.every(x => avail(x.itemId) >= (x.qty || 1))) continue;
       for (const x of r.materials) left[x.itemId] -= (x.qty || 1);
