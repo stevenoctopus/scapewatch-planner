@@ -161,6 +161,16 @@ export function createKnowledge({ win, conn }) {
       const keys = Object.keys(r.seen); if (keys.length > 600) for (const x of keys.slice(0, 300)) delete r.seen[x];
       dirty = true;
     },
+    /** Value rate of each option of each new row, by kind ('skill' / 'slay'), for choosing the task lane. */
+    noteOption: (sig, kind, rate) => {
+      const o = k.opts || (k.opts = { seen: {}, skill: [], slay: [] });
+      if (!o[kind] || o.seen[sig] || !isFinite(rate)) return;
+      o.seen[sig] = 1; o[kind].push(rate);
+      if (o[kind].length > 300) o[kind].shift();
+      const keys = Object.keys(o.seen); if (keys.length > 1200) for (const x of keys.slice(0, 600)) delete o.seen[x];
+      dirty = true;
+    },
+    optionRates: kind => ((k.opts && k.opts[kind]) || []).slice(),
     killStats: () => k.kills || {},
     rowRates: () => ((k.rows && k.rows.list) || []).slice(),
     reset: () => { k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },

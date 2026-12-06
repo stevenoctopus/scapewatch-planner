@@ -5,7 +5,7 @@ import { CSS } from './styles.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, slayLane, consumables, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let host = null, root = null, renderTimer = null;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -155,6 +155,10 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     const gs = gear ? lazy('gear', () => gear.suggest(m), 60000) : null;
     if (gs) {
       const nm = id => (id ? esc((m.items[id] && m.items[id].name) || id) : 'empty');
+      const sl = slayLane ? lazy('slaylane', () => slayLane.suggest(m), 60000) : null;
+      if (sl) {
+        h += '<div class="sec">Task lane &amp; Slay master</div><div class="help">Lane: <b>' + esc(sl.curLane) + '</b>' + (sl.lane !== sl.curLane ? ' → <span class="chg">' + esc(sl.lane) + '</span>' : ' (best)') + ' — ' + esc(sl.laneNote) + '.<br>Master: <b>' + esc(sl.curMaster) + '</b>' + (sl.master !== sl.curMaster ? ' → <span class="chg">' + esc(sl.master) + '</span>' : ' (best)') + (sl.masters.length ? ' — ' + sl.masters.map(x => esc(x.name) + ' ' + fmt(x.value) + ' (' + x.safe + '/' + x.total + ' safe)').join(', ') : '') + '. Changed automatically with skill points (auto mode).</div>';
+      }
       h += '<div class="sec">Combat setup</div><div class="help">Gear is chosen from what you own for the monsters your Slay master gives you, by training value per second (XP into skills weighted by how long each still has to go; unsafe fights count as zero). Then each monster gets its best loadout and XP toggle.</div>';
       const byL = {};
       for (const c of gs.changes) (byL[c.lid] = byL[c.lid] || []).push(c);

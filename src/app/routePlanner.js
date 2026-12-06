@@ -267,6 +267,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       const rate = o => (o.value && o.value.spend > 0 ? o.value.hours / o.value.spend : -Infinity);
       r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
       if (knowledge && isFinite(r.bestRate)) knowledge.noteRow(r.sig, r.bestRate);
+      if (knowledge && knowledge.noteOption) r.opts.forEach((o, i) => { const k2 = o.opt && o.opt.kind; if (k2 === 'skill' || k2 === 'slay') knowledge.noteOption(r.sig + ':' + i, k2, rate(o)); });
     }
     return { speed: c.speed / (1 - vigorBack), vigorBack };
   }

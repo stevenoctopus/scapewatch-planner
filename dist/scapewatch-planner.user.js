@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.31.1
+// @version      0.32.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2170,6 +2170,18 @@
         if (keys.length > 600) for (const x of keys.slice(0, 300)) delete r.seen[x];
         dirty = true;
       },
+      /** Value rate of each option of each new row, by kind ('skill' / 'slay'), for choosing the task lane. */
+      noteOption: (sig, kind, rate) => {
+        const o = k.opts || (k.opts = { seen: {}, skill: [], slay: [] });
+        if (!o[kind] || o.seen[sig] || !isFinite(rate)) return;
+        o.seen[sig] = 1;
+        o[kind].push(rate);
+        if (o[kind].length > 300) o[kind].shift();
+        const keys = Object.keys(o.seen);
+        if (keys.length > 1200) for (const x of keys.slice(0, 600)) delete o.seen[x];
+        dirty = true;
+      },
+      optionRates: (kind) => (k.opts && k.opts[kind] || []).slice(),
       killStats: () => k.kills || {},
       rowRates: () => (k.rows && k.rows.list || []).slice(),
       reset: () => {
@@ -2750,6 +2762,10 @@
         const rate = (o) => o.value && o.value.spend > 0 ? o.value.hours / o.value.spend : -Infinity;
         r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
         if (knowledge && isFinite(r.bestRate)) knowledge.noteRow(r.sig, r.bestRate);
+        if (knowledge && knowledge.noteOption) r.opts.forEach((o, i) => {
+          const k2 = o.opt && o.opt.kind;
+          if (k2 === "skill" || k2 === "slay") knowledge.noteOption(r.sig + ":" + i, k2, rate(o));
+        });
       }
       return { speed: c.speed / (1 - vigorBack), vigorBack };
     }
@@ -3446,7 +3462,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, gear, questMgr, talents, alms, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, gear, questMgr, talents, alms, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false, lastPotions = 0;
     const note = (msg) => {
@@ -3510,6 +3526,10 @@
           if (talents) {
             const n = await talents.apply(m);
             if (n) note("Talents: " + n + " change(s)");
+          }
+          if (slayLane) {
+            const n = await slayLane.apply(m);
+            if (n) note("Task lane / Slay master changed");
           }
           if (gear && !planner.isRunning()) {
             const n = await gear.apply(m);
@@ -4688,6 +4708,101 @@
     return { plan, apply };
   }
 
+  // src/app/slayLane.js
+  var MASTERS = [
+    { id: "tier1", name: "Valthor", word: "feeble", levelMin: 1 },
+    { id: "tier2", name: "Seraphine", word: "dire", levelMin: 30 },
+    { id: "tier3", name: "Draven", word: "savage", levelMin: 50 },
+    { id: "tier4", name: "Morwenna", word: "fell", levelMin: 70 },
+    { id: "tier6", name: "Varyndra", word: "chaos", levelMin: 75 },
+    { id: "tier5", name: "Azrathel", word: "ancient", levelMin: 90 }
+  ];
+  function expectedBest(skill, slay, nSkill, nSlay, draws = 3e3) {
+    if (!skill.length && !slay.length) return null;
+    let sum = 0;
+    for (let i = 0; i < draws; i++) {
+      let best = -Infinity;
+      for (let j = 0; j < nSkill && skill.length; j++) best = Math.max(best, skill[Math.random() * skill.length | 0]);
+      for (let j = 0; j < nSlay && slay.length; j++) best = Math.max(best, slay[Math.random() * slay.length | 0]);
+      sum += best;
+    }
+    return sum / draws;
+  }
+  function createSlayLane({ conn, cfg, planner, knowledge, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    function masterValues(m, p, ctx) {
+      const slay = p.skills.slay && p.skills.slay.level || 1;
+      const w = (sk) => ctx.rates[sk] ? 1 / ctx.rates[sk] : 0;
+      const out = [];
+      for (const ms of MASTERS) {
+        if (slay < ms.levelMin) continue;
+        const vals = [];
+        for (const e of m.encounters || []) {
+          if (e.isSlay === false || e.taskId.split("_")[0] !== ms.word || (e.slayRequired || 1) > slay) continue;
+          let f = null;
+          try {
+            f = m.combat.bestFight(p, e.taskId);
+          } catch (er) {
+            f = null;
+          }
+          if (!f || !f.safe || !(f.secPerKill > 0)) {
+            vals.push(0);
+            continue;
+          }
+          vals.push(Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * w(sk), 0) * 3600 / f.secPerKill);
+        }
+        if (!vals.length) continue;
+        vals.sort((a, b) => b - a);
+        const top = vals.slice(0, Math.max(1, Math.ceil(vals.length / 2)));
+        out.push({ ...ms, value: top.reduce((a, b) => a + b, 0) / top.length, safe: vals.filter((v) => v > 0).length, total: vals.length });
+      }
+      return out;
+    }
+    function suggest(m) {
+      const p = S.player;
+      const ctx = planner.valueContext(m);
+      if (!p || !ctx) return null;
+      const curLane = p.queueLane || "skills", curMaster = p.queueMaster || "tier1";
+      const sk = knowledge ? knowledge.optionRates("skill") : [], sl = knowledge ? knowledge.optionRates("slay") : [];
+      let lane = curLane, laneNote = "needs ~15 rows of each kind first (" + sk.length + " skilling / " + sl.length + " slay options seen)";
+      if (sk.length >= 15 && sl.length >= 15) {
+        const eSkills = expectedBest(sk, sl, 2, 1), eSlay = expectedBest(sk, sl, 1, 2);
+        const better = eSlay > eSkills ? "slay" : "skills";
+        const gap = Math.abs(eSlay - eSkills) / Math.max(1e-6, Math.abs(eSkills));
+        if (better !== curLane && gap > 0.03) lane = better;
+        laneNote = "best option of a row: 2 skilling + 1 slay \u2192 " + eSkills.toFixed(3) + ", 1 skilling + 2 slay \u2192 " + eSlay.toFixed(3) + " h per task-hour";
+      }
+      const mv = masterValues(m, p, ctx);
+      const cur = mv.find((x) => x.id === curMaster);
+      const best = mv.slice().sort((a, b) => b.value - a.value)[0];
+      const master = best && (!cur || best.value > cur.value * 1.05) ? best.id : curMaster;
+      return { lane, curLane, laneNote, master, curMaster, masters: mv };
+    }
+    async function apply(m) {
+      const sg = suggest(m);
+      if (!sg) return 0;
+      let n = 0;
+      if (sg.lane !== sg.curLane) {
+        await pace();
+        status("Task lane \u2192 " + sg.lane + "\u2026");
+        conn.send("task_queue_set_lane", { lane: sg.lane });
+        S.player.queueLane = sg.lane;
+        n++;
+      }
+      if (sg.master !== sg.curMaster) {
+        await pace();
+        status("Slay master \u2192 " + sg.master + "\u2026");
+        conn.send("task_queue_set_master", { masterId: sg.master });
+        S.player.queueMaster = sg.master;
+        n++;
+      }
+      return n;
+    }
+    return { suggest, apply };
+  }
+
   // src/core/talents.js
   var REFUND_CREDITS = 3;
   function planTree({ tree, allocated = [], level = 1, nodeValue, creditHours = 0 }) {
@@ -5047,7 +5162,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, slayLane, consumables, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let host = null, root = null, renderTimer = null;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -5215,6 +5330,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const gs = gear ? lazy("gear", () => gear.suggest(m), 6e4) : null;
       if (gs) {
         const nm = (id) => id ? esc(m.items[id] && m.items[id].name || id) : "empty";
+        const sl = slayLane ? lazy("slaylane", () => slayLane.suggest(m), 6e4) : null;
+        if (sl) {
+          h += '<div class="sec">Task lane &amp; Slay master</div><div class="help">Lane: <b>' + esc(sl.curLane) + "</b>" + (sl.lane !== sl.curLane ? ' \u2192 <span class="chg">' + esc(sl.lane) + "</span>" : " (best)") + " \u2014 " + esc(sl.laneNote) + ".<br>Master: <b>" + esc(sl.curMaster) + "</b>" + (sl.master !== sl.curMaster ? ' \u2192 <span class="chg">' + esc(sl.master) + "</span>" : " (best)") + (sl.masters.length ? " \u2014 " + sl.masters.map((x) => esc(x.name) + " " + fmt(x.value) + " (" + x.safe + "/" + x.total + " safe)").join(", ") : "") + ". Changed automatically with skill points (auto mode).</div>";
+        }
         h += '<div class="sec">Combat setup</div><div class="help">Gear is chosen from what you own for the monsters your Slay master gives you, by training value per second (XP into skills weighted by how long each still has to go; unsafe fights count as zero). Then each monster gets its best loadout and XP toggle.</div>';
         const byL = {};
         for (const c of gs.changes) (byL[c.lid] = byL[c.lid] || []).push(c);
@@ -5795,7 +5914,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.31.1" : "dev";
+  var VERSION = true ? "0.32.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -5837,7 +5956,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const alms = createAlms({ conn, cfg, planner, knowledge, status });
     const rewards = createRewards({ conn, cfg, status });
     const consumables = createConsumables({ conn, cfg, planner, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, gear, questMgr, talents, alms, getModel, status });
+    const slayLane = createSlayLane({ conn, cfg, planner, knowledge, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, gear, questMgr, talents, alms, getModel, status });
     panel = createPanel({
       doc,
       win,
@@ -5852,6 +5972,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       talents,
       alms,
       auto,
+      slayLane,
+      consumables,
       getModel,
       peekModel: () => model,
       version: VERSION,
