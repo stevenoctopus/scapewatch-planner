@@ -7,6 +7,7 @@
 import {
   R, actionDuration, vigorActionReduction, successRate, successSpeedReduction, actionDurationFinal,
   durationOverflowExcess, toolDurationReduction, toolXPBonus,
+  shardEffects,
 } from './rules.js';
 
 export function createSkillingModel({ items, raidTrees, nodesById, activitiesData }) {
@@ -137,6 +138,8 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     if (combat) for (const bucket of ['glyphs', 'tablets']) for (const id of Object.keys((p.unlocks && p.unlocks[bucket]) || {})) {
       if (p.unlocks[bucket][id]) a += (((itemsById[id] && itemsById[id].tier) || 0) + 1) * R.MILESTONE_COMBAT_XP_PER_TIER;
     }
+    const sh = shardEffects(p);
+    a += sh.allXP + (combat ? sh.combatXP : 0) + (skill === 'slay' ? sh.slayXP : 0);
     const t = talents(p);
     let pct = t.globalXpPct || 0;
     pct += combat ? (t.combatXpPct || 0) : skill === 'slay' ? (t.slayXpPct || 0) : skill === 'delve' ? (t.delveXpPct || 0) : skill === 'fortify' ? (t.fortifyXpPct || 0) : (t.skillingXpPct || 0);

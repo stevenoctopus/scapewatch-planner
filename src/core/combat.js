@@ -1,3 +1,4 @@
+import { shardEffects, globeBonuses, unlockCount, corruptionChance, R as RULES } from './rules.js';
 // Combat model: kill time, XP per kill/hour, damage taken and food needed for one player-vs-mob fight.
 // Uses the same per-swing maths as the game (shared CombatMath + Constants), averaged like the
 // official gear calculator does (per-roll ceil, crit branch, hit chance).
@@ -178,7 +179,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   function foods(p) {
     const disabled = p.disabledFoods || {};
     return (p.bank || []).filter(b => b && b.qty > 0 && itemsById[b.itemId] && itemsById[b.itemId].healHP && !disabled[b.itemId])
-      .map(b => ({ itemId: b.itemId, heal: itemsById[b.itemId].healHP, qty: b.qty }))
+      .map(b => ({ itemId: b.itemId, heal: itemsById[b.itemId].healHP * (1 + unlockCount(p, 'spices') * RULES.SPICE_FOOD_HEAL_BONUS), qty: b.qty })) // Chef's Spices: +20% healed each
       .sort((x, y) => y.heal - x.heal);
   }
 
@@ -202,6 +203,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const tal = skilling ? skilling.talents(p) : {};
     const collector = p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0;
     const crit = critSources(p);
+    const sh = shardEffects(p), gl = globeBonuses(p); // slates: crit; Globes of Skills: min/max hit, crit damage
     const hasAmmo = !opts.noAmmo && (!sm.ammo || (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0));
     const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? C.SPIRIT_BASE_MODIFIER : 1; // simplification: spirit assumed active
 
@@ -210,13 +212,13 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       strLevel: lvl(p, sm.str), strBonus: combatBonus(p, sm.str) + (pot[sm.str] || 0),
       equipAcc: ls[sm.accBonus] || 0, equipStr: ls[sm.strBonus] || 0, spiritMod,
       speed: ls.attackSpeed, vigorScore: lvl(p, 'vigor') + combatBonus(p, 'vigor'), swiftPct: tal.attackSpeedPct || 0,
-      critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit) / 100 + (tal.critChancePct || 0) / 100 + collector * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100),
-      critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0) + collector * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT,
-      maxHitBonus: tal.maxHit || 0, minHitBonus: tal.minHit || 0, ammoPenalty: !hasAmmo,
+      critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit + sh.critChance) / 100 + (tal.critChancePct || 0) / 100 + collector * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100),
+      critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0) + collector * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + sh.critDamage + gl.critDamagePct,
+      maxHitBonus: (tal.maxHit || 0) + gl.maxHit, minHitBonus: (tal.minHit || 0) + gl.minHit, ammoPenalty: !hasAmmo,
     };
     const mobStyle = STYLE_MAP[mob.attackStyle] || STYLE_MAP.slash;
     const mobDefVsPlayer = { dodgeLevel: mob.dodge, dodgeBonus: 0, defendLevel: mob.defend, defendBonus: 0, equipDef: mob[sm.defBonus] || 0, spiritMod: 1 };
-    const pSwing = swing(player, mobDefVsPlayer);
+    let pSwing = swing(player, mobDefVsPlayer);
 
     const mobAtt = {
       accLevel: mob[mobStyle.acc], accBonus: 0, strLevel: mob[mobStyle.str], strBonus: 0,
@@ -230,7 +232,22 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       defendLevel: lvl(p, 'defend'), defendBonus: combatBonus(p, 'defend') + (pot.defend || 0),
       equipDef: ls[mobStyle.defBonus] || 0, spiritMod,
     };
-    const mSwing = swing(mobAtt, playerDef);
+    let mSwing = swing(mobAtt, playerDef);
+    // Spirit: each attack drains 2 and each hit taken 1; a kill restores 10% of max Spirit (min 3), +10% and +3 per
+    // Spirit Conduit. If a fight drains more than a kill restores, Spirit runs out for part of the time and the
+    // Spirit modifier (×1.1 on your attack and defence scores) only applies for that share.
+    if (spiritMod > 1 && p.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
+      const ttk0 = ((mob.life || 1) * C.LIFE_HP_MULT) / pSwing.dps;
+      const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
+      const nc = unlockCount(p, 'conduits');
+      const regen = Math.max(3 + 3 * nc, (0.1 + 0.1 * nc) * p.maxSpirit);
+      const frac = drain > 0 ? Math.min(1, regen / drain) : 1;
+      if (frac < 1) {
+        const mod = 1 + (spiritMod - 1) * frac;
+        pSwing = swing({ ...player, spiritMod: mod }, mobDefVsPlayer);
+        mSwing = swing(mobAtt, { ...playerDef, spiritMod: mod });
+      }
+    }
 
     const mobHP = (mob.life || 1) * C.LIFE_HP_MULT;
     const playerHP = C.LIFE_HP_MULT * (lvl(p, 'life') + combatBonus(p, 'life'));
@@ -245,8 +262,11 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     addXp(chosen, Math.round(C.COMBAT_XP_CHOSEN_MULTIPLIER * mobHP));
     addXp('life', Math.round(C.COMBAT_XP_LIFE_MULTIPLIER * mobHP));
     addXp(secondary, Math.round(C.COMBAT_XP_SECONDARY_MULTIPLIER * mobHP));
-    addXp('spirit', mob.spiritXPOnKill || 0);
-    addXp('slay', mob.slayXPOnKill || 0);
+    // Corrupted mobs (1% base, +1% per Corruptor's Idol, +1% per slate; slay tasks only) pay the Slay and Spirit XP
+    // again and 2 extra loot rolls.
+    const corrupt = opts.onTask !== false ? corruptionChance(p) : 0;
+    addXp('spirit', (mob.spiritXPOnKill || 0) * (1 + corrupt));
+    addXp('slay', (mob.slayXPOnKill || 0) * (1 + corrupt));
     const secPerKill = (ttk + respawn) * killFactor;
     // Food: damage beyond passive regen must be eaten back (auto-eat keeps HP above the threshold).
     const food = foods(p);
@@ -258,7 +278,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const totalHeal = food.reduce((s, f) => s + f.qty * f.heal, 0);
     const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + totalHeal) / dmgPerKill) : Infinity;
     // Danger: can the mob take the player from full HP to 0 within one kill even with eating every 5s?
-    const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
+    const eatHps = avgHeal / Math.max(1, C.FOOD_AUTO_EAT_COOLDOWN_S - unlockCount(p, 'hotsauces') * RULES.HOT_SAUCE_EAT_COOLDOWN_REDUCTION_S); // Hot Sauce: -0.25s each
     // Safe needs: no burst (two max hits in a row can't kill from full), sustainable damage, and enough food for ~10 kills.
     const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
     const sustainable = dmgPerKill < playerHP * 0.7 || (avgHeal > 0 && mSwing.dps < eatHps);
@@ -269,7 +289,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       taskId, mobTypeId, name: enc.name, loadoutId, style, xpToggle,
       player: pSwing, mob: mSwing, mobHP, playerHP, ttk, respawn, secPerKill,
       killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0,
-      xpPerKill, dmgPerKill, foodPerKill, totalFood, totalHeal, maxKills, safe, risk, hasAmmo,
+      xpPerKill, dmgPerKill, foodPerKill, totalFood, totalHeal, maxKills, safe, risk, hasAmmo, corrupt,
     };
   }
 
@@ -277,7 +297,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   // Cache: a fight only changes with levels, gear, potions, food and spirit — not every XP tick.
   const fightCache = new Map();
   const fightKey = p => JSON.stringify([Object.entries(p.skills || {}).map(([k, v]) => v.level), p.equipmentLoadouts, p.activePotions && Object.keys(p.activePotions).map(k => (p.activePotions[k] || []).map(x => x && x.potionId)),
-    p.combatPotionUse, p.disabledFoods, (p.bank || []).filter(b => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map(b => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]), p.spiritPoints > 0, p.collectionsCount, p.raidTrees]);
+    p.combatPotionUse, p.disabledFoods, p.unlocks, (p.bank || []).filter(b => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map(b => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]), p.spiritPoints > 0, p.collectionsCount, p.raidTrees]);
   let cacheKey = null, cacheAt = 0;
   // Measured kill times run a little longer than the maths (time between kills in your recorded fights); the app
   // sets this factor from them.

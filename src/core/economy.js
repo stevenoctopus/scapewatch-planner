@@ -93,7 +93,8 @@ export function createEconomy({ items, skilling }) {
     // worth that % of the hours left in the skills they boost. Other unlock kinds use a small generic estimate.
     const TOOL = [0.005, 0.01, 0.015, 0.02, 0.025], CTOOL = [0.01, 0.02, 0.03, 0.04, 0.05], MEDAL = [0.0025, 0.005, 0.0075, 0.01, 0.0125];
     const COMBAT_SKILLS = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'];
-    function unlockValue(it) {
+    function unlockValue(it, itemId) {
+      if (ctx.unlockHours && itemId) { const v = ctx.unlockHours(itemId); if (v != null) return v; }
       const tier = Math.max(0, Math.min(4, it.tier || 0));
       const all = ctx.totalHoursLeft || 0, hl = ctx.hoursLeft || {};
       if (it.unlockType === 'tool') {
@@ -147,7 +148,7 @@ export function createEconomy({ items, skilling }) {
         const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);
         if (pm && items['unf_' + pm[1] + '_potion']) v = Math.max(v, useValue('unf_' + pm[1] + '_potion') + (ctx.goldPerHour ? 0 : 0) + 0.001 * (+pm[2] + 1));
         // Estimates for items with no known use:
-        if (it && it.type === 'unlock' && !owned(itemId)) v = Math.max(v, unlockValue(it));
+        if (it && it.type === 'unlock' && !owned(itemId)) v = Math.max(v, unlockValue(it, itemId));
         else if (it && it.type === 'equipment' && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
         // Crafted items (e.g. arrows, missiles): worth what their materials cost, per item made.
         if (it && it.slot && ctx.craftCost) { const c = ctx.craftCost(itemId); if (c > 0) v = Math.max(v, c); }

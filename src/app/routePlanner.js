@@ -2,8 +2,10 @@
 
 import { GOLD_PER_ACTION_EST, estimateTaskGold } from './knowledge.js';
 import { questRewardsLeft } from './questManager.js';
+import { createUnlockValuer } from './unlockValue.js';
 
 export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
+  const unlockValuer = createUnlockValuer({ cfg, knowledge });
   const S = conn.state;
 
   function headOption() {
@@ -209,7 +211,8 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const have = id => V.have(p, id);
     const collected = V.collectedOf(p);
     const almsDone = ((p.skills.alms && p.skills.alms.xp) || 0) >= 50e6;
-    const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, { ...cfg, questXp: questRewardsLeft(m, S.quests).xp });
+    const guesses = { ...cfg, questXp: questRewardsLeft(m, S.quests).xp };
+    const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, guesses);
     const hoursLeft = hm.per;
     // Gear drops: worth an estimated cfg.gearUpgradeHours per tier above the best you have in that slot.
     const bestTier = {};
@@ -217,8 +220,28 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       const it = m.items[id]; if (it) bestTier[slot] = Math.max(bestTier[slot] || 0, it.tier || 0);
     }
     const gearUpgrade = id => { const it = m.items[id]; if (!it || !it.slot) return 0; const d = (it.tier || 0) - (bestTier[it.slot] || 0); return d > 0 ? d * cfg.gearUpgradeHours : 0; };
+    // For unlock values: the food and ammo you'll still use in fights (a typical fight of your Slay tier), in hours.
+    const per = hm.per || {};
+    const combatH = Math.max(['strike', 'heft', 'sight', 'draw', 'focus', 'surge'].reduce((a, s2) => a + (per[s2] || 0), 0), per.life || 0, per.slay || 0);
+    let ref = null;
+    const st = S.slayTask || {};
+    const refId = (st.active && st.active.taskId) || ((st.queue || []).map(r => (r.options || [])[r.selectedIndex || 0]).find(o => o && o.taskId) || {}).taskId;
+    try { ref = refId ? m.combat.bestFight(p, refId) : null; } catch (e) { ref = null; }
+    const unlockCtx = { m, p, ad, V, hm, g, guesses, foodHours: 0, ammoHours: {}, tasksLeft: 0, taskHours: cfg.typicalTaskHours };
+    const unlockHours = id => unlockValuer.hours(unlockCtx, id);
     const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: hm.total || cfg.horizonHours, almsDone,
-      goals: goalValues, craftCost: craftCostFn, totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor });
+      goals: goalValues, craftCost: craftCostFn, totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor, unlockHours });
+    unlockCtx.econ = econ;
+    if (ref && isFinite(ref.secPerKill)) {
+      const food = m.combat.foods(p)[0];
+      const heal = (food && food.heal) || 6;
+      const foodId = (food && food.itemId) || 'shrimp';
+      unlockCtx.foodHours = combatH * (ref.dmgPerKill / heal) * (3600 / ref.secPerKill) * Math.max(0.001, econ.baseValue(foodId) || 20 / 3600);
+      const shots = combatH / 3 * 3600 / Math.max(0.5, (ref.player && ref.player.interval) || 2.4);
+      unlockCtx.ammoHours = { arrow: shots * Math.max(0.0005, econ.baseValue('leather_arrow') || 0), missile: shots * Math.max(0.0005, econ.baseValue('dim_missile') || 0) };
+    }
+    const rp = rerollPolicy(m, hm.total);
+    unlockCtx.tasksLeft = rp.tasksLeft;
     return {
       p, ad, econ, rates, speed: V.moveSpeed(p), goldMeasured: !!(knowledge && knowledge.goldPerHour()),
       gold: g,

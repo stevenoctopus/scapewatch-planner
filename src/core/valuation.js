@@ -1,4 +1,5 @@
 import { fortifyRateEstimate } from './raids.js';
+import { R, shardEffects, globeBonuses, unlockCount, ownsUnlock } from './rules.js';
 // Values task options in "hours of progress": how many hours of your best training each option is worth,
 // minus the hours it takes. A task that matches your best rate scores ~0; a slow or useless one goes negative.
 // Walking is costed separately by the route optimizer, in seconds, at your movement speed.
@@ -7,7 +8,7 @@ const XP_MAX = 50e6;           // level 99
 const XP_MAX_EXT = 400e6;      // level 120 skills
 const EXT_SKILLS = ['slay', 'delve', 'fortify', 'luck', 'alms'];
 
-export function createValuation({ skilling, combat, encounters, xpTable }) {
+export function createValuation({ skilling, combat, encounters, xpTable, items }) {
   const hCache = new Map();
   let cache = { key: null, rates: null };
 
@@ -16,16 +17,37 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
   // Goal: every skill to 99 (50M XP). Pass goal { skill: xp } to aim elsewhere (e.g. 120 for extended skills).
   const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : XP_MAX) - xpOf(p, s));
 
-  /** Movement speed in px/s (base formula; multipliers from potions/relics are not included yet). */
+  /**
+   * Movement speed in px/s, as the game works it out (totalMovementSpeed): the Vigor base × (1 + telescopes +
+   * Fortress banners/ledgers + swift beacons + compasses + Fortify talents + collection log + shards/slates + globes
+   * + quest cape). Movement potions are left out (they're temporary).
+   */
   function moveSpeed(p) {
     const v = lvl(p, 'vigor');
-    return 10 + (v + 1) * (0.1 + 0.0005 * v);
+    const base = 10 + (v + 1) * (0.1 + 0.0005 * v);
+    const it = id => (items && items[id]) || {};
+    let b = 0;
+    for (let t = 0; t <= 10; t++) {
+      if (ownsUnlock(p, 'relics', 'telescope_t' + t)) b += R.TELESCOPE_MOVE_SPEED_BONUS_PER;
+      if (ownsUnlock(p, 'relics', 'shiny_telescope_t' + t)) b += R.TELESCOPE_SHINY_MOVE_SPEED_BONUS_PER;
+    }
+    for (const bucket of ['banners', 'ledgers']) for (const id of Object.keys((p.unlocks && p.unlocks[bucket]) || {})) if (p.unlocks[bucket][id]) b += ((it(id).tier || 0) + 1) * R.GAUNTLET_MILESTONE_MOVE_PER_TIER;
+    for (const id of Object.keys((p.unlocks && p.unlocks.beacons) || {})) if (p.unlocks.beacons[id] && /^beacon_swift_/.test(id)) b += ((it(id).tier || 0) + 1) * R.SWIFT_BEACON_MOVE_PER_TIER;
+    b += unlockCount(p, 'compasses') * R.COMPASS_MOVE_SPEED_BONUS_PER;
+    b += ((skilling.talents(p).moveSpeedPct) || 0) / 100;
+    b += (p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0) * R.COLLECTOR_MAX_MOVE_SPEED;
+    b += shardEffects(p).move + globeBonuses(p).moveSpeedPct / 100;
+    if (ownsUnlock(p, 'questCape', 'quest_cape')) b += R.QUEST_CAPE_MOVE_SPEED_PCT / 100;
+    return base * (1 + b);
   }
 
   /** Best XP/hour you can currently get in each skill (skilling: best unlocked activity; combat: best safe fight). */
+  const altRates = new WeakMap();
   function bestRates(p, activitiesData) {
     const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level])) + '|' + !!activitiesData;
-    if (cache.key === key) return cache.rates;
+    if (cache.key === key && cache.u === p.unlocks) return cache.rates;
+    const alt = p.unlocks && altRates.get(p.unlocks);
+    if (alt && alt.key === key) return alt.rates;
     const rates = {};
     if (activitiesData) for (const [skill, sd] of Object.entries(activitiesData)) {
       for (const a of sd.activities || []) {
@@ -44,7 +66,8 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
         if (!(rates[s] >= xph)) rates[s] = xph;
       }
     }
-    cache = { key, rates };
+    if (cache.u && cache.u !== p.unlocks && p.unlocks && altRates) altRates.set(p.unlocks, { key, rates }); // "what if I had this unlock" copies
+    else cache = { key, rates, u: p.unlocks };
     return rates;
   }
 
@@ -58,7 +81,9 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
   }
 
   const ALMS_TIERS = { ammo: [10, 20, 45, 70, 85], arrow: [5, 15, 40, 65, 80], food: [10, 35, 45, 55, 80] };
-  const saver = (p, kind) => ALMS_TIERS[kind].filter(l => lvl(p, 'alms') >= l).length * (kind === 'food' ? 0.02 : 0.05);
+  // Savers: Alms Path tiers plus Enchanted Feathers (arrows, +10% each), Shards (missiles, +10%) and Sweets (food, +5%).
+  const saver = (p, kind) => ALMS_TIERS[kind].filter(l => lvl(p, 'alms') >= l).length * (kind === 'food' ? 0.02 : 0.05)
+    + (kind === 'arrow' ? unlockCount(p, 'feathers') * R.FEATHER_SAVE : kind === 'ammo' ? unlockCount(p, 'shards') * R.SHARD_SAVE : unlockCount(p, 'sweets') * R.SWEET_SAVE);
 
   /**
    * Value of one task option, in hours: everything it gives minus everything it uses, minus the time it takes.
@@ -88,7 +113,10 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
       const enc = combat.encById[t.taskId];
       if (E) {
         let loot = 0;
-        for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * mult, d.rare ? kills / d.oneIn : 1);
+        // corrupted kills roll the loot 2 more times; Coin Purses add 1% each to mob gold
+        const lootMult = mult * (1 + 2 * (f.corrupt || 0));
+        const purse = 1 + unlockCount(p, 'coinPurses') * R.COIN_PURSE_GOLD_BONUS_PER;
+        for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * lootMult * (d.itemId === 'gold' ? purse : 1), d.rare ? kills / d.oneIn : 1);
         add('Drops', loot);
         const food = combat.foods(p)[0];
         const eaten = f.foodPerKill * kills * (1 - saver(p, 'food'));
@@ -202,7 +230,7 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
    */
   function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
     const qx = (guesses && guesses.questXp) || {};
-    const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
+    const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant] : 0);
     if (hCache.has(key)) return hCache.get(key);
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;

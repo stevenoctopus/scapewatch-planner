@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.30.0
+// @version      0.31.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -43,7 +43,20 @@
     "queueSlots",
     "dropCounts",
     "position",
-    "currentNodeId"
+    "currentNodeId",
+    "maxSpirit",
+    "maxHP",
+    "activePet",
+    "pets",
+    "luckyStampDay",
+    "bountySealDay",
+    "mastersWritDay",
+    "queueInsertAt",
+    "barterPanel",
+    "barterRerollCredits",
+    "chestRolls",
+    "raidLoadout",
+    "skipLocked"
   ];
   var SKIP_SAMPLE = /chat|friend|clan|peer|player_(moved|state|joined|left|gone|appearance)|players_initial|other_|pvp|whisper|mod_|population|online|rich_presence/i;
   function createConnection(win) {
@@ -608,8 +621,66 @@
     GATHER_SKILLS: ["fish", "mine", "forage", "invoke", "farm", "plunder", "bard", "vigor"],
     PROCESS_SKILLS: ["cook", "smith", "craft", "imbue", "brew", "barter"],
     SCRAP_XP_DIVISOR: 2,
-    LUCK_TASK_XP_MULT: 2
+    LUCK_TASK_XP_MULT: 2,
+    // unlock effects (game Constants / unlock tooltips)
+    SHARD_SETS: [
+      { bucket: "ancientShards", prefix: "ancient_shard_", slate: "ancient_slate" },
+      { bucket: "chaosShards", prefix: "chaos_shard_", slate: "chaos_slate" }
+    ],
+    SHARD_MOVE_SPEED_PER: 0.01,
+    SHARD_COMBAT_XP_PER: 0.01,
+    SLATE: { moveSpeed: 0.05, allXP: 0.05, combatXP: 0.05, slayXP: 0.05, respawnReduction: 1, corruptionChance: 0.01, critChancePct: 1, critDamagePct: 2 },
+    COMPASS_MOVE_SPEED_BONUS_PER: 5e-3,
+    TELESCOPE_MOVE_SPEED_BONUS_PER: 5e-3,
+    TELESCOPE_SHINY_MOVE_SPEED_BONUS_PER: 0.01,
+    GAUNTLET_MILESTONE_MOVE_PER_TIER: 25e-4,
+    SWIFT_BEACON_MOVE_PER_TIER: 5e-3,
+    QUEST_CAPE_MOVE_SPEED_PCT: 10,
+    GLOBE_OF_SKILLS: { globe_of_skills_t1: { moveSpeedPct: 5, autoProcessPct: 5, autoBankPct: 5, minHit: 1, maxHit: 0, critDamagePct: 5 }, globe_of_skills_t2: { moveSpeedPct: 10, autoProcessPct: 10, autoBankPct: 10, minHit: 0, maxHit: 1, critDamagePct: 10 } },
+    GLOBE_AUTO_PROCESS_XP_SHARE: 0.5,
+    COIN_PURSE_GOLD_BONUS_PER: 0.01,
+    LOOTERS_SACK_CHEST_QTY_PER: 0.1,
+    SPICE_FOOD_HEAL_BONUS: 0.2,
+    HOT_SAUCE_EAT_COOLDOWN_REDUCTION_S: 0.25,
+    FEATHER_SAVE: 0.1,
+    SHARD_SAVE: 0.1,
+    SWEET_SAVE: 0.05,
+    SLAY_CORRUPTION_CHANCE: 0.01,
+    CORRUPTORS_IDOL_CHANCE_PER: 0.01,
+    CORRUPTED_EXTRA_LOOT_ROLLS: 2,
+    FOURTH_OPTION_CHANCE: 0.2,
+    BOUNTY_SEAL_MULT: 2,
+    ALMANAC_LEVER_MULT_PER: 1,
+    TRADER_NOTES_MARGIN_BONUS: 0.02
   };
+  var countIn = (p, bucket, test) => Object.keys(p.unlocks && p.unlocks[bucket] || {}).filter((k) => p.unlocks[bucket][k] && (!test || test(k))).length;
+  var ownsUnlock = (p, bucket, id) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+  var unlockCount = countIn;
+  function shardEffects(p) {
+    const e = { move: 0, combatXP: 0, allXP: 0, slayXP: 0, respawn: 0, corruption: 0, critChance: 0, critDamage: 0 };
+    for (const set of R.SHARD_SETS) {
+      const n = countIn(p, set.bucket, (k) => k.indexOf(set.prefix) === 0);
+      e.move += n * R.SHARD_MOVE_SPEED_PER;
+      e.combatXP += n * R.SHARD_COMBAT_XP_PER;
+      if (ownsUnlock(p, set.bucket, set.slate)) {
+        e.move += R.SLATE.moveSpeed;
+        e.allXP += R.SLATE.allXP;
+        e.combatXP += R.SLATE.combatXP;
+        e.slayXP += R.SLATE.slayXP;
+        e.respawn += R.SLATE.respawnReduction;
+        e.corruption += R.SLATE.corruptionChance;
+        e.critChance += R.SLATE.critChancePct;
+        e.critDamage += R.SLATE.critDamagePct;
+      }
+    }
+    return e;
+  }
+  function globeBonuses(p) {
+    const e = { moveSpeedPct: 0, autoProcessPct: 0, autoBankPct: 0, minHit: 0, maxHit: 0, critDamagePct: 0 };
+    for (const [id, g] of Object.entries(R.GLOBE_OF_SKILLS)) if (ownsUnlock(p, "globes", id)) for (const k in e) e[k] += g[k] || 0;
+    return e;
+  }
+  var corruptionChance = (p) => R.SLAY_CORRUPTION_CHANCE + countIn(p, "corruptions") * R.CORRUPTORS_IDOL_CHANCE_PER + shardEffects(p).corruption;
   var actionDuration = (level) => 10 - (level - 1) * 0.01;
   var vigorActionReduction = (vigor) => ((vigor || 0) + 1) * R.VIGOR_ACTION_REDUCTION_PER_LEVEL;
   function successRate(level, req, sources) {
@@ -802,6 +873,8 @@
       if (combat) for (const bucket of ["glyphs", "tablets"]) for (const id of Object.keys(p.unlocks && p.unlocks[bucket] || {})) {
         if (p.unlocks[bucket][id]) a += ((itemsById[id] && itemsById[id].tier || 0) + 1) * R.MILESTONE_COMBAT_XP_PER_TIER;
       }
+      const sh = shardEffects(p);
+      a += sh.allXP + (combat ? sh.combatXP : 0) + (skill === "slay" ? sh.slayXP : 0);
       const t = talents(p);
       let pct = t.globalXpPct || 0;
       pct += combat ? t.combatXpPct || 0 : skill === "slay" ? t.slayXpPct || 0 : skill === "delve" ? t.delveXpPct || 0 : skill === "fortify" ? t.fortifyXpPct || 0 : t.skillingXpPct || 0;
@@ -1080,7 +1153,7 @@
     }
     function foods(p) {
       const disabled = p.disabledFoods || {};
-      return (p.bank || []).filter((b) => b && b.qty > 0 && itemsById[b.itemId] && itemsById[b.itemId].healHP && !disabled[b.itemId]).map((b) => ({ itemId: b.itemId, heal: itemsById[b.itemId].healHP, qty: b.qty })).sort((x, y) => y.heal - x.heal);
+      return (p.bank || []).filter((b) => b && b.qty > 0 && itemsById[b.itemId] && itemsById[b.itemId].healHP && !disabled[b.itemId]).map((b) => ({ itemId: b.itemId, heal: itemsById[b.itemId].healHP * (1 + unlockCount(p, "spices") * R.SPICE_FOOD_HEAL_BONUS), qty: b.qty })).sort((x, y) => y.heal - x.heal);
     }
     function fight(p, taskId, opts = {}) {
       const enc = encById[taskId];
@@ -1098,6 +1171,7 @@
       const tal = skilling ? skilling.talents(p) : {};
       const collector = p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0;
       const crit = critSources(p);
+      const sh = shardEffects(p), gl = globeBonuses(p);
       const hasAmmo = !opts.noAmmo && (!sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0);
       const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? C.SPIRIT_BASE_MODIFIER : 1;
       const player = {
@@ -1111,15 +1185,15 @@
         speed: ls.attackSpeed,
         vigorScore: lvl(p, "vigor") + combatBonus(p, "vigor"),
         swiftPct: tal.attackSpeedPct || 0,
-        critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit) / 100 + (tal.critChancePct || 0) / 100 + collector * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100),
-        critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0) + collector * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT,
-        maxHitBonus: tal.maxHit || 0,
-        minHitBonus: tal.minHit || 0,
+        critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit + sh.critChance) / 100 + (tal.critChancePct || 0) / 100 + collector * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100),
+        critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0) + collector * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + sh.critDamage + gl.critDamagePct,
+        maxHitBonus: (tal.maxHit || 0) + gl.maxHit,
+        minHitBonus: (tal.minHit || 0) + gl.minHit,
         ammoPenalty: !hasAmmo
       };
       const mobStyle = STYLE_MAP[mob.attackStyle] || STYLE_MAP.slash;
       const mobDefVsPlayer = { dodgeLevel: mob.dodge, dodgeBonus: 0, defendLevel: mob.defend, defendBonus: 0, equipDef: mob[sm.defBonus] || 0, spiritMod: 1 };
-      const pSwing = swing(player, mobDefVsPlayer);
+      let pSwing = swing(player, mobDefVsPlayer);
       const mobAtt = {
         accLevel: mob[mobStyle.acc],
         accBonus: 0,
@@ -1142,7 +1216,19 @@
         equipDef: ls[mobStyle.defBonus] || 0,
         spiritMod
       };
-      const mSwing = swing(mobAtt, playerDef);
+      let mSwing = swing(mobAtt, playerDef);
+      if (spiritMod > 1 && p.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
+        const ttk0 = (mob.life || 1) * C.LIFE_HP_MULT / pSwing.dps;
+        const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
+        const nc = unlockCount(p, "conduits");
+        const regen = Math.max(3 + 3 * nc, (0.1 + 0.1 * nc) * p.maxSpirit);
+        const frac = drain > 0 ? Math.min(1, regen / drain) : 1;
+        if (frac < 1) {
+          const mod = 1 + (spiritMod - 1) * frac;
+          pSwing = swing({ ...player, spiritMod: mod }, mobDefVsPlayer);
+          mSwing = swing(mobAtt, { ...playerDef, spiritMod: mod });
+        }
+      }
       const mobHP = (mob.life || 1) * C.LIFE_HP_MULT;
       const playerHP = C.LIFE_HP_MULT * (lvl(p, "life") + combatBonus(p, "life"));
       const ttk = pSwing.dps > 0 ? mobHP / pSwing.dps : Infinity;
@@ -1158,8 +1244,9 @@
       addXp(chosen, Math.round(C.COMBAT_XP_CHOSEN_MULTIPLIER * mobHP));
       addXp("life", Math.round(C.COMBAT_XP_LIFE_MULTIPLIER * mobHP));
       addXp(secondary, Math.round(C.COMBAT_XP_SECONDARY_MULTIPLIER * mobHP));
-      addXp("spirit", mob.spiritXPOnKill || 0);
-      addXp("slay", mob.slayXPOnKill || 0);
+      const corrupt = opts.onTask !== false ? corruptionChance(p) : 0;
+      addXp("spirit", (mob.spiritXPOnKill || 0) * (1 + corrupt));
+      addXp("slay", (mob.slayXPOnKill || 0) * (1 + corrupt));
       const secPerKill = (ttk + respawn) * killFactor;
       const food = foods(p);
       const avgHeal = food.length ? food[0].heal : 0;
@@ -1167,7 +1254,7 @@
       const totalFood = food.reduce((s, f) => s + f.qty, 0);
       const totalHeal = food.reduce((s, f) => s + f.qty * f.heal, 0);
       const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + totalHeal) / dmgPerKill) : Infinity;
-      const eatHps = avgHeal / C.FOOD_AUTO_EAT_COOLDOWN_S;
+      const eatHps = avgHeal / Math.max(1, C.FOOD_AUTO_EAT_COOLDOWN_S - unlockCount(p, "hotsauces") * R.HOT_SAUCE_EAT_COOLDOWN_REDUCTION_S);
       const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
       const sustainable = dmgPerKill < playerHP * 0.7 || avgHeal > 0 && mSwing.dps < eatHps;
       const fed = foodPerKill === 0 || totalFood >= foodPerKill * 10;
@@ -1196,7 +1283,8 @@
         maxKills,
         safe,
         risk,
-        hasAmmo
+        hasAmmo,
+        corrupt
       };
     }
     const fightCache = /* @__PURE__ */ new Map();
@@ -1206,6 +1294,7 @@
       p.activePotions && Object.keys(p.activePotions).map((k) => (p.activePotions[k] || []).map((x) => x && x.potionId)),
       p.combatPotionUse,
       p.disabledFoods,
+      p.unlocks,
       (p.bank || []).filter((b) => b && itemsById[b.itemId] && itemsById[b.itemId].healHP).map((b) => [b.itemId, Math.round(Math.log2(1 + (b.qty || 0)))]),
       p.spiritPoints > 0,
       p.collectionsCount,
@@ -1347,7 +1436,7 @@
   // src/core/valuation.js
   var XP_MAX = 5e7;
   var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
-  function createValuation({ skilling, combat, encounters, xpTable }) {
+  function createValuation({ skilling, combat, encounters, xpTable, items }) {
     const hCache = /* @__PURE__ */ new Map();
     let cache = { key: null, rates: null };
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
@@ -1355,11 +1444,28 @@
     const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : XP_MAX) - xpOf(p, s));
     function moveSpeed(p) {
       const v = lvl(p, "vigor");
-      return 10 + (v + 1) * (0.1 + 5e-4 * v);
+      const base = 10 + (v + 1) * (0.1 + 5e-4 * v);
+      const it = (id) => items && items[id] || {};
+      let b = 0;
+      for (let t = 0; t <= 10; t++) {
+        if (ownsUnlock(p, "relics", "telescope_t" + t)) b += R.TELESCOPE_MOVE_SPEED_BONUS_PER;
+        if (ownsUnlock(p, "relics", "shiny_telescope_t" + t)) b += R.TELESCOPE_SHINY_MOVE_SPEED_BONUS_PER;
+      }
+      for (const bucket of ["banners", "ledgers"]) for (const id of Object.keys(p.unlocks && p.unlocks[bucket] || {})) if (p.unlocks[bucket][id]) b += ((it(id).tier || 0) + 1) * R.GAUNTLET_MILESTONE_MOVE_PER_TIER;
+      for (const id of Object.keys(p.unlocks && p.unlocks.beacons || {})) if (p.unlocks.beacons[id] && /^beacon_swift_/.test(id)) b += ((it(id).tier || 0) + 1) * R.SWIFT_BEACON_MOVE_PER_TIER;
+      b += unlockCount(p, "compasses") * R.COMPASS_MOVE_SPEED_BONUS_PER;
+      b += (skilling.talents(p).moveSpeedPct || 0) / 100;
+      b += (p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0) * R.COLLECTOR_MAX_MOVE_SPEED;
+      b += shardEffects(p).move + globeBonuses(p).moveSpeedPct / 100;
+      if (ownsUnlock(p, "questCape", "quest_cape")) b += R.QUEST_CAPE_MOVE_SPEED_PCT / 100;
+      return base * (1 + b);
     }
+    const altRates = /* @__PURE__ */ new WeakMap();
     function bestRates(p, activitiesData) {
       const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level])) + "|" + !!activitiesData;
-      if (cache.key === key) return cache.rates;
+      if (cache.key === key && cache.u === p.unlocks) return cache.rates;
+      const alt = p.unlocks && altRates.get(p.unlocks);
+      if (alt && alt.key === key) return alt.rates;
       const rates = {};
       if (activitiesData) for (const [skill, sd] of Object.entries(activitiesData)) {
         for (const a of sd.activities || []) {
@@ -1378,7 +1484,8 @@
           if (!(rates[s] >= xph)) rates[s] = xph;
         }
       }
-      cache = { key, rates };
+      if (cache.u && cache.u !== p.unlocks && p.unlocks && altRates) altRates.set(p.unlocks, { key, rates });
+      else cache = { key, rates, u: p.unlocks };
       return rates;
     }
     function xpHours(p, rates, xpBySkill, goal) {
@@ -1390,7 +1497,7 @@
       return h;
     }
     const ALMS_TIERS = { ammo: [10, 20, 45, 70, 85], arrow: [5, 15, 40, 65, 80], food: [10, 35, 45, 55, 80] };
-    const saver = (p, kind) => ALMS_TIERS[kind].filter((l) => lvl(p, "alms") >= l).length * (kind === "food" ? 0.02 : 0.05);
+    const saver = (p, kind) => ALMS_TIERS[kind].filter((l) => lvl(p, "alms") >= l).length * (kind === "food" ? 0.02 : 0.05) + (kind === "arrow" ? unlockCount(p, "feathers") * R.FEATHER_SAVE : kind === "ammo" ? unlockCount(p, "shards") * R.SHARD_SAVE : unlockCount(p, "sweets") * R.SWEET_SAVE);
     function optionValue(p, opt, o = {}) {
       const rates = { ...bestRates(p, o.activitiesData) };
       if (o.goldPerHour) rates.alms = o.goldPerHour * (1 + skilling.xpBonus(p, "alms"));
@@ -1414,7 +1521,9 @@
         const enc = combat.encById[t.taskId];
         if (E) {
           let loot = 0;
-          for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * mult, d.rare ? kills / d.oneIn : 1);
+          const lootMult = mult * (1 + 2 * (f.corrupt || 0));
+          const purse = 1 + unlockCount(p, "coinPurses") * R.COIN_PURSE_GOLD_BONUS_PER;
+          for (const d of economyLoot(enc)) loot += E.gain(d.itemId, d.perKill * kills * lootMult * (d.itemId === "gold" ? purse : 1), d.rare ? kills / d.oneIn : 1);
           add("Drops", loot);
           const food = combat.foods(p)[0];
           const eaten = f.foodPerKill * kills * (1 - saver(p, "food"));
@@ -1522,7 +1631,7 @@
     }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
       const qx = guesses && guesses.questXp || {};
-      const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
+      const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant] : 0);
       if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
@@ -1649,7 +1758,11 @@
       }
       const TOOL = [5e-3, 0.01, 0.015, 0.02, 0.025], CTOOL = [0.01, 0.02, 0.03, 0.04, 0.05], MEDAL = [25e-4, 5e-3, 75e-4, 0.01, 0.0125];
       const COMBAT_SKILLS2 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
-      function unlockValue(it) {
+      function unlockValue(it, itemId) {
+        if (ctx.unlockHours && itemId) {
+          const v = ctx.unlockHours(itemId);
+          if (v != null) return v;
+        }
         const tier = Math.max(0, Math.min(4, it.tier || 0));
         const all = ctx.totalHoursLeft || 0, hl = ctx.hoursLeft || {};
         if (it.unlockType === "tool") {
@@ -1695,7 +1808,7 @@
           v = useValue(itemId);
           const pm = /^(.*)_potion_t(\d+)$/.exec(itemId);
           if (pm && items["unf_" + pm[1] + "_potion"]) v = Math.max(v, useValue("unf_" + pm[1] + "_potion") + (ctx.goldPerHour ? 0 : 0) + 1e-3 * (+pm[2] + 1));
-          if (it && it.type === "unlock" && !owned(itemId)) v = Math.max(v, unlockValue(it));
+          if (it && it.type === "unlock" && !owned(itemId)) v = Math.max(v, unlockValue(it, itemId));
           else if (it && it.type === "equipment" && ctx.gearUpgrade) v = Math.max(v, ctx.gearUpgrade(itemId) || 0);
           if (it && it.slot && ctx.craftCost) {
             const c = ctx.craftCost(itemId);
@@ -1735,7 +1848,7 @@
     const tasks = createTaskModel(geo2, encounters, quests);
     const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo2.nodesById, activitiesData: activitiesData || null });
     const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
-    const valuation = createValuation({ skilling, combat, encounters, xpTable });
+    const valuation = createValuation({ skilling, combat, encounters, xpTable, items });
     const economy = createEconomy({ items: items || {}, skilling });
     const raidModel = createRaidModel({ raids, combat, mobTypes: mobTypes || {} });
     return {
@@ -2179,8 +2292,132 @@
     return { advise, apply };
   }
 
+  // src/app/unlockValue.js
+  var UNLOCK_BUCKETS = {
+    tool: "tools",
+    feather: "feathers",
+    shard: "shards",
+    sweet: "sweets",
+    blueprint: "blueprints",
+    conduit: "conduits",
+    medallion: "medallions",
+    compass: "compasses",
+    relic: "relics",
+    glyph: "glyphs",
+    tablet: "tablets",
+    banner: "banners",
+    ledger: "ledgers",
+    beacon: "beacons",
+    satchel: "satchels",
+    spice: "spices",
+    notes: "notes",
+    corruption: "corruptions",
+    hotsauce: "hotsauces",
+    coin_purse: "coinPurses",
+    looters_sack: "lootersSacks",
+    barter_charm: "barterCharms",
+    queue_row: "queueRows",
+    queue_insert: "queueInserts",
+    lucky_stamp: "luckyStamps",
+    bounty_seal: "bountySeals",
+    masters_writ: "mastersWrits",
+    fourth_option: "fourthOptions",
+    globe: "globes",
+    quest_cape: "questCape",
+    almanac: "almanacs",
+    ancient_shard: "ancientShards",
+    ancient_slate: "ancientShards",
+    chaos_shard: "chaosShards",
+    chaos_slate: "chaosShards"
+  };
+  function bestOfN(sorted, n) {
+    const N = sorted.length;
+    if (!N) return 0;
+    let e = 0, prev = 0;
+    for (let i = 1; i <= N; i++) {
+      const c = Math.pow(i / N, n / 3);
+      e += sorted[i - 1] * (c - prev);
+      prev = c;
+    }
+    return e;
+  }
+  function createUnlockValuer({ cfg, knowledge }) {
+    const memo = /* @__PURE__ */ new Map();
+    function hours(ctx, id) {
+      const { m, p, V, hm } = ctx;
+      const it = m.items[id];
+      const bucket = it && UNLOCK_BUCKETS[it.unlockType];
+      if (!bucket) return null;
+      if (p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]) return 0;
+      const key = id + "|" + Object.values(p.skills || {}).map((s) => Math.floor((s.level || 1) / 5)).join("") + "|" + Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0);
+      if (memo.has(key)) return memo.get(key);
+      const p2 = { ...p, unlocks: { ...p.unlocks || {}, [bucket]: { ...p.unlocks && p.unlocks[bucket] || {}, [id]: true } } };
+      const total = hm.total || 0;
+      const per = hm.per || {};
+      const combatH = Math.max(["strike", "heft", "sight", "draw", "focus", "surge"].reduce((a, s) => a + (per[s] || 0), 0), per.life || 0, per.slay || 0);
+      const walk = cfg.walkShare != null ? cfg.walkShare : 0.25;
+      const type = it.unlockType;
+      let h = 0;
+      try {
+        const h1 = V.hoursToMax(p2, ctx.ad, null, null, ctx.g.goldPerHour, { ...ctx.guesses, variant: id }).total;
+        if (isFinite(h1)) h += Math.max(0, total - h1);
+      } catch (e) {
+      }
+      const s0 = V.moveSpeed(p), s1 = V.moveSpeed(p2);
+      if (s1 > s0) h += total * walk * (1 - s0 / s1);
+      if (type === "coin_purse") {
+        const n = unlockCount(p, "coinPurses");
+        const share = 1 - (1 + R.COIN_PURSE_GOLD_BONUS_PER * n) / (1 + R.COIN_PURSE_GOLD_BONUS_PER * (n + 1));
+        h += (ctx.g.almsHours || 0) * share * (ctx.g.weight != null ? ctx.g.weight : 1);
+      }
+      if (type === "spice" || type === "sweet") {
+        const fh = ctx.foodHours || 0;
+        if (type === "spice") {
+          const n = unlockCount(p, "spices");
+          h += fh * (1 - (1 + R.SPICE_FOOD_HEAL_BONUS * n) / (1 + R.SPICE_FOOD_HEAL_BONUS * (n + 1)));
+        } else h += fh * R.SWEET_SAVE;
+      }
+      if (type === "feather") h += (ctx.ammoHours && ctx.ammoHours.arrow || 0) * R.FEATHER_SAVE;
+      if (type === "shard") h += (ctx.ammoHours && ctx.ammoHours.missile || 0) * R.SHARD_SAVE;
+      const rates = (knowledge && knowledge.rowRates() || []).filter(isFinite).sort((a, b) => a - b);
+      if (rates.length >= 10) {
+        const e3 = bestOfN(rates, 3), e4 = bestOfN(rates, 4), top = rates[Math.floor(rates.length * 0.95)];
+        const tasks = ctx.tasksLeft || 0, th = ctx.taskHours || cfg.typicalTaskHours || 0.4, days = total / 24;
+        if (type === "fourth_option") h += tasks * R.FOURTH_OPTION_CHANCE * (e4 - e3) * th;
+        if (type === "queue_row") h += tasks * (bestOfN(rates, 3 * 6 / 5) - e3) * th;
+        if (type === "queue_insert") h += tasks * (bestOfN(rates, 3.3) - e3) * th;
+        if (type === "lucky_stamp") h += days * e3 * th;
+        if (type === "bounty_seal") h += days * th * walk;
+        if (type === "masters_writ") h += days * Math.max(0, top - e3) * th;
+        if (type === "relic") {
+          const kind = it.relicKind;
+          if (kind === "lucky_protractor") h += tasks * 1e-3 * e3 * th;
+          if (kind === "questing_sextant") h += tasks * 0.025 * (cfg.questValue || 0.1) * th;
+        }
+      }
+      if (type === "satchel") {
+        const inv = 28 + 4 * unlockCount(p, "satchels");
+        h += total * walk * 0.5 * (1 - inv / (inv + 4));
+      }
+      if (type === "globe") {
+        const g = R.GLOBE_OF_SKILLS[id] || {};
+        h += total * walk * 0.5 * (g.autoBankPct || 0) / 100;
+        const proc = ["cook", "smith", "craft", "imbue", "brew"].reduce((a, s) => a + (per[s] || 0), 0);
+        h += proc * (g.autoProcessPct || 0) / 100 * R.GLOBE_AUTO_PROCESS_XP_SHARE;
+      }
+      if (type === "almanac") h += (per[it.almanacSkill] || 0) * 0.05;
+      if (type === "notes" || type === "barter_charm") h += (per.barter || 0) * R.TRADER_NOTES_MARGIN_BONUS;
+      if (type === "looters_sack") h += (per.discover || 0) * 0.02 * R.LOOTERS_SACK_CHEST_QTY_PER * 10;
+      memo.set(key, h);
+      if (memo.size > 600) memo.delete(memo.keys().next().value);
+      return h;
+    }
+    return { hours, bestOfN };
+  }
+
   // src/app/routePlanner.js
   function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
+    const unlockValuer = createUnlockValuer({ cfg, knowledge });
     const S = conn.state;
     function headOption() {
       if (S.currentTask) return { kind: "skill", task: S.currentTask };
@@ -2395,7 +2632,8 @@
       const have = (id) => V.have(p, id);
       const collected = V.collectedOf(p);
       const almsDone = (p.skills.alms && p.skills.alms.xp || 0) >= 5e7;
-      const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, { ...cfg, questXp: questRewardsLeft(m, S.quests).xp });
+      const guesses = { ...cfg, questXp: questRewardsLeft(m, S.quests).xp };
+      const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, guesses);
       const hoursLeft = hm.per;
       const bestTier = {};
       for (const lo of Object.values(p.equipmentLoadouts || {})) for (const [slot, id] of Object.entries(lo || {})) {
@@ -2408,6 +2646,18 @@
         const d = (it.tier || 0) - (bestTier[it.slot] || 0);
         return d > 0 ? d * cfg.gearUpgradeHours : 0;
       };
+      const per = hm.per || {};
+      const combatH = Math.max(["strike", "heft", "sight", "draw", "focus", "surge"].reduce((a, s2) => a + (per[s2] || 0), 0), per.life || 0, per.slay || 0);
+      let ref = null;
+      const st = S.slayTask || {};
+      const refId = st.active && st.active.taskId || ((st.queue || []).map((r) => (r.options || [])[r.selectedIndex || 0]).find((o) => o && o.taskId) || {}).taskId;
+      try {
+        ref = refId ? m.combat.bestFight(p, refId) : null;
+      } catch (e) {
+        ref = null;
+      }
+      const unlockCtx = { m, p, ad, V, hm, g, guesses, foodHours: 0, ammoHours: {}, tasksLeft: 0, taskHours: cfg.typicalTaskHours };
+      const unlockHours = (id) => unlockValuer.hours(unlockCtx, id);
       const econ = m.economy.context({
         p,
         ad,
@@ -2425,8 +2675,20 @@
         hoursLeft: hm.per,
         unlockShare: cfg.unlockShare,
         gearUpgrade,
-        sellFactor: cfg.sellFactor
+        sellFactor: cfg.sellFactor,
+        unlockHours
       });
+      unlockCtx.econ = econ;
+      if (ref && isFinite(ref.secPerKill)) {
+        const food = m.combat.foods(p)[0];
+        const heal = food && food.heal || 6;
+        const foodId = food && food.itemId || "shrimp";
+        unlockCtx.foodHours = combatH * (ref.dmgPerKill / heal) * (3600 / ref.secPerKill) * Math.max(1e-3, econ.baseValue(foodId) || 20 / 3600);
+        const shots = combatH / 3 * 3600 / Math.max(0.5, ref.player && ref.player.interval || 2.4);
+        unlockCtx.ammoHours = { arrow: shots * Math.max(5e-4, econ.baseValue("leather_arrow") || 0), missile: shots * Math.max(5e-4, econ.baseValue("dim_missile") || 0) };
+      }
+      const rp = rerollPolicy(m, hm.total);
+      unlockCtx.tasksLeft = rp.tasksLeft;
       return {
         p,
         ad,
@@ -5503,7 +5765,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.30.0" : "dev";
+  var VERSION = true ? "0.31.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

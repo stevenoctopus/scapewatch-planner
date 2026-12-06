@@ -3,7 +3,7 @@
 
 const PLAYER_FIELDS = ['skills', 'bank', 'inventory', 'unlocks', 'pets', 'capes', 'raidTrees', 'collections', 'collectionsCount', 'collectionsTotal',
   'equipmentLoadouts', 'equippedLoadout', 'activePotions', 'autoEatSettings', 'disabledFoods', 'combatPotionUse', 'relicToggles', 'priorityToolOrder',
-  'rerollCredits', 'stats', 'autoLoadouts', 'autoLoadoutEnabled', 'spiritPoints', 'quests', 'queueLane', 'queueMaster', 'queueSlots', 'dropCounts', 'position', 'currentNodeId'];
+  'rerollCredits', 'stats', 'autoLoadouts', 'autoLoadoutEnabled', 'spiritPoints', 'quests', 'queueLane', 'queueMaster', 'queueSlots', 'dropCounts', 'position', 'currentNodeId', 'maxSpirit', 'maxHP', 'activePet', 'pets', 'luckyStampDay', 'bountySealDay', 'mastersWritDay', 'queueInsertAt', 'barterPanel', 'barterRerollCredits', 'chestRolls', 'raidLoadout', 'skipLocked'];
 
 const SKIP_SAMPLE = /chat|friend|clan|peer|player_(moved|state|joined|left|gone|appearance)|players_initial|other_|pvp|whisper|mod_|population|online|rich_presence/i;
 

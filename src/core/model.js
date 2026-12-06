@@ -15,7 +15,7 @@ export function createModel({ nodes, paths, encounters, mobTypes, quests, items,
   const tasks = createTaskModel(geo, encounters, quests);
   const skilling = createSkillingModel({ items: items || {}, raidTrees: raidTrees || {}, nodesById: geo.nodesById, activitiesData: activitiesData || null });
   const combat = createCombatModel({ items: items || {}, mobTypes: mobTypes || {}, encounters, skilling });
-  const valuation = createValuation({ skilling, combat, encounters, xpTable });
+  const valuation = createValuation({ skilling, combat, encounters, xpTable, items });
   const economy = createEconomy({ items: items || {}, skilling });
   const raidModel = createRaidModel({ raids, combat, mobTypes: mobTypes || {} });
   return {

@@ -55,7 +55,60 @@ export const R = {
   PROCESS_SKILLS: ['cook', 'smith', 'craft', 'imbue', 'brew', 'barter'],
   SCRAP_XP_DIVISOR: 2,
   LUCK_TASK_XP_MULT: 2,
+
+  // unlock effects (game Constants / unlock tooltips)
+  SHARD_SETS: [
+    { bucket: 'ancientShards', prefix: 'ancient_shard_', slate: 'ancient_slate' },
+    { bucket: 'chaosShards', prefix: 'chaos_shard_', slate: 'chaos_slate' },
+  ],
+  SHARD_MOVE_SPEED_PER: 0.01, SHARD_COMBAT_XP_PER: 0.01,
+  SLATE: { moveSpeed: 0.05, allXP: 0.05, combatXP: 0.05, slayXP: 0.05, respawnReduction: 1, corruptionChance: 0.01, critChancePct: 1, critDamagePct: 2 },
+  COMPASS_MOVE_SPEED_BONUS_PER: 0.005,
+  TELESCOPE_MOVE_SPEED_BONUS_PER: 0.005, TELESCOPE_SHINY_MOVE_SPEED_BONUS_PER: 0.01,
+  GAUNTLET_MILESTONE_MOVE_PER_TIER: 0.0025,
+  SWIFT_BEACON_MOVE_PER_TIER: 0.005,
+  QUEST_CAPE_MOVE_SPEED_PCT: 10,
+  GLOBE_OF_SKILLS: { globe_of_skills_t1: { moveSpeedPct: 5, autoProcessPct: 5, autoBankPct: 5, minHit: 1, maxHit: 0, critDamagePct: 5 }, globe_of_skills_t2: { moveSpeedPct: 10, autoProcessPct: 10, autoBankPct: 10, minHit: 0, maxHit: 1, critDamagePct: 10 } },
+  GLOBE_AUTO_PROCESS_XP_SHARE: 0.5,
+  COIN_PURSE_GOLD_BONUS_PER: 0.01,
+  LOOTERS_SACK_CHEST_QTY_PER: 0.1,
+  SPICE_FOOD_HEAL_BONUS: 0.2,
+  HOT_SAUCE_EAT_COOLDOWN_REDUCTION_S: 0.25,
+  FEATHER_SAVE: 0.1, SHARD_SAVE: 0.1, SWEET_SAVE: 0.05,
+  SLAY_CORRUPTION_CHANCE: 0.01, CORRUPTORS_IDOL_CHANCE_PER: 0.01, CORRUPTED_EXTRA_LOOT_ROLLS: 2,
+  FOURTH_OPTION_CHANCE: 0.2,
+  BOUNTY_SEAL_MULT: 2,
+  ALMANAC_LEVER_MULT_PER: 1,
+  TRADER_NOTES_MARGIN_BONUS: 0.02,
 };
+
+const countIn = (p, bucket, test) => Object.keys((p.unlocks && p.unlocks[bucket]) || {}).filter(k => p.unlocks[bucket][k] && (!test || test(k))).length;
+export const ownsUnlock = (p, bucket, id) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+export const unlockCount = countIn;
+
+/** Shards and slates (ancient, chaos): { move, combatXP, allXP, slayXP, respawn, corruption, critChance, critDamage }. */
+export function shardEffects(p) {
+  const e = { move: 0, combatXP: 0, allXP: 0, slayXP: 0, respawn: 0, corruption: 0, critChance: 0, critDamage: 0 };
+  for (const set of R.SHARD_SETS) {
+    const n = countIn(p, set.bucket, k => k.indexOf(set.prefix) === 0);
+    e.move += n * R.SHARD_MOVE_SPEED_PER; e.combatXP += n * R.SHARD_COMBAT_XP_PER;
+    if (ownsUnlock(p, set.bucket, set.slate)) {
+      e.move += R.SLATE.moveSpeed; e.allXP += R.SLATE.allXP; e.combatXP += R.SLATE.combatXP; e.slayXP += R.SLATE.slayXP;
+      e.respawn += R.SLATE.respawnReduction; e.corruption += R.SLATE.corruptionChance; e.critChance += R.SLATE.critChancePct; e.critDamage += R.SLATE.critDamagePct;
+    }
+  }
+  return e;
+}
+
+/** Globes of Skills owned, summed: { moveSpeedPct, autoProcessPct, autoBankPct, minHit, maxHit, critDamagePct }. */
+export function globeBonuses(p) {
+  const e = { moveSpeedPct: 0, autoProcessPct: 0, autoBankPct: 0, minHit: 0, maxHit: 0, critDamagePct: 0 };
+  for (const [id, g] of Object.entries(R.GLOBE_OF_SKILLS)) if (ownsUnlock(p, 'globes', id)) for (const k in e) e[k] += g[k] || 0;
+  return e;
+}
+
+/** Chance a slain slay mob is corrupted (2 extra loot rolls). */
+export const corruptionChance = p => R.SLAY_CORRUPTION_CHANCE + countIn(p, 'corruptions') * R.CORRUPTORS_IDOL_CHANCE_PER + shardEffects(p).corruption;
 
 export const actionDuration = level => 10 - (level - 1) * 0.01;
 export const vigorActionReduction = vigor => ((vigor || 0) + 1) * R.VIGOR_ACTION_REDUCTION_PER_LEVEL;
