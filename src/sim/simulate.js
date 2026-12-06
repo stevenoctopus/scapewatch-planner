@@ -13,6 +13,7 @@
 
 import { goldPerSuccess } from '../app/knowledge.js';
 import { luckChance } from '../core/points.js';
+import { fortifyRateEstimate } from '../core/raids.js';
 
 
 const MAX = 50e6;
@@ -26,7 +27,6 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
   const seg = opts.segmentHours || 25;
   const maxHours = opts.maxHours || 300000;
   const overhead = opts.overhead || 1.3;           // walking + banking on top of action time
-  const fortifyRate = opts.fortifyXpPerHour || 3000;
   const questStepsPerHour = opts.questStepsPerHour || 0.6;
   const xpT = m.xpTable.xpForLevel;
   const lvOf = xp => { let l = 1; while (xpT[l + 1] != null && xp >= xpT[l + 1] && l < 120) l++; return l; };
@@ -226,7 +226,8 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
     if (combatHours > 0) tracks.combat = { kind: 'combat', hours: combatHours };
     const dr = !done('delve') ? timed('delve', delveRate) : null;
     if (dr) { tracks.delve = { kind: 'delve', xph: dr.xph, hours: (MAX - skills.delve.xp) / dr.xph }; note('raid:' + dr.id, `Start ${dr.name} runs (~${dr.minutes.toFixed(1)} min, ${Math.round(dr.xph)} Delve XP/h)`); }
-    if (skills.fortify && !done('fortify')) tracks.fortify = { kind: 'fortify', xph: fortifyRate, hours: (MAX - skills.fortify.xp) / fortifyRate };
+    const fr = opts.fortifyXpPerHour || fortifyRateEstimate(p);
+    if (skills.fortify && !done('fortify')) tracks.fortify = { kind: 'fortify', xph: fr, hours: (MAX - skills.fortify.xp) / fr };
 
     const totalH = Object.values(tracks).reduce((a, x) => a + x.hours, 0);
     const almsLeft = MAX - (skills.alms.xp || 0);

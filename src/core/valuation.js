@@ -1,3 +1,4 @@
+import { fortifyRateEstimate } from './raids.js';
 // Values task options in "hours of progress": how many hours of your best training each option is worth,
 // minus the hours it takes. A task that matches your best rate scores ~0; a slow or useless one goes negative.
 // Walking is costed separately by the route optimizer, in seconds, at your movement speed.
@@ -224,7 +225,7 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
       } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
       // Raid skills only level inside raids / the Fortress: estimated rates until measured.
       if (s === 'delve' && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
-      if (s === 'fortify' && guesses && !(rates.fortify > 0)) per[s] = left / guesses.fortifyXpPerHourGuess;
+      if (s === 'fortify' && guesses && !(rates.fortify > 0)) per[s] = left / fortifyRateEstimate(p);
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
       if (isFinite(per[s]) && s !== 'alms') h += per[s]; // Alms fills in parallel from task gold (see finishHours)
     }

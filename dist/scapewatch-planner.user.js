@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.20.0
+// @version      0.21.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1242,6 +1242,91 @@
     return { setKillFactor, getKillFactor: () => killFactor, fight, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
   }
 
+  // src/core/raids.js
+  var RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
+  var DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 };
+  var DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
+  var BOSS_MULT = { feeble: 5, dire: 5.625, savage: 6.25, fell: 6.875, ancient: 7.5 };
+  var PARTY = 5;
+  function createRaidModel({ raids, combat, mobTypes }) {
+    const list = raids && raids.raids || [];
+    function mobFight(p, mobTypeId) {
+      if (!combat.encById[mobTypeId] && mobTypes[mobTypeId]) combat.encById[mobTypeId] = { taskId: mobTypeId, name: mobTypeId, mobs: [{ mobType: mobTypeId }] };
+      return combat.bestFight(p, mobTypeId) || null;
+    }
+    function run(p, raid) {
+      const slay = p.skills && p.skills.slay && p.skills.slay.level || 1;
+      const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1), safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
+      if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) return null;
+      const waves = [...raid.waves.map((w) => ({ w, kind: "normal" })), { w: raid.corruptedWave || [], kind: "corrupted" }, { w: raid.bossWave || [], kind: "boss" }];
+      let secs = 30 + 10 * (waves.length - 1);
+      let hpTotal = 0;
+      for (const { w, kind } of waves) {
+        let waveHp = 0, dps = 0, n = 0;
+        w.forEach((id, slot) => {
+          const mob = mobTypes[id];
+          const f = mobFight(p, id);
+          let hp = (mob && mob.life || 10) * 2;
+          if (kind === "corrupted" || kind === "boss" && slot !== 2) hp *= slot === 2 ? 1.5 : 1.25;
+          if (kind === "boss" && slot === 2 && !mob) hp *= BOSS_MULT[raid.id];
+          waveHp += hp;
+          if (!f) {
+            let raw = null;
+            for (const lid of Object.keys(p.equipmentLoadouts || {})) {
+              const x = combat.fight(p, id, { loadoutId: lid });
+              if (x && isFinite(x.ttk) && x.risk !== "damage" && x.risk !== "food" && (!raw || x.player.dps > raw.player.dps)) raw = x;
+            }
+            if (!raw) {
+              out.safe = false;
+              if (out.blockers.length < 3) out.blockers.push(id);
+              return;
+            }
+            dps += raw.player.dps;
+            n++;
+            return;
+          }
+          dps += f.player.dps;
+          n++;
+        });
+        const partyDps = n ? PARTY * dps / n : 0;
+        secs += partyDps > 0 ? waveHp / partyDps : 600;
+        hpTotal += waveHp;
+      }
+      out.seconds = secs;
+      out.damage = hpTotal / PARTY;
+      out.delveXp = out.damage * DELVE_MULT[raid.id] + DELVE_DONE[raid.id];
+      const dt = raid.dropTable || {};
+      out.rares = (dt.rare || []).map((r) => ({ itemId: r.itemId, p: 1 / (RARE_ONE_IN[raid.id] || r.oneInChance || 100) }));
+      out.commons = (dt.common || []).map((c) => ({ itemId: c.itemId, qty: (c.maxQuantity || 1) * 0.2 }));
+      out.milestones = dt.milestone || [];
+      return out;
+    }
+    function runs(p) {
+      return list.map((r) => run(p, r)).filter(Boolean);
+    }
+    function runsToCollect(ps) {
+      if (!ps.length) return 0;
+      const tMax = 12 / Math.min(...ps);
+      const n = 400;
+      let e = 0;
+      for (let i = 0; i < n; i++) {
+        const t = (i + 0.5) * tMax / n;
+        e += (1 - ps.reduce((a, q) => a * (1 - Math.exp(-q * t)), 1)) * tMax / n;
+      }
+      return e;
+    }
+    return { runs, run, runsToCollect, list };
+  }
+  function fortifyRateEstimate(p) {
+    const roles = ["fish", "cook", "mine", "smith", "forage", "craft", "invoke", "imbue", "farm", "brew"];
+    const avg = roles.reduce((a, s) => a + (p.skills && p.skills[s] && p.skills[s].level || 1), 0) / roles.length;
+    const W2 = 20 + avg;
+    const T = 120 + 20 * W2;
+    const actions = T / 4;
+    const xpActions = actions * (1 + 0.36 * W2 / 2) * (0.75 + 0.25 * 0.25);
+    return (xpActions + W2 * W2) / (T / 3600);
+  }
+
   // src/core/valuation.js
   var XP_MAX = 5e7;
   var EXT_SKILLS = ["slay", "delve", "fortify", "luck", "alms"];
@@ -1450,7 +1535,7 @@
           per[s] = hrs * oh;
         } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
         if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
-        if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / guesses.fortifyXpPerHourGuess;
+        if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / fortifyRateEstimate(p);
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
         if (isFinite(per[s]) && s !== "alms") h += per[s];
       }
@@ -1616,82 +1701,6 @@
       return out;
     }
     return { context, lootPerKill };
-  }
-
-  // src/core/raids.js
-  var RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
-  var DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 };
-  var DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
-  var BOSS_MULT = { feeble: 5, dire: 5.625, savage: 6.25, fell: 6.875, ancient: 7.5 };
-  var PARTY = 5;
-  function createRaidModel({ raids, combat, mobTypes }) {
-    const list = raids && raids.raids || [];
-    function mobFight(p, mobTypeId) {
-      if (!combat.encById[mobTypeId] && mobTypes[mobTypeId]) combat.encById[mobTypeId] = { taskId: mobTypeId, name: mobTypeId, mobs: [{ mobType: mobTypeId }] };
-      return combat.bestFight(p, mobTypeId) || null;
-    }
-    function run(p, raid) {
-      const slay = p.skills && p.skills.slay && p.skills.slay.level || 1;
-      const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1), safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
-      if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) return null;
-      const waves = [...raid.waves.map((w) => ({ w, kind: "normal" })), { w: raid.corruptedWave || [], kind: "corrupted" }, { w: raid.bossWave || [], kind: "boss" }];
-      let secs = 30 + 10 * (waves.length - 1);
-      let hpTotal = 0;
-      for (const { w, kind } of waves) {
-        let waveHp = 0, dps = 0, n = 0;
-        w.forEach((id, slot) => {
-          const mob = mobTypes[id];
-          const f = mobFight(p, id);
-          let hp = (mob && mob.life || 10) * 2;
-          if (kind === "corrupted" || kind === "boss" && slot !== 2) hp *= slot === 2 ? 1.5 : 1.25;
-          if (kind === "boss" && slot === 2 && !mob) hp *= BOSS_MULT[raid.id];
-          waveHp += hp;
-          if (!f) {
-            let raw = null;
-            for (const lid of Object.keys(p.equipmentLoadouts || {})) {
-              const x = combat.fight(p, id, { loadoutId: lid });
-              if (x && isFinite(x.ttk) && x.risk !== "damage" && x.risk !== "food" && (!raw || x.player.dps > raw.player.dps)) raw = x;
-            }
-            if (!raw) {
-              out.safe = false;
-              if (out.blockers.length < 3) out.blockers.push(id);
-              return;
-            }
-            dps += raw.player.dps;
-            n++;
-            return;
-          }
-          dps += f.player.dps;
-          n++;
-        });
-        const partyDps = n ? PARTY * dps / n : 0;
-        secs += partyDps > 0 ? waveHp / partyDps : 600;
-        hpTotal += waveHp;
-      }
-      out.seconds = secs;
-      out.damage = hpTotal / PARTY;
-      out.delveXp = out.damage * DELVE_MULT[raid.id] + DELVE_DONE[raid.id];
-      const dt = raid.dropTable || {};
-      out.rares = (dt.rare || []).map((r) => ({ itemId: r.itemId, p: 1 / (RARE_ONE_IN[raid.id] || r.oneInChance || 100) }));
-      out.commons = (dt.common || []).map((c) => ({ itemId: c.itemId, qty: (c.maxQuantity || 1) * 0.2 }));
-      out.milestones = dt.milestone || [];
-      return out;
-    }
-    function runs(p) {
-      return list.map((r) => run(p, r)).filter(Boolean);
-    }
-    function runsToCollect(ps) {
-      if (!ps.length) return 0;
-      const tMax = 12 / Math.min(...ps);
-      const n = 400;
-      let e = 0;
-      for (let i = 0; i < n; i++) {
-        const t = (i + 0.5) * tMax / n;
-        e += (1 - ps.reduce((a, q) => a * (1 - Math.exp(-q * t)), 1)) * tMax / n;
-      }
-      return e;
-    }
-    return { runs, run, runsToCollect, list };
   }
 
   // src/core/model.js
@@ -4893,7 +4902,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.20.0" : "dev";
+  var VERSION = true ? "0.21.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
