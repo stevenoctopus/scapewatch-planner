@@ -1,0 +1,270 @@
+// Forward simulation of the whole game under the planner's policy, in time steps ("segments").
+//
+// Each segment it re-plans from the current levels, the same way the live planner does:
+//  - skilling: each skill's best activity at its level (action time, success, XP), walking overhead, lucky tasks;
+//  - combat: best gear you can craft at your Smith/Craft/Imbue tiers, best potion tier your Brew allows, the best
+//    monster your Slay level unlocks, and the accuracy/strength choice that trains what is furthest behind;
+//  - Delve: the best dungeon you can enter and survive; Fortify: estimated rate;
+//  - gold: Plunder/Bard (by tier) and monster drops, all donated to Alms (plus your Alms XP bonus);
+//  - quests: steps come up at the planner's quest rate and pay their XP rewards (incl. Alms) as they complete;
+//  - time is split across tracks in proportion to the hours each still needs (so everything finishes together),
+//    which is what the point planner aims for.
+// It records milestones (gear and potion tiers, dungeons, Alms perks, each 99) and the time split per phase.
+
+import { goldPerSuccess } from '../app/knowledge.js';
+import { luckChance } from '../core/points.js';
+import { createGearPlanner } from '../core/gear.js';
+
+const MAX = 50e6;
+const COMBAT = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend', 'slay'];
+const STYLE = { melee: ['strike', 'heft'], range: ['sight', 'draw'], magic: ['focus', 'surge'] };
+const FAMILY_SKILL = { smith: 'melee', craft: 'range', imbue: 'magic' };
+const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+const ALMS_PERKS = [10, 15, 20, 25, 35, 40, 45, 50, 55, 65, 70, 75, 80, 85, 95];
+
+export function simulate({ model: m, player, activitiesData: ad, recipes = {}, finishing = [], opts = {} }) {
+  const seg = opts.segmentHours || 25;
+  const maxHours = opts.maxHours || 300000;
+  const overhead = opts.overhead || 1.3;           // walking + banking on top of action time
+  const fortifyRate = opts.fortifyXpPerHour || 3000;
+  const questStepsPerHour = opts.questStepsPerHour || 0.6;
+  const xpT = m.xpTable.xpForLevel;
+  const lvOf = xp => { let l = 1; while (xpT[l + 1] != null && xp >= xpT[l + 1] && l < 120) l++; return l; };
+
+  // ---- state
+  const p = JSON.parse(JSON.stringify(player));
+  const skills = p.skills;
+  const allSkills = Object.keys(skills);
+  const done = s => (skills[s].xp || 0) >= MAX;
+  const setLv = () => { for (const s of allSkills) skills[s].level = Math.min(99, lvOf(skills[s].xp || 0)); };
+  const addXp = (s, x) => { if (!skills[s] || !(x > 0)) return; skills[s].xp = Math.min(MAX, (skills[s].xp || 0) + x); };
+
+  // quests: remaining reward XP per skill, paid per step completed
+  const completed = new Set((p.quests && p.quests.completed) || []);
+  let stepsLeft = 0;
+  const qXp = {};
+  for (const q of m.quests || []) {
+    if (completed.has(q.id)) continue;
+    stepsLeft += q.steps.length;
+    for (const [s, x] of Object.entries((q.rewards && q.rewards.xp) || {})) qXp[s] = (qXp[s] || 0) + x;
+  }
+  const stepsTotal = stepsLeft;
+
+  // equipment by family and tier from the recipes (what you could craft)
+  const byFam = { melee: [], range: [], magic: [] };
+  for (const [id, r] of Object.entries(recipes)) {
+    const it = m.items[id];
+    const fam = FAMILY_SKILL[r.skill];
+    if (!it || !it.slot || !fam || it.gemTier || r.requiresTrimmedCape) continue;
+    if ((r.materials || []).some(x => /_gem$/.test(x.itemId))) continue;
+    byFam[fam].push({ id, tier: it.tier || 0 });
+  }
+  const craftTier = s => { const L = skills[s].level || 1; let t = 0; for (let i = 0; i < TIER_LEVELS.length; i++) if (L >= TIER_LEVELS[i]) t = i; return t; };
+
+  const gp = createGearPlanner({ items: m.items, combat: m.combat });
+  let gearKey = null;
+
+  // ---- helpers
+  function skillRate(s) {
+    const sd = ad[s];
+    if (!sd) return { xph: 0, gph: 0 };
+    let best = { xph: 0, gph: 0 };
+    const bonus = m.skilling.xpBonus(p, s);
+    for (const a of sd.activities || []) {
+      const r = m.skilling.activityRate(p, s, a, bonus);
+      if (!r) continue;
+      const perH = 3600 / (r.secPerProgress * overhead);
+      const xph = r.xpPerProgress * perH;
+      if (xph > best.xph) best = { xph, gph: goldPerSuccess(s, a.tier || 0) * perH };
+    }
+    const luck = 1 + luckChance(opts.luckLever || 3, skills.luck ? skills.luck.level : 1);
+    return { xph: best.xph * luck, gph: best.gph * luck };
+  }
+
+  function setGear() {
+    const tiers = { melee: craftTier('smith'), range: craftTier('craft'), magic: craftTier('imbue') };
+    const slayLv = skills.slay ? skills.slay.level : 1;
+    const key = JSON.stringify([tiers, Math.floor(slayLv / 10), Math.floor((skills.brew ? skills.brew.level : 1) / 10)]);
+    if (key === gearKey) return null;
+    gearKey = key;
+    // own the best-tier pieces of each family (and plenty of matching ammo)
+    const bank = [];
+    for (const [fam, list] of Object.entries(byFam)) {
+      const t = tiers[fam];
+      for (const x of list) if (x.tier === t || (x.tier === t - 1 && !list.some(y => y.tier === t))) bank.push({ itemId: x.id, qty: m.items[x.id].ammoType ? 1e7 : 1 });
+    }
+    for (const b of player.bank || []) if (b && m.items[b.itemId] && (m.items[b.itemId].healHP)) bank.push({ itemId: b.itemId, qty: 1e6 });
+    p.bank = bank;
+    // potions: best tier per style your Brew level allows
+    const brew = skills.brew ? skills.brew.level : 1;
+    const act = {};
+    for (const r of finishing) {
+      if (!['melee', 'ranged', 'magic', 'defensive'].includes(r.style) || brew < (TIER_LEVELS[r.tier] || 1)) continue;
+      if (!act[r.style] || r.tier > act[r.style].tier) act[r.style] = { tier: r.tier, potionId: r.resultId };
+    }
+    p.activePotions = Object.fromEntries(Object.entries(act).map(([k, v]) => [k, [{ potionId: v.potionId }]]));
+    p.combatPotionUse = { combat: true };
+    // loadouts: one per family, best set against your strongest available monsters
+    const targets = availableMobs().slice(-6).map(e => ({ taskId: e.taskId, w: 1 }));
+    p.equipmentLoadouts = { melee_1: {}, range_1: {}, magic_1: {} };
+    const weightOf = s => (done(s) ? 0 : 1 / 1000);
+    const g = gp.plan(p, targets, weightOf, { hpCost: 1e-5, taskKills: 60 });
+    for (const [lid, b] of Object.entries(g.loadouts)) p.equipmentLoadouts[lid] = b.set;
+    return { tiers, potions: Object.fromEntries(Object.entries(act).map(([k, v]) => [k, v.tier])) };
+  }
+
+  function availableMobs() {
+    const slayLv = skills.slay ? skills.slay.level : 1;
+    return (m.encounters || []).filter(e => e.isSlay !== false && (e.slayRequired || 1) <= slayLv).sort((a, b) => (a.slayRequired || 1) - (b.slayRequired || 1));
+  }
+
+  // best fight to train a given style skill (or anything, if none given)
+  function combatFor(styleSkill) {
+    const fam = Object.keys(STYLE).find(f => STYLE[f].includes(styleSkill));
+    const lid = fam ? fam + '_1' : null;
+    let best = null;
+    const mobs = availableMobs().slice(-10);
+    for (const e of mobs) {
+      for (const l of lid ? [lid] : Object.keys(p.equipmentLoadouts)) {
+        for (const xpToggle of ['strength', 'accuracy']) {
+          const f = m.combat.fight(p, e.taskId, { loadoutId: l, xpToggle, usePotions: true });
+          if (!f || !f.safe || !isFinite(f.secPerKill)) continue;
+          const xp = f.xpPerKill;
+          const v = styleSkill ? (xp[styleSkill] || 0) : Object.entries(xp).reduce((a, [s, x]) => a + (done(s) ? 0 : x), 0);
+          const perH = 3600 / f.secPerKill;
+          if (!best || v * perH > best.score) best = { score: v * perH, perH, xp, taskId: e.taskId, enc: e };
+        }
+      }
+    }
+    return best;
+  }
+
+  function goldPerKill(enc) {
+    const tbl = (enc && enc.lootTable) || [];
+    const tot = tbl.reduce((a, e) => a + (e.weight || 0), 0);
+    const g = tbl.find(e => e.itemId === 'gold');
+    if (!g || !tot) return 0;
+    const q = Array.isArray(g.quantity) ? (g.quantity[0] + g.quantity[1]) / 2 : (g.quantity || 1);
+    return g.weight / tot * q;
+  }
+
+  function delveRate() {
+    let best = null;
+    if (!m.raids) return null;
+    for (const r of m.raids.runs(p)) {
+      if (!r.available || !r.safe) continue;
+      const xph = r.delveXp / (r.seconds / 3600);
+      if (!best || xph > best.xph) best = { xph, id: r.id, name: r.name, minutes: r.seconds / 60 };
+    }
+    return best;
+  }
+
+  // ---- run
+  const events = [];
+  const phases = [];
+  let t = 0, lastPhase = { t: 0, hours: {} };
+  const seen = new Set();
+  const note = (key, text) => { if (!seen.has(key)) { seen.add(key); events.push({ hour: Math.round(t), text }); } };
+  setLv();
+
+  while (t < maxHours) {
+    setLv();
+    const g = setGear();
+    if (g) {
+      for (const [fam, tier] of Object.entries(g.tiers)) note('gear:' + fam + ':' + tier, `Craft tier ${tier} ${fam} gear (Smith/Craft/Imbue level ${TIER_LEVELS[tier]})`);
+      for (const [style, tier] of Object.entries(g.potions)) note('pot:' + style + ':' + tier, `Use tier ${tier} ${style} potions (Brew ${TIER_LEVELS[tier]})`);
+    }
+    // per-track rates and hours left
+    const tracks = {};
+    for (const s of Object.keys(ad)) {
+      if (done(s) || COMBAT.includes(s)) continue;
+      const r = skillRate(s);
+      if (r.xph > 0) tracks[s] = { kind: 'skill', ...r, hours: (MAX - skills[s].xp) / r.xph };
+    }
+    // combat: one track per style skill + the parallel skills
+    const styleTr = {};
+    for (const s of ['strike', 'heft', 'sight', 'draw', 'focus', 'surge']) {
+      if (done(s)) continue;
+      const f = combatFor(s);
+      if (f && f.xp[s] > 0) styleTr[s] = { f, hours: (MAX - skills[s].xp) / (f.xp[s] * f.perH) };
+    }
+    const anyFight = combatFor(null);
+    const sideHours = ['life', 'spirit', 'dodge', 'defend', 'slay'].filter(s => !done(s)).map(s => {
+      const x = anyFight && anyFight.xp[s] ? anyFight.xp[s] * anyFight.perH : 0;
+      return x > 0 ? (MAX - skills[s].xp) / x : 0;
+    });
+    const styleSum = Object.values(styleTr).reduce((a, x) => a + x.hours, 0);
+    const combatHours = Math.max(styleSum, ...sideHours, 0);
+    if (combatHours > 0) tracks.combat = { kind: 'combat', hours: combatHours };
+    const dr = !done('delve') ? delveRate() : null;
+    if (dr) { tracks.delve = { kind: 'delve', xph: dr.xph, hours: (MAX - skills.delve.xp) / dr.xph }; note('raid:' + dr.id, `Start ${dr.name} runs (~${dr.minutes.toFixed(1)} min, ${Math.round(dr.xph)} Delve XP/h)`); }
+    if (skills.fortify && !done('fortify')) tracks.fortify = { kind: 'fortify', xph: fortifyRate, hours: (MAX - skills.fortify.xp) / fortifyRate };
+
+    const totalH = Object.values(tracks).reduce((a, x) => a + x.hours, 0);
+    const almsLeft = MAX - (skills.alms.xp || 0);
+    if (!totalH && almsLeft <= 0) break;
+
+    // play one segment
+    const dt = Math.min(seg, Math.max(1, totalH || seg));
+    let gold = 0;
+    for (const [k, tr] of Object.entries(tracks)) {
+      const h = totalH ? dt * tr.hours / totalH : 0;
+      lastPhase.hours[k] = (lastPhase.hours[k] || 0) + h;
+      if (tr.kind === 'skill') { addXp(k, tr.xph * h); gold += tr.gph * h; }
+      else if (tr.kind === 'delve' || tr.kind === 'fortify') addXp(k, tr.xph * h);
+      else if (tr.kind === 'combat') {
+        // split combat time over the style skills by hours left; side skills come along
+        const parts = Object.values(styleTr).length ? Object.entries(styleTr) : [[null, { f: anyFight, hours: 1 }]];
+        const sum = parts.reduce((a, [, x]) => a + x.hours, 0) || 1;
+        for (const [, x] of parts) {
+          if (!x.f) continue;
+          const hh = h * x.hours / sum, kills = x.f.perH * hh;
+          for (const [s, v] of Object.entries(x.f.xp)) addXp(s, v * kills);
+          gold += goldPerKill(x.f.enc) * kills;
+        }
+      }
+    }
+    // quests
+    if (stepsLeft > 0) {
+      const steps = Math.min(stepsLeft, questStepsPerHour * dt);
+      for (const [s, x] of Object.entries(qXp)) addXp(s, x * steps / stepsTotal);
+      stepsLeft -= steps;
+      if (stepsLeft <= 0) note('quests', 'All quests done');
+    }
+    // gold → Alms
+    if (gold > 0 && skills.alms) addXp('alms', gold * (1 + m.skilling.xpBonus(p, 'alms')));
+    t += dt;
+
+    setLv();
+    for (const s of allSkills) if (done(s)) note('99:' + s, `${s} 99`);
+    if (skills.alms) for (const l of ALMS_PERKS) if (lvOf(skills.alms.xp) >= l) note('alms:' + l, `Alms ${l} perk`);
+    if (skills.slay) for (const r of (m.raids && m.raids.list) || []) if (r.slayLevelRequired && skills.slay.level >= r.slayLevelRequired) note('raidopen:' + r.id, `${r.name} opens (Slay ${r.slayLevelRequired})`);
+    // phase summary every ~10% of the way (based on levels)
+    if (t - lastPhase.t >= (opts.phaseHours || 2000)) { phases.push(summ(lastPhase, t)); lastPhase = { t, hours: {} }; }
+
+    const left = allSkills.filter(s => !done(s) && s !== 'luck');
+    if (!left.length) break;
+    if (!totalH && almsLeft > 0) { // only Alms left: gold from the best gold skill
+      const r = skillRate('plunder');
+      if (!(r.gph > 0)) break;
+      const h = almsLeft / (r.gph * (1 + m.skilling.xpBonus(p, 'alms')));
+      lastPhase.hours.plunder = (lastPhase.hours.plunder || 0) + h;
+      addXp('alms', almsLeft); t += h; note('99:alms', 'alms 99 (Plunder for gold at the end)');
+      break;
+    }
+  }
+  phases.push(summ(lastPhase, t));
+  setLv();
+  return {
+    hours: Math.round(t), events, phases,
+    finalLevels: Object.fromEntries(allSkills.map(s => [s, skills[s].level])),
+    unfinished: allSkills.filter(s => !done(s)),
+    questsDone: stepsLeft <= 0,
+  };
+
+  function summ(ph, tEnd) {
+    const tot = Object.values(ph.hours).reduce((a, b) => a + b, 0) || 1;
+    const share = Object.entries(ph.hours).sort((a, b) => b[1] - a[1]).map(([k, h]) => [k, Math.round(100 * h / tot)]);
+    return { from: Math.round(ph.t), to: Math.round(tEnd), share, levels: Object.fromEntries(allSkills.map(s => [s, lvOf(skills[s].xp || 0)])) };
+  }
+}
