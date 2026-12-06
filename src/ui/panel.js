@@ -189,6 +189,12 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       h += '<div class="help">' + cr.map(c => '<b>' + nm(c.id) + '</b> from ' + c.materials.map(x => x.qty + '× ' + nm(x.itemId)).join(' + ') + ' — gains ' + c.gain.toFixed(1) + ' h' + (c.faster ? ' (' + (c.faster * 100).toFixed(1) + '% faster combat training)' : '') + ' vs materials ' + c.cost.toFixed(1) + ' h').join('<br>') + '</div>';
       h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? '' : 's'}</button></div>`;
     }
+    const xc = crafting && crafting.xpCrafts ? lazy('xpcraft', () => crafting.xpCrafts(m), 60000) : null;
+    if (xc && xc.length) {
+      const nm = id => esc((m.items[id] && m.items[id].name) || id);
+      h += '<div class="help"><b>Spare materials to craft for XP</b> (the XP is worth more than the materials; goal materials kept): ' + xc.map(c => c.count + '× ' + nm(c.id) + ' (' + fmt(c.xp) + ' ' + esc(c.skill) + ' XP)').join(', ') + '.</div>';
+      h += '<div class="btns"><button class="go crx-apply">Craft spares for XP</button></div>';
+    }
     const pp = supplies && supplies.potionPlan ? lazy('potions', () => supplies.potionPlan(m), 60000) : null;
     if (pp) {
       const sl = Object.values(pp.slots);
@@ -350,6 +356,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     on('.al-apply', () => { if (m) alms.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.pot-apply', () => { if (m) supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
+    on('.crx-apply', () => { if (m) crafting.applyXpCrafts(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.gear-apply', () => { if (m) gear.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });

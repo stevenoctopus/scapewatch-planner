@@ -59,7 +59,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
   planner.setCraftCost(id => (model ? crafting.craftCost(model, id) : 0));
   const talents = createTalentApp({ conn, cfg, levers, gear, status });
   const alms = createAlms({ conn, cfg, planner, knowledge, status });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, gear, questMgr, talents, alms, getModel, status });
   panel = createPanel({
     doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, getModel, peekModel: () => model, version: VERSION,
     telemetry,

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.22.0
+// @version      0.23.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3095,7 +3095,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, gear, questMgr, talents, alms, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false, lastPotions = 0;
     const note = (msg) => {
@@ -3133,6 +3133,10 @@
           if (k) note("Potions: " + k + " finish/drink action(s)");
           const x = await supplies.applyXpFinishes(m);
           if (x) note("Finished spare potions for Brew XP");
+          if (crafting && crafting.applyXpCrafts) {
+            const c = await crafting.applyXpCrafts(m);
+            if (c) note("Crafted spare materials for XP (" + c + " recipe" + (c === 1 ? "" : "s") + ")");
+          }
         }
         if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1e3 && !levers.isBusy()) {
           const sg = levers.suggest(m);
@@ -3933,7 +3937,91 @@
         costDepth--;
       }
     }
-    return { craftCost, advise, apply, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
+    function xpCrafts(m) {
+      if (!recipes) {
+        load().catch(() => {
+        });
+        return null;
+      }
+      const p = S.player;
+      const ctx = planner.valueContext(m);
+      if (!p || !ctx) return null;
+      const left = {};
+      const avail = (id) => id in left ? left[id] : left[id] = qty(p, id);
+      const gv = goalValues(m);
+      for (const [id, e] of Object.entries(gv.map || {})) left[id] = avail(id) - e.need;
+      for (const c of advise(m) || []) for (const x of c.materials) left[x.itemId] = avail(x.itemId) - (x.qty || 1);
+      const cands = [];
+      for (const [id, r] of Object.entries(recipes)) {
+        const it = m.items[id];
+        const sk = r.skill;
+        if (!it || !(r.xpPerCraft > 0) || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !sk) continue;
+        if ((p.skills[sk] && p.skills[sk].level || 1) >= 99 || !ctx.rates[sk]) continue;
+        if (!levelOk(p, r, it, id)) continue;
+        if (r.materials.some((x) => {
+          const mi = m.items[x.itemId];
+          return !mi || mi.slot || /_gem$/.test(x.itemId);
+        })) continue;
+        let cost = 0;
+        for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.value(x.itemId) || 0);
+        const units = r.materials.reduce((a, x) => a + (x.qty || 1), 0);
+        const ammo = (it.batchSize || 1) > 1 || it.slot === "ammo";
+        const outVal = ammo ? (it.batchSize || 1) * (ctx.econ.baseValue(id) || 0) : 0;
+        const gain = r.xpPerCraft / ctx.rates[sk] + outVal;
+        if (gain <= cost) continue;
+        cands.push({ id, r, sk, ammo, gain, cost, per: (gain - cost) / units });
+      }
+      cands.sort((a, b) => b.ammo - a.ammo || b.per - a.per || b.r.xpPerCraft - a.r.xpPerCraft);
+      const out = [];
+      for (const c of cands) {
+        const n = Math.min(1e3, ...c.r.materials.map((x) => Math.floor(avail(x.itemId) / (x.qty || 1))));
+        if (!(n > 0)) continue;
+        for (const x of c.r.materials) left[x.itemId] -= n * (x.qty || 1);
+        out.push({ id: c.id, name: m.items[c.id].name || c.id, skill: c.sk, count: n, xp: n * c.r.xpPerCraft, materials: c.r.materials, net: n * (c.gain - c.cost) });
+      }
+      return out;
+    }
+    async function applyXpCrafts(m) {
+      let n = 0;
+      for (const c of xpCrafts(m) || []) {
+        if (!c.materials.every((x) => qty(S.player, x.itemId) >= c.count * (x.qty || 1))) continue;
+        await pace();
+        status("Crafting " + c.count + "\xD7 " + c.name + " for " + c.skill + " XP\u2026");
+        let reply = null;
+        const off = conn.onMessage((type, d) => {
+          if (type === "craft_result" || type === "craft_rejected") reply = { type, d };
+        });
+        conn.send("craft_equipment", { itemId: c.id, quantity: c.count, skill: c.skill });
+        try {
+          await conn.waitFor(() => reply, 15e3, "The game did not answer the craft.");
+        } catch (e) {
+          break;
+        } finally {
+          if (typeof off === "function") off();
+        }
+        if (reply.type === "craft_rejected") {
+          status("The game refused to craft " + c.name + ": " + (reply.d && reply.d.reason || "no reason given") + ".", true);
+          break;
+        }
+        if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+          const bank = S.player.bank || (S.player.bank = []);
+          for (const x of c.materials) {
+            const b = bank.find((e) => e && e.itemId === x.itemId);
+            if (b) b.qty = Math.max(0, (b.qty || 0) - c.count * (x.qty || 1));
+          }
+          const made = c.count * (m.items[c.id] && m.items[c.id].batchSize || 1);
+          const have = bank.find((e) => e && e.itemId === c.id);
+          if (have) have.qty = (have.qty || 0) + made;
+          else bank.push({ itemId: c.id, qty: made });
+        }
+        memo.key = null;
+        goalMemo.key = null;
+        n++;
+        await sleep(800);
+      }
+      return n;
+    }
+    return { craftCost, advise, apply, xpCrafts, applyXpCrafts, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
     }), null) };
   }
 
@@ -4495,6 +4583,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         h += '<div class="help">' + cr.map((c) => "<b>" + nm(c.id) + "</b> from " + c.materials.map((x) => x.qty + "\xD7 " + nm(x.itemId)).join(" + ") + " \u2014 gains " + c.gain.toFixed(1) + " h" + (c.faster ? " (" + (c.faster * 100).toFixed(1) + "% faster combat training)" : "") + " vs materials " + c.cost.toFixed(1) + " h").join("<br>") + "</div>";
         h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? "" : "s"}</button></div>`;
       }
+      const xc = crafting && crafting.xpCrafts ? lazy("xpcraft", () => crafting.xpCrafts(m), 6e4) : null;
+      if (xc && xc.length) {
+        const nm = (id) => esc(m.items[id] && m.items[id].name || id);
+        h += '<div class="help"><b>Spare materials to craft for XP</b> (the XP is worth more than the materials; goal materials kept): ' + xc.map((c) => c.count + "\xD7 " + nm(c.id) + " (" + fmt(c.xp) + " " + esc(c.skill) + " XP)").join(", ") + ".</div>";
+        h += '<div class="btns"><button class="go crx-apply">Craft spares for XP</button></div>';
+      }
       const pp = supplies && supplies.potionPlan ? lazy("potions", () => supplies.potionPlan(m), 6e4) : null;
       if (pp) {
         const sl = Object.values(pp.slots);
@@ -4693,6 +4787,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       });
       on(".ta-apply", () => {
         if (m) talents.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
+      });
+      on(".crx-apply", () => {
+        if (m) crafting.applyXpCrafts(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".cr-apply", () => {
         if (m) crafting.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
@@ -5020,7 +5117,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.22.0" : "dev";
+  var VERSION = true ? "0.23.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -5060,7 +5157,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     planner.setCraftCost((id) => model ? crafting.craftCost(model, id) : 0);
     const talents = createTalentApp({ conn, cfg, levers, gear, status });
     const alms = createAlms({ conn, cfg, planner, knowledge, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, gear, questMgr, talents, alms, getModel, status });
     panel = createPanel({
       doc,
       win,

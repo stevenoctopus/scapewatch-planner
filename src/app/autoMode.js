@@ -1,7 +1,7 @@
 // Overnight mode: re-plans the queue whenever it changes (new row, task finished) and keeps skill points on plan.
 // Everything goes through the same paced Run as the button; a short log is kept for when you come back.
 
-export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear, questMgr, talents, alms, getModel, status }) {
+export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, gear, questMgr, talents, alms, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false, lastPotions = 0;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
@@ -31,6 +31,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear
         if (k) note('Potions: ' + k + ' finish/drink action(s)');
         const x = await supplies.applyXpFinishes(m);
         if (x) note('Finished spare potions for Brew XP');
+        if (crafting && crafting.applyXpCrafts) { const c = await crafting.applyXpCrafts(m); if (c) note('Crafted spare materials for XP (' + c + ' recipe' + (c === 1 ? '' : 's') + ')'); }
       }
       if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1000 && !levers.isBusy()) {
         const sg = levers.suggest(m);

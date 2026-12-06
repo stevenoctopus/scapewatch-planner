@@ -220,5 +220,76 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, status }
     try { return r.materials.reduce((a, x) => a + (x.qty || 1) * (ctx.econ.baseValue(x.itemId) || 0), 0) / ((it && it.batchSize) || 1); } finally { costDepth--; }
   }
 
-  return { craftCost, advise, apply, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
+  /**
+   * Crafting for XP: every Smith/Craft/Imbue recipe pays XP per craft (about 2 XP per bar or strip). Spare materials
+   * are crafted when that XP is worth more than the materials (valued with goals, so bars a gear goal needs stay
+   * expensive). Materials that gear goals or the one-off crafts above still need are kept back. Ammo recipes come
+   * first, since the arrows are also used; the rest becomes spare gear in the bank (the game has no bank limit).
+   */
+  function xpCrafts(m) {
+    if (!recipes) { load().catch(() => {}); return null; }
+    const p = S.player;
+    const ctx = planner.valueContext(m);
+    if (!p || !ctx) return null;
+    const left = {};
+    const avail = id => (id in left ? left[id] : (left[id] = qty(p, id)));
+    // keep back what goals and the one-off crafts need
+    const gv = goalValues(m);
+    for (const [id, e] of Object.entries(gv.map || {})) left[id] = avail(id) - e.need;
+    for (const c of advise(m) || []) for (const x of c.materials) left[x.itemId] = avail(x.itemId) - (x.qty || 1);
+    const cands = [];
+    for (const [id, r] of Object.entries(recipes)) {
+      const it = m.items[id];
+      const sk = r.skill;
+      if (!it || !(r.xpPerCraft > 0) || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !sk) continue;
+      if (((p.skills[sk] && p.skills[sk].level) || 1) >= 99 || !ctx.rates[sk]) continue;
+      if (!levelOk(p, r, it, id)) continue;
+      if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) continue; // never use up gear or gems
+      let cost = 0;
+      for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.value(x.itemId) || 0);
+      const units = r.materials.reduce((a, x) => a + (x.qty || 1), 0);
+      const ammo = (it.batchSize || 1) > 1 || it.slot === 'ammo';
+      const outVal = ammo ? (it.batchSize || 1) * (ctx.econ.baseValue(id) || 0) : 0;
+      const gain = r.xpPerCraft / ctx.rates[sk] + outVal;
+      if (gain <= cost) continue;
+      cands.push({ id, r, sk, ammo, gain, cost, per: (gain - cost) / units });
+    }
+    // ammo first, then best net value per material; bigger items first among equals (fewer crafts)
+    cands.sort((a, b) => (b.ammo - a.ammo) || (b.per - a.per) || (b.r.xpPerCraft - a.r.xpPerCraft));
+    const out = [];
+    for (const c of cands) {
+      const n = Math.min(1000, ...c.r.materials.map(x => Math.floor(avail(x.itemId) / (x.qty || 1))));
+      if (!(n > 0)) continue;
+      for (const x of c.r.materials) left[x.itemId] -= n * (x.qty || 1);
+      out.push({ id: c.id, name: m.items[c.id].name || c.id, skill: c.sk, count: n, xp: n * c.r.xpPerCraft, materials: c.r.materials, net: n * (c.gain - c.cost) });
+    }
+    return out;
+  }
+
+  async function applyXpCrafts(m) {
+    let n = 0;
+    for (const c of xpCrafts(m) || []) {
+      if (!c.materials.every(x => qty(S.player, x.itemId) >= c.count * (x.qty || 1))) continue;
+      await pace();
+      status('Crafting ' + c.count + '× ' + c.name + ' for ' + c.skill + ' XP…');
+      let reply = null;
+      const off = conn.onMessage((type, d) => { if (type === 'craft_result' || type === 'craft_rejected') reply = { type, d }; });
+      conn.send('craft_equipment', { itemId: c.id, quantity: c.count, skill: c.skill });
+      try { await conn.waitFor(() => reply, 15000, 'The game did not answer the craft.'); } catch (e) { break; } finally { if (typeof off === 'function') off(); }
+      if (reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); break; }
+      if (!(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+        const bank = S.player.bank || (S.player.bank = []);
+        for (const x of c.materials) { const b = bank.find(e => e && e.itemId === x.itemId); if (b) b.qty = Math.max(0, (b.qty || 0) - c.count * (x.qty || 1)); }
+        const made = c.count * ((m.items[c.id] && m.items[c.id].batchSize) || 1);
+        const have = bank.find(e => e && e.itemId === c.id);
+        if (have) have.qty = (have.qty || 0) + made; else bank.push({ itemId: c.id, qty: made });
+      }
+      memo.key = null; goalMemo.key = null;
+      n++;
+      await sleep(800);
+    }
+    return n;
+  }
+
+  return { craftCost, advise, apply, xpCrafts, applyXpCrafts, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
 }
