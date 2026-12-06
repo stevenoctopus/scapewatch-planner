@@ -281,6 +281,33 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       if (knowledge && isFinite(r.bestRate)) knowledge.noteRow(r.sig, r.bestRate);
       if (knowledge && knowledge.noteOption) r.opts.forEach((o, i) => { const k2 = o.opt && o.opt.kind; if (k2 === 'skill' || k2 === 'slay') knowledge.noteOption(r.sig + ':' + i, k2, rate(o)); });
     }
+    // Food across the whole queue, in order: each slay task eats from the same stock (you start each task at full
+    // HP). A slay option that would run out of food after the earlier slay tasks already picked is marked unsafe too.
+    try {
+      const p = c.p;
+      let budget = m.combat.foods(p).reduce((a, f) => a + f.qty * f.heal, 0);
+      const need = o => {
+        const t = (o && o.opt && o.opt.task) || {};
+        const f = m.combat.bestFight(p, t.taskId);
+        if (!f) return 0;
+        const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+        return Math.max(0, f.dmgPerKill * kills - f.playerHP * 0.9);
+      };
+      const cur = S.currentTask;
+      if (cur && cur.kind === 'slay' && cur.task) budget -= need({ opt: cur });
+      for (const r of rows) {
+        for (const o of r.opts) {
+          if (!o.opt || o.opt.kind !== 'slay' || !o.value || o.value.unsafe) continue;
+          const n = need(o);
+          if (n > budget) {
+            o.value = { hours: -50, spend: 0, unsafe: true, noFood: true, parts: [{ label: 'Not enough food after the slay tasks before it (needs ~' + Math.round(n) + ' HP of healing, ' + Math.round(budget) + ' left)', hours: -50 }] };
+            o.extra = o.value.hours * -perHour;
+          }
+        }
+        const sel = r.opts.find(o => o.selected);
+        if (sel && sel.opt && sel.opt.kind === 'slay' && sel.value && !sel.value.unsafe) budget -= need(sel);
+      }
+    } catch (e) { /* food check is a refinement */ }
     return { speed: c.speed / (1 - vigorBack), vigorBack };
   }
 
