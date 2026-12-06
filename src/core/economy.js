@@ -84,7 +84,9 @@ export function createEconomy({ items, skilling }) {
         if (xp >= 50e6) continue;
         if (r < worst) worst = r;
       }
-      return isFinite(worst) ? it.xpFlat / worst : 0;
+      // skill lamps give xpMultiplier × the chosen skill's level, so they're saved for a high level (~95)
+      const xp = it.xpFlat || (it.xpMultiplier ? it.xpMultiplier * 95 + (it.allSkillBonus || 0) * 95 * 10 : 0);
+      return isFinite(worst) ? xp / worst : 0;
     }
 
     // Unlocks: XP tools/lanterns/medallions/compasses give a known % XP bonus for the rest of the way, so they are
@@ -138,7 +140,7 @@ export function createEconomy({ items, skilling }) {
       const it = items[itemId];
       const goldH = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
       if (itemId === 'gold') v = goldH;
-      else if (it && it.xpFlat) v = lampValue(itemId, it);
+      else if (it && (it.xpFlat || it.xpMultiplier)) v = lampValue(itemId, it);
       else if (GEM_XP[itemId]) v = lampValue(itemId + '_combat', { xpFlat: GEM_XP[itemId] });
       else {
         v = useValue(itemId);

@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.29.1
+// Scapewatch Planner whole-game simulation v0.30.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1363,11 +1363,12 @@
         let worst = Infinity;
         for (const [sk, r] of Object.entries(ctx.rates || {})) {
           if (!r || COMBAT2.includes(sk) !== combat || sk === "alms") continue;
-          const xp = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
-          if (xp >= 5e7) continue;
+          const xp2 = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
+          if (xp2 >= 5e7) continue;
           if (r < worst) worst = r;
         }
-        return isFinite(worst) ? it.xpFlat / worst : 0;
+        const xp = it.xpFlat || (it.xpMultiplier ? it.xpMultiplier * 95 + (it.allSkillBonus || 0) * 95 * 10 : 0);
+        return isFinite(worst) ? xp / worst : 0;
       }
       const TOOL = [5e-3, 0.01, 0.015, 0.02, 0.025], CTOOL = [0.01, 0.02, 0.03, 0.04, 0.05], MEDAL = [25e-4, 5e-3, 75e-4, 0.01, 0.0125];
       const COMBAT_SKILLS2 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
@@ -1411,7 +1412,7 @@
         const it = items[itemId];
         const goldH = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
         if (itemId === "gold") v = goldH;
-        else if (it && it.xpFlat) v = lampValue(itemId, it);
+        else if (it && (it.xpFlat || it.xpMultiplier)) v = lampValue(itemId, it);
         else if (GEM_XP[itemId]) v = lampValue(itemId + "_combat", { xpFlat: GEM_XP[itemId] });
         else {
           v = useValue(itemId);

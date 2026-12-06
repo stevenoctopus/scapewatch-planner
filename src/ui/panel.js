@@ -225,7 +225,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Re-plan the queue automatically when it changes</label>
       <label class="blk"><input type="checkbox" data-auto="autoAlms" ${cfg.autoAlms ? 'checked' : ''}>Donate spare gold to Alms and claim Alms Path rewards</label>
-      <label class="blk"><input type="checkbox" data-auto="autoRewards" ${cfg.autoRewards !== false ? 'checked' : ''}>Claim the 12-hour Thank You reward and open treasure chests</label>
+      <label class="blk"><input type="checkbox" data-auto="autoRewards" ${cfg.autoRewards !== false ? 'checked' : ''}>Claim the 12-hour Thank You reward, open treasure chests, consume teleport crystals and use XP lamps (skill lamps wait for level 90+)</label>
       <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? 'checked' : ''}>Claim finished quests and start the best new ones</label>
       <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? 'checked' : ''}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
     const lg = auto ? auto.log() : [];

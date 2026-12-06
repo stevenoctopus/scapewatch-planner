@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.29.1
+// @version      0.30.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1640,11 +1640,12 @@
         let worst = Infinity;
         for (const [sk, r] of Object.entries(ctx.rates || {})) {
           if (!r || COMBAT.includes(sk) !== combat || sk === "alms") continue;
-          const xp = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
-          if (xp >= 5e7) continue;
+          const xp2 = ctx.p.skills && ctx.p.skills[sk] && ctx.p.skills[sk].xp;
+          if (xp2 >= 5e7) continue;
           if (r < worst) worst = r;
         }
-        return isFinite(worst) ? it.xpFlat / worst : 0;
+        const xp = it.xpFlat || (it.xpMultiplier ? it.xpMultiplier * 95 + (it.allSkillBonus || 0) * 95 * 10 : 0);
+        return isFinite(worst) ? xp / worst : 0;
       }
       const TOOL = [5e-3, 0.01, 0.015, 0.02, 0.025], CTOOL = [0.01, 0.02, 0.03, 0.04, 0.05], MEDAL = [25e-4, 5e-3, 75e-4, 0.01, 0.0125];
       const COMBAT_SKILLS2 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend"];
@@ -1688,7 +1689,7 @@
         const it = items[itemId];
         const goldH = ctx.almsDone || !ctx.goldPerHour ? 0 : 1 / ctx.goldPerHour;
         if (itemId === "gold") v = goldH;
-        else if (it && it.xpFlat) v = lampValue(itemId, it);
+        else if (it && (it.xpFlat || it.xpMultiplier)) v = lampValue(itemId, it);
         else if (GEM_XP[itemId]) v = lampValue(itemId + "_combat", { xpFlat: GEM_XP[itemId] });
         else {
           v = useValue(itemId);
@@ -3153,7 +3154,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, gear, questMgr, talents, alms, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, gear, questMgr, talents, alms, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false, lastPotions = 0;
     const note = (msg) => {
@@ -3184,6 +3185,10 @@
         if (cfg.autoRewards !== false && rewards && !planner.isRunning()) {
           const n = await rewards.apply();
           if (n) note("Free rewards: Thank You reward / treasure chests (" + n + ")");
+        }
+        if (cfg.autoRewards !== false && consumables && !planner.isRunning()) {
+          const n = await consumables.apply(m);
+          if (n) note("Consumables: teleport crystals / XP lamps (" + n + ")");
         }
         if (cfg.autoAlms && alms && !planner.isRunning()) {
           const n = await alms.apply(m);
@@ -4328,6 +4333,69 @@
     return { status: status_, apply };
   }
 
+  // src/app/consumables.js
+  var COMBAT_LAMP_SKILLS = ["strike", "heft", "sight", "draw", "focus", "surge"];
+  function createConsumables({ conn, cfg, planner, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    const bankOf = (p) => (p.bank || []).filter((b) => b && (b.qty || 0) > 0);
+    function plan(m) {
+      const p = S.player;
+      if (!p) return [];
+      const ctx = planner.valueContext(m);
+      const lvl = (s) => p.skills[s] && p.skills[s].level || 1;
+      const left = (s) => Math.max(0, 5e7 - (p.skills[s] && p.skills[s].xp || 0));
+      const hl = ctx && ctx.o.hoursLeft || {};
+      const out = [];
+      for (const b of bankOf(p)) {
+        const it = m.items[b.itemId];
+        if (!it || it.type !== "consumable") continue;
+        if (it.consumableType === "teleport") out.push({ kind: "crystal", id: b.itemId, qty: b.qty, text: "Consume " + b.qty + "\xD7 " + (it.name || b.itemId) + " (+" + b.qty * (it.chargesPerUse || 5) + " teleport charges)" });
+        if (it.consumableType === "combat_lamp") {
+          const sk = COMBAT_LAMP_SKILLS.filter((s) => left(s) >= (it.xpFlat || 0)).sort((a, c) => (hl[c] || 0) - (hl[a] || 0))[0];
+          if (sk) out.push({ kind: "lamp", id: b.itemId, skill: sk, qty: b.qty, text: "Use " + b.qty + "\xD7 " + (it.name || b.itemId) + " on " + sk });
+        }
+        if (it.consumableType === "lamp" && ctx) {
+          let best = null;
+          for (const [sk, r] of Object.entries(ctx.rates || {})) {
+            if (!r || sk === "alms" || !p.skills[sk] || lvl(sk) < (cfg.lampLevel || 90)) continue;
+            const xp = (it.xpMultiplier || 0) * lvl(sk);
+            if (xp > left(sk)) continue;
+            const h = xp / r;
+            if (!best || h > best.h) best = { sk, h };
+          }
+          if (best) out.push({ kind: "lamp", id: b.itemId, skill: best.sk, qty: 1, text: "Use " + (it.name || b.itemId) + " on " + best.sk + " (level " + lvl(best.sk) + ")" });
+        }
+      }
+      return out;
+    }
+    async function apply(m) {
+      let n = 0;
+      for (const x of plan(m)) {
+        await pace();
+        status(x.text + "\u2026");
+        let got = null;
+        const want = x.kind === "crystal" ? ["crystal_result"] : ["lamp_result", "lamp_rejected"];
+        const off = conn.onMessage((type) => {
+          if (want.includes(type)) got = type;
+        });
+        if (x.kind === "crystal") conn.send("use_teleport_crystal", x.qty > 1 ? { crystalId: x.id, quantity: x.qty } : { crystalId: x.id });
+        else conn.send("use_lamp", { lampId: x.id, skillId: x.skill, quantity: x.qty });
+        try {
+          await conn.waitFor(() => got, 8e3, "no answer");
+        } catch (e) {
+        } finally {
+          if (typeof off === "function") off();
+        }
+        if (got && got !== "lamp_rejected") n++;
+        await sleep(1200);
+      }
+      return n;
+    }
+    return { plan, apply };
+  }
+
   // src/core/talents.js
   var REFUND_CREDITS = 3;
   function planTree({ tree, allocated = [], level = 1, nodeValue, creditHours = 0 }) {
@@ -4925,7 +4993,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? "checked" : ""}>Re-plan the queue automatically when it changes</label>
       <label class="blk"><input type="checkbox" data-auto="autoAlms" ${cfg.autoAlms ? "checked" : ""}>Donate spare gold to Alms and claim Alms Path rewards</label>
-      <label class="blk"><input type="checkbox" data-auto="autoRewards" ${cfg.autoRewards !== false ? "checked" : ""}>Claim the 12-hour Thank You reward and open treasure chests</label>
+      <label class="blk"><input type="checkbox" data-auto="autoRewards" ${cfg.autoRewards !== false ? "checked" : ""}>Claim the 12-hour Thank You reward, open treasure chests, consume teleport crystals and use XP lamps (skill lamps wait for level 90+)</label>
       <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? "checked" : ""}>Claim finished quests and start the best new ones</label>
       <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? "checked" : ""}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
       const lg = auto ? auto.log() : [];
@@ -5435,7 +5503,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.29.1" : "dev";
+  var VERSION = true ? "0.30.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -5476,7 +5544,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const talents = createTalentApp({ conn, cfg, levers, gear, status });
     const alms = createAlms({ conn, cfg, planner, knowledge, status });
     const rewards = createRewards({ conn, cfg, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, gear, questMgr, talents, alms, getModel, status });
+    const consumables = createConsumables({ conn, cfg, planner, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, gear, questMgr, talents, alms, getModel, status });
     panel = createPanel({
       doc,
       win,
