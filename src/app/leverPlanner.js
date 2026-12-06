@@ -18,7 +18,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     return id => {
       if (travelCache.has(id)) return travelCache.get(id);
       let s = 0, n = 0;
-      for (const o of sample) { if (o === id) continue; const d = m.dist(id, o); if (isFinite(d)) { s += d; n++; } }
+      for (const o of sample) { if (o === id) continue; const d = (m.travel || m.dist)(id, o); if (isFinite(d)) { s += d; n++; } }
       const v = n ? s / n : 0;
       travelCache.set(id, v);
       return v;

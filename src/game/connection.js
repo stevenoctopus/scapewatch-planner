@@ -73,6 +73,8 @@ export function createConnection(win) {
         if (d.bank) state.player.bank = d.bank;
         if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
         break;
+      case 'crystal_result':
+      case 'combat_potion_expired':
       case 'drink_result':
       case 'potion_expired':
         if (d.activePotions) state.player.activePotions = d.activePotions;
@@ -86,6 +88,21 @@ export function createConnection(win) {
         if (d.bank) state.player.bank = d.bank;
         if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
         if (d.inventory) state.player.inventory = d.inventory;
+        break;
+      case 'barter_panel_update':
+      case 'barter_result':
+        if (d.barterPanel) state.player.barterPanel = d.barterPanel;
+        else if (d.slots) state.player.barterPanel = d;
+        if (d.bank) state.player.bank = d.bank;
+        if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+        if (d.barterRerollCredits !== undefined) state.player.barterRerollCredits = d.barterRerollCredits;
+        break;
+      case 'credit_update':
+        if (d.rerollCredits !== undefined) state.player.rerollCredits = d.rerollCredits;
+        if (d.barterRerollCredits !== undefined) state.player.barterRerollCredits = d.barterRerollCredits;
+        break;
+      case 'unlocks_update':
+        if (d.unlocks) state.player.unlocks = d.unlocks;
         break;
       case 'collection_unlocked':
         if (d.count !== undefined) state.player.collectionsCount = d.count;

@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.33.0
+// Scapewatch Planner whole-game simulation v0.34.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -44,7 +44,42 @@
       const n = nodesById[nodeId];
       return n && n.nearestBankId && n.nearestBankId !== nodeId ? n.nearestBankId : null;
     }
-    return { nodesById, waypoints, dist, nearestBank };
+    const TELE_THRESHOLD = { 1: 15e3, 2: 12e3, 3: 1e4 };
+    let teleTier = 0;
+    const banks = nodesList.filter((n) => n.type === "bank").map((n) => n.id);
+    const avgFromBanks = /* @__PURE__ */ new Map();
+    function bankToNode(b) {
+      const n = nodesById[b];
+      if (!n) return 0;
+      return n.type === "bank" ? 0 : n.nearestBankDistance != null ? n.nearestBankDistance : dist(n.nearestBankId, b);
+    }
+    function randomBankTo(b) {
+      if (avgFromBanks.has(b)) return avgFromBanks.get(b);
+      let s = 0;
+      for (const k of banks) s += dist(k, b);
+      const v = banks.length ? s / banks.length : 0;
+      avgFromBanks.set(b, v);
+      return v;
+    }
+    function travel(a, b) {
+      const d = dist(a, b);
+      if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
+      if (teleTier === 3) return 0;
+      if (teleTier === 2) return Math.min(d, bankToNode(b));
+      return Math.min(d, randomBankTo(b));
+    }
+    function setTeleport(list) {
+      teleTier = 0;
+      const tierOf = { faulty_crystal: 1, stable_crystal: 2, perfect_crystal: 3 };
+      for (const x of [].concat(list || [])) {
+        if (!x) continue;
+        const t = x.tier || tierOf[x.potionId] || tierOf[x.crystalId] || 0;
+        const left = x.charges != null ? x.charges : x.attacksRemaining != null ? x.attacksRemaining : 1;
+        if (left > 0) teleTier = Math.max(teleTier, t);
+      }
+      return teleTier;
+    }
+    return { nodesById, waypoints, dist, nearestBank, travel, setTeleport, teleportTier: () => teleTier };
   }
 
   // src/core/tasks.js
@@ -1596,8 +1631,8 @@
       items: items || {},
       encounters: encounters || [],
       quests: quests || [],
-      optimize: (start, slots, currentPick) => optimize(geo2.dist, start, slots, currentPick),
-      routeCost: (start, slots, order, pick) => routeCost(geo2.dist, start, slots, order, pick)
+      optimize: (start, slots, currentPick) => optimize(geo2.travel, start, slots, currentPick),
+      routeCost: (start, slots, order, pick) => routeCost(geo2.travel, start, slots, order, pick)
     };
   }
   async function loadModel(fetchJson) {

@@ -47,5 +47,45 @@ export function createGeo(nodesList, pathsData) {
     return n && n.nearestBankId && n.nearestBankId !== nodeId ? n.nearestBankId : null;
   }
 
-  return { nodesById, waypoints, dist, nearestBank };
+  // Teleport charges (from crystals) fire on their own when the next task is far: T1 over 15,000 px → a random bank,
+  // T2 over 12,000 → the destination's nearest bank, T3 over 10,000 → the destination. Highest tier first.
+  const TELE_THRESHOLD = { 1: 15000, 2: 12000, 3: 10000 };
+  let teleTier = 0;
+  const banks = nodesList.filter(n => n.type === 'bank').map(n => n.id);
+  const avgFromBanks = new Map();
+  function bankToNode(b) {
+    const n = nodesById[b];
+    if (!n) return 0;
+    return n.type === 'bank' ? 0 : (n.nearestBankDistance != null ? n.nearestBankDistance : dist(n.nearestBankId, b));
+  }
+  function randomBankTo(b) {
+    if (avgFromBanks.has(b)) return avgFromBanks.get(b);
+    let s = 0;
+    for (const k of banks) s += dist(k, b);
+    const v = banks.length ? s / banks.length : 0;
+    avgFromBanks.set(b, v);
+    return v;
+  }
+  /** Travel cost in walking pixels, with a teleport where you have charges. */
+  function travel(a, b) {
+    const d = dist(a, b);
+    if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
+    if (teleTier === 3) return 0;
+    if (teleTier === 2) return Math.min(d, bankToNode(b));
+    return Math.min(d, randomBankTo(b));
+  }
+  /** activePotions.teleport from the game: the highest tier with charges left counts. */
+  function setTeleport(list) {
+    teleTier = 0;
+    const tierOf = { faulty_crystal: 1, stable_crystal: 2, perfect_crystal: 3 };
+    for (const x of [].concat(list || [])) {
+      if (!x) continue;
+      const t = x.tier || tierOf[x.potionId] || tierOf[x.crystalId] || 0;
+      const left = x.charges != null ? x.charges : x.attacksRemaining != null ? x.attacksRemaining : 1;
+      if (left > 0) teleTier = Math.max(teleTier, t);
+    }
+    return teleTier;
+  }
+
+  return { nodesById, waypoints, dist, nearestBank, travel, setTeleport, teleportTier: () => teleTier };
 }

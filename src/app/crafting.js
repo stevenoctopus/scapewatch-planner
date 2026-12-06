@@ -428,5 +428,52 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     return n;
   }
 
-  return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
+  /**
+   * Scrapping gem upgrades: destroys an upgraded weapon and gives back the gems used on it, for gold (100 / 250 / 500 /
+   * 1,000 / 5,000 by how many gem tiers it has). Worth it for an upgrade you've outgrown (not equipped, and you own a
+   * better weapon for that slot) when the gems are worth more than the gold.
+   */
+  const GEM_ORDER = ['feeble_gem', 'dire_gem', 'savage_gem', 'fell_gem', 'ancient_gem'];
+  const SCRAP_COST = [0, 100, 250, 500, 1000, 5000];
+  function scrapPlan(m) {
+    if (!recipes) return [];
+    const p = S.player;
+    const ctx = planner.valueContext(m);
+    if (!p || !ctx) return [];
+    const equipped = new Set([].concat(...Object.values(p.equipmentLoadouts || {}).map(lo => Object.values(lo || {})), p.raidLoadout ? Object.values(p.raidLoadout) : []));
+    const statSum = it => ['stabAttack', 'slashAttack', 'crushAttack', 'rangeAttack', 'magicAttack', 'meleeStrength', 'rangeStrength', 'magicStrength'].reduce((a, k) => a + (it[k] || 0), 0);
+    const out = [];
+    for (const b of p.bank || []) {
+      if (!b || !(b.qty > 0) || equipped.has(b.itemId)) continue;
+      const r = recipes[b.itemId], it = m.items[b.itemId];
+      if (!r || !it || !it.slot || !isUpgrade(m, r)) continue;
+      const gems = (r.materials || []).filter(x => GEM_ORDER.includes(x.itemId));
+      if (!gems.length) continue;
+      // a better weapon for this slot is owned (bank or equipped)?
+      const mine = statSum(it);
+      const better = [].concat(p.bank || [], [...equipped].map(id => ({ itemId: id, qty: 1 }))).some(x => x && x.itemId !== b.itemId && m.items[x.itemId] && m.items[x.itemId].slot === it.slot && statSum(m.items[x.itemId]) > mine * 1.15);
+      if (!better) continue;
+      const tiers = gems.length;
+      const gold = SCRAP_COST[Math.min(SCRAP_COST.length - 1, tiers)];
+      const gain = gems.reduce((a, x) => a + (x.qty || 1) * (ctx.econ.value(x.itemId) || 0), 0);
+      const cost = gold * (ctx.econ.value('gold') || 0) + (ctx.econ.baseValue(b.itemId) || 0);
+      if (gain > cost && qty(p, 'gold') >= gold) out.push({ id: b.itemId, name: it.name || b.itemId, gold, gems: gems.map(x => x.itemId), gain, cost });
+    }
+    return out.sort((a, c) => (c.gain - c.cost) - (a.gain - a.cost));
+  }
+  async function applyScrap(m) {
+    let n = 0;
+    for (const x of scrapPlan(m)) {
+      await pace(); status('Scrapping ' + x.name + ' for its gems (' + x.gold + ' gold)…');
+      let got = null;
+      const off = conn.onMessage(type => { if (type === 'scrap_gems_result' || type === 'scrap_gems_failed') got = type; });
+      conn.send('scrap_gems', { itemId: x.id });
+      try { await conn.waitFor(() => got, 8000, 'no answer'); } catch (e) { /* move on */ } finally { if (typeof off === 'function') off(); }
+      if (got === 'scrap_gems_result') n++; else break;
+      await sleep(1200);
+    }
+    return n;
+  }
+
+  return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
 }

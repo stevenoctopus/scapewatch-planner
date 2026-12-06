@@ -31,8 +31,8 @@ export function createModel({ nodes, paths, encounters, mobTypes, quests, items,
     items: items || {},
     encounters: encounters || [],
     quests: quests || [],
-    optimize: (start, slots, currentPick) => optimize(geo.dist, start, slots, currentPick),
-    routeCost: (start, slots, order, pick) => routeCost(geo.dist, start, slots, order, pick),
+    optimize: (start, slots, currentPick) => optimize(geo.travel, start, slots, currentPick),
+    routeCost: (start, slots, order, pick) => routeCost(geo.travel, start, slots, order, pick),
   };
 }
 

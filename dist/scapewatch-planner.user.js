@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.33.0
+// @version      0.34.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -166,6 +166,8 @@
           if (d.bank) state.player.bank = d.bank;
           if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
           break;
+        case "crystal_result":
+        case "combat_potion_expired":
         case "drink_result":
         case "potion_expired":
           if (d.activePotions) state.player.activePotions = d.activePotions;
@@ -179,6 +181,21 @@
           if (d.bank) state.player.bank = d.bank;
           if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
           if (d.inventory) state.player.inventory = d.inventory;
+          break;
+        case "barter_panel_update":
+        case "barter_result":
+          if (d.barterPanel) state.player.barterPanel = d.barterPanel;
+          else if (d.slots) state.player.barterPanel = d;
+          if (d.bank) state.player.bank = d.bank;
+          if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
+          if (d.barterRerollCredits !== void 0) state.player.barterRerollCredits = d.barterRerollCredits;
+          break;
+        case "credit_update":
+          if (d.rerollCredits !== void 0) state.player.rerollCredits = d.rerollCredits;
+          if (d.barterRerollCredits !== void 0) state.player.barterRerollCredits = d.barterRerollCredits;
+          break;
+        case "unlocks_update":
+          if (d.unlocks) state.player.unlocks = d.unlocks;
           break;
         case "collection_unlocked":
           if (d.count !== void 0) state.player.collectionsCount = d.count;
@@ -334,7 +351,42 @@
       const n = nodesById[nodeId];
       return n && n.nearestBankId && n.nearestBankId !== nodeId ? n.nearestBankId : null;
     }
-    return { nodesById, waypoints, dist, nearestBank };
+    const TELE_THRESHOLD = { 1: 15e3, 2: 12e3, 3: 1e4 };
+    let teleTier = 0;
+    const banks = nodesList.filter((n) => n.type === "bank").map((n) => n.id);
+    const avgFromBanks = /* @__PURE__ */ new Map();
+    function bankToNode(b) {
+      const n = nodesById[b];
+      if (!n) return 0;
+      return n.type === "bank" ? 0 : n.nearestBankDistance != null ? n.nearestBankDistance : dist(n.nearestBankId, b);
+    }
+    function randomBankTo(b) {
+      if (avgFromBanks.has(b)) return avgFromBanks.get(b);
+      let s = 0;
+      for (const k of banks) s += dist(k, b);
+      const v = banks.length ? s / banks.length : 0;
+      avgFromBanks.set(b, v);
+      return v;
+    }
+    function travel(a, b) {
+      const d = dist(a, b);
+      if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
+      if (teleTier === 3) return 0;
+      if (teleTier === 2) return Math.min(d, bankToNode(b));
+      return Math.min(d, randomBankTo(b));
+    }
+    function setTeleport(list) {
+      teleTier = 0;
+      const tierOf = { faulty_crystal: 1, stable_crystal: 2, perfect_crystal: 3 };
+      for (const x of [].concat(list || [])) {
+        if (!x) continue;
+        const t = x.tier || tierOf[x.potionId] || tierOf[x.crystalId] || 0;
+        const left = x.charges != null ? x.charges : x.attacksRemaining != null ? x.attacksRemaining : 1;
+        if (left > 0) teleTier = Math.max(teleTier, t);
+      }
+      return teleTier;
+    }
+    return { nodesById, waypoints, dist, nearestBank, travel, setTeleport, teleportTier: () => teleTier };
   }
 
   // src/core/tasks.js
@@ -1886,8 +1938,8 @@
       items: items || {},
       encounters: encounters || [],
       quests: quests || [],
-      optimize: (start2, slots, currentPick) => optimize(geo2.dist, start2, slots, currentPick),
-      routeCost: (start2, slots, order, pick) => routeCost(geo2.dist, start2, slots, order, pick)
+      optimize: (start2, slots, currentPick) => optimize(geo2.travel, start2, slots, currentPick),
+      routeCost: (start2, slots, order, pick) => routeCost(geo2.travel, start2, slots, order, pick)
     };
   }
   async function loadModel(fetchJson) {
@@ -2521,6 +2573,7 @@
       return { name: name.replace(/\s+/g, " ").trim(), nodeName, node };
     }
     function analyse(m) {
+      if (m.setTeleport) m.setTeleport(S.player && S.player.activePotions && S.player.activePotions.teleport);
       const rows = filledSlots().map((sl, i) => {
         const sig = m.slotSig(sl);
         const opts = sl.options.map((o, k) => ({
@@ -3179,7 +3232,7 @@
         let s = 0, n = 0;
         for (const o of sample) {
           if (o === id) continue;
-          const d = m.dist(id, o);
+          const d = (m.travel || m.dist)(id, o);
           if (isFinite(d)) {
             s += d;
             n++;
@@ -3484,7 +3537,7 @@
   }
 
   // src/app/autoMode.js
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, gear, questMgr, talents, alms, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false, lastPotions = 0;
     const note = (msg) => {
@@ -3516,6 +3569,14 @@
           const n = await rewards.apply();
           if (n) note("Free rewards: Thank You reward / treasure chests (" + n + ")");
         }
+        if (cfg.autoAlms && barterPanel && !planner.isRunning()) {
+          const n = await barterPanel.apply(m);
+          if (n) note("Barter panel: " + n + " trade(s)/reroll");
+        }
+        if (cfg.autoRun && dailyTools && !planner.isRunning()) {
+          const n = await dailyTools.apply(m);
+          if (n) note("Daily tools used (" + n + ")");
+        }
         if (cfg.autoRewards !== false && consumables && !planner.isRunning()) {
           const n = await consumables.apply(m);
           if (n) note("Consumables: teleport crystals / XP lamps (" + n + ")");
@@ -3530,6 +3591,10 @@
           if (k) note("Potions: " + k + " finish/drink action(s)");
           const x = await supplies.applyXpFinishes(m);
           if (x) note("Finished spare potions for Brew XP");
+          if (crafting && crafting.applyScrap) {
+            const sc = await crafting.applyScrap(m);
+            if (sc) note("Scrapped " + sc + " outgrown gem upgrade(s) for their gems");
+          }
           if (crafting && crafting.applyXpCrafts) {
             const c = await crafting.applyXpCrafts(m);
             if (c) note("Crafted spare materials for XP (" + c + " recipe" + (c === 1 ? "" : "s") + ")");
@@ -4588,7 +4653,56 @@
       resMemo.key = null;
       return n;
     }
-    return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
+    const GEM_ORDER = ["feeble_gem", "dire_gem", "savage_gem", "fell_gem", "ancient_gem"];
+    const SCRAP_COST = [0, 100, 250, 500, 1e3, 5e3];
+    function scrapPlan(m) {
+      if (!recipes) return [];
+      const p = S.player;
+      const ctx = planner.valueContext(m);
+      if (!p || !ctx) return [];
+      const equipped = new Set([].concat(...Object.values(p.equipmentLoadouts || {}).map((lo) => Object.values(lo || {})), p.raidLoadout ? Object.values(p.raidLoadout) : []));
+      const statSum = (it) => ["stabAttack", "slashAttack", "crushAttack", "rangeAttack", "magicAttack", "meleeStrength", "rangeStrength", "magicStrength"].reduce((a, k) => a + (it[k] || 0), 0);
+      const out = [];
+      for (const b of p.bank || []) {
+        if (!b || !(b.qty > 0) || equipped.has(b.itemId)) continue;
+        const r = recipes[b.itemId], it = m.items[b.itemId];
+        if (!r || !it || !it.slot || !isUpgrade(m, r)) continue;
+        const gems = (r.materials || []).filter((x) => GEM_ORDER.includes(x.itemId));
+        if (!gems.length) continue;
+        const mine = statSum(it);
+        const better = [].concat(p.bank || [], [...equipped].map((id) => ({ itemId: id, qty: 1 }))).some((x) => x && x.itemId !== b.itemId && m.items[x.itemId] && m.items[x.itemId].slot === it.slot && statSum(m.items[x.itemId]) > mine * 1.15);
+        if (!better) continue;
+        const tiers = gems.length;
+        const gold = SCRAP_COST[Math.min(SCRAP_COST.length - 1, tiers)];
+        const gain = gems.reduce((a, x) => a + (x.qty || 1) * (ctx.econ.value(x.itemId) || 0), 0);
+        const cost = gold * (ctx.econ.value("gold") || 0) + (ctx.econ.baseValue(b.itemId) || 0);
+        if (gain > cost && qty(p, "gold") >= gold) out.push({ id: b.itemId, name: it.name || b.itemId, gold, gems: gems.map((x) => x.itemId), gain, cost });
+      }
+      return out.sort((a, c) => c.gain - c.cost - (a.gain - a.cost));
+    }
+    async function applyScrap(m) {
+      let n = 0;
+      for (const x of scrapPlan(m)) {
+        await pace();
+        status("Scrapping " + x.name + " for its gems (" + x.gold + " gold)\u2026");
+        let got = null;
+        const off = conn.onMessage((type) => {
+          if (type === "scrap_gems_result" || type === "scrap_gems_failed") got = type;
+        });
+        conn.send("scrap_gems", { itemId: x.id });
+        try {
+          await conn.waitFor(() => got, 8e3, "no answer");
+        } catch (e) {
+        } finally {
+          if (typeof off === "function") off();
+        }
+        if (got === "scrap_gems_result") n++;
+        else break;
+        await sleep(1200);
+      }
+      return n;
+    }
+    return { craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => recipes ? finishing : (load().catch(() => {
     }), null) };
   }
 
@@ -4834,6 +4948,217 @@
       return n;
     }
     return { suggest, apply };
+  }
+
+  // src/app/dailyTools.js
+  var DAY_MS = 864e5;
+  function createDailyTools({ conn, cfg, planner, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    const owns = (p, bucket) => Object.values(p.unlocks && p.unlocks[bucket] || {}).some(Boolean);
+    const today = () => Math.floor(Date.now() / DAY_MS);
+    const ready = (p, bucket, dayKey) => owns(p, bucket) && p[dayKey] !== today();
+    function rows(m) {
+      const c = planner.valueContext(m);
+      const p = S.player;
+      if (!c || !p) return [];
+      return (S.taskQueue || []).map((row, i) => {
+        const sel = (row.options || [])[row.selectedIndex || 0];
+        const t = sel && sel.task || {};
+        let v = null;
+        try {
+          v = sel ? m.valuation.optionValue(c.p, sel, c.o) : null;
+        } catch (e) {
+          v = null;
+        }
+        return { i, sel, sig: m.slotSig(row), used: !!(t.stamped || t.bounty || t.written), lucky: !!t.lucky, v, rate: v && v.spend > 0 ? v.hours / v.spend : -Infinity };
+      }).filter((r) => r.sel && r.v && !r.v.unsafe);
+    }
+    function plan(m) {
+      const p = S.player;
+      if (!p) return [];
+      const rs = rows(m).filter((r) => !r.used);
+      const out = [];
+      const taken = /* @__PURE__ */ new Set();
+      if (ready(p, "luckyStamps", "luckyStampDay")) {
+        const r = rs.filter((x) => !x.lucky).sort((a, b) => b.v.hours + b.v.spend - (a.v.hours + a.v.spend))[0];
+        if (r) {
+          taken.add(r.i);
+          out.push({ tool: "stamp", row: r, text: "Lucky Stamp on row " + (r.i + 1) + " (+" + (r.v.hours + r.v.spend).toFixed(2) + " h)" });
+        }
+      }
+      if (ready(p, "bountySeals", "bountySealDay")) {
+        const r = rs.filter((x) => !taken.has(x.i) && x.v.hours > 0).sort((a, b) => b.rate - a.rate)[0];
+        if (r) {
+          taken.add(r.i);
+          out.push({ tool: "seal", row: r, text: "Bounty Seal on row " + (r.i + 1) + " (+" + r.v.hours.toFixed(2) + " h)" });
+        }
+      }
+      if (ready(p, "mastersWrits", "mastersWritDay")) {
+        const r = rs.filter((x) => !taken.has(x.i)).sort((a, b) => a.rate - b.rate)[0];
+        if (r) out.push({ tool: "writ", row: r, text: "Master's Writ replaces row " + (r.i + 1) + " with the best activity on offer" });
+      }
+      return out;
+    }
+    async function writMenu() {
+      let menu = null;
+      const off = conn.onMessage((type, d) => {
+        if (type === "writ_menu") menu = d || {};
+      });
+      conn.send("task_queue_writ_menu", {});
+      try {
+        await conn.waitFor(() => menu, 8e3, "no menu");
+      } catch (e) {
+        menu = null;
+      } finally {
+        if (typeof off === "function") off();
+      }
+      return menu;
+    }
+    function bestWrit(m, menu) {
+      const c = planner.valueContext(m);
+      if (!c || !menu) return null;
+      let best = null;
+      for (const sk of menu.skills || []) for (const a of sk.activities || []) for (const nodeId of a.nodes || []) {
+        const qty = Math.round((/^(cook|smith|craft|imbue|brew|barter|discover)$/.test(sk.skill) ? 40 : 60) * Math.pow(1.25, 5));
+        const opt = { kind: "skill", task: { skill: sk.skill, activityId: a.id, nodeId, tier: a.tier, quantity: qty } };
+        let v = null;
+        try {
+          v = m.valuation.optionValue(c.p, opt, c.o);
+        } catch (e) {
+          v = null;
+        }
+        const rate = v && v.spend > 0 ? v.hours / v.spend : -Infinity;
+        if (!best || rate > best.rate) best = { skill: sk.skill, activityId: a.id, nodeId, rate };
+      }
+      return best;
+    }
+    async function apply(m) {
+      let n = 0;
+      for (const x of plan(m)) {
+        const sigs = (S.taskQueue || []).map((r) => m.slotSig(r));
+        const idx = sigs.indexOf(x.row.sig);
+        if (idx < 0) continue;
+        await pace();
+        if (x.tool === "stamp") {
+          status("Lucky Stamp on row " + (idx + 1) + "\u2026");
+          conn.send("task_queue_lucky_stamp", { slotIndex: idx, queueSig: x.row.sig });
+          S.player.luckyStampDay = today();
+          n++;
+        }
+        if (x.tool === "seal") {
+          status("Bounty Seal on row " + (idx + 1) + "\u2026");
+          conn.send("task_queue_bounty_seal", { slotIndex: idx, queueSig: x.row.sig });
+          S.player.bountySealDay = today();
+          n++;
+        }
+        if (x.tool === "writ") {
+          const menu = await writMenu();
+          const b = bestWrit(m, menu);
+          if (!b || !(b.rate > x.row.rate)) {
+            S.player.mastersWritDay = today();
+            continue;
+          }
+          status("Master's Writ: " + b.skill + " " + b.activityId + " at " + b.nodeId + "\u2026");
+          conn.send("task_queue_masters_writ", { slotIndex: idx, queueSig: x.row.sig, skill: b.skill, activityId: b.activityId, nodeId: b.nodeId, qtyLever: 5 });
+          S.player.mastersWritDay = today();
+          n++;
+        }
+        await sleep(1500);
+      }
+      return n;
+    }
+    return { plan, apply };
+  }
+
+  // src/app/barterPanel.js
+  function createBarterPanel({ conn, cfg, planner, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    const bankQty = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
+    function plan(m) {
+      const p = S.player;
+      const bp = p && p.barterPanel;
+      const ctx = planner.valueContext(m);
+      if (!bp || !bp.slots || !ctx) return null;
+      const lvl = p.skills.barter && p.skills.barter.level || 1;
+      if (lvl < 10) return null;
+      const charges = Math.max(0, bp.remainingQty | 0);
+      const gold = ctx.econ.value("gold") || 0;
+      const notes = Object.values(p.unlocks && p.unlocks.notes || {}).filter(Boolean).length;
+      const panelXp = lvl * (10 + 10 * notes);
+      const xpHours = ctx.rates.barter ? panelXp / ctx.rates.barter : 0;
+      const trades = [];
+      bp.slots.forEach((s, i) => {
+        if (!s || !s.unlocked || !s.itemId || !(s.price > 0)) return;
+        const v = ctx.econ.value(s.itemId) || 0;
+        if (s.xpOnBuy) trades.push({ i, side: "buy", itemId: s.itemId, per: v - s.price * gold, max: Math.floor(bankQty(p, "gold") / s.price), price: s.price });
+        else trades.push({ i, side: "sell", itemId: s.itemId, per: s.price * gold - v, max: Math.max(0, bankQty(p, s.itemId) - 1), price: s.price });
+      });
+      trades.sort((a, b) => b.per - a.per);
+      let left = charges;
+      const out = [];
+      for (const t of trades.filter((x) => x.per > 0)) {
+        const q = Math.min(left, t.max);
+        if (q > 0) {
+          out.push({ ...t, qty: q });
+          left -= q;
+        }
+      }
+      if (left > 0) {
+        const fill = [];
+        let need = left, loss = 0;
+        for (const t of trades.filter((x) => x.per <= 0)) {
+          const q = Math.min(need, t.max);
+          if (q > 0) {
+            fill.push({ ...t, qty: q });
+            need -= q;
+            loss += -t.per * q;
+          }
+          if (need <= 0) break;
+        }
+        if (need <= 0 && loss < xpHours) {
+          out.push(...fill);
+          left = 0;
+        }
+      }
+      const reroll = charges <= 0 && (p.barterRerollCredits || 0) >= 10;
+      return { charges, trades: out, reroll, panelXp, xpHours };
+    }
+    async function apply(m) {
+      const pl = plan(m);
+      if (!pl) return 0;
+      let n = 0;
+      if (pl.reroll) {
+        await pace();
+        status("Rerolling the barter panel\u2026");
+        conn.send("barter_reroll", {});
+        await sleep(1500);
+        return 1;
+      }
+      for (const t of pl.trades) {
+        await pace();
+        status((t.side === "buy" ? "Buying " : "Selling ") + t.qty + "\xD7 " + t.itemId + " at the barter panel\u2026");
+        let got = null;
+        const off = conn.onMessage((type) => {
+          if (type === "barter_result" || type === "barter_rejected") got = type;
+        });
+        conn.send(t.side === "buy" ? "barter_buy" : "barter_sell", { slotIndex: t.i, quantity: t.qty });
+        try {
+          await conn.waitFor(() => got, 8e3, "no answer");
+        } catch (e) {
+        } finally {
+          if (typeof off === "function") off();
+        }
+        if (got === "barter_rejected") break;
+        n++;
+        await sleep(1e3);
+      }
+      return n;
+    }
+    return { plan, apply };
   }
 
   // src/core/talents.js
@@ -5949,7 +6274,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.33.0" : "dev";
+  var VERSION = true ? "0.34.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -5992,7 +6317,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const rewards = createRewards({ conn, cfg, status });
     const consumables = createConsumables({ conn, cfg, planner, status });
     const slayLane = createSlayLane({ conn, cfg, planner, knowledge, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, gear, questMgr, talents, alms, getModel, status });
+    const dailyTools = createDailyTools({ conn, cfg, planner, status });
+    const barterPanel = createBarterPanel({ conn, cfg, planner, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, getModel, status });
     panel = createPanel({
       doc,
       win,

@@ -1,7 +1,7 @@
 // Overnight mode: re-plans the queue whenever it changes (new row, task finished) and keeps skill points on plan.
 // Everything goes through the same paced Run as the button; a short log is kept for when you come back.
 
-export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, gear, questMgr, talents, alms, getModel, status }) {
+export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false, lastPotions = 0;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
@@ -24,6 +24,8 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
       }
       if (cfg.autoQuests && questMgr && !planner.isRunning()) { const n = await questMgr.apply(m); if (n) note('Quests: ' + n + ' claimed/started'); }
       if (cfg.autoRewards !== false && rewards && !planner.isRunning()) { const n = await rewards.apply(); if (n) note('Free rewards: Thank You reward / treasure chests (' + n + ')'); }
+      if (cfg.autoAlms && barterPanel && !planner.isRunning()) { const n = await barterPanel.apply(m); if (n) note('Barter panel: ' + n + ' trade(s)/reroll'); }
+      if (cfg.autoRun && dailyTools && !planner.isRunning()) { const n = await dailyTools.apply(m); if (n) note('Daily tools used (' + n + ')'); }
       if (cfg.autoRewards !== false && consumables && !planner.isRunning()) { const n = await consumables.apply(m); if (n) note('Consumables: teleport crystals / XP lamps (' + n + ')'); }
       if (cfg.autoAlms && alms && !planner.isRunning()) { const n = await alms.apply(m); if (n) note('Alms: donated / claimed'); }
       // Potions: finish what the plan needs and drink when a slot runs dry — checked every 5 minutes, not every 30.
@@ -33,6 +35,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
         if (k) note('Potions: ' + k + ' finish/drink action(s)');
         const x = await supplies.applyXpFinishes(m);
         if (x) note('Finished spare potions for Brew XP');
+        if (crafting && crafting.applyScrap) { const sc = await crafting.applyScrap(m); if (sc) note('Scrapped ' + sc + ' outgrown gem upgrade(s) for their gems'); }
         if (crafting && crafting.applyXpCrafts) { const c = await crafting.applyXpCrafts(m); if (c) note('Crafted spare materials for XP (' + c + ' recipe' + (c === 1 ? '' : 's') + ')'); }
       }
       if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1000 && !levers.isBusy()) {
