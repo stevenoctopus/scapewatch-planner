@@ -1647,8 +1647,18 @@
           if (kind === "boss" && slot === 2 && !mob) hp *= BOSS_MULT[raid.id];
           waveHp += hp;
           if (!f) {
-            out.safe = false;
-            if (out.blockers.length < 3) out.blockers.push(id);
+            let raw = null;
+            for (const lid of Object.keys(p.equipmentLoadouts || {})) {
+              const x = combat.fight(p, id, { loadoutId: lid });
+              if (x && isFinite(x.ttk) && x.risk !== "damage" && x.risk !== "food" && (!raw || x.player.dps > raw.player.dps)) raw = x;
+            }
+            if (!raw) {
+              out.safe = false;
+              if (out.blockers.length < 3) out.blockers.push(id);
+              return;
+            }
+            dps += raw.player.dps;
+            n++;
             return;
           }
           dps += f.player.dps;

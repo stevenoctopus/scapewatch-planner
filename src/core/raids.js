@@ -40,7 +40,16 @@ export function createRaidModel({ raids, combat, mobTypes }) {
         if (kind === 'corrupted' || (kind === 'boss' && slot !== 2)) hp *= slot === 2 ? 1.5 : 1.25;
         if (kind === 'boss' && slot === 2 && !mob) hp *= BOSS_MULT[raid.id];
         waveHp += hp;
-        if (!f) { out.safe = false; if (out.blockers.length < 3) out.blockers.push(id); return; }
+        // in a 5-player raid the damage is shared, so only fights you'd lose outright (not burst risk) block it
+        if (!f) {
+          let raw = null;
+          for (const lid of Object.keys(p.equipmentLoadouts || {})) {
+            const x = combat.fight(p, id, { loadoutId: lid });
+            if (x && isFinite(x.ttk) && x.risk !== 'damage' && x.risk !== 'food' && (!raw || x.player.dps > raw.player.dps)) raw = x;
+          }
+          if (!raw) { out.safe = false; if (out.blockers.length < 3) out.blockers.push(id); return; }
+          dps += raw.player.dps; n++; return;
+        }
         dps += f.player.dps; n++;
       });
       const partyDps = n ? PARTY * dps / n : 0;

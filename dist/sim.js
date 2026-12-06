@@ -1383,8 +1383,18 @@
           if (kind === "boss" && slot === 2 && !mob) hp *= BOSS_MULT[raid.id];
           waveHp += hp;
           if (!f) {
-            out.safe = false;
-            if (out.blockers.length < 3) out.blockers.push(id);
+            let raw = null;
+            for (const lid of Object.keys(p.equipmentLoadouts || {})) {
+              const x = combat.fight(p, id, { loadoutId: lid });
+              if (x && isFinite(x.ttk) && x.risk !== "damage" && x.risk !== "food" && (!raw || x.player.dps > raw.player.dps)) raw = x;
+            }
+            if (!raw) {
+              out.safe = false;
+              if (out.blockers.length < 3) out.blockers.push(id);
+              return;
+            }
+            dps += raw.player.dps;
+            n++;
             return;
           }
           dps += f.player.dps;
@@ -1484,150 +1494,6 @@
   var LUCK = { base: 5e-3, perLever: 2e-3, perLevel: 1e-4, max: 0.05 };
   var luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base + LUCK.perLever * lever + LUCK.perLevel * luckLevel + (luckLevel >= 99 ? 1e-4 : 0));
 
-  // src/core/gear.js
-  var SLOTS2 = ["head", "cape", "neck", "ammo", "mainhand", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"];
-  var FAMILIES = { melee: ["stab", "slash", "crush"], range: ["range", "crossbow"], magic: ["magic", "wand"] };
-  var AMMO = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
-  var famOfStyle = (s) => Object.keys(FAMILIES).find((f) => FAMILIES[f].includes(s)) || null;
-  function createGearPlanner({ items, combat }) {
-    function owned(p, extra) {
-      const ids = new Set(extra || []);
-      for (const b of p.bank || []) if (b && b.qty > 0 && items[b.itemId] && items[b.itemId].slot) ids.add(b.itemId);
-      for (const lo of Object.values(p.equipmentLoadouts || {})) for (const id of Object.values(lo || {})) if (id && items[id]) ids.add(id);
-      return [...ids];
-    }
-    const fitsSlot = (it, slot) => it.slot === slot || /^ring/.test(slot) && it.slot === "ring";
-    let hpCost = 1e-7, itemValue = () => 0, taskKills = 60;
-    const ammoOk = (p, ammoId, f) => {
-      if (!ammoId || !f.hasAmmo) return false;
-      const shots = f.ttk / Math.max(0.5, f.player.interval) * taskKills;
-      return qtyOf(p, ammoId) >= shots;
-    };
-    const ammoCostPerKill = (ammoId, f) => ammoId ? itemValue(ammoId) * f.ttk / Math.max(0.5, f.player.interval) : 0;
-    function score(p, set, lid, targets, weightOf) {
-      const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts, [lid]: set } };
-      let s = 0;
-      for (const t of targets) {
-        let best = 0;
-        for (const xpToggle of ["strength", "accuracy"]) {
-          let f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
-          if (!f || !f.safe || !isFinite(f.secPerKill)) continue;
-          let ammo = needsAmmo(set) ? set.ammo : null;
-          if (ammo && !ammoOk(p, ammo, f)) {
-            f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle, noAmmo: true });
-            ammo = null;
-            if (!f || !f.safe) continue;
-          }
-          const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill - ammoCostPerKill(ammo, f)) / f.secPerKill;
-          if (v > best) best = v;
-        }
-        s += t.w * best;
-      }
-      return s;
-    }
-    function buildSet(p, lid, weapon, pool, targets, weightOf) {
-      const w = items[weapon];
-      const home = Object.values(p.equipmentLoadouts || {}).find((lo) => lo && lo.mainhand === weapon) || {};
-      const set = Object.fromEntries(SLOTS2.map((s) => [s, home[s] || null]));
-      set.mainhand = weapon;
-      const ammoType = AMMO[w.attackStyle];
-      const cand = (slot) => [null, ...pool.filter((id) => {
-        const it = items[id];
-        if (!fitsSlot(it, slot)) return false;
-        if (slot === "ammo") return ammoType && it.ammoType === ammoType;
-        if (slot === "offhand" && w.twoHanded) return false;
-        return slot !== "mainhand";
-      })];
-      for (let pass = 0; pass < 2; pass++) {
-        for (const slot of SLOTS2) {
-          if (slot === "mainhand") continue;
-          let bestId = set[slot], bestS = score(p, set, lid, targets, weightOf);
-          for (const id of cand(slot)) {
-            if (id === set[slot]) continue;
-            if (slot === "ring2" && id && id === set.ring1 && !(qtyOf(p, id) > 1)) continue;
-            const sc = score(p, { ...set, [slot]: id }, lid, targets, weightOf);
-            if (sc > bestS + 1e-12) {
-              bestS = sc;
-              bestId = id;
-            }
-          }
-          set[slot] = bestId;
-        }
-      }
-      return { set, score: score(p, set, lid, targets, weightOf) };
-    }
-    const needsAmmo = (set) => {
-      const w = set && items[set.mainhand];
-      return !!(w && AMMO[w.attackStyle]);
-    };
-    const qtyOf = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
-    function plan(p, targets, weightOf, opts = {}) {
-      hpCost = opts.hpCost || 1e-7;
-      itemValue = opts.itemValue || (() => 0);
-      taskKills = opts.taskKills || 60;
-      const pool = owned(p, opts.extra);
-      const loadouts = {};
-      for (const fam of Object.keys(FAMILIES)) {
-        const lids = Object.keys(p.equipmentLoadouts || {}).filter((l) => l.startsWith(fam + "_")).sort();
-        if (!lids.length) continue;
-        const weapons = pool.filter((id) => items[id].slot === "mainhand" && famOfStyle(items[id].attackStyle) === fam);
-        if (!weapons.length) continue;
-        const built = weapons.map((wid) => ({ weapon: wid, ...buildSet(p, lids[0], wid, pool, targets, weightOf) })).filter((b) => b.score > 0).sort((a, b) => b.score - a.score);
-        const used = /* @__PURE__ */ new Set();
-        for (const lid of lids) {
-          const cur = p.equipmentLoadouts[lid] && p.equipmentLoadouts[lid].mainhand;
-          const b = built.find((x) => x.weapon === cur && !used.has(x.weapon));
-          if (b) {
-            loadouts[lid] = b;
-            used.add(b.weapon);
-          }
-        }
-        for (const lid of lids) {
-          if (loadouts[lid]) continue;
-          const b = built.find((x) => !used.has(x.weapon));
-          if (!b) break;
-          loadouts[lid] = b;
-          used.add(b.weapon);
-        }
-      }
-      const changes = [];
-      for (const [lid, b] of Object.entries(loadouts)) {
-        const cur = (p.equipmentLoadouts || {})[lid] || {};
-        for (const slot of SLOTS2) if ((cur[slot] || null) !== (b.set[slot] || null)) changes.push({ lid, slot, from: cur[slot] || null, to: b.set[slot] || null });
-      }
-      const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts } };
-      for (const [lid, b] of Object.entries(loadouts)) p2.equipmentLoadouts[lid] = b.set;
-      const auto = {}, autoChanges = [];
-      let total = 0;
-      for (const t of targets) {
-        let best = null;
-        for (const lid of Object.keys(p2.equipmentLoadouts).filter((l) => /^(melee|range|magic)_/.test(l) && p2.equipmentLoadouts[l] && p2.equipmentLoadouts[l].mainhand)) {
-          for (const xpToggle of ["strength", "accuracy"]) {
-            let f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
-            const set = p2.equipmentLoadouts[lid];
-            if (!f || !f.safe) continue;
-            let ammo = needsAmmo(set) ? set.ammo : null;
-            if (ammo && !ammoOk(p, ammo, f)) {
-              f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle, noAmmo: true });
-              ammo = null;
-              if (!f || !f.safe) continue;
-            }
-            const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill - ammoCostPerKill(ammo, f)) / f.secPerKill;
-            if (!best || v > best.v) best = { v, loadoutStyle: lid, xpToggle, secPerKill: f.secPerKill };
-          }
-        }
-        if (!best) continue;
-        total += t.w * best.v;
-        auto[t.taskId] = best;
-        const cur = (p.autoLoadouts || {})[t.taskId] || {};
-        if (cur.loadoutStyle !== best.loadoutStyle || cur.xpToggle !== best.xpToggle) autoChanges.push({ taskId: t.taskId, from: cur, to: best });
-      }
-      const wsum = targets.reduce((a, t) => a + t.w, 0) || 1;
-      return { loadouts, changes, auto, autoChanges, valuePerSec: total / wsum };
-    }
-    return { plan };
-  }
-
   // src/sim/simulate.js
   var MAX = 5e7;
   var COMBAT = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend", "slay"];
@@ -1659,14 +1525,10 @@
       skills[s].xp = Math.min(MAX, (skills[s].xp || 0) + x);
     };
     const completed = new Set(p.quests && p.quests.completed || []);
-    let stepsLeft = 0;
-    const qXp = {};
-    for (const q of m.quests || []) {
-      if (completed.has(q.id)) continue;
-      stepsLeft += q.steps.length;
-      for (const [s, x] of Object.entries(q.rewards && q.rewards.xp || {})) qXp[s] = (qXp[s] || 0) + x;
-    }
-    const stepsTotal = stepsLeft;
+    const qProgress = {};
+    const questsLeft = () => (m.quests || []).filter((q) => !completed.has(q.id));
+    const questOk = (q) => Object.entries(q.levelRequirements || {}).every(([s, l]) => (skills[s] ? skills[s].level : 1) >= l) && (q.questRequirements || []).every((id) => completed.has(id)) && (!q.totalLevelRequirement || Object.values(skills).reduce((a, x) => a + (x.level || 1), 0) >= q.totalLevelRequirement) && (!q.questCountRequirement || completed.size >= q.questCountRequirement) && !(q.unlockRequirements || []).length && !(q.steps || []).some((st) => st.type === "raid");
+    let stepsLeft = questsLeft().reduce((a, q) => a + q.steps.length, 0);
     const byFam = { melee: [], range: [], magic: [] };
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
@@ -1681,7 +1543,6 @@
       for (let i = 0; i < TIER_LEVELS.length; i++) if (L >= TIER_LEVELS[i]) t2 = i;
       return t2;
     };
-    const gp = createGearPlanner({ items: m.items, combat: m.combat });
     let gearKey = null;
     function skillRate(s) {
       const sd = ad[s];
@@ -1719,11 +1580,28 @@
       }
       p.activePotions = Object.fromEntries(Object.entries(act).map(([k, v]) => [k, [{ potionId: v.potionId }]]));
       p.combatPotionUse = { combat: true };
-      const targets = availableMobs().slice(-6).map((e) => ({ taskId: e.taskId, w: 1 }));
-      p.equipmentLoadouts = { melee_1: {}, range_1: {}, magic_1: {} };
-      const weightOf = (s) => done(s) ? 0 : 1 / 1e3;
-      const g = gp.plan(p, targets, weightOf, { hpCost: 1e-5, taskKills: 60 });
-      for (const [lid, b] of Object.entries(g.loadouts)) p.equipmentLoadouts[lid] = b.set;
+      const AMMO = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
+      const ATK = { melee: ["stabAttack", "slashAttack", "crushAttack", "meleeStrength"], range: ["rangeAttack", "rangeStrength"], magic: ["magicAttack", "magicStrength"] };
+      p.equipmentLoadouts = {};
+      for (const fam of ["melee", "range", "magic"]) {
+        const items = bank.map((b) => b.itemId).filter((id) => byFam[fam].some((x) => x.id === id));
+        const score = (id) => ATK[fam].reduce((a, k) => a + (m.items[id][k] || 0), 0) * 3 + ["stabDefense", "slashDefense", "crushDefense", "rangeDefense", "magicDefense"].reduce((a, k) => a + (m.items[id][k] || 0), 0);
+        const weapons = items.filter((id) => m.items[id].slot === "mainhand" && m.items[id].attackStyle).sort((x, y) => score(y) - score(x));
+        if (!weapons.length) continue;
+        const w = m.items[weapons[0]];
+        const set = { mainhand: weapons[0] };
+        for (const slot of ["head", "cape", "neck", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"]) {
+          if (slot === "offhand" && w.twoHanded) continue;
+          const c = items.filter((id) => m.items[id].slot === slot || /^ring/.test(slot) && m.items[id].slot === "ring").sort((x, y) => score(y) - score(x));
+          if (c.length) set[slot] = c[0];
+        }
+        const ammoType = AMMO[w.attackStyle];
+        if (ammoType) {
+          const am = items.filter((id) => m.items[id].ammoType === ammoType).sort((x, y) => score(y) - score(x));
+          if (am.length) set.ammo = am[0];
+        }
+        p.equipmentLoadouts[fam + "_1"] = set;
+      }
       return { tiers, potions: Object.fromEntries(Object.entries(act).map(([k, v]) => [k, v.tier])) };
     }
     function availableMobs() {
@@ -1858,10 +1736,22 @@
           }
         }
       }
-      if (stepsLeft > 0) {
-        const steps = Math.min(stepsLeft, questStepsPerHour * dt);
-        for (const [s, x] of Object.entries(qXp)) addXp(s, x * steps / stepsTotal);
-        stepsLeft -= steps;
+      {
+        let budget = questStepsPerHour * dt;
+        const active = questsLeft().filter(questOk).sort((a, b) => (qProgress[b.id] || 0) - (qProgress[a.id] || 0) || a.steps.length - b.steps.length).slice(0, 5);
+        for (const q of active) {
+          if (budget <= 0) break;
+          const need = q.steps.length - (qProgress[q.id] || 0);
+          const use = Math.min(need, budget / Math.max(1, active.length) * active.length);
+          qProgress[q.id] = (qProgress[q.id] || 0) + Math.min(need, use);
+          budget -= Math.min(need, use);
+          if (qProgress[q.id] >= q.steps.length - 1e-9) {
+            completed.add(q.id);
+            for (const [sk, x] of Object.entries(q.rewards && q.rewards.xp || {})) addXp(sk, x);
+            if ((q.rewards && q.rewards.unlocks || []).length) note("qu:" + q.id, `Quest ${q.name} done \u2192 ${q.rewards.unlocks.join(", ")}`);
+          }
+        }
+        stepsLeft = questsLeft().reduce((a, q) => a + q.steps.length - (qProgress[q.id] || 0), 0);
         if (stepsLeft <= 0) note("quests", "All quests done");
       }
       if (gold > 0 && skills.alms) addXp("alms", gold * (1 + m.skilling.xpBonus(p, "alms")));

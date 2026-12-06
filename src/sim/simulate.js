@@ -13,7 +13,7 @@
 
 import { goldPerSuccess } from '../app/knowledge.js';
 import { luckChance } from '../core/points.js';
-import { createGearPlanner } from '../core/gear.js';
+
 
 const MAX = 50e6;
 const COMBAT = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend', 'slay'];
@@ -39,16 +39,16 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
   const setLv = () => { for (const s of allSkills) skills[s].level = Math.min(99, lvOf(skills[s].xp || 0)); };
   const addXp = (s, x) => { if (!skills[s] || !(x > 0)) return; skills[s].xp = Math.min(MAX, (skills[s].xp || 0) + x); };
 
-  // quests: remaining reward XP per skill, paid per step completed
+  // quests: up to 5 at a time, only ones your levels and earlier quests allow; XP paid when a quest completes
   const completed = new Set((p.quests && p.quests.completed) || []);
-  let stepsLeft = 0;
-  const qXp = {};
-  for (const q of m.quests || []) {
-    if (completed.has(q.id)) continue;
-    stepsLeft += q.steps.length;
-    for (const [s, x] of Object.entries((q.rewards && q.rewards.xp) || {})) qXp[s] = (qXp[s] || 0) + x;
-  }
-  const stepsTotal = stepsLeft;
+  const qProgress = {};
+  const questsLeft = () => (m.quests || []).filter(q => !completed.has(q.id));
+  const questOk = q => Object.entries(q.levelRequirements || {}).every(([s, l]) => (skills[s] ? skills[s].level : 1) >= l)
+    && (q.questRequirements || []).every(id => completed.has(id))
+    && (!q.totalLevelRequirement || Object.values(skills).reduce((a, x) => a + (x.level || 1), 0) >= q.totalLevelRequirement)
+    && (!q.questCountRequirement || completed.size >= q.questCountRequirement)
+    && !(q.unlockRequirements || []).length && !(q.steps || []).some(st => st.type === 'raid');
+  let stepsLeft = questsLeft().reduce((a, q) => a + q.steps.length, 0);
 
   // equipment by family and tier from the recipes (what you could craft)
   const byFam = { melee: [], range: [], magic: [] };
@@ -61,7 +61,7 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
   }
   const craftTier = s => { const L = skills[s].level || 1; let t = 0; for (let i = 0; i < TIER_LEVELS.length; i++) if (L >= TIER_LEVELS[i]) t = i; return t; };
 
-  const gp = createGearPlanner({ items: m.items, combat: m.combat });
+
   let gearKey = null;
 
   // ---- helpers
@@ -104,12 +104,26 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
     }
     p.activePotions = Object.fromEntries(Object.entries(act).map(([k, v]) => [k, [{ potionId: v.potionId }]]));
     p.combatPotionUse = { combat: true };
-    // loadouts: one per family, best set against your strongest available monsters
-    const targets = availableMobs().slice(-6).map(e => ({ taskId: e.taskId, w: 1 }));
-    p.equipmentLoadouts = { melee_1: {}, range_1: {}, magic_1: {} };
-    const weightOf = s => (done(s) ? 0 : 1 / 1000);
-    const g = gp.plan(p, targets, weightOf, { hpCost: 1e-5, taskKills: 60 });
-    for (const [lid, b] of Object.entries(g.loadouts)) p.equipmentLoadouts[lid] = b.set;
+    // loadouts: per family, the highest-tier piece for every slot you can craft, best weapon by attack + strength
+    const AMMO = { range: 'arrow', crossbow: 'arrow', magic: 'missile', wand: 'missile' };
+    const ATK = { melee: ['stabAttack', 'slashAttack', 'crushAttack', 'meleeStrength'], range: ['rangeAttack', 'rangeStrength'], magic: ['magicAttack', 'magicStrength'] };
+    p.equipmentLoadouts = {};
+    for (const fam of ['melee', 'range', 'magic']) {
+      const items = bank.map(b => b.itemId).filter(id => byFam[fam].some(x => x.id === id));
+      const score = id => ATK[fam].reduce((a, k) => a + (m.items[id][k] || 0), 0) * 3 + ['stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'magicDefense'].reduce((a, k) => a + (m.items[id][k] || 0), 0);
+      const weapons = items.filter(id => m.items[id].slot === 'mainhand' && m.items[id].attackStyle).sort((x, y) => score(y) - score(x));
+      if (!weapons.length) continue;
+      const w = m.items[weapons[0]];
+      const set = { mainhand: weapons[0] };
+      for (const slot of ['head', 'cape', 'neck', 'body', 'offhand', 'hands', 'belt', 'ring1', 'legs', 'ring2', 'special']) {
+        if (slot === 'offhand' && w.twoHanded) continue;
+        const c = items.filter(id => m.items[id].slot === slot || (/^ring/.test(slot) && m.items[id].slot === 'ring')).sort((x, y) => score(y) - score(x));
+        if (c.length) set[slot] = c[0];
+      }
+      const ammoType = AMMO[w.attackStyle];
+      if (ammoType) { const am = items.filter(id => m.items[id].ammoType === ammoType).sort((x, y) => score(y) - score(x)); if (am.length) set.ammo = am[0]; }
+      p.equipmentLoadouts[fam + '_1'] = set;
+    }
     return { tiers, potions: Object.fromEntries(Object.entries(act).map(([k, v]) => [k, v.tier])) };
   }
 
@@ -239,10 +253,22 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
       }
     }
     // quests
-    if (stepsLeft > 0) {
-      const steps = Math.min(stepsLeft, questStepsPerHour * dt);
-      for (const [s, x] of Object.entries(qXp)) addXp(s, x * steps / stepsTotal);
-      stepsLeft -= steps;
+    {
+      let budget = questStepsPerHour * dt;
+      const active = questsLeft().filter(questOk).sort((a, b) => (qProgress[b.id] || 0) - (qProgress[a.id] || 0) || a.steps.length - b.steps.length).slice(0, 5);
+      for (const q of active) {
+        if (budget <= 0) break;
+        const need = q.steps.length - (qProgress[q.id] || 0);
+        const use = Math.min(need, budget / Math.max(1, active.length) * active.length);
+        qProgress[q.id] = (qProgress[q.id] || 0) + Math.min(need, use);
+        budget -= Math.min(need, use);
+        if (qProgress[q.id] >= q.steps.length - 1e-9) {
+          completed.add(q.id);
+          for (const [sk, x] of Object.entries((q.rewards && q.rewards.xp) || {})) addXp(sk, x);
+          if ((q.rewards && q.rewards.unlocks || []).length) note('qu:' + q.id, `Quest ${q.name} done → ${q.rewards.unlocks.join(', ')}`);
+        }
+      }
+      stepsLeft = questsLeft().reduce((a, q) => a + q.steps.length - (qProgress[q.id] || 0), 0);
       if (stepsLeft <= 0) note('quests', 'All quests done');
     }
     // gold → Alms
