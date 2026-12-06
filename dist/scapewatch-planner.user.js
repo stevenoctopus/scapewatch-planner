@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.21.2
+// @version      0.21.3
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -34,6 +34,10 @@
     "priorityToolOrder",
     "rerollCredits",
     "stats",
+    "autoLoadouts",
+    "autoLoadoutEnabled",
+    "spiritPoints",
+    "quests",
     "queueLane",
     "queueMaster",
     "queueSlots",
@@ -4921,7 +4925,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.21.2" : "dev";
+  var VERSION = true ? "0.21.3" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
