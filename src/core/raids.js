@@ -31,8 +31,15 @@ export function createRaidModel({ raids, combat, mobTypes }) {
     const waves = [...raid.waves.map(w => ({ w, kind: 'normal' })), { w: raid.corruptedWave || [], kind: 'corrupted' }, { w: raid.bossWave || [], kind: 'boss' }];
     let secs = 30 + 10 * (waves.length - 1);
     let hpTotal = 0;
+    // Survival: every wave's monsters attack the party while it clears them, and HP doesn't come back during a run
+    // (clones carry no food). Each member takes about (monsters' damage per second × time to clear) ÷ 5. Once that
+    // adds up past your HP the party wipes — your Feeble run on 6 Dec wiped on wave 4 of 7 exactly like this.
+    let cumDmg = 0, hpMax = 0;
+    out.wipeWave = null;
+    let waveNo = 0;
     for (const { w, kind } of waves) {
-      let waveHp = 0, dps = 0, n = 0;
+      waveNo++;
+      let waveHp = 0, dps = 0, n = 0, mobDps = 0;
       w.forEach((id, slot) => {
         const mob = mobTypes[id];
         const f = mobFight(p, id);
@@ -51,11 +58,19 @@ export function createRaidModel({ raids, combat, mobTypes }) {
           dps += raw.player.dps; n++; return;
         }
         dps += f.player.dps; n++;
+        mobDps += (f.mob.dps || 0) * (kind === 'corrupted' || kind === 'boss' ? (slot === 2 ? 1.5 : 1.25) : 1);
+        hpMax = Math.max(hpMax, f.playerHP || 0);
       });
       const partyDps = n ? PARTY * dps / n : 0;
-      secs += partyDps > 0 ? waveHp / partyDps : 600;
+      const t = partyDps > 0 ? waveHp / partyDps : 600;
+      secs += t;
       hpTotal += waveHp;
+      cumDmg += mobDps * t / PARTY;
+      if (out.wipeWave == null && hpMax > 0 && cumDmg > hpMax * 0.9) out.wipeWave = waveNo;
     }
+    out.waveCount = waves.length;
+    out.damageTaken = cumDmg;
+    if (out.wipeWave != null) { out.safe = false; out.blockers.push('party wipes around wave ' + out.wipeWave + ' of ' + waves.length + ' (~' + Math.round(cumDmg) + ' damage each vs ' + hpMax + ' HP)'); }
     out.seconds = secs;
     out.damage = hpTotal / PARTY;
     out.delveXp = out.damage * DELVE_MULT[raid.id] + DELVE_DONE[raid.id];

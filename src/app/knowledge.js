@@ -41,6 +41,18 @@ export function createKnowledge({ win, conn }) {
   win.setInterval(save, 15000);
 
   const S = conn.state;
+  // Raid results: how far each dungeon got, so a dungeon that wiped you stays "not safe" until you're clearly stronger.
+  if (!k.raids) k.raids = {};
+  let raidDiff = null, raidWave = null;
+  const combatSum = () => ['life', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'].reduce((a, s2) => a + ((S.player.skills && S.player.skills[s2] && S.player.skills[s2].level) || 1), 0);
+  conn.onMessage((type, d) => {
+    if (type === 'raid_state' && d && d.lobby) raidDiff = d.lobby.difficulty || raidDiff;
+    if (type === 'raid_contrib_update' && d) raidWave = { wave: (d.waveIndex || 0) + 1, of: d.waveCount || null };
+    if (type === 'raid_instance_ended' && raidDiff) {
+      k.raids[raidDiff] = { result: (d && d.reason) || 'done', wave: raidWave && raidWave.wave, of: raidWave && raidWave.of, combat: combatSum(), at: Date.now() };
+      dirty = true; raidWave = null;
+    }
+  });
   const goldNow = () => {
     let n = 0;
     const add = list => { if (Array.isArray(list)) for (const x of list) if (x && x.itemId === 'gold') n += x.qty || x.count || 0; };
@@ -174,6 +186,9 @@ export function createKnowledge({ win, conn }) {
     },
     optionRates: kind => ((k.opts && k.opts[kind]) || []).slice(),
     killStats: () => k.kills || {},
+    /** Last run of a dungeon: { result: 'wipe'|..., wave, of, combat (sum of combat levels then), at } */
+    raidResult: id => (k.raids && k.raids[id]) || null,
+    combatSum,
     rowRates: () => ((k.rows && k.rows.list) || []).slice(),
     reset: () => { k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
   };

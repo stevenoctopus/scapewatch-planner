@@ -265,6 +265,12 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
         for (const x of r.rares) value += E.gain(x.itemId, x.p, x.p);
       }
       const delveRate = ctx && ctx.rates && ctx.rates.delve;
+      // a real wipe overrides the maths until your combat levels are 5+ higher in total than they were then
+      const last = knowledge && knowledge.raidResult && knowledge.raidResult(r.id);
+      if (last && last.result === 'wipe' && knowledge.combatSum() < (last.combat || 0) + 5) {
+        r.safe = false;
+        r.blockers = ['you wiped on wave ' + (last.wave || '?') + (last.of ? ' of ' + last.of : '') + ' (train combat/Life ~' + ((last.combat || 0) + 5 - knowledge.combatSum()) + ' more levels first)'].concat(r.blockers || []);
+      }
       const row = { id: r.id, name: r.name, available: r.available, safe: r.safe, minutes: r.seconds / 60, delvePerHour: r.delveXp / hrs,
         valuePerHour: value / hrs, logItems: missing.length + ms.length, logHours: runsNeeded * hrs, blockers: r.blockers };
       out.list.push(row);

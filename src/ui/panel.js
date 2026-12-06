@@ -249,7 +249,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
         if (!r.available) continue;
         tips.push(r.name + ': ' + (r.safe
           ? 'open and safe with your gear — about ' + r.minutes.toFixed(1) + ' min a run, ' + fmt(r.delvePerHour) + ' Delve XP/h, ' + r.logItems + ' log items left (~' + fmt(r.logHours) + ' h of runs). Delve only levels in raids, so start running it now; it is in the plan.'
-          : 'open, but not safe yet (' + r.blockers.join(', ') + ' would beat you). Train combat / upgrade gear first.'));
+          : 'open, but not safe yet: ' + r.blockers.map(b => (/ /.test(b) ? b : b.replace(/_/g, ' ') + ' would beat you')).join('; ') + '. Train combat / Life and upgrade gear first.'));
       }
       const next = sg2.raid.list.find(r => !r.available);
       if (next) tips.push('Next dungeon: ' + next.name + ' (needs higher Slay).');
