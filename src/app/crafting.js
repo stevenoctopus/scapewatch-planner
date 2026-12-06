@@ -227,7 +227,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
    *    whetstones waiting on blueprints, …) — so bars of a tier you'll need later aren't used up now;
    *  - potions: ore and bars for every potion tier you'll finish, for all remaining combat, spread over the Brew
    *    levels where each tier is the best one, and capped by the unfinished potions Brew will make;
-   *  - tasks that use the item as an input (processing), for the planning horizon.
+   *  - tasks that use the item as an input (processing), for all the XP those skills still need to reach max.
    * Returns { units: {itemId: n}, why: {itemId: {source: n}} }.
    */
   let resMemo = { key: null, at: 0, val: null };
@@ -290,9 +290,36 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       }
     }
 
-    const econ = ctx.econ;
-    const horizon = cfg.horizonHours || 50;
-    if (econ && econ.consumers && econ.demandPerHour) for (const id of Object.keys(econ.consumers)) add(id, econ.demandPerHour(id) * horizon, 'tasks that use it');
+    // Task inputs for the whole game: each processing skill still has (50M − your XP) to go. That XP is split over its
+    // activities by level band (an activity is the newest one from its level until the next one unlocks; activities
+    // unlocked at the same level share their band), and each input gives one action's XP. Inputs come from recipes
+    // you've seen, otherwise from the game's potion recipes (ore → bar, essence → charged essence, …) or raw_<food>.
+    {
+      const xpT = (m.xpTable && m.xpTable.xpForLevel) || {};
+      const xpAt = lv => xpT[lv] || 0;
+      const finIn = {};
+      for (const f of finishing || []) if (f.procId && f.rawId) finIn[f.procId] = f.rawId;
+      for (const [sk, sd] of Object.entries(ctx.ad || {})) {
+        if (!sd || sd.type !== 'processing') continue;
+        const acts = sd.activities || [];
+        const xpNow = (p.skills[sk] && p.skills[sk].xp) || 0, xpEnd = xpAt(99) || 50e6;
+        if (xpNow >= xpEnd) continue;
+        const levels = [...new Set(acts.map(a => a.level || 1))].sort((a, b) => a - b);
+        for (const a of acts) {
+          const rec = ctx.o.recipe && ctx.o.recipe(sk, a.id);
+          const input = (rec && rec.input) || finIn[a.id] || (m.items['raw_' + a.id] ? 'raw_' + a.id : null);
+          if (!input || input === 'scrap_loot' || input === 'gold') continue;
+          const lo = a.level || 1, nx = levels.find(l => l > lo);
+          const band = Math.max(0, Math.min(nx ? xpAt(nx) : xpEnd, xpEnd) - Math.max(xpAt(lo), xpNow));
+          if (!(band > 0)) continue;
+          const same = acts.filter(x => (x.level || 1) === lo).length || 1;
+          const r = m.skilling.activityRate(p, sk, { ...a, level: Math.min(lo, (p.skills[sk] && p.skills[sk].level) || 1) });
+          const xpEach = (r && r.xpPerProgress) || a.successXP;
+          if (!(xpEach > 0)) continue;
+          add(input, band / same / xpEach, 'tasks that use it');
+        }
+      }
+    }
 
     resMemo = { key, at: Date.now(), val: { units, why } };
     return resMemo.val;

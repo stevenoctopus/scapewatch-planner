@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.24.0
+// Scapewatch Planner whole-game simulation v0.24.1
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {

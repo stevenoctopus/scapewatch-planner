@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.24.0
+// @version      0.24.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -4006,9 +4006,32 @@
           }
         }
       }
-      const econ = ctx.econ;
-      const horizon = cfg.horizonHours || 50;
-      if (econ && econ.consumers && econ.demandPerHour) for (const id of Object.keys(econ.consumers)) add(id, econ.demandPerHour(id) * horizon, "tasks that use it");
+      {
+        const xpT = m.xpTable && m.xpTable.xpForLevel || {};
+        const xpAt = (lv) => xpT[lv] || 0;
+        const finIn = {};
+        for (const f of finishing || []) if (f.procId && f.rawId) finIn[f.procId] = f.rawId;
+        for (const [sk, sd] of Object.entries(ctx.ad || {})) {
+          if (!sd || sd.type !== "processing") continue;
+          const acts = sd.activities || [];
+          const xpNow = p.skills[sk] && p.skills[sk].xp || 0, xpEnd = xpAt(99) || 5e7;
+          if (xpNow >= xpEnd) continue;
+          const levels = [...new Set(acts.map((a) => a.level || 1))].sort((a, b) => a - b);
+          for (const a of acts) {
+            const rec = ctx.o.recipe && ctx.o.recipe(sk, a.id);
+            const input = rec && rec.input || finIn[a.id] || (m.items["raw_" + a.id] ? "raw_" + a.id : null);
+            if (!input || input === "scrap_loot" || input === "gold") continue;
+            const lo = a.level || 1, nx = levels.find((l) => l > lo);
+            const band = Math.max(0, Math.min(nx ? xpAt(nx) : xpEnd, xpEnd) - Math.max(xpAt(lo), xpNow));
+            if (!(band > 0)) continue;
+            const same = acts.filter((x) => (x.level || 1) === lo).length || 1;
+            const r = m.skilling.activityRate(p, sk, { ...a, level: Math.min(lo, p.skills[sk] && p.skills[sk].level || 1) });
+            const xpEach = r && r.xpPerProgress || a.successXP;
+            if (!(xpEach > 0)) continue;
+            add(input, band / same / xpEach, "tasks that use it");
+          }
+        }
+      }
       resMemo = { key, at: Date.now(), val: { units, why } };
       return resMemo.val;
     }
@@ -5209,7 +5232,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.24.0" : "dev";
+  var VERSION = true ? "0.24.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
