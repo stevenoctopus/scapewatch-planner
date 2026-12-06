@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.21.4
+// @version      0.22.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -3131,6 +3131,8 @@
           lastPotions = Date.now();
           const k = await supplies.applyPotions(m);
           if (k) note("Potions: " + k + " finish/drink action(s)");
+          const x = await supplies.applyXpFinishes(m);
+          if (x) note("Finished spare potions for Brew XP");
         }
         if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1e3 && !levers.isBusy()) {
           const sg = levers.suggest(m);
@@ -3379,7 +3381,55 @@
       }
       return n;
     }
-    return { advise, apply, potionGoals, potionPlan, applyPotions };
+    function xpFinishes(m) {
+      const fin = crafting && crafting.finishingRecipes();
+      const ctx = planner.valueContext(m);
+      const p = S.player;
+      if (!fin || !ctx || !p) return [];
+      const brewLv = p.skills.brew && p.skills.brew.level || 1;
+      const rate = ctx.rates.brew;
+      if (!rate || (p.skills.brew && p.skills.brew.xp || 0) >= 5e7) return [];
+      const have = (id) => ctx.o.have(id);
+      const pl = potionPlan(m);
+      const reserved = {};
+      if (pl) for (const x of Object.values(pl.slots)) reserved[x.recipe.unfPotionId] = (reserved[x.recipe.unfPotionId] || 0) + Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
+      const out = [];
+      for (const r of fin) {
+        if (!r.unfPotionId || brewLv < (TIER_LEVELS[r.tier] || 1) || !(r.xp > 0)) continue;
+        const spare = have(r.unfPotionId) - (reserved[r.unfPotionId] || 0);
+        if (spare <= 0) continue;
+        const cost = (r.rawId ? ctx.econ.baseValue(r.rawId) : 0) + (r.procId ? ctx.econ.baseValue(r.procId) : 0);
+        const gain = r.xp / rate;
+        if (gain <= cost) continue;
+        const n = Math.min(spare, r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, 500);
+        if (n > 0) out.push({ recipe: r, count: n, xp: n * r.xp, gainEach: gain, costEach: cost });
+      }
+      out.sort((a, b) => b.gainEach - b.costEach - (a.gainEach - a.costEach));
+      const used = /* @__PURE__ */ new Set();
+      return out.filter((x) => used.has(x.recipe.unfPotionId) ? false : used.add(x.recipe.unfPotionId));
+    }
+    async function applyXpFinishes(m) {
+      let n = 0;
+      for (const x of xpFinishes(m)) {
+        const r = x.recipe;
+        await pace();
+        status("Finishing " + x.count + "\xD7 " + r.resultId + " for Brew XP\u2026");
+        let reply = null;
+        const off = conn.onMessage((type, d) => {
+          if (type === "finish_result" || type === "finish_all_result") reply = d || {};
+        });
+        conn.send("potion_finish", { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: x.count });
+        try {
+          await conn.waitFor(() => reply, 8e3, "no answer");
+        } catch (e) {
+        } finally {
+          if (typeof off === "function") off();
+        }
+        n++;
+      }
+      return n;
+    }
+    return { advise, apply, potionGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
   }
 
   // src/core/gear.js
@@ -4449,7 +4499,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (pp) {
         const sl = Object.values(pp.slots);
         h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map((x) => "<b>" + esc(x.slot) + "</b>: " + esc(x.recipe.resultId) + " (+" + (x.recipe.tier + 1) * 2 + " acc/str) \u2014 net " + x.net.toFixed(3) + " h per combat hour, " + x.potsPerHour.toFixed(2) + " potions/h; need " + fmt(x.need) + " for the rest of the game (brewing goal), have " + fmt(x.have) + "; finishes enough for the next " + (cfg.potionStockHours || 20) + " h of fighting at a time").join("<br>") : "Potions don't pay for themselves on your current fights.") + "</div>";
-        if (sl.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink planned potions</button></div>';
+        const xf = supplies.xpFinishes ? lazy("xpfin", () => supplies.xpFinishes(m), 6e4) || [] : [];
+        if (xf.length) h += '<div class="help">Spare unfinished potions worth finishing for Brew XP (instant; XP beats the ore and bar they use): ' + xf.map((x) => x.count + "\xD7 " + esc(x.recipe.resultId) + " (" + fmt(x.xp) + " XP)").join(", ") + ".</div>";
+        if (sl.length || xf.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink potions</button></div>';
       }
       const su = supplies ? lazy("supplies", () => supplies.advise(m), 6e4) : null;
       if (su) {
@@ -4637,7 +4689,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (m) alms.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".pot-apply", () => {
-        if (m) supplies.applyPotions(m).catch((e) => status(e.message || String(e), true)).finally(done);
+        if (m) supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)).catch((e) => status(e.message || String(e), true)).finally(done);
       });
       on(".ta-apply", () => {
         if (m) talents.apply(m).catch((e) => status(e.message || String(e), true)).finally(done);
@@ -4968,7 +5020,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.21.4" : "dev";
+  var VERSION = true ? "0.22.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

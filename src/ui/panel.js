@@ -193,7 +193,9 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     if (pp) {
       const sl = Object.values(pp.slots);
       h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map(x => '<b>' + esc(x.slot) + '</b>: ' + esc(x.recipe.resultId) + ' (+' + (x.recipe.tier + 1) * 2 + ' acc/str) — net ' + x.net.toFixed(3) + ' h per combat hour, ' + x.potsPerHour.toFixed(2) + ' potions/h; need ' + fmt(x.need) + ' for the rest of the game (brewing goal), have ' + fmt(x.have) + '; finishes enough for the next ' + (cfg.potionStockHours || 20) + ' h of fighting at a time').join('<br>') : 'Potions don\'t pay for themselves on your current fights.') + '</div>';
-      if (sl.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink planned potions</button></div>';
+      const xf = supplies.xpFinishes ? lazy('xpfin', () => supplies.xpFinishes(m), 60000) || [] : [];
+      if (xf.length) h += '<div class="help">Spare unfinished potions worth finishing for Brew XP (instant; XP beats the ore and bar they use): ' + xf.map(x => x.count + '× ' + esc(x.recipe.resultId) + ' (' + fmt(x.xp) + ' XP)').join(', ') + '.</div>';
+      if (sl.length || xf.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink potions</button></div>';
     }
     const su = supplies ? lazy('supplies', () => supplies.advise(m), 60000) : null;
     if (su) {
@@ -346,7 +348,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
     on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
     on('.al-apply', () => { if (m) alms.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.pot-apply', () => { if (m) supplies.applyPotions(m).catch(e => status(e.message || String(e), true)).finally(done); });
+    on('.pot-apply', () => { if (m) supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
     on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });

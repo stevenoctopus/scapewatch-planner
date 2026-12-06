@@ -29,6 +29,8 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, gear
         lastPotions = Date.now();
         const k = await supplies.applyPotions(m);
         if (k) note('Potions: ' + k + ' finish/drink action(s)');
+        const x = await supplies.applyXpFinishes(m);
+        if (x) note('Finished spare potions for Brew XP');
       }
       if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1000 && !levers.isBusy()) {
         const sg = levers.suggest(m);

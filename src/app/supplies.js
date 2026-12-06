@@ -188,5 +188,53 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     return n;
   }
 
-  return { advise, apply, potionGoals, potionPlan, applyPotions };
+  /**
+   * Finishing for XP: finishing a potion is instant and pays Brew XP (16 at tier 0 up to ~226), so unfinished
+   * potions you won't drink are finished when that XP is worth more than the ore and bar it uses (their own value,
+   * not counting goals). Potions the potion plan needs are kept for drinking.
+   */
+  function xpFinishes(m) {
+    const fin = crafting && crafting.finishingRecipes();
+    const ctx = planner.valueContext(m);
+    const p = S.player;
+    if (!fin || !ctx || !p) return [];
+    const brewLv = (p.skills.brew && p.skills.brew.level) || 1;
+    const rate = ctx.rates.brew;
+    if (!rate || ((p.skills.brew && p.skills.brew.xp) || 0) >= 50e6) return [];
+    const have = id => ctx.o.have(id);
+    const pl = potionPlan(m);
+    const reserved = {};
+    if (pl) for (const x of Object.values(pl.slots)) reserved[x.recipe.unfPotionId] = (reserved[x.recipe.unfPotionId] || 0) + Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
+    const out = [];
+    for (const r of fin) {
+      if (!r.unfPotionId || brewLv < (TIER_LEVELS[r.tier] || 1) || !(r.xp > 0)) continue;
+      const spare = have(r.unfPotionId) - (reserved[r.unfPotionId] || 0);
+      if (spare <= 0) continue;
+      const cost = (r.rawId ? ctx.econ.baseValue(r.rawId) : 0) + (r.procId ? ctx.econ.baseValue(r.procId) : 0);
+      const gain = r.xp / rate;
+      if (gain <= cost) continue;
+      const n = Math.min(spare, r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, 500);
+      if (n > 0) out.push({ recipe: r, count: n, xp: n * r.xp, gainEach: gain, costEach: cost });
+    }
+    // best XP per potion first; one recipe per unfinished potion (they share the same unfinished potions)
+    out.sort((a, b) => (b.gainEach - b.costEach) - (a.gainEach - a.costEach));
+    const used = new Set();
+    return out.filter(x => (used.has(x.recipe.unfPotionId) ? false : used.add(x.recipe.unfPotionId)));
+  }
+
+  async function applyXpFinishes(m) {
+    let n = 0;
+    for (const x of xpFinishes(m)) {
+      const r = x.recipe;
+      await pace(); status('Finishing ' + x.count + '× ' + r.resultId + ' for Brew XP…');
+      let reply = null;
+      const off = conn.onMessage((type, d) => { if (type === 'finish_result' || type === 'finish_all_result') reply = d || {}; });
+      conn.send('potion_finish', { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: x.count });
+      try { await conn.waitFor(() => reply, 8000, 'no answer'); } catch (e) { /* ignore */ } finally { if (typeof off === 'function') off(); }
+      n++;
+    }
+    return n;
+  }
+
+  return { advise, apply, potionGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
 }
