@@ -15,7 +15,7 @@ const DEF = ['stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'mag
 const AMMO = { range: 'arrow', crossbow: 'arrow', magic: 'missile', wand: 'missile' };
 
 export function createCombatCurve({ items, combat, encounters }) {
-  let byFam = null, memo = { key: null, val: null };
+  let byFam = null, memo = new Map();
 
   function setRecipes(recipes) {
     if (byFam || !recipes) return;
@@ -26,7 +26,7 @@ export function createCombatCurve({ items, combat, encounters }) {
       if ((r.materials || []).some(x => /_gem$/.test(x.itemId) || (items[x.itemId] && items[x.itemId].slot))) continue;
       f[fam].push({ id, tier: it.tier || 0 });
     }
-    byFam = f; memo.key = null;
+    byFam = f; memo.clear();
   }
 
   function projected(p, L) {
@@ -72,7 +72,7 @@ export function createCombatCurve({ items, combat, encounters }) {
   function rates(p) {
     if (!byFam || !p || !p.skills) return null;
     const key = JSON.stringify([COMBAT.map(s => Math.floor(((p.skills[s] && p.skills[s].level) || 1) / 5)), Math.floor(((p.skills.slay && p.skills.slay.level) || 1) / 5), Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0), combat.getKillFactor()]);
-    if (memo.key === key) return memo.val;
+    if (memo.has(key)) return memo.get(key);
     const out = { bands: BANDS, rate: {} };
     BANDS.forEach((L, bi) => {
       const pp = projected(p, L);
@@ -91,7 +91,8 @@ export function createCombatCurve({ items, combat, encounters }) {
     });
     // a band where nothing is safe yet trains at the band below's speed
     for (const arr of Object.values(out.rate)) for (let i = 1; i < arr.length; i++) if (arr[i] < arr[i - 1]) arr[i] = arr[i - 1];
-    memo = { key, val: out };
+    memo.set(key, out);
+    if (memo.size > 4) memo.delete(memo.keys().next().value);
     return out;
   }
 

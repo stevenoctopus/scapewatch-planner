@@ -3,6 +3,7 @@
 // earned late, at end-game speed: what matters for the plan is the end rate, and when each dungeon opens.
 
 import { FORTRESS } from '../core/fortress.js';
+import { endPlayer } from '../core/endState.js';
 
 const ROLE_SKILLS = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
 let memo = { key: null, val: null };
@@ -11,7 +12,7 @@ let memo = { key: null, val: null };
 export function fortressCal(m, p, knowledge) {
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
   const last = fk && fk.runs && fk.runs.length ? fk.runs[fk.runs.length - 1] : null;
-  const cal = { actionFactor: 0.1, walkShare: 0.15, measured: false, rare: null };
+  const cal = { actionFactor: 0, measured: false, rare: null };
   if (fk && fk.odds) {
     const keys = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'];
     const rare = keys.map(kk => (fk.odds[kk] && fk.odds[kk].capped ? fk.odds[kk].pct / 100 : null));
@@ -19,10 +20,11 @@ export function fortressCal(m, p, knowledge) {
   }
   if (last && last.team > 0 && last.sec > 120 && m.fortress) {
     // Clones fill the other four roles; how fast the whole team deposited tells how long an action really takes
-    const sim = m.fortress.run(p, 'fish', cal);
-    const simRate = sim.team.reduce((a, x) => a + x.points, 0) * ((last.size || 5) / 5);
+    // points per second the team would deposit at normal action speed, vs what it really deposited
+    const team = Object.keys(FORTRESS.ROLES).map(r => m.fortress.member(p, r, { actionFactor: 1 }));
+    const simRate = team.reduce((a, x) => a + x.points, 0) * ((last.size || 5) / 5);
     const realRate = last.team / last.sec;
-    if (simRate > 0 && realRate > 0) { cal.actionFactor = Math.max(0.02, Math.min(1, 0.1 * simRate / realRate)); cal.measured = true; cal.lastWaves = last.waves; }
+    if (simRate > 0 && realRate > 0) { cal.actionFactor = Math.max(0.01, Math.min(2, simRate / realRate)); cal.measured = true; cal.lastWaves = last.waves; }
   }
   return cal;
 }
@@ -45,8 +47,11 @@ export function raidRates(m, p, knowledge) {
     const now = bestRun(p);
     if (now) out.delveNow = now.delveXp / (now.seconds / 3600);
     if (m.combatCurve && m.combatCurve.ready()) {
+      const pe = endPlayer(m, p);
       for (const L of [30, 50, 70, 90, 99, 120]) {
-        const pp = m.combatCurve.projected(p, L);
+        // by 99 the account is close to finished: its unlocks, pets, capes and trees are used from there on
+        const base = L >= 99 ? { ...p, unlocks: pe.unlocks, pets: pe.pets, capes: pe.capes, raidTrees: pe.raidTrees, collectionsCount: pe.collectionsCount } : p;
+        const pp = m.combatCurve.projected(base, L);
         const r = pp && bestRun(pp);
         const rate = r ? r.delveXp / (r.seconds / 3600) : 0;
         out.delveSteps.push({ level: L, rate, run: r ? r.name : null });
@@ -60,11 +65,11 @@ export function raidRates(m, p, knowledge) {
   if (m.fortress) {
     const cal = fortressCal(m, p, knowledge);
     out.cal = cal;
-    try {
+    if (cal.measured) try {
       out.fortNow = m.fortress.best(p, cal);
       const skills = { ...p.skills };
       for (const s of ROLE_SKILLS) skills[s] = { ...(skills[s] || {}), level: Math.max(lv(s), 99) };
-      out.fortEnd = m.fortress.best({ ...p, skills }, cal);
+      out.fortEnd = m.fortress.best({ ...endPlayer(m, p), skills: { ...endPlayer(m, p).skills, ...skills } }, cal);
       out.fortifyNow = out.fortNow.xp.xpPerHour;
       out.fortifyEnd = Math.max(out.fortifyNow, out.fortEnd.xp.xpPerHour);
     } catch (e) { /* estimate only */ }

@@ -113,7 +113,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       }
       const sk = r.skill || (r.skills && r.skills[0]);
       if (r.xpPerCraft && sk && ctx.rates[sk]) gain += r.xpPerCraft / ctx.rates[sk];
-      if (!isUpgrade(m, r) && !ctx.o.collectedOf(id)) gain += cfg.logHours || 0;
+      if (!isUpgrade(m, r) && !ctx.o.collectedOf(id)) gain += ctx.o.logCost ? ctx.o.logCost(id) : (cfg.logHours || 0);
       if (gain > cost) out.push({ id, name: it.name || id, skill: sk, gain, cost, faster, materials: r.materials });
     }
     // Best first, and only what your materials cover together: crafts that need the same bars/thread compete, so a
