@@ -2,7 +2,7 @@
 // and applies them at a human pace, using the same messages as the game's weights screen.
 
 import { planSkillLevers, planSkillInternals, leverMoves } from '../core/points.js';
-import { questStatus } from './questManager.js';
+import { questStatus, questRewardsLeft } from './questManager.js';
 
 export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
   const S = conn.state;
@@ -105,7 +105,8 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     if (slayPlan) inner.slay = slayPlan;
     const gold = planner.goldModel(m, p, ad);
     const raid = raidSummary(m, p, ctx);
-    const guesses = { ...cfg, delveXpPerHourGuess: raid.bestDelvePerHour || cfg.delveXpPerHourGuess };
+    const qr = questRewardsLeft(m, S.quests);
+    const guesses = { ...cfg, delveXpPerHourGuess: raid.bestDelvePerHour || cfg.delveXpPerHourGuess, questXp: qr.xp };
     const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, guesses);
     const h = { total: h0.total, per: { ...h0.per } };
     const current = cs.weights.skills;
@@ -113,7 +114,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // Gold per hour while doing each gold skill's tasks: gold per action (learned, else estimate) × actions per hour,
     // with that skill's walking overhead.
     const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
-    const almsLeft = Math.max(0, 50e6 - ((p.skills.alms && p.skills.alms.xp) || 0)) / (1 + m.skilling.xpBonus(p, 'alms'));
+    const almsLeft = Math.max(0, 50e6 - ((p.skills.alms && p.skills.alms.xp) || 0) - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, 'alms'));
     const goldIn = { left: almsLeft, perHour: goldPerHour, base: cfg.otherGoldPerHour, skillShare: cfg.skillTimeShare };
     const plan = planSkillLevers({
       gold: goldIn,

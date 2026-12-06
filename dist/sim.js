@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.27.0
+// Scapewatch Planner whole-game simulation v0.28.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1244,14 +1244,15 @@
       return best;
     }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
-      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
+      const qx = guesses && guesses.questXp || {};
+      const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
       if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
       let h = 0;
       const per = {};
       for (const s of Object.keys(p.skills || {})) {
-        const left = xpLeft(p, s, goal);
+        const left = Math.max(0, xpLeft(p, s, goal) - (goal ? 0 : qx[s] || 0));
         if (!left) {
           per[s] = 0;
           continue;

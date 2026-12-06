@@ -1,6 +1,7 @@
 // Route optimizer: decides option picks + row order for the task queue, and applies them at a human pace.
 
 import { GOLD_PER_ACTION_EST, estimateTaskGold } from './knowledge.js';
+import { questRewardsLeft } from './questManager.js';
 
 export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   const S = conn.state;
@@ -174,8 +175,10 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     for (const [k, g] of Object.entries(by)) perHour += cfg.skillTimeShare * (k in w ? Math.pow(1.25, w[k] || 0) / z : 1 / 16) * g;
     const measured = knowledge && knowledge.goldPerHour();
     const almsXp = (p.skills.alms && p.skills.alms.xp) || 0;
-    const almsHours = Math.max(0, 50e6 - almsXp) / (perHour * (1 + m.skilling.xpBonus(p, 'alms')));
-    const rest = V.hoursToMax(p, ad, null, null, null, cfg).total;
+    const qr = questRewardsLeft(m, S.quests);
+    // quest rewards still to come: their Alms XP and their gold (donated) count towards Alms
+    const almsHours = Math.max(0, 50e6 - almsXp - (qr.xp.alms || 0) - qr.gold) / (perHour * (1 + m.skilling.xpBonus(p, 'alms')));
+    const rest = V.hoursToMax(p, ad, null, null, null, { ...cfg, questXp: qr.xp }).total;
     const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
     return { goldPerHour: perHour, measuredNow: measured || null, bySkill: by, measured: !!measured, almsHours, restHours: rest, weight, goldValuePerHour: weight > 0 ? perHour / weight : 0,
       finishHours: Math.max(rest, almsHours), scale: knowledge ? knowledge.goldScale() : 1, samples: knowledge ? knowledge.taskGoldSamples() : 0 };
@@ -206,7 +209,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const have = id => V.have(p, id);
     const collected = V.collectedOf(p);
     const almsDone = ((p.skills.alms && p.skills.alms.xp) || 0) >= 50e6;
-    const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, cfg);
+    const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, { ...cfg, questXp: questRewardsLeft(m, S.quests).xp });
     const hoursLeft = hm.per;
     // Gear drops: worth an estimated cfg.gearUpgradeHours per tier above the best you have in that slot.
     const bestTier = {};
@@ -330,7 +333,10 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   // it: those below the matching percentile of the rows you get. Rows are compared by value per hour of the task
   // (not total value, which favours big tasks). Rows with locks, pins or quest/scroll steps are never rerolled.
   function rerollPolicy(m, finishHours) {
-    const credits = (S.customState && S.customState.rerollCredits) || S.player.rerollCredits || 0;
+    const creditsNow = (S.customState && S.customState.rerollCredits) || S.player.rerollCredits || 0;
+    // the budget for the rest of the game also has every unfinished quest's reroll credits (20 each)
+    const questCredits = questRewardsLeft(m, S.quests).credits;
+    const credits = creditsNow + questCredits;
     if (finishHours == null) { const ad = m.skilling.getActivitiesData(); finishHours = ad ? goldModel(m, S.player, ad).finishHours : 20000; }
     const th = ((S.customState && S.customState.taskHistory) || []).map(t => t.timestamp).filter(Boolean).sort((a, b) => a - b);
     const span = th.length > 5 ? (th[th.length - 1] - th[0]) / 3.6e6 : 0;
@@ -349,7 +355,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       const lowMean = low.reduce((a, b) => a + b, 0) / low.length;
       creditHours = Math.max(0, (mean - lowMean) * cfg.typicalTaskHours) / 5;
     }
-    return { credits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
+    return { credits, creditsNow, questCredits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
   }
 
   function rerollCandidates(m, rows) {
@@ -364,7 +370,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
       if (best[i] < pol.threshold) out.push({ index: i, best: best[i], typical: pol.mean });
     });
     out.sort((a, b) => a.best - b.best);
-    const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.credits - cfg.rerollReserve) / 5)));
+    const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.creditsNow - cfg.rerollReserve) / 5)));
     return out.slice(0, allowedN);
   }
 

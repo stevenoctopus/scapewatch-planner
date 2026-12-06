@@ -28,6 +28,28 @@ export function questStatus(q, p, questState, m) {
   return { canStart: !missing.length, missing, doableNow: !blocked.length, blocked };
 }
 
+/**
+ * Everything the quests you haven't finished will still give: XP per skill, gold (→ Alms), reroll credits and items.
+ * Every quest gets done over the whole game, so these come off what's left to do (XP to max, Alms, reroll budget).
+ */
+let qrMemo = { key: null, val: null };
+export function questRewardsLeft(m, questState) {
+  const done = new Set((questState && questState.completed) || []);
+  const key = (m.quests || []).length + ':' + done.size;
+  if (qrMemo.key === key && qrMemo.m === m) return qrMemo.val;
+  const out = { xp: {}, gold: 0, credits: 0, items: {}, quests: 0 };
+  for (const q of m.quests || []) {
+    if (done.has(q.id)) continue;
+    const rw = q.rewards || {};
+    out.quests++;
+    for (const [sk, x] of Object.entries(rw.xp || {})) out.xp[sk] = (out.xp[sk] || 0) + x;
+    for (const it of rw.items || []) { if (it.itemId === 'gold') out.gold += it.quantity || 0; else out.items[it.itemId] = (out.items[it.itemId] || 0) + (it.quantity || 1); }
+    out.credits += rw.rerollCredits || 0;
+  }
+  qrMemo = { key, m, val: out };
+  return out;
+}
+
 export function createQuestManager({ conn, cfg, planner, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.27.0
+// @version      0.28.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1521,14 +1521,15 @@
       return best;
     }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
-      const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
+      const qx = guesses && guesses.questXp || {};
+      const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
       if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
       let h = 0;
       const per = {};
       for (const s of Object.keys(p.skills || {})) {
-        const left = xpLeft(p, s, goal);
+        const left = Math.max(0, xpLeft(p, s, goal) - (goal ? 0 : qx[s] || 0));
         if (!left) {
           per[s] = 0;
           continue;
@@ -2064,6 +2065,118 @@
     };
   }
 
+  // src/app/questManager.js
+  var MAX_ACTIVE = 5;
+  function questStatus(q, p, questState, m) {
+    const lv = (s) => p.skills && p.skills[s] && p.skills[s].level || 1;
+    const done = new Set(questState && questState.completed || []);
+    const missing = [];
+    for (const [s, l] of Object.entries(q.levelRequirements || {})) if (lv(s) < l) missing.push(s + " " + l);
+    for (const id of q.questRequirements || []) if (!done.has(id)) missing.push("quest " + id);
+    if (q.totalLevelRequirement) {
+      const tot = Object.values(p.skills || {}).reduce((a, v) => a + (v.level || 1), 0);
+      if (tot < q.totalLevelRequirement) missing.push("total level " + q.totalLevelRequirement);
+    }
+    if (q.questCountRequirement && done.size < q.questCountRequirement) missing.push(q.questCountRequirement + " quests done");
+    const owned = (id) => Object.values(p.unlocks || {}).some((b) => b && typeof b === "object" && b[id]);
+    for (const id of q.unlockRequirements || []) if (!owned(id)) missing.push(id);
+    const blocked = [];
+    const slay = lv("slay");
+    for (const st of q.steps || []) {
+      if (st.type === "kill") {
+        const e = m && m.combat && m.combat.encById[st.mobId];
+        const req = e ? e.slayRequired || 1 : Infinity;
+        if (slay < req) blocked.push("kill " + st.mobId + " (Slay " + (isFinite(req) ? req : "?") + ")");
+      }
+      if (st.type === "raid") {
+        const r = m && m.raids && m.raids.list.find((x) => x.id === st.raidId);
+        if (!r || slay < (r.slayLevelRequired || 1)) blocked.push("raid " + st.raidId);
+      }
+    }
+    return { canStart: !missing.length, missing, doableNow: !blocked.length, blocked };
+  }
+  var qrMemo = { key: null, val: null };
+  function questRewardsLeft(m, questState) {
+    const done = new Set(questState && questState.completed || []);
+    const key = (m.quests || []).length + ":" + done.size;
+    if (qrMemo.key === key && qrMemo.m === m) return qrMemo.val;
+    const out = { xp: {}, gold: 0, credits: 0, items: {}, quests: 0 };
+    for (const q of m.quests || []) {
+      if (done.has(q.id)) continue;
+      const rw = q.rewards || {};
+      out.quests++;
+      for (const [sk, x] of Object.entries(rw.xp || {})) out.xp[sk] = (out.xp[sk] || 0) + x;
+      for (const it of rw.items || []) {
+        if (it.itemId === "gold") out.gold += it.quantity || 0;
+        else out.items[it.itemId] = (out.items[it.itemId] || 0) + (it.quantity || 1);
+      }
+      out.credits += rw.rerollCredits || 0;
+    }
+    qrMemo = { key, m, val: out };
+    return out;
+  }
+  function createQuestManager({ conn, cfg, planner, status }) {
+    const S = conn.state;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    function rewardHours(m, ctx, q) {
+      const p = S.player, rw = q.rewards || {};
+      let h = 0;
+      const almsBonus = 1 + Math.min(1, [25, 50, 75, 100].filter((l) => (p.skills.alms && p.skills.alms.level || 1) >= l).length * 0.25);
+      for (const [sk, xp] of Object.entries(rw.xp || {})) {
+        const left = m.valuation.xpLeft(p, sk);
+        const r = ctx.rates[sk];
+        if (r > 0) h += Math.min(xp * almsBonus, left) / r;
+      }
+      for (const it of rw.items || []) h += ctx.econ.gain(it.itemId, it.quantity || 1);
+      for (const id of rw.unlocks || []) h += m.items[id] ? ctx.econ.value(id) || 0.5 : 0.5;
+      h += (rw.rerollCredits || 0) * (ctx.o.creditHours || 0);
+      return h;
+    }
+    function advise(m) {
+      const qs = S.quests || {}, p = S.player;
+      const ctx = planner.valueContext(m);
+      if (!ctx || !m.quests || !p || !p.skills) return null;
+      const active = qs.active || {}, done = new Set(qs.completed || []);
+      const claim = [];
+      for (const [id, st] of Object.entries(active)) {
+        const q = m.quests.find((x) => x.id === id);
+        if (q && (st.currentStep || 0) >= q.steps.length && !st.rewardClaimed) claim.push({ id, name: q.name });
+      }
+      const open = MAX_ACTIVE - Object.keys(active).length + claim.length;
+      const candidates = [];
+      for (const q of m.quests) {
+        if (done.has(q.id) || active[q.id]) continue;
+        const st = questStatus(q, p, qs, m);
+        if (!st.canStart || !st.doableNow) continue;
+        const hrs = rewardHours(m, ctx, q);
+        candidates.push({ id: q.id, name: q.name, steps: q.steps.length, hours: hrs, perStep: hrs / Math.max(1, q.steps.length), unlocks: q.rewards && q.rewards.unlocks || [] });
+      }
+      candidates.sort((a, b) => b.perStep - a.perStep);
+      return { claim, start: candidates.slice(0, Math.max(0, open)), candidates: candidates.slice(0, 10), activeCount: Object.keys(active).length };
+    }
+    async function apply(m) {
+      const a = advise(m);
+      if (!a) return 0;
+      let n = 0;
+      for (const c of a.claim) {
+        await pace();
+        status("Claiming quest " + c.name + "\u2026");
+        conn.send("quest_claim_reward", { questId: c.id });
+        n++;
+      }
+      for (const c of a.start) {
+        await pace();
+        status("Starting quest " + c.name + "\u2026");
+        conn.send("quest_begin", { questId: c.id });
+        n++;
+      }
+      if (n) status("Quests: " + a.claim.length + " claimed, " + a.start.length + " started.");
+      return n;
+    }
+    return { advise, apply };
+  }
+
   // src/app/routePlanner.js
   function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const S = conn.state;
@@ -2232,8 +2345,9 @@
       for (const [k, g] of Object.entries(by)) perHour += cfg.skillTimeShare * (k in w ? Math.pow(1.25, w[k] || 0) / z : 1 / 16) * g;
       const measured = knowledge && knowledge.goldPerHour();
       const almsXp = p.skills.alms && p.skills.alms.xp || 0;
-      const almsHours = Math.max(0, 5e7 - almsXp) / (perHour * (1 + m.skilling.xpBonus(p, "alms")));
-      const rest = V.hoursToMax(p, ad, null, null, null, cfg).total;
+      const qr = questRewardsLeft(m, S.quests);
+      const almsHours = Math.max(0, 5e7 - almsXp - (qr.xp.alms || 0) - qr.gold) / (perHour * (1 + m.skilling.xpBonus(p, "alms")));
+      const rest = V.hoursToMax(p, ad, null, null, null, { ...cfg, questXp: qr.xp }).total;
       const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
       return {
         goldPerHour: perHour,
@@ -2279,7 +2393,7 @@
       const have = (id) => V.have(p, id);
       const collected = V.collectedOf(p);
       const almsDone = (p.skills.alms && p.skills.alms.xp || 0) >= 5e7;
-      const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, cfg);
+      const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, { ...cfg, questXp: questRewardsLeft(m, S.quests).xp });
       const hoursLeft = hm.per;
       const bestTier = {};
       for (const lo of Object.values(p.equipmentLoadouts || {})) for (const [slot, id] of Object.entries(lo || {})) {
@@ -2449,7 +2563,9 @@
       return steps;
     }
     function rerollPolicy(m, finishHours) {
-      const credits = S.customState && S.customState.rerollCredits || S.player.rerollCredits || 0;
+      const creditsNow = S.customState && S.customState.rerollCredits || S.player.rerollCredits || 0;
+      const questCredits = questRewardsLeft(m, S.quests).credits;
+      const credits = creditsNow + questCredits;
       if (finishHours == null) {
         const ad = m.skilling.getActivitiesData();
         finishHours = ad ? goldModel(m, S.player, ad).finishHours : 2e4;
@@ -2469,7 +2585,7 @@
         const lowMean = low.reduce((a, b) => a + b, 0) / low.length;
         creditHours = Math.max(0, (mean - lowMean) * cfg.typicalTaskHours) / 5;
       }
-      return { credits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
+      return { credits, creditsNow, questCredits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
     }
     function rerollCandidates(m, rows) {
       if (cfg.mode !== "value" || !cfg.allowRerolls) return [];
@@ -2483,7 +2599,7 @@
         if (best[i] < pol.threshold) out.push({ index: i, best: best[i], typical: pol.mean });
       });
       out.sort((a, b) => a.best - b.best);
-      const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.credits - cfg.rerollReserve) / 5)));
+      const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.creditsNow - cfg.rerollReserve) / 5)));
       return out.slice(0, allowedN);
     }
     async function doRerolls(m) {
@@ -2712,98 +2828,6 @@
     return moves.sort((a, b) => leverCost(b.from) - leverCost(b.to) - (leverCost(a.from) - leverCost(a.to)));
   }
 
-  // src/app/questManager.js
-  var MAX_ACTIVE = 5;
-  function questStatus(q, p, questState, m) {
-    const lv = (s) => p.skills && p.skills[s] && p.skills[s].level || 1;
-    const done = new Set(questState && questState.completed || []);
-    const missing = [];
-    for (const [s, l] of Object.entries(q.levelRequirements || {})) if (lv(s) < l) missing.push(s + " " + l);
-    for (const id of q.questRequirements || []) if (!done.has(id)) missing.push("quest " + id);
-    if (q.totalLevelRequirement) {
-      const tot = Object.values(p.skills || {}).reduce((a, v) => a + (v.level || 1), 0);
-      if (tot < q.totalLevelRequirement) missing.push("total level " + q.totalLevelRequirement);
-    }
-    if (q.questCountRequirement && done.size < q.questCountRequirement) missing.push(q.questCountRequirement + " quests done");
-    const owned = (id) => Object.values(p.unlocks || {}).some((b) => b && typeof b === "object" && b[id]);
-    for (const id of q.unlockRequirements || []) if (!owned(id)) missing.push(id);
-    const blocked = [];
-    const slay = lv("slay");
-    for (const st of q.steps || []) {
-      if (st.type === "kill") {
-        const e = m && m.combat && m.combat.encById[st.mobId];
-        const req = e ? e.slayRequired || 1 : Infinity;
-        if (slay < req) blocked.push("kill " + st.mobId + " (Slay " + (isFinite(req) ? req : "?") + ")");
-      }
-      if (st.type === "raid") {
-        const r = m && m.raids && m.raids.list.find((x) => x.id === st.raidId);
-        if (!r || slay < (r.slayLevelRequired || 1)) blocked.push("raid " + st.raidId);
-      }
-    }
-    return { canStart: !missing.length, missing, doableNow: !blocked.length, blocked };
-  }
-  function createQuestManager({ conn, cfg, planner, status }) {
-    const S = conn.state;
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-    function rewardHours(m, ctx, q) {
-      const p = S.player, rw = q.rewards || {};
-      let h = 0;
-      const almsBonus = 1 + Math.min(1, [25, 50, 75, 100].filter((l) => (p.skills.alms && p.skills.alms.level || 1) >= l).length * 0.25);
-      for (const [sk, xp] of Object.entries(rw.xp || {})) {
-        const left = m.valuation.xpLeft(p, sk);
-        const r = ctx.rates[sk];
-        if (r > 0) h += Math.min(xp * almsBonus, left) / r;
-      }
-      for (const it of rw.items || []) h += ctx.econ.gain(it.itemId, it.quantity || 1);
-      for (const id of rw.unlocks || []) h += m.items[id] ? ctx.econ.value(id) || 0.5 : 0.5;
-      h += (rw.rerollCredits || 0) * (ctx.o.creditHours || 0);
-      return h;
-    }
-    function advise(m) {
-      const qs = S.quests || {}, p = S.player;
-      const ctx = planner.valueContext(m);
-      if (!ctx || !m.quests || !p || !p.skills) return null;
-      const active = qs.active || {}, done = new Set(qs.completed || []);
-      const claim = [];
-      for (const [id, st] of Object.entries(active)) {
-        const q = m.quests.find((x) => x.id === id);
-        if (q && (st.currentStep || 0) >= q.steps.length && !st.rewardClaimed) claim.push({ id, name: q.name });
-      }
-      const open = MAX_ACTIVE - Object.keys(active).length + claim.length;
-      const candidates = [];
-      for (const q of m.quests) {
-        if (done.has(q.id) || active[q.id]) continue;
-        const st = questStatus(q, p, qs, m);
-        if (!st.canStart || !st.doableNow) continue;
-        const hrs = rewardHours(m, ctx, q);
-        candidates.push({ id: q.id, name: q.name, steps: q.steps.length, hours: hrs, perStep: hrs / Math.max(1, q.steps.length), unlocks: q.rewards && q.rewards.unlocks || [] });
-      }
-      candidates.sort((a, b) => b.perStep - a.perStep);
-      return { claim, start: candidates.slice(0, Math.max(0, open)), candidates: candidates.slice(0, 10), activeCount: Object.keys(active).length };
-    }
-    async function apply(m) {
-      const a = advise(m);
-      if (!a) return 0;
-      let n = 0;
-      for (const c of a.claim) {
-        await pace();
-        status("Claiming quest " + c.name + "\u2026");
-        conn.send("quest_claim_reward", { questId: c.id });
-        n++;
-      }
-      for (const c of a.start) {
-        await pace();
-        status("Starting quest " + c.name + "\u2026");
-        conn.send("quest_begin", { questId: c.id });
-        n++;
-      }
-      if (n) status("Quests: " + a.claim.length + " claimed, " + a.start.length + " started.");
-      return n;
-    }
-    return { advise, apply };
-  }
-
   // src/app/leverPlanner.js
   function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
     const S = conn.state;
@@ -2914,13 +2938,14 @@
       if (slayPlan) inner.slay = slayPlan;
       const gold = planner.goldModel(m, p, ad);
       const raid = raidSummary(m, p, ctx);
-      const guesses = { ...cfg, delveXpPerHourGuess: raid.bestDelvePerHour || cfg.delveXpPerHourGuess };
+      const qr = questRewardsLeft(m, S.quests);
+      const guesses = { ...cfg, delveXpPerHourGuess: raid.bestDelvePerHour || cfg.delveXpPerHourGuess, questXp: qr.xp };
       const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, guesses);
       const h = { total: h0.total, per: { ...h0.per } };
       const current = cs.weights.skills;
       const quests = qi;
       const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
-      const almsLeft = Math.max(0, 5e7 - (p.skills.alms && p.skills.alms.xp || 0)) / (1 + m.skilling.xpBonus(p, "alms"));
+      const almsLeft = Math.max(0, 5e7 - (p.skills.alms && p.skills.alms.xp || 0) - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, "alms"));
       const goldIn = { left: almsLeft, perHour: goldPerHour, base: cfg.otherGoldPerHour, skillShare: cfg.skillTimeShare };
       const plan = planSkillLevers({
         gold: goldIn,
@@ -4721,7 +4746,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         h += `<div class="sec">Finishing estimate</div><div class="help">Everything to 99 + collection log: <b>${fmt(sg.totalNow)} h</b> as you are now \u2192 <b>${fmt(Math.max(0, sg.totalPlan - gearSave - potSave))} h</b> with this plan (points ${fmt(sg.totalNow - sg.totalPlan)} h, gear goals ${fmt(gearSave)} h, potions ${fmt(potSave)} h saved).</div>`;
       }
       const rp = planner.rerollPolicy ? lazy("reroll", () => planner.rerollPolicy(m)) : null;
-      if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.credits)} credits. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
+      if (rp) h += `<div class="sec">Rerolls</div><div class="help">${fmt(rp.creditsNow ?? rp.credits)} credits now + ${fmt(rp.questCredits || 0)} still to come from quests. You earn 1 per finished task and a reroll costs 5, so about ${Math.round(rp.share * 100)}% of rows can be rerolled for the rest of the game (~${fmt(rp.tasksLeft)} tasks, incl. your banked credits). Run rerolls only rows in your worst ${Math.round(rp.share * 100)}%${rp.threshold != null ? " (best option under " + rp.threshold.toFixed(2) + " h per task-hour; typical " + rp.mean.toFixed(2) + "). A credit is worth ~" + (rp.creditHours || 0).toFixed(3) + " h." : " \u2014 it needs about 30 rows of history in Value mode first (" + rp.samples + " so far)."}</div>`;
       const al = alms ? lazy("alms", () => alms.advise(m), 15e3) : null;
       if (al) {
         h += `<div class="sec">Alms</div><div class="help">Donate spare gold as soon as you have it: Alms levels unlock perks, and Alms rises alongside everything else. Keeping ${fmt(al.reserve)} gold back (death cost ${fmt(al.death)}${al.barter ? ", Barter tasks in your queue " + fmt(al.barter) : ""}). You have ${fmt(al.bankGold)} in the bank \u2192 <b>donate ${fmt(al.donate)}</b> (Alms ${al.levelNow} \u2192 ${al.levelAfter}).${al.next ? " Next perk at Alms " + al.next[0] + ": " + esc(al.next[1]) + " (" + fmt(al.goldToNext) + " gold)." : ""}${al.claim.length ? " Alms Path rewards to claim: levels " + al.claim.join(", ") + "." : ""}</div>`;
@@ -5316,7 +5341,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.27.0" : "dev";
+  var VERSION = true ? "0.28.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

@@ -201,13 +201,15 @@ export function createValuation({ skilling, combat, encounters, xpTable }) {
    * overhead: { skill: factor } — task time incl. walking and banking ÷ pure action time (default 1).
    */
   function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
-    const key = JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
+    const qx = (guesses && guesses.questXp) || {};
+    const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess] : 0);
     if (hCache.has(key)) return hCache.get(key);
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;
     let h = 0; const per = {};
     for (const s of Object.keys(p.skills || {})) {
-      const left = xpLeft(p, s, goal);
+      // XP still to come from quest rewards doesn't have to be trained
+      const left = Math.max(0, xpLeft(p, s, goal) - (goal ? 0 : (qx[s] || 0)));
       if (!left) { per[s] = 0; continue; }
       const oh = (overhead && overhead[s]) || 1;
       const sd = activitiesData && activitiesData[s];
