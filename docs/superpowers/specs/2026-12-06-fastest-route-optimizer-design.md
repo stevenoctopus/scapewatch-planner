@@ -43,6 +43,9 @@ the finish as the later of other training and Luck). About 20 settings fill in n
 - Drops are random, so a perfect plan can't exist ahead of time. "Solved" here means **the least expected time to
   finish, re-planned after every outcome**: when a lucky tool drops early, the plan changes. (My call; see the open
   questions.)
+- The account plays around the clock (Steven, 6 Dec 2026), so time is calendar time and play time is the same
+  thing. Once-a-day items (lucky stamp, bounty seals, master's writ) are a fixed supply per day. The simulation adds
+  them at each daily reset, and the plan prices how best to use each one.
 - Some numbers live only on the server and can't be read from the client: action time inside the Fortress, the
   Fortress rare-chance curve, Chaos Dungeon waves and drop odds (`docs/mechanics.md`). These have to be measured from
   real runs. Until they are, the plan can't price those log sections and says so.
@@ -80,7 +83,7 @@ is exact for the game's additive bonuses (XP %, lucky chance, collector share) a
 It steps from event to event instead of in fixed hour blocks. Between events every rate is constant, so progress is
 worked out in closed form. An event is anything that changes a rate: a level that opens a new activity tier or
 dungeon, a craftable gear tier, an Alms perk or Luck threshold, a quest or unlock completing, or an expected drop
-crossing 50%. For each event it records the time, the state and what was done.
+crossing 50%, or a daily reset. For each event it records the time, the state and what was done.
 
 Inside a stretch, time is split across **tracks**: each skill, combat by style, Delve, Fortify, Alms gold, quests,
 plus one-off **detours** (craft this gear, do this quest, farm this drop, run this dungeon). The split within a
