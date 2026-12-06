@@ -75,8 +75,16 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || (s === 'life' ? 10 : 1);
   const owned = (p, bucket, id) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
 
-  /** Bonus levels for a combat skill (pets, capes, tools, Battle Prowess). */
+  const cbCache = new WeakMap(), csCache = new WeakMap(), EMPTY_U = {};
   function combatBonus(p, skill) {
+    const u = p.unlocks || EMPTY_U;
+    let mp = cbCache.get(u); if (!mp) { mp = new Map(); cbCache.set(u, mp); }
+    const key = skill + '|' + JSON.stringify([p.pets, p.capes, p.raidTrees]);
+    let v = mp.get(key); if (v === undefined) { v = combatBonusRaw(p, skill); mp.set(key, v); }
+    return v;
+  }
+  /** Bonus levels for a combat skill (pets, capes, tools, Battle Prowess). */
+  function combatBonusRaw(p, skill) {
     let t = 0;
     const add = (pet, cape) => {
       if (pet) { if (pet.normal >= 1) t++; if (pet.shiny >= 1) t++; }
@@ -94,6 +102,13 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   }
 
   function critSources(p) {
+    const u = p.unlocks || EMPTY_U;
+    let mp = csCache.get(u); if (!mp) { mp = new Map(); csCache.set(u, mp); }
+    const key = JSON.stringify([p.pets, p.capes]);
+    let v = mp.get(key); if (v === undefined) { v = critSourcesRaw(p); mp.set(key, v); }
+    return v;
+  }
+  function critSourcesRaw(p) {
     const skills = COMBAT_SKILLS.concat(['delve']);
     const toolSkills = COMBAT_SKILLS.concat(['delve', 'slay', 'vigor']);
     let f = 0;

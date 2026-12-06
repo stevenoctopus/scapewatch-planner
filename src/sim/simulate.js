@@ -178,10 +178,12 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
   setLv();
 
   let segs = 0;
+  const prof = {};
+  const timed = (k, fn) => { const a = Date.now(); const r = fn(); prof[k] = (prof[k] || 0) + Date.now() - a; return r; };
   while (t < maxHours) {
-    if (++segs % 5 === 0) { if (opts.onProgress) opts.onProgress({ hour: Math.round(t), segs }); await new Promise(r => setTimeout(r, 0)); }
+    if (++segs % 5 === 0) { if (opts.onProgress) opts.onProgress({ hour: Math.round(t), segs, prof }); await new Promise(r => setTimeout(r, 0)); }
     setLv();
-    const g = setGear();
+    const g = timed('gear', setGear);
     if (g) {
       for (const [fam, tier] of Object.entries(g.tiers)) note('gear:' + fam + ':' + tier, `Craft tier ${tier} ${fam} gear (Smith/Craft/Imbue level ${TIER_LEVELS[tier]})`);
       for (const [style, tier] of Object.entries(g.potions)) note('pot:' + style + ':' + tier, `Use tier ${tier} ${style} potions (Brew ${TIER_LEVELS[tier]})`);
@@ -190,17 +192,17 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
     const tracks = {};
     for (const s of Object.keys(ad)) {
       if (done(s) || COMBAT.includes(s)) continue;
-      const r = skillRate(s);
+      const r = timed('skill', () => skillRate(s));
       if (r.xph > 0) tracks[s] = { kind: 'skill', ...r, hours: (MAX - skills[s].xp) / r.xph };
     }
     // combat: one track per style skill + the parallel skills
     const styleTr = {};
     for (const s of ['strike', 'heft', 'sight', 'draw', 'focus', 'surge']) {
       if (done(s)) continue;
-      const f = combatFor(s);
+      const f = timed('combat', () => combatFor(s));
       if (f && f.xp[s] > 0) styleTr[s] = { f, hours: (MAX - skills[s].xp) / (f.xp[s] * f.perH) };
     }
-    const anyFight = combatFor(null);
+    const anyFight = timed('combat', () => combatFor(null));
     const sideHours = ['life', 'spirit', 'dodge', 'defend', 'slay'].filter(s => !done(s)).map(s => {
       const x = anyFight && anyFight.xp[s] ? anyFight.xp[s] * anyFight.perH : 0;
       return x > 0 ? (MAX - skills[s].xp) / x : 0;
@@ -208,7 +210,7 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
     const styleSum = Object.values(styleTr).reduce((a, x) => a + x.hours, 0);
     const combatHours = Math.max(styleSum, ...sideHours, 0);
     if (combatHours > 0) tracks.combat = { kind: 'combat', hours: combatHours };
-    const dr = !done('delve') ? delveRate() : null;
+    const dr = !done('delve') ? timed('delve', delveRate) : null;
     if (dr) { tracks.delve = { kind: 'delve', xph: dr.xph, hours: (MAX - skills.delve.xp) / dr.xph }; note('raid:' + dr.id, `Start ${dr.name} runs (~${dr.minutes.toFixed(1)} min, ${Math.round(dr.xph)} Delve XP/h)`); }
     if (skills.fortify && !done('fortify')) tracks.fortify = { kind: 'fortify', xph: fortifyRate, hours: (MAX - skills.fortify.xp) / fortifyRate };
 
@@ -268,7 +270,7 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
   phases.push(summ(lastPhase, t));
   setLv();
   return {
-    hours: Math.round(t), events, phases,
+    prof, hours: Math.round(t), events, phases,
     finalLevels: Object.fromEntries(allSkills.map(s => [s, skills[s].level])),
     unfinished: allSkills.filter(s => !done(s)),
     questsDone: stepsLeft <= 0,

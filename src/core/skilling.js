@@ -94,8 +94,22 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     return Math.min(gather ? R.MAX_DOUBLE_GATHER : R.MAX_MATERIAL_SAVE, v);
   }
 
-  /** Total XP multiplier bonus for a skill (0.05 = +5%). */
+  // XP bonus only changes with unlocks, pets, capes and a few levels, so it is cached per unlocks object.
+  const medalItems = Object.entries(itemsById).filter(([, it]) => it && (it.unlockType === 'medallion' || it.unlockType === 'compass'));
+  const EMPTY = {};
+  const bonusCache = new WeakMap();
   function xpBonus(p, skill) {
+    const u = p.unlocks || EMPTY;
+    let mp = bonusCache.get(u);
+    if (!mp) { mp = new Map(); bonusCache.set(u, mp); }
+    const key = skill + '|' + level(p, 'luck') + '|' + level(p, 'alms') + '|' + (p.collectionsCount || 0) + '|' + JSON.stringify([p.pets && p.pets[skill], p.capes && p.capes[skill], p.pets && p.pets.allSkills, p.capes && p.capes.maxCape, p.capes && p.capes.trimmedMaxCape]);
+    let v = mp.get(key);
+    if (v === undefined) { v = xpBonusRaw(p, skill); mp.set(key, v); }
+    return v;
+  }
+
+  /** Total XP multiplier bonus for a skill (0.05 = +5%). */
+  function xpBonusRaw(p, skill) {
     let a = 0;
     for (const it of ownedTools(p, skill)) a += toolXPBonus(it);
     const pet = p.pets && p.pets[skill], cape = p.capes && p.capes[skill], all = p.pets && p.pets.allSkills;
@@ -106,7 +120,7 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     if (p.capes && p.capes.trimmedMaxCape) a += R.CAPE_PET_XP_UPGRADED;
     const luck = level(p, 'luck'), alms = level(p, 'alms');
     for (const t of R.ALMS_LUCK_PERK_XP_TIERS) if (luck >= t.level && alms >= t.level) a += t.bonus;
-    for (const [id, it] of Object.entries(itemsById)) {
+    for (const [id, it] of medalItems) {
       if (it.unlockType === 'medallion' && owned('medallions', id, p)) a += R.MEDALLION_XP_BONUSES[it.tier] || 0;
       else if (it.unlockType === 'compass' && owned('compasses', id, p)) a += R.COMPASS_ALL_XP_BONUS_PER;
     }

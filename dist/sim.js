@@ -470,7 +470,25 @@
       v += excess * (gather ? R.DURATION_OVERFLOW_DOUBLE_PER_SEC : R.DURATION_OVERFLOW_SAVE_PER_SEC);
       return Math.min(gather ? R.MAX_DOUBLE_GATHER : R.MAX_MATERIAL_SAVE, v);
     }
+    const medalItems = Object.entries(itemsById).filter(([, it]) => it && (it.unlockType === "medallion" || it.unlockType === "compass"));
+    const EMPTY = {};
+    const bonusCache = /* @__PURE__ */ new WeakMap();
     function xpBonus(p, skill) {
+      const u = p.unlocks || EMPTY;
+      let mp = bonusCache.get(u);
+      if (!mp) {
+        mp = /* @__PURE__ */ new Map();
+        bonusCache.set(u, mp);
+      }
+      const key = skill + "|" + level(p, "luck") + "|" + level(p, "alms") + "|" + (p.collectionsCount || 0) + "|" + JSON.stringify([p.pets && p.pets[skill], p.capes && p.capes[skill], p.pets && p.pets.allSkills, p.capes && p.capes.maxCape, p.capes && p.capes.trimmedMaxCape]);
+      let v = mp.get(key);
+      if (v === void 0) {
+        v = xpBonusRaw(p, skill);
+        mp.set(key, v);
+      }
+      return v;
+    }
+    function xpBonusRaw(p, skill) {
       let a = 0;
       for (const it of ownedTools(p, skill)) a += toolXPBonus(it);
       const pet = p.pets && p.pets[skill], cape = p.capes && p.capes[skill], all = p.pets && p.pets.allSkills;
@@ -490,7 +508,7 @@
       if (p.capes && p.capes.trimmedMaxCape) a += R.CAPE_PET_XP_UPGRADED;
       const luck = level(p, "luck"), alms = level(p, "alms");
       for (const t2 of R.ALMS_LUCK_PERK_XP_TIERS) if (luck >= t2.level && alms >= t2.level) a += t2.bonus;
-      for (const [id, it] of Object.entries(itemsById)) {
+      for (const [id, it] of medalItems) {
         if (it.unlockType === "medallion" && owned("medallions", id, p)) a += R.MEDALLION_XP_BONUSES[it.tier] || 0;
         else if (it.unlockType === "compass" && owned("compasses", id, p)) a += R.COMPASS_ALL_XP_BONUS_PER;
       }
@@ -553,13 +571,13 @@
         scrapShare
       };
     }
-    function activityRate(p, skill, a, bonusCache) {
+    function activityRate(p, skill, a, bonusCache2) {
       if ((a.level || 1) > level(p, skill)) return null;
       const req = a.level || 1;
       const dur = durationFor(p, skill, req), succ = successChance(p, skill, req), dbl = doubleOrSave(p, skill, req);
       const gather = R.GATHER_SKILLS.includes(skill);
       const prog = gather ? succ * (1 + dbl) : succ;
-      const bonus = bonusCache != null ? bonusCache : xpBonus(p, skill);
+      const bonus = bonusCache2 != null ? bonusCache2 : xpBonus(p, skill);
       const xpa = (succ * a.successXP + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
       return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
     }
@@ -655,7 +673,23 @@
     const toolItems = Object.entries(itemsById).filter(([, it]) => it && it.unlockType === "tool");
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || (s === "life" ? 10 : 1);
     const owned = (p, bucket, id) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+    const cbCache = /* @__PURE__ */ new WeakMap(), csCache = /* @__PURE__ */ new WeakMap(), EMPTY_U = {};
     function combatBonus(p, skill) {
+      const u = p.unlocks || EMPTY_U;
+      let mp = cbCache.get(u);
+      if (!mp) {
+        mp = /* @__PURE__ */ new Map();
+        cbCache.set(u, mp);
+      }
+      const key = skill + "|" + JSON.stringify([p.pets, p.capes, p.raidTrees]);
+      let v = mp.get(key);
+      if (v === void 0) {
+        v = combatBonusRaw(p, skill);
+        mp.set(key, v);
+      }
+      return v;
+    }
+    function combatBonusRaw(p, skill) {
       let t = 0;
       const add = (pet, cape) => {
         if (pet) {
@@ -678,6 +712,21 @@
       return t;
     }
     function critSources(p) {
+      const u = p.unlocks || EMPTY_U;
+      let mp = csCache.get(u);
+      if (!mp) {
+        mp = /* @__PURE__ */ new Map();
+        csCache.set(u, mp);
+      }
+      const key = JSON.stringify([p.pets, p.capes]);
+      let v = mp.get(key);
+      if (v === void 0) {
+        v = critSourcesRaw(p);
+        mp.set(key, v);
+      }
+      return v;
+    }
+    function critSourcesRaw(p) {
       const skills = COMBAT_SKILLS.concat(["delve"]);
       const toolSkills = COMBAT_SKILLS.concat(["delve", "slay", "vigor"]);
       let f = 0;
@@ -1742,13 +1791,20 @@
     };
     setLv();
     let segs = 0;
+    const prof = {};
+    const timed = (k, fn) => {
+      const a = Date.now();
+      const r = fn();
+      prof[k] = (prof[k] || 0) + Date.now() - a;
+      return r;
+    };
     while (t < maxHours) {
       if (++segs % 5 === 0) {
-        if (opts.onProgress) opts.onProgress({ hour: Math.round(t), segs });
+        if (opts.onProgress) opts.onProgress({ hour: Math.round(t), segs, prof });
         await new Promise((r) => setTimeout(r, 0));
       }
       setLv();
-      const g = setGear();
+      const g = timed("gear", setGear);
       if (g) {
         for (const [fam, tier] of Object.entries(g.tiers)) note("gear:" + fam + ":" + tier, `Craft tier ${tier} ${fam} gear (Smith/Craft/Imbue level ${TIER_LEVELS[tier]})`);
         for (const [style, tier] of Object.entries(g.potions)) note("pot:" + style + ":" + tier, `Use tier ${tier} ${style} potions (Brew ${TIER_LEVELS[tier]})`);
@@ -1756,16 +1812,16 @@
       const tracks = {};
       for (const s of Object.keys(ad)) {
         if (done(s) || COMBAT.includes(s)) continue;
-        const r = skillRate(s);
+        const r = timed("skill", () => skillRate(s));
         if (r.xph > 0) tracks[s] = { kind: "skill", ...r, hours: (MAX - skills[s].xp) / r.xph };
       }
       const styleTr = {};
       for (const s of ["strike", "heft", "sight", "draw", "focus", "surge"]) {
         if (done(s)) continue;
-        const f = combatFor(s);
+        const f = timed("combat", () => combatFor(s));
         if (f && f.xp[s] > 0) styleTr[s] = { f, hours: (MAX - skills[s].xp) / (f.xp[s] * f.perH) };
       }
-      const anyFight = combatFor(null);
+      const anyFight = timed("combat", () => combatFor(null));
       const sideHours = ["life", "spirit", "dodge", "defend", "slay"].filter((s) => !done(s)).map((s) => {
         const x = anyFight && anyFight.xp[s] ? anyFight.xp[s] * anyFight.perH : 0;
         return x > 0 ? (MAX - skills[s].xp) / x : 0;
@@ -1773,7 +1829,7 @@
       const styleSum = Object.values(styleTr).reduce((a, x) => a + x.hours, 0);
       const combatHours = Math.max(styleSum, ...sideHours, 0);
       if (combatHours > 0) tracks.combat = { kind: "combat", hours: combatHours };
-      const dr = !done("delve") ? delveRate() : null;
+      const dr = !done("delve") ? timed("delve", delveRate) : null;
       if (dr) {
         tracks.delve = { kind: "delve", xph: dr.xph, hours: (MAX - skills.delve.xp) / dr.xph };
         note("raid:" + dr.id, `Start ${dr.name} runs (~${dr.minutes.toFixed(1)} min, ${Math.round(dr.xph)} Delve XP/h)`);
@@ -1838,6 +1894,7 @@
     phases.push(summ(lastPhase, t));
     setLv();
     return {
+      prof,
       hours: Math.round(t),
       events,
       phases,
