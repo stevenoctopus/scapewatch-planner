@@ -32,8 +32,9 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     let remainingSteps = 0;
     for (const q of m.quests || []) {
       if (done.has(q.id)) continue;
-      if (active[q.id]) { remainingSteps += q.steps.length - (active[q.id].currentStep || 0); continue; }
       const st = questStatus(q, p, qs, m);
+      // active quests count only while their remaining steps are doable (a kill/raid step above your Slay blocks it)
+      if (active[q.id]) { if (st.doableNow) remainingSteps += q.steps.length - (active[q.id].currentStep || 0); continue; }
       if (st.canStart && st.doableNow) remainingSteps += q.steps.length;
     }
     const th = (cs.taskHistory || []).map(t => t.timestamp).filter(Boolean).sort((a, b) => a - b);

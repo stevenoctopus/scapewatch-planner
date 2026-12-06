@@ -62,6 +62,9 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
   const spent = t => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
 
   const target = { ...current };
+  // No quest you can do right now (all done, or the rest wait on levels/quests/Slay): quest points do nothing, so they
+  // go back to 0 and their credits are spent on skills instead. They come back once a quest opens up.
+  if ('quests' in target && !locked.quests && !(quests && quests.remainingSteps > 0)) target.quests = 0; // 0 is free; going negative costs credits too
   let cur = parts(target);
   for (let iter = 0; iter < 400; iter++) {
     let best = null;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.26.1
+// @version      0.26.2
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2604,6 +2604,7 @@
     };
     const spent = (t) => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
     const target = { ...current };
+    if ("quests" in target && !locked.quests && !(quests && quests.remainingSteps > 0)) target.quests = 0;
     let cur = parts(target);
     for (let iter = 0; iter < 400; iter++) {
       let best = null;
@@ -2834,11 +2835,11 @@
       let remainingSteps = 0;
       for (const q of m.quests || []) {
         if (done.has(q.id)) continue;
+        const st = questStatus(q, p, qs, m);
         if (active[q.id]) {
-          remainingSteps += q.steps.length - (active[q.id].currentStep || 0);
+          if (st.doableNow) remainingSteps += q.steps.length - (active[q.id].currentStep || 0);
           continue;
         }
-        const st = questStatus(q, p, qs, m);
         if (st.canStart && st.doableNow) remainingSteps += q.steps.length;
       }
       const th = (cs.taskHistory || []).map((t) => t.timestamp).filter(Boolean).sort((a, b) => a - b);
@@ -5289,7 +5290,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.26.1" : "dev";
+  var VERSION = true ? "0.26.2" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
