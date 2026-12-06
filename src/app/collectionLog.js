@@ -130,15 +130,15 @@ export function endGoals(m, p, ctx, rr, knowledge) {
     const extraRuns = Math.max(0, (isFinite(lr.runs) ? lr.runs : 0) - fortifyRuns);
     const ledgersOut = Math.max(0, owned.ledgersTotal - Math.max(owned.ledgers, rr.fortEnd.deposits.ledgers));
     rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: extraRuns * r.seconds / 3600,
-      note: 'end-game run (you + 4 clones, role skills 99): about wave ' + r.waves + ' in ' + Math.round(r.seconds / 60) + ' min; ' + Math.round(isFinite(lr.runs) ? lr.runs : 0) + ' runs for the rares vs ' + Math.round(fortifyRuns) + ' runs for Fortify 120'
+      note: 'measured from your runs. End-game run (you + 4 clones, role skills 99): about wave ' + r.waves + ' in ' + Math.round(r.seconds / 60) + ' min; ' + Math.round(isFinite(lr.runs) ? lr.runs : 0) + ' runs for the rares vs ' + Math.round(fortifyRuns) + ' runs for Fortify 120'
         + (lr.blocked || ledgersOut ? '; ' + (lr.blocked + ledgersOut) + ' entries are past that depth and need a stronger army (more action-speed and success sources, or real teammates)' : '')
-        + (rr.cal && rr.cal.measured ? '' : ' (action speed inside the Fortress is an estimate until you have done one run)') });
-  } else rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: null, note: 'not estimated yet' });
+        + (rr.cal && rr.cal.rare ? '' : '; rare odds are counted only for the bands whose maxed rate the game has shown you in a run') });
+  } else rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: null, note: 'not counted yet: the game files hold the wave rules, Banner waves (20…140) and Ledger thresholds (800…85,000 deposited in one run), but not how fast actions are inside the Fortress or the rare odds. Do one run (clones fill the party) and the planner measures both.' });
   // Chaos Dungeon: tablets and glyphs per 20-wave section, specials and tools by depth. The waves are built on the
   // server and the drop rates are only shown live in a run, so this stays open until the planner has seen one.
   const ck = knowledge && knowledge.chaos ? knowledge.chaos() : null;
   const cbest = ck && ck.runs && ck.runs.length ? Math.max(...ck.runs.map(x => x.wave || 0)) : 0;
   rows.push({ label: 'Chaos Dungeon (specials, tools, tablets, glyphs)', hours: null,
-    note: cbest ? 'your deepest run so far: wave ' + cbest + '; drop rates recorded for ' + Object.keys(ck.odds || {}).length + ' of 7 bands' : 'needs Slay 20 and Delve 20; its waves and drop rates are not in the game files, so they are recorded from your first run' });
+    note: cbest ? 'your deepest run so far: wave ' + cbest + '; drop rates recorded for ' + Object.keys(ck.odds || {}).length + ' of 7 bands' : 'not counted yet: needs Slay 20 and Delve 20. The game files hold its tablets (reach waves 20…140) and glyphs (reach them within 4:00, 8:40, 13:20, 18:00, 22:40, 27:36, 32:48) but not how its waves are built or its drop rates; both are recorded from your first run' });
   return { rows, hours: rows.reduce((a, r) => a + (r.hours || 0), 0) };
 }

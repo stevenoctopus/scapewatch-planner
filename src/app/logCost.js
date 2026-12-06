@@ -1,8 +1,8 @@
 // What an empty collection-log slot is worth when a task gives a free roll at it: the hours it would take to farm
 // that slot on purpose later. A roll at a 1-in-5,000 drop from a slow monster is worth far more than a roll at
 // something a few minutes of farming would fill, so tasks with rolls at expensive slots get pulled forward.
-// Slots you fill for certain (first craft, first gather) cost the same whenever you do them: they keep the flat
-// "new entry" bonus (settings: logHours), which is what gets cheap slots filled early.
+// Every new entry also adds its share of the collector bonus for the rest of the game (base): that is what gets
+// cheap slots filled early, including the ones you fill for certain (first craft, first gather).
 //
 // createLogCost(m, p, { ad, rates, base, raidRates }) → (itemId, source) → hours
 
@@ -73,7 +73,8 @@ export function createLogCost(m, p, { ad, base = 1, raidRates = null } = {}) {
       let c = 0;
       try { c = cost(itemId, source); } catch (e) { c = 0; }
       // a slot with a known farming cost is worth that cost; anything else keeps the flat new-entry bonus
-      v = isFinite(c) && c > 0 ? Math.min(CAP, c) : base;
+      // every new entry brings its share of the collector bonus; one you'd otherwise have to farm also saves that farming
+      v = base + (isFinite(c) && c > 0 ? Math.min(CAP, c) : 0);
       cache.set(key, v);
     }
     return v;

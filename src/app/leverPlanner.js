@@ -5,6 +5,7 @@ import { planSkillLevers, planSkillInternals, leverMoves } from '../core/points.
 import { questStatus, questRewardsLeft } from './questManager.js';
 import { luckExtra, luckUnlockCount, collectionLuckXp } from '../core/rules.js';
 import { raidRates } from './raidRates.js';
+import { endPlayer } from '../core/endState.js';
 import { endGoals } from './collectionLog.js';
 
 export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
@@ -114,7 +115,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // Delve and Fortify: 400M XP each, nearly all of it earned late, so the hours use the end-game dungeon and
     // Fortress rates (projected gear and levels; corrected by your own Fortress runs once there is one)
     const rr = raidRates(m, p, knowledge);
-    const guesses = { ...cfg, delveXpPerHourGuess: Math.max(raid.bestDelvePerHour || 0, rr.delveEnd || 0) || cfg.delveXpPerHourGuess, fortifyXpPerHour: rr.fortifyEnd || 0, questXp: qr.xp };
+    const guesses = { ...cfg, delveXpPerHourGuess: Math.max(raid.bestDelvePerHour || 0, rr.delveEnd || 0) || cfg.delveXpPerHourGuess, fortifyXpPerHour: rr.fortifyEnd || 0, fortifyMeasured: !!(rr.cal && rr.cal.measured), endPlayer: endPlayer(m, p), questXp: qr.xp };
     const h0 = m.valuation.hoursToMax(p, ad, null, overhead, gold.goldPerHour, guesses);
     const h = { total: h0.total, per: { ...h0.per } };
     const current = cs.weights.skills;
@@ -176,7 +177,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // Alms fills in parallel from task gold: everything is done when the slower of the two finishes.
     const almsH = isFinite(gold.almsHours) ? gold.almsHours : 0;
     const innerMoves = Object.entries(inner).flatMap(([skill, r]) => r.moves.map(mv => ({ ...mv, skill })));
-    memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, endLog, raidRates: rr, delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours, plan.now.luckHours || 0), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours, plan.plan.luckHours || 0), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
+    memo = { key, struct, at: Date.now(), val: { perTaskHours, ...plan, current, hours: h.per, gold, log, raid, combatHours, petHours, petsMissing, endLog, raidRates: rr, unknown: h0.unknown || [], delveHours: hp('delve'), totalHours: h.total, totalNow: Math.max(outside + plan.now.skillHours + plan.now.questHours, plan.now.almsHours, plan.now.luckHours || 0), totalPlan: Math.max(outside + plan.plan.skillHours + plan.plan.questHours, plan.plan.almsHours, plan.plan.luckHours || 0), goldPerHourBySkill: goldPerHour, moves: leverMoves(current, plan.target), inner, innerMoves, quests } };
     return memo.val;
   }
 

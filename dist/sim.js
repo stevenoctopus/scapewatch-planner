@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.40.0
+// Scapewatch Planner whole-game simulation v0.41.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1573,14 +1573,22 @@
       }
       return steps.length ? Math.max(steps[steps.length - 1][1], now) : now;
     }
+    let ceMemo = { pE: null, p: null, lv: null, val: null };
+    function combatEnd(p, pE) {
+      const lv = JSON.stringify(Object.values(p.skills || {}).map((v) => v.level));
+      if (ceMemo.pE === pE && ceMemo.p === p && ceMemo.lv === lv) return ceMemo.val;
+      const val = { ...p, unlocks: pE.unlocks, pets: pE.pets, capes: pE.capes, raidTrees: pE.raidTrees, collectionsCount: pE.collectionsCount, collectionsTotal: pE.collectionsTotal };
+      ceMemo = { pE, p, lv, val };
+      return val;
+    }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
       const qx = guesses && guesses.questXp || {};
-      const key = (combatCurve && combatCurve.ready() ? "c" : "") + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [Math.round(guesses.delveXpPerHourGuess || 0), Math.round(guesses.fortifyXpPerHour || 0), guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
+      const key = (combatCurve && combatCurve.ready() ? "c" : "") + (guesses && guesses.endPlayer ? "E" : "") + (p.collectionsCount || 0) + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [Math.round(guesses.delveXpPerHourGuess || 0), Math.round(guesses.fortifyXpPerHour || 0), guesses.fortifyXpPerHourGuess, guesses.fortifyMeasured, guesses.variant, guesses.luck] : 0);
       if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
       let h = 0;
-      const per = {};
+      const per = {}, unknown = [];
       for (const s of Object.keys(p.skills || {})) {
         const left = Math.max(0, xpLeft(p, s, goal) - (goal ? 0 : qx[s] || 0));
         if (!left) {
@@ -1593,10 +1601,19 @@
           const bonus = skilling.xpBonus(p, s);
           const max = EXT_SKILLS.includes(s) ? 120 : 99;
           let xp = xpOf(p, s), hrs = 0;
-          const end = xp + left;
+          const xp0 = xp, end = xp + left;
+          const pE = guesses && guesses.endPlayer;
+          const bonusE = pE ? skilling.xpBonus(pE, s) : bonus;
+          const at = (L, x0, x1) => {
+            const r0 = rateAtLevel(p, s, sd, L, bonus);
+            if (!pE || !r0) return r0;
+            const rE = rateAtLevel(pE, s, sd, L, bonusE);
+            const f = Math.max(0, Math.min(1, ((x0 + x1) / 2 - xp0) / Math.max(1, end - xp0)));
+            return rE > r0 ? r0 + f * (rE - r0) : r0;
+          };
           for (let L = lvl(p, s); L < max && xp < end; L++) {
             const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
-            const r = rateAtLevel(p, s, sd, L, bonus);
+            const r = at(L, xp, next);
             if (!r) {
               hrs = Infinity;
               break;
@@ -1605,13 +1622,22 @@
             xp = Math.max(xp, next);
           }
           if (isFinite(hrs) && xp < end) {
-            const r = rateAtLevel(p, s, sd, Math.max(lvl(p, s), max), bonus) || rateAtLevel(p, s, sd, 99, bonus);
-            hrs = r ? hrs + (end - xp) / r : Infinity;
+            const Lm = Math.max(lvl(p, s), max), N = 8, step = (end - xp) / N;
+            for (let i = 0; i < N && isFinite(hrs); i++) {
+              const r = at(Lm, xp + i * step, xp + (i + 1) * step) || at(99, xp + i * step, xp + (i + 1) * step);
+              hrs = r ? hrs + step / r : Infinity;
+            }
           }
           per[s] = hrs * oh;
         } else {
           const cv = combatCurve && combatCurve.rates(p);
-          const arr = cv && cv.rate[s];
+          const arr0 = cv && cv.rate[s];
+          const cvE = cv && guesses && guesses.endPlayer ? combatCurve.rates(combatEnd(p, guesses.endPlayer)) : null;
+          const arrE = cvE && cvE.rate[s];
+          const arr = arr0 && arrE ? arr0.map((r0, i) => {
+            const f = i / Math.max(1, arr0.length - 1);
+            return arrE[i] > r0 ? r0 + f * (arrE[i] - r0) : r0;
+          }) : arr0;
           if (arr && tbl) {
             const xp0 = xpOf(p, s), end = xp0 + left;
             const L0 = lvl(p, s);
@@ -1629,7 +1655,13 @@
           } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
         }
         if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
-        if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / (guesses.fortifyXpPerHour > 0 ? guesses.fortifyXpPerHour : fortifyRateEstimate(p));
+        if (s === "fortify" && guesses && !(rates.fortify > 0)) {
+          if (guesses.fortifyXpPerHour > 0) per[s] = left / guesses.fortifyXpPerHour;
+          else if (guesses.fortifyMeasured === false) {
+            per[s] = 0;
+            unknown.push("fortify");
+          } else per[s] = left / fortifyRateEstimate(p);
+        }
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
         if (isFinite(per[s]) && s !== "alms" && s !== "luck") h += per[s];
       }
@@ -1642,7 +1674,7 @@
         const left = Math.max(0, xpLeft(p, "luck", goal) - (goal ? 0 : (qx.luck || 0) + (lv && lv.logXp || 0)));
         per.luck = left <= 0 ? 0 : c * avg > 0 ? left / (c * avg) : Infinity;
       }
-      const val = { total: Math.max(h, isFinite(per.luck) ? per.luck : 0), skillsTotal: h, per };
+      const val = { total: Math.max(h, isFinite(per.luck) ? per.luck : 0), skillsTotal: h, per, unknown };
       hCache.set(key, val);
       if (hCache.size > 12) hCache.delete(hCache.keys().next().value);
       return val;
@@ -1672,7 +1704,7 @@
   var DEF = ["stabDefense", "slashDefense", "crushDefense", "rangeDefense", "magicDefense"];
   var AMMO = { range: "arrow", crossbow: "arrow", magic: "missile", wand: "missile" };
   function createCombatCurve({ items, combat, encounters }) {
-    let byFam = null, memo = { key: null, val: null };
+    let byFam = null, memo = /* @__PURE__ */ new Map();
     function setRecipes(recipes) {
       if (byFam || !recipes) return;
       const f = { melee: [], range: [], magic: [] };
@@ -1683,7 +1715,7 @@
         f[fam].push({ id, tier: it.tier || 0 });
       }
       byFam = f;
-      memo.key = null;
+      memo.clear();
     }
     function projected(p, L) {
       const tier = TIER_LEVELS.reduce((t, lv, i) => L >= lv ? i : t, 0);
@@ -1734,7 +1766,7 @@
     function rates(p) {
       if (!byFam || !p || !p.skills) return null;
       const key = JSON.stringify([COMBAT.map((s) => Math.floor((p.skills[s] && p.skills[s].level || 1) / 5)), Math.floor((p.skills.slay && p.skills.slay.level || 1) / 5), Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0), combat.getKillFactor()]);
-      if (memo.key === key) return memo.val;
+      if (memo.has(key)) return memo.get(key);
       const out = { bands: BANDS, rate: {} };
       BANDS.forEach((L, bi) => {
         const pp = projected(p, L);
@@ -1756,7 +1788,8 @@
         }
       });
       for (const arr of Object.values(out.rate)) for (let i = 1; i < arr.length; i++) if (arr[i] < arr[i - 1]) arr[i] = arr[i - 1];
-      memo = { key, val: out };
+      memo.set(key, out);
+      if (memo.size > 4) memo.delete(memo.keys().next().value);
       return out;
     }
     return { setRecipes, rates, projected: (p, L) => byFam ? projected(p, L) : null, ready: () => !!byFam, BANDS };
@@ -1928,7 +1961,6 @@
   var FIRST = 120;
   var EVERY = 20;
   var STACK_CAP = 3;
-  var HASTE = 10;
   var section = (w) => w >= 1 ? Math.floor(w / 20) : 0;
   function waveHealth(w) {
     const s = section(w);
@@ -1940,10 +1972,8 @@
   var waveDefense = (w) => Math.round(1.5 * w);
   var depositValue = (tier) => Math.round(2 * Math.pow(1.35, tier || 0));
   function rareChance(w, band, measured) {
-    const start = BAND_START[band];
-    if (w < start) return 0;
-    if (measured && measured[band] != null) return measured[band];
-    return 2381e-7 * Math.min(64, w - start + 1);
+    if (w < BAND_START[band]) return 0;
+    return measured && measured[band] != null ? measured[band] : 0;
   }
   function createFortressModel({ skilling }) {
     const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
@@ -1952,10 +1982,11 @@
       const [g, pr, stat] = ROLES[role];
       const tier = Math.min(tierAt(lvl(p, g)), tierAt(lvl(p, pr)));
       const req = TIER_LEVELS2[tier];
-      const f = cal && cal.actionFactor || 1 / HASTE;
+      const f = cal.actionFactor;
       const dg = skilling.durationFor(p, g, req) * f, dp = skilling.durationFor(p, pr, req) * f;
       const sg = Math.max(0.05, skilling.successChance(p, g, req)), sp = Math.max(0.05, skilling.successChance(p, pr, req));
-      const walk = Math.min(0.6, ((cal && cal.walkShare) != null ? cal.walkShare : 0.15) * (clone ? 1.1 : 1));
+      const walk = 0;
+      void clone;
       const perItem = dg / sg + dp / sp;
       const items = (1 - walk) / perItem;
       const actions = (1 - walk) * (1 / sg + 1 / sp) / perItem;
@@ -1963,6 +1994,7 @@
       return { role, stat, tier, points: items * depositValue(tier), actions, okShare };
     }
     function run2(p, role, cal) {
+      if (!cal || !(cal.actionFactor > 0)) return null;
       const roles = Object.keys(ROLES);
       const team = roles.map((r) => member(p, r, cal, r !== role));
       const me = team.find((x) => x.role === role);
@@ -2028,6 +2060,7 @@
     }
     function best(p, cal) {
       let top = null, dep = null;
+      if (!cal || !(cal.actionFactor > 0)) return null;
       for (const r of Object.keys(ROLES)) {
         const x = run2(p, r, cal);
         if (!top || x.xpPerHour > top.xpPerHour) top = x;

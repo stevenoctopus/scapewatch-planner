@@ -332,13 +332,22 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
    * without it, the current best rate is used for all remaining XP.
    * overhead: { skill: factor } — task time incl. walking and banking ÷ pure action time (default 1).
    */
+  // today's levels, bank and gear with the end state's unlocks, pets, capes, trees and collector bonus
+  let ceMemo = { pE: null, p: null, lv: null, val: null };
+  function combatEnd(p, pE) {
+    const lv = JSON.stringify(Object.values(p.skills || {}).map(v => v.level));
+    if (ceMemo.pE === pE && ceMemo.p === p && ceMemo.lv === lv) return ceMemo.val;
+    const val = { ...p, unlocks: pE.unlocks, pets: pE.pets, capes: pE.capes, raidTrees: pE.raidTrees, collectionsCount: pE.collectionsCount, collectionsTotal: pE.collectionsTotal };
+    ceMemo = { pE, p, lv, val };
+    return val;
+  }
   function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
     const qx = (guesses && guesses.questXp) || {};
-    const key = (combatCurve && combatCurve.ready() ? 'c' : '') + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [Math.round(guesses.delveXpPerHourGuess || 0), Math.round(guesses.fortifyXpPerHour || 0), guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
+    const key = (combatCurve && combatCurve.ready() ? 'c' : '') + (guesses && guesses.endPlayer ? 'E' : '') + (p.collectionsCount || 0) + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [Math.round(guesses.delveXpPerHourGuess || 0), Math.round(guesses.fortifyXpPerHour || 0), guesses.fortifyXpPerHourGuess, guesses.fortifyMeasured, guesses.variant, guesses.luck] : 0);
     if (hCache.has(key)) return hCache.get(key);
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;
-    let h = 0; const per = {};
+    let h = 0; const per = {}, unknown = [];
     for (const s of Object.keys(p.skills || {})) {
       // XP still to come from quest rewards doesn't have to be trained
       const left = Math.max(0, xpLeft(p, s, goal) - (goal ? 0 : (qx[s] || 0)));
@@ -349,21 +358,41 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
         const bonus = skilling.xpBonus(p, s);
         const max = EXT_SKILLS.includes(s) ? 120 : 99;
         let xp = xpOf(p, s), hrs = 0;
-        const end = xp + left;
+        const xp0 = xp, end = xp + left;
+        // Speed sources (tools, pets, capes, Ledgers, Beacons, the Fortify tree, the collector bonus…) arrive over the
+        // game. With the log complete you own all of them (pE), so the rate moves from today's to that one in step
+        // with this skill's progress.
+        const pE = guesses && guesses.endPlayer;
+        const bonusE = pE ? skilling.xpBonus(pE, s) : bonus;
+        const at = (L, x0, x1) => {
+          const r0 = rateAtLevel(p, s, sd, L, bonus);
+          if (!pE || !r0) return r0;
+          const rE = rateAtLevel(pE, s, sd, L, bonusE);
+          const f = Math.max(0, Math.min(1, ((x0 + x1) / 2 - xp0) / Math.max(1, end - xp0)));
+          return rE > r0 ? r0 + f * (rE - r0) : r0;
+        };
         for (let L = lvl(p, s); L < max && xp < end; L++) {
           const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
-          const r = rateAtLevel(p, s, sd, L, bonus);
+          const r = at(L, xp, next);
           if (!r) { hrs = Infinity; break; }
           if (next > xp) hrs += (next - xp) / r;
           xp = Math.max(xp, next);
         }
-        if (isFinite(hrs) && xp < end) { const r = rateAtLevel(p, s, sd, Math.max(lvl(p, s), max), bonus) || rateAtLevel(p, s, sd, 99, bonus); hrs = r ? hrs + (end - xp) / r : Infinity; } // XP past the last level
+        if (isFinite(hrs) && xp < end) {
+          // XP past the last level, in a few steps so the rising rate is followed
+          const Lm = Math.max(lvl(p, s), max), N = 8, step = (end - xp) / N;
+          for (let i = 0; i < N && isFinite(hrs); i++) { const r = at(Lm, xp + i * step, xp + (i + 1) * step) || at(99, xp + i * step, xp + (i + 1) * step); hrs = r ? hrs + step / r : Infinity; }
+        }
         per[s] = hrs * oh;
       } else {
         // Combat skills and Slay: rates rise with levels, gear tiers and stronger monsters (combatCurve). The band you
         // are in uses your real rate today when there is one.
         const cv = combatCurve && combatCurve.rates(p);
-        const arr = cv && cv.rate[s];
+        const arr0 = cv && cv.rate[s];
+        // same for combat: crit and XP sources, respawn cuts and tree nodes you'll own by the end
+        const cvE = cv && guesses && guesses.endPlayer ? combatCurve.rates(combatEnd(p, guesses.endPlayer)) : null;
+        const arrE = cvE && cvE.rate[s];
+        const arr = arr0 && arrE ? arr0.map((r0, i) => { const f = i / Math.max(1, arr0.length - 1); return arrE[i] > r0 ? r0 + f * (arrE[i] - r0) : r0; }) : arr0;
         if (arr && tbl) {
           const xp0 = xpOf(p, s), end = xp0 + left;
           const L0 = lvl(p, s);
@@ -382,7 +411,13 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
       }
       // Raid skills only level inside raids / the Fortress: estimated rates until measured.
       if (s === 'delve' && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
-      if (s === 'fortify' && guesses && !(rates.fortify > 0)) per[s] = left / (guesses.fortifyXpPerHour > 0 ? guesses.fortifyXpPerHour : fortifyRateEstimate(p));
+      // Fortify: from your measured Fortress runs. The game files don't hold the Fortress's action speed, so until
+      // the planner has seen a run the hours are left out (and listed as unknown) rather than guessed.
+      if (s === 'fortify' && guesses && !(rates.fortify > 0)) {
+        if (guesses.fortifyXpPerHour > 0) per[s] = left / guesses.fortifyXpPerHour;
+        else if (guesses.fortifyMeasured === false) { per[s] = 0; unknown.push('fortify'); }
+        else per[s] = left / fortifyRateEstimate(p);
+      }
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
       if (isFinite(per[s]) && s !== 'alms' && s !== 'luck') h += per[s]; // Alms and Luck fill in parallel (below)
     }
@@ -399,7 +434,7 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
       const left = Math.max(0, xpLeft(p, 'luck', goal) - (goal ? 0 : (qx.luck || 0) + ((lv && lv.logXp) || 0)));
       per.luck = left <= 0 ? 0 : (c * avg > 0 ? left / (c * avg) : Infinity);
     }
-    const val = { total: Math.max(h, isFinite(per.luck) ? per.luck : 0), skillsTotal: h, per };
+    const val = { total: Math.max(h, isFinite(per.luck) ? per.luck : 0), skillsTotal: h, per, unknown };
     hCache.set(key, val);
     if (hCache.size > 12) hCache.delete(hCache.keys().next().value);
     return val;

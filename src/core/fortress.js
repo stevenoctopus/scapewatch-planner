@@ -12,17 +12,16 @@
 //  - Fortify XP: (1 + 0.36 × wave) per action (a quarter on a fail), plus deepest wave² at the end.
 //  - Milestones: Banners at waves 20…140 (team), Ledgers at 800…85,000 points deposited by you in one run.
 //  - Tiered rares (5 Beacons + Satchel per band): one roll per cleared wave, bands open at waves 1, 21, … 121.
-// Not in the client (server side), so estimated here and corrected by your own runs once the planner has seen one:
-//  - action time inside the Fortress: the normal action time ÷ GAUNTLET_HASTE (10);
-//  - the share of time lost to walking between the gather, process and deposit spots (15%);
-//  - the rare chance per cleared wave: 0.0002381 × waves into the band, capped at 64 waves (1.52%).
+// Not in the client (it runs on the server), so NOT assumed here: how long an action takes inside the Fortress, the
+// time lost walking between the spots, and the rare chance per cleared wave. The planner measures all three from
+// your own runs (team deposits per second; the live odds the game shows per band) and only then gives numbers.
 
 const ROLES = { fish: ['fish', 'cook', 'health'], mine: ['mine', 'smith', 'melee'], forage: ['forage', 'craft', 'range'], invoke: ['invoke', 'imbue', 'magic'], farm: ['farm', 'brew', 'defense'] };
 const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
 const LEDGERS = [800, 2850, 6050, 17000, 31750, 53250, 85000];
 const BANNERS = [20, 40, 60, 80, 100, 120, 140];
 const BAND_START = [1, 21, 41, 61, 81, 101, 121];
-const K = 600, SHIELD_W = 1.5, ROUND = 1.5, FIRST = 120, EVERY = 20, STACK_CAP = 3, HASTE = 10;
+const K = 600, SHIELD_W = 1.5, ROUND = 1.5, FIRST = 120, EVERY = 20, STACK_CAP = 3;
 export const FORTRESS = { ROLES, LEDGERS, BANNERS, BAND_START };
 
 const section = w => (w >= 1 ? Math.floor(w / 20) : 0);
@@ -35,12 +34,10 @@ export function waveHealth(w) {
 export const waveAttack = w => Math.round(w * Math.pow(1.06, w));
 export const waveDefense = w => Math.round(1.5 * w);
 export const depositValue = tier => Math.round(2 * Math.pow(1.35, tier || 0));
-/** Chance of a tiered rare from one cleared wave, per band (estimate; the game shows the live figure in a run). */
+/** Chance of a tiered rare from one cleared wave in a band: the maxed rate the game showed you live, else unknown (0). */
 export function rareChance(w, band, measured) {
-  const start = BAND_START[band];
-  if (w < start) return 0;
-  if (measured && measured[band] != null) return measured[band];
-  return 0.0002381 * Math.min(64, w - start + 1);
+  if (w < BAND_START[band]) return 0;
+  return measured && measured[band] != null ? measured[band] : 0;
 }
 
 export function createFortressModel({ skilling }) {
@@ -52,10 +49,11 @@ export function createFortressModel({ skilling }) {
     const [g, pr, stat] = ROLES[role];
     const tier = Math.min(tierAt(lvl(p, g)), tierAt(lvl(p, pr)));
     const req = TIER_LEVELS[tier];
-    const f = (cal && cal.actionFactor) || 1 / HASTE;
+    const f = cal.actionFactor; // measured: Fortress action time ÷ normal action time
     const dg = skilling.durationFor(p, g, req) * f, dp = skilling.durationFor(p, pr, req) * f;
     const sg = Math.max(0.05, skilling.successChance(p, g, req)), sp = Math.max(0.05, skilling.successChance(p, pr, req));
-    const walk = Math.min(0.6, ((cal && cal.walkShare) != null ? cal.walkShare : 0.15) * (clone ? 1.1 : 1));
+    const walk = 0; // walking is inside the measured factor
+    void clone;
     const perItem = dg / sg + dp / sp;                  // seconds of actions per processed item
     const items = (1 - walk) / perItem;                 // processed items per second
     const actions = (1 - walk) * (1 / sg + 1 / sp) / perItem; // actions per second (successes and fails)
@@ -68,6 +66,7 @@ export function createFortressModel({ skilling }) {
    * → { waves, seconds, xp, xpPerHour, deposits (yours), banners, ledgers, clears: [wave numbers cleared], reason }
    */
   function run(p, role, cal) {
+    if (!cal || !(cal.actionFactor > 0)) return null; // nothing measured yet
     const roles = Object.keys(ROLES);
     const team = roles.map(r => member(p, r, cal, r !== role));
     const me = team.find(x => x.role === role);
@@ -113,6 +112,7 @@ export function createFortressModel({ skilling }) {
   /** The best role for Fortify XP per hour, and the role that deposits the most (for Ledgers). */
   function best(p, cal) {
     let top = null, dep = null;
+    if (!cal || !(cal.actionFactor > 0)) return null;
     for (const r of Object.keys(ROLES)) {
       const x = run(p, r, cal);
       if (!top || x.xpPerHour > top.xpPerHour) top = x;

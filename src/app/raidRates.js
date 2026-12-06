@@ -11,7 +11,7 @@ let memo = { key: null, val: null };
 export function fortressCal(m, p, knowledge) {
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
   const last = fk && fk.runs && fk.runs.length ? fk.runs[fk.runs.length - 1] : null;
-  const cal = { actionFactor: 0.1, walkShare: 0.15, measured: false, rare: null };
+  const cal = { actionFactor: 0, measured: false, rare: null };
   if (fk && fk.odds) {
     const keys = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'];
     const rare = keys.map(kk => (fk.odds[kk] && fk.odds[kk].capped ? fk.odds[kk].pct / 100 : null));
@@ -19,10 +19,11 @@ export function fortressCal(m, p, knowledge) {
   }
   if (last && last.team > 0 && last.sec > 120 && m.fortress) {
     // Clones fill the other four roles; how fast the whole team deposited tells how long an action really takes
-    const sim = m.fortress.run(p, 'fish', cal);
-    const simRate = sim.team.reduce((a, x) => a + x.points, 0) * ((last.size || 5) / 5);
+    // points per second the team would deposit at normal action speed, vs what it really deposited
+    const team = Object.keys(FORTRESS.ROLES).map(r => m.fortress.member(p, r, { actionFactor: 1 }));
+    const simRate = team.reduce((a, x) => a + x.points, 0) * ((last.size || 5) / 5);
     const realRate = last.team / last.sec;
-    if (simRate > 0 && realRate > 0) { cal.actionFactor = Math.max(0.02, Math.min(1, 0.1 * simRate / realRate)); cal.measured = true; cal.lastWaves = last.waves; }
+    if (simRate > 0 && realRate > 0) { cal.actionFactor = Math.max(0.01, Math.min(2, simRate / realRate)); cal.measured = true; cal.lastWaves = last.waves; }
   }
   return cal;
 }
@@ -60,7 +61,7 @@ export function raidRates(m, p, knowledge) {
   if (m.fortress) {
     const cal = fortressCal(m, p, knowledge);
     out.cal = cal;
-    try {
+    if (cal.measured) try {
       out.fortNow = m.fortress.best(p, cal);
       const skills = { ...p.skills };
       for (const s of ROLE_SKILLS) skills[s] = { ...(skills[s] || {}), level: Math.max(lv(s), 99) };

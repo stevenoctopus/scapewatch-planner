@@ -6,6 +6,7 @@ import { createUnlockValuer } from './unlockValue.js';
 import { luckChanceFor, luckChanceEnd, collectionLuckXp } from '../core/rules.js';
 import { raidRates } from './raidRates.js';
 import { createLogCost } from './logCost.js';
+import { endPlayer } from '../core/endState.js';
 
 export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   const unlockValuer = createUnlockValuer({ cfg, knowledge });
@@ -210,7 +211,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const almsXp = (p.skills.alms && p.skills.alms.xp) || 0;
     const qr = questRewardsLeft(m, S.quests);
     // quest rewards still to come: their Alms XP and their gold (donated) count towards Alms
-    const rest = V.hoursToMax(p, ad, null, null, null, { ...cfg, questXp: qr.xp }).skillsTotal;
+    const rest = V.hoursToMax(p, ad, null, null, null, { ...cfg, questXp: qr.xp, endPlayer: endPlayer(m, p) }).skillsTotal;
     const endRate = goldEndRate(m, p, ad);
     const almsHours = almsTwoPhase(Math.max(0, V.targetXp('alms') - almsXp - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, 'alms')), perHour, isFinite(rest) ? rest : 0, endRate);
     const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
@@ -255,7 +256,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const luckLv = (p.skills.luck && p.skills.luck.level) || 1;
     const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
     const rr = raidRates(m, p, knowledge);
-    const guesses = { ...cfg, delveXpPerHourGuess: rr.delveEnd || cfg.delveXpPerHourGuess, fortifyXpPerHour: rr.fortifyEnd || 0, questXp: questRewardsLeft(m, S.quests).xp, luck: { chance: (luckChanceFor(p, lever, false, null, m.items) + luckChanceEnd(lever)) / 2, logXp: logLeft * collectionLuckXp((luckLv + 99) / 2) } };
+    const guesses = { ...cfg, delveXpPerHourGuess: rr.delveEnd || cfg.delveXpPerHourGuess, fortifyXpPerHour: rr.fortifyEnd || 0, fortifyMeasured: !!(rr.cal && rr.cal.measured), endPlayer: endPlayer(m, p), questXp: questRewardsLeft(m, S.quests).xp, luck: { chance: (luckChanceFor(p, lever, false, null, m.items) + luckChanceEnd(lever)) / 2, logXp: logLeft * collectionLuckXp((luckLv + 99) / 2) } };
     const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, guesses);
     const hoursLeft = hm.per;
     // Gear drops: worth an estimated cfg.gearUpgradeHours per tier above the best you have in that slot.
@@ -273,7 +274,18 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     try { ref = refId ? m.combat.bestFight(p, refId) : null; } catch (e) { ref = null; }
     const unlockCtx = { m, p, ad, V, hm, g, guesses, foodHours: 0, ammoHours: {}, tasksLeft: 0, taskHours: cfg.typicalTaskHours };
     const unlockHours = id => unlockValuer.hours(unlockCtx, id);
-    const logCost = createLogCost(m, p, { ad, rates, base: cfg.logHours, raidRates: rr });
+    // Every log entry adds 1/total of the collector bonus (up to -1 s per action, +10% XP, success, move speed,
+    // double gathers, saved materials) for the rest of the game: the hours that saves is what a new entry is worth.
+    let slotHours = cfg.logHours;
+    try {
+      const N = Math.max(1, Math.min(100, (p.collectionsTotal || 0) - (p.collectionsCount || 0)));
+      if (p.collectionsTotal > 0) {
+        const hm2 = V.hoursToMax({ ...p, collectionsCount: (p.collectionsCount || 0) + N }, ad, null, null, g.goldPerHour, guesses);
+        const d = (hm.skillsTotal - hm2.skillsTotal) / N;
+        if (isFinite(d) && d > 0) slotHours = d;
+      }
+    } catch (e) { /* keep the setting */ }
+    const logCost = createLogCost(m, p, { ad, rates, base: slotHours, raidRates: rr });
     const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: logCost, recipe, horizonHours: hm.total || cfg.horizonHours, almsDone,
       goals: goalValues, craftCost: craftCostFn, totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor, unlockHours, targetXp: V.targetXp });
     unlockCtx.econ = econ;
