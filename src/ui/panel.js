@@ -238,11 +238,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       h += `<div class="btns"><button class="go su-apply" ${su.changes.length ? '' : 'disabled'} title="${esc(su.changes.map(c => c.text).join('\n'))}">${su.changes.length ? 'Apply ' + su.changes.length + ' food/potion change' + (su.changes.length === 1 ? '' : 's') : 'Food & potions match the plan'}</button></div>`;
     }
     h += `<div class="sec">Overnight mode</div>
-      <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Re-plan the queue automatically when it changes</label>
-      <label class="blk"><input type="checkbox" data-auto="autoAlms" ${cfg.autoAlms ? 'checked' : ''}>Donate spare gold to Alms and claim Alms Path rewards</label>
-      <label class="blk"><input type="checkbox" data-auto="autoRewards" ${cfg.autoRewards !== false ? 'checked' : ''}>Claim the 12-hour Thank You reward, open treasure chests, consume teleport crystals and use XP lamps (skill lamps wait for level 90+)</label>
-      <label class="blk"><input type="checkbox" data-auto="autoQuests" ${cfg.autoQuests ? 'checked' : ''}>Claim finished quests and start the best new ones</label>
-      <label class="blk"><input type="checkbox" data-auto="autoLevers" ${cfg.autoLevers ? 'checked' : ''}>Keep points, gear, auto-loadouts and food/potion settings on plan (checks every 30 min)</label>`;
+      <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Run everything automatically</label>
+      <div class="help">Keeps the queue planned (with rerolls) and, after every finished task, level-up or loot gain, updates everything else: quests, free reward and chests, crystals and lamps, daily tools, Barter panel, Alms, potions, crafting, points, food settings, talents, task lane and gear.</div>`;
     const lg = auto ? auto.log() : [];
     if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join('<br>') + '</div>';
     h += priorities(m);

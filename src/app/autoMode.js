@@ -1,60 +1,85 @@
-// Overnight mode: re-plans the queue whenever it changes (new row, task finished) and keeps skill points on plan.
+// Overnight mode (one switch): keeps the queue planned and, after every finished task, level-up or loot gain,
+// updates everything else too: quests, rewards, potions, crafts, points, food, talents, task lane and gear.
 // Everything goes through the same paced Run as the button; a short log is kept for when you come back.
 
 export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, getModel, status }) {
   const log = [];
-  let timer = null, lastSig = null, running = false, lastPotions = 0;
+  let timer = null, lastSig = null, running = false;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
 
+  // What changes the plan: a finished task, a level, new loot or unlocks. Each of these marks everything for a
+  // full update (queue, quests, rewards, potions, crafts, points, food, talents, lane, gear); a burst of messages
+  // is handled as one update a few seconds later.
+  const TRIGGERS = ['task_complete', 'slay_task_complete', 'level_up', 'collection_unlocked', 'chest_opened', 'quest_step_complete',
+    'quest_reward_claimed', 'unlocks_update', 'bank_update', 'raid_run_complete', 'chaos_run_complete', 'gauntlet_ended', 'cape_unlock', 'scroll_complete'];
+  let dirty = true, dirtyAt = 0, lastFull = 0, why = 'start';
+  conn.onMessage(type => { if (TRIGGERS.includes(type)) { if (!dirty) why = type; dirty = true; dirtyAt = Date.now(); } });
+
+  async function step(label, fn) {
+    if (planner.isRunning()) return;
+    try { const n = await fn(); if (n) note(typeof label === 'function' ? label(n) : label + ' (' + n + ')'); }
+    catch (e) { note(label + ' failed: ' + (e.message || e)); }
+  }
+
   async function tick() {
-    if (running || !conn.state.initialized || planner.isRunning()) return;
+    if (running || !cfg.autoRun || !conn.state.initialized || planner.isRunning()) return;
     running = true;
     try {
       const m = await getModel();
-      if (cfg.autoRun) {
-        const sig = JSON.stringify(planner.filledSlots().map(s => m.slotSig(s))) + '|' + JSON.stringify(cfg.locks) + cfg.mode;
-        if (sig !== lastSig) {
-          const plan = planner.buildPlan(m);
-          if (!plan.error && !plan.same) {
-            await planner.execute(true, () => {});
-            note('Queue re-planned' + (plan.mode === 'value' ? ' (value ' + plan.valueHours.toFixed(2) + ' h)' : ' (route ' + Math.round(plan.cost) + ')'));
-          }
-          lastSig = JSON.stringify(planner.filledSlots().map(s => m.slotSig(s))) + '|' + JSON.stringify(cfg.locks) + cfg.mode;
+      // the queue: whenever its rows change
+      const qsig = () => JSON.stringify(planner.filledSlots().map(s => m.slotSig(s))) + '|' + JSON.stringify(cfg.locks) + cfg.mode;
+      const replan = async () => {
+        const plan = planner.buildPlan(m);
+        if (!plan.error && !plan.same) {
+          await planner.execute(true, () => {});
+          note('Queue re-planned' + (plan.mode === 'value' ? ' (value ' + plan.valueHours.toFixed(2) + ' h)' : ' (route ' + Math.round(plan.cost) + ')'));
         }
-      }
-      if (cfg.autoQuests && questMgr && !planner.isRunning()) { const n = await questMgr.apply(m); if (n) note('Quests: ' + n + ' claimed/started'); }
-      if (cfg.autoRewards !== false && rewards && !planner.isRunning()) { const n = await rewards.apply(); if (n) note('Free rewards: Thank You reward / treasure chests (' + n + ')'); }
-      if (cfg.autoAlms && barterPanel && !planner.isRunning()) { const n = await barterPanel.apply(m); if (n) note('Barter panel: ' + n + ' trade(s)/reroll'); }
-      if (cfg.autoRun && dailyTools && !planner.isRunning()) { const n = await dailyTools.apply(m); if (n) note('Daily tools used (' + n + ')'); }
-      if (cfg.autoRewards !== false && consumables && !planner.isRunning()) { const n = await consumables.apply(m); if (n) note('Consumables: teleport crystals / XP lamps (' + n + ')'); }
-      if (cfg.autoAlms && alms && !planner.isRunning()) { const n = await alms.apply(m); if (n) note('Alms: donated / claimed'); }
-      // Potions: finish what the plan needs and drink when a slot runs dry — checked every 5 minutes, not every 30.
-      if (cfg.autoLevers && supplies && !planner.isRunning() && Date.now() - lastPotions > 5 * 60 * 1000) {
-        lastPotions = Date.now();
-        const k = await supplies.applyPotions(m);
-        if (k) note('Potions: ' + k + ' finish/drink action(s)');
-        const x = await supplies.applyXpFinishes(m);
-        if (x) note('Finished spare potions for Brew XP');
-        if (crafting && crafting.applyScrap) { const sc = await crafting.applyScrap(m); if (sc) note('Scrapped ' + sc + ' outgrown gem upgrade(s) for their gems'); }
-        if (crafting && crafting.applyXpCrafts) { const c = await crafting.applyXpCrafts(m); if (c) note('Crafted spare materials for XP (' + c + ' recipe' + (c === 1 ? '' : 's') + ')'); }
-      }
-      if (cfg.autoLevers && Date.now() - (cfg.lastLeverApply || 0) > 30 * 60 * 1000 && !levers.isBusy()) {
-        const sg = levers.suggest(m);
-        if (sg && (sg.moves.length || sg.innerMoves.length)) { await levers.apply(m); note('Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' own-point changes' : '')); }
-        if (supplies) { const n = await supplies.apply(m); if (n) note('Food/potion settings: ' + n + ' change(s)'); }
-        if (talents) { const n = await talents.apply(m); if (n) note('Talents: ' + n + ' change(s)'); }
-        if (slayLane) { const n = await slayLane.apply(m); if (n) note('Task lane / Slay master changed'); }
-        if (gear && !planner.isRunning()) { const n = await gear.apply(m); if (n) note('Combat setup: ' + n + ' change(s)'); }
-        else { cfg.lastLeverApply = Date.now(); cfg.save(); }
-      }
+        lastSig = qsig();
+      };
+      // everything else: after a task, level or loot (settled for 3 s), and at least every 10 minutes
+      const full = (dirty && Date.now() - dirtyAt > 3000) || Date.now() - lastFull > 10 * 60 * 1000;
+      if (full) {
+        dirty = false; lastFull = Date.now();
+        status('Updating everything (' + why.replace(/_/g, ' ') + ')…');
+        why = 'timer';
+        if (questMgr) await step('Quests claimed/started', () => questMgr.apply(m));
+        if (rewards) await step('Free reward / treasure chests', () => rewards.apply());
+        if (consumables) await step('Teleport crystals / XP lamps', () => consumables.apply(m));
+        if (dailyTools) await step('Daily tools used', () => dailyTools.apply(m));
+        if (barterPanel) await step('Barter panel trades', () => barterPanel.apply(m));
+        if (alms) await step('Alms donated / claimed', () => alms.apply(m));
+        if (supplies) {
+          await step('Potions finished/drunk', () => supplies.applyPotions(m));
+          await step('Spare potions finished for Brew XP', () => supplies.applyXpFinishes(m));
+        }
+        if (crafting) {
+          if (crafting.apply) await step('Gear crafted', () => crafting.apply(m));
+          if (crafting.applyScrap) await step('Outgrown gem upgrades scrapped', () => crafting.applyScrap(m));
+          if (crafting.applyXpCrafts) await step('Spare materials crafted for XP', () => crafting.applyXpCrafts(m));
+        }
+        if (!levers.isBusy()) {
+          const sg = levers.suggest(m);
+          if (sg && (sg.moves.length || sg.innerMoves.length)) await step(() => 'Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' activity/node change(s)' : ''), async () => { await levers.apply(m); return 1; });
+        }
+        if (supplies) await step('Food/potion settings', () => supplies.apply(m));
+        if (talents) await step('Talents', () => talents.apply(m));
+        if (slayLane) await step('Task lane / Slay master', () => slayLane.apply(m));
+        if (gear) await step('Combat setup', () => gear.apply(m));
+        await replan(); // values may have moved with the new levels, loot and gear
+        status('Up to date.');
+      } else if (qsig() !== lastSig) await replan();
     } catch (e) { note('Error: ' + (e.message || e)); status(e.message || String(e), true); }
     finally { running = false; }
   }
 
   function sync() {
-    const on = cfg.autoRun || cfg.autoLevers || cfg.autoQuests || cfg.autoAlms || cfg.autoRewards;
-    if (on && !timer) { timer = win.setInterval(tick, 20000); note('Auto mode on'); tick(); }
-    if (!on && timer) { win.clearInterval(timer); timer = null; note('Auto mode off'); }
+    // one switch; the old separate switches fold into it
+    let moved = false;
+    for (const k of ['autoLevers', 'autoQuests', 'autoAlms']) if (cfg[k]) { cfg.autoRun = true; cfg[k] = false; moved = true; }
+    if (moved && cfg.save) cfg.save();
+    const on = !!cfg.autoRun;
+    if (on && !timer) { dirty = true; dirtyAt = 0; timer = win.setInterval(tick, 5000); note('Overnight mode on'); tick(); }
+    if (!on && timer) { win.clearInterval(timer); timer = null; note('Overnight mode off'); }
   }
   sync();
   return { sync, log: () => log.slice(), tick };
