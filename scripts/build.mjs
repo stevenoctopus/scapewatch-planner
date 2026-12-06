@@ -22,6 +22,17 @@ const header = [
   '',
 ].join('\n');
 
+const workerBuild = await build({
+  entryPoints: ['src/worker/entry.js'],
+  bundle: true,
+  format: 'iife',
+  target: 'es2020',
+  write: false,
+  legalComments: 'none',
+  define: { __VERSION__: JSON.stringify(pkg.version) },
+});
+const workerCode = workerBuild.outputFiles[0].text;
+
 const result = await build({
   entryPoints: ['src/main.js'],
   bundle: true,
@@ -29,7 +40,7 @@ const result = await build({
   target: 'es2020',
   write: false,
   legalComments: 'none',
-  define: { __VERSION__: JSON.stringify(pkg.version) },
+  define: { __VERSION__: JSON.stringify(pkg.version), __WORKER_CODE__: JSON.stringify(workerCode) },
 });
 
 mkdirSync('dist', { recursive: true });

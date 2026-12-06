@@ -9,7 +9,7 @@ function scrub(v, depth) {
   return out;
 }
 
-export async function exportData({ conn, version, status, doc, telemetry, knowledge }) {
+export async function exportData({ conn, version, status, ui, telemetry, knowledge }) {
   status('Collecting your data…');
   let custom = null;
   try { custom = await conn.refreshCustomState(); } catch (e) { /* export without it */ }
@@ -25,11 +25,7 @@ export async function exportData({ conn, version, status, doc, telemetry, knowle
     knowledge: knowledge ? knowledge.data() : null,
     recorded: telemetry ? await telemetry.exportAll().catch(() => null) : null,
   };
-  const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
-  const a = doc.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'scapewatch-data-' + new Date().toISOString().slice(0, 10) + '.json';
-  doc.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  status('Saved ' + a.download + (custom ? '.' : ' (point settings were not included).'));
+  const name = 'scapewatch-data-' + new Date().toISOString().slice(0, 10) + '.json';
+  ui.download(name, JSON.stringify(out));
+  status('Saved ' + name + (custom ? '.' : ' (point settings were not included).'));
 }

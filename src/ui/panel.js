@@ -1,19 +1,17 @@
-// The in-game panel (shadow DOM so the game's styles and ours never clash).
-
-import { CSS } from './styles.js';
+// The planner panel's contents. Runs in the background worker: it builds the HTML and handles the clicks; the page
+// side (ui/shell.js) only shows it, so the game never waits on the planner's maths.
 
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, slayLane, consumables, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, slayLane, consumables, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
-  let host = null, root = null, renderTimer = null;
+  let renderTimer = null, mounted = false;
   let lastPlan = null, statusMsg = '', statusErr = false;
 
   function status(msg, err) {
     statusMsg = msg; statusErr = !!err;
-    const el = root && root.querySelector('.st');
-    if (el) { el.textContent = msg; el.classList.toggle('err', statusErr); }
+    ui.status(msg, statusErr);
   }
 
   // Game state changes many times a second while walking; redraw at most every 1.5 s (Plan tab every 10 s).
@@ -93,7 +91,7 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     lazyBusy = true;
     const job = lazyQueue.shift();
     if (!job) { lazyBusy = false; if (cfg.tab === 'plan') render(true); return; }
-    win.setTimeout(() => { job(); runLazy(); }, 30);
+    setTimeout(() => { job(); runLazy(); }, 30);
   }
   function lazyReset() { for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0; }
 
@@ -281,14 +279,11 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
   }
 
   function refreshData() {
-    const el = root && root.querySelector('.data');
-    if (el) el.outerHTML = dataHtml();
+    if (mounted) ui.data(dataHtml());
   }
 
   async function render(force) {
-    if (!root || (cfg.collapsed && !force)) return;
-    const b = root.querySelector('.b');
-    if (root.activeElement && root.activeElement.type === 'number') return; // don't clobber typing
+    if (!mounted || (cfg.collapsed && !force)) return;
     lastRender = Date.now();
     let m = peekModel();
     if (!m && S.initialized) { try { m = await getModel(); } catch (e) { /* data not ready */ } }
@@ -346,74 +341,52 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
       <div class="help">● = picked now · green = planned · click an option to 🔒 it · 📌 keeps a row in place · faded = not allowed by your settings</div>`;
     else if (tab === 'plan') body = planTabHtml(m) + `<div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div>`;
     else body = dataHtml() + `<div class="btns"><button class="sm exp" title="Save a snapshot of what the game sends (for troubleshooting)">Export my data</button></div><div class="st ${statusErr ? 'err' : ''}">${esc(statusMsg)}</div>`;
-    b.innerHTML = updateNoticeHtml() + tabs + body;
-    const pEl = root.querySelector('.p'); if (pEl) pEl.classList.toggle('wide', tab === 'plan');
-    b.querySelectorAll('[data-tab]').forEach(el => el.addEventListener('click', () => { cfg.tab = el.dataset.tab; cfg.save(); render(true); }));
+    ui.html(updateNoticeHtml() + tabs + body, tab === 'plan');
+    lastModel = m;
+  }
 
+  // Clicks and changes from the page (ev: { type, cls, data, value, checked, inputType }).
+  let lastModel = null;
+  function handleUi(ev) {
+    const m = lastModel;
+    const d = ev.data || {};
+    const has = c => (ev.cls || []).includes(c);
     const rerender = () => { cfg.save(); lastPlan = null; render(); };
-    b.querySelectorAll('input[type=checkbox]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.k] = el.checked; rerender(); }));
-    b.querySelectorAll('select[data-s]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.s] = el.value; rerender(); }));
-    b.querySelectorAll('input[type=number]').forEach(el => el.addEventListener('change', () => { const v = parseFloat(el.value); if (!isNaN(v) && v >= 0) cfg[el.dataset.n] = v; cfg.save(); if (el.dataset.n === 'questValue') render(true); }));
-    b.querySelectorAll('.chip[data-key]').forEach(el => el.addEventListener('click', () => {
-      const { sig, key } = el.dataset;
-      if (cfg.locks[sig] === key) delete cfg.locks[sig]; else cfg.locks[sig] = key;
-      rerender();
-    }));
-    b.querySelectorAll('[data-pin]').forEach(el => el.addEventListener('click', () => {
-      const sig = el.dataset.pin;
-      if (cfg.pins[sig]) delete cfg.pins[sig]; else cfg.pins[sig] = true;
-      rerender();
-    }));
     const done = () => { lazyReset(); render(true); };
+    const fail = e => status(e.message || String(e), true);
     const go = apply => { planner.execute(apply, setPlan).finally(() => render()); render(); };
-    const on = (sel, fn) => { const el = b.querySelector(sel); if (el) el.addEventListener('click', fn); };
-    on('.chk', () => go(false));
-    on('.run', () => go(true));
-    on('.clr', () => { cfg.locks = {}; cfg.pins = {}; rerender(); });
-    on('.exp', () => onExport().catch(e => status(e.message || String(e), true)));
-    on('.al-apply', () => { if (m) alms.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.pot-apply', () => { if (m) supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.ta-apply', () => { if (m) talents.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.crx-apply', () => { if (m) crafting.applyXpCrafts(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.cr-apply', () => { if (m) crafting.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.q-apply', () => { if (m) questMgr.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.gear-apply', () => { if (m) gear.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.su-apply', () => { if (m) supplies.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    on('.lv-apply', () => { if (m) levers.apply(m).catch(e => status(e.message || String(e), true)).finally(done); });
-    b.querySelectorAll('[data-lvlock]').forEach(el => el.addEventListener('change', () => { const k = el.dataset.lvlock; if (el.checked) cfg.leverLocks[k] = true; else delete cfg.leverLocks[k]; rerender(); }));
-    b.querySelectorAll('[data-auto]').forEach(el => el.addEventListener('change', () => { cfg[el.dataset.auto] = el.checked; cfg.save(); auto.sync(); render(true); }));
-    const ack = b.querySelector('.ack');
-    if (ack) ack.addEventListener('click', () => { cfg.lastClientBuild = S.clientBuild; cfg.save(); render(); });
+    if (ev.type === 'change') {
+      if (d.lvlock) { if (ev.checked) cfg.leverLocks[d.lvlock] = true; else delete cfg.leverLocks[d.lvlock]; return rerender(); }
+      if (d.auto) { cfg[d.auto] = ev.checked; cfg.save(); auto.sync(); return render(true); }
+      if (d.k) { cfg[d.k] = ev.checked; return rerender(); }
+      if (d.s) { cfg[d.s] = ev.value; return rerender(); }
+      if (d.n) { const v = parseFloat(ev.value); if (!isNaN(v) && v >= 0) cfg[d.n] = v; cfg.save(); if (d.n === 'questValue') render(true); return; }
+      return;
+    }
+    if (d.tab) { cfg.tab = d.tab; cfg.save(); return render(true); }
+    if (d.key && d.sig) { if (cfg.locks[d.sig] === d.key) delete cfg.locks[d.sig]; else cfg.locks[d.sig] = d.key; return rerender(); }
+    if (d.pin) { if (cfg.pins[d.pin]) delete cfg.pins[d.pin]; else cfg.pins[d.pin] = true; return rerender(); }
+    if (has('chk')) return go(false);
+    if (has('run')) return go(true);
+    if (has('clr')) { cfg.locks = {}; cfg.pins = {}; return rerender(); }
+    if (has('exp')) return onExport().catch(fail);
+    if (has('ack')) { cfg.lastClientBuild = S.clientBuild; cfg.save(); return render(); }
+    if (!m) return;
+    const acts = {
+      'al-apply': () => alms.apply(m), 'pot-apply': () => supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)),
+      'ta-apply': () => talents.apply(m), 'crx-apply': () => crafting.applyXpCrafts(m), 'cr-apply': () => crafting.apply(m),
+      'q-apply': () => questMgr.apply(m), 'gear-apply': () => gear.apply(m), 'su-apply': () => supplies.apply(m), 'lv-apply': () => levers.apply(m),
+    };
+    for (const [c, fn] of Object.entries(acts)) if (has(c)) return fn().catch(fail).finally(done);
   }
 
-  function mount() {
-    if (host) return;
-    host = doc.createElement('div');
-    host.id = 'sw-planner';
-    root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = `<style>${CSS}</style><div class="p"><div class="h"><b>Scapewatch Planner <small>v${esc(version)}</small></b><button class="col" title="Collapse">${cfg.collapsed ? '▸' : '▾'}</button></div><div class="b"></div></div>`;
-    doc.documentElement.appendChild(host);
-    const p = root.querySelector('.p');
-    p.style.left = cfg.x + 'px'; p.style.top = cfg.y + 'px';
-    root.querySelector('.b').style.display = cfg.collapsed ? 'none' : '';
-    root.querySelector('.col').addEventListener('click', e => {
-      e.stopPropagation(); cfg.collapsed = !cfg.collapsed; cfg.save();
-      root.querySelector('.b').style.display = cfg.collapsed ? 'none' : '';
-      e.currentTarget.textContent = cfg.collapsed ? '▸' : '▾';
-      if (!cfg.collapsed) render();
-    });
-    const h = root.querySelector('.h');
-    h.addEventListener('pointerdown', e => {
-      if (e.target.closest('button')) return;
-      const sx = e.clientX - p.offsetLeft, sy = e.clientY - p.offsetTop;
-      const mv = ev => { cfg.x = Math.max(0, ev.clientX - sx); cfg.y = Math.max(0, ev.clientY - sy); p.style.left = cfg.x + 'px'; p.style.top = cfg.y + 'px'; };
-      const up = () => { win.removeEventListener('pointermove', mv); win.removeEventListener('pointerup', up); cfg.save(); };
-      win.addEventListener('pointermove', mv); win.addEventListener('pointerup', up);
-    });
-    // keep game hotkeys / map dragging from reacting while using the panel
-    for (const ev of ['keydown', 'keyup', 'wheel', 'pointerdown', 'mousedown', 'click']) p.addEventListener(ev, e => e.stopPropagation());
-    render();
+  /** The page's panel settings changed (collapse, position). */
+  function setShell(patch) {
+    Object.assign(cfg, patch); cfg.save();
+    if (patch.collapsed === false) render(true);
   }
 
-  return { mount, render, scheduleRender, status, refreshData };
+  function mount() { mounted = true; render(true); }
+
+  return { mount, render, scheduleRender, status, refreshData, handleUi, setShell };
 }
