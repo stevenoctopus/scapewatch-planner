@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.31.0
+// @version      0.31.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -2343,14 +2343,44 @@
   }
   function createUnlockValuer({ cfg, knowledge }) {
     const memo = /* @__PURE__ */ new Map();
+    const queue = /* @__PURE__ */ new Map();
+    let busy = false;
+    const last = /* @__PURE__ */ new Map();
+    function pump() {
+      if (busy) return;
+      const next = queue.entries().next();
+      if (next.done) return;
+      const [key, job] = next.value;
+      queue.delete(key);
+      busy = true;
+      setTimeout(() => {
+        try {
+          const v = compute(job.ctx, job.id, key);
+          last.set(job.id, v);
+        } catch (e) {
+        }
+        busy = false;
+        pump();
+      }, 50);
+    }
     function hours(ctx, id) {
-      const { m, p, V, hm } = ctx;
+      const { m, p } = ctx;
       const it = m.items[id];
       const bucket = it && UNLOCK_BUCKETS[it.unlockType];
       if (!bucket) return null;
       if (p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]) return 0;
       const key = id + "|" + Object.values(p.skills || {}).map((s) => Math.floor((s.level || 1) / 5)).join("") + "|" + Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0);
       if (memo.has(key)) return memo.get(key);
+      if (!queue.has(key)) {
+        queue.set(key, { ctx, id });
+        pump();
+      }
+      return last.has(id) ? last.get(id) : null;
+    }
+    function compute(ctx, id, key) {
+      const { m, p, V, hm } = ctx;
+      const it = m.items[id];
+      const bucket = UNLOCK_BUCKETS[it.unlockType];
       const p2 = { ...p, unlocks: { ...p.unlocks || {}, [bucket]: { ...p.unlocks && p.unlocks[bucket] || {}, [id]: true } } };
       const total = hm.total || 0;
       const per = hm.per || {};
@@ -5765,7 +5795,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.31.0" : "dev";
+  var VERSION = true ? "0.31.1" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
