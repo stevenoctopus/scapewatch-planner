@@ -28,6 +28,8 @@ export function estimateTaskGold(t) {
 export function createKnowledge({ win, conn }) {
   let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
   try { Object.assign(k, JSON.parse(win.localStorage.getItem(KEY) || '{}')); } catch (e) { /* fresh */ }
+  // v0.36.5: row/option rates used to include the per-task credit value, which fed back on itself; start them over
+  if (!k.ratesV2) { k.rows = { seen: {}, list: [] }; k.opts = { seen: {}, skill: [], slay: [] }; k.ratesV2 = 1; }
   if (!k.taskGold) k.taskGold = { n: 0, actual: 0, est: 0, tasks: [] };
   // v2 gold tracking (net change + known spending); older numbers double-counted gold moving between bag and bank
   if (!k.goldV2) { k.gold = { hours: 0, gained: 0 }; k.goldV2 = true; }

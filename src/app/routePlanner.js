@@ -270,7 +270,9 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
         opt.value = v;
         opt.extra = v ? -v.hours * perHour : 0;
       }
-      const rate = o => (o.value && o.value.spend > 0 ? o.value.hours / o.value.spend : -Infinity);
+      // rate per hour of task, without the per-task credits (the same for every option; counting them here would feed
+      // back into what a credit is worth and grow without end)
+      const rate = o => (o.value && o.value.spend > 0 ? (o.value.hours - (o.value.credits || 0)) / o.value.spend : -Infinity);
       r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
       if (knowledge && isFinite(r.bestRate)) knowledge.noteRow(r.sig, r.bestRate);
       if (knowledge && knowledge.noteOption) r.opts.forEach((o, i) => { const k2 = o.opt && o.opt.kind; if (k2 === 'skill' || k2 === 'slay') knowledge.noteOption(r.sig + ':' + i, k2, rate(o)); });
@@ -383,7 +385,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     if (q != null) {
       const low = sorted.slice(0, Math.max(1, Math.floor(share * sorted.length)));
       const lowMean = low.reduce((a, b) => a + b, 0) / low.length;
-      creditHours = Math.max(0, (mean - lowMean) * cfg.typicalTaskHours) / 5;
+      creditHours = Math.min(0.2, Math.max(0, (mean - lowMean) * cfg.typicalTaskHours) / 5);
     }
     return { credits, creditsNow, questCredits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
   }

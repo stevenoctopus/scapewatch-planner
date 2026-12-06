@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.36.4
+// Scapewatch Planner whole-game simulation v0.36.5
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1269,7 +1269,10 @@
         const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
         if (kills > (f.maxKills ?? Infinity)) return { hours: -50, unsafe: true, noFood: true, parts: [{ label: "Not enough food: you would die after ~" + f.maxKills + " of " + kills + " kills", hours: -50 }] };
         const mult = t.lucky ? 2 : 1;
-        for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * mult;
+        const sm = STYLE_MAP[f.style] || {};
+        const focus = f.xpToggle === "accuracy" ? sm.acc : sm.str;
+        for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * (t.lucky && (sk === "slay" || sk === focus) ? 2 : 1);
+        if (t.lucky) xp.luck = (xp.luck || 0) + ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * kills;
         spend = kills * f.secPerKill / 3600;
         const enc = combat.encById[t.taskId];
         if (E) {
@@ -1318,6 +1321,7 @@
         const r = skilling.taskRates(p, t, { haveInputs: input && input !== "scrap_loot" ? have2(input) : Infinity });
         if (r.xp == null || !isFinite(r.seconds)) return null;
         xp = { [t.skill]: r.xp };
+        if (t.lucky) xp.luck = r.xp / 2;
         spend = r.seconds / 3600;
         const remaining = Math.max(0, (t.quantity || 0) - (t.progress || 0));
         if (E) {
@@ -1358,7 +1362,7 @@
       add("Time", -spend);
       add("Credits", credits);
       const hours = parts.reduce((s, x) => s + x.hours, 0);
-      return { hours, spend, xp, parts, ...extra };
+      return { hours, spend, xp, parts, credits, ...extra };
     }
     function economyLoot(enc) {
       const out = [];

@@ -1,4 +1,5 @@
 import { fortifyRateEstimate } from './raids.js';
+import { STYLE_MAP } from './combat.js';
 import { R, shardEffects, globeBonuses, unlockCount, ownsUnlock } from './rules.js';
 // Values task options in "hours of progress": how many hours of your best training each option is worth,
 // minus the hours it takes. A task that matches your best rate scores ~0; a slow or useless one goes negative.
@@ -108,7 +109,11 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
       // Food: a slay task you can't finish without dying is worse than useless (you die, respawn far away and walk back).
       if (kills > (f.maxKills ?? Infinity)) return { hours: -50, unsafe: true, noFood: true, parts: [{ label: 'Not enough food: you would die after ~' + f.maxKills + ' of ' + kills + ' kills', hours: -50 }] };
       const mult = t.lucky ? 2 : 1;
-      for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * mult;
+      // Lucky slay task: 2x Slay XP and 2x XP in your training focus, and Luck gets XP equal to both.
+      const sm = STYLE_MAP[f.style] || {};
+      const focus = f.xpToggle === 'accuracy' ? sm.acc : sm.str;
+      for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * (t.lucky && (sk === 'slay' || sk === focus) ? 2 : 1);
+      if (t.lucky) xp.luck = (xp.luck || 0) + ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * kills;
       spend = kills * f.secPerKill / 3600;
       const enc = combat.encById[t.taskId];
       if (E) {
@@ -154,6 +159,7 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
       const r = skilling.taskRates(p, t, { haveInputs: input && input !== 'scrap_loot' ? have(input) : Infinity });
       if (r.xp == null || !isFinite(r.seconds)) return null;
       xp = { [t.skill]: r.xp };
+      if (t.lucky) xp.luck = r.xp / 2; // the lucky half also goes to Luck
       spend = r.seconds / 3600;
       const remaining = Math.max(0, (t.quantity || 0) - (t.progress || 0));
       if (E) {
@@ -195,7 +201,7 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
     add('Time', -spend);
     add('Credits', credits);
     const hours = parts.reduce((s, x) => s + x.hours, 0);
-    return { hours, spend, xp, parts, ...extra };
+    return { hours, spend, xp, parts, credits, ...extra };
   }
 
   function economyLoot(enc) {
