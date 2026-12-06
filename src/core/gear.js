@@ -33,9 +33,9 @@ export function createGearPlanner({ items, combat }) {
   const ammoCostPerKill = (ammoId, f) => (ammoId ? itemValue(ammoId) * f.ttk / Math.max(0.5, f.player.interval) : 0);
   function score(p, set, lid, targets, weightOf) {
     const p2 = { ...p, equipmentLoadouts: { ...p.equipmentLoadouts, [lid]: set } };
-    let s = 0;
+    let s = 0, any = false;
     for (const t of targets) {
-      let best = 0;
+      let best = -Infinity;
       for (const xpToggle of ['strength', 'accuracy']) {
         let f = combat.fight(p2, t.taskId, { loadoutId: lid, xpToggle });
         if (!f || !f.safe || !isFinite(f.secPerKill)) continue;
@@ -44,9 +44,10 @@ export function createGearPlanner({ items, combat }) {
         const v = (Object.entries(f.xpPerKill).reduce((a, [sk, x]) => a + x * weightOf(sk), 0) - hpCost * f.dmgPerKill - ammoCostPerKill(ammo, f)) / f.secPerKill;
         if (v > best) best = v;
       }
-      s += t.w * best;
+      if (best > -Infinity) { s += t.w * best; any = true; }
     }
-    return s;
+    // weapons are compared with each other, so a set can be best even when food costs more than its XP is worth
+    return any ? s : -Infinity;
   }
 
   /** Best set for one weapon in a given loadout id (coordinate ascent over the other slots). */
@@ -99,7 +100,7 @@ export function createGearPlanner({ items, combat }) {
       const weapons = pool.filter(id => items[id].slot === 'mainhand' && famOfStyle(items[id].attackStyle) === fam);
       if (!weapons.length) continue;
       const built = weapons.map(wid => ({ weapon: wid, ...buildSet(p, lids[0], wid, pool, targets, weightOf) }))
-        .filter(b => b.score > 0).sort((a, b) => b.score - a.score);
+        .filter(b => b.score > -Infinity).sort((a, b) => b.score - a.score);
       // keep a loadout where it already holds a weapon we chose, fill the rest in score order
       const used = new Set();
       for (const lid of lids) {

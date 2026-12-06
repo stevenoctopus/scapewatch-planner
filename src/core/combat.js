@@ -283,13 +283,15 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
     const sustainable = dmgPerKill < playerHP * 0.7 || (avgHeal > 0 && mSwing.dps < eatHps);
     const fed = foodPerKill === 0 || totalFood >= foodPerKill * 10;
-    const safe = noBurst && sustainable && fed;
+    // Food on hand doesn't decide whether a fight is doable (food can be made; gear and plans shouldn't drop combat
+    // when the bank runs low). Running out mid-task is checked per task (maxKills) where tasks are valued.
+    const safe = noBurst && sustainable;
     const risk = !noBurst ? 'burst' : !sustainable ? 'damage' : !fed ? 'food' : null;
     return {
       taskId, mobTypeId, name: enc.name, loadoutId, style, xpToggle,
       player: pSwing, mob: mSwing, mobHP, playerHP, ttk, respawn, secPerKill,
       killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0,
-      xpPerKill, dmgPerKill, foodPerKill, totalFood, totalHeal, maxKills, safe, risk, hasAmmo, corrupt,
+      xpPerKill, dmgPerKill, foodPerKill, totalFood, totalHeal, maxKills, safe, fed, risk, hasAmmo, corrupt,
     };
   }
 

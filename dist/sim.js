@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.36.0
+// Scapewatch Planner whole-game simulation v0.36.1
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1003,7 +1003,7 @@
       const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
       const sustainable = dmgPerKill < playerHP * 0.7 || avgHeal > 0 && mSwing.dps < eatHps;
       const fed = foodPerKill === 0 || totalFood >= foodPerKill * 10;
-      const safe = noBurst && sustainable && fed;
+      const safe = noBurst && sustainable;
       const risk = !noBurst ? "burst" : !sustainable ? "damage" : !fed ? "food" : null;
       return {
         taskId,
@@ -1027,6 +1027,7 @@
         totalHeal,
         maxKills,
         safe,
+        fed,
         risk,
         hasAmmo,
         corrupt

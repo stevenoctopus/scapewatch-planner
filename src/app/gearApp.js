@@ -41,7 +41,7 @@ export function createGearApp({ conn, cfg, planner, status }) {
     const t = targets(m);
     // food cost per HP healed, in the same units as weightOf (hours)
     const food = m.combat.foods(p)[0];
-    const hpCost = food && ctx.econ ? Math.max(1e-7, ctx.econ.value(food.itemId) / food.heal) : 1e-7;
+    const hpCost = food && ctx.econ ? Math.max(1e-7, ctx.econ.baseValue(food.itemId) / food.heal) : 1e-7; // what food costs to make (not goal demand)
     lastHpCost = hpCost;
     const taskKills = Math.round(((S.customState && S.customState.slayData && S.customState.slayData.baseQuantity) || 46) * 1.5);
     lastOpts = { hpCost, itemValue: id => ctx.econ.value(id), taskKills };
