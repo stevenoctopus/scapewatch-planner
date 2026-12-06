@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.36.1
+// Scapewatch Planner whole-game simulation v0.36.2
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -61,12 +61,15 @@
       avgFromBanks.set(b, v);
       return v;
     }
-    function travel(a, b) {
+    function travelTier(a, b, tier) {
       const d = dist(a, b);
-      if (!teleTier || d <= TELE_THRESHOLD[teleTier]) return d;
-      if (teleTier === 3) return 0;
-      if (teleTier === 2) return Math.min(d, bankToNode(b));
-      return Math.min(d, randomBankTo(b));
+      if (!tier || d <= TELE_THRESHOLD[tier]) return d;
+      if (tier === 3) return 0;
+      if (tier === 2) return Math.min(d, bankToNode(b));
+      return randomBankTo(b);
+    }
+    function travel(a, b) {
+      return travelTier(a, b, teleTier);
     }
     function setTeleport(list) {
       teleTier = 0;
@@ -74,12 +77,12 @@
       for (const x of [].concat(list || [])) {
         if (!x) continue;
         const t = x.tier || tierOf[x.potionId] || tierOf[x.crystalId] || 0;
-        const left = x.charges != null ? x.charges : x.attacksRemaining != null ? x.attacksRemaining : 1;
+        const left = x.chargesRemaining != null ? x.chargesRemaining : x.charges != null ? x.charges : x.attacksRemaining != null ? x.attacksRemaining : 1;
         if (left > 0) teleTier = Math.max(teleTier, t);
       }
       return teleTier;
     }
-    return { nodesById, waypoints, dist, nearestBank, travel, setTeleport, teleportTier: () => teleTier };
+    return { nodesById, waypoints, dist, nearestBank, travel, travelTier, setTeleport, teleportTier: () => teleTier, TELE_THRESHOLD };
   }
 
   // src/core/tasks.js

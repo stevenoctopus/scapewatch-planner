@@ -9,8 +9,8 @@
 const COMBAT_LAMP_SKILLS = ['strike', 'heft', 'sight', 'draw', 'focus', 'surge'];
 
 export function createConsumables({ conn, cfg, planner, status }) {
-  let hold = [];
   const S = conn.state;
+  let hold = [];
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
   const bankOf = p => (p.bank || []).filter(b => b && (b.qty || 0) > 0);
@@ -24,11 +24,12 @@ export function createConsumables({ conn, cfg, planner, status }) {
     const left = s => Math.max(0, 50e6 - ((p.skills[s] && p.skills[s].xp) || 0));
     const hl = (ctx && ctx.o.hoursLeft) || {};
     const out = [];
+    const crystals = [];
     hold = [];
     for (const b of bankOf(p)) {
       const it = m.items[b.itemId];
       if (!it || it.type !== 'consumable') continue;
-      if (it.consumableType === 'teleport') out.push({ kind: 'crystal', id: b.itemId, qty: b.qty, text: 'Consume ' + b.qty + '× ' + (it.name || b.itemId) + ' (+' + b.qty * (it.chargesPerUse || 5) + ' teleport charges)' });
+      if (it.consumableType === 'teleport') crystals.push({ id: b.itemId, qty: b.qty, tier: it.teleportTier || 1, name: it.name || b.itemId, charges: it.chargesPerUse || 5 });
       if (it.consumableType === 'combat_lamp' && ctx) {
         // Flat XP saves (XP ÷ XP per hour), and combat rates only go up as you level, so a combat lamp is worth the
         // most right now, on the combat skill where an hour earns the least XP.
@@ -59,6 +60,30 @@ export function createConsumables({ conn, cfg, planner, status }) {
         else if (bestNow) hold.push({ id: b.itemId, qty: b.qty, now: bestNow, later: bestLater, text: 'Keep ' + b.qty + '× ' + (it.name || b.itemId) + ': ' + bestLater.toFixed(1) + ' h at a later level vs ' + Math.max(0, bestNow.h).toFixed(1) + ' h now' });
       }
     }
+    // Teleport crystals are finite (Alms Path rewards), and once a crystal is turned into charges the game spends them
+    // by itself on every far trip. So they stay in the bank until your planned tasks include far trips worth it:
+    // with no charges left, one crystal is used when the trips coming up in your queue (after the planner has
+    // rerolled/picked against long walks) would each save at least cfg.teleportMinMinutes (default 3) of walking.
+    // Higher tiers save more (T3 goes straight there, T2 to the nearest bank, T1 to a random bank — often no help).
+    const tele = (p.activePotions && p.activePotions.teleport) || [];
+    const chargesLeft = [].concat(tele).reduce((a, x) => a + ((x && (x.chargesRemaining != null ? x.chargesRemaining : x.charges)) || 0), 0);
+    if (crystals.length && !chargesLeft && m.travelTier && ctx) {
+      const nodes = [];
+      const cur = S.currentTask && S.currentTask.task ? m.nodeOfOption(S.currentTask) : (p.currentNodeId || null);
+      if (cur) nodes.push(cur);
+      for (const sl of planner.filledSlots()) { const o = (sl.options || [])[sl.selectedIndex || 0]; const n = o && m.nodeOfOption(o); if (n) nodes.push(n); }
+      const speed = ctx.speed || 12;
+      const minPx = (cfg.teleportMinMinutes != null ? cfg.teleportMinMinutes : 3) * 60 * speed;
+      let pick = null;
+      for (const c of crystals.slice().sort((a, b2) => b2.tier - a.tier)) {
+        const saves = [];
+        for (let i = 1; i < nodes.length; i++) { const d = m.dist(nodes[i - 1], nodes[i]); const s2 = d - m.travelTier(nodes[i - 1], nodes[i], c.tier); if (s2 > 0) saves.push(s2); }
+        const good = saves.filter(x => x >= minPx);
+        if (good.length && (!pick || good.length > pick.good)) pick = { c, good: good.length, avg: good.reduce((a, x) => a + x, 0) / good.length };
+      }
+      if (pick) out.push({ kind: 'crystal', id: pick.c.id, qty: 1, text: 'Use 1× ' + pick.c.name + ' (+' + pick.c.charges + ' charges): ' + pick.good + ' far trip(s) coming up save ~' + (pick.avg / speed / 60).toFixed(1) + ' min each' });
+      else hold.push({ text: 'Keep ' + crystals.map(c => c.qty + '× ' + c.name).join(', ') + ': no far trip in your planned queue is worth a charge' });
+    } else if (crystals.length) hold.push({ text: 'Keep ' + crystals.map(c => c.qty + '× ' + c.name).join(', ') + ' (' + chargesLeft + ' charges still active)' });
     return out;
   }
 
