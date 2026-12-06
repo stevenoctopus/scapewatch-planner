@@ -1,6 +1,8 @@
 // What the collection log is made of (2,368 entries, counted from the game's own section code, build bb1d2538), and
 // how many of each you have. Totals for sections built from game tables are fixed numbers from that scan; the
 // game's own collectionsTotal is shown next to the sum so a game update that changes them is visible.
+import { fortressOwned } from './raidRates.js';
+
 const FIXED = {
   skilling_gather: ['Gathering and processing', 175], skilling_create: ['Creating (every craftable, incl. Chaos/God gear)', 427],
   task_completion_unlocks: ['Task-completion relics and telescopes', 43], alms_rewards: ['Alms Path rewards', 24],
@@ -54,7 +56,7 @@ export function collectionLogStatus(m, p, questState) {
  * these arrive on the way to 100M XP, and what's still missing is farmed at the end, when every action is fastest.
  * Each row: { label, hours (expected extra, at end-game speed), note }.
  */
-export function endGoals(m, p, ctx) {
+export function endGoals(m, p, ctx, rr, knowledge) {
   const rows = [];
   if (!ctx) return { rows, hours: 0 };
   const col = p.collections || {};
@@ -118,6 +120,25 @@ export function endGoals(m, p, ctx) {
   }
   rows.push({ label: "Thief's Gauntlets T0–T10", hours: gH, note: 'hand-slot gear from Plunder; each Plunder task counts its chance, this is only the extra Plunder for tiers still missing at the end' });
   rows.push({ label: 'Lucky tools, relics, telescopes, almanacs', hours: 0, note: 'expected on the way: tools at XP ÷ 1M per action, relics 1 in 100–1,000 per finished task, almanacs from Barter (1 in 1,000–5,000 at tier 10)' });
-  rows.push({ label: 'Fortress and Chaos Dungeon rares', hours: null, note: 'not estimated yet: their runs are not modelled wave by wave' });
+  // The Fortress: Banners (team depth), Ledgers (your deposits in one run) and 6 rares per band, one roll per
+  // cleared wave. Fortify needs 400M XP anyway, so these come from the same runs; only what's out of reach counts.
+  if (rr && rr.fortEnd && m.fortress) {
+    const owned = fortressOwned(m, p);
+    const r = rr.fortEnd.xp;
+    const lr = m.fortress.logRuns(r, owned, rr.cal && rr.cal.rare);
+    const fortifyRuns = rr.fortifyEnd > 0 ? Math.max(0, m.valuation.targetXp('fortify') - xpOf('fortify')) / rr.fortifyEnd * 3600 / r.seconds : 0;
+    const extraRuns = Math.max(0, (isFinite(lr.runs) ? lr.runs : 0) - fortifyRuns);
+    const ledgersOut = Math.max(0, owned.ledgersTotal - Math.max(owned.ledgers, rr.fortEnd.deposits.ledgers));
+    rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: extraRuns * r.seconds / 3600,
+      note: 'end-game run (you + 4 clones, role skills 99): about wave ' + r.waves + ' in ' + Math.round(r.seconds / 60) + ' min; ' + Math.round(isFinite(lr.runs) ? lr.runs : 0) + ' runs for the rares vs ' + Math.round(fortifyRuns) + ' runs for Fortify 120'
+        + (lr.blocked || ledgersOut ? '; ' + (lr.blocked + ledgersOut) + ' entries are past that depth and need a stronger army (more action-speed and success sources, or real teammates)' : '')
+        + (rr.cal && rr.cal.measured ? '' : ' (action speed inside the Fortress is an estimate until you have done one run)') });
+  } else rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: null, note: 'not estimated yet' });
+  // Chaos Dungeon: tablets and glyphs per 20-wave section, specials and tools by depth. The waves are built on the
+  // server and the drop rates are only shown live in a run, so this stays open until the planner has seen one.
+  const ck = knowledge && knowledge.chaos ? knowledge.chaos() : null;
+  const cbest = ck && ck.runs && ck.runs.length ? Math.max(...ck.runs.map(x => x.wave || 0)) : 0;
+  rows.push({ label: 'Chaos Dungeon (specials, tools, tablets, glyphs)', hours: null,
+    note: cbest ? 'your deepest run so far: wave ' + cbest + '; drop rates recorded for ' + Object.keys(ck.odds || {}).length + ' of 7 bands' : 'needs Slay 20 and Delve 20; its waves and drop rates are not in the game files, so they are recorded from your first run' });
   return { rows, hours: rows.reduce((a, r) => a + (r.hours || 0), 0) };
 }

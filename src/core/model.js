@@ -10,6 +10,7 @@ import { createValuation } from './valuation.js';
 import { createCombatCurve } from './combatCurve.js';
 import { createEconomy } from './economy.js';
 import { createRaidModel } from './raids.js';
+import { createFortressModel } from './fortress.js';
 
 export function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable, raids }) {
   const geo = createGeo(nodes, paths);
@@ -26,6 +27,7 @@ export function createModel({ nodes, paths, encounters, mobTypes, quests, items,
     combatCurve,
     economy,
     raids: raidModel,
+    fortress: createFortressModel({ skilling }),
     raidTrees: raidTrees || {},
     xpTable: xpTable || null,
     ...tasks,

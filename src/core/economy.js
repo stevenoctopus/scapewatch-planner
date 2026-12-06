@@ -163,7 +163,7 @@ export function createEconomy({ items, skilling }) {
     // source: the log entry's section (a monster's taskId for its rare drops); '-' = not a log source (common loot).
     function gain(itemId, qty, firstChance = 1, source) {
       let v = qty * value(itemId);
-      if (ctx.logHours && ctx.collected && source !== '-' && itemId && itemId !== 'gold' && !ctx.collected(itemId, source) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
+      if (ctx.logHours && ctx.collected && source !== '-' && itemId && itemId !== 'gold' && !ctx.collected(itemId, source) && items[itemId]) v += Math.min(1, firstChance) * (typeof ctx.logHours === 'function' ? ctx.logHours(itemId, source) : ctx.logHours);
       return v;
     }
 

@@ -34,6 +34,7 @@ export function createCombatCurve({ items, combat, encounters }) {
     const skills = { ...p.skills };
     for (const s of COMBAT) skills[s] = { ...(skills[s] || {}), level: Math.max((skills[s] && skills[s].level) || 1, Math.min(99, L)) };
     skills.slay = { ...(skills.slay || {}), level: Math.max((skills.slay && skills.slay.level) || 1, L) };
+    skills.delve = { ...(skills.delve || {}), level: Math.max((skills.delve && skills.delve.level) || 1, L) };
     const bank = (p.bank || []).filter(b => b && items[b.itemId] && !items[b.itemId].healHP && !items[b.itemId].ammoType);
     const sets = {};
     for (const fam of ['melee', 'range', 'magic']) {
@@ -94,5 +95,5 @@ export function createCombatCurve({ items, combat, encounters }) {
     return out;
   }
 
-  return { setRecipes, rates, ready: () => !!byFam, BANDS };
+  return { setRecipes, rates, projected: (p, L) => (byFam ? projected(p, L) : null), ready: () => !!byFam, BANDS };
 }

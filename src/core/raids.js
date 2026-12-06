@@ -26,7 +26,8 @@ export function createRaidModel({ raids, combat, mobTypes }) {
   /** One run of a tiered dungeon: { available, safe, seconds, delveXp, rares: [{itemId,p}], commons, milestones, blockers } */
   function run(p, raid) {
     const slay = (p.skills && p.skills.slay && p.skills.slay.level) || 1;
-    const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1), safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
+    const delve = (p.skills && p.skills.delve && p.skills.delve.level) || 1;
+    const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1) && delve >= (raid.delveLevelRequired || 1), needDelve: raid.delveLevelRequired || 0, needSlay: raid.slayLevelRequired || 0, safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
     if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) return null; // chaos / fortress: endless modes
     const waves = [...raid.waves.map(w => ({ w, kind: 'normal' })), { w: raid.corruptedWave || [], kind: 'corrupted' }, { w: raid.bossWave || [], kind: 'boss' }];
     let secs = 30 + 10 * (waves.length - 1);
@@ -58,7 +59,9 @@ export function createRaidModel({ raids, combat, mobTypes }) {
           dps += raw.player.dps; n++; return;
         }
         dps += f.player.dps; n++;
-        mobDps += (f.mob.dps || 0) * (kind === 'corrupted' || kind === 'boss' ? (slot === 2 ? 1.5 : 1.25) : 1);
+        // corrupted mobs hit ×1.25 (×1.5 in the centre); the boss itself isn't corrupted but swings three times per
+        // attack and the first swing always crits (counted as 3.5 swings)
+        mobDps += (f.mob.dps || 0) * (kind === 'boss' && slot === 2 ? 3.5 : kind === 'corrupted' || kind === 'boss' ? (slot === 2 ? 1.5 : 1.25) : 1);
         hpMax = Math.max(hpMax, f.playerHP || 0);
       });
       const partyDps = n ? PARTY * dps / n : 0;

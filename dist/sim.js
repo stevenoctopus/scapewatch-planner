@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.39.3
+// Scapewatch Planner whole-game simulation v0.40.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -209,11 +209,11 @@
       if (s.pinnedAt != null) pinAt[s.pinnedAt] = i;
     });
     if (n > EXACT_LIMIT) return localSearch(cost, startNode, slots, currentPick, pinAt, predMask);
-    const K = Math.max(...slots.map((s) => s.allowed.length));
-    const size = (1 << n) * n * K;
+    const K2 = Math.max(...slots.map((s) => s.allowed.length));
+    const size = (1 << n) * n * K2;
     const dp = new Float64Array(size).fill(Infinity);
     const par = new Int32Array(size).fill(-1);
-    const idx = (mask, s, k) => (mask * n + s) * K + k;
+    const idx = (mask, s, k) => (mask * n + s) * K2 + k;
     const popc = (m) => {
       let c = 0;
       while (m) {
@@ -268,7 +268,7 @@
     if (bj < 0) return null;
     const order = [], pick = {};
     for (let j = bj; j >= 0; j = par[j]) {
-      const k = j % K, s = Math.floor(j / K) % n;
+      const k = j % K2, s = Math.floor(j / K2) % n;
       order.unshift(s);
       pick[s] = slots[s].allowed[k].optIndex;
     }
@@ -1189,7 +1189,8 @@
     }
     function run2(p, raid) {
       const slay = p.skills && p.skills.slay && p.skills.slay.level || 1;
-      const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1), safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
+      const delve = p.skills && p.skills.delve && p.skills.delve.level || 1;
+      const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1) && delve >= (raid.delveLevelRequired || 1), needDelve: raid.delveLevelRequired || 0, needSlay: raid.slayLevelRequired || 0, safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
       if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) return null;
       const waves = [...raid.waves.map((w) => ({ w, kind: "normal" })), { w: raid.corruptedWave || [], kind: "corrupted" }, { w: raid.bossWave || [], kind: "boss" }];
       let secs = 30 + 10 * (waves.length - 1);
@@ -1224,7 +1225,7 @@
           }
           dps += f.player.dps;
           n++;
-          mobDps += (f.mob.dps || 0) * (kind === "corrupted" || kind === "boss" ? slot === 2 ? 1.5 : 1.25 : 1);
+          mobDps += (f.mob.dps || 0) * (kind === "boss" && slot === 2 ? 3.5 : kind === "corrupted" || kind === "boss" ? slot === 2 ? 1.5 : 1.25 : 1);
           hpMax = Math.max(hpMax, f.playerHP || 0);
         });
         const partyDps = n ? PARTY * dps / n : 0;
@@ -1449,6 +1450,16 @@
             if (used > 0) add("Inputs used (" + Math.round(used) + " " + input + ")", -used * E.value(input));
           }
         }
+        if (E && t.skill === "discover" && o.logCost) {
+          const tier = t.tier || 0, col = p.collections || {};
+          const n = (k) => Object.values(col[k] || {}).filter(Boolean).length;
+          const rolls = remaining * (r.success != null ? r.success : 1) * Math.ceil((tier + 1) / 2) * (t.lucky ? 2 : 1);
+          const miss = Math.max(0, 4 + (tier % 2 === 0 ? 2 : 0) - n("chest_t" + tier));
+          let v = miss * (1 - Math.pow(1 - 1 / (100 + 50 * tier), rolls)) * o.logCost("chest", "chest_t" + tier);
+          if (n("chest_d1") < 31) v += (1 - Math.pow(1 - 1 / (300 - 20 * tier), rolls)) * o.logCost("d1", "chest_d1");
+          if (n("chest_d2") < 31) v += (1 - Math.pow(1 - 1 / (1500 - 100 * tier), rolls)) * o.logCost("d2", "chest_d2");
+          add("Chest log slots and D tools (chance)", v);
+        }
         if (E && t.skill === "plunder") {
           const tier = t.tier || 0, gid = "thiefs_gauntlets_t" + tier;
           const done = !!(p.collections && p.collections.plunder_gauntlets && p.collections.plunder_gauntlets[gid]);
@@ -1564,7 +1575,7 @@
     }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
       const qx = guesses && guesses.questXp || {};
-      const key = (combatCurve && combatCurve.ready() ? "c" : "") + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
+      const key = (combatCurve && combatCurve.ready() ? "c" : "") + JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [Math.round(guesses.delveXpPerHourGuess || 0), Math.round(guesses.fortifyXpPerHour || 0), guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
       if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
@@ -1618,7 +1629,7 @@
           } else per[s] = rates[s] ? left / rates[s] * oh : Infinity;
         }
         if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
-        if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / fortifyRateEstimate(p);
+        if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / (guesses.fortifyXpPerHour > 0 ? guesses.fortifyXpPerHour : fortifyRateEstimate(p));
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
         if (isFinite(per[s]) && s !== "alms" && s !== "luck") h += per[s];
       }
@@ -1679,6 +1690,7 @@
       const skills = { ...p.skills };
       for (const s of COMBAT) skills[s] = { ...skills[s] || {}, level: Math.max(skills[s] && skills[s].level || 1, Math.min(99, L)) };
       skills.slay = { ...skills.slay || {}, level: Math.max(skills.slay && skills.slay.level || 1, L) };
+      skills.delve = { ...skills.delve || {}, level: Math.max(skills.delve && skills.delve.level || 1, L) };
       const bank = (p.bank || []).filter((b) => b && items[b.itemId] && !items[b.itemId].healHP && !items[b.itemId].ammoType);
       const sets = {};
       for (const fam of ["melee", "range", "magic"]) {
@@ -1747,7 +1759,7 @@
       memo = { key, val: out };
       return out;
     }
-    return { setRecipes, rates, ready: () => !!byFam, BANDS };
+    return { setRecipes, rates, projected: (p, L) => byFam ? projected(p, L) : null, ready: () => !!byFam, BANDS };
   }
 
   // src/core/economy.js
@@ -1883,7 +1895,7 @@
       }
       function gain(itemId, qty, firstChance = 1, source) {
         let v = qty * value(itemId);
-        if (ctx.logHours && ctx.collected && source !== "-" && itemId && itemId !== "gold" && !ctx.collected(itemId, source) && items[itemId]) v += Math.min(1, firstChance) * ctx.logHours;
+        if (ctx.logHours && ctx.collected && source !== "-" && itemId && itemId !== "gold" && !ctx.collected(itemId, source) && items[itemId]) v += Math.min(1, firstChance) * (typeof ctx.logHours === "function" ? ctx.logHours(itemId, source) : ctx.logHours);
         return v;
       }
       return { value, baseValue, gain, useValue, demandPerHour, consumers, producers };
@@ -1904,6 +1916,152 @@
     return { context, lootPerKill };
   }
 
+  // src/core/fortress.js
+  var ROLES = { fish: ["fish", "cook", "health"], mine: ["mine", "smith", "melee"], forage: ["forage", "craft", "range"], invoke: ["invoke", "imbue", "magic"], farm: ["farm", "brew", "defense"] };
+  var TIER_LEVELS2 = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+  var LEDGERS = [800, 2850, 6050, 17e3, 31750, 53250, 85e3];
+  var BANNERS = [20, 40, 60, 80, 100, 120, 140];
+  var BAND_START = [1, 21, 41, 61, 81, 101, 121];
+  var K = 600;
+  var SHIELD_W = 1.5;
+  var ROUND = 1.5;
+  var FIRST = 120;
+  var EVERY = 20;
+  var STACK_CAP = 3;
+  var HASTE = 10;
+  var section = (w) => w >= 1 ? Math.floor(w / 20) : 0;
+  function waveHealth(w) {
+    const s = section(w);
+    const sec = Math.pow(1.55, Math.min(5, s)) * Math.pow(1.06, Math.max(0, s - 5));
+    const g = w <= 100 ? Math.pow(1.039, w) : Math.pow(1.039, 100) * Math.pow(1.022, w - 100);
+    return Math.round(32 * w * g * sec);
+  }
+  var waveAttack = (w) => Math.round(w * Math.pow(1.06, w));
+  var waveDefense = (w) => Math.round(1.5 * w);
+  var depositValue = (tier) => Math.round(2 * Math.pow(1.35, tier || 0));
+  function rareChance(w, band, measured) {
+    const start = BAND_START[band];
+    if (w < start) return 0;
+    if (measured && measured[band] != null) return measured[band];
+    return 2381e-7 * Math.min(64, w - start + 1);
+  }
+  function createFortressModel({ skilling }) {
+    const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
+    const tierAt = (L) => TIER_LEVELS2.reduce((t, lv, i) => L >= lv ? i : t, 0);
+    function member(p, role, cal, clone) {
+      const [g, pr, stat] = ROLES[role];
+      const tier = Math.min(tierAt(lvl(p, g)), tierAt(lvl(p, pr)));
+      const req = TIER_LEVELS2[tier];
+      const f = cal && cal.actionFactor || 1 / HASTE;
+      const dg = skilling.durationFor(p, g, req) * f, dp = skilling.durationFor(p, pr, req) * f;
+      const sg = Math.max(0.05, skilling.successChance(p, g, req)), sp = Math.max(0.05, skilling.successChance(p, pr, req));
+      const walk = Math.min(0.6, ((cal && cal.walkShare) != null ? cal.walkShare : 0.15) * (clone ? 1.1 : 1));
+      const perItem = dg / sg + dp / sp;
+      const items = (1 - walk) / perItem;
+      const actions = (1 - walk) * (1 / sg + 1 / sp) / perItem;
+      const okShare = 2 / (1 / sg + 1 / sp);
+      return { role, stat, tier, points: items * depositValue(tier), actions, okShare };
+    }
+    function run2(p, role, cal) {
+      const roles = Object.keys(ROLES);
+      const team = roles.map((r) => member(p, r, cal, r !== role));
+      const me = team.find((x) => x.role === role);
+      const rate = { health: 0, melee: 0, range: 0, magic: 0, defense: 0 };
+      for (const x of team) rate[x.stat] += x.points;
+      const st = { health: 10, melee: 10, range: 10, magic: 10, defense: 10 };
+      let hp = 10, t = 0, next = FIRST, w = 0, cleared = 0, xp = 0, mine = 0, reason = "time";
+      const stack = [];
+      const clears = [];
+      const bonus = 1 + (skilling.xpBonus ? skilling.xpBonus(p, "fortify") : 0);
+      const MAX_T = 4 * 3600;
+      while (t < MAX_T) {
+        for (const k of Object.keys(rate)) st[k] += rate[k] * ROUND;
+        hp += rate.health * ROUND;
+        mine += me.points * ROUND;
+        xp += me.actions * ROUND * (1 + 0.36 * Math.max(1, w)) * (me.okShare + (1 - me.okShare) * 0.25);
+        t += ROUND;
+        if (t >= next) {
+          if (stack.length >= STACK_CAP) {
+            reason = "overrun";
+            break;
+          }
+          w++;
+          stack.push({ w, hp: waveHealth(w) });
+          next += EVERY;
+        }
+        if (!stack.length) continue;
+        const front = stack[0];
+        front.hp -= (st.melee + st.range + st.magic) * (1 - waveDefense(front.w) / (waveDefense(front.w) + K));
+        let dmg = 0;
+        for (const x of stack) {
+          const a = waveAttack(x.w) / 3;
+          for (const lane of ["melee", "range", "magic"]) {
+            const sh = st.defense * SHIELD_W + st[lane];
+            dmg += a * (1 - sh / (sh + K));
+          }
+        }
+        hp -= dmg;
+        if (front.hp <= 0) {
+          stack.shift();
+          cleared = front.w;
+          clears.push(front.w);
+        }
+        if (hp <= 0) {
+          reason = "health";
+          break;
+        }
+      }
+      xp = (xp + cleared * cleared) * bonus;
+      return {
+        role,
+        waves: cleared,
+        seconds: t,
+        xp,
+        xpPerHour: xp / (t / 3600),
+        deposits: mine,
+        reason,
+        clears,
+        banners: BANNERS.filter((b) => cleared >= b).length,
+        ledgers: LEDGERS.filter((l) => mine >= l).length,
+        team
+      };
+    }
+    function best(p, cal) {
+      let top = null, dep = null;
+      for (const r of Object.keys(ROLES)) {
+        const x = run2(p, r, cal);
+        if (!top || x.xpPerHour > top.xpPerHour) top = x;
+        if (!dep || x.deposits > dep.deposits) dep = x;
+      }
+      return { xp: top, deposits: dep };
+    }
+    function logRuns(r, owned, measured) {
+      const out = { runs: 0, blocked: 0, perBand: [] };
+      for (let b = 0; b < BAND_START.length; b++) {
+        const have = owned && owned.rares && owned.rares[b] || 0;
+        const need = Math.max(0, 6 - have);
+        if (!need) {
+          out.perBand.push(0);
+          continue;
+        }
+        let perRun = 0;
+        for (const w of r.clears) perRun += rareChance(w, b, measured);
+        if (!(perRun > 0)) {
+          out.blocked += need;
+          out.perBand.push(Infinity);
+          continue;
+        }
+        let hits = 0;
+        for (let i = have; i < 6; i++) hits += 6 / (6 - i);
+        out.perBand.push(hits / perRun);
+        out.runs = Math.max(out.runs, hits / perRun);
+      }
+      out.blocked += Math.max(0, BANNERS.length - Math.max(r.banners, owned && owned.banners || 0));
+      return out;
+    }
+    return { run: run2, best, member, logRuns };
+  }
+
   // src/core/model.js
   function createModel({ nodes, paths, encounters, mobTypes, quests, items, raidTrees, activitiesData, xpTable, raids }) {
     const geo2 = createGeo(nodes, paths);
@@ -1920,6 +2078,7 @@
       combatCurve,
       economy,
       raids: raidModel,
+      fortress: createFortressModel({ skilling }),
       raidTrees: raidTrees || {},
       xpTable: xpTable || null,
       ...tasks,
@@ -1975,7 +2134,7 @@
   var COMBAT2 = ["life", "spirit", "strike", "heft", "sight", "draw", "focus", "surge", "dodge", "defend", "slay"];
   var STYLE = { melee: ["strike", "heft"], range: ["sight", "draw"], magic: ["focus", "surge"] };
   var FAMILY_SKILL2 = { smith: "melee", craft: "range", imbue: "magic" };
-  var TIER_LEVELS2 = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+  var TIER_LEVELS3 = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
   var ALMS_PERKS = [10, 15, 20, 25, 35, 40, 45, 50, 55, 65, 70, 75, 80, 85, 95];
   async function simulate({ model: m, player, activitiesData: ad, recipes = {}, finishing = [], opts = {} }) {
     const seg = opts.segmentHours || 25;
@@ -2015,7 +2174,7 @@
     const craftTier = (s) => {
       const L = skills[s].level || 1;
       let t2 = 0;
-      for (let i = 0; i < TIER_LEVELS2.length; i++) if (L >= TIER_LEVELS2[i]) t2 = i;
+      for (let i = 0; i < TIER_LEVELS3.length; i++) if (L >= TIER_LEVELS3[i]) t2 = i;
       return t2;
     };
     let gearKey = null;
@@ -2051,7 +2210,7 @@
       const brew = skills.brew ? skills.brew.level : 1;
       const act = {};
       for (const r of finishing) {
-        if (!["melee", "ranged", "magic", "defensive"].includes(r.style) || brew < (TIER_LEVELS2[r.tier] || 1)) continue;
+        if (!["melee", "ranged", "magic", "defensive"].includes(r.style) || brew < (TIER_LEVELS3[r.tier] || 1)) continue;
         if (!act[r.style] || r.tier > act[r.style].tier) act[r.style] = { tier: r.tier, potionId: r.resultId };
       }
       p.activePotions = Object.fromEntries(Object.entries(act).map(([k, v]) => [k, [{ potionId: v.potionId }]]));
@@ -2160,8 +2319,8 @@
       setLv();
       const g = timed("gear", setGear);
       if (g) {
-        for (const [fam, tier] of Object.entries(g.tiers)) note("gear:" + fam + ":" + tier, `Craft tier ${tier} ${fam} gear (Smith/Craft/Imbue level ${TIER_LEVELS2[tier]})`);
-        for (const [style, tier] of Object.entries(g.potions)) note("pot:" + style + ":" + tier, `Use tier ${tier} ${style} potions (Brew ${TIER_LEVELS2[tier]})`);
+        for (const [fam, tier] of Object.entries(g.tiers)) note("gear:" + fam + ":" + tier, `Craft tier ${tier} ${fam} gear (Smith/Craft/Imbue level ${TIER_LEVELS3[tier]})`);
+        for (const [style, tier] of Object.entries(g.potions)) note("pot:" + style + ":" + tier, `Use tier ${tier} ${style} potions (Brew ${TIER_LEVELS3[tier]})`);
       }
       const tracks = {};
       for (const s of Object.keys(ad)) {

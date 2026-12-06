@@ -4,6 +4,8 @@ import { GOLD_PER_ACTION_EST, estimateTaskGold } from './knowledge.js';
 import { questRewardsLeft } from './questManager.js';
 import { createUnlockValuer } from './unlockValue.js';
 import { luckChanceFor, luckChanceEnd, collectionLuckXp } from '../core/rules.js';
+import { raidRates } from './raidRates.js';
+import { createLogCost } from './logCost.js';
 
 export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
   const unlockValuer = createUnlockValuer({ cfg, knowledge });
@@ -160,6 +162,33 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     return goldPerHour;
   }
 
+  /**
+   * Gold per hour once the gold skills are at 99 and you do nothing but the best of them (Plunder's top tier):
+   * what Alms still needs after the rest of the game is earned at this rate.
+   */
+  function goldEndRate(m, p, ad) {
+    let best = 0;
+    for (const sk of Object.keys(GOLD_PER_ACTION_EST)) {
+      const sd = ad[sk]; if (!sd) continue;
+      const pl = { ...p, skills: { ...p.skills, [sk]: { ...(p.skills[sk] || {}), level: 99 } } };
+      for (const a of sd.activities || []) {
+        const r = m.skilling.activityRate(pl, sk, a);
+        if (!r) continue;
+        const y = knowledge && knowledge.yieldOf(sk, a.id);
+        const gpa = y && y.n >= 20 && y.items.gold ? y.items.gold / y.n : estimateTaskGold({ skill: sk, tier: a.tier || 0, quantity: 1 }) * (knowledge ? knowledge.goldScale() : 1);
+        best = Math.max(best, gpa * 3600 / r.secPerProgress);
+      }
+    }
+    return best * (cfg.skillTimeShare || 0.8); // walking and banking between tasks
+  }
+  /** Alms hours: gold comes in alongside the rest of the game; what's still missing then is farmed at the end rate. */
+  function almsTwoPhase(left, perHour, gameHours, endRate) {
+    if (!(left > 0)) return 0;
+    const during = perHour * gameHours;
+    if (during >= left || !(endRate > 0)) return perHour > 0 ? left / perHour : Infinity;
+    return gameHours + (left - during) / endRate;
+  }
+
   let goldMemo = { key: null, val: null, at: 0 };
   function goldModel(m, p, ad) {
     const gk = JSON.stringify([Object.values(p.skills || {}).map(v => v.level), S.customState && S.customState.weights && S.customState.weights.skills, knowledge && knowledge.goldScale(), knowledge && Math.round(knowledge.goldPerHour() || 0)]);
@@ -181,10 +210,13 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const almsXp = (p.skills.alms && p.skills.alms.xp) || 0;
     const qr = questRewardsLeft(m, S.quests);
     // quest rewards still to come: their Alms XP and their gold (donated) count towards Alms
-    const almsHours = Math.max(0, V.targetXp('alms') - almsXp - (qr.xp.alms || 0) - qr.gold) / (perHour * (1 + m.skilling.xpBonus(p, 'alms')));
-    const rest = V.hoursToMax(p, ad, null, null, null, { ...cfg, questXp: qr.xp }).total;
+    const rest = V.hoursToMax(p, ad, null, null, null, { ...cfg, questXp: qr.xp }).skillsTotal;
+    const endRate = goldEndRate(m, p, ad);
+    const almsHours = almsTwoPhase(Math.max(0, V.targetXp('alms') - almsXp - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, 'alms')), perHour, isFinite(rest) ? rest : 0, endRate);
     const weight = almsHours >= rest ? 1 : Math.pow(almsHours / Math.max(rest, 1), 2);
-    return { goldPerHour: perHour, measuredNow: measured || null, bySkill: by, measured: !!measured, almsHours, restHours: rest, weight, goldValuePerHour: weight > 0 ? perHour / weight : 0,
+    // while Alms finishes after everything else, one more gold now saves a gold of end-game farming
+    const lateFarm = almsHours > rest && endRate > perHour;
+    return { goldPerHour: perHour, endGoldPerHour: endRate, measuredNow: measured || null, bySkill: by, measured: !!measured, almsHours, restHours: rest, weight, goldValuePerHour: lateFarm ? endRate : (weight > 0 ? perHour / weight : 0),
       finishHours: Math.max(rest, almsHours), scale: knowledge ? knowledge.goldScale() : 1, samples: knowledge ? knowledge.taskGoldSamples() : 0 };
   }
 
@@ -222,7 +254,8 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const lever = (S.customState && S.customState.weights && S.customState.weights.skills && S.customState.weights.skills.luck) || 0;
     const luckLv = (p.skills.luck && p.skills.luck.level) || 1;
     const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
-    const guesses = { ...cfg, questXp: questRewardsLeft(m, S.quests).xp, luck: { chance: (luckChanceFor(p, lever, false, null, m.items) + luckChanceEnd(lever)) / 2, logXp: logLeft * collectionLuckXp((luckLv + 99) / 2) } };
+    const rr = raidRates(m, p, knowledge);
+    const guesses = { ...cfg, delveXpPerHourGuess: rr.delveEnd || cfg.delveXpPerHourGuess, fortifyXpPerHour: rr.fortifyEnd || 0, questXp: questRewardsLeft(m, S.quests).xp, luck: { chance: (luckChanceFor(p, lever, false, null, m.items) + luckChanceEnd(lever)) / 2, logXp: logLeft * collectionLuckXp((luckLv + 99) / 2) } };
     const hm = V.hoursToMax(p, ad, null, null, g.goldPerHour, guesses);
     const hoursLeft = hm.per;
     // Gear drops: worth an estimated cfg.gearUpgradeHours per tier above the best you have in that slot.
@@ -240,7 +273,8 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     try { ref = refId ? m.combat.bestFight(p, refId) : null; } catch (e) { ref = null; }
     const unlockCtx = { m, p, ad, V, hm, g, guesses, foodHours: 0, ammoHours: {}, tasksLeft: 0, taskHours: cfg.typicalTaskHours };
     const unlockHours = id => unlockValuer.hours(unlockCtx, id);
-    const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: cfg.logHours, recipe, horizonHours: hm.total || cfg.horizonHours, almsDone,
+    const logCost = createLogCost(m, p, { ad, rates, base: cfg.logHours, raidRates: rr });
+    const econ = m.economy.context({ p, ad, rates, goldPerHour, have, collected, logHours: logCost, recipe, horizonHours: hm.total || cfg.horizonHours, almsDone,
       goals: goalValues, craftCost: craftCostFn, totalHoursLeft: hm.total, hoursLeft: hm.per, unlockShare: cfg.unlockShare, gearUpgrade, sellFactor: cfg.sellFactor, unlockHours, targetXp: V.targetXp });
     unlockCtx.econ = econ;
     if (ref && isFinite(ref.secPerKill)) {
@@ -256,7 +290,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     return {
       p, ad, econ, rates, speed: V.moveSpeed(p), goldMeasured: !!(knowledge && knowledge.goldPerHour()),
       gold: g,
-      o: { activitiesData: ad, econ, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: (rerollPolicy(m, hm.total).creditHours ?? cfg.creditHours), logHours: cfg.logHours, collectedOf: collected },
+      o: { activitiesData: ad, econ, logCost, goldPerHour, hoursLeft, taskGold: knowledge ? knowledge.taskGold : null, yieldOf: knowledge ? knowledge.yieldOf : null, recipe, have, creditHours: (rerollPolicy(m, hm.total).creditHours ?? cfg.creditHours), logHours: cfg.logHours, collectedOf: collected },
     };
   }
 
@@ -502,5 +536,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     }
   }
 
-  return { analyse, valueOptions, valueContext, setGoals, setCraftCost, goldModel, rerollPolicy, goldRatesBySkill, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, setGoals, setCraftCost, goldModel, rerollPolicy, goldRatesBySkill, goldEndRate, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }

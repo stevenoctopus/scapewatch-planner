@@ -1,0 +1,81 @@
+// What an empty collection-log slot is worth when a task gives a free roll at it: the hours it would take to farm
+// that slot on purpose later. A roll at a 1-in-5,000 drop from a slow monster is worth far more than a roll at
+// something a few minutes of farming would fill, so tasks with rolls at expensive slots get pulled forward.
+// Slots you fill for certain (first craft, first gather) cost the same whenever you do them: they keep the flat
+// "new entry" bonus (settings: logHours), which is what gets cheap slots filled early.
+//
+// createLogCost(m, p, { ad, rates, base, raidRates }) → (itemId, source) → hours
+
+import { rareChance } from '../core/fortress.js';
+
+const CAP = 100; // no single slot is valued above this many hours
+
+export function createLogCost(m, p, { ad, base = 1, raidRates = null } = {}) {
+  const cache = new Map();
+  const act = (skill, tier) => {
+    const a = ((ad && ad[skill] && ad[skill].activities) || []).find(x => (x.tier || 0) === tier);
+    if (!a) return null;
+    // at the level you'll farm it: 99, or now if you're already past the activity
+    const pl = { ...p, skills: { ...p.skills, [skill]: { ...(p.skills[skill] || {}), level: Math.max(99, (p.skills[skill] && p.skills[skill].level) || 1) } } };
+    try { return m.skilling.activityRate(pl, skill, a); } catch (e) { return null; }
+  };
+
+  function cost(itemId, source) {
+    if (!source) return 0;
+    // a monster's own rare drop: kills needed × time per kill
+    const enc = m.combat && m.combat.encById && m.combat.encById[source];
+    if (enc) {
+      const d = (enc.rareDrops || []).find(x => x.itemId === itemId && x.oneInChance);
+      if (!d) return 0;
+      let f = null;
+      try { f = m.combat.bestFight(p, source); } catch (e) { f = null; }
+      const sec = f && isFinite(f.secPerKill) && f.secPerKill > 0 ? f.secPerKill : 30;
+      return d.oneInChance * sec / 3600;
+    }
+    if (source === 'plunder_gauntlets') {
+      const t = +((/_t(\d+)$/.exec(itemId) || [])[1] || 0);
+      const r = act('plunder', t);
+      return r ? (t === 0 ? 500 : 1000 * t) * r.secPerProgress / 3600 : 0;
+    }
+    let mt = /^chest_t(\d+)$/.exec(source);
+    if (mt) {
+      const t = +mt[1], r = act('discover', t);
+      return r ? (100 + 50 * t) / Math.ceil((t + 1) / 2) * r.secPerProgress / 3600 : 0;
+    }
+    if (source === 'chest_d1' || source === 'chest_d2') {
+      const r = act('discover', 10);
+      return r ? (source === 'chest_d1' ? 100 : 500) / 6 * r.secPerProgress / 3600 : 0;
+    }
+    mt = /^raid_(feeble|dire|savage|fell|ancient)$/.exec(source);
+    if (mt && m.raids) {
+      const oneIn = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 }[mt[1]];
+      let secs = 600;
+      try { const r = m.raids.runs(p).find(x => x.id === mt[1]); if (r && r.safe && r.seconds > 0) secs = r.seconds; } catch (e) { /* estimate */ }
+      return oneIn * secs / 3600;
+    }
+    if (source === 'raid_gauntlet' && raidRates && raidRates.fortEnd) {
+      // a Fortress rare: one band's drop, at the end-game run's chance per run
+      const r = raidRates.fortEnd.xp;
+      const it = m.items[itemId];
+      const band = it && it.gauntletRareTier ? ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'].indexOf(it.gauntletRareTier) : -1;
+      if (band < 0) return 0;
+      let perRun = 0;
+      for (const w of r.clears) perRun += rareChance(w, band, raidRates.cal && raidRates.cal.rare) / 6;
+      return perRun > 0 ? r.seconds / 3600 / perRun : CAP;
+    }
+    return 0;
+  }
+
+  return (itemId, source) => {
+    const key = itemId + '|' + (source || '');
+    let v = cache.get(key);
+    if (v === undefined) {
+      let c = 0;
+      try { c = cost(itemId, source); } catch (e) { c = 0; }
+      // a slot with a known farming cost is worth that cost; anything else keeps the flat new-entry bonus
+      v = isFinite(c) && c > 0 ? Math.min(CAP, c) : base;
+      cache.set(key, v);
+    }
+    return v;
+  };
+}

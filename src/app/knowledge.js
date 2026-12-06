@@ -53,6 +53,51 @@ export function createKnowledge({ win, conn }) {
       dirty = true; raidWave = null;
     }
   });
+  // Fortress and Chaos Dungeon runs: what the server reports (depth, time, deposits, live rare odds). The client
+  // doesn't hold these rules, so real runs replace the planner's estimates.
+  if (!k.fortress) k.fortress = { runs: [], odds: {} };
+  if (!k.chaos) k.chaos = { runs: [], odds: {} };
+  let fort = null;
+  const noteOdds = (store, list) => {
+    for (const o of [].concat(list || [])) {
+      if (!o || !o.tier || typeof o.pct !== 'number' || !o.active) continue;
+      const cur = store[o.tier];
+      // keep the highest rate seen per band, and whether the game marked it as maxed
+      if (!cur || o.pct > cur.pct || (o.capped && !cur.capped)) { store[o.tier] = { pct: o.pct, capped: !!o.capped, mat: typeof o.matPct === 'number' ? o.matPct : undefined }; dirty = true; }
+    }
+  };
+  conn.onMessage((type, d) => {
+    if (!d) return;
+    if (type === 'gauntlet_start') fort = { at: Date.now(), team: 0, wave: 0 };
+    if (type === 'gauntlet_update') {
+      if (!fort) fort = { at: Date.now(), team: 0, wave: 0 };
+      if (Array.isArray(d.players)) {
+        let sum = 0;
+        for (const pl of d.players) for (const v of Object.values((pl && pl.deposits) || {})) sum += v || 0;
+        if (sum > fort.team) fort.team = sum;
+        fort.size = d.players.length;
+      }
+      if (typeof d.wavesSurvived === 'number') fort.wave = Math.max(fort.wave, d.wavesSurvived);
+      noteOdds(k.fortress.odds, d.rareOdds);
+    }
+    if (type === 'gauntlet_wave_clear' && fort && typeof d.wavesSurvived === 'number') fort.wave = Math.max(fort.wave, d.wavesSurvived);
+    if (type === 'gauntlet_ended') {
+      const waves = typeof d.wavesSurvived === 'number' ? d.wavesSurvived : (fort && fort.wave) || 0;
+      const sec = typeof d.timeMs === 'number' && d.timeMs > 0 ? d.timeMs / 1000 : fort ? (Date.now() - fort.at) / 1000 : 0;
+      if (sec > 60 && d.reason !== 'shutdown') {
+        k.fortress.runs.push({ waves, sec: Math.round(sec), team: Math.round((fort && fort.team) || 0), size: (fort && fort.size) || 5, reason: d.reason || null, at: Date.now() });
+        if (k.fortress.runs.length > 20) k.fortress.runs.shift();
+        dirty = true;
+      }
+      fort = null;
+    }
+    if (type === 'raid_contrib_update' && raidDiff === 'chaos') noteOdds(k.chaos.odds, d.rareOdds);
+    if (type === 'chaos_run_complete') {
+      k.chaos.runs.push({ wave: d.bestWave || d.wave || d.wavesCleared || (raidWave && raidWave.wave) || 0, sec: Math.round((d.timeMs || 0) / 1000), combat: combatSum(), at: Date.now() });
+      if (k.chaos.runs.length > 20) k.chaos.runs.shift();
+      dirty = true;
+    }
+  });
   const goldNow = () => {
     let n = 0;
     const add = list => { if (Array.isArray(list)) for (const x of list) if (x && x.itemId === 'gold') n += x.qty || x.count || 0; };
@@ -189,7 +234,10 @@ export function createKnowledge({ win, conn }) {
     /** Last run of a dungeon: { result: 'wipe'|..., wave, of, combat (sum of combat levels then), at } */
     raidResult: id => (k.raids && k.raids[id]) || null,
     combatSum,
+    /** Fortress runs the planner has seen: { runs: [{ waves, sec, team (points deposited by everyone), size }], odds: { band: { pct, capped } } } */
+    fortress: () => k.fortress || { runs: [], odds: {} },
+    chaos: () => k.chaos || { runs: [], odds: {} },
     rowRates: () => ((k.rows && k.rows.list) || []).slice(),
-    reset: () => { k = { recipes: k.recipes, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
+    reset: () => { k = { recipes: k.recipes, raids: k.raids, fortress: k.fortress, chaos: k.chaos, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
   };
 }

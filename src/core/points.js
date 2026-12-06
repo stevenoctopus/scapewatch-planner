@@ -53,7 +53,9 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
       const zr = keys.filter(isSkill).reduce((s2, k) => s2 + W(t[k] || 0), 0);
       for (const [k, g] of Object.entries(gold.perHour || {})) if (k in t) goldPerHour += (gold.skillShare || 0.8) * W(t[k] || 0) / zr * g;
       goldPerHour += gold.base || 0;
-      almsHours = goldPerHour > 0 ? gold.left / goldPerHour : Infinity;
+      // gold arrives alongside the rest of the game; what Alms still lacks then is farmed at the end-game gold rate
+      const during = goldPerHour * (gold.gameHours || 0);
+      almsHours = gold.endRate > 0 && gold.gameHours > 0 && during < gold.left ? gold.gameHours + (gold.left - during) / gold.endRate : (goldPerHour > 0 ? gold.left / goldPerHour : Infinity);
     }
     // Luck levels from lucky tasks: chance × the XP per hour you're training. The chance grows over the game (Luck
     // level, luck unlocks, telescopes, lucky tools), so the game's own training is counted at the average of now and
