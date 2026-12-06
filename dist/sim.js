@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.32.0
+// Scapewatch Planner whole-game simulation v0.33.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1339,6 +1339,28 @@
       }
       return best;
     }
+    function skillHoursFrom(p, skill, xp, activitiesData) {
+      const tbl = xpTable && xpTable.xpForLevel;
+      const sd = activitiesData && activitiesData[skill];
+      if (!tbl || !sd) return null;
+      const end = XP_MAX;
+      let L = 1;
+      while (L < 99 && tbl[L + 1] != null && tbl[L + 1] <= xp) L++;
+      const bonus = skilling.xpBonus(p, skill);
+      let hrs = 0, x = xp;
+      for (; L < 99 && x < end; L++) {
+        const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
+        const r = rateAtLevel(p, skill, sd, L, bonus);
+        if (!r) return Infinity;
+        if (next > x) hrs += (next - x) / r;
+        x = Math.max(x, next);
+      }
+      return hrs;
+    }
+    function rateAt(p, skill, L, activitiesData) {
+      const sd = activitiesData && activitiesData[skill];
+      return sd ? rateAtLevel(p, skill, sd, L, skilling.xpBonus(p, skill)) : 0;
+    }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
       const qx = guesses && guesses.questXp || {};
       const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant] : 0);
@@ -1395,7 +1417,7 @@
       return n;
     }
     const collectedOf = (p) => (id) => Object.values(p.collections || {}).some((c) => c && c[id]);
-    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf };
+    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt };
   }
 
   // src/core/economy.js

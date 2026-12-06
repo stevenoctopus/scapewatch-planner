@@ -223,6 +223,30 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
     return best;
   }
 
+  /** Hours to take one skilling skill from `xp` to max (rates improve as levels unlock activities / faster actions). */
+  function skillHoursFrom(p, skill, xp, activitiesData) {
+    const tbl = xpTable && xpTable.xpForLevel;
+    const sd = activitiesData && activitiesData[skill];
+    if (!tbl || !sd) return null;
+    const end = XP_MAX;
+    let L = 1; while (L < 99 && tbl[L + 1] != null && tbl[L + 1] <= xp) L++;
+    const bonus = skilling.xpBonus(p, skill);
+    let hrs = 0, x = xp;
+    for (; L < 99 && x < end; L++) {
+      const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
+      const r = rateAtLevel(p, skill, sd, L, bonus);
+      if (!r) return Infinity;
+      if (next > x) hrs += (next - x) / r;
+      x = Math.max(x, next);
+    }
+    return hrs;
+  }
+  /** XP per hour at a given level of a skilling skill (best activity then). */
+  function rateAt(p, skill, L, activitiesData) {
+    const sd = activitiesData && activitiesData[skill];
+    return sd ? rateAtLevel(p, skill, sd, L, skilling.xpBonus(p, skill)) : 0;
+  }
+
   /**
    * Hours left to max each skill. With the XP table, rates improve as you level (new activities, faster actions);
    * without it, the current best rate is used for all remaining XP.
@@ -276,5 +300,5 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
   }
   const collectedOf = p => id => Object.values(p.collections || {}).some(c => c && c[id]);
 
-  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf };
+  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt };
 }

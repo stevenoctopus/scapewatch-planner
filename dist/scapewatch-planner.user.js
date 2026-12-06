@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.32.0
+// @version      0.33.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -1629,6 +1629,28 @@
       }
       return best;
     }
+    function skillHoursFrom(p, skill, xp, activitiesData) {
+      const tbl = xpTable && xpTable.xpForLevel;
+      const sd = activitiesData && activitiesData[skill];
+      if (!tbl || !sd) return null;
+      const end = XP_MAX;
+      let L = 1;
+      while (L < 99 && tbl[L + 1] != null && tbl[L + 1] <= xp) L++;
+      const bonus = skilling.xpBonus(p, skill);
+      let hrs = 0, x = xp;
+      for (; L < 99 && x < end; L++) {
+        const next = Math.min(end, tbl[L + 1] != null ? tbl[L + 1] : end);
+        const r = rateAtLevel(p, skill, sd, L, bonus);
+        if (!r) return Infinity;
+        if (next > x) hrs += (next - x) / r;
+        x = Math.max(x, next);
+      }
+      return hrs;
+    }
+    function rateAt(p, skill, L, activitiesData) {
+      const sd = activitiesData && activitiesData[skill];
+      return sd ? rateAtLevel(p, skill, sd, L, skilling.xpBonus(p, skill)) : 0;
+    }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
       const qx = guesses && guesses.questXp || {};
       const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant] : 0);
@@ -1685,7 +1707,7 @@
       return n;
     }
     const collectedOf = (p) => (id) => Object.values(p.collections || {}).some((c) => c && c[id]);
-    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf };
+    return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt };
   }
 
   // src/core/economy.js
@@ -4648,6 +4670,7 @@
   // src/app/consumables.js
   var COMBAT_LAMP_SKILLS = ["strike", "heft", "sight", "draw", "focus", "surge"];
   function createConsumables({ conn, cfg, planner, status }) {
+    let hold = [];
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -4660,24 +4683,34 @@
       const left = (s) => Math.max(0, 5e7 - (p.skills[s] && p.skills[s].xp || 0));
       const hl = ctx && ctx.o.hoursLeft || {};
       const out = [];
+      hold = [];
       for (const b of bankOf(p)) {
         const it = m.items[b.itemId];
         if (!it || it.type !== "consumable") continue;
         if (it.consumableType === "teleport") out.push({ kind: "crystal", id: b.itemId, qty: b.qty, text: "Consume " + b.qty + "\xD7 " + (it.name || b.itemId) + " (+" + b.qty * (it.chargesPerUse || 5) + " teleport charges)" });
-        if (it.consumableType === "combat_lamp") {
-          const sk = COMBAT_LAMP_SKILLS.filter((s) => left(s) >= (it.xpFlat || 0)).sort((a, c) => (hl[c] || 0) - (hl[a] || 0))[0];
-          if (sk) out.push({ kind: "lamp", id: b.itemId, skill: sk, qty: b.qty, text: "Use " + b.qty + "\xD7 " + (it.name || b.itemId) + " on " + sk });
+        if (it.consumableType === "combat_lamp" && ctx) {
+          const sk = COMBAT_LAMP_SKILLS.filter((s) => left(s) >= (it.xpFlat || 0) && ctx.rates[s] > 0).sort((a, c) => ctx.rates[a] - ctx.rates[c])[0];
+          if (sk) out.push({ kind: "lamp", id: b.itemId, skill: sk, qty: b.qty, text: "Use " + b.qty + "\xD7 " + (it.name || b.itemId) + " on " + sk + " (" + ((it.xpFlat || 0) / ctx.rates[sk]).toFixed(1) + " h each)" });
         }
         if (it.consumableType === "lamp" && ctx) {
-          let best = null;
-          for (const [sk, r] of Object.entries(ctx.rates || {})) {
-            if (!r || sk === "alms" || !p.skills[sk] || lvl(sk) < (cfg.lampLevel || 90)) continue;
-            const xp = (it.xpMultiplier || 0) * lvl(sk);
-            if (xp > left(sk)) continue;
-            const h = xp / r;
-            if (!best || h > best.h) best = { sk, h };
+          const mult = it.xpMultiplier || 0;
+          let bestNow = null, bestLater = 0;
+          for (const sk of Object.keys(ctx.ad || {})) {
+            if (!p.skills[sk] || sk === "alms") continue;
+            const xp = p.skills[sk].xp || 0, L = lvl(sk);
+            if (xp >= 5e7) continue;
+            const gain = mult * L;
+            if (gain > left(sk)) continue;
+            const h0 = m.valuation.skillHoursFrom(p, sk, xp, ctx.ad), h1 = m.valuation.skillHoursFrom(p, sk, xp + gain, ctx.ad);
+            const now = isFinite(h0) && isFinite(h1) ? h0 - h1 : 0;
+            if (!bestNow || now > bestNow.h) bestNow = { sk, h: now, L };
+            for (let L2 = Math.max(L + 1, 10); L2 <= 98; L2 += 4) {
+              const r = m.valuation.rateAt(p, sk, L2, ctx.ad);
+              if (r > 0) bestLater = Math.max(bestLater, mult * L2 / r);
+            }
           }
-          if (best) out.push({ kind: "lamp", id: b.itemId, skill: best.sk, qty: 1, text: "Use " + (it.name || b.itemId) + " on " + best.sk + " (level " + lvl(best.sk) + ")" });
+          if (bestNow && bestNow.h > 0 && bestNow.h >= bestLater) out.push({ kind: "lamp", id: b.itemId, skill: bestNow.sk, qty: 1, text: "Use " + (it.name || b.itemId) + " on " + bestNow.sk + " (saves " + bestNow.h.toFixed(1) + " h now vs " + bestLater.toFixed(1) + " h at best later)" });
+          else if (bestNow) hold.push({ id: b.itemId, qty: b.qty, now: bestNow, later: bestLater, text: "Keep " + b.qty + "\xD7 " + (it.name || b.itemId) + ": " + bestLater.toFixed(1) + " h at a later level vs " + Math.max(0, bestNow.h).toFixed(1) + " h now" });
         }
       }
       return out;
@@ -4705,7 +4738,7 @@
       }
       return n;
     }
-    return { plan, apply };
+    return { plan, apply, held: () => hold.slice() };
   }
 
   // src/app/slayLane.js
@@ -5330,6 +5363,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const gs = gear ? lazy("gear", () => gear.suggest(m), 6e4) : null;
       if (gs) {
         const nm = (id) => id ? esc(m.items[id] && m.items[id].name || id) : "empty";
+        const cons = consumables ? lazy("cons", () => ({ use: consumables.plan(m), keep: consumables.held() }), 6e4) : null;
+        if (cons && (cons.use.length || cons.keep.length)) h += '<div class="sec">Crystals &amp; lamps</div><div class="help">' + cons.use.map((x) => esc(x.text)).concat(cons.keep.map((x) => esc(x.text))).join("<br>") + "</div>";
         const sl = slayLane ? lazy("slaylane", () => slayLane.suggest(m), 6e4) : null;
         if (sl) {
           h += '<div class="sec">Task lane &amp; Slay master</div><div class="help">Lane: <b>' + esc(sl.curLane) + "</b>" + (sl.lane !== sl.curLane ? ' \u2192 <span class="chg">' + esc(sl.lane) + "</span>" : " (best)") + " \u2014 " + esc(sl.laneNote) + ".<br>Master: <b>" + esc(sl.curMaster) + "</b>" + (sl.master !== sl.curMaster ? ' \u2192 <span class="chg">' + esc(sl.master) + "</span>" : " (best)") + (sl.masters.length ? " \u2014 " + sl.masters.map((x) => esc(x.name) + " " + fmt(x.value) + " (" + x.safe + "/" + x.total + " safe)").join(", ") : "") + ". Changed automatically with skill points (auto mode).</div>";
@@ -5914,7 +5949,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.32.0" : "dev";
+  var VERSION = true ? "0.33.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

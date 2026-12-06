@@ -155,6 +155,8 @@ export function createPanel({ doc, win, conn, cfg, planner, levers, supplies, ge
     const gs = gear ? lazy('gear', () => gear.suggest(m), 60000) : null;
     if (gs) {
       const nm = id => (id ? esc((m.items[id] && m.items[id].name) || id) : 'empty');
+      const cons = consumables ? lazy('cons', () => ({ use: consumables.plan(m), keep: consumables.held() }), 60000) : null;
+      if (cons && (cons.use.length || cons.keep.length)) h += '<div class="sec">Crystals &amp; lamps</div><div class="help">' + cons.use.map(x => esc(x.text)).concat(cons.keep.map(x => esc(x.text))).join('<br>') + '</div>';
       const sl = slayLane ? lazy('slaylane', () => slayLane.suggest(m), 60000) : null;
       if (sl) {
         h += '<div class="sec">Task lane &amp; Slay master</div><div class="help">Lane: <b>' + esc(sl.curLane) + '</b>' + (sl.lane !== sl.curLane ? ' → <span class="chg">' + esc(sl.lane) + '</span>' : ' (best)') + ' — ' + esc(sl.laneNote) + '.<br>Master: <b>' + esc(sl.curMaster) + '</b>' + (sl.master !== sl.curMaster ? ' → <span class="chg">' + esc(sl.master) + '</span>' : ' (best)') + (sl.masters.length ? ' — ' + sl.masters.map(x => esc(x.name) + ' ' + fmt(x.value) + ' (' + x.safe + '/' + x.total + ' safe)').join(', ') : '') + '. Changed automatically with skill points (auto mode).</div>';
