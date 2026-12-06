@@ -89,6 +89,15 @@ export function createConnection(win) {
         if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
         if (d.inventory) state.player.inventory = d.inventory;
         break;
+      case 'diary_init': {
+        const by = {};
+        for (const x of (d && d.diaries) || []) by[x.bankId] = { tier: x.tier || 0, completed: x.completed, total: x.total, steps: x.steps || [], done: new Set(x.completedKeys || []) };
+        state.diary = by;
+        break;
+      }
+      case 'diary_step':
+        if (state.diary && d.bankId && state.diary[d.bankId]) { const b = state.diary[d.bankId]; if (d.key) b.done.add(d.key); if (typeof d.tier === 'number') b.tier = d.tier; if (typeof d.completed === 'number') b.completed = d.completed; }
+        break;
       case 'barter_panel_update':
       case 'barter_result':
         if (d.barterPanel) state.player.barterPanel = d.barterPanel;

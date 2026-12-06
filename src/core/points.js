@@ -99,7 +99,9 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
  */
 // perTaskXp: value every finished task brings regardless of size (reroll + skill credit, another queue row that may
 // hold a quest step), in this skill's XP. It is what makes huge task quantities not automatically best.
-export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {}, perTaskXp = 0 }) {
+export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {}, perTaskXp = 0, nodeFree = () => 0 }) {
+  // Bank diaries: a bank's diary tier makes that many points on each nearby location's lever free.
+  const nodeCost = (id, v) => { const a = Math.abs(v || 0), f = Math.min(a, Math.max(0, nodeFree(id) || 0)); return innerCost(a) - innerCost(f); };
   const processing = sd.type === 'processing';
   const min = processing ? PROCESSING_LEVER_MIN : LEVER_MIN;
   const eligible = (sd.activities || []).map(a => ({ a, r: rate(a) })).filter(x => x.r);
@@ -116,8 +118,9 @@ export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate
   for (const id of usedNodes) levers.push({ key: 'n:' + id, type: 'node', id, cur: nodeW[id] || 0 });
   // Levers we don't touch (locked activities, not-yet-unlocked ones) still cost credits.
   const otherCost = Object.entries(acts).filter(([id]) => !eligible.some(x => x.a.id === id)).reduce((s, [, v]) => s + innerCost(v.weight || 0) + innerCost(v.quantity || 0), 0)
-    + Object.entries(nodeW).filter(([id]) => !usedNodes.has(id)).reduce((s, [, v]) => s + innerCost(v || 0), 0);
-  const budget = levers.reduce((s, l) => s + innerCost(l.cur), 0) + otherCost + free;
+    + Object.entries(nodeW).filter(([id]) => !usedNodes.has(id)).reduce((s, [id, v]) => s + nodeCost(id, v || 0), 0);
+  const lcost = (l, v) => (l.type === 'node' ? nodeCost(l.id, v) : innerCost(v));
+  const budget = levers.reduce((s, l) => s + lcost(l, l.cur), 0) + otherCost + free;
   const nodeById = {};
   for (const n of nodes) nodeById[n.id] = n;
   const travelPx = {};
@@ -142,7 +145,7 @@ export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate
     }
     return { secPerXp: ET / EX, overhead: EA > 0 ? ET / EA : 1, xpPerHour: 3600 * EX / ET };
   };
-  const spent = v => levers.reduce((s, l) => s + innerCost(v[l.key]), 0) + otherCost;
+  const spent = v => levers.reduce((s, l) => s + lcost(l, v[l.key]), 0) + otherCost;
   const v = {};
   for (const l of levers) v[l.key] = l.cur;
   const now = val(v);

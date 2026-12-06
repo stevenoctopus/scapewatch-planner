@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.34.0
+// @version      0.35.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -181,6 +181,20 @@
           if (d.bank) state.player.bank = d.bank;
           if (d.bankDelta && state.player.bank) for (const i in d.bankDelta) state.player.bank[parseInt(i, 10)] = d.bankDelta[i];
           if (d.inventory) state.player.inventory = d.inventory;
+          break;
+        case "diary_init": {
+          const by = {};
+          for (const x of d && d.diaries || []) by[x.bankId] = { tier: x.tier || 0, completed: x.completed, total: x.total, steps: x.steps || [], done: new Set(x.completedKeys || []) };
+          state.diary = by;
+          break;
+        }
+        case "diary_step":
+          if (state.diary && d.bankId && state.diary[d.bankId]) {
+            const b = state.diary[d.bankId];
+            if (d.key) b.done.add(d.key);
+            if (typeof d.tier === "number") b.tier = d.tier;
+            if (typeof d.completed === "number") b.completed = d.completed;
+          }
           break;
         case "barter_panel_update":
         case "barter_result":
@@ -3135,7 +3149,11 @@
     }
     return { target, budget, used: spent(target), want, now: parts(current), plan: cur };
   }
-  function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {}, perTaskXp = 0 }) {
+  function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate, travel, speed, invSize = 28, free = 0, locked = {}, perTaskXp = 0, nodeFree = () => 0 }) {
+    const nodeCost = (id, v2) => {
+      const a = Math.abs(v2 || 0), f = Math.min(a, Math.max(0, nodeFree(id) || 0));
+      return innerCost(a) - innerCost(f);
+    };
     const processing = sd.type === "processing";
     const min = processing ? PROCESSING_LEVER_MIN : LEVER_MIN;
     const eligible = (sd.activities || []).map((a) => ({ a, r: rate(a) })).filter((x) => x.r);
@@ -3150,8 +3168,9 @@
     const usedNodes = /* @__PURE__ */ new Set();
     for (const x of eligible) for (const n of nodesFor[x.a.id]) usedNodes.add(n.id);
     for (const id of usedNodes) levers.push({ key: "n:" + id, type: "node", id, cur: nodeW[id] || 0 });
-    const otherCost = Object.entries(acts).filter(([id]) => !eligible.some((x) => x.a.id === id)).reduce((s, [, v2]) => s + innerCost(v2.weight || 0) + innerCost(v2.quantity || 0), 0) + Object.entries(nodeW).filter(([id]) => !usedNodes.has(id)).reduce((s, [, v2]) => s + innerCost(v2 || 0), 0);
-    const budget = levers.reduce((s, l) => s + innerCost(l.cur), 0) + otherCost + free;
+    const otherCost = Object.entries(acts).filter(([id]) => !eligible.some((x) => x.a.id === id)).reduce((s, [, v2]) => s + innerCost(v2.weight || 0) + innerCost(v2.quantity || 0), 0) + Object.entries(nodeW).filter(([id]) => !usedNodes.has(id)).reduce((s, [id, v2]) => s + nodeCost(id, v2 || 0), 0);
+    const lcost = (l, v2) => l.type === "node" ? nodeCost(l.id, v2) : innerCost(v2);
+    const budget = levers.reduce((s, l) => s + lcost(l, l.cur), 0) + otherCost + free;
     const nodeById = {};
     for (const n of nodes) nodeById[n.id] = n;
     const travelPx = {};
@@ -3177,7 +3196,7 @@
       }
       return { secPerXp: ET / EX, overhead: EA > 0 ? ET / EA : 1, xpPerHour: 3600 * EX / ET };
     };
-    const spent = (v2) => levers.reduce((s, l) => s + innerCost(v2[l.key]), 0) + otherCost;
+    const spent = (v2) => levers.reduce((s, l) => s + lcost(l, v2[l.key]), 0) + otherCost;
     const v = {};
     for (const l of levers) v[l.key] = l.cur;
     const now = val(v);
@@ -3313,7 +3332,12 @@
           invSize,
           free: (cs.individualSkillCredits || {})[skill] || 0,
           locked: (cfg.innerLocks || {})[skill] || {},
-          perTaskXp: perTaskHours * (ctx && ctx.rates && ctx.rates[skill] || 0)
+          perTaskXp: perTaskHours * (ctx && ctx.rates && ctx.rates[skill] || 0),
+          nodeFree: (id) => {
+            const n = m.nodesById && m.nodesById[id];
+            const b = n && S.diary && S.diary[n.nearestBankId];
+            return b && b.tier || 0;
+          }
         });
         if (!r) continue;
         inner[skill] = r;
@@ -6274,7 +6298,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.34.0" : "dev";
+  var VERSION = true ? "0.35.0" : "dev";
   (function start(win, doc) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

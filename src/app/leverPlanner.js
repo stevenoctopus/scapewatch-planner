@@ -93,6 +93,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
         nodes: (cs.nodesData || {})[skill] || [], rate: a => itemAwareRate(m, p, ctx, skill, sd, a, bonus),
         travel, speed, invSize, free: (cs.individualSkillCredits || {})[skill] || 0, locked: (cfg.innerLocks || {})[skill] || {},
         perTaskXp: perTaskHours * ((ctx && ctx.rates && ctx.rates[skill]) || 0),
+        nodeFree: id => { const n = m.nodesById && m.nodesById[id]; const b = n && S.diary && S.diary[n.nearestBankId]; return (b && b.tier) || 0; },
       });
       if (!r) continue;
       inner[skill] = r;
