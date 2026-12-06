@@ -3,6 +3,7 @@
 
 import { planSkillLevers, planSkillInternals, leverMoves } from '../core/points.js';
 import { questStatus, questRewardsLeft } from './questManager.js';
+import { luckChanceFor, collectionLuckXp } from '../core/rules.js';
 
 export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner }) {
   const S = conn.state;
@@ -116,11 +117,21 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     // with that skill's walking overhead.
     const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
     const almsLeft = Math.max(0, 50e6 - ((p.skills.alms && p.skills.alms.xp) || 0) - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, 'alms'));
+    // Luck: what's left after quest rewards and the collection log (10 × Luck level per entry), and the XP per hour
+    // of training over the rest of the game (lucky tasks pay Luck XP equal to their own XP)
+    const lvLuck = (p.skills.luck && p.skills.luck.level) || 1;
+    const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
+    const luckLeft = Math.max(0, 50e6 - ((p.skills.luck && p.skills.luck.xp) || 0) - (qr.xp.luck || 0) - logLeft * collectionLuckXp((lvLuck + 99) / 2));
+    const skillsT = h0.skillsTotal || h0.total || 1;
+    let xpAll = 0;
+    for (const s2 of Object.keys(p.skills)) if (s2 !== 'luck' && s2 !== 'alms' && isFinite(h0.per[s2]) && h0.per[s2] > 0) xpAll += Math.max(0, 50e6 - ((p.skills[s2] && p.skills[s2].xp) || 0));
+    const luckIn = p.skills.luck ? { left: luckLeft, xpPerHour: xpAll / skillsT, extra: luckChanceFor(p, 0, false) - luckChanceFor({ ...p, relicToggles: { lucky_protractor: false }, unlocks: {} }, 0, false) } : null;
     const goldIn = { left: almsLeft, perHour: goldPerHour, base: cfg.otherGoldPerHour, skillShare: cfg.skillTimeShare };
     const plan = planSkillLevers({
       gold: goldIn,
       current, hoursLeft: h.per, free: cs.totalSkillCredits || 0, locked: cfg.leverLocks || {}, quests,
       luckLevel: (p.skills.luck && p.skills.luck.level) || 1,
+      luck: luckIn,
     });
     // Hours outside the shared pool's reach (combat, Slay, raid skills…); Alms is already inside the plan via gold skills.
     // Combat skills train together (each kill: chosen style skill, Life, Defend/Dodge, Slay, Spirit), so they are

@@ -24,7 +24,7 @@ export const luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base
 // gold (optional): { left: gold still needed for Alms 99, perHour: { skill: gold/h while doing that skill's tasks },
 //   base: gold/h from everything else (kills, quests), skillShare: share of play spent on skill tasks }.
 // Alms rises in parallel from that gold, so the finish time is the later of skills and Alms.
-export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5, gold = null }) {
+export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests = null, luckLevel = 1, mismatchWeight = 0.5, gold = null, luck = null }) {
   const keys = Object.keys(current);
   const budget = keys.reduce((s, k) => s + leverCost(current[k] || 0), 0) + (free || 0);
   const isSkill = k => k !== 'quests' && k !== 'luck';
@@ -55,9 +55,11 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
       goldPerHour += gold.base || 0;
       almsHours = goldPerHour > 0 ? gold.left / goldPerHour : Infinity;
     }
-    const finish = Math.max(skillHours + questHours, almsHours);
+    // Luck levels from lucky tasks: chance c × the XP per hour you're training (luck: { left, xpPerHour, extra })
+    const luckHours = luck && luck.left > 0 ? luck.left / Math.max(1e-9, (Math.min(LUCK.max, LUCK.base + LUCK.perLever * (t.luck || 0) + LUCK.perLevel * luckLevel) + (luck.extra || 0)) * luck.xpPerHour) : 0;
+    const finish = Math.max(skillHours + questHours, almsHours, luckHours);
     // tiny tie-break so improvements on the non-binding side still count a little
-    return { J: finish + 0.01 * Math.min(skillHours + questHours, almsHours), skillHours, questHours, almsHours, goldPerHour, luck: c, qShare, stepsPerHour, chi };
+    return { J: finish + 0.01 * (skillHours + questHours + almsHours + luckHours - finish), skillHours, questHours, almsHours, luckHours, goldPerHour, luck: c, qShare, stepsPerHour, chi };
   };
   const spent = t => keys.reduce((s, k) => s + leverCost(t[k] || 0), 0);
 

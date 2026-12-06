@@ -65,6 +65,7 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
   let gearKey = null;
 
   // ---- helpers
+  const luckC = () => luckChance(opts.luckLever || 3, skills.luck ? skills.luck.level : 1);
   function skillRate(s) {
     const sd = ad[s];
     if (!sd) return { xph: 0, gph: 0 };
@@ -231,7 +232,7 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
 
     const totalH = Object.values(tracks).reduce((a, x) => a + x.hours, 0);
     const almsLeft = MAX - (skills.alms.xp || 0);
-    if (!totalH && almsLeft <= 0) break;
+    if (!totalH && almsLeft <= 0 && (!skills.luck || done('luck'))) break;
 
     // play one segment
     const dt = Math.min(seg, Math.max(1, totalH || seg));
@@ -239,7 +240,7 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
     for (const [k, tr] of Object.entries(tracks)) {
       const h = totalH ? dt * tr.hours / totalH : 0;
       lastPhase.hours[k] = (lastPhase.hours[k] || 0) + h;
-      if (tr.kind === 'skill') { addXp(k, tr.xph * h); gold += tr.gph * h; }
+      if (tr.kind === 'skill') { addXp(k, tr.xph * h); gold += tr.gph * h; if (skills.luck) addXp('luck', tr.xph * h * luckC() / (1 + luckC())); }
       else if (tr.kind === 'delve' || tr.kind === 'fortify') addXp(k, tr.xph * h);
       else if (tr.kind === 'combat') {
         // split combat time over the style skills by hours left; side skills come along
@@ -249,6 +250,8 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
           if (!x.f) continue;
           const hh = h * x.hours / sum, kills = x.f.perH * hh;
           for (const [s, v] of Object.entries(x.f.xp)) addXp(s, v * kills);
+          // lucky slay tasks: Luck XP equal to the Slay XP and the focus skill's XP (≈ half of a kill's XP), up to 3%
+          if (skills.luck) addXp('luck', Math.min(0.03, luckC()) * 0.5 * Object.values(x.f.xp).reduce((a2, b2) => a2 + b2, 0) * kills);
           gold += goldPerKill(x.f.enc) * kills;
         }
       }
@@ -284,14 +287,29 @@ export async function simulate({ model: m, player, activitiesData: ad, recipes =
     // phase summary every ~10% of the way (based on levels)
     if (t - lastPhase.t >= (opts.phaseHours || 2000)) { phases.push(summ(lastPhase, t)); lastPhase = { t, hours: {} }; }
 
-    const left = allSkills.filter(s => !done(s) && s !== 'luck');
-    if (!left.length) break;
-    if (!totalH && almsLeft > 0) { // only Alms left: gold from the best gold skill
-      const r = skillRate('plunder');
-      if (!(r.gph > 0)) break;
-      const h = almsLeft / (r.gph * (1 + m.skilling.xpBonus(p, 'alms')));
-      lastPhase.hours.plunder = (lastPhase.hours.plunder || 0) + h;
-      addXp('alms', almsLeft); t += h; note('99:alms', 'alms 99 (Plunder for gold at the end)');
+    const left = allSkills.filter(s => !done(s) && s !== 'luck' && s !== 'alms');
+    if (!left.length) {
+      // Only Alms and/or Luck left: Plunder for gold (Alms) — its tasks also roll lucky (Luck); if Alms is done,
+      // train whatever skill has the most XP per hour for lucky tasks. Both fill at the same time.
+      let hA = 0, hL = 0, s0 = 'plunder';
+      const aLeft = skills.alms ? Math.max(0, MAX - (skills.alms.xp || 0)) : 0;
+      if (aLeft > 0) {
+        const r = skillRate('plunder');
+        if (r.gph > 0) hA = aLeft / (r.gph * (1 + m.skilling.xpBonus(p, 'alms'))); else hA = Infinity;
+      }
+      if (skills.luck && !done('luck')) {
+        let best = 0;
+        if (aLeft > 0) best = skillRate('plunder').xph;
+        else for (const s of Object.keys(ad || {})) { const r = skillRate(s); if (r.xph > best) { best = r.xph; s0 = s; } }
+        const lr = best * luckC() / (1 + luckC());
+        hL = lr > 0 ? (MAX - (skills.luck.xp || 0)) / lr : Infinity;
+      }
+      const h = Math.max(hA, hL);
+      if (isFinite(h) && h > 0) {
+        lastPhase.hours[s0] = (lastPhase.hours[s0] || 0) + h; t += h;
+        if (aLeft > 0) { addXp('alms', aLeft); note('99:alms', 'alms 99 (Plunder for gold at the end)'); }
+        if (skills.luck && !done('luck')) { addXp('luck', MAX - (skills.luck.xp || 0)); note('99:luck', 'luck 99 (from lucky tasks at the end)'); }
+      }
       break;
     }
   }

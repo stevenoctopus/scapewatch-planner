@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.36.5
+// Scapewatch Planner whole-game simulation v0.37.0
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -470,6 +470,20 @@
     if (item.dtool === 2 || item.lucky && item.shiny) return t[1];
     if (item.dtool || item.lucky || item.qtool) return t[0];
     return t[item.tier] || 0;
+  }
+  function luckChanceFor(p, lever, slay) {
+    const L = p.skills && p.skills.luck && p.skills.luck.level || 1;
+    let c = 5e-3 + (lever || 0) * 2e-3 + L * 1e-4 + (L >= 99 ? 1e-4 : 0);
+    c = Math.max(0, Math.min(slay ? 0.03 : 0.05, c));
+    const toggles = p.relicToggles || {};
+    if (toggles.lucky_protractor !== false) {
+      for (const v of ["novice", "adept", "expert"]) if (ownsUnlock(p, "relics", v + "_lucky_protractor")) c += 1e-3;
+    }
+    for (let t = 0; t <= 10; t++) {
+      if (ownsUnlock(p, "relics", "telescope_t" + t)) c += 5e-4;
+      if (ownsUnlock(p, "relics", "shiny_telescope_t" + t)) c += 5e-4;
+    }
+    return c;
   }
 
   // src/core/skilling.js
@@ -1410,7 +1424,7 @@
     }
     function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
       const qx = guesses && guesses.questXp || {};
-      const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant] : 0);
+      const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5e3)])) + JSON.stringify(overhead ? Object.values(overhead).map((x) => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
       if (hCache.has(key)) return hCache.get(key);
       const rates = bestRates(p, activitiesData);
       const tbl = xpTable && xpTable.xpForLevel;
@@ -1444,9 +1458,18 @@
         if (s === "delve" && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
         if (s === "fortify" && guesses && !(rates.fortify > 0)) per[s] = left / fortifyRateEstimate(p);
         if (s === "alms") per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, "alms"))) : Infinity;
-        if (isFinite(per[s]) && s !== "alms") h += per[s];
+        if (isFinite(per[s]) && s !== "alms" && s !== "luck") h += per[s];
       }
-      const val = { total: h, per };
+      if (p.skills && p.skills.luck) {
+        const lv = guesses && guesses.luck;
+        const c = lv && lv.chance != null ? lv.chance : luckChanceFor(p, 3, false);
+        let xpAll = 0;
+        for (const s2 of Object.keys(p.skills)) if (s2 !== "luck" && s2 !== "alms" && isFinite(per[s2]) && per[s2] > 0) xpAll += xpLeft(p, s2, goal);
+        const avg = h > 0 ? xpAll / h : 0;
+        const left = Math.max(0, xpLeft(p, "luck", goal) - (goal ? 0 : (qx.luck || 0) + (lv && lv.logXp || 0)));
+        per.luck = left <= 0 ? 0 : c * avg > 0 ? left / (c * avg) : Infinity;
+      }
+      const val = { total: Math.max(h, isFinite(per.luck) ? per.luck : 0), skillsTotal: h, per };
       hCache.set(key, val);
       if (hCache.size > 12) hCache.delete(hCache.keys().next().value);
       return val;
@@ -1734,6 +1757,7 @@
       return t2;
     };
     let gearKey = null;
+    const luckC = () => luckChance(opts.luckLever || 3, skills.luck ? skills.luck.level : 1);
     function skillRate(s) {
       const sd = ad[s];
       if (!sd) return { xph: 0, gph: 0 };
@@ -1906,7 +1930,7 @@
       if (skills.fortify && !done("fortify")) tracks.fortify = { kind: "fortify", xph: fr, hours: (MAX - skills.fortify.xp) / fr };
       const totalH = Object.values(tracks).reduce((a, x) => a + x.hours, 0);
       const almsLeft = MAX - (skills.alms.xp || 0);
-      if (!totalH && almsLeft <= 0) break;
+      if (!totalH && almsLeft <= 0 && (!skills.luck || done("luck"))) break;
       const dt = Math.min(seg, Math.max(1, totalH || seg));
       let gold = 0;
       for (const [k, tr] of Object.entries(tracks)) {
@@ -1915,6 +1939,7 @@
         if (tr.kind === "skill") {
           addXp(k, tr.xph * h);
           gold += tr.gph * h;
+          if (skills.luck) addXp("luck", tr.xph * h * luckC() / (1 + luckC()));
         } else if (tr.kind === "delve" || tr.kind === "fortify") addXp(k, tr.xph * h);
         else if (tr.kind === "combat") {
           const parts = Object.values(styleTr).length ? Object.entries(styleTr) : [[null, { f: anyFight, hours: 1 }]];
@@ -1923,6 +1948,7 @@
             if (!x.f) continue;
             const hh = h * x.hours / sum, kills = x.f.perH * hh;
             for (const [s, v] of Object.entries(x.f.xp)) addXp(s, v * kills);
+            if (skills.luck) addXp("luck", Math.min(0.03, luckC()) * 0.5 * Object.values(x.f.xp).reduce((a2, b2) => a2 + b2, 0) * kills);
             gold += goldPerKill(x.f.enc) * kills;
           }
         }
@@ -1960,16 +1986,41 @@
         phases.push(summ(lastPhase, t));
         lastPhase = { t, hours: {} };
       }
-      const left = allSkills.filter((s) => !done(s) && s !== "luck");
-      if (!left.length) break;
-      if (!totalH && almsLeft > 0) {
-        const r = skillRate("plunder");
-        if (!(r.gph > 0)) break;
-        const h = almsLeft / (r.gph * (1 + m.skilling.xpBonus(p, "alms")));
-        lastPhase.hours.plunder = (lastPhase.hours.plunder || 0) + h;
-        addXp("alms", almsLeft);
-        t += h;
-        note("99:alms", "alms 99 (Plunder for gold at the end)");
+      const left = allSkills.filter((s) => !done(s) && s !== "luck" && s !== "alms");
+      if (!left.length) {
+        let hA = 0, hL = 0, s0 = "plunder";
+        const aLeft = skills.alms ? Math.max(0, MAX - (skills.alms.xp || 0)) : 0;
+        if (aLeft > 0) {
+          const r = skillRate("plunder");
+          if (r.gph > 0) hA = aLeft / (r.gph * (1 + m.skilling.xpBonus(p, "alms")));
+          else hA = Infinity;
+        }
+        if (skills.luck && !done("luck")) {
+          let best = 0;
+          if (aLeft > 0) best = skillRate("plunder").xph;
+          else for (const s of Object.keys(ad || {})) {
+            const r = skillRate(s);
+            if (r.xph > best) {
+              best = r.xph;
+              s0 = s;
+            }
+          }
+          const lr = best * luckC() / (1 + luckC());
+          hL = lr > 0 ? (MAX - (skills.luck.xp || 0)) / lr : Infinity;
+        }
+        const h = Math.max(hA, hL);
+        if (isFinite(h) && h > 0) {
+          lastPhase.hours[s0] = (lastPhase.hours[s0] || 0) + h;
+          t += h;
+          if (aLeft > 0) {
+            addXp("alms", aLeft);
+            note("99:alms", "alms 99 (Plunder for gold at the end)");
+          }
+          if (skills.luck && !done("luck")) {
+            addXp("luck", MAX - (skills.luck.xp || 0));
+            note("99:luck", "luck 99 (from lucky tasks at the end)");
+          }
+        }
         break;
       }
     }

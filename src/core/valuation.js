@@ -1,6 +1,6 @@
 import { fortifyRateEstimate } from './raids.js';
 import { STYLE_MAP } from './combat.js';
-import { R, shardEffects, globeBonuses, unlockCount, ownsUnlock } from './rules.js';
+import { R, shardEffects, globeBonuses, unlockCount, ownsUnlock, luckChanceFor } from './rules.js';
 // Values task options in "hours of progress": how many hours of your best training each option is worth,
 // minus the hours it takes. A task that matches your best rate scores ~0; a slow or useless one goes negative.
 // Walking is costed separately by the route optimizer, in seconds, at your movement speed.
@@ -260,7 +260,7 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
    */
   function hoursToMax(p, activitiesData, goal, overhead, goldPerHour, guesses) {
     const qx = (guesses && guesses.questXp) || {};
-    const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant] : 0);
+    const key = JSON.stringify(qx) + JSON.stringify(Object.entries(p.skills || {}).map(([s, v]) => [s, v.level, Math.round((v.xp || 0) / 5000)])) + JSON.stringify(overhead ? Object.values(overhead).map(x => Math.round(x * 100)) : 0) + !!activitiesData + !!xpTable + (goldPerHour || 0) + JSON.stringify(guesses ? [guesses.delveXpPerHourGuess, guesses.fortifyXpPerHourGuess, guesses.variant, guesses.luck] : 0);
     if (hCache.has(key)) return hCache.get(key);
     const rates = bestRates(p, activitiesData);
     const tbl = xpTable && xpTable.xpForLevel;
@@ -289,9 +289,22 @@ export function createValuation({ skilling, combat, encounters, xpTable, items }
       if (s === 'delve' && guesses && !(rates.delve > 0)) per[s] = left / guesses.delveXpPerHourGuess;
       if (s === 'fortify' && guesses && !(rates.fortify > 0)) per[s] = left / fortifyRateEstimate(p);
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
-      if (isFinite(per[s]) && s !== 'alms') h += per[s]; // Alms fills in parallel from task gold (see finishHours)
+      if (isFinite(per[s]) && s !== 'alms' && s !== 'luck') h += per[s]; // Alms and Luck fill in parallel (below)
     }
-    const val = { total: h, per };
+    // Luck: no tasks of its own. A lucky task (chance c) pays Luck XP equal to that task's own XP, so Luck rises at
+    // c × the XP per hour of whatever you're training; collection-log entries (10 × Luck level each) and quest
+    // rewards add to it. It levels alongside everything else, so the finish is the later of the two.
+    if (p.skills && p.skills.luck) {
+      const lv = guesses && guesses.luck;
+      const c = lv && lv.chance != null ? lv.chance : luckChanceFor(p, 3, false);
+      // XP per hour over the rest of the game: all the XP still to train ÷ the hours it takes (rates rise as you level)
+      let xpAll = 0;
+      for (const s2 of Object.keys(p.skills)) if (s2 !== 'luck' && s2 !== 'alms' && isFinite(per[s2]) && per[s2] > 0) xpAll += xpLeft(p, s2, goal);
+      const avg = h > 0 ? xpAll / h : 0;
+      const left = Math.max(0, xpLeft(p, 'luck', goal) - (goal ? 0 : (qx.luck || 0) + ((lv && lv.logXp) || 0)));
+      per.luck = left <= 0 ? 0 : (c * avg > 0 ? left / (c * avg) : Infinity);
+    }
+    const val = { total: Math.max(h, isFinite(per.luck) ? per.luck : 0), skillsTotal: h, per };
     hCache.set(key, val);
     if (hCache.size > 12) hCache.delete(hCache.keys().next().value);
     return val;

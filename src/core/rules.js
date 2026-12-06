@@ -155,3 +155,21 @@ export function toolXPBonus(item) {
   if (item.dtool || item.lucky || item.qtool) return t[0];
   return t[item.tier] || 0;
 }
+
+
+/**
+ * Lucky-task chance, as the game works it out: 0.5% + 0.2% per Luck point + 0.01% per Luck level (+0.01% at 99),
+ * capped at 5% (3% for slay); on top of the cap: +0.1% per Lucky Protractor variant owned and enabled, +0.05% per
+ * telescope.
+ */
+export function luckChanceFor(p, lever, slay) {
+  const L = (p.skills && p.skills.luck && p.skills.luck.level) || 1;
+  let c = 0.005 + (lever || 0) * 0.002 + L * 0.0001 + (L >= 99 ? 0.0001 : 0);
+  c = Math.max(0, Math.min(slay ? 0.03 : 0.05, c));
+  const toggles = p.relicToggles || {};
+  if (toggles.lucky_protractor !== false) for (const v of ['novice', 'adept', 'expert']) if (ownsUnlock(p, 'relics', v + '_lucky_protractor')) c += 0.001;
+  for (let t = 0; t <= 10; t++) { if (ownsUnlock(p, 'relics', 'telescope_t' + t)) c += 0.0005; if (ownsUnlock(p, 'relics', 'shiny_telescope_t' + t)) c += 0.0005; }
+  return c;
+}
+/** Luck XP from each new collection-log entry: 10 × your Luck level. */
+export const collectionLuckXp = luckLevel => Math.floor(Math.max(1, luckLevel)) * 10;
