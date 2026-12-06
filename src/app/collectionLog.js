@@ -116,7 +116,7 @@ export function endGoals(m, p, ctx) {
     const natural = Math.max(0, hi - lo) / Math.max(1, r.xpPerProgress);
     gH += Math.max(0, need - natural) * r.secPerProgress / 3600;
   }
-  rows.push({ label: "Thief's Gauntlets T0–T10", hours: gH, note: 'extra Plunder at the tiers you out-level first' });
+  rows.push({ label: "Thief's Gauntlets T0–T10", hours: gH, note: 'hand-slot gear from Plunder; each Plunder task counts its chance, this is only the extra Plunder for tiers still missing at the end' });
   rows.push({ label: 'Lucky tools, relics, telescopes, almanacs', hours: 0, note: 'expected on the way: tools at XP ÷ 1M per action, relics 1 in 100–1,000 per finished task, almanacs from Barter (1 in 1,000–5,000 at tier 10)' });
   rows.push({ label: 'Fortress and Chaos Dungeon rares', hours: null, note: 'not estimated yet: their runs are not modelled wave by wave' });
   return { rows, hours: rows.reduce((a, r) => a + (r.hours || 0), 0) };

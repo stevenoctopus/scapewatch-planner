@@ -1,4 +1,4 @@
-// Scapewatch Planner whole-game simulation v0.39.2
+// Scapewatch Planner whole-game simulation v0.39.3
 (() => {
   // src/core/geo.js
   function createGeo(nodesList, pathsData) {
@@ -1447,6 +1447,14 @@
           } else if (input && input !== "scrap_loot") {
             const used = Math.min(have2(input), r.actions);
             if (used > 0) add("Inputs used (" + Math.round(used) + " " + input + ")", -used * E.value(input));
+          }
+        }
+        if (E && t.skill === "plunder") {
+          const tier = t.tier || 0, gid = "thiefs_gauntlets_t" + tier;
+          const done = !!(p.collections && p.collections.plunder_gauntlets && p.collections.plunder_gauntlets[gid]);
+          if (!done && items && items[gid]) {
+            const ch = 1 - Math.pow(1 - 1 / (tier === 0 ? 500 : 1e3 * tier), r.actions * (r.success != null ? r.success : 1) * (t.lucky ? 2 : 1));
+            add("Thief's Gauntlets chance (" + (ch * 100).toFixed(1) + "%)", E.gain(gid, ch, ch, "plunder_gauntlets"));
           }
         }
         if (E && t.skill === "plunder" && combat) {

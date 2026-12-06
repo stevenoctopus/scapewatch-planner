@@ -130,7 +130,7 @@
 - Capes: skill cape at 50M XP; trimmed cape at 100M XP, except Slay/Delve/Fortify/Luck/Alms where it needs level 120 (400M XP) (trimmedCapeEarned). So the log needs 100M XP in 25 skills and 400M in those five.
 - Pets: chance per action = XP ÷ 10M, 20% of drops shiny; all-skills pet XP ÷ 100M (shiny ÷ 500M). Lucky tools XP ÷ 1M; lantern ÷ 10M (shiny ÷ 50M).
 - Chests: each unlock 1 in (100 + 50 × tier) per loot roll; D1 tool 1 in (300 − 20 × tier), D2 1 in (1,500 − 100 × tier); loot rolls per chest = ceil((tier + 1) / 2).
-- Thief's Gauntlets: 1 in 500 (T0), 1 in 1,000 × tier per successful Plunder action. Dungeon rares: one roll per run at 1 in 100/200/400/800/1,600. Chaos monsters need Slay 100.
+- Thief's Gauntlets are hands-slot equipment (attack + strength for all styles, tier 0-10); T10 is a material for Phantom Gauntlets. Drop: 1 in 500 (T0), 1 in 1,000 × tier per successful Plunder action. Dungeon rares: one roll per run at 1 in 100/200/400/800/1,600. Chaos monsters need Slay 100.
 - Quest XP bonus: +25% at Alms 25/50/75/100 (QUEST_XP_BONUS_TIERS).
 - The whole-game simulation (src/sim) still stops at 50M XP per skill; the live planner uses the collection-log targets.
 

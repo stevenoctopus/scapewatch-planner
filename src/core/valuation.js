@@ -193,6 +193,16 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
           if (used > 0) add('Inputs used (' + Math.round(used) + ' ' + input + ')', -used * E.value(input));
         }
       }
+      // Plunder: each successful action can drop that tier's Thief's Gauntlets (1 in 500 at T0, 1 in 1,000 × tier):
+      // hand-slot gear with attack and strength for every style, and a collection-log entry. Counted until you own it.
+      if (E && t.skill === 'plunder') {
+        const tier = t.tier || 0, gid = 'thiefs_gauntlets_t' + tier;
+        const done = !!(p.collections && p.collections.plunder_gauntlets && p.collections.plunder_gauntlets[gid]);
+        if (!done && items && items[gid]) {
+          const ch = 1 - Math.pow(1 - 1 / (tier === 0 ? 500 : 1000 * tier), r.actions * (r.success != null ? r.success : 1) * (t.lucky ? 2 : 1));
+          add("Thief's Gauntlets chance (" + (ch * 100).toFixed(1) + '%)', E.gain(gid, ch, ch, 'plunder_gauntlets'));
+        }
+      }
       // Plunder: each failed action hits you for tier+1 HP, which auto-eat pays back with food.
       if (E && t.skill === 'plunder' && combat) {
         const food = combat.foods(p)[0];
