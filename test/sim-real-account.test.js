@@ -35,12 +35,13 @@ test('real account: the model and the account come from the game data and the ex
   assert.equal(ctx.ad, exported.customState.activitiesData);
   assert.deepEqual(ctx.levers, exported.customState.weights.skills);
   assert.ok(ctx.measured && ctx.measured.goldPerAction, 'measured gold per action');
-  // the Fortress walking speed worked out from the game's rules shows as the lobby did (one decimal)
+  // the Fortress walking speed and bag worked out from the game's rules shows as the lobby did (one decimal)
   const lobby = exported.knowledge && exported.knowledge.fortress && exported.knowledge.fortress.lobby;
   if (lobby && lobby.you) {
     const cal = fortressCalFor(m, p, ctx.fortressCal, 0);
     assert.equal(Math.round(cal.steps.you * 10) / 10, lobby.you);
     assert.equal(Math.round(cal.steps.clone * 10) / 10, lobby.clone);
+    if (lobby.bag) assert.equal(cal.bag, lobby.bag);
   }
 });
 

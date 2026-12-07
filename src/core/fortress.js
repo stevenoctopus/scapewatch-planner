@@ -17,7 +17,7 @@
 //  - The first round is fought 1.5 s after a wave lands on an empty field; the wave hits back in every round,
 //    the one that kills it included, and a wipe in that round means the wave isn't cleared.
 //  - An action inside the Fortress takes the normal action time ÷ 10. Gathering fails at the normal success chance
-//    (time lost); the bag holds 28 (lobby `bagSlots`); a failed process destroys the item.
+//    (time lost); the bag holds 28 + 4 per satchel owned (INVENTORY_SLOTS, SATCHEL_SLOTS_PER; lobby `bagSlots`); a failed process destroys the item.
 //  - A bag is one trip: base → gather spot (257 steps) → gather a bag → process spot (103 steps) → process it →
 //    base (257 steps) → deposit. Same distances for all five roles. Steps per second are the game's
 //    totalMovementSpeed (Vigor base 10 + (v + 1)(0.1 + 0.0005 v), × (1 + move bonus)); a clone walks at

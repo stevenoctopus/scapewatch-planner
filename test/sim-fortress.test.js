@@ -210,9 +210,9 @@ test('D tools are chest loot: priced, rolled by chests only, never by a Discover
 });
 
 // Walking speed is the game's totalMovementSpeed (client: movementSpeed(v) = 10 + (v + 1)(0.1 + 0.0005 v), × (1 + move
-// bonus)), a clone GAUNTLET_CLONE_MOVE_MULT 0.9 of it, whatever the lobby showed; a satchel adds 4 bag slots
-// relative to the lobby's count.
-test('walking speed is the game formula from Vigor and move bonus (clone × 0.9); bag + 4 per satchel', () => {
+// bonus)), a clone GAUNTLET_CLONE_MOVE_MULT 0.9 of it, whatever the lobby showed; the bag is INVENTORY_SLOTS 28 +
+// SATCHEL_SLOTS_PER 4 per satchel owned.
+test('walking speed is the game formula from Vigor and move bonus (clone × 0.9); bag 28 + 4 per satchel', () => {
   const calM = { ...cal, moveBonus: 0, satchels: 0 };
   const ctxM = { ...ctxF, fortressCal: calM };
   const base = v => 10 + (v + 1) * (0.1 + 0.0005 * v);
@@ -239,13 +239,14 @@ test('walking speed is the game formula from Vigor and move bonus (clone × 0.9)
   // higher Vigor walks faster, so more Fortify XP per hour
   const at = v => { const p = player(30); p.skills.vigor = { xp: X(v) }; const st = initState(p, m); return trackRates(st, p, m, ctxM).fortify.xp.fortify; };
   assert.ok(at(99) > at(1), at(99) + ' vs ' + at(1));
-  // a lobby recorded before the satchel count was kept: the lobby's bag, and the simulation says so; speed is never
-  // a lobby value now
-  const p = player(10);
-  const r = simulate(m, p, {}, { ...ctxF, goals: { fortify: 1000 } });
-  assert.ok(r.unknown.includes(FORTRESS_BAG_NOTE), JSON.stringify(r.unknown));
-  assert.ok(!r.unknown.includes(FORTRESS_STEPS_NOTE));
-  assert.ok(!r.blocking.includes(FORTRESS_BAG_NOTE), 'informational only');
+  // the bag is 28 + 4 per satchel whatever the lobby recorded (seven satchels: 56)
+  const q = player(10, { unlocks: { satchels: Object.fromEntries(['t1', 't2', 't3', 't4', 't5', 'c', 'c7'].map(k => ['satchel_' + k, true])) } });
+  const sq = initState(q, m), pq = toPlayer(sq, q);
+  assert.equal(fortressCalFor(m, pq, { ...cal, bag: 28 }, 0).bag, 56);
+  assert.equal(fortressCalFor(m, toPlayer(initState(player(10), m), player(10)), { ...cal, bag: 40, satchels: 3 }, 0).bag, 28);
+  // neither is a lobby value any more, so the simulation names neither
+  const r = simulate(m, player(10), {}, { ...ctxF, goals: { fortify: 1000 } });
+  assert.ok(!r.unknown.includes(FORTRESS_STEPS_NOTE) && !r.unknown.includes(FORTRESS_BAG_NOTE), JSON.stringify(r.unknown));
 });
 
 // role skills with the run model on: activity levels, tier levels and the levels where the best party changes

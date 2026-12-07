@@ -597,28 +597,25 @@ const num = x => typeof x === 'number' && isFinite(x);
  * The cal for player pp: steps and bag as pp would see them. Steps/s are the game's totalMovementSpeed for pp
  * (valuation.moveSpeed: Vigor base 10 + (v + 1)(0.1 + 0.0005 v), × (1 + move bonus)), a clone's
  * GAUNTLET_CLONE_MOVE_MULT (0.9) of that (client constants; the lobby's move.steps match it: Vigor 19 and a 0.75 %
- * bonus give 12.28 → "12.3", a clone 11.05 → "11.1"). Movement potions are not counted. A satchel adds 4 bag slots,
- * so relative to the lobby: bag + 4 × (satchels(pp) − cal.satchels); a lobby recorded before its satchel count was
- * kept leaves the bag at the lobby's value (fortressCalNotes names that).
+ * bonus give 12.28 → "12.3", a clone 11.05 → "11.1"). Movement potions are not counted. The bag is the game's
+ * INVENTORY_SLOTS (28) + SATCHEL_SLOTS_PER (4) per satchel owned (the satchel reads "+4 carried inventory slots
+ * (overworld + Fortress)"; seven satchels, the Fortress rares T1…C7, so 28 to 56); the lobby's bagSlots match it.
  */
+export const INVENTORY_SLOTS = 28, SATCHEL_SLOTS_PER = 4;
 export const CLONE_MOVE_MULT = 0.9;
 export function fortressCalFor(m, pp, cal, xpBonus) {
   const out = { ...cal, xpBonus };
   const you = m.valuation.moveSpeed(pp);
   out.steps = { you, clone: you * CLONE_MOVE_MULT };
-  if (num(cal.satchels)) out.bag = (cal.bag || FORTRESS.BAG) + 4 * (unlockCount(pp, 'satchels') - cal.satchels);
+  out.bag = INVENTORY_SLOTS + SATCHEL_SLOTS_PER * unlockCount(pp, 'satchels');
   return out;
 }
 /** @deprecated no longer emitted: walking speed is worked out from the game's rules (fortressCalFor). */
 export const FORTRESS_STEPS_NOTE = 'unmodelled: Fortress walking speed fixed at the lobby value';
+/** @deprecated no longer emitted: the bag is worked out from the game's rules (fortressCalFor). */
 export const FORTRESS_BAG_NOTE = 'unmodelled: Fortress bag fixed at the lobby value';
-/** Informational notes for a cal recorded before the lobby's move bonus / satchel count were kept with it. */
-export function fortressCalNotes(m, ctx) {
-  if (!fortressModelled(m, ctx)) return [];
-  const cal = ctx.fortressCal, out = [];
-  if (!num(cal.satchels)) out.push(FORTRESS_BAG_NOTE);
-  return out;
-}
+/** Informational notes on the cal: none since walking speed and bag follow the game's rules (kept for callers). */
+export function fortressCalNotes() { return []; }
 /**
  * The fortify track: the best party's run for player pp (fortress.bestParty(pp, cal, 'waves'), which is
  * fortress.best(pp, cal).xp) with the cal's XP bonus being pp's own Fortify XP bonus (fortressCal reads
