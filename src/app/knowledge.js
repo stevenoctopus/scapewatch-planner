@@ -55,9 +55,14 @@ export function createKnowledge({ win, conn }) {
   });
   // Fortress and Chaos Dungeon runs: what the server reports (depth, time, deposits, live rare odds). The client
   // doesn't hold these rules, so real runs replace the planner's estimates.
+  //  fortress.lobby: your and a clone's steps/sec and bag slots (raid_state, sent whenever the lobby changes)
+  //  fortress.odds: { band: { pct, capped } } highest seen; fortress.curve: { band: { wavesIntoBand: chance } }
+  //  fortress.runs: { waves, sec, team, mine, size, reason, xp (Fortify XP gained), trips: { role: [s per bag] } }
   if (!k.fortress) k.fortress = { runs: [], odds: {} };
+  if (!k.fortress.curve) k.fortress.curve = {};
   if (!k.chaos) k.chaos = { runs: [], odds: {} };
   let fort = null;
+  const BANDS = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'], BAND_START = [1, 21, 41, 61, 81, 101, 121];
   const noteOdds = (store, list) => {
     for (const o of [].concat(list || [])) {
       if (!o || !o.tier || typeof o.pct !== 'number' || !o.active) continue;
@@ -66,28 +71,75 @@ export function createKnowledge({ win, conn }) {
       if (!cur || o.pct > cur.pct || (o.capped && !cur.capped)) { store[o.tier] = { pct: o.pct, capped: !!o.capped, mat: typeof o.matPct === 'number' ? o.matPct : undefined }; dirty = true; }
     }
   };
+  // the odds shown while wave w is up: the chance for clearing it, by waves into each band
+  const noteCurve = (w, list) => {
+    for (const o of [].concat(list || [])) {
+      const b = BANDS.indexOf(o && o.tier);
+      if (b < 0 || !o.active || typeof o.pct !== 'number' || !(w >= BAND_START[b])) continue;
+      const into = w - BAND_START[b] + 1, c = k.fortress.curve[o.tier] || (k.fortress.curve[o.tier] = {});
+      if (c[into] == null) { c[into] = o.pct / 100; dirty = true; }
+    }
+  };
+  const fortXp = () => (S.player.skills && S.player.skills.fortify && S.player.skills.fortify.xp) || 0;
   conn.onMessage((type, d) => {
     if (!d) return;
-    if (type === 'gauntlet_start') fort = { at: Date.now(), team: 0, wave: 0 };
+    if (type === 'raid_state' && d.lobby && d.lobby.kind === 'gauntlet' && Array.isArray(d.lobby.members)) {
+      const me = d.lobby.members.find(x => x && x.isHost && typeof x.playerId === 'number') || d.lobby.members.find(x => x && typeof x.playerId === 'number');
+      const cl = d.lobby.members.find(x => x && String(x.playerId).indexOf('clone:') === 0);
+      const lb = { you: me && me.move && me.move.steps, clone: cl && cl.move && cl.move.steps, bag: me && me.bagSlots, at: Date.now() };
+      if (lb.you && (!k.fortress.lobby || k.fortress.lobby.you !== lb.you || (lb.clone && k.fortress.lobby.clone !== lb.clone) || k.fortress.lobby.bag !== lb.bag)) {
+        k.fortress.lobby = { ...(k.fortress.lobby || {}), ...Object.fromEntries(Object.entries(lb).filter(([, v]) => v != null)) }; dirty = true;
+      }
+    }
+    if (type === 'gauntlet_start') fort = { at: Date.now(), team: 0, wave: 0, xp0: fortXp(), xpAt: fortXp(), last: {}, trips: {} };
     if (type === 'gauntlet_update') {
-      if (!fort) fort = { at: Date.now(), team: 0, wave: 0 };
+      if (!fort) fort = { at: Date.now(), team: 0, wave: 0, xp0: fortXp(), xpAt: fortXp(), last: {}, trips: {} };
       if (Array.isArray(d.players)) {
         let sum = 0;
-        for (const pl of d.players) for (const v of Object.values((pl && pl.deposits) || {})) sum += v || 0;
+        for (const pl of d.players) {
+          const v = (pl && pl.totalDeposited) || 0;
+          sum += v;
+          // one trip = deposit to deposit, per player (you and clones walk at different speeds)
+          const id = String(pl && pl.playerId), prev = fort.last[id];
+          if (prev && v > prev.v) {
+            const key = (pl.isClone ? 'clone:' : 'you:') + pl.role;
+            if (prev.at) (fort.trips[key] || (fort.trips[key] = [])).push(Math.round((Date.now() - prev.at) / 100) / 10);
+            fort.last[id] = { v, at: Date.now() };
+          } else if (!prev) fort.last[id] = { v, at: Date.now() - 0 };
+          if (pl && typeof pl.playerId === 'number') fort.mine = v;
+        }
         if (sum > fort.team) fort.team = sum;
         fort.size = d.players.length;
       }
       if (typeof d.wavesSurvived === 'number') fort.wave = Math.max(fort.wave, d.wavesSurvived);
+      if (typeof d.waveNumber === 'number' && d.waveNumber > 0) noteCurve(d.waveNumber, d.rareOdds);
       noteOdds(k.fortress.odds, d.rareOdds);
+    }
+    // your deposits and the Fortify XP each one paid (read a moment later), to fit the XP formula
+    if (type === 'gauntlet_deposit' && fort && typeof d.amount === 'number') {
+      const wave = fort.wave, amount = d.amount, stat = d.stat;
+      win.setTimeout(() => {
+        const now = fortXp(), prev = fort && fort.xpAt != null ? fort.xpAt : null;
+        const xs = k.fortress.xp || (k.fortress.xp = []);
+        if (prev != null && now >= prev) { xs.push({ wave, amount, stat, xp: Math.round((now - prev) * 10) / 10 }); if (xs.length > 200) xs.shift(); dirty = true; }
+        if (fort) fort.xpAt = now;
+      }, 2000);
     }
     if (type === 'gauntlet_wave_clear' && fort && typeof d.wavesSurvived === 'number') fort.wave = Math.max(fort.wave, d.wavesSurvived);
     if (type === 'gauntlet_ended') {
       const waves = typeof d.wavesSurvived === 'number' ? d.wavesSurvived : (fort && fort.wave) || 0;
       const sec = typeof d.timeMs === 'number' && d.timeMs > 0 ? d.timeMs / 1000 : fort ? (Date.now() - fort.at) / 1000 : 0;
       if (sec > 60 && d.reason !== 'shutdown') {
-        k.fortress.runs.push({ waves, sec: Math.round(sec), team: Math.round((fort && fort.team) || 0), size: (fort && fort.size) || 5, reason: d.reason || null, at: Date.now() });
+        const f = fort || {};
+        const me = Array.isArray(d.players) ? d.players.find(x => x && typeof x.playerId === 'number') : null;
+        const team = Array.isArray(d.players) ? d.players.reduce((a, x) => a + ((x && x.totalDeposited) || 0), 0) : f.team || 0;
+        const run = { waves, sec: Math.round(sec), team: Math.round(team), mine: Math.round(me ? me.totalDeposited || 0 : f.mine || 0), size: f.size || 5, reason: d.reason || null, at: Date.now(), trips: f.trips || {} };
+        // Fortify XP is paid per deposit and at the end; read it a moment later, once the game has sent it
+        const xp0 = f.xp0;
+        k.fortress.runs.push(run);
         if (k.fortress.runs.length > 20) k.fortress.runs.shift();
         dirty = true;
+        if (xp0 != null) win.setTimeout(() => { run.xp = Math.max(0, fortXp() - xp0); dirty = true; }, 4000);
       }
       fort = null;
     }
@@ -234,8 +286,8 @@ export function createKnowledge({ win, conn }) {
     /** Last run of a dungeon: { result: 'wipe'|..., wave, of, combat (sum of combat levels then), at } */
     raidResult: id => (k.raids && k.raids[id]) || null,
     combatSum,
-    /** Fortress runs the planner has seen: { runs: [{ waves, sec, team (points deposited by everyone), size }], odds: { band: { pct, capped } } } */
-    fortress: () => k.fortress || { runs: [], odds: {} },
+    /** Fortress runs: { runs: [{ waves, sec, team, mine, size, xp, trips }], odds: { band: { pct, capped } }, curve: { band: { into: chance } }, lobby: { you, clone, bag } } */
+    fortress: () => k.fortress || { runs: [], odds: {}, curve: {} },
     chaos: () => k.chaos || { runs: [], odds: {} },
     rowRates: () => ((k.rows && k.rows.list) || []).slice(),
     reset: () => { k = { recipes: k.recipes, raids: k.raids, fortress: k.fortress, chaos: k.chaos, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },

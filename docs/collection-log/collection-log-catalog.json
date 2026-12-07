@@ -39438,14 +39438,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2070,
@@ -39457,14 +39457,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2071,
@@ -39476,14 +39476,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2072,
@@ -39495,14 +39495,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2073,
@@ -39514,14 +39514,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2074,
@@ -39533,14 +39533,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2075,
@@ -39552,14 +39552,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2076,
@@ -39571,14 +39571,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2077,
@@ -39590,14 +39590,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2078,
@@ -39609,14 +39609,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2079,
@@ -39628,14 +39628,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2080,
@@ -39647,14 +39647,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2081,
@@ -39666,14 +39666,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2082,
@@ -39685,14 +39685,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2083,
@@ -39704,14 +39704,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2084,
@@ -39723,14 +39723,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2085,
@@ -39742,14 +39742,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2086,
@@ -39761,14 +39761,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2087,
@@ -39780,14 +39780,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2088,
@@ -39799,14 +39799,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2089,
@@ -39818,14 +39818,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2090,
@@ -39837,14 +39837,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2091,
@@ -39856,14 +39856,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2092,
@@ -39875,14 +39875,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2093,
@@ -39894,14 +39894,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2094,
@@ -39913,14 +39913,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2095,
@@ -39932,14 +39932,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2096,
@@ -39951,14 +39951,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2097,
@@ -39970,14 +39970,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2098,
@@ -39989,14 +39989,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2099,
@@ -40008,14 +40008,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2100,
@@ -40027,14 +40027,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2101,
@@ -40046,14 +40046,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2102,
@@ -40065,14 +40065,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2103,
@@ -40084,14 +40084,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2104,
@@ -40103,14 +40103,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2105,
@@ -40122,14 +40122,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2106,
@@ -40141,14 +40141,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2107,
@@ -40160,14 +40160,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2108,
@@ -40179,14 +40179,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2109,
@@ -40198,14 +40198,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2110,
@@ -40217,14 +40217,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2111,
@@ -40236,14 +40236,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2112,
@@ -40255,14 +40255,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2113,
@@ -40274,14 +40274,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2114,
@@ -40293,14 +40293,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2115,
@@ -40312,14 +40312,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2116,
@@ -40331,14 +40331,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2117,
@@ -40350,14 +40350,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2118,
@@ -40369,14 +40369,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2119,
@@ -40388,14 +40388,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2120,
@@ -40407,14 +40407,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2121,
@@ -40426,14 +40426,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2122,
@@ -40445,14 +40445,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2123,
@@ -40464,14 +40464,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2124,
@@ -40483,14 +40483,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2125,
@@ -40502,14 +40502,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2126,
@@ -40521,14 +40521,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2127,
@@ -40540,14 +40540,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2128,
@@ -40559,14 +40559,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2129,
@@ -40578,14 +40578,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2130,
@@ -40597,14 +40597,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2131,
@@ -40616,14 +40616,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2132,
@@ -40635,14 +40635,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2133,
@@ -40654,14 +40654,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2134,
@@ -40673,14 +40673,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2135,
@@ -40692,14 +40692,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2136,
@@ -40711,14 +40711,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2137,
@@ -40730,14 +40730,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2138,
@@ -40749,14 +40749,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C7 from wave 121; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2139,
@@ -40768,14 +40768,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T1 from wave 1; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2140,
@@ -40787,14 +40787,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T2 from wave 21; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2141,
@@ -40806,14 +40806,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T3 from wave 41; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2142,
@@ -40825,14 +40825,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T4 from wave 61; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2143,
@@ -40844,14 +40844,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band T5 from wave 81; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2144,
@@ -40863,14 +40863,14 @@
    "method": "raid",
    "kind": "server-side",
    "source": "The Fortress: one roll per cleared wave",
-   "rate": "server-side (base 0.0002381, curve not in client)",
+   "rate": "measured 7 Dec 2026: per cleared wave = 0.0002381 x waves into the band (T1 waves 1-11 matched); likely capped at 64 waves (1.52%), then flat",
    "one_in": "",
    "rate_unit": "per cleared wave",
    "requirements": "Slay 1; band C from wave 101; over 5% of team deposits",
    "skill_reqs": {
     "slay": 1
    },
-   "notes": "rate only shown live during a run"
+   "notes": "rare odds are per band; how a band hit picks among the band's items is not yet confirmed"
   },
   {
    "n": 2145,

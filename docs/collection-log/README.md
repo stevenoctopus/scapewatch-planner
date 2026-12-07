@@ -4,7 +4,7 @@ Every collection log entry in Scapewatch, with where it comes from, its rate and
 
 - **Entries:** 2,368. This matches the game's own count (`collectionsTotal`) and the planner's `docs/mechanics.md`.
 - **Source:** the live game client, build `bb1d2538`, read on 6 Dec 2026. The data comes from the game's `Constants` module (the same code that draws the Collections tab) and from `/shared/data/{items,mobs,nodes,quests,raids}.json`. The entry list was rebuilt with the game's own section functions (`skillingGatherGroups`, `skillingCreateGroups`, `chaosSpecialDropIds`, `gauntletRareDropIds` and others). The set of section and item keys was checked against that rebuild and matches exactly.
-- **File:** `collection-log-catalog.json` has one row per entry plus per-section counts.
+- **Files:** `collection-log-catalog.csv` has one row per entry. `collection-log-catalog.json` holds the same rows plus per-section counts.
 
 ## Columns
 
@@ -45,6 +45,7 @@ Every collection log entry in Scapewatch, with where it comes from, its rate and
 ## Known gaps
 
 - **202 rates are server-side.** These are the Chaos Dungeon specials, tools and materials (126) and the Fortress rares (76). The game only sends their odds during a run (`rareOdds`), so `one_in` is blank. Band and starting wave are listed for each. The planner already records these from real runs (`knowledge.chaos`, `rr.cal.rare`).
+- **Fortress rares, measured 7 Dec 2026:** the live odds per cleared wave are 0.0002381 × waves into the band (T1 matched waves 1–11 exactly). The game says they rise to a maximum and then stay flat; the constant `GAUNTLET_RARE_CAP_L = 64` very likely puts that maximum at 64 waves (1.52%). Still to confirm from a deeper run: the cap, and how a band hit picks among the band's items. Details: `/mnt/project-files/fortress/2026-12-07-fortress-measurements.md`.
 - **460 crafting and brewing level requirements are inferred** from the item tier using the game's `TIER_LEVELS` (1, 10, 20 … 90, 99). They are marked "level inferred" in `requirements`. Gathering and processing levels come straight from the map nodes.
 - **Treasure Scroll (Bard) rows:** the game gives these no item name or fixed rate. The first scroll of each tier counts.
 - **Holiday pets** appear in the log but do not count toward the total, so they are left out.

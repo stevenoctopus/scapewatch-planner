@@ -26,7 +26,9 @@ Current features:
 - **Finishing estimate**. Hours to the goal XP, now vs with the whole plan (points, gear goals, potions).
 - **Alms** (Plan tab). Donates spare gold as soon as you have it (keeping a reserve for the death cost and Barter tasks in your queue), shows the next Alms perk, and claims Alms Path rewards.
 
-Still to come: the Fortress (skilling raid) and Chaos raids are estimated, not modelled wave by wave.
+- **Fortress** (Plan tab). Models a run wave by wave from the game's rules and live measurements (bag trips at a tenth of the normal action time, walking at your and the clones' speed, rounded hits, rare odds by waves into each band). The runner sets up the party (you + 4 clones), starts the run, moves you to the role that keeps the army alive longest each time you deposit, and stops at your goal (a Fortify level, a Fortress log entry or a number of runs). Overnight mode waits while it runs, since raids stop the task queue.
+
+Still to come: Chaos raids are estimated, not modelled wave by wave; the Fortify XP formula is being fitted from recorded deposits.
 
 ## Install
 

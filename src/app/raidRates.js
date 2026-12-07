@@ -8,24 +8,30 @@ import { endPlayer } from '../core/endState.js';
 const ROLE_SKILLS = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
 let memo = { key: null, val: null };
 
-/** Fortress corrections from your own runs: the simulated team deposits per second vs what really happened. */
+/**
+ * What the Fortress model takes from the game and your runs:
+ *  steps: your and a clone's steps/sec (lobby), bag slots (lobby), rare: odds by waves into each band (live),
+ *  xpPerSecond: Fortify XP per second of Fortress over your recorded runs (its formula isn't fitted yet).
+ * measured: true once the lobby has been seen (the run model needs nothing else).
+ */
 export function fortressCal(m, p, knowledge) {
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
-  const last = fk && fk.runs && fk.runs.length ? fk.runs[fk.runs.length - 1] : null;
-  const cal = { actionFactor: 0, measured: false, rare: null };
-  if (fk && fk.odds) {
-    const keys = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'];
-    const rare = keys.map(kk => (fk.odds[kk] && fk.odds[kk].capped ? fk.odds[kk].pct / 100 : null));
-    if (rare.some(x => x != null)) cal.rare = rare;
+  const cal = { steps: null, bag: null, rare: null, xpPerSecond: 0, measured: false, runs: 0 };
+  if (!fk) return cal;
+  if (fk.lobby && fk.lobby.you) {
+    // a clone walks at 9 base steps to your 10, with the same move bonus
+    cal.steps = { you: fk.lobby.you, clone: fk.lobby.clone || Math.round(fk.lobby.you * 0.9 * 10) / 10 };
+    cal.bag = fk.lobby.bag || null;
+    cal.measured = true;
   }
-  if (last && last.team > 0 && last.sec > 120 && m.fortress) {
-    // Clones fill the other four roles; how fast the whole team deposited tells how long an action really takes
-    // points per second the team would deposit at normal action speed, vs what it really deposited
-    const team = Object.keys(FORTRESS.ROLES).map(r => m.fortress.member(p, r, { actionFactor: 1 }));
-    const simRate = team.reduce((a, x) => a + x.points, 0) * ((last.size || 5) / 5);
-    const realRate = last.team / last.sec;
-    if (simRate > 0 && realRate > 0) { cal.actionFactor = Math.max(0.01, Math.min(2, simRate / realRate)); cal.measured = true; cal.lastWaves = last.waves; }
+  if (fk.curve) {
+    const rare = FORTRESS.BAND_KEYS.map(b => (fk.curve[b] ? fk.curve[b] : null));
+    if (rare.some(x => x)) cal.rare = rare;
   }
+  let xp = 0, sec = 0;
+  for (const r of fk.runs || []) if (r.xp > 0 && r.sec > 0) { xp += r.xp; sec += r.sec; }
+  if (sec > 0) { cal.xpPerSecond = xp / sec; cal.runs = (fk.runs || []).filter(r => r.xp > 0).length; }
+  if (fk.runs && fk.runs.length) cal.lastWaves = fk.runs[fk.runs.length - 1].waves;
   return cal;
 }
 
@@ -33,7 +39,7 @@ export function raidRates(m, p, knowledge) {
   const lv = s => (p.skills && p.skills[s] && p.skills[s].level) || 1;
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
   const key = JSON.stringify([ROLE_SKILLS.map(lv), ['life', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend', 'slay', 'delve', 'fortify'].map(s => Math.floor(lv(s) / 3)),
-    m.combatCurve && m.combatCurve.ready(), fk && fk.runs && fk.runs.length, fk && Object.keys(fk.odds || {}).length, Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0)]);
+    m.combatCurve && m.combatCurve.ready(), fk && fk.runs && fk.runs.length, fk && JSON.stringify(fk.lobby || null), fk && Object.keys(fk.curve || {}).map(b => Object.keys(fk.curve[b]).length).join(','), Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0)]);
   if (memo.key === key) return memo.val;
   const out = { delveNow: 0, delveEnd: 0, delveEndRun: null, delveSteps: [], fortifyNow: 0, fortifyEnd: 0, fortNow: null, fortEnd: null, cal: null };
 
@@ -70,8 +76,10 @@ export function raidRates(m, p, knowledge) {
       const skills = { ...p.skills };
       for (const s of ROLE_SKILLS) skills[s] = { ...(skills[s] || {}), level: Math.max(lv(s), 99) };
       out.fortEnd = m.fortress.best({ ...endPlayer(m, p), skills: { ...endPlayer(m, p).skills, ...skills } }, cal);
-      out.fortifyNow = out.fortNow.xp.xpPerHour;
-      out.fortifyEnd = Math.max(out.fortifyNow, out.fortEnd.xp.xpPerHour);
+      // Fortify XP is paid per deposit and its formula isn't fitted yet (knowledge keeps every deposit's XP for that):
+      // the rate now is what your runs really paid; the end-game rate stays unknown rather than guessed.
+      if (cal.xpPerSecond > 0) out.fortifyNow = cal.xpPerSecond * 3600;
+      out.fortifyEnd = 0;
     } catch (e) { /* estimate only */ }
   }
   memo = { key, val: out };
@@ -85,8 +93,13 @@ export function fortressOwned(m, p) {
   for (const b of Object.values(u)) for (const [id, v] of Object.entries(b || {})) if (v) all[id] = true;
   for (const c of Object.values(p.collections || {})) for (const [id, v] of Object.entries(c || {})) if (v) all[id] = true;
   const keys = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'];
-  const rares = keys.map(() => 0);
-  for (const [id, it] of Object.entries(m.items || {})) if (it && it.gauntletRareTier && all[id]) { const i = keys.indexOf(it.gauntletRareTier); if (i >= 0) rares[i]++; }
+  const rares = keys.map(() => 0), sizes = keys.map(() => 0);
+  for (const [id, it] of Object.entries(m.items || {})) {
+    const i = it && it.gauntletRareTier ? keys.indexOf(it.gauntletRareTier) : -1;
+    if (i < 0) continue;
+    sizes[i]++;
+    if (all[id]) rares[i]++;
+  }
   const count = pre => keys.filter(kk => all[pre + kk]).length;
-  return { rares, banners: count('gauntlet_banner_'), ledgers: count('gauntlet_ledger_'), bannersTotal: FORTRESS.BANNERS.length, ledgersTotal: FORTRESS.LEDGERS.length };
+  return { rares, sizes, banners: count('gauntlet_banner_'), ledgers: count('gauntlet_ledger_'), bannersTotal: FORTRESS.BANNERS.length, ledgersTotal: FORTRESS.LEDGERS.length };
 }

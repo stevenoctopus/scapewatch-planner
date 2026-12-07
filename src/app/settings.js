@@ -13,6 +13,7 @@ export const DEFAULTS = {
   locks: {}, pins: {},
   collapsed: false, x: 16, y: 120,
   lastClientBuild: null,
+  fortGoalKind: 'level', fortGoalLevel: 10, fortGoalItem: '', fortGoalRuns: 1,
 };
 
 export function loadSettings(storage) {
