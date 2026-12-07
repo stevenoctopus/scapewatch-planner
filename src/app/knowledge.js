@@ -431,6 +431,17 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
         if (!id) continue;
         const y = k.yields[id] || (k.yields[id] = { n: 0, items: {} });
         y.n++;
+        // per action, success and fail apart (sim/firsts.js SKILL_YIELDS: the first gold, Jar of Sweat and Jar of Dirt
+        // are priced from the share of actions that give one): nS successful actions; hits / hitsS the actions (all,
+        // successful) that gave the item, counted once per action
+        if (r.success) y.nS = (y.nS || 0) + 1;
+        const got = new Set();
+        if (r.itemId) got.add(r.itemId);
+        if (r.gold > 0 || r.goldGained > 0) got.add('gold');
+        for (const it of got) {
+          (y.hits || (y.hits = {}))[it] = (y.hits[it] || 0) + 1;
+          if (r.success) (y.hitsS || (y.hitsS = {}))[it] = (y.hitsS[it] || 0) + 1;
+        }
         if (r.itemId) y.items[r.itemId] = (y.items[r.itemId] || 0) + (r.itemQty || r.qty || r.amount || 1);
         if (r.gold) y.items.gold = (y.items.gold || 0) + r.gold;
         if (r.goldGained) y.items.gold = (y.items.gold || 0) + r.goldGained;

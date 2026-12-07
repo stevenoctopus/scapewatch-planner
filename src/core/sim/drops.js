@@ -48,7 +48,7 @@ import { raidRareChance, RESPAWN_NOTE } from '../raids.js';
 import { BUCKETS } from '../endState.js';
 import { chestLog, chestKeys, chestYield, chestCompletionXP, chestRolls, chestUnlockOneIn, TIERS } from './scrolls.js';
 import { taskLog, almanacOneIn, TELESCOPE_ONE_IN_DROP_CHANCE, TELESCOPE_SHINY_ONE_IN } from './taskDrops.js';
-import { firstsLog, firstOf, CREATE_TOTAL, GOD_LUCKY_NOTE, SOURCE_NOTE } from './firsts.js';
+import { firstsLog, firstOf, CREATE_TOTAL, GOD_LUCKY_NOTE, SOURCE_NOTE, YIELD_PER_ACTION_NOTE } from './firsts.js';
 
 /** Hard XP cap per skill (docs/mechanics.md). */
 export const XP_CAP = 500e6;
@@ -92,11 +92,11 @@ export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsW
  * from the game data: quests.js) the quests and quest unlocks are priced quest by quest, and simulate names a quest
  * it can't do.
  */
-export function unpricedLogSections(m, st, fortressPriced = false, questsPriced = false, craft = null) {
+export function unpricedLogSections(m, st, fortressPriced = false, questsPriced = false, craft = null, skillYields = null) {
   const out = [];
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
     for (const k of ['fortress', 'chaos', 'quests']) if ((k !== 'fortress' || !fortressPriced) && (k !== 'quests' || !questsPriced)) out.push(UNPRICED[k]);
-    if (firstsUnpricedOpen(m, st, craft)) out.push(UNPRICED.firsts);
+    if (firstsUnpricedOpen(m, st, craft, skillYields)) out.push(UNPRICED.firsts);
   }
   return out;
 }
@@ -107,7 +107,9 @@ export function unpricedLogSections(m, st, fortressPriced = false, questsPriced 
  * the book, every crafted one (firsts.js: the Creating section, counted against CREATE_TOTAL since its entries are
  * built from the recipes; the soups and Chaos/God processed items) and the gold and jars.
  */
-export function firstsUnpricedOpen(m, st, craft = null) {
+export function firstsUnpricedOpen(m, st, craft = null, skillYields = null) {
+  // the first gold / Jar of Sweat / Jar of Dirt: priced once their chance per action is measured (firsts.skillYieldRates)
+  if (firstsLogOf(m).yields.some(e => !ownedEntry(st, e) && !(skillYields && skillYields[e.skill]))) return true;
   if (craft) {
     const priced = new Set(craft.priced.map(c => c.id));
     return craft.unpriced.some(e => !ownedEntry(st, e)) || firstsLogOf(m).unpriced.some(e => !priced.has(e.id) && !ownedEntry(st, e));
@@ -451,6 +453,8 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       if (e && !ownedEntry(st, e) && src.successActionsPerHour > 0) { add(e.keys[0], s * src.successActionsPerHour); note(SOURCE_NOTE); }
       for (const g of F.god) if (g.source === src.activityId && g.skill === src.skill && !ownedEntry(st, g)) { add(g.keys[0], s * src.successPerHour / g.oneIn); note(GOD_LUCKY_NOTE); }
     }
+    // the first gold / Jar of Sweat / Jar of Dirt at the measured chance per action (rates.js src.yieldPerHour)
+    if (src && src.kind === 'skill' && src.yieldPerHour) for (const e of F.yields) if (e.skill === src.skill && src.yieldPerHour[e.id] > 0 && !ownedEntry(st, e)) { add(e.keys[0], s * src.yieldPerHour[e.id]); note(YIELD_PER_ACTION_NOTE); }
     // fortify with no run behind it (ctx.measured.fortify, a test-only override): the Fortress log stays unpriced
     if (id === 'fortify' && !(src && src.kind === 'fortress')) note(UNPRICED.fortress);
     if (!src) continue;

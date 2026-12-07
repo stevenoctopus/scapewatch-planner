@@ -68,7 +68,7 @@ import { createRaidModel } from '../raids.js';
 import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
 import { TIERS, scrollChance, scrollStepChance } from './scrolls.js';
 import { firstsLogOf, ownedEntry } from './drops.js';
-import { firstOf } from './firsts.js';
+import { firstOf, SKILL_YIELDS } from './firsts.js';
 import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
 import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
 
@@ -384,6 +384,14 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false) {
   // no default size (a 1-action task is not the game's task)
   const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
   src.successActionsPerHour = successActionsPerHour;
+  // the first gold / Jar of Sweat / Jar of Dirt (firsts.js SKILL_YIELDS): actions per hour that give one, at the measured
+  // chance (ctx.measured.skillYields, firsts.skillYieldRates): per successful and failed action apart where recorded,
+  // else per action (a lucky action counted once)
+  const sy = SKILL_YIELDS[skill] && ctx.measured && ctx.measured.skillYields && ctx.measured.skillYields[skill];
+  if (sy) {
+    const failPerHour = (1 - c) * (1 - succ) * n.actions * perH;
+    src.yieldPerHour = { [sy.itemId]: sy.pS != null ? successActionsPerHour * sy.pS + failPerHour * sy.pF : (successActionsPerHour + failPerHour) * sy.p };
+  }
   if (b.alt) src.alt = true;
   // material flow (Task 7i; see PROCESS_PAIRS)
   if (PROCESS_PAIRS[skill]) {

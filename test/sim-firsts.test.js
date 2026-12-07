@@ -9,7 +9,7 @@ import { initState } from '../src/core/sim/state.js';
 import { trackRates, altTrackId } from '../src/core/sim/rates.js';
 import { dropRates, pricedLogKeys, parallelFamilies, unpricedLogSections, UNPRICED, firstsLogOf } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
-import { CREATE_TOTAL } from '../src/core/sim/firsts.js';
+import { CREATE_TOTAL, skillYieldRates } from '../src/core/sim/firsts.js';
 import { realAccount, realDataMissing } from './real-account.js';
 import { join } from 'node:path';
 
@@ -48,7 +48,9 @@ test('firstsLog: the client\'s groups from the item data, the Chaos/God raws by 
   assert.equal(F.acts.fish.raw_shrimp.keys[0], G('raw_shrimp'));
   // god_whale_tongue is a raw of tier 12: not in the raw row (tier ≤ 10) but a god raw
   assert.deepEqual(F.god.map(g => [g.id, g.source, g.oneIn]).sort(), [['god_whale_tongue', 'raw_whale', 5000], ['sturdy_whale_ribs', 'raw_whale', 2500]]);
-  assert.deepEqual(F.unpriced.map(e => e.id).sort(), ['gold', 'life_soup_t0']);
+  assert.deepEqual(F.unpriced.map(e => e.id).sort(), ['life_soup_t0']);
+  // the first gold: measured (SKILL_YIELDS), Plunder's
+  assert.deepEqual(F.yields.map(e => [e.id, e.skill]), [['gold', 'plunder']]);
   assert.deepEqual(parallelFamilies(m, ['fish']).filter(f => f.id.startsWith('god:')).map(f => [f.id, f.members.map(e => e.key)]),
     [['god:fish:raw_whale', [G('sturdy_whale_ribs'), G('god_whale_tongue')]]]);
 });
@@ -90,6 +92,26 @@ test('alternate activity tracks: one per other activity of a tier whose entry yo
     const tr2 = trackRates(st2, p2, m, { ad, levers: {}, measured: {} }, nocache ? { nocache } : undefined);
     assert.ok(!tr2[altTrackId('farm', 0, 'hawk_seed')], 'owned: no alternate');
   }
+});
+
+test('skillYieldRates: the first gold / jars from the measured share of actions, pooled per skill, with a 95% interval', () => {
+  const r = skillYieldRates({
+    'vigor:jumping_jacks': { n: 100, items: { jar_of_sweat: 4 } }, 'vigor:squats': { n: 94, items: { jar_of_sweat: 10 } },
+    'plunder:highwaymen': { n: 20, items: { gold: 9 } }, // under MIN_YIELD_ACTIONS: not used
+    'discover:trails': { n: 50, nS: 40, items: { jar_of_dirt: 7 }, hits: { jar_of_dirt: 5 }, hitsS: { jar_of_dirt: 5 } },
+  });
+  assert.deepEqual(Object.keys(r).sort(), ['discover', 'vigor']);
+  assert.equal(r.vigor.k, 14); assert.equal(r.vigor.n, 194);
+  assert.ok(r.vigor.ci[0] < r.vigor.p && r.vigor.p < r.vigor.ci[1]);
+  assert.ok(Math.abs(r.vigor.ci[0] - 0.0435) < 0.001 && Math.abs(r.vigor.ci[1] - 0.1174) < 0.001, JSON.stringify(r.vigor.ci));
+  // the success split when recorded: actions with a jar, not jars
+  assert.equal(r.discover.k, 5); assert.equal(r.discover.pS, 5 / 40); assert.equal(r.discover.pF, 0);
+  // a track of the skill gives the entry at its actions per hour × the chance (rates.js src.yieldPerHour)
+  const m = model(), F = firstsLogOf(m), e = F.yields.find(x => x.id === 'gold');
+  const st = initState({ ...player({ fish: 1 }) }, m);
+  const tr = { 'skill:plunder:t0': { known: true, xp: {}, src: { kind: 'skill', skill: 'plunder', tier: 0, yieldPerHour: { gold: 123 } } } };
+  const d = dropRates(st, {}, m, { 'skill:plunder:t0': 0.5 }, tr).find(x => x.key === e.keys[0]);
+  assert.ok(d && Math.abs(d.perHour - 61.5) < 1e-9, JSON.stringify(d));
 });
 
 test('pricedLogKeys and unpricedLogSections: the task firsts are priced, the modal crafts and jars keep the section open', () => {
@@ -229,7 +251,7 @@ test('real game script: the Creating section is the catalog\'s 427 entries, and 
   const book = recipeBookFrom(gunzipSync(readFileSync(GAME)).toString('utf8'));
   assert.equal(createEntries(m.items, book.equipment).length, CREATE_TOTAL);
   const L = craftLog(m, book, ctx, logKeyOf);
-  assert.equal(L.priced.length + L.unpriced.length, CREATE_TOTAL + 17 + 3);
+  assert.equal(L.priced.length + L.unpriced.length, CREATE_TOTAL + 17);
   assert.equal(L.priced.length, 401);
   // a gem upgrade: the piece it upgrades and the gem; the God gem (Chaos Dungeon only) is no pool
   assert.deepEqual(L.priced.find(c => c.id === 'feeble_starfallen_dagger').ways[0].pools, { 'piece:starfallen_dagger': 1, 'item:feeble_gem': 1 });

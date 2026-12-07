@@ -25,6 +25,7 @@
 // (knowledge.inputUse, ctx.measured.inputUse: Ruling AL) and the hours until the next Thank You claim. No ctx.goals: the default goals (every skill's target XP), so the whole collection log is required.
 // The account is a copy of the live player with the gold held in the bank and bag as p.gold (accountSnapshot).
 
+import { skillYieldRates } from '../core/sim/firsts.js';
 import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
@@ -72,6 +73,9 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
   if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
   const k = knowledge && knowledge.data ? knowledge.data() : null;
   ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };
+  // the first gold, Jar of Sweat and Jar of Dirt: their measured chance per action (sim/firsts.js skillYieldRates)
+  const sy = skillYieldRates(k && k.yields);
+  if (Object.keys(sy).length) ctx.measured.skillYields = sy;
   const ss = knowledge && knowledge.scrollSteps ? knowledge.scrollSteps() : null;
   if (ss) ctx.measured.scrollSteps = ss;
   // the task inputs and outputs learned from task options: the bank's raws and products by pool (sim/rates.js
@@ -103,11 +107,12 @@ function ctxSig(ctx) {
   const gold = Object.fromEntries(Object.entries(me.goldPerAction || {}).map(([k, v]) => [k, sig2(v)]));
   const steps = Object.fromEntries(Object.entries(me.scrollSteps || {}).map(([k, v]) => [k, v && v.n]));
   const recipes = Object.keys(me.recipes || {}).length;
+  const yields = Object.fromEntries(Object.entries(me.skillYields || {}).map(([k, v]) => [k, sig2(v.p)]));
   const inputs = Object.keys(me.inputUse || {}).sort().map(k => {
     const u = me.inputUse[k];
     return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
   }).filter(x => x[1] != null || x[2] != null);
-  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs]);
+  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields]);
 }
 // The bank's raws and products the simulator reads (sim/rates.js materialStock), by pool, each bucketed by powers of 2
 // (⌊log2 count⌋; null for none): { pool: bucket }. Task 7i fix 2 (N4): at 2 significant figures a pool of a few

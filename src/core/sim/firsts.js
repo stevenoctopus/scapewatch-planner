@@ -63,6 +63,46 @@ export const WHALE_RIBS = Object.freeze({ id: 'sturdy_whale_ribs', source: 'raw_
 /** The Creating section's size (app/collectionLog.js FIXED, the game's own count, build bb1d2538). */
 export const CREATE_TOTAL = 427;
 
+// The first gold, Jar of Sweat and Jar of Dirt (the client's collection log: "Gold from Plunder actions only", "From
+// Vigor actions only", and Discover's jar): the skill whose actions give each. Their chance per action is not in the
+// client, so it is measured from the account's own actions (app/knowledge.js yields; skillYieldRates).
+export const SKILL_YIELDS = { plunder: 'gold', vigor: 'jar_of_sweat', discover: 'jar_of_dirt' };
+/** Actions recorded before a measured chance is used. */
+export const MIN_YIELD_ACTIONS = 30;
+const wilson = (k, n) => {
+  if (!(n > 0)) return [0, 1];
+  const z = 1.959963984540054, p = k / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+  return [Math.max(0, c - h), Math.min(1, c + h)];
+};
+/**
+ * The measured chance per action of each SKILL_YIELDS item, from knowledge yields ({ 'skill:activityId': { n, nS?,
+ * items, hits?, hitsS? } }), all of a skill's activities pooled: { skill: { itemId, n, k, p, ci: [lo, hi], nS?, kS?,
+ * pS?, pF? } }, a skill with at least MIN_YIELD_ACTIONS actions. Where the success split is recorded (nS, hitsS) the
+ * chance is per successful action (pS) and per failed action (pF) apart; otherwise per action (p), an action yielding
+ * one item at most (an older record counts items, not actions: k is capped at n).
+ */
+export function skillYieldRates(yields) {
+  const out = {};
+  for (const [skill, itemId] of Object.entries(SKILL_YIELDS)) {
+    let n = 0, k = 0, nS = 0, kS = 0, split = true;
+    for (const [id, y] of Object.entries(yields || {})) {
+      if (!id.startsWith(skill + ':') || !y || !(y.n > 0)) continue;
+      n += y.n;
+      const hits = y.hits ? (y.hits[itemId] || 0) : Math.min(y.n, (y.items && y.items[itemId]) || 0);
+      k += hits;
+      if (y.nS != null && y.hitsS) { nS += y.nS; kS += y.hitsS[itemId] || 0; } else split = false;
+    }
+    if (n < MIN_YIELD_ACTIONS) continue;
+    const r = { itemId, n, k, p: k / n, ci: wilson(k, n) };
+    if (split && nS >= MIN_YIELD_ACTIONS) Object.assign(r, { nS, kS, pS: kS / nS, pF: n > nS ? (k - kS) / (n - nS) : 0 });
+    out[skill] = r;
+  }
+  return out;
+}
+/** The note naming a measured yield chance and its 95% interval (Wilson). */
+export const yieldNote = (skill, r) => 'measured: ' + r.itemId + ' in ' + r.k + ' of ' + r.n + ' ' + skill + ' actions (' + (100 * r.p).toFixed(1) + '%, 95% interval ' + (100 * r.ci[0]).toFixed(1) + '–' + (100 * r.ci[1]).toFixed(1) + '%): its first arrives at 1 / (actions per hour × chance)';
+export const YIELD_PER_ACTION_NOTE = 'unmodelled: whether a failed action can give the first gold / Jar of Sweat / Jar of Dirt (records before the success split count every action alike); a lucky action\'s 2x rewards are not counted for it';
+
 export const GOD_LUCKY_NOTE = 'unmodelled: a lucky gathering action rolls the Chaos and God raws twice (its 2x rewards, as Bard\'s scrolls); the client does not say';
 export const SOURCE_NOTE = 'unmodelled: a raw or processed item from another source (Bard loot, a chest) is taken not to log its first-action entry (the client names only the activity)';
 
@@ -101,8 +141,11 @@ export function firstsLog(m, keyOf) {
   }
   for (let t = 0; t <= SKILLING_MAX_TIER; t++) { const e = entry('life_soup_t' + t); if (e) unpriced.push(e); }
   for (const [raw, brewed] of SKILLING_FARM_PAIRS) { put('farm', raw); put('brew', brewed); }
-  for (const id of ['gold', 'jar_of_sweat', 'jar_of_dirt']) { const e = entry(id); if (e) unpriced.push(e); }
-  L = { acts, god, unpriced };
+  // the first gold, Jar of Sweat and Jar of Dirt: their chance per action is not in the client, it is measured
+  // (SKILL_YIELDS, skillYieldRates)
+  const yields = [];
+  for (const [skill, id] of Object.entries(SKILL_YIELDS)) { const e = entry(id); if (e) yields.push({ ...e, skill }); }
+  L = { acts, god, unpriced, yields };
   memo.set(items, L);
   return L;
 }
