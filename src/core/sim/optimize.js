@@ -14,7 +14,7 @@
 //  - drop a detour or lever phase;
 //  - change one lever by ±1 in one phase, or open a new phase (t = 0 or a random event time) with one lever ±1. A phase
 //    holds ctx.levers merged with its own levers (as simulate applies it); it must stay in the game's range
-//    (points.js LEVER_MIN..LEVER_MAX, PROCESSING_LEVER_MIN for processing skills) and cost (leverCost summed over the
+//    (points.js LEVER_MIN..LEVER_MAX) and cost (leverCost summed over the
 //    phase's levers) at most ctx.leverBudget, the shared-pool credits: what the current levers cost plus unspent
 //    credits, as points.js counts its budget. With no ctx.leverBudget no lever move is proposed. Only the levers the
 //    simulation reads are tuned (SIM_LEVERS: rates.js reads ctx.levers.luck alone); the other levers change no
@@ -31,7 +31,7 @@ import { simulate } from './simulate.js';
 import { initState } from './state.js';
 import { trackRates } from './rates.js';
 import { dropRates } from './drops.js';
-import { leverCost, LEVER_MIN, LEVER_MAX, PROCESSING_LEVER_MIN } from '../points.js';
+import { leverCost, LEVER_MIN, LEVER_MAX } from '../points.js';
 
 /** Levers the simulation reads (rates.js: ctx.levers.luck). */
 export const SIM_LEVERS = Object.freeze(['luck']);
@@ -69,8 +69,9 @@ function shuffle(state, arr) {
 }
 
 function normalize(policy) {
-  const detours = (policy.detours || []).map(d => ({ ...d })).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const levers = (policy.levers || []).map(ph => ({ at: ph.at, levers: { ...ph.levers } })).sort((a, b) => a.at - b.at);
+  const sortKeys = o => Object.fromEntries(Object.keys(o).sort().map(k => [k, o[k]]));
+  const detours = (policy.detours || []).map(d => sortKeys(d)).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const levers = (policy.levers || []).map(ph => ({ at: ph.at, levers: sortKeys(ph.levers) })).sort((a, b) => a.at - b.at);
   return { detours, levers };
 }
 const keyOf = policy => JSON.stringify(policy);
@@ -98,19 +99,21 @@ function evaluate(state, policy) {
   return { policy, result, key, cached: false };
 }
 // a cached result is only the score; the full result (timeline) is needed for a plan that becomes current
-const full = (state, c) => (c.cached ? { ...c, result: simulate(state.m, state.p, c.policy, state.ctx), cached: false } : c);
+const full = (state, c) => {
+  if (!c.cached) return c;
+  state.tried++; // a re-simulation is work too
+  return { ...c, result: simulate(state.m, state.p, c.policy, state.ctx), cached: false };
+};
 
-function leverMin(ctx, k) {
-  return ctx.ad && ctx.ad[k] && ctx.ad[k].type === 'processing' ? PROCESSING_LEVER_MIN : LEVER_MIN;
-}
-function leversOk(state, phLevers) {
+// Shared-pool skill levers run LEVER_MIN..LEVER_MAX (points.js); PROCESSING_LEVER_MIN only limits activity-weight
+// levers inside a skill's own pool, which are not tuned here. Only the key being moved is range-checked (the others
+// are as the caller set them); the credit cost covers every key.
+function leversOk(state, phLevers, key) {
   const eff = { ...(state.ctx.levers || {}), ...phLevers };
+  const v0 = eff[key];
+  if (!Number.isInteger(v0) || v0 < LEVER_MIN || v0 > LEVER_MAX) return false;
   let cost = 0;
-  for (const k in eff) {
-    const v = eff[k];
-    if (!Number.isInteger(v) || v < leverMin(state.ctx, k) || v > LEVER_MAX) return false;
-    cost += leverCost(v);
-  }
+  for (const k in eff) cost += leverCost(eff[k]);
   return cost <= state.budget;
 }
 
@@ -160,7 +163,7 @@ function neighbours(state, cur) {
       for (const k of state.leverKeys) for (const dv of [1, -1]) {
         const eff = { ...(state.ctx.levers || {}), ...ph.levers };
         const lv = { ...ph.levers, [k]: (eff[k] || 0) + dv };
-        if (leversOk(state, lv)) add({ detours: P.detours, levers: P.levers.map((x, j) => (j === i ? { at: x.at, levers: lv } : x)) });
+        if (leversOk(state, lv, k)) add({ detours: P.detours, levers: P.levers.map((x, j) => (j === i ? { at: x.at, levers: lv } : x)) });
       }
     });
     for (const at of [0, pick(state, anchors)]) {
@@ -172,7 +175,7 @@ function neighbours(state, cur) {
       const eff = { ...(state.ctx.levers || {}), ...cur0 };
       for (const k of state.leverKeys) for (const dv of [1, -1]) {
         const lv = { ...cur0, [k]: (eff[k] || 0) + dv };
-        if (leversOk(state, lv)) add({ detours: P.detours, levers: [...P.levers, { at, levers: lv }] });
+        if (leversOk(state, lv, k)) add({ detours: P.detours, levers: [...P.levers, { at, levers: lv }] });
       }
     }
   }

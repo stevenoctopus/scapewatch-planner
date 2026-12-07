@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { searchPlan, better } from '../src/core/sim/optimize.js';
-import { leverCost } from '../src/core/points.js';
+import { leverCost, LEVER_MIN, LEVER_MAX } from '../src/core/points.js';
 
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
 const X = l => xpTable.xpForLevel[l];
@@ -93,10 +93,18 @@ test('lever moves stay inside the credit budget and the game range', () => {
     const eff = { ...c.levers, ...ph.levers };
     const cost = Object.values(eff).reduce((s, v) => s + leverCost(v), 0);
     assert.ok(cost <= 175, JSON.stringify(eff));
-    for (const v of Object.values(eff)) assert.ok(v >= -5 && v <= 5);
+    for (const v of Object.values(eff)) assert.ok(v >= LEVER_MIN && v <= LEVER_MAX);
   }
   assert.ok(r.policy.levers.some(ph => ph.levers.luck === 3), JSON.stringify(r.policy.levers));
   assert.ok(r.result.finishHours < simulate(m, p, start, c).finishHours);
+});
+
+test('a negative shared-pool lever below the processing minimum still allows a Luck plan', () => {
+  for (const other of ['fish', 'brew']) {
+    const c = { ...ctx, levers: { luck: 0, [other]: -4 }, leverBudget: 175 + leverCost(-4) };
+    const r = searchPlan(m, p, c, { seed: 9, budgetMs: 4000, start });
+    assert.ok(r.policy.levers.some(ph => ph.levers.luck > 0), other + ' ' + JSON.stringify(r.policy.levers));
+  }
 });
 
 test('objective (ruling N): fewer blocking first, then finish, then partial finish; null never beats known', () => {
