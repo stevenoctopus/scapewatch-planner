@@ -227,3 +227,24 @@ test('presolve: every split of the stand-in\'s first 500 steps (74 monsters, 819
   const r = runBoth('stand-in', A.m, A.p, { ...A.ctx }, 500);
   t.diagnostic(r.calls + ' solves in ' + r.steps + ' steps');
 });
+
+test('presolve: rows whose spans differ are never merged, past 1,024 columns too (review S1, Important 1)', () => {
+  // 1,030 tracks. a: tracks 0, 1, 5, 6-1027 and 1029 (span 0-1029, 1,026 nonzeros); b: tracks 1 and 5 only (span 1-5,
+  // 2 nonzeros). The old bucket key first*1048576 + last*1024 + (nnz & 1023) is 1,053,698 for both, and over b's span
+  // the two rows have the same scaled coefficients, so b was merged into a: all time on t0000, which pays no b.
+  const tracks = {}, id = i => 't' + String(i).padStart(4, '0');
+  for (let i = 0; i < 1030; i++) {
+    const xp = {};
+    if (i === 0 || i === 1) xp.a = 100;
+    else if (i === 5) xp.a = 50;
+    else if ((i >= 6 && i <= 1027) || i === 1029) xp.a = 1;
+    if (i === 1) xp.b = 100;
+    if (i === 5) xp.b = 50;
+    tracks[id(i)] = tr(xp);
+  }
+  const need = { xp: { a: 1000, b: 5000 } };
+  const r = allocate(tracks, need);
+  same(r, oracle(tracks, need), '1,030 tracks');
+  same(r, allocate(tracks, need, undefined, undefined, undefined, { noPresolve: true }), '1,030 tracks, no presolve');
+  assert.ok(close(r.finish, 50) && close(r.shares.t0001, 1), JSON.stringify({ finish: r.finish, t0000: r.shares.t0000, t0001: r.shares.t0001 }));
+});

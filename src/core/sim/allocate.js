@@ -282,6 +282,9 @@ function presolveStruct({ ids, n, a, c, raw, X, reqs, best, from, mReq }, cand) 
   // the classes of rows with the same scaled coefficients
   const classes = [], buckets = new Map();
   const same = (k, r) => {
+    // the bucket key is a hash (it collides once a span ends at column 1,024 or later), so the spans and counts are
+    // compared here: rows with different spans or counts are never one class
+    if (first[k] !== first[r] || last[k] !== last[r] || nnz[k] !== nnz[r]) return false;
     const ck = from[k], cr = from[r], bk = best[k], br = best[r];
     for (let i = first[k]; i <= last[k]; i++) {
       const x = i < n ? raw[i * c + ck] / bk : X.G[(i - n) * c + ck] / bk, y = i < n ? raw[i * c + cr] / br : X.G[(i - n) * c + cr] / br;
