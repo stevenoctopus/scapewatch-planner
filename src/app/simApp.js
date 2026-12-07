@@ -63,6 +63,8 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
   const cs = conn.state.customState;
   const cur = cs && cs.weights && cs.weights.skills;
   const ctx = { ad, levers: cur ? { ...cur } : {} };
+  // the node levers ({ skill: { nodeId: lever } }): which node a task is at (sim/walking.js node odds)
+  if (cs && cs.weights && cs.weights.nodes) ctx.nodeLevers = cs.weights.nodes;
   // the game script's crafting recipes (gameScript.recipeBookFrom; sim/crafting.js), when the caller has them
   if (recipeBook) ctx.recipeBook = recipeBook;
   if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
@@ -103,7 +105,7 @@ function ctxSig(ctx) {
     const u = me.inputUse[k];
     return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
   }).filter(x => x[1] != null || x[2] != null);
-  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs]);
+  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs]);
 }
 // The bank's raws and products the simulator reads (sim/rates.js materialStock), by pool, each bucketed by powers of 2
 // (⌊log2 count⌋; null for none): { pool: bucket }. Task 7i fix 2 (N4): at 2 significant figures a pool of a few

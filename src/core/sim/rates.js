@@ -69,6 +69,7 @@ import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
 import { TIERS, scrollChance, scrollStepChance } from './scrolls.js';
 import { firstsLogOf, ownedEntry } from './drops.js';
 import { firstOf } from './firsts.js';
+import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -255,18 +256,46 @@ function skillBasesAt(m, k, share, skill, ctx) {
 // A skill's tier tracks, { [skillTrackId(skill, tier)]: track } in ascending tier order (or { 'skill:<s>': unknown }
 // when it has no tier). Each tier's track is the old best-activity track's formulas applied to that tier's activity.
 function skillTracks(m, pp, skill, ctx, notes, bases = skillBases(m, pp, skill, ctx)) {
-  return skillTracksOf(skill, ctx, notes, bases, bases.track ? 0 : luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items));
+  return skillTracksOf(skill, ctx, notes, bases, bases.track ? 0 : luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items), walkEnv(m, pp, ctx, skill));
 }
-// skillTracks from the bases and the skill's lucky-task chance c.
-function skillTracksOf(skill, ctx, notes, bases, c) {
+// skillTracks from the bases, the skill's lucky-task chance c and the walking env (walkEnv; null: no walking).
+function skillTracksOf(skill, ctx, notes, bases, c, walk = null) {
   if (bases.track) return { ['skill:' + skill]: bases.track };
   const out = {};
   for (const b of bases) {
-    if (b.alt) { out[altTrackId(skill, b.tier, b.a.id)] = tierTrack(skill, ctx, notes, b, c); continue; }
-    const t = out[skillTrackId(skill, b.tier)] = b.track || tierTrack(skill, ctx, notes, b, c);
-    if (!b.track && PROCESS_PAIRS[skill]) out[skillTrackId(skill, b.tier) + ':scrap'] = scrapTrack(t);
+    if (b.alt) { out[altTrackId(skill, b.tier, b.a.id)] = tierTrack(skill, ctx, notes, b, c, walk); continue; }
+    const t = out[skillTrackId(skill, b.tier)] = b.track || tierTrack(skill, ctx, notes, b, c, walk);
+    // the Scrap variant makes and uses nothing that takes a bag slot: its own walk (no bank trips)
+    if (!b.track && PROCESS_PAIRS[skill]) out[skillTrackId(skill, b.tier) + ':scrap'] = walk ? scrapTrack(tierTrack(skill, ctx, [], b, c, walk, true)) : scrapTrack(t);
   }
   return out;
+}
+
+// Walking on skilling tasks (walking.js): what a tier track needs to cost a task's walk. { m, v: move speed (px/s,
+// valuation.moveSpeed: Vigor and the move bonus), B: bag slots (28 + 4 per satchel), levers: the skill's node levers
+// (ctx.nodeLevers[skill]) }, or null when the model has no map or speed (no walking: the old rates).
+export function walkEnv(m, pp, ctx, skill) {
+  if (!m || !m.nodesById || typeof m.dist !== 'function' || !m.valuation || !pp) return null;
+  if (!hasNodes(m.nodesById) || (ctx && ctx.noWalk)) return null; // a model with no map (tests), or ctx.noWalk: no walking
+  const v = m.valuation.moveSpeed(pp);
+  if (!(v > 0)) return null;
+  return { m, v, B: bagSlots(unlockCount(pp, 'satchels')), levers: (ctx && ctx.nodeLevers && ctx.nodeLevers[skill]) || null };
+}
+const hasNodes = by => { for (const k in by) { void k; return true; } return false; };
+// The walk of a tier's normal and lucky task (map units), or null with no walking or no default task size.
+function tierWalk(skill, b, walk, scrap, notes) {
+  if (!walk || !b.qty) return null;
+  const nodes = activityNodes(walk.m, b.a.id, walk.levers);
+  if (!nodes.length) { notes.push(WALK_NOTES.unknownNode); return null; }
+  const kind = bagKind(skill, scrap);
+  const base = { m: walk.m, nodes, kind, q: b.qty, B: walk.B };
+  const wn = taskWalkPx({ ...base, s: b.succ, itemsPerProgress: 1 });
+  const wl = taskWalkPx({ ...base, s: 1, itemsPerProgress: kind === 'gather' ? 2 : 1 });
+  notes.push(WALK_NOTES.order, WALK_NOTES.nodeOdds, WALK_NOTES.teleport);
+  if (kind === 'loot') notes.push(WALK_NOTES.loot);
+  if (kind === 'gather' || kind === 'process') notes.push(WALK_NOTES.lucky, WALK_NOTES.sameNode);
+  if (kind === 'process') notes.push(WALK_NOTES.save);
+  return { n: wn.travel + wn.bank, l: wl.travel + wl.bank, tripsN: wn.trips, tripsL: wl.trips };
 }
 
 // The Scrap variant of a real-input processing tier track t (Task 7i): skilling.taskRates with no input scales every
@@ -275,15 +304,19 @@ function skillTracksOf(skill, ctx, notes, bases, c) {
 // exact), and the rest is t's. It uses and makes nothing.
 function scrapTrack(t) {
   const d = R.SCRAP_XP_DIVISOR, xp = {};
-  for (const k in t.xp) xp[k] = t.xp[k] / d;
+  for (const k in t.xp) xp[k] = k === t.src.skill ? t.xp[k] / d : t.xp[k]; // the walk's Vigor XP is not halved
   const { uses, makes, inputDefault, ...src } = t.src;
   void uses; void makes; void inputDefault;
   return known(xp, t.luckXp / d, t.gold, { ...src, taskLuckXp: src.taskLuckXp == null ? null : src.taskLuckXp / d, scrap: true });
 }
 
-function tierTrack(skill, ctx, notes, b, c) {
+function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false) {
   const { tier, qty, succ, n, l } = b;
-  const perH = 3600 / ((1 - c) * n.seconds + c * l.seconds); // tasks per hour, normal and lucky mixed
+  // tasks per hour, normal and lucky mixed; a task's time is its actions' and its walk's (walking.js: the walk to it
+  // and its mid-task bank trips, at the move speed)
+  const w = tierWalk(skill, b, walk, scrap, notes);
+  const walkSec = w ? (1 - c) * w.n / walk.v + c * w.l / walk.v : 0;
+  const perH = 3600 / ((1 - c) * n.seconds + c * l.seconds + walkSec);
   const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
   const successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH; // a lucky action counted once
   let gold = 0;
@@ -317,7 +350,15 @@ function tierTrack(skill, ctx, notes, b, c) {
   else if (skill === 'discover') {
     src.stepsPerHour = src.successActionsPerHour * scrollStepChance(b.lv); // b.lv: the skill's own level, Discover's here
   }
-  return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * l.xp * perH, gold, src);
+  const xp = { [skill]: ((1 - c) * n.xp + c * l.xp) * perH };
+  if (w) {
+    // src.walk: map units walked per hour and the share of the time spent walking (movement potions read it); the
+    // walk pays Vigor XP (walking.walkVigorXp), added after the Scrap divisor (scrapTrack divides the skill's XP only)
+    const px = ((1 - c) * w.n + c * w.l) * perH;
+    src.walk = { pxPerHour: px, share: walkSec * perH / 3600, tripsPerTask: (1 - c) * w.tripsN + c * w.tripsL };
+    if (px > 0) xp.vigor = (xp.vigor || 0) + walkVigorXp(px);
+  }
+  return known(xp, c * l.xp * perH, gold, src);
 }
 
 // Monsters your Slay level allows.
@@ -563,6 +604,9 @@ function ctxPart(ctx) {
       luck: String((ctx.levers && ctx.levers.luck) || 0),
       gold: JSON.stringify(g || null, exact),
       input: iu ? JSON.stringify(Object.keys(iu).sort().map(k => [k, iu[k]]), exact) : '',
+      walk: ctx.noWalk ? 'x' : '',
+      // the node levers of each skill (walking.js node odds), sorted
+      nodes: ctx.nodeLevers ? Object.fromEntries(Object.keys(ctx.nodeLevers).map(s => [s, JSON.stringify(Object.entries(ctx.nodeLevers[s] || {}).filter(([, v]) => v).sort(), exact)])) : {},
     });
   }
   return c;
@@ -944,12 +988,14 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     for (const s of Object.keys(st.skills)) {
       if (NOT_SKILLING.has(s)) continue;
       const kitKey = 'kit:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + kitCommon;
-      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + '|' + kitKey + '|' + xpShare, () => {
+      // the walk (walkEnv) reads the move speed (Vigor, in kitCommon; the move bonus: owned unlocks in `shared`, the
+      // collector share xpShare, talents of the base player), the satchels (in `shared`) and the skill's node levers
+      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + '|' + kitKey + '|' + xpShare + '|' + cp.walk + (cp.nodes[s] || ''), () => {
         const n = [];
         if (!(ctx.ad && ctx.ad[s])) return { tracks: skillTracksOf(s, ctx, n, { track: unknown(s + ': no activity data') }, 0), notes: n };
         const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx);
         const c = bases.track ? 0 : get('luckc|' + s + '|' + own(s) + '|' + luckCommon, () => luckChanceFor(player(), (ctx.levers && ctx.levers.luck) || 0, false, s, m.items));
-        return { tracks: skillTracksOf(s, ctx, n, bases, c), notes: n };
+        return { tracks: skillTracksOf(s, ctx, n, bases, c, bases.track ? null : walkEnv(m, player(), ctx, s)), notes: n };
       });
       Object.assign(tracks, hit.tracks);
       for (const x of hit.notes) notes.push(x);

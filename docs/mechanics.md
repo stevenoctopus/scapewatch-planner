@@ -17,6 +17,7 @@
 - Banking deposit/withdraw durations are 0 (only walking to the bank costs time). Inventory 28 slots, satchel +4 each.
 - Movement speed px/s = 10 + (vigor+1)*(0.1 + 0.0005*vigor); multiplied by (1 + potion + telescope + gauntlet + beacon + compass + talent + collector + ancient + globe + questCape).
 - Vigor XP: 1 per 500 px walked (VIGOR_XP_PER_PIXELS).
+- Task walking (sim/walking.js; checked on the owner's 8,166 recorded actions, 7 Dec 2026, all to about 1%): a walk between two nodes is node → its nearest bank → bank path → bank → node (geo.dist) at valuation.moveSpeed. Mid-task bank trips are 2 × the node's nearestBankDistance: gathering (fish, mine, forage, invoke, farm) goes when the bag holds B = 28 + 4 per satchel items (fails make none; a task of q makes q items, so ceil(q / B) − 1 trips), processing with real input after every B actions, fails included (E[ceil(A / B)] − 1, A negative binomial). Scrap and Discover fill no bag. Barter, Plunder and Bard loot, monster loot, a lucky task's 2x rewards, the save chance and a bag kept between back-to-back tasks at one node are not derivable from the client (notes). Node odds ∝ 1.25^node lever (ctx.nodeLevers). The sim's tier track adds the task's walk to its time (travel from another task of the same track, until the queue model gives the order) and pays its Vigor XP.
 
 ## Task rolls / points
 - Lever multiplier 1.25^points; points -5..+5 (processing min -3). Activity/node weight = 10*1.25^points.

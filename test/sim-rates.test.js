@@ -257,7 +257,8 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
     test_club: { slot: 'mainhand', crushAttack: 12, meleeStrength: 10, attackSpeed: 3, attackStyle: 'crush' },
     test_bow: { slot: 'mainhand', rangeAttack: 12, rangeStrength: 8, attackSpeed: 3, attackStyle: 'range' }, test_arrow: { slot: 'ammo', ammoType: 'arrow', rangeStrength: 1 },
   };
-  const { m, p: p0, ctx, xpTable } = realisticAccount({ extraItems });
+  // map: tasks walk (sim/walking.js), so the walk's reads (Vigor, the move bonus, satchels, node levers) are checked too
+  const { m, p: p0, ctx, xpTable } = realisticAccount({ extraItems, map: true });
   // melee and range loadouts too, so every style's levels feed a fight
   const { ammo, mainhand, ...armour } = p0.equipmentLoadouts.magic_1;
   const p = { ...p0, equipmentLoadouts: { ...p0.equipmentLoadouts, melee_1: { ...armour, mainhand: 'test_club' }, range_1: { ...armour, mainhand: 'test_bow', ammo: 'test_arrow' } }, bank: [...p0.bank, { itemId: 'test_arrow', qty: 50000 }] };
@@ -288,7 +289,9 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   const fortCtx = () => (calFlip = !calFlip) ? fctx : { ...fctx, fortressCal: calB, levers: { luck: 5 } };
   const ctxs = [ctx, 'fortress', { ...ctx, levers: { luck: 0 } }, { ...ctx, levers: { luck: 5, fish: 2 } }, { ...ctx, measured: { ...ctx.measured, goldPerAction: Object.fromEntries(['plunder', 'bard'].flatMap(s => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => [s + ':' + t, 7 + t]))) } },
     // Task 7g2: gold measured for some tiers only (each tier track reads its own tier's figure)
-    { ...ctx, measured: { ...ctx.measured, goldPerAction: { 'plunder:0': 3, 'plunder:4': 9, 'bard:1': 2, 'bard:7': 5 } } }];
+    { ...ctx, measured: { ...ctx.measured, goldPerAction: { 'plunder:0': 3, 'plunder:4': 9, 'bard:1': 2, 'bard:7': 5 } } },
+    // node levers (walking.js node odds) and no walking
+    { ...ctx, nodeLevers: { fish: { fish0_n0: 3, fish3_n1: -2 }, cook: { cook1_n0: 5 } } }, { ...ctx, noWalk: true }];
   const skills = Object.keys(p.skills);
   const lvXp = l => xpTable.xpForLevel[l];
   let seed = 12345;

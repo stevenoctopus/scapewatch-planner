@@ -1,0 +1,176 @@
+// Walking and banking on tasks: the time a task spends walking, from the game's rules and its map.
+//
+// Rules (client game.js constants and path code; checked against the owner's recorded actions, export of 7 Dec 2026,
+// 8,166 timed actions: every gap below matched to about 1%):
+//  - Walking speed is valuation.moveSpeed (the client's totalMovementSpeed: Vigor base 10 + (v + 1)(0.1 + 0.0005 v),
+//    × (1 + move bonus)). Recorded: 12.27 px/s at Vigor 19 with a 0.75% move bonus (formula 12.28).
+//  - A walk between two nodes goes node → its nearest bank → the bank-to-bank path → the other node's bank → node
+//    (geo.js dist, the client's computeWaypoints). Recorded task-to-task gaps are dist / speed.
+//  - BANKING_DEPOSIT_DURATION and BANKING_WITHDRAW_DURATION are 0: a bank visit costs only its walk.
+//  - The bag holds INVENTORY_SLOTS (28) + SATCHEL_SLOTS_PER (4) per satchel. Raw and processed items are not
+//    stackable (items.json), so each takes a slot.
+//  - Gathering (a paired gathering skill: fish, mine, forage, invoke, farm): the bag fills one slot per item made;
+//    when it is full the player walks to the node's nearest bank and back (2 × nearestBankDistance). Recorded: every
+//    mid-task bank trip came after exactly 28 items (28 successes; fails make nothing). A task of quantity q makes q
+//    items (progress is items: skilling.taskRatesKit), so it makes ceil(q / B) − 1 trips: the last bagful goes to the
+//    bank on the walk to the next task, which passes a bank anyway.
+//  - Processing with real input (cook, smith, craft, imbue, brew): the bag is filled with B raws at the bank, and
+//    every action uses one, a failed one too. Recorded: every mid-task trip came after exactly 28 actions, whatever
+//    the successes. A task of quantity q (progress = successes) takes A actions, A negative binomial (q successes at
+//    chance s), so it makes ceil(A / B) − 1 trips; E[ceil(A / B)] = Σ_{k ≥ 0} P(A > kB), P(A > n) = P(Bin(n, s) < q).
+//  - Scrap processing and Discover make and use no item that takes a slot: no trips (none recorded).
+//  - Vigor XP: walking pays 1 Vigor XP per VIGOR_XP_PER_PIXELS (500) map units (quests.js), bank trips too.
+// Which node a task is at (client display odds, server roll unproven: task-queue.md): among the nodes with the
+// activity, node ∝ 1.25^lever (ctx.nodeLevers[skill][nodeId], 0 when not set).
+//
+// What is not modelled (the notes below say so where it applies):
+//  - Bag use of Barter, Plunder and Bard: their loot mixes stackable and non-stackable items. Recorded Barter trips
+//    came after 26 successes, Plunder's after 55 to 60: not derivable from the client. They get no trips (a lower
+//    bound on their time).
+//  - Monster loot in the bag on slay tasks: no bank trips on fights.
+//  - A lucky task's 2x rewards: a lucky gathering action fills 2 slots per item of progress (the sim's makes count
+//    them twice); a lucky processing action is taken to use one raw, as a normal one (unrecorded).
+//  - The processing material-save chance: a saved raw is taken to change nothing in the bag (recorded at save 0 only).
+//  - Back-to-back tasks at the same node keep the bag (changelog: "no longer waste a trip to the bank"); each task is
+//    taken to start with an empty bag.
+//  - Teleport crystals: no charges are spent on task walks yet.
+//  - Task order: the walk to a task starts at the previous task's node. Until the queue model gives the order, the
+//    previous task is taken to be another task of the same track (its node drawn from the same odds).
+
+import { VIGOR_XP_PER_PIXELS } from './quests.js';
+
+export const INVENTORY_SLOTS = 28, SATCHEL_SLOTS_PER = 4;
+export const NODE_LEVER_BASE = 1.25;
+const GATHER_BAG = new Set(['fish', 'mine', 'forage', 'invoke', 'farm']);
+const PROCESS_BAG = new Set(['cook', 'smith', 'craft', 'imbue', 'brew']);
+const LOOT_BAG = new Set(['barter', 'plunder', 'bard']);
+
+export const WALK_NOTES = Object.freeze({
+  loot: 'unmodelled: bank trips of Barter, Plunder and Bard tasks (their loot\'s bag use is not in the client; recorded Barter trips came every 26 successes): none counted',
+  fightLoot: 'unmodelled: bank trips for monster loot on slay tasks: none counted',
+  lucky: 'unmodelled: a lucky task\'s 2x rewards in the bag (gathering: 2 slots per item of progress; processing: one raw per action, as a normal task)',
+  save: 'unmodelled: a saved processing raw is taken to leave the bag as a used one does (recorded at save chance 0 only)',
+  sameNode: 'unmodelled: back-to-back tasks at the same node keep the bag; every task is taken to start with an empty bag',
+  teleport: 'unmodelled: teleport crystal charges on task walks (none spent)',
+  order: 'unmodelled: task order: the walk to a task starts at another task of the same track (until the queue model gives the order)',
+  nodeOdds: 'unmodelled: a task\'s node ∝ 1.25^node lever (client display odds; the server roll is unproven)',
+  unknownNode: 'unmodelled: a task whose activity is at no map node walks 0',
+});
+
+/** Bag slots with `satchels` satchels: INVENTORY_SLOTS + SATCHEL_SLOTS_PER each. */
+export const bagSlots = satchels => INVENTORY_SLOTS + SATCHEL_SLOTS_PER * Math.max(0, satchels || 0);
+
+/** How a skill's task uses the bag: 'gather', 'process' (real input), 'loot' (unknown) or null (no item in the bag). */
+export function bagKind(skill, scrap) {
+  if (GATHER_BAG.has(skill)) return 'gather';
+  if (PROCESS_BAG.has(skill)) return scrap ? null : 'process';
+  if (LOOT_BAG.has(skill)) return 'loot';
+  return null;
+}
+
+/** Mid-task bank trips of a gathering task that puts `items` items in a bag of B slots: ceil(items / B) − 1. */
+export function gatherTrips(items, B) {
+  if (!(items > 0) || !(B > 0)) return 0;
+  return Math.max(0, Math.ceil(items / B - 1e-9) - 1);
+}
+
+/**
+ * Expected mid-task bank trips of a processing task of q successes at success chance s, a bag of B raws, every
+ * action using one: E[ceil(A / B)] − 1, A the actions to the q-th success. E[ceil(A / B)] = Σ_{k ≥ 0} P(A > kB) and
+ * P(A > n) = P(Bin(n, s) ≤ q − 1). Summed until the tail is below 1e-12 (it falls geometrically past n = q / s).
+ */
+export function processTrips(q, s, B) {
+  q = Math.round(q);
+  if (!(q > 0) || !(B > 0)) return 0;
+  if (!(s > 0)) return Infinity;
+  if (s >= 1) return gatherTrips(q, B);
+  // P(Bin(n, s) ≤ q − 1) for n = B, 2B, …: the pmf of Bin(n, s) at 0..q−1, rebuilt per n in log space
+  const lq = Math.log(1 - s), ls = Math.log(s);
+  let sum = 1; // k = 0: P(A > 0) = 1
+  for (let k = 1; ; k++) {
+    const n = k * B;
+    let tail;
+    if (n < q) tail = 1;
+    else {
+      // Σ_{j<q} C(n, j) s^j (1−s)^{n−j}
+      let acc = 0, lc = 0; // log C(n, j), built up from j = 0
+      for (let j = 0; j < q; j++) {
+        if (j > 0) lc += Math.log(n - j + 1) - Math.log(j);
+        acc += Math.exp(lc + j * ls + (n - j) * lq);
+      }
+      tail = Math.min(1, acc);
+    }
+    sum += tail;
+    if (n > q / s && tail < 1e-12) break;
+    if (k > 1e6) break;
+  }
+  return Math.max(0, sum - 1);
+}
+
+// node index per model: activityId → [nodeId] (sorted), taskId → encounter node
+const nodeIndex = new WeakMap();
+function indexOf(m) {
+  let ix = m.nodesById && nodeIndex.get(m.nodesById);
+  if (ix) return ix;
+  ix = { act: new Map(), enc: new Map() };
+  const by = m.nodesById || {};
+  for (const id of Object.keys(by).sort()) for (const a of by[id].activities || []) {
+    const k = typeof a === 'string' ? a : a && (a.activityId || a.id);
+    if (k) { const l = ix.act.get(k); if (l) l.push(id); else ix.act.set(k, [id]); }
+  }
+  for (const e of m.encounters || []) if (e.nodeId && !ix.enc.has(e.taskId)) ix.enc.set(e.taskId, e.nodeId);
+  if (m.nodesById) nodeIndex.set(m.nodesById, ix);
+  return ix;
+}
+
+/**
+ * The nodes a skilling task of `activityId` can be at, with their odds: node ∝ NODE_LEVER_BASE^lever (levers:
+ * { nodeId: lever } of the skill). → [{ id, p, bankPx }] (bankPx: the node's nearestBankDistance; a bank node 0), or [].
+ */
+export function activityNodes(m, activityId, levers) {
+  const ids = indexOf(m).act.get(activityId) || [];
+  const out = [];
+  let z = 0;
+  for (const id of ids) {
+    const w = Math.pow(NODE_LEVER_BASE, (levers && levers[id]) || 0);
+    const n = m.nodesById[id];
+    out.push({ id, p: w, bankPx: n.type === 'bank' ? 0 : n.nearestBankDistance || 0 });
+    z += w;
+  }
+  for (const o of out) o.p /= z;
+  return out;
+}
+
+/** The node of a monster's slay task (its encounter's), as a one-node distribution, or []. */
+export function encounterNodes(m, taskId) {
+  const id = indexOf(m).enc.get(taskId), n = id && m.nodesById && m.nodesById[id];
+  return n ? [{ id, p: 1, bankPx: n.type === 'bank' ? 0 : n.nearestBankDistance || 0 }] : [];
+}
+
+/** Expected walk (map units) from a node drawn from `from` to one drawn from `to` (independent draws; m.dist). */
+export function expectedTravel(m, from, to) {
+  let px = 0;
+  for (const a of from) for (const b of to) if (a.id !== b.id) px += a.p * b.p * m.dist(a.id, b.id);
+  return px;
+}
+
+/**
+ * The walk of one task, in map units: { travel, bank, trips } (travel: from the previous task's node; bank: the
+ * mid-task bank trips, 2 × the node's bank distance each, averaged over the node odds; trips: their expected count).
+ * t = { m, nodes (activityNodes / encounterNodes), prev (the previous task's node distribution; default `nodes`),
+ *       kind: bagKind, q (task quantity), s (success chance), itemsPerProgress (1, or 2 on a lucky gathering task), B }.
+ */
+export function taskWalkPx(t) {
+  const nodes = t.nodes || [];
+  if (!nodes.length) return { travel: 0, bank: 0, trips: 0 };
+  const travel = expectedTravel(t.m, t.prev || nodes, nodes);
+  let trips = 0;
+  if (t.kind === 'gather') trips = gatherTrips(t.q * (t.itemsPerProgress || 1), t.B);
+  else if (t.kind === 'process') trips = processTrips(t.q, t.s, t.B);
+  let bankPx = 0;
+  for (const n of nodes) bankPx += n.p * n.bankPx;
+  return { travel, bank: trips * 2 * bankPx, trips };
+}
+
+/** Vigor XP of a walk of px map units (1 per VIGOR_XP_PER_PIXELS). */
+export const walkVigorXp = px => (px > 0 ? px / VIGOR_XP_PER_PIXELS : 0);

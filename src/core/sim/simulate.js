@@ -519,7 +519,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // lever phases: one rates ctx per phase, so rates.js memoises by identity
   const baseLevers = ctx.levers || {};
-  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal });
+  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers });
   const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map(ph => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;

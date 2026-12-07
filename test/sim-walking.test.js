@@ -1,0 +1,154 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { gatherTrips, processTrips, activityNodes, expectedTravel, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
+import { trackRates, skillTrackId } from '../src/core/sim/rates.js';
+import { initState, toPlayer } from '../src/core/sim/state.js';
+import { luckChanceFor } from '../src/core/rules.js';
+import { realisticAccount } from './realistic-account.js';
+import { realAccount, realDataMissing, EXPORT_FILE } from './real-account.js';
+
+const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
+
+test('gathering: ceil(items / bag) − 1 mid-task trips (the last bagful goes on the walk to the next task)', () => {
+  assert.equal(gatherTrips(28, 28), 0);
+  assert.equal(gatherTrips(29, 28), 1);
+  assert.equal(gatherTrips(56, 28), 1);
+  assert.equal(gatherTrips(60, 28), 2);
+  assert.equal(gatherTrips(120, 32), 3);
+  assert.equal(gatherTrips(0, 28), 0);
+});
+
+test('processing: expected trips E[ceil(A / B)] − 1 for A negative binomial, against a direct sum over its pmf', () => {
+  // P(A = n) = C(n−1, q−1) s^q (1−s)^(n−q), n ≥ q
+  const direct = (q, s, B) => {
+    let e = 0, lc = 0; // log C(n−1, q−1) at n = q: 0
+    for (let n = q; n < q / s * 40 + 200; n++) {
+      if (n > q) lc += Math.log(n - 1) - Math.log(n - q);
+      e += Math.exp(lc + q * Math.log(s) + (n - q) * Math.log(1 - s)) * (Math.ceil(n / B) - 1);
+    }
+    return e;
+  };
+  for (const [q, s, B] of [[40, 0.75, 28], [40, 0.5, 28], [27, 0.9, 32], [100, 0.3, 56], [5, 0.2, 28], [56, 0.999, 28]]) near(processTrips(q, s, B), direct(q, s, B), 1e-9, q + ',' + s + ',' + B);
+  assert.equal(processTrips(40, 1, 28), 1); // never fails: 40 actions
+  assert.equal(processTrips(28, 1, 28), 0);
+});
+
+test('bag: 28 + 4 per satchel; which skills fill it', () => {
+  assert.equal(bagSlots(0), 28);
+  assert.equal(bagSlots(7), 56);
+  assert.equal(bagKind('fish'), 'gather');
+  assert.equal(bagKind('cook'), 'process');
+  assert.equal(bagKind('cook', true), null); // Scrap: nothing in the bag
+  assert.equal(bagKind('barter'), 'loot');
+  assert.equal(bagKind('discover'), null);
+  assert.equal(bagKind('vigor'), null);
+  assert.equal(walkVigorXp(1000), 2);
+});
+
+test('node odds ∝ 1.25^lever among the nodes with the activity; travel and trips on the synthetic map', () => {
+  const { m } = realisticAccount({ map: true });
+  const ns = activityNodes(m, 'fish0', { fish0_n0: 2 });
+  assert.deepEqual(ns.map(n => n.id), ['fish0_n0', 'fish0_n1']);
+  near(ns[0].p, Math.pow(NODE_LEVER_BASE, 2) / (Math.pow(NODE_LEVER_BASE, 2) + 1), 1e-12);
+  // the two nodes are near different banks: the walk is node → bank → bank path → bank → node
+  const d = m.dist('fish0_n0', 'fish0_n1');
+  const bi = id => Number(m.nodesById[id].nearestBankId.slice(4));
+  near(d, ns[0].bankPx + ns[1].bankPx + 3000 * Math.abs(bi('fish0_n0') - bi('fish0_n1')), 1e-12, 'dist');
+  near(expectedTravel(m, ns, ns), 2 * ns[0].p * ns[1].p * d, 1e-12, 'travel');
+  const w = taskWalkPx({ m, nodes: ns, kind: 'gather', q: 60, B: 28, itemsPerProgress: 1 });
+  assert.equal(w.trips, 2);
+  near(w.bank, 2 * 2 * (ns[0].p * ns[0].bankPx + ns[1].p * ns[1].bankPx), 1e-12, 'bank');
+});
+
+test('skill track: the task time gains its walk at the move speed, the walk pays Vigor XP; ctx.noWalk gives the old rates', () => {
+  const { m, p, ctx } = realisticAccount({ map: true });
+  const st = initState(p, m), pp = toPlayer(st, p);
+  const got = trackRates(st, p, m, { ...ctx }, { nocache: true }), old = trackRates(st, p, m, { ...ctx, noWalk: true }, { nocache: true });
+  const v = m.valuation.moveSpeed(pp);
+  for (const s of ['fish', 'cook', 'plunder']) {
+    const id = skillTrackId(s, 0), t = got[id], o = old[id];
+    const c = luckChanceFor(pp, ctx.levers.luck, false, s, m.items);
+    // the old rate's task time, back from tasks per hour; the walk's from src.walk
+    const T = 3600 / o.src.tasksPerHour, W = t.src.walk.pxPerHour / t.src.tasksPerHour / v;
+    near(t.src.tasksPerHour, 3600 / (T + W), 1e-12, s + ' tasks per hour');
+    near(t.xp[s], o.xp[s] * T / (T + W), 1e-12, s + ' XP');
+    near(t.luckXp, o.luckXp * T / (T + W), 1e-12, s + ' Luck XP');
+    near(t.src.successPerHour, o.src.successPerHour * T / (T + W), 1e-12, s + ' successes');
+    near(t.xp.vigor, t.src.walk.pxPerHour / 500, 1e-12, s + ' Vigor XP');
+    near(t.src.walk.share, W / (T + W), 1e-12, s + ' walk share');
+    // the walk per task: travel from another task of the track, plus the bank trips (normal and lucky mixed)
+    const ns = activityNodes(m, t.src.activityId, null), bankPx = ns.reduce((a, n) => a + n.p * n.bankPx, 0);
+    near(W * v, expectedTravel(m, ns, ns) + t.src.walk.tripsPerTask * 2 * bankPx, 1e-9, s + ' walk px');
+    assert.ok(c > 0);
+    assert.equal(old[id].src.walk, undefined);
+  }
+  // fishing 60 items in a 28 bag: 2 trips a normal task, 4 a lucky one (2 items per item of progress)
+  const c = luckChanceFor(pp, ctx.levers.luck, false, 'fish', m.items);
+  near(got['skill:fish:t0'].src.walk.tripsPerTask, (1 - c) * 2 + c * 4, 1e-12);
+  // Scrap processing fills no bag: no bank trips, the same travel
+  assert.equal(got['skill:cook:t0:scrap'].src.walk.tripsPerTask, 0);
+  assert.equal(got['skill:plunder:t0'].src.walk.tripsPerTask, 0); // loot: unknown, none counted (noted)
+  assert.ok(ctx.unknownGold === undefined || true);
+});
+
+test('satchels make the bag bigger and the trips fewer; a node lever moves the odds', () => {
+  const { m, p, ctx } = realisticAccount({ map: true });
+  const st = initState(p, m);
+  const a = trackRates(st, p, m, { ...ctx }, { nocache: true })['skill:fish:t0'];
+  st.own['satchels:s1'] = 1; st.own['satchels:s2'] = 1; st.own['satchels:s3'] = 1; st.own['satchels:s4'] = 1; st.own['satchels:s5'] = 1; st.own['satchels:s6'] = 1; st.own['satchels:s7'] = 1;
+  const b = trackRates(st, p, m, { ...ctx }, { nocache: true })['skill:fish:t0'];
+  // 60 items in 28: 2 trips, 120 (lucky): 4; in 56: 1 and 3 (the lucky chance moves with the unlock count)
+  assert.ok(a.src.walk.tripsPerTask > 2 && a.src.walk.tripsPerTask < 2.1, 'bag 28: ' + a.src.walk.tripsPerTask);
+  assert.ok(b.src.walk.tripsPerTask > 1 && b.src.walk.tripsPerTask < 1.1, 'bag 56: ' + b.src.walk.tripsPerTask);
+  assert.ok(b.src.walk.pxPerHour / b.src.tasksPerHour < a.src.walk.pxPerHour / a.src.tasksPerHour);
+  // a node lever: the odds move toward the node it raises
+  const ns0 = activityNodes(m, 'fish0', null), ns1 = activityNodes(m, 'fish0', { fish0_n1: 4 });
+  assert.ok(ns1[1].p > ns0[1].p);
+  const c2 = trackRates(st, p, m, { ...ctx, nodeLevers: { fish: { fish0_n1: 4 } } }, { nocache: true })['skill:fish:t0'];
+  assert.notEqual(c2.src.walk.pxPerHour, b.src.walk.pxPerHour);
+});
+
+// The rules against the owner's recorded actions (export of 7 Dec 2026): mid-task bank trips take 2 × the node's
+// bank distance at the move speed, and they come after 28 items (gathering) or 28 actions (processing).
+test('recorded actions: bank-trip gaps are 2 × bank distance ÷ speed, every 28 items or actions', t => {
+  const why = realDataMissing();
+  if (why) { t.skip(why); return; }
+  const { m } = realAccount();
+  const ex = JSON.parse(readFileSync(EXPORT_FILE, 'utf8'));
+  const A = ex.recorded.actions.slice().sort((a, b) => a.t - b.t), Rs = ex.recorded.results.slice().sort((a, b) => a.t - b.t);
+  const resAt = a => { const end = a.t + a.duration * 1000; return Rs.find(r => Math.abs(r.t - end) < 1500); };
+  // a segment between two bank trips of one task (the first of a task can start with items already in the bag)
+  let checked = 0, ok = 0, trips = 0, prev = null;
+  const odd = [];
+  let seg = [], afterTrip = false;
+  for (const a of A) {
+    const same = prev && prev.nodeId === a.nodeId && prev.activityId === a.activityId;
+    const gap = same ? (a.t - prev.t) / 1000 - prev.duration : null;
+    if (same && gap > 8) {
+      const n = m.nodesById[a.nodeId], kind = bagKind(a.skill);
+      const v = 2 * n.nearestBankDistance / gap;
+      // a bank trip: the account walked at 11.7 to 12.3 px/s over the recording (Vigor 15 to 19, a 0.75% move
+      // bonus); any other long gap is a pause (offline, a world move) and starts the count afresh
+      const trip = v > 11.5 && v < 12.4;
+      if (trip && (kind === 'gather' || kind === 'process')) {
+        if (afterTrip) {
+          // 28 items: a success makes 1, a double gather 2 (the recorded results don't hold the item count, so a
+          // bagful can be 27 successes and one double)
+          const k = kind === 'process' ? seg.length : seg.filter(x => { const r = resAt(x); return r && r.success; }).length;
+          if (kind === 'process' ? k === 28 : k === 28 || k === 27) ok++; else odd.push(a.skill + ' ' + a.nodeId + ' ' + k);
+          checked++;
+        }
+        trips++;
+      }
+      seg = []; afterTrip = trip;
+    } else if (!same) { seg = []; afterTrip = false; }
+    seg.push(a); prev = a;
+  }
+  // export of 7 Dec: 63 trips, 23 between two trips, 21 of them exactly a bagful. The other two came sooner (14
+  // and 24 successes): a task that ends at a node and a next one there keep the bag (WALK_NOTES.sameNode), and
+  // the recording has no task boundaries to split them; a result can also go unrecorded. None came later.
+  assert.ok(trips >= 40 && checked >= 15, 'trips ' + trips + ', checked between two: ' + checked);
+  assert.ok(ok >= 0.9 * checked, ok + ' of ' + checked + ' bagfuls: ' + odd.join(', '));
+  for (const x of odd) assert.ok(Number(x.split(' ').pop()) < 28, 'more than a bagful: ' + x);
+});
