@@ -236,17 +236,30 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return STYLE_MAP[weaponStyle] ? weaponStyle : C.UNARMED_STYLE;
   }
 
-  function potionBoosts(p, usePotions) {
+  // The potions in effect in a fight, per queue ('melee' | 'ranged' | 'magic' | 'defensive' | 'spirit'): `potions`
+  // when given ({ queue: potionId }: what the simulator chooses to drink), else the head of each of the player's
+  // activePotions queues when usePotions (the game: only activePotions[queue][0] counts).
+  function potionsInEffect(p, usePotions, potions) {
+    if (potions) return potions;
     const out = {};
     if (!usePotions || !p.activePotions) return out;
+    for (const q of ['melee', 'ranged', 'magic', 'defensive', 'spirit']) {
+      const list = p.activePotions[q];
+      if (list && list.length && list[0] && list[0].potionId) out[q] = list[0].potionId;
+    }
+    return out;
+  }
+  // Effective levels the combat potions in effect add (Constants.COMBAT_POTION_BOOSTS; EffectiveLevel.potionBonus: a
+  // style's acc / str, the defensive potion's dodge / defend). A potion only counts in its own queue.
+  function potionBoosts(inEffect) {
+    const out = {};
     const map = { melee: ['strike', 'heft'], ranged: ['sight', 'draw'], magic: ['focus', 'surge'], defensive: ['dodge', 'defend'] };
     for (const style in map) {
-      const list = p.activePotions[style];
-      if (!list || !list.length) continue;
-      const tier = (itemsById[list[0].potionId] && itemsById[list[0].potionId].tier) || 0;
-      const boost = 2 * (tier + 1);
-      out[map[style][0]] = (out[map[style][0]] || 0) + boost;
-      out[map[style][1]] = (out[map[style][1]] || 0) + boost;
+      const b = inEffect[style] && RULES.COMBAT_POTION_BOOSTS[inEffect[style]];
+      if (!b || b.style !== style) continue;
+      const [a, d] = map[style], x = style === 'defensive' ? b.dodge : b.acc, y = style === 'defensive' ? b.defend : b.str;
+      if (x) out[a] = (out[a] || 0) + x;
+      if (y) out[d] = (out[d] || 0) + y;
     }
     return out;
   }
@@ -307,11 +320,15 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
 
   // Everything fight reads from player p for one loadout, except the collector share (p.collectionsCount /
   // collectionsTotal), which enters the crit chance, the crit damage and the XP bonuses later (fightCore, fightOut).
-  function playerCtx(p, loadoutId, usePotions, noAmmo, onTask) {
+  function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions) {
     const ls = loadoutStats(p, loadoutId);
     const style = resolveStyle(ls.attackStyle, loadoutId);
     const sm = STYLE_MAP[style];
-    const pot = potionBoosts(p, usePotions);
+    const inEffect = potionsInEffect(p, usePotions, potions);
+    const pot = potionBoosts(inEffect);
+    // a spirit potion in effect: one charge restores spiritPotionRestore(mult, max Spirit, flat) (Constants)
+    const SP = inEffect.spirit && RULES.SPIRIT_POTION_LOOKUP[inEffect.spirit];
+    const spiritPot = SP ? { id: inEffect.spirit, restore: RULES.spiritPotionRestore(SP.restoreMultiplier, p.maxSpirit || 0, SP.restoreFlat) } : null;
     const tal = skilling ? skilling.talents(p) : {};
     const crit = critSources(p);
     const sh = shardEffects(p), gl = globeBonuses(p); // slates: crit; Globes of Skills: min/max hit, crit damage
@@ -342,7 +359,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       cm0: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0), cmSh: sh.critDamage, cmGl: gl.critDamagePct,
       dodgeLevel: lvl(p, 'dodge'), dodgeBonus: combatBonus(p, 'dodge') + (pot.dodge || 0),
       defendLevel: lvl(p, 'defend'), defendBonus: combatBonus(p, 'defend') + (pot.defend || 0),
-      maxSpirit: p.maxSpirit, conduits: unlockCount(p, 'conduits'),
+      maxSpirit: p.maxSpirit, conduits: unlockCount(p, 'conduits'), spiritPot, inEffect,
       playerHP: C.LIFE_HP_MULT * (lvl(p, 'life') + combatBonus(p, 'life')),
       respawn: respawnTime(p, onTask),
       // Corrupted mobs (1% base, +1% per Corruptor's Idol, +1% per slate; slay tasks only) pay the Slay and Spirit XP
@@ -377,13 +394,21 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // Spirit: each attack drains 2 and each hit taken 1; a kill restores 10% of max Spirit (min 3), +10% and +3 per
     // Spirit Conduit. If a fight drains more than a kill restores, Spirit runs out for part of the time and the
     // Spirit modifier (×1.1 on your attack and defence scores) only applies for that share.
+    // A spirit potion in effect (Calm / Serene / Tranquil) fires a charge whenever Spirit drops below 10% of max
+    // (SPIRIT_POTION_AUTO_THRESHOLD), so Spirit never runs out while it lasts: the modifier holds all the time and the
+    // deficit (drain − regen per kill) is paid in charges, each restoring its amount, or at most the room left above
+    // the threshold (Spirit can't go over max): spiritChargesPerKill = deficit / min(restore, max × (1 − 10%)).
+    let spiritChargesPerKill = 0;
     if (pc.spiritMod > 1 && pc.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
       const ttk0 = mc.mobHP / pSwing.dps;
       const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
       const nc = pc.conduits;
-      const regen = Math.max(3 + 3 * nc, (0.1 + 0.1 * nc) * pc.maxSpirit);
+      // Constants.spiritRegenOnKill(max, 0.1 per conduit, 3 per conduit) = max(3 + min, ⌊max × min(10% + pct, 1)⌋)
+      const regen = Math.max(3 + 3 * nc, Math.floor(pc.maxSpirit * Math.min(0.1 + 0.1 * nc, 1)));
       const frac = drain > 0 ? Math.min(1, regen / drain) : 1;
-      if (frac < 1) {
+      const room = pc.spiritPot ? Math.min(pc.spiritPot.restore, pc.maxSpirit * (1 - RULES.SPIRIT_POTION_AUTO_THRESHOLD)) : 0;
+      if (frac < 1 && room > 0) spiritChargesPerKill = (drain - regen) / room;
+      else if (frac < 1) {
         const mod = 1 + (pc.spiritMod - 1) * frac;
         pSwing = swing({ ...pc.att, critChance, critMultPct, spiritMod: mod }, pre.mobDef);
         mSwing = swing(mc.att, { ...pre.playerDef, spiritMod: mod });
@@ -407,7 +432,9 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // when the bank runs low). Running out mid-task is checked per task (maxKills) where tasks are valued.
     const safe = noBurst && sustainable;
     const risk = !noBurst ? 'burst' : !sustainable ? 'damage' : !fed ? 'food' : null;
-    return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk };
+    // your attacks per kill (a combat potion's charges are attacks: rules.js COMBAT_POTION_BOOSTS)
+    const attacksPerKill = isFinite(ttk) ? ttk / Math.max(0.5, pSwing.interval) : Infinity;
+    return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk, attacksPerKill, spiritChargesPerKill };
   }
 
   // The fight's result with XP toggle `xpToggle`; xpShare is the collector share as the XP bonus counts it
@@ -430,6 +457,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       killsPerHour: core.killsPerHour,
       xpPerKill, dmgPerKill: core.dmgPerKill, foodPerKill: core.foodPerKill, totalFood: pc.totalFood, totalHeal: pc.totalHeal, maxKills: core.maxKills,
       safe: core.safe, fed: core.fed, risk: core.risk, hasAmmo: pc.hasAmmo, corrupt: pc.corrupt,
+      attacksPerKill: core.attacksPerKill, spiritChargesPerKill: core.spiritChargesPerKill, potions: pc.inEffect,
     };
   }
   const usesPotions = p => !(p.combatPotionUse && p.combatPotionUse.combat === false);
@@ -439,7 +467,8 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
 
   /**
    * One fight against an encounter's mob.
-   * opts: { loadoutId, xpToggle: 'accuracy'|'strength', usePotions, onTask }
+   * opts: { loadoutId, xpToggle: 'accuracy'|'strength', usePotions, onTask, potions: { queue: potionId } (the potions
+   * in effect, instead of the player's active ones) }
    */
   function fight(p, taskId, opts = {}) {
     const mc = mobCtx(taskId);
@@ -447,7 +476,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const auto = (p.autoLoadouts && p.autoLoadouts[taskId]) || {};
     const loadoutId = opts.loadoutId || auto.loadoutStyle || p.equippedLoadout || 'melee_1';
     const xpToggle = opts.xpToggle || auto.xpToggle || 'strength';
-    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false);
+    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null);
     return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
   }
 
@@ -484,9 +513,10 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
    * returns what fightOptions lists for this loadout against the monster at those collector shares (0, 1 or 2 fights,
    * 'strength' then 'accuracy', each with its score); the last answer per monster is kept, so asking again at the same
    * shares (and kill factor) returns the same array. p must not change afterwards (the simulator's players don't).
+   * potions: { queue: potionId }, the potions in effect instead of the player's active ones (as fight's opts.potions).
    */
-  function fightSetup(p, loadoutId) {
-    const pc = playerCtx(p, loadoutId, usesPotions(p), false, true);
+  function fightSetup(p, loadoutId, potions) {
+    const pc = playerCtx(p, loadoutId, usesPotions(p), false, true, potions || null);
     let pcNoAmmo = null;
     const byMob = new Map(), NONE = [];
     const ammoStyle = !!(STYLE_MAP[pc.style] && STYLE_MAP[pc.style].ammo);
@@ -495,7 +525,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       if (!core.safe || !isFinite(core.ttk)) return NONE;
       // not enough ammo for a whole task (~60 kills)? then judge it as the game would fight once ammo runs out
       if (ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) {
-        use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true));
+        use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true, potions || null));
         core = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
         if (!core.safe || !isFinite(core.ttk)) return NONE;
       }
