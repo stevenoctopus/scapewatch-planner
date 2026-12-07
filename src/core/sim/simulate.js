@@ -1955,6 +1955,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const it = m.items && m.items[itemId];
       if (it && (it.consumableType === 'lamp' || it.consumableType === 'combat_lamp') && n > 0) { pendingLamps.push({ itemId, n, it, quest: questNow }); continue; }
       if (itemId === 'scrap_coins') { info(QUEST_NOTES.scrapCoins); continue; }
+      // teleport crystals: their charges (chargesPerUse each, 5 in items.json) go to the tier's charge pool
+      // ('teleport:t<k>', the walking model's; spent on task walks, not on quest legs: the client fires a charge on
+      // "your next task" only)
+      if (it && it.consumableType === 'teleport' && it.teleportTier > 0 && n > 0) {
+        const pl = 'teleport:t' + it.teleportTier, c = n * (it.chargesPerUse || 0);
+        if (c > 0) { st.stock[pl] = (st.stock[pl] || 0) + c; (out.stock || (out.stock = {}))[pl] = ((out.stock && out.stock[pl]) || 0) + c; }
+        continue;
+      }
       if (!questPools) questPools = poolOfItems(ctx);
       // movement potions and Jars of Sweat have their own pools (the Fortress potion tracks draw on them)
       const pl = R.MOVEMENT_POTION_LOOKUP[itemId] ? potionPool(itemId) : itemId === 'jar_of_sweat' ? JAR_POOL : questPools[itemId];
