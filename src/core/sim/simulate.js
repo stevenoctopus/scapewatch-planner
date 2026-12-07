@@ -7,20 +7,25 @@
 //  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills), its goal
 //    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, but its lucky tasks
 //    still pay Luck XP; a goal above 500M is a blocking error);
-//  - an item's ownership reaching 0.5 (Λ = ln 2); for a missing-only group (D tools, a Fortress band: a hit gives an
-//    item you lack, drops.js) its next item's, at Λ_group = poissonMedian(j) for the j-th item it gives; an entry that
+//  - an item's ownership reaching 0.5 (Λ = ln 2; for a key the Thank You claims roll, with their jumps: crossAt); for a
+//    missing-only group (a Fortress band: a hit gives an item you lack, drops.js) its next item's, at Λ_group = poissonMedian(j) for the j-th item it gives; an entry that
 //    is certain once its track has time (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
 //  - a daily reset (every 24 h) while a daily item is owned;
 //  - a Thank You claim (every 12 h, rules R.THANKS_REWARD_*) whose Alms XP takes Alms past one of the thresholds above;
 //  - a lever phase or a detour coming due (policy).
 // A new log entry (pet, tool, rare, cape, Alms Path reward) adds 1 to the collector count and 10 × Luck level Luck XP
 // (rules.collectionLuckXp). The run ends when every goal is met (with the log required, every gated log entry too:
-// below). Only training actions roll pets and lucky tools:
-// XP lumps (log-entry Luck XP, the lucky stamp, donated gold, the Thank You reward) add XP but no chance ('unmodelled: …').
+// below). Every XP gain rolls the pets and lucky tools of its skill and of all skills (Ruling X; ruling K's "XP lumps
+// don't roll" now covers only lamps and quest rewards, which aren't modelled): track XP through dropRates (donated
+// gold through its almsPerGold), and the lumps (Thank You Alms XP, gold held at the start and donated, log-entry Luck
+// XP, the lucky stamp) as they land (roll). The Alms pets exist and donations and Thank You claims are Alms's only XP,
+// so they must roll. A claim adds perClaim / divisor to Λ of each Alms-rolled key, so those keys cross where crossAt
+// puts them (at a claim, or between two by the continuous rate); one only the claims roll waits on them.
 //
 // Goals: ctx.goals ({skill: targetXp}) when given (only those skills), else m.valuation.targetXp(s) for every skill.
 // Luck is met through Luck XP (lucky tasks, log entries, the daily lucky stamp); Alms through gold, donated as it is
-// earned (XP = gold × (1 + Alms XP bonus), as valuation.hoursToMax counts it).
+// earned (XP = gold × (1 + Alms XP bonus), as valuation.hoursToMax counts it). Gold is donated when Alms is a goal or
+// the log is required (the Alms pets need Alms XP; gold buys nothing else in the model), else kept.
 //
 // The collection log (ruling J): with the default goals (or ctx.log true) every log entry is required, so each log
 // section the model can't price (drops.js unpricedLogSections) is blocking and named in `excluded`. With the Fortress
@@ -29,7 +34,7 @@
 // way; a deeper run later in the game prices them.
 //
 // Priced log entries gate the finish (ruling U): with the log required, every entry the drop model prices and the
-// account lacks (drops.js pricedLogKeys: pets, shiny pets, lucky and D tools, monster and dungeon rares, Thief's
+// account lacks (drops.js pricedLogKeys: pets, shiny pets, lucky tools, monster and dungeon rares, Thief's
 // Gauntlets, the Fortress entries when it is priced) must be owned (≥ 0.5) too. Before the skill goals are met they
 // come on the way (and by policy farm detours). Once the goals are met the run doesn't idle: the auto-farm takes the
 // missing entries one at a time, each as a farm detour (id 'auto:<key>', timeline detail auto: true) on its best
@@ -41,6 +46,12 @@
 // (a Fortress one by its requirement, fortressUnreached), so the finish is null and partialFinishHours is the time
 // everything else priced (the skill goals and the other entries) was done. Raids are farm tracks like any other: a
 // dungeon rare is farmed on its delve track, a Fortress rare on fortify (both exclusive, as every farm detour).
+// A monster rare may be farmed on that monster's own fight, 'fight:<taskId>' (rates.fightTrack, Ruling Z: the most
+// kills per hour over its loadouts and toggles), built on demand for the farm and the auto-farm only (never the
+// split); one whose fight is unknown is named with the reason ('… no known track drops it (fight:<id>: needs Slay
+// 50)'). A Slay level too low is the search's to fix: its train detours propose the encounters' Slay requirements
+// (optimize.trainLevels), and the auto-farm then finds the fight. An Alms-rolled key no track drops (the Alms pets
+// with no gold donated) is waited for on the first known track while the claims roll it.
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
@@ -88,7 +99,7 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys } from './drops.js';
+import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys } from './drops.js';
 import { collectionLuckXp, R } from '../rules.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
@@ -96,7 +107,6 @@ const SKILL_CAPE_XP = 50e6, TRIM_XP = 100e6, TRIM_EXT_XP = 400e6;
 const ALL_SKILLS = 30; // docs/mechanics.md: the game has 30 skills; the max capes need every one
 const LN2 = Math.LN2;
 const EPS = 1e-9;
-const NOTE_LUMPS = 'unmodelled: pet/tool rolls from XP lumps';
 const NOTE_ALMS_PATH = 'unmodelled: Alms Path reward effects (lamps, crystals, chests)';
 
 const capCount = s => (EXT.has(s) ? 120 : 99);
@@ -135,6 +145,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the priced log entries the account lacks: each must be owned (≥ 0.5) before the run is done (ruling U)
   const gate = logRequired ? pricedLogKeys(m, st, fortressPriced) : [];
   let unreached = []; // the gated entries no known track dropped when everything else was done
+  // gold is donated as it is earned (Alms XP = gold × (1 + Alms XP bonus)) when Alms is a goal, or when the log is
+  // required (the Alms pets need Alms XP, and donated gold and Thank You claims are Alms's only XP); else it is kept
+  const donating = (goals.alms != null || logRequired) && !!st.skills.alms;
   // monster rares (Ruling Z): own key -> the monster that drops it. A farm detour on one (policy or auto-farm) may run
   // on that monster's own fight, the track 'fight:<taskId>' (rates.fightTrack), built on demand: it is offered to the
   // farm and the auto-farm next to the regular tracks, never to the split.
@@ -174,13 +187,31 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const dailyItems = () => ({ stamp: ownedPrefix('luckyStamps:'), seal: ownedPrefix('bountySeals:'), writ: ownedPrefix('mastersWrits:') });
 
   // --- XP and log entries ---
-  // an XP lump (no training action): XP up to the cap, no pet or tool roll (ruling K). Returns the XP gained.
+  // Every XP gain rolls the pets and lucky tools of its skill and of all skills (Ruling X: ruling K's "XP lumps don't
+  // roll" is narrowed to lamps and quest rewards, which the simulation doesn't model). Track XP rolls through
+  // dropRates; an XP lump (no track: Thank You Alms XP, donated gold held at the start, log-entry Luck XP, the lucky
+  // stamp) rolls here, as it lands: Λ += XP gained / divisor for each key (drops.xpChanceKeys).
+  const xpKeys = xpChanceKeys(m, Object.keys(st.skills));
+  const rollMemo = new Map();
+  const rollKeys = s => { let k = rollMemo.get(s); if (!k) rollMemo.set(s, k = [...(xpKeys.bySkill[s] || []), ...xpKeys.any]); return k; };
+  // Alms XP's keys and divisors: what a Thank You claim rolls (its crossings are worked out in closed form below)
+  const almsDiv = new Map(rollKeys('alms').map(e => [e.key, e.div]));
+  function roll(s, g) {
+    for (const e of rollKeys(s)) {
+      if (got.has(e.key)) continue;
+      lam[e.key] = (lam[e.key] || 0) + g / e.div;
+      st.own[e.key] = 1 - Math.exp(-lam[e.key]);
+    }
+  }
+  // the lumps of an advance are rolled after its track drops (simulate's advance), so the drops don't see them as owned
+  let pendRoll = null;
+  // an XP lump: XP up to the cap, rolled. Returns the XP gained.
   function gainLump(s, x) {
     if (!(x > 0) || !st.skills[s]) return 0;
     const g = Math.min(x, XP_CAP - st.skills[s].xp);
     if (!(g > 0)) return 0;
     st.skills[s].xp += g;
-    info(NOTE_LUMPS);
+    if (pendRoll) pendRoll[s] = (pendRoll[s] || 0) + g; else roll(s, g);
     return g;
   }
   function logEntry(kind, key) {
@@ -302,7 +333,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function plan(pre) {
     tracks = pre || rates();
     for (const t of Object.values(tracks)) if (!t.known && String(t.missing).startsWith('unmodelled:')) info(t.missing);
-    if (goals.alms != null) almsBonus = xpBonusAt(st, p, m, 'alms');
+    if (donating) almsBonus = xpBonusAt(st, p, m, 'alms');
     items = dailyItems();
     infeasible.clear();
     // the tracks the time can go to: the farm's target's fight track too (Ruling Z)
@@ -348,10 +379,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
-    almsXpRate = goals.alms != null && st.skills.alms && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
-    if (almsXpRate > 0) { xpRate.alms = (xpRate.alms || 0) + almsXpRate; info(NOTE_LUMPS); }
-    // donated gold is an XP lump: it rolls no pet or tool (ruling K)
-    drops = dropRates(st, p, m, shares, active, { notes: dropNotes });
+    almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
+    if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
+    // donated gold is Alms XP, and rolls as any (Ruling X)
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: almsXpRate > 0 ? 1 + almsBonus : 0 });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);
@@ -362,16 +393,25 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // --- policy and dailies ---
   // the known track that drops `target` fastest (ties: the first id in sorted order), or null; a monster rare's own
   // fight track (Ruling Z) is a candidate too
+  // fight track (Ruling Z) is a candidate too. A key the Thank You claims roll (Alms XP's) that no track drops is
+  // waited for on the first known track (claimRolled).
   function farmTrack(tr, target) {
     tr = withFights(tr, [target]);
     let best = null, bestRate = 0;
+    const opt = { almsPerGold: almsPerGold() };
     for (const id of Object.keys(tr).sort()) {
       if (!tr[id].known) continue;
-      const hit = dropRates(st, p, m, { [id]: 1 }, tr).find(x => x.key === target || (x.group && x.keys.includes(target)));
+      const hit = dropRates(st, p, m, { [id]: 1 }, tr, opt).find(x => x.key === target || (x.group && x.keys.includes(target)));
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
+    if (!best && claimRolled(target)) best = Object.keys(tr).sort().find(id => tr[id].known) || null;
     return best;
   }
+  // Alms XP per gold earned at this state (dropRates' almsPerGold): donated gold, while Alms is under the cap
+  const almsPerGold = () => (donating && !capped.has('alms') ? 1 + xpBonusAt(st, p, m, 'alms') : 0);
+  // the Alms XP of one Thank You claim at this state (0 when Alms can't move), and whether the claims roll key k
+  const claimNow = () => (st.skills.alms && !capped.has('alms') ? claimXp(donating ? xpBonusAt(st, p, m, 'alms') : 0) : 0);
+  const claimRolled = k => almsDiv.has(k) && claimNow() > 0;
   // XP per hour in `skill` that track t gives (Alms: its gold, donated)
   const skillRate = (t, skill) => (skill === 'luck' ? (hasLuck ? t.luckXp : 0) : skill === 'alms' ? t.gold : t.xp && t.xp[skill]) || 0;
   // the known track with the most XP per hour in `skill` (ties: the first id in sorted order), or null
@@ -395,13 +435,21 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // regular tracks at this state, for plan to reuse) or null.
   function autoPick(left) {
     const base = rates(), tr = withFights(base, left), best = new Map();
-    const offer = (key, id, perHour, need) => {
-      const b = best.get(key);
-      if (!b || perHour > b.perHour) best.set(key, { id, perHour, hours: perHour === Infinity ? 0 : Math.max(0, need) / perHour });
+    // a key the claims roll: the hours to its crossing with the claims' jumps too (crossAt)
+    const L = claimNow();
+    const hoursTo = (key, perHour, need) => {
+      if (perHour === Infinity) return 0;
+      const div = L > 0 ? almsDiv.get(key) : 0;
+      return div ? crossAt(Math.max(0, need), perHour, L / div).d : Math.max(0, need) / perHour;
     };
+    const offer = (key, id, perHour, need) => {
+      const b = best.get(key), hours = hoursTo(key, perHour, need);
+      if (!b || hours < b.hours) best.set(key, { id, perHour, hours });
+    };
+    const opt = { almsPerGold: almsPerGold() };
     for (const id of Object.keys(tr).sort()) {
       if (!tr[id].known) continue;
-      for (const d of dropRates(st, p, m, { [id]: 1 }, tr)) {
+      for (const d of dropRates(st, p, m, { [id]: 1 }, tr, opt)) {
         if (!(d.perHour > 0)) continue;
         if (d.instant) offer(d.key, id, Infinity, 0);
         else if (d.group) {
@@ -411,6 +459,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         } else offer(d.key, id, d.perHour, LN2 - (lam[d.key] || 0));
       }
     }
+    // a key no track drops that the claims roll: waited for on the first known track
+    const first = Object.keys(tr).sort().find(id => tr[id].known);
+    if (L > 0 && first) for (const key of left) if (!best.has(key) && almsDiv.has(key)) best.set(key, { id: first, perHour: 0, hours: hoursTo(key, 0, LN2 - (lam[key] || 0)) });
     let pick = null;
     for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, tracks: base }; }
     return pick;
@@ -424,7 +475,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const s = d.target, entry = extra => push('detour', { id: d.id, kind: 'train', target: s, level: d.level, ...extra });
     if (!st.skills[s]) { block('train ' + s + ': not a skill on the account'); entry({ skipped: true }); return; }
     if (!Number.isInteger(d.level)) { block('train ' + s + ': level ' + d.level + ' is not a whole number'); entry({ skipped: true }); return; }
-    if (s === 'alms' && goals.alms == null) { block('train alms: Alms XP comes from donated gold, donated only when Alms is a goal'); entry({ skipped: true }); return; }
+    if (s === 'alms' && !donating) { block('train alms: Alms XP comes from donated gold, donated only when Alms is a goal or the log is required'); entry({ skipped: true }); return; }
     const tr = { id: d.id, target: s, level: d.level, track: null };
     if (trainDone(tr)) { entry({ skipped: true }); return; }
     const best = trainTrack(rates(), s);
@@ -478,7 +529,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let thanksIdx = 0;
   const eachClaim = !!opts.thanksEachClaim;
   // the Alms XP one claim gives at Alms XP bonus b (no cap; the cap is a threshold)
-  const almsDonating = () => goals.alms != null && !!st.skills.alms;
+  const almsDonating = () => donating;
   const claimXp = b => R.THANKS_REWARD_ALMS_XP + (almsDonating() ? R.THANKS_REWARD_GOLD * (1 + b) : 0);
   // The first time (from now) at which Alms XP gained, r·τ + L·(claims in [0, τ]), reaches `need`, with claims at
   // c_1 = thanksAt(thanksIdx) − now, c_k = c_1 + (k − 1)·12. It is reached at τ iff for some k ≥ 0, τ ≥ c_k (c_0 = 0)
@@ -519,7 +570,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // --- start: donate the gold you hold when Alms is a goal ---
-  if (goals.alms != null && st.gold > 0 && st.skills.alms) {
+  if (donating && st.gold > 0) {
     const b = m.skilling.xpBonus(toPlayer(st, p), 'alms');
     push('donate', { gold: st.gold, xp: gainLump('alms', st.gold * (1 + b)) });
     st.gold = 0;
@@ -578,11 +629,28 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (r > 0) consider(c.d, { s, T, claims: true, at: c.at });
       else claimsOnly = { d: c.d, h: { s, T, claims: true, at: c.at } };
     }
+    // The Thank You claims roll Alms XP's keys (Ruling X): perClaim / div more Λ at each claim, so such a key's
+    // crossing is crossAt's (hit.rolled: its Λ is settled once the claims are rolled, after the drops)
+    const dropKeys = new Set();
     for (const d of drops) {
       if (!(d.perHour > 0)) continue;
       if (d.instant) consider(0, { key: d.key });
       else if (d.group) { const g = groupOf(d); if (nextOf(g)) consider((poissonMedian(g.n + 1) - g.lam) / d.perHour, { key: d.key }); }
-      else if (!(st.own[d.key] >= 0.5)) consider((LN2 - (lam[d.key] || 0)) / d.perHour, { key: d.key });
+      else if (!(st.own[d.key] >= 0.5)) {
+        dropKeys.add(d.key);
+        const div = perClaim > 0 ? almsDiv.get(d.key) : 0;
+        if (!div) consider((LN2 - (lam[d.key] || 0)) / d.perHour, { key: d.key });
+        else { const c = crossAt(LN2 - (lam[d.key] || 0), d.perHour, perClaim / div); consider(c.d, { key: d.key, rolled: true, at: c.at }); }
+      }
+    }
+    // a key the claims alone roll (the Alms pets with no gold donated): the earliest, an event as the claims alone are
+    let claimKey = null;
+    if (perClaim > 0) {
+      for (const [k, div] of almsDiv) {
+        if (got.has(k) || dropKeys.has(k)) continue;
+        const c = crossAt(LN2 - (lam[k] || 0), 0, perClaim / div);
+        if (!claimKey || c.d < claimKey.d) claimKey = { d: c.d, h: { key: k, rolled: true, at: c.at } };
+      }
     }
     const dailyEvent = items.stamp || items.seal || items.writ;
     if (dailyEvent) consider(nextDay - st.t, { day: true });
@@ -591,9 +659,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // Thank You claims that move Alms: an event while anything else moves; alone, only while Alms is the one open goal
     // (then it is all that still moves; with another goal stuck the finish is null)
     const almsAlone = goals.alms != null && almsMoves && Object.keys(goals).every(s => s === 'alms' ? !goalDone.has(s) : goalDone.has(s));
-    if (claimsOnly && (dt < Infinity || almsAlone)) consider(claimsOnly.d, claimsOnly.h);
+    // a farm waiting on the claims (a key only they roll): they are what moves
+    const waiting = !!farm && almsMoves && almsDiv.has(farm.target);
+    if (claimsOnly && (dt < Infinity || almsAlone || waiting)) consider(claimsOnly.d, claimsOnly.h);
+    if (claimKey && (dt < Infinity || almsAlone || waiting)) consider(claimKey.d, claimKey.h);
     // the reference: every claim its own event
-    if (eachClaim && (dt < Infinity || almsAlone)) consider(thanksAt(thanksIdx) - st.t, { thanks: true, at: thanksAt(thanksIdx) });
+    if (eachClaim && (dt < Infinity || almsAlone || waiting)) consider(thanksAt(thanksIdx) - st.t, { thanks: true, at: thanksAt(thanksIdx) });
     if (dt === Infinity) {
       for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);
       if (blocking.every(b => excluded.includes(b))) block('stuck: no track makes progress on ' + Object.keys(goals).filter(s => !goalDone.has(s)).join(', '));
@@ -607,14 +678,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (!dailyEvent && nextDay <= t1 + EPS) nextDay += 24 * Math.floor((t1 + EPS - nextDay) / 24 + 1);
     st.t = t1;
     for (const s of skills) if (xpRate[s] > 0) st.skills[s].xp = Math.min(XP_CAP, st.skills[s].xp + xpRate[s] * dt);
-    // the claims due by t1 (their Alms XP is in the hit when they cross a threshold)
+    // the claims due by t1 (their Alms XP is in the hit when they cross a threshold); their rolls wait for the drops
+    pendRoll = {};
     if (thanksAt(thanksIdx) <= t1 + EPS) claimThanks(t1, bNow);
     if (hit.s && !hit.claims) st.skills[hit.s].xp = Math.max(st.skills[hit.s].xp, hit.T);
     // skills that reach a threshold at the same time as the hit one (the split often finishes goals together) land on
     // it, not a rounding error below it (goals are met within 1e-12; levels and capes then agree with them); so does
     // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
-    if (goals.alms == null) st.gold += goldRate * dt;
+    if (!donating) st.gold += goldRate * dt;
     for (const d of drops) {
       if (d.instant) {
         // certain once the track has time (dt is 0 while one is pending): owned now
@@ -630,9 +702,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
       if (st.own[d.key] >= 0.5) continue;
       lam[d.key] = (lam[d.key] || 0) + d.perHour * dt;
-      if (hit.key === d.key) lam[d.key] = Math.max(lam[d.key], LN2);
+      if (hit.key === d.key && !hit.rolled) lam[d.key] = Math.max(lam[d.key], LN2);
       st.own[d.key] = 1 - Math.exp(-lam[d.key]);
     }
+    // the claims' rolls; a crossing the claims take part in lands on ln 2 once they are in
+    const rolls = pendRoll;
+    pendRoll = null;
+    for (const s in rolls) roll(s, rolls[s]);
+    if (hit.rolled && !got.has(hit.key)) { lam[hit.key] = Math.max(lam[hit.key] || 0, LN2); st.own[hit.key] = 1 - Math.exp(-lam[hit.key]); }
     steps++;
     if (dailyEvent && nextDay <= st.t + EPS) { st.t = nextDay; daily(); st.t = t1; nextDay += 24; }
     settle();

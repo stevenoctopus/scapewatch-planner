@@ -232,7 +232,8 @@ export function fortressUnreached(m, st, t) {
  * perHour, log } for missing-only groups and { key, perHour: Infinity, instant: true, log } for entries certain at once]
  * Expected drops per hour of everything not yet owned (own < 0.5) under the time split `shares`. `log` marks a
  * collection-log entry. Only skills in st.skills and under the 500M cap count, as in simulate. opts.notes: an array
- * that collects what the model can't price (deduplicated).
+ * that collects what the model can't price (deduplicated). opts.almsPerGold: Alms XP per gold earned when the gold is
+ * donated (0 or absent: kept, no Alms XP).
  */
 export function dropRates(st, p, m, shares, tracks, opts = {}) {
   const notes = opts.notes || [];
@@ -248,7 +249,10 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
   };
 
   // XP per hour by skill under this split (Luck from lucky tasks included), skills under the cap only.
+  // The gold the tracks earn is Alms XP at opts.almsPerGold per gold when it is donated (simulate.js: 1 + the Alms XP
+  // bonus), and rolls as any Alms XP (Ruling X).
   const live = k => st.skills[k] && st.skills[k].xp < XP_CAP;
+  const apg = opts.almsPerGold > 0 ? opts.almsPerGold : 0;
   const xp = {};
   let total = 0;
   for (const id in shares) {
@@ -256,6 +260,7 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     if (!(s > 0) || !t || !t.known) continue;
     for (const k in t.xp) { const v = s * t.xp[k]; if (v > 0 && live(k)) { xp[k] = (xp[k] || 0) + v; total += v; } }
     if (t.luckXp > 0 && live('luck')) { xp.luck = (xp.luck || 0) + s * t.luckXp; total += s * t.luckXp; }
+    if (apg && t.gold > 0 && live('alms')) { const v = s * t.gold * apg; xp.alms = (xp.alms || 0) + v; total += v; }
   }
 
   const keys = xpChanceKeys(m, Object.keys(st.skills));

@@ -145,18 +145,67 @@ test('a policy farm detour in progress wins over the auto-farm, which resumes af
 });
 
 test('a priced entry no known track drops: blocking with the reason, finishHours null, partialFinishHours set', () => {
-  // Alms gains XP only from donated gold (an XP lump, ruling K) and Thank You claims: nothing rolls its pets
-  const p = player({ brew: { xp: X(5) }, alms: { xp: 0 } }, ['pet:alms', 'shiny:alms']);
+  // Cook has no activity data here, so no track trains it and nothing rolls its pets
+  const p = player({ brew: { xp: X(5) }, cook: { xp: X(5) } });
   const goals = { brew: X(30) };
   const T = simulate(m, p, empty, { ...ctx0, goals }).finishHours;
   const r = simulate(m, p, empty, { ...ctx0, goals, log: true });
   assert.equal(r.finishHours, null);
-  for (const k of ['pet:alms', 'shiny:alms']) {
+  for (const k of ['pet:cook', 'shiny:cook']) {
     const n = 'log ' + k + ': no known track drops it';
     assert.ok(r.blocking.includes(n) && r.excluded.includes(n), JSON.stringify(r.blocking));
   }
   assert.equal(r.partialFinishHours, T);
   assert.equal(autoStarts(r).length, 0);
+});
+
+// Task 7d (Ruling X): donated gold and the Thank You claims are Alms's only XP, and they roll the Alms pet (÷ 10M,
+// shiny ÷ 50M) and the all-skills pets like any XP gain. With the log required, gold is donated (the Alms pets need
+// it) even when Alms is not a goal.
+const plunderAd = { plunder: acts('plunder', 'gathering') };
+const mG = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: plunderAd });
+const ctxG = { ad: plunderAd, levers: {}, measured: { goldPerAction: { 'plunder:0': 50 } } };
+const almsPlayer = missing => {
+  const pl = player({ plunder: { xp: X(5) }, alms: { xp: X(3) } }, [], {});
+  pl.pets = { ...pl.pets, plunder: { normal: 1, shiny: 1 } };
+  for (const k of missing) { const [kind, s] = k.split(':'); pl.pets[s] = { ...pl.pets[s], [kind === 'pet' ? 'normal' : 'shiny']: 0 }; }
+  return pl;
+};
+test('the Alms pet crosses when the Alms XP gained (donations and Thank You claims) reaches ln 2 × 10M', () => {
+  const p = almsPlayer(['pet:alms']);
+  const r = simulate(mG, p, empty, { ...ctxG, goals: { alms: 5e7 }, log: true });
+  const own = ownAt(r, 'pet:alms');
+  assert.ok(own > 0, JSON.stringify(r.blocking));
+  // the same run with the goal at exactly ln 2 × 10M Alms XP gained: it meets that goal at the pet's time
+  const ref = simulate(mG, p, empty, { ...ctxG, goals: { alms: X(3) + LN2 * 1e7 } });
+  assert.ok(rel(own, ref.finishHours) < 1e-9, own + ' vs ' + ref.finishHours);
+  // the claims rolled too: some donated XP came from them before the pet
+  assert.ok(r.timeline.some(e => e.kind === 'thanks' && e.t <= own && e.detail.donatedXp > 0));
+});
+
+test('with no gold track the Alms pet comes from Thank You claims alone: the closed form matches every claim as an event', () => {
+  // Brew earns no gold: the claims (1,000 flat Alms XP + 1,000 gold donated) are the Alms pet's only rolls
+  const p = player({ brew: { xp: X(5) }, alms: { xp: X(3) } }, ['pet:alms']);
+  const c = { ...ctx0, goals: { brew: X(30) }, log: true };
+  const r = simulate(m, p, empty, c);
+  const ref = simulate(m, p, empty, c, { thanksEachClaim: true });
+  const own = ownAt(r, 'pet:alms');
+  assert.ok(own > 0 && Math.abs(own - ownAt(ref, 'pet:alms')) < 1e-9, own + ' vs ' + ownAt(ref, 'pet:alms'));
+  assert.equal(r.partialFinishHours, own);
+  // it lands on a claim (every 12 h from the first at 12 h)
+  assert.ok(Math.abs(own / 12 - Math.round(own / 12)) < 1e-9, own);
+  // the auto-farm waits for it (no track drops it faster: every track ties at 0)
+  assert.deepEqual(autoStarts(r).map(e => e.detail.target), ['pet:alms']);
+});
+
+test('Luck XP lumps roll too (ruling X narrows ruling K to lamps and quest rewards): the Luck pet at ln 2 × 10M Luck XP, lucky stamps included', () => {
+  const p = player({ brew: { xp: X(20) }, luck: { xp: X(10) } }, ['pet:luck'], { unlocks: { luckyStamps: { lucky_stamp: true } } });
+  const r = simulate(m, p, empty, { ...ctx0, goals: { luck: 5e7 }, log: true });
+  const own = ownAt(r, 'pet:luck');
+  assert.ok(own > 48, own);
+  assert.ok(r.timeline.some(e => e.kind === 'daily' && e.t < own && e.detail.luckyStamp && e.detail.luckyStamp.luckXp > 0));
+  const ref = simulate(m, p, empty, { ...ctx0, goals: { luck: X(10) + LN2 * 1e7 } });
+  assert.ok(rel(own, ref.finishHours) < 1e-9, own + ' vs ' + ref.finishHours);
 });
 
 test('an entry owned at the start never gates', () => {

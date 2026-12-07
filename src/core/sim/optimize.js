@@ -334,7 +334,7 @@ function init(m, p, ctx = {}, opts = {}) {
   const keys = new Set();
   for (const id of Object.keys(tracks)) {
     if (!tracks[id].known) continue;
-    // a missing-only group (D tools, a Fortress band) offers each of its items
+    // a missing-only group (a Fortress band) offers each of its items
     for (const d of dropRates(st, p, m, { [id]: 1 }, tracks)) if (d.perHour > 0) for (const k of d.group ? d.keys : [d.key]) keys.add(k);
   }
   // monster rares on their own monster's fight (Ruling Z: a farm detour on one may fight that monster, simulate.js)

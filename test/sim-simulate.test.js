@@ -294,15 +294,18 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
   assert.ok(r2.finishHours > 0 && r2.partialFinishHours === r2.finishHours);
 });
 
-test('ruling K: XP lumps roll no pet or tool (donated gold)', () => {
-  // 8M gold donated at t=0 is 8M+ Alms XP: as rolls it would be Λ > ln 2 for the Alms pet
+test('ruling X: donated gold is Alms XP and rolls the Alms pet like any XP gain', () => {
+  // 8M gold donated at t=0 is 8M+ Alms XP: Λ = XP / 10M > ln 2 for the Alms pet, so it is owned at once
   const p = { ...player({ alms: { xp: 0 } }), gold: 8e6 };
   const r = simulate(m, p, empty, { ...ctx0, goals: { alms: 1e6 } });
   const don = r.timeline.find(e => e.kind === 'donate');
   assert.ok(don && don.detail.xp >= 8e6);
   assert.equal(r.finishHours, 0);
-  assert.ok(!r.timeline.some(e => e.kind === 'own' && e.detail.key.startsWith('pet:')), 'no pet from a lump');
-  assert.ok(r.unknown.includes('unmodelled: pet/tool rolls from XP lumps'));
+  const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:alms');
+  assert.ok(own && own.t === 0, 'the pet from the donation');
+  // the shiny (÷ 50M) and the all-skills pets (÷ 100M) roll too, but stay under 0.5
+  assert.ok(!r.timeline.some(e => e.kind === 'own' && /^(shiny:alms|pet:allSkills|shiny:allSkills)$/.test(e.detail.key)));
+  assert.ok(!r.unknown.some(u => /XP lumps/.test(u)), JSON.stringify(r.unknown));
   assert.ok(r.unknown.includes('unmodelled: Alms Path reward effects (lamps, crystals, chests)'));
 });
 
@@ -416,7 +419,7 @@ test('a train detour that cannot run blocks with a note, as a farm detour does',
     [{ target: 'nope', level: 10 }, 'train nope: not a skill on the account'],
     [{ target: 'brew', level: 10 }, 'train brew: no known track trains it'], // brew has no activity data here
     [{ target: 'vigor', level: 10.5 }, 'train vigor: level 10.5 is not a whole number'],
-    [{ target: 'alms', level: 10 }, 'train alms: Alms XP comes from donated gold, donated only when Alms is a goal'],
+    [{ target: 'alms', level: 10 }, 'train alms: Alms XP comes from donated gold, donated only when Alms is a goal or the log is required'],
   ];
   for (const [d, note] of cases) {
     const r = simulate(mV, pB, { detours: [{ id: 'd', kind: 'train', at: 0, ...d }], levers: [] }, ctxV);
@@ -460,8 +463,8 @@ test('Thank You reward: every 12 h, 1,000 Alms XP (flat), 1,000 gold kept when A
   assert.equal(r.gold, 1000 * n);
   assert.ok(thanks.every(e => !('donatedXp' in e.detail)), JSON.stringify(thanks.slice(0, 3)));
   assert.ok(r.timeline.some(e => e.kind === 'level' && e.detail.skill === 'alms' && e.t === 12));
-  // Alms XP from the reward is a lump: no pet roll
-  assert.ok(r.unknown.includes('unmodelled: pet/tool rolls from XP lumps'));
+  // Alms XP from the reward rolls the pets (ruling X): no 'lumps' note
+  assert.ok(!r.unknown.some(u => /XP lumps/.test(u)), JSON.stringify(r.unknown));
   // a capped Alms gains nothing; the gold still comes (and nothing ties a claim to an event then)
   const capped = simulate(m, player({ brew: { xp: X(5) }, alms: { xp: 500e6 } }), empty, { ...ctx0, goals: { brew: X(70) } });
   const tc = thanksOf(capped), nc = Math.floor(capped.finishHours / 12);
