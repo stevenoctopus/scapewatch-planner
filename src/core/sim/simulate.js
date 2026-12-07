@@ -298,7 +298,7 @@
 // blocks too).
 
 import { initState, toPlayer, totalLevel } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
@@ -309,6 +309,7 @@ import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool
 import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
+import { potionKind } from './potions.js';
 import { walkPotionTrack, walkPotionId } from './walking.js';
 import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
@@ -2218,8 +2219,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         continue;
       }
       if (!questPools) questPools = poolOfItems(ctx);
-      // movement potions and Jars of Sweat have their own pools (the Fortress potion tracks draw on them)
-      const pl = R.MOVEMENT_POTION_LOOKUP[itemId] ? potionPool(itemId) : itemId === 'jar_of_sweat' ? JAR_POOL : questPools[itemId];
+      // potions and Jars of Sweat have their own pools (rates.potionPoolOf: a spirit potion its Brew tier's product
+      // pool; the walk, Fortress and fight potion tracks draw on them)
+      const pl = potionKind(itemId) ? potionPoolOf(itemId, ctx) : itemId === 'jar_of_sweat' ? JAR_POOL : questPools[itemId];
       if (pl && n > 0) { st.stock[pl] = (st.stock[pl] || 0) + n; (out.stock || (out.stock = {}))[pl] = ((out.stock && out.stock[pl]) || 0) + n; continue; }
       out.left.push(itemId);
     }

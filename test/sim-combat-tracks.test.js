@@ -48,7 +48,7 @@ test('six combat tracks, one per style family and XP toggle, each paying its cho
       // loadout and toggle, the highest total XP per hour
       let best = null;
       for (const e of m.encounters) {
-        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg });
+        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg, potions: {} }); // the plain track drinks nothing
         if (!f || !f.safe) continue;
         const score = Object.values(f.xpPerKill).reduce((a, v) => a + v, 0) * f.killsPerHour;
         if (!best || score > best.score) best = { f, score, id: e.taskId };
@@ -94,7 +94,7 @@ test("fight:<taskId>: the monster's fight with the most kills per hour, from any
   for (const tg of ['accuracy', 'strength']) assert.equal(r['combat:magic:' + tg].src.taskId, 'big_slime');
   const t = fightTrack(st, p, m, ctx, A);
   assert.equal(t.known, true);
-  const opts = m.combat.fightOptions(pp, A);
+  const opts = m.combat.fightOptions(pp, A, undefined, {}); // no potion: farm detours fight plain
   const most = Math.max(...opts.map(f => f.killsPerHour));
   assert.equal(t.src.kind, 'fight');
   assert.equal(t.src.taskId, A);

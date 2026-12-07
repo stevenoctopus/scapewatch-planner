@@ -575,11 +575,11 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
    * Every safe fight against this monster: one per combat loadout (melee_/range_/magic_ with a mainhand; else the
    * equipped one) and XP toggle ('strength', then 'accuracy'), in that order, each with its score = Σ XP per kill ×
    * weightOf(skill) (1 without weightOf) × kills per hour. A ranged/magic fight without ammo for a whole task (~60
-   * kills) is judged as the game fights once the ammo runs out.
+   * kills) is judged as the game fights once the ammo runs out. potions: as fightSetup's.
    */
-  function fightOptions(p, taskId, weightOf) {
+  function fightOptions(p, taskId, weightOf, potions) {
     const out = [], share = shareOf(p), xpShare = xpShareOf(p);
-    for (const id of loadoutIds(p)) for (const f of fightSetup(p, id).options(taskId, share, xpShare, weightOf)) out.push(f);
+    for (const id of loadoutIds(p)) for (const f of fightSetup(p, id, potions).options(taskId, share, xpShare, weightOf)) out.push(f);
     return out;
   }
   function bestFightRaw(p, taskId, weightOf) {
