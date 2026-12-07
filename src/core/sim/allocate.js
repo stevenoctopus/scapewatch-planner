@@ -128,6 +128,25 @@
 // checking. `poolPrices` is the older reading of the pool and
 // row columns alone (rows under their 'r:' keys), kept for its callers; `prices.pool` has the same values.
 //
+// Round-off and the ratio test (Task SB): the pivots are floating point, so a tableau entry that is exactly 0 carries
+// round-off, and the ratio test reads an entry as positive when it is above 1e-12 (pivTol). Round-off above that in a
+// row whose right-hand side is 0 wins the ratio test at ratio 0, and a pivot on it divides the row by noise: the basis
+// it leaves is singular ('singular basis'), or the solve runs on to a point that is not the optimum, or to a ray that
+// is not one. Such rows are the rule, not the exception, when tracks come in variants that draw on a stock-only pool
+// in proportion to what they gain (a ':tpK' track is its base track × f with (f − 1) · k charges per hour, the same k
+// for a tier): the pool's price at which a variant and its base are worth the same is 1 / k for every pair at once,
+// so every pair's dual rows tie there, each tie leaves a row at right-hand side 0 with exact zeros in it, and a small
+// pivot or a column scaled up (a pool only columns draw on) multiplies their round-off past 1e-12. So a pivot element
+// below DOUBT (1e-7) of its column's largest entry is never taken from a tableau that has been pivoted: the tableau
+// is first rebuilt from the scaled rates and the current basis (refactor: B⁻¹ [A I] and B⁻¹ b by one elimination),
+// the reduced costs are recomputed, and the iteration is made again on it. Exact: the rebuilt tableau is the same
+// mathematical tableau of the same basis (in exact arithmetic it is equal to the pivoted one entry for entry), so
+// the rule changes no pivot the exact method would make and adds none; DOUBT decides only when the arithmetic is
+// redone, never what the answer is, and any value of it gives the same perturbed optimum. What it buys is that the
+// 1e-12 reading is made on entries one elimination from the data (round-off near 1e-15) wherever it can matter: a
+// pivot element born of round-off is small against its column, so it is doubted, and after the rebuild it reads as
+// the 0 it is. A warm basis's tableau counts as pivoted until it is rebuilt (cleanAt).
+//
 // Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
 // so a skill reaching its goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and
 // cannot change the optimum (its coefficients are ≥ 0). A pool's right-hand side −stock is kept as it is (its
@@ -141,8 +160,9 @@
 // instead (unbounded).
 
 const MAX_PIVOTS = 10000;
-/** Counters for benchmarks (never read by the solver): solves, cold starts and pivots since the last reset. */
-export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0 };
+/** Counters for benchmarks (never read by the solver): solves, cold starts, pivots and tableau rebuilds since the last reset. */
+export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0 };
+const DOUBT = 1e-7; // a pivot element below this, of its column's largest entry, is re-derived first (header: round-off)
 const REFRESH_PIVOTS = 2000; // a reused tableau is rebuilt after this many pivots, to shed round-off
 
 class Basis {
@@ -156,6 +176,7 @@ class Basis {
     this.basic = new Int32Array(n);
     this.rc = new Float64Array(this.W);
     this.pivots = 0;
+    this.cleanAt = 0; // this.pivots when the tableau was last built from the rates (cold start or refactor)
     this.hint = null; // keys of the columns basic at the last optimum (solveLP)
     this.hintAt = -1; // this.pivots when `hint` was last written (the basis has not moved since: the hint stands)
     this.struct = null; // the presolved programme's structure the tableau was built from (presolve), or null
@@ -490,6 +511,7 @@ function solveLP(lp, warm, pre) {
       S.rhs[i] = i < n ? 1 : 0;
     }
     S.pivots = 0;
+    S.cleanAt = 0;
     S.hintAt = -1;
   }
   // the structure the tableau's rows were built from (here, or the same rows on an earlier call)
@@ -498,17 +520,20 @@ function solveLP(lp, warm, pre) {
 
   // Reduced costs for this objective: rc_j = c_j − Σ_i c_basic(i) · T[i][j]; c is 0 on slacks and pools.
   let cmax = 0;
-  for (let j = 0; j < W; j++) rc[j] = j < m ? obj[j] : 0;
-  for (let j = 0; j < m; j++) if (rc[j] > cmax) cmax = rc[j];
+  for (let j = 0; j < m; j++) if (obj[j] > cmax) cmax = obj[j];
   const cB = new Float64Array(N);
-  for (let i = 0; i < N; i++) cB[i] = basic[i] < m ? rc[basic[i]] : 0;
-  for (let i = 0; i < N; i++) {
-    const c = cB[i];
-    if (c === 0) continue;
-    const row = i * W;
-    for (let j = 0; j < W; j++) rc[j] -= c * T[row + j];
-  }
-  for (let i = 0; i < N; i++) rc[basic[i]] = 0;
+  const price = () => {
+    for (let j = 0; j < W; j++) rc[j] = j < m ? obj[j] : 0;
+    for (let i = 0; i < N; i++) cB[i] = basic[i] < m ? rc[basic[i]] : 0;
+    for (let i = 0; i < N; i++) {
+      const c = cB[i];
+      if (c === 0) continue;
+      const row = i * W;
+      for (let j = 0; j < W; j++) rc[j] -= c * T[row + j];
+    }
+    for (let i = 0; i < N; i++) rc[basic[i]] = 0;
+  };
+  price();
 
   const eps = 1e-12 * cmax;
   const pivTol = 1e-12;
@@ -527,8 +552,12 @@ function solveLP(lp, warm, pre) {
     if (e < 0) { let bv = eps; for (let j = 0; j < W; j++) if (rc[j] > bv) { bv = rc[j]; e = j; } }
     if (e < 0) break;
     // Ratio test on rhs; among the tied rows, lexicographically on the perturbation columns (slack 0, 1, …).
-    let minRatio = Infinity;
-    for (let i = 0; i < N; i++) { const v = T[i * W + e]; if (v > pivTol) { const r = rhs[i] / v; if (r < minRatio) minRatio = r; } }
+    let minRatio = Infinity, colMax = 0;
+    for (let i = 0; i < N; i++) {
+      const v = T[i * W + e];
+      if (v > pivTol) { const r = rhs[i] / v; if (r < minRatio) minRatio = r; }
+      if (v > colMax) colMax = v; else if (-v > colMax) colMax = -v;
+    }
     if (minRatio === Infinity) return unbounded(S, reqs, m, N, W, e, pivTol);
     const tieTol = 1e-12 * Math.max(1, minRatio);
     tied.length = 0;
@@ -536,6 +565,14 @@ function solveLP(lp, warm, pre) {
     const l = tied.length > 1 ? lexMin(T, W, m, N, n, e, tied) : tied[0];
     // Pivot on (l, e).
     const pr = l * W, p = T[pr + e];
+    // A doubtful pivot element on a pivoted tableau: rebuild the tableau from the rates and make the iteration again
+    // (header: round-off and the ratio test). On a tableau just built the element is taken as it reads.
+    if (p < DOUBT * colMax && S.cleanAt !== S.pivots) {
+      if (!refactor(S, N, m, n)) return fail('singular basis (numerical trouble)');
+      allocateStats.refactors++;
+      price();
+      continue;
+    }
     for (let j = 0; j < W; j++) T[pr + j] /= p;
     rhs[l] /= p;
     T[pr + e] = 1;
@@ -863,6 +900,51 @@ function lexMin(T, W, m, N, n, e, tied) {
     k = w;
   }
   return tied[0];
+}
+
+// The tableau of the basis S.basic rebuilt from the scaled rates S.A: row i is (B⁻¹ [A I])_i and its right-hand side
+// (B⁻¹ b)_i, with B's column i the column of row i's basic variable (A's column, or the slack's unit vector) and b = 1
+// on a track row, 0 on an aux row. B⁻¹ by Gauss-Jordan with partial pivoting. The same tableau the pivots carry, less
+// their accumulated round-off. Returns false when B is singular.
+function refactor(S, N, m, n) {
+  const W = m + N, A = S.A, T = S.T, rhs = S.rhs, basic = S.basic, N2 = 2 * N;
+  const M = new Float64Array(N * N2);
+  for (let i = 0; i < N; i++) {
+    const b = basic[i];
+    if (b < m) for (let r = 0; r < N; r++) M[r * N2 + i] = A[r * m + b]; else M[(b - m) * N2 + i] = 1;
+    M[i * N2 + N + i] = 1;
+  }
+  for (let c = 0; c < N; c++) {
+    let pr = -1, pv = 0;
+    for (let r = c; r < N; r++) { const v = Math.abs(M[r * N2 + c]); if (v > pv) { pv = v; pr = r; } }
+    if (!(pv > 0)) return false;
+    if (pr !== c) for (let j = 0; j < N2; j++) { const t = M[c * N2 + j]; M[c * N2 + j] = M[pr * N2 + j]; M[pr * N2 + j] = t; }
+    const d = M[c * N2 + c];
+    for (let j = c; j < N2; j++) M[c * N2 + j] /= d;
+    for (let r = 0; r < N; r++) {
+      if (r === c) continue;
+      const f = M[r * N2 + c];
+      if (f === 0) continue;
+      for (let j = c; j < N2; j++) M[r * N2 + j] -= f * M[c * N2 + j];
+    }
+  }
+  for (let i = 0; i < N; i++) {
+    const row = i * W, inv = i * N2 + N;
+    let b = 0;
+    for (let k = 0; k < m; k++) T[row + k] = 0;
+    for (let r = 0; r < N; r++) {
+      const v = M[inv + r];
+      T[row + m + r] = v;
+      if (v === 0) continue;
+      if (r < n) b += v;
+      const ar = r * m;
+      for (let k = 0; k < m; k++) T[row + k] += v * A[ar + k];
+    }
+    rhs[i] = b > 0 ? b : 0;
+  }
+  for (let i = 0; i < N; i++) { const b = basic[i]; for (let r = 0; r < N; r++) T[r * W + b] = r === i ? 1 : 0; }
+  S.cleanAt = S.pivots;
+  return true;
 }
 
 // Solves the q×p system M x = v (row-major M, q ≥ p rows; the first p equations after pivoting determine x) by
