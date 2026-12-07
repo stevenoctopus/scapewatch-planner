@@ -312,7 +312,7 @@ import { questStateOf, questMissing, questSegments, questRewards, questKey, unlo
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
 import { sharedCost, SKILL_CREDITS, SKILL_POOL_NOTE } from './credits.js';
-import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, TELEPORT_TIER_NOTE, QUEUE_ORDER_NOTE, WALK_NOTES } from './walking.js';
+import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, TELEPORT_TIER_NOTE, QUEUE_ORDER_NOTE, NODE_GROUP_NOTE, nodeGroups, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
@@ -1111,7 +1111,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const slay = lv.slay || 1;
     const encs = new Map((m.encounters || []).map(e => [e.taskId, e]));
     const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W, canFight: id => { const e = encs.get(id); return !!e && (e.slayRequired || 0) <= slay; } });
-    const typeOf = {}, rowsPerHour = {}, combat = new Set(), discovery = {};
+    const typeOf = {}, rowsPerHour = {}, combat = new Set(), discovery = {}, groupMass = {};
     // the daily tools, once their quest unlocks are owned (taskQueue dailyCols): the Master's Writ writes any skilling
     // task at quantity lever LEVER_MAX (WRIT_NOTE), r = its size ÷ the track's own task size; the Bounty Seal doubles one
     const hasWrit = owns('mastersWrits:masters_writ'), seal = owns('bountySeals:bounty_seal');
@@ -1121,7 +1121,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const src = tracks[id] && tracks[id].known && tracks[id].src;
       if (!src) continue;
       if (src.kind === 'skill' && src.activityId && src.tasksPerHour > 0) {
-        typeOf[id] = 'act:' + src.skill + ':' + src.activityId; rowsPerHour[id] = src.tasksPerHour;
+        typeOf[id] = 'act:' + src.skill + ':' + src.activityId + (src.nodeGroup ? '#' + src.nodeGroup.key : ''); rowsPerHour[id] = src.tasksPerHour;
+        if (src.nodeGroup) groupMass[typeOf[id]] = src.nodeGroup.mass;
         if (src.stampOf) stampOf[id] = src.stampOf;
         else if (hasWrit && src.taskSize > 0) {
           const big = gameTaskSize(src.skill, src.activityId, tot, { activities: { [src.skill]: { [src.activityId]: { quantity: QUEUE.LEVER_MAX } } } });
@@ -1131,8 +1132,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       else if (src.kind === 'fight' && src.taskId && src.slayTasksPerHour > 0) { typeOf[id] = 'mob:' + src.taskId; rowsPerHour[id] = src.slayTasksPerHour; combat.add(id); if (src.stampOf) stampOf[id] = src.stampOf; }
       if (typeOf[id] && src.discovery) discovery[id] = src.discovery.bonus;
     }
+    // an activity run as node groups (withTravel): its draw splits into one type per group, by the groups' node odds
+    let pd = sd.p;
+    for (const [ty, mass] of Object.entries(groupMass)) {
+      const base = ty.slice(0, ty.indexOf('#'));
+      if (pd === sd.p) pd = { ...sd.p };
+      if (sd.p[base] > 0) pd[ty] = sd.p[base] * mass;
+      delete pd[base];
+    }
     return {
-      typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
+      typeOf, rowsPerHour, p: pd, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
       writ: hasWrit ? { ratio } : null, seal, stampOf, discovery,
       creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
     };
@@ -1345,6 +1354,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let lastActive = null;
   function trackNodes(t) {
     if (!t || !t.src) return null;
+    if (t.src.nodeGroup) return t.src.nodeGroup.nodes;
     if (t.src.kind === 'skill') return t.src.activityId ? activityNodes(m, t.src.activityId, rctx.nodeLevers && rctx.nodeLevers[t.src.skill]) : null;
     if (t.src.kind === 'fight') return encounterNodes(m, t.src.taskId);
     return null;
@@ -1357,6 +1367,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // a forced drain (src.drain, not src.uses: no choice for the LP); the stretch ends when a pool runs out (the stock
   // event), and the next plan walks on the tiers left.
   const tourMemo = new Map();
+  // node groups per activity a pick tells apart (walking.nodeGroups; opts.nodeGroups overrides, 1 = picks blind to place)
+  const NODE_GROUPS = 2;
   function withTravel(act) {
     if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
     const prev = taskMixNodes(lastShares, lastActive, trackNodes);
@@ -1381,25 +1393,46 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // each tier's charges under the chosen order (the same policy, counting the walks that tier fires on)
     const byTier = [...held].map(k => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), px => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
     let out = null;
+    const K = opts.nodeGroups == null ? NODE_GROUPS : opts.nodeGroups;
+    // a node group's walk: [travel px, teleport delay s, bank px per trip, {tier: charges}] (the walk in, from ord.at)
+    const walkOf = ns => {
+      let px = 0, ch = 0, bank = 0;
+      const per = {};
+      for (const n of ns) {
+        const e = ord.at.get(n.id);
+        if (e) { px += n.p * e[0]; ch += n.p * e[1]; }
+        bank += n.p * 2 * (n.bankPx || 0);
+        for (const [k, o] of byTier) { const f = o.at.get(n.id); if (f && f[0] > 0) per[k] = (per[k] || 0) + n.p * f[0]; }
+      }
+      return { px, ch, bank, per };
+    };
     for (const id of Object.keys(nodesOf)) {
       const t = act[id], ns = nodesOf[id];
-      let px = 0, ch = 0;
-      for (const n of ns) { const e = ord.at.get(n.id); if (e) { px += n.p * e[0]; ch += n.p * e[1]; } }
-      const u = retravelTrack(t, px, v, ch * TELEPORT_DELAY_SEC);
-      if (!u) continue;
-      if (ch > 0) {
-        const drain = { ...(u.src.drain || {}) }, per = {};
-        for (const [k, o] of byTier) {
-          let c = 0;
-          for (const n of ns) { const e = o.at.get(n.id); if (e) c += n.p * e[0]; }
-          if (c > 0) { drain[teleportPool(k)] = (drain[teleportPool(k)] || 0) + c * tasksPerHourOf(u); per[k] = c; if (k === 1) info(TELEPORT_RANDOM_BANK_NOTE); }
+      const all = walkOf(ns), trips = (t.src.walk && t.src.walk.tripsPerTask) || 0;
+      // picks see the node's group (walking.nodeGroups): an activity with several nodes runs as one track per group
+      const split = t.src.kind === 'skill' && t.src.activityId && !t.src.nodeGroup && !t.src.stampOf && ns.length > 1 && K > 1;
+      const groups = split ? nodeGroups(ns, n => { const e = ord.at.get(n.id) || [0, 0]; return e[0] / v + e[1] * TELEPORT_DELAY_SEC + trips * 2 * (n.bankPx || 0) / v; }, K) : [null];
+      if (split) { (out || (out = { ...act })); delete out[id]; }
+      for (const g of groups) {
+        const w = g ? walkOf(g.nodes) : all;
+        const u = retravelTrack(t, w.px, v, w.ch * TELEPORT_DELAY_SEC, g ? w.bank - all.bank : 0);
+        if (!u) continue;
+        if (w.ch > 0) {
+          const drain = { ...(u.src.drain || {}) };
+          for (const k in w.per) { drain[teleportPool(k)] = (drain[teleportPool(k)] || 0) + w.per[k] * tasksPerHourOf(u); if (+k === 1) info(TELEPORT_RANDOM_BANK_NOTE); }
+          u.src.drain = drain;
+          u.src.teleport = { chargesPerTask: w.per };
+          info(TELEPORT_DELAY_NOTE); if (held.size > 1) info(TELEPORT_TIER_NOTE);
         }
-        u.src.drain = drain;
-        u.src.teleport = { chargesPerTask: per };
-        info(TELEPORT_DELAY_NOTE); if (held.size > 1) info(TELEPORT_TIER_NOTE);
+        u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
+        if (g) {
+          const ng = { key: g.key, mass: g.mass, nodes: g.nodes, of: id };
+          u.src.nodeGroup = ng;
+          if (u.src.stamp) u.src.stamp = { ...u.src.stamp, src: { ...u.src.stamp.src, nodeGroup: ng } };
+          if (groups.length > 1) info(NODE_GROUP_NOTE);
+        }
+        (out || (out = { ...act }))[g && groups.length > 1 ? id + ':at:' + g.key : id] = u;
       }
-      u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
-      (out || (out = { ...act }))[id] = u;
     }
     if (out) { info(QUEUE_ORDER_NOTE); info(WALK_NOTES.fightLoot); }
     return out || act;

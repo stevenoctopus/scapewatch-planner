@@ -275,20 +275,48 @@ export const tasksPerHourOf = t => (t && t.src ? (t.src.kind === 'skill' ? t.src
  * × k = T / (T + Δ), T the hours of a task now; the walk's Vigor XP is the new walk's; src.stamp (the same tasks, all
  * lucky) gets the same walk. null when t has no tasks per hour.
  */
-export function retravelTrack(t, travelPx, v, extraSec = 0) {
+export function retravelTrack(t, travelPx, v, extraSec = 0, bankTripDelta = 0) {
   const tph = tasksPerHourOf(t);
   if (!(tph > 0) || !(travelPx >= 0)) return null;
   const w0 = t.src.walk || { pxPerHour: 0, share: 0, tripsPerTask: 0, travelPx: 0, v };
   if (!(w0.v > 0)) return null;
-  const T = 1 / tph, dT = (travelPx - (w0.travelPx || 0)) / w0.v / 3600 + (extraSec - (w0.extraSec || 0)) / 3600, k = T / (T + dT);
+  // bankTripDelta: map units a bank trip walks more (or less) than the track's own mean over its nodes (a node group's)
+  const trips = w0.tripsPerTask || 0, dPx = travelPx - (w0.travelPx || 0) + trips * (bankTripDelta - (w0.bankTripDelta || 0));
+  const T = 1 / tph, dT = dPx / w0.v / 3600 + (extraSec - (w0.extraSec || 0)) / 3600, k = T / (T + dT);
   const out = scaleTrack(t, k), src = out.src;
-  const pxTask = w0.pxPerHour / tph - (w0.travelPx || 0) + travelPx, px = pxTask * tph * k;
+  const pxTask = w0.pxPerHour / tph + dPx, px = pxTask * tph * k;
   out.xp = { ...out.xp };
   const vig = (out.xp.vigor || 0) - walkVigorXp(w0.pxPerHour) * k + walkVigorXp(px);
   if (Math.abs(vig) > 1e-12) out.xp.vigor = vig; else delete out.xp.vigor;
-  src.walk = { ...w0, pxPerHour: px, share: (pxTask / w0.v / 3600) / (T + dT), travelPx, extraSec };
-  if (t.src.stamp) { const s2 = retravelTrack(t.src.stamp, travelPx, v, extraSec); if (s2) src.stamp = s2; }
+  src.walk = { ...w0, pxPerHour: px, share: (pxTask / w0.v / 3600) / (T + dT), travelPx, extraSec, bankTripDelta };
+  if (t.src.stamp) { const s2 = retravelTrack(t.src.stamp, travelPx, v, extraSec, bankTripDelta); if (s2) src.stamp = s2; }
   return out;
+}
+
+// Picks that see the node (Steven, 7 Dec: "picking tasks by value and distance"): the game shows each option's place,
+// so a row's pick can turn down a far one. An activity's nodes are split into groups by the time a task there takes
+// in walking (the walk in from the queue order and its bank trips), each group a draw type of its own (its mass: the
+// node odds' sum) with its own walk, so the queue's LP prices near and far options apart. Telling only the groups
+// apart, not every node, is a restriction of the picks (a sound inner set: every plan can be played); NODE_GROUP_NOTE.
+export const NODE_GROUP_NOTE = 'unmodelled: a pick tells an activity\'s nodes apart only by group (near / far by walk time), not node by node';
+/**
+ * Split nodes [{ id, p, bankPx }] into at most K groups of about equal mass by cost(node) (ascending) →
+ * [{ key: 'g<j>', mass, nodes (p renormalised within the group) }]; one group when K ≤ 1 or a single node.
+ */
+export function nodeGroups(ns, cost, K) {
+  if (!(K > 1) || ns.length < 2) return [{ key: 'g0', mass: 1, nodes: ns.map(n => ({ ...n })) }];
+  const xs = ns.map(n => ({ n, c: cost(n) })).sort((a, b) => a.c - b.c || (a.n.id < b.n.id ? -1 : 1));
+  const tot = xs.reduce((z, x) => z + x.n.p, 0), groups = [];
+  let cum = 0;
+  for (const x of xs) {
+    const j = Math.min(K - 1, Math.floor(((cum + x.n.p / 2) / tot) * K));
+    cum += x.n.p;
+    (groups[j] || (groups[j] = [])).push(x.n);
+  }
+  return groups.filter(Boolean).map((g, j) => {
+    const mass = g.reduce((z, n) => z + n.p, 0);
+    return { key: 'g' + j, mass: mass / tot, nodes: g.map(n => ({ ...n, p: n.p / mass })) };
+  });
 }
 
 /**

@@ -258,12 +258,15 @@ test('simulate: after the first split every task walks the batched tour order of
   const splits = [];
   simulate(m, p, {}, c, { maxSteps: 6, onSplit: (t, sh, pr, info) => splits.push({ sh, tracks: info.tracks }) });
   assert.ok(splits.length >= 2);
-  const nodesOf = t => (t.src.kind === 'skill' ? (t.src.walk ? activityNodes(m, t.src.activityId, null) : []) : t.src.kind === 'fight' ? encounterNodes(m, t.src.taskId) : []);
+  const nodesOf = t => (t.src.nodeGroup ? t.src.nodeGroup.nodes : t.src.kind === 'skill' ? (t.src.walk ? activityNodes(m, t.src.activityId, null) : []) : t.src.kind === 'fight' ? encounterNodes(m, t.src.taskId) : []);
   let checked = 0;
   for (let i = 1; i < splits.length; i++) {
     const prev = taskMixNodes(splits[i - 1].sh, splits[i - 1].tracks, nodesOf);
     const T = splits[i].tracks, all = new Set(prev.map(x => x.id));
     for (const id in T) if (T[id].known && T[id].src && !/:walk:/.test(id)) for (const n of nodesOf(T[id])) all.add(n.id);
+    let groups = 0;
+    for (const id in T) if (T[id].src && T[id].src.nodeGroup) groups++;
+    if (i > 1) assert.ok(groups > 0, 'node groups in split ' + i);
     const ids = [...all].sort();
     for (const id of Object.keys(splits[i].sh).filter(id => splits[i].sh[id] > 0 && T[id].src.kind === 'skill' && T[id].src.queueOrder)) {
       const t = T[id], ns = nodesOf(t), q = t.src.queueOrder;
