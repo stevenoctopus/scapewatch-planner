@@ -31,7 +31,9 @@
 //    until that skill reaches `level` (at most its level cap), meets its goal or hits the 500M cap. Then the split is
 //    the LP's again. A skill not on the account, a level that isn't a whole number, no known track that trains it, or
 //    Alms when Alms is not a goal (no gold is donated then, so Alms gains no XP) block, as a farm with no track does.
-//  - one detour runs at a time: a detour coming due ends the one running (timeline: end, replaced).
+//  - one detour runs at a time: a detour coming due ends the one running (timeline: end, replaced), and a replaced
+//    train or farm does not resume afterwards. So 'train X 99' means "until X reaches 99 or the next detour starts",
+//    and 'farm T' "until T is owned or the next detour starts".
 //  - quest: quest durations are not in the game data, so a quest detour makes the finish unknown.
 //  - levers: from `at`, ctx.levers merged with these.
 //

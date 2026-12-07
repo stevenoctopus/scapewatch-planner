@@ -35,7 +35,7 @@ test('never worse than the starting policy', () => {
   assert.equal(simulate(m, p, r.policy, ctx).finishHours, r.result.finishHours);
 });
 
-test('moves a lucky-tool farm detour earlier when luck binds', () => {
+test('when luck binds, the search gets the lucky tool earlier and ties the tool farm at t = 0', () => {
   const r = searchPlan(m, p, ctx, { seed: 3, budgetMs: 2000, start });
   // The tool comes earlier than under the start plan, and the plan ties the tool farm moved to t = 0. Any plan that
   // puts the same early hours on fish ties it (a farm for the fish pet, or a train detour on fish), and the search may

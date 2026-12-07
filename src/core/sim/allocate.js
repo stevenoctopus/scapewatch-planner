@@ -228,6 +228,35 @@ function lexMin(T, W, m, n, e, tied) {
   return cand[0];
 }
 
+// Solves the q×p system M x = v (row-major M, q ≥ p rows; the first p equations after pivoting determine x) by
+// Gaussian elimination with partial (row) pivoting, in place on M and v. Returns x (length p), or null when a pivot's
+// magnitude is not above `tol` (rank-deficient). Shared by shadowPrices and canonical, so both give the same bits.
+function solveDense(M, v, q, p, tol) {
+  for (let c = 0; c < p; c++) {
+    let pr = -1, pv = 0;
+    for (let r = c; r < q; r++) { const a = Math.abs(M[r * p + c]); if (a > pv) { pv = a; pr = r; } }
+    if (!(pv > tol)) return null;
+    if (pr !== c) {
+      for (let j = 0; j < p; j++) { const t = M[c * p + j]; M[c * p + j] = M[pr * p + j]; M[pr * p + j] = t; }
+      const t = v[c]; v[c] = v[pr]; v[pr] = t;
+    }
+    const d = M[c * p + c];
+    for (let r = c + 1; r < q; r++) {
+      const f = M[r * p + c] / d;
+      if (f === 0) continue;
+      for (let j = c; j < p; j++) M[r * p + j] -= f * M[c * p + j];
+      v[r] -= f * v[c];
+    }
+  }
+  const x = new Float64Array(p);
+  for (let c = p - 1; c >= 0; c--) {
+    let y = v[c];
+    for (let j = c + 1; j < p; j++) y -= M[c * p + j] * x[j];
+    x[c] = y / M[c * p + c];
+  }
+  return x;
+}
+
 // Shadow prices of the final basis (π B = c_B): π_i = 0 where track i's slack is basic, and over the other rows R,
 // Σ_{i∈R} A[i][k] π_i = c_k for every basic requirement column k (c_k = need_k / best_k, the scaled objective). A q×q
 // dense solve (q ≤ the number of requirements) with partial pivoting over the sorted basic columns and rows, so a
@@ -248,27 +277,9 @@ function shadowPrices(S, reqs, best, n, m) {
     for (let c = 0; c < q; c++) M[r * q + c] = S.A[rows[c] * m + k];
     v[r] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
   }
-  for (let c = 0; c < q; c++) {
-    let pr = -1, pv = 0;
-    for (let r = c; r < q; r++) { const a = Math.abs(M[r * q + c]); if (a > pv) { pv = a; pr = r; } }
-    if (!(pv > 1e-14)) return null;
-    if (pr !== c) {
-      for (let j = 0; j < q; j++) { const t = M[c * q + j]; M[c * q + j] = M[pr * q + j]; M[pr * q + j] = t; }
-      const t = v[c]; v[c] = v[pr]; v[pr] = t;
-    }
-    const d = M[c * q + c];
-    for (let r = c + 1; r < q; r++) {
-      const f = M[r * q + c] / d;
-      if (f === 0) continue;
-      for (let j = c; j < q; j++) M[r * q + j] -= f * M[c * q + j];
-      v[r] -= f * v[c];
-    }
-  }
-  for (let c = q - 1; c >= 0; c--) {
-    let x = v[c];
-    for (let j = c + 1; j < q; j++) x -= M[c * q + j] * hours[rows[j]];
-    hours[rows[c]] = x / M[c * q + c];
-  }
+  const x = solveDense(M, v, q, q, 1e-14);
+  if (!x) return null;
+  for (let c = 0; c < q; c++) hours[rows[c]] = x[c];
   for (let i = 0; i < n; i++) if (!(hours[i] > 0)) hours[i] = 0;
   return hours;
 }
@@ -301,28 +312,10 @@ function canonical(h0, A, reqs, best, n, m) {
     for (let c = 0; c < p; c++) M[r * p + c] = A[P[c] * m + k];
     v[r] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
   }
-  for (let c = 0; c < p; c++) {
-    let pr = -1, pv = 0;
-    for (let r = c; r < q; r++) { const a = Math.abs(M[r * p + c]); if (a > pv) { pv = a; pr = r; } }
-    if (!(pv > 1e-12)) return h0;
-    if (pr !== c) {
-      for (let j = 0; j < p; j++) { const t = M[c * p + j]; M[c * p + j] = M[pr * p + j]; M[pr * p + j] = t; }
-      const t = v[c]; v[c] = v[pr]; v[pr] = t;
-    }
-    const d = M[c * p + c];
-    for (let r = c + 1; r < q; r++) {
-      const f = M[r * p + c] / d;
-      if (f === 0) continue;
-      for (let j = c; j < p; j++) M[r * p + j] -= f * M[c * p + j];
-      v[r] -= f * v[c];
-    }
-  }
+  const x = solveDense(M, v, q, p, 1e-12);
+  if (!x) return h0;
   const h = new Float64Array(n);
-  for (let c = p - 1; c >= 0; c--) {
-    let x = v[c];
-    for (let j = c + 1; j < p; j++) x -= M[c * p + j] * h[P[j]];
-    h[P[c]] = x / M[c * p + c];
-  }
+  for (let c = 0; c < p; c++) h[P[c]] = x[c];
   // the vertex is h0 up to round-off; anything else means the sets were misread
   for (let i = 0; i < n; i++) {
     if (!(h[i] >= 0)) h[i] = 0;

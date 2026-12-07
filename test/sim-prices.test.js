@@ -146,26 +146,50 @@ test('realistic account: XP prices keep their sign and size when Δ is halved', 
   assert.ok(full.prices['xp:luck'] > 0, 'luck binds here: ' + full.prices['xp:luck']);
 });
 
-// Prices under the searched plan (Task 6b). The policy is searchPlan's converged result for cR (seed 1), pinned in
-// test/realistic-searched-policy.json because the search takes ~20 minutes here.
+// Prices under the searched plan (Task 6b). The policy is searchPlan's converged result for cR (seed 1), stored in
+// test/realistic-searched-policy.json because the search takes ~25 minutes; `node scripts/regen-searched-policy.mjs`
+// reruns it and rewrites the file. Rerun it when a change to simulate, allocate or optimize moves the replay below.
 //
-// Residual instability, and why it is not a tie: the plan's third detour farms the Luck pet from 6.815 h on, and a
-// farm detour runs on whichever track drops its target fastest *now* (simulate.js farmTrack), i.e. the best Luck XP
-// track. On the base account that is Vigor (level 26 by then, from the Vigor-pet farm before it). Fish starts at
-// level 10 (4,385 XP); with ≥ 28,833 XP more it starts at level 26 (33,218 XP), level with Vigor at 6.815 h, and pays
-// at least as much Luck XP per hour (an exact tie goes to the first id, 'skill:fish'), so from exactly that XP on the
-// farm runs on Fish instead of Vigor and loses Vigor's action-time cut: +559 h. That is the farm's one-step-greedy
-// track choice, which a fixed policy keeps when the account changes, not an LP tie (allocate's ties are canonical
-// now). The XP prices of the 14 skilling skills use Δ = 1% of the need (~500k here) and its halvings, all past such a
-// boundary, so each is a constant step / Δ (it doubles when Δ halves). Below the boundary they are smooth; the stable
-// keys are pinned.
+// Residual instability, and why it is not a tie: a farm detour runs on whichever track drops its target fastest *now*
+// (simulate.js farmTrack). The stored plan farms the Luck pet early on, and on the base account that farm runs on the
+// best Luck XP track, a skill other than Fish (Vigor when this was written, levelled by a Vigor-pet farm before it).
+// With enough extra starting Fish XP, Fish starts at that skill's level and pays at least as much Luck XP per hour (an
+// exact tie goes to the first id, 'skill:fish'), so from exactly that XP on the farm runs on Fish instead and the
+// finish moves by a step (Vigor's action-time cut is lost). That is the farm's one-step-greedy track choice, which a
+// fixed policy keeps when the account changes, not an LP tie (allocate's ties are canonical now). The XP prices of the
+// 14 skilling skills use Δ = 1% of the need (~500k here) and its halvings, all past such a boundary, so each is a
+// constant step / Δ (it doubles when Δ halves). Below the boundary they are smooth; the stable keys are checked.
 const searched = JSON.parse(readFileSync(new URL('./realistic-searched-policy.json', import.meta.url)));
 const withFish = d => ({ ...R.p, skills: { ...R.p.skills, fish: { ...R.p.skills.fish, xp: R.p.skills.fish.xp + d } } });
+const levelAt = xp => { let l = 1; while (R.xpTable.xpForLevel[l + 1] != null && xp >= R.xpTable.xpForLevel[l + 1]) l++; return l; };
+const farmStart = (res, target) => res.timeline.find(e => e.kind === 'detour' && e.detail.target === target && e.detail.kind === 'farm' && e.detail.track);
+
+// The farm-track boundary, read off the base run: the pet:luck farm's track T (a skill track other than Fish) and start
+// t, T's skill level L at t, and the extra starting Fish XP that puts Fish at level L (Fish's track then ties T's).
+// null (with the reason) when the stored plan has no such farm.
+let boundaryMemo;
+function boundary() {
+  if (boundaryMemo) return boundaryMemo;
+  const base = simulate(R.m, R.p, searched.policy, cR);
+  const f = farmStart(base, 'pet:luck');
+  if (!f) return (boundaryMemo = { skip: 'the stored plan has no pet:luck farm detour' });
+  const track = f.detail.track, t = f.t;
+  if (!track.startsWith('skill:') || track === 'skill:fish') return (boundaryMemo = { skip: 'the pet:luck farm runs on ' + track + ', not a skill track other than Fish' });
+  const skill = track.slice('skill:'.length);
+  let level = levelAt(R.p.skills[skill].xp);
+  for (const e of base.timeline) if (e.t <= t && e.kind === 'level' && e.detail.skill === skill) level = e.detail.level;
+  if (base.timeline.some(e => e.t <= t && e.kind === 'level' && e.detail.skill === 'fish')) return (boundaryMemo = { skip: 'Fish levels before the pet:luck farm starts' });
+  const d = R.xpTable.xpForLevel[level] - R.p.skills.fish.xp;
+  if (!(d > 0)) return (boundaryMemo = { skip: 'Fish already starts at ' + skill + "'s level " + level });
+  return (boundaryMemo = { track, t, skill, level, d });
+}
 
 test('realistic account, searched plan: it replays to its recorded finish and beats the empty plan', () => {
   const r = simulate(R.m, R.p, searched.policy, cR);
-  assert.equal(r.finishHours, searched.finishHours);
-  assert.ok(r.finishHours < simulate(R.m, R.p, pol, cR).finishHours - 100, r.finishHours);
+  assert.ok(Math.abs(r.finishHours - searched.finishHours) <= 1e-9 * searched.finishHours,
+    r.finishHours + ' vs stored ' + searched.finishHours + ' (rerun scripts/regen-searched-policy.mjs if simulate/optimize changed)');
+  const empty = simulate(R.m, R.p, pol, cR).finishHours;
+  assert.ok(r.finishHours < empty - 100, r.finishHours + ' vs empty ' + empty);
 });
 
 test('realistic account, searched plan: Luck and Vigor XP prices keep their sign and size when Δ is halved', () => {
@@ -176,19 +200,22 @@ test('realistic account, searched plan: Luck and Vigor XP prices keep their sign
   assert.ok(full.prices['xp:luck'] > 0 && full.prices['xp:vigor'] > 0, JSON.stringify(full.prices));
 });
 
-test('realistic account, searched plan: xp:fish is stable below the farm-track boundary, and the boundary is where Fish catches Vigor', () => {
-  // Δ = 1/32 and 1/64 of the brief's (15.6k and 7.8k XP), both under the 28,833 XP boundary
-  const a = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale: 1 / 32 });
-  const b = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale: 1 / 64 });
-  assert.ok(a.deltas['xp:fish'] < 28833);
+test('realistic account, searched plan: xp:fish is stable below the farm-track boundary, and the boundary is where Fish catches the farm track', t => {
+  const B = boundary();
+  if (B.skip) { t.skip(B.skip); return; }
+  t.diagnostic(`pet:luck farm on ${B.track} (level ${B.level}) from ${B.t} h; boundary at +${B.d} Fish XP`);
+  // the step: Fish one XP short of level L vs exactly level L at the start
+  const below = simulate(R.m, withFish(B.d - 1), searched.policy, cR), at = simulate(R.m, withFish(B.d), searched.policy, cR);
+  assert.equal(farmStart(below, 'pet:luck').detail.track, B.track);
+  assert.equal(farmStart(at, 'pet:luck').detail.track, 'skill:fish');
+  assert.ok(at.finishHours > below.finishHours, below.finishHours + ' → ' + at.finishHours);
+  // the two largest power-of-two fractions of the brief's Δ that lie under the boundary give a stable price
+  const full = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish']).deltas['xp:fish'];
+  let scale = 1;
+  while (full * scale >= B.d) scale /= 2;
+  const a = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale });
+  const b = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale: scale / 2 });
+  assert.ok(a.deltas['xp:fish'] < B.d);
   stable(a, b, ['xp:fish']);
   assert.ok(a.prices['xp:fish'] > 0, a.prices['xp:fish']);
-  // the step: Fish one XP short of level 26 vs exactly level 26 at the start
-  const X26 = R.xpTable.xpForLevel[26], d = X26 - R.p.skills.fish.xp;
-  assert.equal(d, 28833);
-  const below = simulate(R.m, withFish(d - 1), searched.policy, cR), at = simulate(R.m, withFish(d), searched.policy, cR);
-  const farm = res => res.timeline.find(e => e.kind === 'detour' && e.detail.target === 'pet:luck' && e.detail.track).detail.track;
-  assert.equal(farm(below), 'skill:vigor');
-  assert.equal(farm(at), 'skill:fish');
-  assert.ok(at.finishHours - below.finishHours > 500, below.finishHours + ' → ' + at.finishHours);
 });

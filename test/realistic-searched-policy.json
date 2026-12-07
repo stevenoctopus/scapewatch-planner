@@ -1,5 +1,5 @@
 {
- "note": "searchPlan(m, p, cR, { seed: 1 }) on test/realistic-account.js with goals = the 15 skilling skills and Luck to 99 (sim-prices.test.js cR), run to convergence (Task 6b, ~1400 s). Regenerate if simulate/optimize change.",
+ "note": "Written by scripts/regen-searched-policy.mjs: searchPlan(m, p, cR, { seed: 1 }) on test/realistic-account.js with goals = the 15 skilling skills and Luck to 99 (sim-prices.test.js cR), run to convergence (~1400 s). Rerun that script if simulate/allocate/optimize change.",
  "seed": 1,
  "tried": 21991,
  "done": true,
