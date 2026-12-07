@@ -301,6 +301,8 @@ import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
+import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
+import { STYLE_MAP } from '../combat.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
 const SKILL_CAPE_XP = 50e6, TRIM_XP = 100e6, TRIM_EXT_XP = 400e6;
@@ -347,6 +349,18 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const st = initState(p, m);
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
   st.stock = materialStock(p, ctx);
+  // Gear (gear.js): the base player p wears, per monster, the best sets of everything the run owns: the account's
+  // equipment (p0's bank and loadouts) and every piece the run has gained since (gearGot, from log entries owned in
+  // settle: a drop or a craft puts the item in the bank). A new piece makes a new base player, so every rate is read
+  // again (the rates cache is per base player). opts.noGear (tests) keeps the account's own loadouts.
+  const p0 = p, gearOn = !opts.noGear, gearGot = {};
+  let gearNew = [];
+  if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
+  const gearKey = key => {
+    if (!gearOn || !key.startsWith('log:')) return;
+    const id = key.slice(key.lastIndexOf(':') + 1), it = m.items[id];
+    if (it && it.slot && !gearGot[id]) { gearGot[id] = 1; gearNew.push(id); }
+  };
   // counts every change of the owned set (a key's ownership event: settle); rates.js keeps its key pieces by it
   st.ownRev = 0;
   const tbl = (st.xpTable && st.xpTable.xpForLevel) || {};
@@ -360,6 +374,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const timeline = [], unknown = [], blocking = [];
   const info = u => { if (!unknown.includes(u)) unknown.push(u); };
   const block = u => { info(u); if (!blocking.includes(u)) blocking.push(u); };
+  if (gearOn && Object.keys(ownedEquipment(p0, m.items)).length) { info(GEAR_EFFECTS_NOTE); info(GEAR_EQUIP_NOTE); }
   const push = (kind, detail) => timeline.push({ t: st.t, kind, detail });
 
   // 500M hard cap: a goal above it can't be met
@@ -599,6 +614,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           if (logOnly(key)) carryOwned();
           lam[key] = Math.max(lam[key], need);
           st.own[key] = 1;
+          gearKey(key);
           ownLogged -= st.logCount;
           logEntry('own', key);
           ownLogged += st.logCount;
@@ -614,12 +630,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         got.add(key);
         st.ownRev++;
         st.own[key] = 1;
+        gearKey(key);
         ownLogged -= st.logCount;
         logEntry('own', key);
         ownLogged += st.logCount;
         if (farm && farm.target === key) { farmEntry({ end: true }); farm = null; }
         again = true;
       }
+    }
+    if (gearNew.length) {
+      p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
+      push('gear', { items: gearNew });
+      gearNew = [];
+      dirty = hard = true;
     }
     for (const s in goals) {
       if (goalDone.has(s) || !(st.skills[s].xp >= goals[s] * (1 - 1e-12))) continue;

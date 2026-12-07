@@ -44,8 +44,9 @@ for (const [name, mk] of Object.entries(runCases(M, realisticAccount))) {
     const want = golden.runs[name];
     assert.ok(want, 'no golden run');
     const t0 = performance.now();
-    // medianRule: the parent priced a chance entry at its median (Ruling AR prices it at its mean since Task AR)
-    const r = simulate(...mk(), { replanAlways: true, medianRule: true });
+    // medianRule: the parent priced a chance entry at its median (Ruling AR prices it at its mean since Task AR);
+    // noGear: the parent fought with the account's own loadouts (gear.js re-equips from everything owned)
+    const r = simulate(...mk(), { replanAlways: true, medianRule: true, noGear: true });
     t.diagnostic(`${(performance.now() - t0).toFixed(0)} ms, ${r.steps} steps, last event at ${want.lastT} h`);
     // Task FA narrowed the unpriced first-action section to what it still leaves out, so its note's text changed
     const d = digest(r);
