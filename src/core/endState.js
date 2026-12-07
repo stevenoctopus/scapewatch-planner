@@ -3,7 +3,8 @@
 // It is used to see how fast actions will be by then (action time, success, XP bonuses), since those sources
 // arrive over the course of the game.
 
-const BUCKETS = {
+/** Item unlockType -> the p.unlocks bucket that holds it. */
+export const BUCKETS = {
   tool: 'tools', feather: 'feathers', shard: 'shards', sweet: 'sweets', blueprint: 'blueprints', conduit: 'conduits',
   medallion: 'medallions', compass: 'compasses', relic: 'relics', glyph: 'glyphs', tablet: 'tablets', banner: 'banners',
   ledger: 'ledgers', beacon: 'beacons', satchel: 'satchels', spice: 'spices', notes: 'notes', corruption: 'corruptions',
