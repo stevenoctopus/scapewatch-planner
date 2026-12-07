@@ -10,6 +10,8 @@
 // Estimates: party damage = 5 × your own damage per second; you must be able to fight every mob safely.
 
 const RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
+/** The chance per finished run of rare `r` (a dropTable.rare entry) of the tiered dungeon `raidId`. */
+export const raidRareChance = (raidId, r) => 1 / (RARE_ONE_IN[raidId] || (r && r.oneInChance) || 100);
 const DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 };
 const DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
 const BOSS_MULT = { feeble: 5, dire: 5.625, savage: 6.25, fell: 6.875, ancient: 7.5 };
@@ -78,7 +80,7 @@ export function createRaidModel({ raids, combat, mobTypes }) {
     out.damage = hpTotal / PARTY;
     out.delveXp = out.damage * DELVE_MULT[raid.id] + DELVE_DONE[raid.id];
     const dt = raid.dropTable || {};
-    out.rares = (dt.rare || []).map(r => ({ itemId: r.itemId, p: 1 / (RARE_ONE_IN[raid.id] || r.oneInChance || 100) }));
+    out.rares = (dt.rare || []).map(r => ({ itemId: r.itemId, p: raidRareChance(raid.id, r) }));
     out.commons = (dt.common || []).map(c => ({ itemId: c.itemId, qty: (c.maxQuantity || 1) * 0.2 }));
     out.milestones = dt.milestone || [];
     return out;

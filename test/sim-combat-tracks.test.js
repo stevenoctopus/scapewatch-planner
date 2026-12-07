@@ -116,7 +116,7 @@ test("fight:<taskId>: the monster's fight with the most kills per hour, from any
 
 // Task 7e (Ruling AA; this was the 7d auto-farm test): the fight track is a candidate of the time split, so the rare
 // is a requirement served next to the XP goal from t = 0, not farmed after it.
-test("a monster rare no family's best fight drops gets a share of the split on 'fight:<taskId>', crossing at Λ = ln 2", () => {
+test("a monster rare no family's best fight drops gets a share of the split on 'fight:<taskId>', owned at Λ = 1 (its expected arrival)", () => {
   const { m, p, ctx } = bigSlime();
   assert.deepEqual(pricedLogKeys(m, initState(p, m)), [GEM]);
   const goals = { surge: X(20) }; // enough Surge XP that the fight alone doesn't cover it
@@ -131,7 +131,7 @@ test("a monster rare no family's best fight drops gets a share of the split on '
   const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === GEM);
   assert.ok(own && r.partialFinishHours === own.t);
   // the reference: Λ = Σ over the splits (share of the fight × its drops per hour at that split's levels × hours) reaches
-  // ln 2 at the own time; the levels move at the timeline's level events, each one a new split
+  // 1 (the rare's expected arrival, Ruling AR; ln 2 before) at the own time; the levels move at the timeline's level events, each one a new split
   const lv = Object.fromEntries(Object.entries(p.skills).map(([s, v]) => [s, v.level]));
   const levels = r.timeline.filter(e => e.kind === 'level');
   const rate = () => {
@@ -146,7 +146,7 @@ test("a monster rare no family's best fight drops gets a share of the split on '
     const t1 = Math.min(i + 1 < splits.length ? splits[i + 1][0] : Infinity, own.t);
     lam += (sh['fight:' + A] || 0) * rate() * (t1 - t);
   });
-  assert.ok(Math.abs(lam - Math.LN2) < 1e-9, lam + ' vs ln 2');
+  assert.ok(Math.abs(lam - 1) < 1e-9, lam + ' vs 1');
 });
 
 test('a monster rare above your Slay level: unreachable with the reason; a train detour on Slay reaches it', () => {

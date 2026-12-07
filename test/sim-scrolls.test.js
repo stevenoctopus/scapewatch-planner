@@ -79,12 +79,12 @@ test('a missing coin_purse_t0: the finish is the hand-solved queue LP, chests ar
   assert.ok(!unpricedLogSections(mC, st).some(n => /chest/i.test(n)) && UNPRICED.chest === undefined);
   const tr = trackRates(st, p, mC, ctxTop);
   const sig = tr['skill:bard:t10'].src.scrollsPerHour[0], del = tr['skill:discover:t10'].src.stepsPerHour, xD = tr['skill:discover:t10'].xp.discover;
-  // T0 chest: 1 loot roll, coin purse 1/100 → C = 100 ln 2 chests. Bard at 99 (activity tier 10) makes scrolls of every
+  // T0 chest: 1 loot roll, coin purse 1/100 → C = 100 chests (expected, Ruling AR). Bard at 99 (activity tier 10) makes scrolls of every
   // tier 0..10 at the same rate σ (A of each in the stretch), and the Treasure Scroll queue (Task 7h) gives every held
   // scroll the same steps: with K the steps a held tier gets, tier t finishes min(A, K/s_t) chests and takes
   // min(s_t A, K) steps. The purse needs min(A, K) ≥ C, so the cheapest is A = K = C: C/σ Bard hours and 11 C/δ
   // Discover hours (every tier full at the boundary; the relaxation of Task 7f sent every step to tier 0: C/δ).
-  const C = 100 * Math.LN2;
+  const C = 100;
   const r0 = simulate(mC, p, { detours: [], levers: [] }, { ...ctxTop, goals: {}, log: true });
   near(r0.partialFinishHours, C / sig + 11 * C / del, 'finish, no goal');
   // with a Discover goal (Discover XP from every chest opened) the split is the LP's with the queue's chests
@@ -144,7 +144,8 @@ test('chest loot per chest: own tier unlocks at rolls/(100+50t), the lowest miss
   // a T0 chest (1 roll): its unlocks at 1/100, its first-chest entry, reducer_t1 at 1/300, but not extender_t2
   near(rate({ 0: 1 }, 'coinPurses:coin_purse_t0'), 1 / 100);
   const nts = []; dropRates(st, p, mC, {}, {}, { chests: { 4: 1 }, notes: nts });
-  assert.ok(nts.some(u => /family stages/.test(u)), 'a chest serving an extender/reducer notes the stage medians');
+  // (Ruling AR: sequential stages add their expected arrivals exactly, so the "stages add their medians" note is gone)
+  assert.ok(!nts.some(u => /family stages/.test(u)));
   const nts0 = []; dropRates(st, p, mC, {}, {}, { chests: { 1: 1 }, notes: nts0 });
   assert.ok(!nts0.some(u => /family stages/.test(u)), 'odd tier: no family');
   near(rate({ 0: 1 }, 'log:chest_t0:enchanted_compass_t0'), 1 / 100);
@@ -195,7 +196,7 @@ test('the reducer family fills from its lowest tier: reducer_t2 opens when reduc
   const t1 = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'log:chest_t0:reducer_t1').t;
   const t2 = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'log:chest_t2:reducer_t2').t;
   assert.ok(t1 > 0 && t2 > t1 && r.partialFinishHours === t2, t1 + ' ' + t2);
-  // Each stage is a fresh first hit (Λ from 0, ln 2 to cross). Bard at 99 makes A scrolls of every tier, and the queue
+  // Each stage is a fresh first hit (Λ from 0 to 1, its expected arrival; the stages add exactly, Ruling AR). Bard at 99 makes A scrolls of every tier, and the queue
   // (Task 7h) gives every held tier the same steps K: tier t finishes min(A, K/s_t) chests from min(s_t A, K) steps,
   // and an even tier t ≥ 2i serves stage i at s_t/(300 − 20t) per chest. Hours and hits are homogeneous in (A, K), and
   // linear between the kinks K = s_j A, so per Bard hour (A = σ) the best stage hours per hit is the best over k = K/A
@@ -215,5 +216,5 @@ test('the reducer family fills from its lowest tier: reducer_t2 opens when reduc
   // stage 2 runs at the rates after reducer_t1 (one more log entry: the collector share)
   const p2 = { ...p, collectionsCount: p.collectionsCount + 1, collections: { chest_t0: { reducer_t1: true } } };
   const tr2 = trackRates(initState(p2, mC), p2, mC, ctxTop);
-  near(t1, Math.LN2 * bestFrom(0, sig, del)); near(t2 - t1, Math.LN2 * bestFrom(2, tr2['skill:bard:t10'].src.scrollsPerHour[10], tr2['skill:discover:t10'].src.stepsPerHour));
+  near(t1, bestFrom(0, sig, del)); near(t2 - t1, bestFrom(2, tr2['skill:bard:t10'].src.scrollsPerHour[10], tr2['skill:discover:t10'].src.stepsPerHour));
 });

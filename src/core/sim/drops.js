@@ -40,8 +40,9 @@
 // (ruling L). Log sections the model can't price are listed by unpricedLogSections (ruling J).
 
 import { FORTRESS, rareChance } from '../fortress.js';
+import { raidRareChance } from '../raids.js';
 import { BUCKETS } from '../endState.js';
-import { chestLog, chestKeys, chestYield, chestCompletionXP } from './scrolls.js';
+import { chestLog, chestKeys, chestYield, chestCompletionXP, chestRolls, chestUnlockOneIn, TIERS } from './scrolls.js';
 import { taskLog, almanacOneIn, TELESCOPE_ONE_IN_DROP_CHANCE, TELESCOPE_SHINY_ONE_IN } from './taskDrops.js';
 
 /** Hard XP cap per skill (docs/mechanics.md). */
@@ -65,11 +66,9 @@ export const SCROLL_QUEUE_NOTE = um('Discover steps land uniformly on held scrol
 export const SCROLL_LIMIT_NOTE = um('a Treasure Scroll dropped at the holding limit (1 + Discover tools per tier) is lost; the client does not say');
 export const SCROLL_LUCKY_NOTE = um('a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder\'s per-action side roll, which a lucky action doubles); the client does not say it doubles');
 export const CHEST_XP_NOTE = um('the XP bonus on chest-opening Discover XP (the client constant is used as is)');
-export const CHEST_FAMILY_NOTE = um('extender/reducer family stages add their medians (the median of their sum is a little later)');
 /** Notes for the task-completion choices the client is silent on (taskDrops.js), emitted when such an entry is rolled. */
 export const TASK_LUCKY_NOTE = um('a lucky task is one task completion: one task automater and telescope roll (its 2x rewards are not taken to double it); the client does not say');
 export const TASK_BONUS_ROLL_NOTE = um('the "+1 Task Automater and Telescope roll per task" item / potion bonus');
-export const RELIC_STAGE_NOTE = um('task automater stages (novice, adept, expert) add their medians (the median of their sum is a little later)');
 export const TELESCOPE_SHINY_NOTE = um('a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client');
 export const TASK_SIZE_NOTE = um('task automater and telescope rolls from tasks of a skill with no default task size');
 /** Task 7h2 (Ruling AP): r_pass = 0 (emitted when the split makes chests), and directed trips with no map to cost them
@@ -169,6 +168,58 @@ export function xpChanceKeys(m, skills) {
   // list: bySkill's entries in its key order (an array is quicker to walk than the object's keys)
   byM.set(sig, out = { bySkill, any, list: Object.entries(bySkill) });
   byM.last = { skills: skills.slice(), out };
+  return out;
+}
+
+/**
+ * The families of entries rolled in parallel on one exposure (Task AR, Ruling AR): every member's Λ grows in the same
+ * fixed proportion on every track and chest column, Λ_i = p_i × the family's exposure, so the set's arrivals are the
+ * order statistics of independent Exp(p_i) in that exposure (expect.js). [{ id, members: [{ key, p, keys? }] }], p the
+ * chance per unit of the family's exposure, keys the own keys either of which counts as owned (default [key]):
+ *  - 'xp:<skill>': the skill's pet, shiny pet and lucky tools, per XP gained in it (xpChanceKeys); 'xp:any': the
+ *    all-skills pet, its shiny and the Enchanted Lantern, per XP gained in any skill;
+ *  - 'kill:<taskId>': a monster's rares, per loot roll of it (dropRates: kills × rollsPerKill);
+ *  - 'raid:<id>': a tiered dungeon's rares, per finished run;
+ *  - 'scope:t<k>': the telescope of tier k and its shiny, per completed skilling task of that tier;
+ *  - 'chest:t<k>': the first chest of tier k and its tier's unlocks, per chest of that tier opened.
+ * Every other priced entry is alone on its exposure (a single entry, a stage of a staged family: Thief's Gauntlets,
+ * first scrolls, task automaters, chest extenders and reducers) or in a missing-only group (Fortress bands, almanac
+ * lines, D-tools). A family here must list exactly the keys dropRates gives in that proportion: the two are kept in
+ * step by sim-expect-rows.test.js.
+ */
+export function parallelFamilies(m, skills) {
+  const out = [], x = xpChanceKeys(m, skills);
+  for (const [s, es] of x.list) out.push({ id: 'xp:' + s, members: es.map(e => ({ key: e.key, p: 1 / e.div })) });
+  out.push({ id: 'xp:any', members: x.any.map(e => ({ key: e.key, p: 1 / e.div })) });
+  const seen = new Set(), encs = m.combat && m.combat.encById;
+  for (const e0 of m.encounters || []) {
+    if (e0.isSlay === false || seen.has(e0.taskId)) continue;
+    seen.add(e0.taskId);
+    // the encounter dropRates rolls for this task id
+    const e = (encs && encs[e0.taskId]) || e0, by = new Map();
+    for (const d of e.rareDrops || []) if (d.oneInChance > 0) by.set(d.itemId, (by.get(d.itemId) || 0) + 1 / d.oneInChance);
+    if (by.size) out.push({ id: 'kill:' + e0.taskId, members: [...by].map(([id, p]) => ({ key: 'log:' + e0.taskId + ':' + id, p })) });
+  }
+  for (const r of (m.raids && m.raids.list) || []) {
+    if (r.id === 'chaos' || r.id === 'gauntlet' || !(r.waves && r.waves.length)) continue;
+    const by = new Map();
+    for (const d of (r.dropTable && r.dropTable.rare) || []) by.set(d.itemId, (by.get(d.itemId) || 0) + raidRareChance(r.id, d));
+    if (by.size) out.push({ id: 'raid:' + r.id, members: [...by].map(([id, p]) => ({ key: 'log:raid_' + r.id + ':' + id, p })) });
+  }
+  const T = taskLogOf(m);
+  for (const tel of T.telescopes) {
+    const ms = [];
+    if (tel.normal) ms.push({ key: tel.normal.keys[0], p: 1 / TELESCOPE_ONE_IN_DROP_CHANCE, keys: tel.normal.keys });
+    if (tel.shiny) ms.push({ key: tel.shiny.keys[0], p: 1 / (TELESCOPE_ONE_IN_DROP_CHANCE * TELESCOPE_SHINY_ONE_IN), keys: tel.shiny.keys });
+    if (ms.length) out.push({ id: 'scope:t' + tel.tier, members: ms });
+  }
+  const L = chestLogOf(m);
+  for (const t of TIERS) {
+    const ms = [];
+    if (L.chests[t]) ms.push({ key: L.chests[t].keys[0], p: 1, keys: L.chests[t].keys });
+    for (const e of L.unlocks[t]) ms.push({ key: e.keys[0], p: chestRolls(t) / chestUnlockOneIn(t), keys: e.keys });
+    if (ms.length) out.push({ id: 'chest:t' + t, members: ms });
+  }
   return out;
 }
 
@@ -359,14 +410,13 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
         }
       } else if (src.kind === 'fight' && src.slayTasksPerHour > 0) tasks.slay += s * src.slayTasksPerHour;
     }
-    let rolled = false, staged = false;
+    let rolled = false;
     for (const r of T.relics) {
       const e = r.stages.find(x => !ownedEntry(st, x));
       const n = r.on.reduce((a, k) => a + tasks[k], 0);
       if (!e || !(n > 0)) continue;
       add(e.keys[0], n / e.oneIn);
       rolled = true;
-      if (r.stages.length > 1) staged = true;
     }
     let shiny = false;
     for (const tel of T.telescopes) {
@@ -377,7 +427,6 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     }
     if (rolled) {
       note(TASK_LUCKY_NOTE); note(TASK_BONUS_ROLL_NOTE);
-      if (staged) note(RELIC_STAGE_NOTE);
       if (shiny) note(TELESCOPE_SHINY_NOTE);
       if (sizeless) note(TASK_SIZE_NOTE);
     }
@@ -385,18 +434,17 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
   // the chests' loot (scrolls.chestYield): Λ per chest × chests per hour
   if (chests) {
     const L = chestLogOf(m), own = e => ownedEntry(st, e);
-    let any = false, fam = false;
+    let any = false;
     for (const t in chests) {
       const c = chests[t];
       if (!(c > 0)) continue;
       any = true;
       const y = chestYield(L, +t, own);
-      for (const e of y.singles) { add(e.key, c * e.perUnit); if (/(^|[:_])(extender|reducer)_/.test(e.key)) fam = true; }
+      for (const e of y.singles) add(e.key, c * e.perUnit);
       for (const g of y.groups) addGroup(g.key.slice('group:'.length), g.keys, c * g.perUnit);
     }
     if (any) {
       note(SCROLL_PASS_NOTE); note(SCROLL_QUEUE_NOTE); note(SCROLL_LIMIT_NOTE); note(SCROLL_LUCKY_NOTE); note(CHEST_XP_NOTE);
-      if (fam) note(CHEST_FAMILY_NOTE);
     }
   }
   const out = [];

@@ -141,12 +141,12 @@ test('hand-solved LP: the split takes a lower tier only for a tier-matched requi
   };
   // no tier-matched requirement: all time on the best tier (t3, level 30)
   assert.deepEqual(firstSplit(model({})), { 'skill:fish:t3': 1 });
-  // telescope t0 required: rows Fish XP (x0 h0 + x3 h3 ≥ G) and telescope t0 (r0 h0 ≥ ln 2); tiers 1 and 2 give less
+  // telescope t0 required: rows Fish XP (x0 h0 + x3 h3 ≥ G) and telescope t0 (r0 h0 ≥ 1, its expected arrival); tiers 1 and 2 give less
   // XP than t3 and no t0 telescope, so they get nothing
   const m = model({ telescope_t0: { unlockType: 'relic' } });
   const st = initState(p, m), tr = trackRates(st, p, m, ctx);
   const x0 = tr['skill:fish:t0'].xp.fish, x3 = tr['skill:fish:t3'].xp.fish, r0 = tr['skill:fish:t0'].src.tasksPerHour / 100;
-  const h = lp2([{ a: [x0, x3], b: 5e6 }, { a: [r0, 0], b: Math.LN2 }]);
+  const h = lp2([{ a: [x0, x3], b: 5e6 }, { a: [r0, 0], b: 1 }]);
   assert.ok(h[0] > 0 && h[1] > 0, 'both tiers get time');
   const sh = firstSplit(m), T = h[0] + h[1];
   assert.deepEqual(Object.keys(sh).sort(), ['skill:fish:t0', 'skill:fish:t3']);
@@ -178,12 +178,13 @@ test('realistic account with the real items: every telescope is reached (none bl
 // Performance (Task 7g2): simulate leaves out of each split the tier tracks strictly dominated by another tier of the
 // same skill in every row of that LP (they get no hours in any optimal split), and memoises each track's full-time drop
 // rates per track object and ownership state. Neither may change a result: checked against opts.noPrune /
-// opts.noDropMemo, which do neither, bit for bit over the first 400 events of the realistic account with the real items.
-test('pruning dominated tiers and the drop memo change nothing (realistic account with items, first 400 events)', () => {
+// opts.noDropMemo, which do neither, bit for bit over the first 600 events of the realistic account with the real items (the first tier is pruned at the
+// 498th split since Ruling AR: a tier's telescopes take 517 expected tasks, not ln 2 × 500).
+test('pruning dominated tiers and the drop memo change nothing (realistic account with items, first 600 events)', () => {
   const R = realisticAccount({ extraItems: taskItems() });
   const X99 = R.xpTable.xpForLevel[99];
   const ctx = { ...R.ctx, goals: { ...Object.fromEntries(SK.map(s => [s, X99])), luck: X99 }, log: true };
-  const run = o => { const sp = []; const r = simulate(R.m, R.p, empty, ctx, { maxSteps: 400, onSplit: (t, sh, pr) => sp.push([t, sh, pr]), ...o }); return { r, sp }; };
+  const run = o => { const sp = []; const r = simulate(R.m, R.p, empty, ctx, { maxSteps: 600, onSplit: (t, sh, pr) => sp.push([t, sh, pr]), ...o }); return { r, sp }; };
   const a = run({}), b = run({ noPrune: true, noDropMemo: true });
   assert.deepStrictEqual(a.r, b.r);
   assert.equal(a.sp.length, b.sp.length);

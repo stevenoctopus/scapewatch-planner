@@ -155,14 +155,14 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
-import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
+import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry, parallelFamilies } from './drops.js';
+import { expectedOrderStats, expectedMaxWithGoal } from './expect.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
 const SKILL_CAPE_XP = 50e6, TRIM_XP = 100e6, TRIM_EXT_XP = 400e6;
 const ALL_SKILLS = 30; // docs/mechanics.md: the game has 30 skills; the max capes need every one
-const LN2 = Math.LN2;
 const EPS = 1e-9;
 const NOTE_ALMS_PATH = 'unmodelled: Alms Path reward effects (lamps, crystals, chests)';
 
@@ -247,8 +247,44 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const lam = {};
   for (const [k, v] of Object.entries(st.own)) if (v < 1) lam[k] = -Math.log(1 - v);
   const got = new Set(Object.keys(st.own).filter(k => st.own[k] >= 0.5)); // ownership events already taken
+  // The Λ at which each entry's ownership event falls (Ruling AR, the header): 1 for an entry alone on its exposure;
+  // for the k-th likeliest of a family rolled in parallel, p_k × E[T_(k)] (thr). famOf: key -> its family { id, keys:
+  // the members missing at the start in arrival order, last: the last of them, fold: its row is its skill's XP row }.
+  // opts.medianRule (tests only): the rule before Ruling AR, an entry owned from its median arrival (Λ = ln 2, a
+  // group's j-th item at poissonMedian(j), one row per entry, no family and no fold). The speed oracle's golden runs
+  // are the parent commit's under that rule (sim-speed-oracle.test.js).
+  const median = !!opts.medianRule, ONE = median ? Math.LN2 : 1;
+  const hitsFor = median ? poissonMedian : j => j; // the group hits at which its j-th item is owned
+  const thr = new Map(), famOf = new Map();
+  const thrOf = k => { const v = thr.get(k); return v === undefined ? ONE : v; };
+  const trueGoals = { ...goals }; // the XP goals as asked (goals: the folded ones, below)
+  if (!median) {
+    const gated = new Set(gate);
+    for (const f of parallelFamilies(m, skills)) {
+      const miss = f.members.filter(e => !(e.keys || [e.key]).some(k => st.own[k] >= 0.5));
+      if (miss.length < 2 && !(miss.length && f.id.startsWith('xp:'))) continue;
+      miss.sort((a, b) => b.p - a.p || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      const ps = miss.map(e => e.p), fam = { id: f.id, keys: miss.map(e => e.key), last: miss[miss.length - 1].key, fold: false };
+      if (miss.length > 1) {
+        const os = expectedOrderStats(ps);
+        if (!(os.err <= 1e-9 * os.e[0])) info('bound: the expected arrivals of ' + f.id + ' are known to ' + (os.err / os.e[0]).toExponential(1) + ' relative only');
+        miss.forEach((e, k) => thr.set(e.key, e.p * os.e[k]));
+      }
+      for (const e of miss) famOf.set(e.key, fam);
+      // an XP family next to its skill's XP goal: one requirement, E[max(goal, last arrival)] XP
+      const s = f.id.slice(3);
+      if (f.id.startsWith('xp:') && s !== 'any' && goals[s] != null && gated.has(fam.last) && !capped.has(s)) {
+        const x0 = st.skills[s].xp, G = goals[s] - x0;
+        if (G > 0) {
+          const R = expectedMaxWithGoal(ps, G);
+          if (!(R.err <= 1e-9 * R.value)) info('bound: the expected XP of ' + s + ' with its entries is known to ' + (R.err / R.value).toExponential(1) + ' relative only');
+          if (x0 + R.value <= XP_CAP) { goals[s] = x0 + R.value; fam.fold = true; }
+        }
+      }
+    }
+  }
   // missing-only groups (drops.js): Λ = group hits so far, n = items the group has given, keys = its missing items
-  // in arrival order as of the last split. The (n + 1)-th is owned once Λ reaches poissonMedian(n + 1).
+  // in arrival order as of the last split. The (n + 1)-th is owned once Λ reaches n + 1 (every hit is a new item; hitsFor).
   const groups = {};
   const groupOf = d => groups[d.key] || (groups[d.key] = { lam: 0, n: 0, keys: d.keys });
   const nextOf = g => g.keys.find(k => !got.has(k)); // the item the next crossing gives (its own is raised on the way)
@@ -294,7 +330,6 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const e of rollKeys(s)) {
       if (got.has(e.key)) continue;
       lam[e.key] = (lam[e.key] || 0) + g / e.div;
-      st.own[e.key] = 1 - Math.exp(-lam[e.key]);
     }
   }
   // the lumps of an advance are rolled after its track drops (simulate's advance), so the drops don't see them as owned
@@ -338,11 +373,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
       for (const key in lam) {
         if (got.has(key)) continue;
-        if (lam[key] >= LN2 * (1 - EPS)) {
+        const need = thrOf(key);
+        if (lam[key] >= need * (1 - EPS)) {
           got.add(key);
           st.ownRev++;
-          lam[key] = Math.max(lam[key], LN2);
-          st.own[key] = 1 - Math.exp(-lam[key]);
+          lam[key] = Math.max(lam[key], need);
+          st.own[key] = 1;
           logEntry('own', key);
           if (farm && farm.target === key) { farmEntry({ end: true }); farm = null; }
           again = true;
@@ -350,12 +386,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
       for (const gid in groups) {
         const g = groups[gid], key = nextOf(g);
-        if (!key || !(g.lam >= poissonMedian(g.n + 1) * (1 - EPS))) continue;
-        g.lam = Math.max(g.lam, poissonMedian(g.n + 1));
+        if (!key || !(g.lam >= hitsFor(g.n + 1) * (1 - EPS))) continue;
+        g.lam = Math.max(g.lam, hitsFor(g.n + 1));
         g.n++;
         got.add(key);
         st.ownRev++;
-        st.own[key] = poissonAtLeast(g.n, g.lam);
+        st.own[key] = 1;
         logEntry('own', key);
         if (farm && farm.target === key) { farmEntry({ end: true }); farm = null; }
         again = true;
@@ -364,7 +400,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const s in goals) {
       if (goalDone.has(s) || !(st.skills[s].xp >= goals[s] * (1 - 1e-12))) continue;
       goalDone.add(s);
-      push('goal', { skill: s });
+      push('goal', goals[s] !== trueGoals[s] ? { skill: s, withEntries: true } : { skill: s });
     }
     if (train && trainDone(train)) { endTrain(); dirty = hard = true; }
   }
@@ -511,11 +547,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           const miss = d.keys.filter(k => want.has(k));
           if (!miss.length) continue;
           const g = groups[d.key] || { lam: 0, n: 0 };
-          need[d.key] = poissonMedian(g.n + d.keys.length) - g.lam;
+          need[d.key] = hitsFor(g.n + d.keys.length) - g.lam;
           for (const k of miss) covered.add(k);
         } else if (want.has(d.key)) {
-          need[d.key] = LN2 - (lam[d.key] || 0);
           covered.add(d.key);
+          // one row per family (Ruling AR): its last arrival's. The other members' rows are the same row with an
+          // earlier threshold; a folded XP family's is its skill's XP row.
+          const f = famOf.get(d.key);
+          if (f && (f.fold || f.last !== d.key)) continue;
+          need[d.key] = thrOf(d.key) - (lam[d.key] || 0);
         } else continue;
         (row || (row = rates[id] = {}))[d.key] = d.perHour;
         any = true;
@@ -631,16 +671,22 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const want = new Set(left), L = chestLogOf(m), own = e => ownedEntry(st, e);
     const cols = {};
     let out = lr, any = xpOn;
-    const put = (key, need, k) => { if (!out) out = { need: {}, rates: {}, covered: new Set() }; out.need[key] = need; k.forEach(x => out.covered.add(x)); };
+    const cover = k => { if (!out) out = { need: {}, rates: {}, covered: new Set() }; out.covered.add(k); };
+    const put = (key, need, k) => { k.forEach(cover); out.need[key] = need; };
     for (const j of spec.tiers) {
       const log = {}, y = chestYield(L, j, own);
-      for (const e of y.singles) if (want.has(e.key)) { log[e.key] = e.perUnit; put(e.key, LN2 - (lam[e.key] || 0), [e.key]); any = true; }
+      for (const e of y.singles) if (want.has(e.key)) {
+        // one row per family (the tier's first chest and unlocks): its last arrival's, as logNeeds
+        const f = famOf.get(e.key);
+        if (f && f.last !== e.key) { cover(e.key); any = true; continue; }
+        log[e.key] = e.perUnit; put(e.key, thrOf(e.key) - (lam[e.key] || 0), [e.key]); any = true;
+      }
       for (const g of y.groups) {
         const miss = g.keys.filter(k => want.has(k));
         if (!miss.length) continue;
         const gg = groups[g.key] || { lam: 0, n: 0 };
         log[g.key] = g.perUnit;
-        put(g.key, poissonMedian(gg.n + g.keys.length) - gg.lam, miss);
+        put(g.key, hitsFor(gg.n + g.keys.length) - gg.lam, miss);
         any = true;
       }
       cols[chestCol(j)] = { xp: xpOn ? { discover: chestCompletionXP(j) } : {}, log };
@@ -1192,8 +1238,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
             const gr = groups[d.key] || { lam: 0, n: 0 };
             let j = 0;
             for (const k of d.keys) if (!got.has(k)) { j++; if (k === target) break; }
-            rowNeed = poissonMedian(gr.n + j) - gr.lam;
-          } else rowNeed = LN2 - (lam[d.key] || 0);
+            rowNeed = hitsFor(gr.n + j) - gr.lam;
+          } else rowNeed = thrOf(d.key) - (lam[d.key] || 0);
         }
         if (d.key === row) lr[id] = { [row]: d.perHour };
       }
@@ -1270,13 +1316,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         else if (d.group) {
           const g = groups[d.key] || { lam: 0, n: 0 };
           let j = 0;
-          for (const k of d.keys) if (!got.has(k)) offer(k, id, d.perHour, poissonMedian(g.n + ++j) - g.lam);
-        } else offer(d.key, id, d.perHour, LN2 - (lam[d.key] || 0));
+          for (const k of d.keys) if (!got.has(k)) offer(k, id, d.perHour, hitsFor(g.n + ++j) - g.lam);
+        } else offer(d.key, id, d.perHour, thrOf(d.key) - (lam[d.key] || 0));
       }
     }
     // a key no track drops that the claims roll: waited for on the first known track
     const first = Object.keys(tr).sort().find(id => tr[id].known && fed(tr[id]));
-    if (L > 0 && first) for (const key of left) if (!best.has(key) && almsDiv.has(key)) best.set(key, { id: first, perHour: 0, hours: hoursTo(key, 0, LN2 - (lam[key] || 0)) });
+    if (L > 0 && first) for (const key of left) if (!best.has(key) && almsDiv.has(key)) best.set(key, { id: first, perHour: 0, hours: hoursTo(key, 0, thrOf(key) - (lam[key] || 0)) });
     let pick = null;
     for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, wait: b.perHour === 0, tracks: base }; }
     return pick;
@@ -1450,12 +1496,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const d of drops) {
       if (!(d.perHour > 0)) continue;
       if (d.instant) consider(0, { key: d.key });
-      else if (d.group) { const g = groupOf(d); if (nextOf(g)) consider((poissonMedian(g.n + 1) - g.lam) / d.perHour, { key: d.key }); }
+      else if (d.group) { const g = groupOf(d); if (nextOf(g)) consider((hitsFor(g.n + 1) - g.lam) / d.perHour, { key: d.key }); }
       else if (!(st.own[d.key] >= 0.5)) {
         dropKeys.add(d.key);
         const div = perClaim > 0 ? almsDiv.get(d.key) : 0;
-        if (!div) consider((LN2 - (lam[d.key] || 0)) / d.perHour, { key: d.key });
-        else { const c = crossAt(LN2 - (lam[d.key] || 0), d.perHour, perClaim / div); consider(c.d, { key: d.key, rolled: true, at: c.at }); }
+        const left = thrOf(d.key) - (lam[d.key] || 0);
+        if (!div) consider(left / d.perHour, { key: d.key });
+        else { const c = crossAt(left, d.perHour, perClaim / div); consider(c.d, { key: d.key, rolled: true, at: c.at }); }
       }
     }
     // a key the claims alone roll (the Alms pets with no gold donated): the earliest, an event as the claims alone are
@@ -1463,7 +1510,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (perClaim > 0) {
       for (const [k, div] of almsDiv) {
         if (got.has(k) || dropKeys.has(k)) continue;
-        const c = crossAt(LN2 - (lam[k] || 0), 0, perClaim / div);
+        const c = crossAt(thrOf(k) - (lam[k] || 0), 0, perClaim / div);
         if (!claimKey || c.d < claimKey.d) claimKey = { d: c.d, h: { key: k, rolled: true, at: c.at } };
       }
     }
@@ -1517,26 +1564,24 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const d of drops) {
       if (d.instant) {
         // certain once the track has time (dt is 0 while one is pending): owned now
-        if (!(st.own[d.key] >= 0.5)) { lam[d.key] = Math.max(lam[d.key] || 0, LN2); st.own[d.key] = 1 - Math.exp(-lam[d.key]); }
+        if (!(st.own[d.key] >= 0.5)) lam[d.key] = Math.max(lam[d.key] || 0, thrOf(d.key));
         continue;
       }
       if (d.group) {
-        const g = groupOf(d), key = nextOf(g);
+        const g = groupOf(d);
         g.lam += d.perHour * dt;
-        if (hit.key === d.key) g.lam = Math.max(g.lam, poissonMedian(g.n + 1));
-        if (key) st.own[key] = poissonAtLeast(g.n + 1, g.lam);
+        if (hit.key === d.key) g.lam = Math.max(g.lam, hitsFor(g.n + 1));
         continue;
       }
       if (st.own[d.key] >= 0.5) continue;
       lam[d.key] = (lam[d.key] || 0) + d.perHour * dt;
-      if (hit.key === d.key && !hit.rolled) lam[d.key] = Math.max(lam[d.key], LN2);
-      st.own[d.key] = 1 - Math.exp(-lam[d.key]);
+      if (hit.key === d.key && !hit.rolled) lam[d.key] = Math.max(lam[d.key], thrOf(d.key));
     }
     // the claims' rolls; a crossing the claims take part in lands on ln 2 once they are in
     const rolls = pendRoll;
     pendRoll = null;
     for (const s in rolls) roll(s, rolls[s]);
-    if (hit.rolled && !got.has(hit.key)) { lam[hit.key] = Math.max(lam[hit.key] || 0, LN2); st.own[hit.key] = 1 - Math.exp(-lam[hit.key]); }
+    if (hit.rolled && !got.has(hit.key)) lam[hit.key] = Math.max(lam[hit.key] || 0, thrOf(hit.key));
     steps++;
     if (dailyEvent && nextDay <= st.t + EPS) { st.t = nextDay; daily(); st.t = t1; nextDay += 24; }
     settle();

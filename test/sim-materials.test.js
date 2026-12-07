@@ -309,6 +309,9 @@ test('a farm detour on a processing track keeps its target: the chain LP needs t
   const items = Object.fromEntries([...Array(11).keys()].flatMap(t => [['telescope_t' + t, { unlockType: 'relic' }], ['shiny_telescope_t' + t, { unlockType: 'relic' }]]));
   const m = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
   const key = 'relics:telescope_t0';
+  // Ruling AR: the telescope (1/100 per tier-0 task) and its shiny (1/500) roll in parallel, so the telescope's event,
+  // the first of the two, is expected after 1 / (1/100 + 1/500) tasks: Λ = 5/6 of its own chance (ln 2 before)
+  const NEED = (1 / 100) / (1 / 100 + 1 / 500);
   for (const mine of [1, 30]) {
     const p = player({ mine, smith: 30 }), ctx = { ad, levers: {}, goals: { smith: X(40) } };
     const splits = [];
@@ -316,14 +319,15 @@ test('a farm detour on a processing track keeps its target: the chain LP needs t
     const det = r.timeline.filter(e => e.kind === 'detour');
     const end = det.find(e => e.detail.end);
     assert.ok(end, 'mine ' + mine + ': the farm ends: ' + JSON.stringify(det.map(e => e.detail)));
-    // at 5991050 the single best track (skill:smith:t0:scrap) ended the farm at 7.01 h; the chain is no slower
-    assert.ok(end.t <= 7.012, 'mine ' + mine + ': ' + end.t);
+    // at 5991050 the single best track (skill:smith:t0:scrap) ended the farm at 7.01 h (for Λ = ln 2); the chain is
+    // no slower
+    assert.ok(end.t <= 7.012 * NEED / Math.LN2, 'mine ' + mine + ': ' + end.t);
     // every split of the farm rolls the target on every track with time: only tier-0 tracks
     const st = initState(p, m);
     for (const [t, sh] of splits.filter(([t]) => t < end.t)) {
       for (const id in sh) if (sh[id] > 0) assert.match(id, /^skill:(smith|mine):t0(:scrap)?$/, 'mine ' + mine + ' at ' + t + ': ' + id);
     }
-    // the first split is the chain LP over the target's row (Λ = ln 2) alone
+    // the first split is the chain LP over the target's row (Λ = NEED) alone
     const tr = trackRates(st, p, m, ctx);
     const sub = Object.fromEntries(Object.entries(tr).filter(([id]) => /^skill:(smith|mine):/.test(id)));
     const lr = {};
@@ -335,7 +339,7 @@ test('a farm detour on a processing track keeps its target: the chain LP needs t
     const pools = {};
     for (const id in sub) { const s = sub[id].known && sub[id].src; if (s) for (const pl in s.uses || {}) (pools[pl] || (pools[pl] = {}))[id] = -s.uses[pl]; }
     for (const id in sub) { const s = sub[id].known && sub[id].src; if (s) for (const pl in s.makes || {}) if (pools[pl]) pools[pl][id] = (pools[pl][id] || 0) + s.makes[pl]; }
-    const lp = allocate(sub, { log: { [key]: Math.LN2 } }, undefined, lr, { pools, stock: {} });
+    const lp = allocate(sub, { log: { [key]: NEED } }, undefined, lr, { pools, stock: {} });
     for (const id in lp.shares) near(splits[0][1][id] || 0, lp.shares[id], 'mine ' + mine + ' ' + id);
   }
 });

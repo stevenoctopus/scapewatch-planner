@@ -104,7 +104,7 @@ const owned = { normal: 1, shiny: 1 };
 const playerBD = (extra = {}) => ({ pets: { bard: owned, discover: owned, allSkills: owned }, capes: {}, unlocks: {}, collectionsCount: 73, collectionsTotal: 2368,
   skills: { bard: { xp: X(99) }, discover: { xp: X(99) } }, ...extra });
 const pol = { detours: [], levers: [] };
-const C = 100 * Math.LN2; // tier-0 chests for a T0 coin purse at Λ = chests / 100 = ln 2
+const C = 100; // tier-0 chests for a T0 coin purse at Λ = chests / 100 = 1 (its expected arrival, Ruling AR)
 
 // the best finish over a grid of splits (Bard u_b, Discover u_d, trips to tier 0 u_x = 1 − u_b − u_d), by scrollQueue
 function gridBest(sig, del, tau, n = 400) {

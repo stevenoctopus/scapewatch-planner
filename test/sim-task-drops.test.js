@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, fightTrack } from '../src/core/sim/rates.js';
-import { dropRates, pricedLogKeys, unpricedLogSections, UNPRICED, poissonMedian } from '../src/core/sim/drops.js';
+import { dropRates, pricedLogKeys, unpricedLogSections, UNPRICED } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { ALMANAC_LINES, almanacOneIn, almanacItemId, RELIC_KINDS, RELIC_VARIANTS, TELESCOPE_TIERS, TELESCOPE_ONE_IN_DROP_CHANCE, TELESCOPE_SHINY_ONE_IN } from '../src/core/sim/taskDrops.js';
@@ -94,16 +94,17 @@ test('almanacs: a line is a missing-only group of 2 rolled per successful Barter
   // one owned (by its collection-log entry): the group holds the other one only
   const pO = player(99, { collections: { barter_almanacs: { farmers_almanac_t1: true } } }), stO = initState(pO, m);
   assert.deepEqual(dropRates(stO, pO, m, { 'skill:barter:t10': 1 }, trackRates(stO, pO, m, ctx0)).find(x => x.key === 'group:almanac_t1').keys, ['almanacs:brewers_almanac_t1']);
-  // the group's median for 2: only Barter, no goal, the T1 line alone: the items land at poissonMedian(1) and (2)
+  // the group's expected hits (Ruling AR: a hit gives one you lack, so the j-th lands after j hits): only Barter, no
+  // goal, the T1 line alone: the items land at Λ = 1 and 2
   const mA = model({ farmers_almanac_t1: almanacItem('farm'), brewers_almanac_t1: almanacItem('brew') });
   const pA = { ...player(99), skills: { barter: { xp: X(99) } } };
   const trA = trackRates(initState(pA, mA), pA, mA, ctx0);
   const rate = trA['skill:barter:t10'].src.successPerHour / 1000;
   const r = simulate(mA, pA, empty, { ...ctx0, goals: {}, log: true });
   const at = k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t;
-  near(at('almanacs:farmers_almanac_t1'), Math.LN2 / rate);
-  near(at('almanacs:brewers_almanac_t1'), poissonMedian(2) / rate);
-  near(r.partialFinishHours, poissonMedian(2) / rate);
+  near(at('almanacs:farmers_almanac_t1'), 1 / rate);
+  near(at('almanacs:brewers_almanac_t1'), 2 / rate);
+  near(r.partialFinishHours, 2 / rate);
 });
 
 test('relics: per completed task each kind rolls its next unowned variant; adept opens only once novice is owned', () => {
@@ -132,7 +133,8 @@ test('relics: per completed task each kind rolls its next unowned variant; adept
   for (const k of ['lucky_protractor', 'questing_sextant', 'slay_chronometer', 'altimeter', 'bulk_loupe']) near(rF('relics:novice_' + k), f.src.killsPerHour / 40 / 100, k);
   for (const k of ['skill_chronometer', 'material_caliper']) assert.equal(rF('relics:novice_' + k), 0, k);
   assert.ok(!dF.some(x => /telescope/.test(x.key)), 'a slay task rolls no telescope');
-  // in the simulation: adept's Λ starts at novice's crossing, so it lands 500 ln 2 tasks later (rates constant here)
+  // in the simulation: adept's Λ starts when novice lands, so it lands 500 tasks later, its expected wait (rates
+  // constant here): the stages add exactly, 100 + 500 tasks (Ruling AR)
   const mS = model({ novice_skill_chronometer: relicItem('novice', 'skill_chronometer'), adept_skill_chronometer: relicItem('adept', 'skill_chronometer') });
   const pS = { ...player(99), skills: { fish: { xp: X(99) } } };
   // only the chronometer rows: the split takes Fish's tier with the most tasks per hour (Task 7g2: not the top tier,
@@ -143,11 +145,11 @@ test('relics: per completed task each kind rolls its next unowned variant; adept
   assert.deepEqual(pricedLogKeys(mS, initState(pS, mS)), ['relics:adept_skill_chronometer', 'relics:novice_skill_chronometer']);
   const r = simulate(mS, pS, empty, { ...ctx0, goals: {}, log: true });
   const at = k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t;
-  near(at('relics:novice_skill_chronometer'), 100 * Math.LN2 / tS);
-  near(at('relics:adept_skill_chronometer') - at('relics:novice_skill_chronometer'), 500 * Math.LN2 / tS);
-  near(r.partialFinishHours, 600 * Math.LN2 / tS);
+  near(at('relics:novice_skill_chronometer'), 100 / tS);
+  near(at('relics:adept_skill_chronometer') - at('relics:novice_skill_chronometer'), 500 / tS);
+  near(r.partialFinishHours, 600 / tS);
   // the client-silent choices are noted once each
-  for (const re of [/lucky task is one task completion: one task automater/, /\+1 Task Automater and Telescope roll/, /stages.*medians/]) assert.equal(r.unknown.filter(u => u.startsWith('unmodelled:') && re.test(u)).length, 1, String(re) + JSON.stringify(r.unknown));
+  for (const re of [/lucky task is one task completion: one task automater/, /\+1 Task Automater and Telescope roll/]) assert.equal(r.unknown.filter(u => u.startsWith('unmodelled:') && re.test(u)).length, 1, String(re) + JSON.stringify(r.unknown));
   assert.ok(!r.unknown.some(u => /shiny telescope/.test(u)), 'no telescope in this model: no telescope note');
 });
 
@@ -207,9 +209,9 @@ test('hand-solved LP: Fish goal, the almanac T1 line on Barter and the skill chr
   const xF = tr['skill:fish:t10'].xp.fish, tF = tr['skill:fish:t10'].src.tasksPerHour, tB = tr['skill:barter:t10'].src.tasksPerHour;
   const aB = tr['skill:barter:t10'].src.successPerHour / 1000;
   const G = 3 * xF;
-  // rows: Fish XP, the almanac group (its last item at poissonMedian(2)), the open chronometer stage (novice, then adept)
+  // rows: Fish XP, the almanac group (its last item after 2 hits), the open chronometer stage (novice, then adept; Λ = 1)
   const row = (a, need) => ({ a, need, orig: need });
-  const rows = { goal: row([xF, 0], G), alm: row([0, aB], poissonMedian(2)), relic: row([tF / 100, tB / 100], Math.LN2) };
+  const rows = { goal: row([xF, 0], G), alm: row([0, aB], 2), relic: row([tF / 100, tB / 100], 1) };
   let t = 0, adept = false;
   for (let k = 0; k < 20 && Object.keys(rows).length; k++) {
     const h = lp2(Object.values(rows).map(r => ({ a: r.a, b: r.need })));
@@ -221,7 +223,7 @@ test('hand-solved LP: Fish goal, the almanac T1 line on Barter and the skill chr
       r.need -= dt * (s[0] * r.a[0] + s[1] * r.a[1]);
       if (r.need <= 1e-9 * r.orig) {
         delete rows[id];
-        if (id === 'relic' && !adept) { adept = true; rows.relic = row([tF / 500, tB / 500], Math.LN2); }
+        if (id === 'relic' && !adept) { adept = true; rows.relic = row([tF / 500, tB / 500], 1); }
       }
     }
   }
@@ -229,14 +231,14 @@ test('hand-solved LP: Fish goal, the almanac T1 line on Barter and the skill chr
   const r = simulate(m, p, empty, { ...ctxT, goals: { fish: X(99) + G }, log: true });
   near(r.partialFinishHours, t, 'finish');
   // the hand LP is not trivial: the first stage needs more than the goal and the group leave over (Barter's extra hours)
-  const h0 = lp2([{ a: [xF, 0], b: G }, { a: [0, aB], b: poissonMedian(2) }, { a: [tF / 100, tB / 100], b: Math.LN2 }]);
-  assert.ok(h0[1] > poissonMedian(2) / aB * (1 + 1e-6), 'the novice row binds');
+  const h0 = lp2([{ a: [xF, 0], b: G }, { a: [0, aB], b: 2 }, { a: [tF / 100, tB / 100], b: 1 }]);
+  assert.ok(h0[1] > 2 / aB * (1 + 1e-6), 'the novice row binds');
 });
 
 test('passives: a telescope or protractor the simulation gains feeds the rates through the existing code (cached rates too)', () => {
   const m = model(allItems()), p = player(99);
   const st = initState(p, m), base = trackRates(st, p, m, ctx0)['skill:fish:t10'];
-  const st2 = initState(p, m); st2.own['relics:telescope_t10'] = 1 - Math.exp(-Math.LN2);
+  const st2 = initState(p, m); st2.own['relics:telescope_t10'] = 1;
   const tel = trackRates(st2, p, m, ctx0)['skill:fish:t10'];
   assert.ok(tel.xp.fish > base.xp.fish * (1 + 1e-6), 'telescope: +0.25% XP');
   assert.ok(tel.luckXp > base.luckXp, 'telescope: +0.05% lucky chance');

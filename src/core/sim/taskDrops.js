@@ -31,7 +31,8 @@
 //  - a lucky task is one task completion: one roll (its 2x rewards are not taken to double it);
 //  - whether a shiny telescope can drop before the normal one (taken as independent, like pets);
 //  - the "+1 Task Automater and Telescope roll per task" bonus of an item / potion (the simulator models neither);
-//  - a task automater's stages add their medians (the median of their sum is a little later), as the chest families.
+// (A task automater's stages are sequential, so their expected arrivals add exactly: Ruling AR, Task AR. The note the
+// median rule needed, "stages add their medians", is gone.)
 // Passive effects of owned items flow through the existing rate code (rules.luckChanceFor: protractors and telescopes;
 // skilling.xpBonus and valuation.moveBonus: telescopes), since an owned entry is an unlock of the simulated player.
 

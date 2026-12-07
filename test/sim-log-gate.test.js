@@ -16,7 +16,9 @@ const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.u
 const cfx = JSON.parse(readFileSync(new URL('./fixture-combat.json', import.meta.url)));
 const X = l => xpTable.xpForLevel[l];
 const rel = (a, b) => Math.abs(a - b) / Math.abs(b);
-const LN2 = Math.LN2;
+// Ruling AR (Task AR): a chance entry alone on its exposure is owned at its expected arrival, 1/p: a pet after 10M XP
+// (was ln 2 × 10M, its median)
+const PET = 1e7;
 
 const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
 const acts = (name, type) => ({ type, activities: TIER_LEVELS.map((level, tier) => ({ id: name + tier, tier, level, successXP: Math.round(10 * Math.pow(2, tier / 2)) })) });
@@ -88,8 +90,8 @@ test('the finish waits for a priced entry: the split serves it next to the goal 
   assert.equal(r.finishHours, null);
   assert.equal(autoStarts(r).length, 0);
   // Brew and Fish feed separate requirements, so the split's finish is the sum of the two: T + the level-by-level
-  // hours for ln 2 × 10M Fish XP; both requirements bind, so the goal and the pet land together
-  const want = T + hoursFor(p, 'fish', LN2 * 1e7);
+  // hours for 10M Fish XP; both requirements bind, so the goal and the pet land together
+  const want = T + hoursFor(p, 'fish', PET);
   // a split kept between structural events (Task S1 d) drifts off "together" as the two skills' rates grow apart, and
   // loses nothing by it here: the first to land frees its time for the other, and the finish is the same sum
   const kept = simulate(m, p, empty, { ...ctx0, goals, log: true });
@@ -104,13 +106,45 @@ test('the finish waits for a priced entry: the split serves it next to the goal 
 });
 
 test('two entries and a goal: the split finishes all together, each skill at its largest need', () => {
-  // Brew's pet needs ln 2 × 10M Brew XP, more than the goal's 5M: the goal is dominated; Fish's pet is separate
+  // Brew's pet is rolled by the XP its goal needs (G = 5M): Brew's one requirement is E[max(G, pet's arrival)] =
+  // G + 10M e^{−G/10M} XP (Ruling AR: the pet's row folds into the XP row). Fish's pet is separate, 10M Fish XP.
   const p = player({ brew: { xp: X(5) }, fish: { xp: X(5) } }, ['pet:fish', 'pet:brew']);
-  const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(5) + 5e6 }, log: true });
-  const want = hoursFor(p, 'brew', LN2 * 1e7) + hoursFor(p, 'fish', LN2 * 1e7);
-  assert.ok(rel(r.partialFinishHours, want) < 1e-9, r.partialFinishHours + ' vs ' + want);
-  for (const k of ['pet:brew', 'pet:fish']) assert.ok(rel(ownAt(r, k), want) < 1e-9, k);
+  const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(5) + 5e6 }, log: true }, { replanAlways: true });
+  const brewXp = 5e6 + PET * Math.exp(-5e6 / PET);
+  // The two skills' hours add. Brew's pet lands before the finish (at 10M Brew XP), and one more log entry speeds
+  // everything after it a little (the collector share), so the finish is just under the sum at the starting rates
+  // (the exact two-leg value for Brew alone is the next test's).
+  const want = hoursFor(p, 'brew', brewXp) + hoursFor(p, 'fish', PET);
+  const T = r.partialFinishHours;
+  assert.ok(T <= want * (1 + 1e-9) && T > want * (1 - 2e-3), T + ' vs ' + want);
+  assert.ok(rel(ownAt(r, 'pet:fish'), T) < 1e-9);
+  // Brew's requirement is met at the finish (its goal entry says the entries are in it); its pet's own event is at
+  // its expected arrival, 10M Brew XP, before that
+  const goal = r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'brew');
+  assert.ok(rel(goal.t, T) < 1e-9 && goal.detail.withEntries === true, JSON.stringify(goal));
+  assert.ok(ownAt(r, 'pet:brew') < T * (1 - 1e-3), ownAt(r, 'pet:brew') + ' vs ' + T);
   assert.equal(autoStarts(r).length, 0);
+});
+
+test('a pet rolled by the XP its goal needs: the requirement is E[max(goal, arrival)] XP, the pet\'s event at 1/p (hand value)', () => {
+  // Brew alone, its pet missing, G = 5M XP to the goal. The pet's event is at 10M Brew XP (its expected arrival);
+  // the run is done at G + 10M e^{−G/10M} = 11.065M Brew XP, the expected XP at which both the goal and the pet are
+  // had (the 0.5 rule ended at ln 2 × 10M = 6.93M). Two legs by hand: to the pet at the starting log count, then on
+  // with one more log entry.
+  const p = player({ brew: { xp: X(5) } }, ['pet:brew']);
+  const G = 5e6, need = G + PET * Math.exp(-G / PET);
+  const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(5) + G }, log: true });
+  const leg1 = hoursFor(p, 'brew', PET);
+  const p2 = { ...p, skills: { brew: { xp: X(5) + PET } }, pets: pets(), collectionsCount: p.collectionsCount + 1 };
+  const want = leg1 + hoursFor(p2, 'brew', need - PET);
+  assert.ok(rel(ownAt(r, 'pet:brew'), leg1) < 1e-9, ownAt(r, 'pet:brew') + ' vs ' + leg1);
+  assert.ok(rel(r.partialFinishHours, want) < 1e-9, r.partialFinishHours + ' vs ' + want);
+  const goal = r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'brew');
+  assert.deepEqual([goal.t, goal.detail], [r.partialFinishHours, { skill: 'brew', withEntries: true }]);
+  // the same goal with the log not required: the goal alone, G XP
+  const plain = simulate(m, p, empty, { ...ctx0, goals: { brew: X(5) + G } });
+  assert.ok(rel(plain.finishHours, hoursFor(p, 'brew', G)) < 1e-9);
+  assert.deepEqual(plain.timeline.find(e => e.kind === 'goal').detail, { skill: 'brew' });
 });
 
 test('a policy farm detour takes all the time; the split serves the rest after it', () => {
@@ -125,7 +159,9 @@ test('a policy farm detour takes all the time; the split serves the rest after i
   assert.deepEqual([ds[0], ds[ds.length - 1]], [[at, 'f', 'start'], [tFish, 'f', 'end']]);
   assert.ok(de.slice(0, -1).every(e => /^skill:fish:t\d+$/.test(e.detail.track) && !e.detail.end), JSON.stringify(ds));
   assert.ok(tBrew > tFish);
-  assert.equal(r.partialFinishHours, tBrew);
+  // the finish is Brew's requirement, the XP for its goal and its pet together (Ruling AR), after the pet's own event
+  assert.ok(r.partialFinishHours > tBrew);
+  assert.equal(r.partialFinishHours, r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'brew').t);
 });
 
 test('a priced entry no known track drops: blocking with the reason, finishHours null, partialFinishHours set', () => {
@@ -155,13 +191,13 @@ const almsPlayer = missing => {
   for (const k of missing) { const [kind, s] = k.split(':'); pl.pets[s] = { ...pl.pets[s], [kind === 'pet' ? 'normal' : 'shiny']: 0 }; }
   return pl;
 };
-test('the Alms pet crosses when the Alms XP gained (donations and Thank You claims) reaches ln 2 × 10M', () => {
+test('the Alms pet is owned when the Alms XP gained (donations and Thank You claims) reaches 10M', () => {
   const p = almsPlayer(['pet:alms']);
   const r = simulate(mG, p, empty, { ...ctxG, goals: { alms: 5e7 }, log: true });
   const own = ownAt(r, 'pet:alms');
   assert.ok(own > 0, JSON.stringify(r.blocking));
-  // the same run with the goal at exactly ln 2 × 10M Alms XP gained: it meets that goal at the pet's time
-  const ref = simulate(mG, p, empty, { ...ctxG, goals: { alms: X(3) + LN2 * 1e7 } });
+  // the same run with the goal at exactly 10M Alms XP gained: it meets that goal at the pet's time
+  const ref = simulate(mG, p, empty, { ...ctxG, goals: { alms: X(3) + PET } });
   assert.ok(rel(own, ref.finishHours) < 1e-9, own + ' vs ' + ref.finishHours);
   // the claims rolled too: some donated XP came from them before the pet
   assert.ok(r.timeline.some(e => e.kind === 'thanks' && e.t <= own && e.detail.donatedXp > 0));
@@ -192,13 +228,13 @@ test('with no gold track the Alms pet comes from Thank You claims alone: the clo
   assert.ok(r.timeline.filter(e => e.kind === 'detour' && e.detail.target !== 'pet:alms').every(e => !e.detail.wait));
 });
 
-test('Luck XP lumps roll too (ruling X narrows ruling K to lamps and quest rewards): the Luck pet at ln 2 × 10M Luck XP, lucky stamps included', () => {
+test('Luck XP lumps roll too (ruling X narrows ruling K to lamps and quest rewards): the Luck pet at 10M Luck XP, lucky stamps included', () => {
   const p = player({ brew: { xp: X(20) }, luck: { xp: X(10) } }, ['pet:luck'], { unlocks: { luckyStamps: { lucky_stamp: true } } });
   const r = simulate(m, p, empty, { ...ctx0, goals: { luck: 5e7 }, log: true });
   const own = ownAt(r, 'pet:luck');
   assert.ok(own > 48, own);
   assert.ok(r.timeline.some(e => e.kind === 'daily' && e.t < own && e.detail.luckyStamp && e.detail.luckyStamp.luckXp > 0));
-  const ref = simulate(m, p, empty, { ...ctx0, goals: { luck: X(10) + LN2 * 1e7 } });
+  const ref = simulate(m, p, empty, { ...ctx0, goals: { luck: X(10) + PET } });
   assert.ok(rel(own, ref.finishHours) < 1e-9, own + ' vs ' + ref.finishHours);
 });
 
@@ -232,7 +268,7 @@ test("prices: owning a gated entry takes it off the split's requirements, so 'it
   assert.equal(rep.measure, 'partialFinishHours');
   assert.equal(rep.baseHours, r.partialFinishHours);
   // with Fish's pet owned the split no longer spends the Fish hours (and one more log entry from t = 0 speeds the rest)
-  const fishHours = hoursFor(p, 'fish', LN2 * 1e7);
+  const fishHours = hoursFor(p, 'fish', PET);
   assert.ok(rep.prices['item:pet:fish'] >= fishHours, rep.prices['item:pet:fish'] + ' vs ' + fishHours);
   // a finite difference of the real finish (Δ = 1 item)
   const withFish = { ...p, pets: { ...p.pets, fish: { normal: 1, shiny: 1 } }, collectionsCount: p.collectionsCount + 1 };
@@ -243,7 +279,7 @@ test("prices: owning a gated entry takes it off the split's requirements, so 'it
 
 // Task 7e (Ruling AA): the priced entries are requirements of the time split, next to the skill goals. Brew pays Luck
 // XP fast; Fish (a slower activity table) pays less Luck XP but rolls the Fish pet. Every skill sits at its level cap,
-// so no rate moves and the LP's optimum is the finish: h_fish = ln 2 × 10M ÷ Fish XP/h (the pet binds), h_brew =
+// so no rate moves and the LP's optimum is the finish: h_fish = 10M ÷ Fish XP/h (the pet binds), h_brew =
 // (G − Luck XP/h of Fish × h_fish) ÷ Luck XP/h of Brew (the goal binds). "Luck first, then farm the pet" takes
 // G ÷ Luck XP/h of Brew + h_fish, strictly longer.
 test('joint split: a goal and a pet share the time at the LP optimum, earlier than goal first then farm', () => {
@@ -256,7 +292,7 @@ test('joint split: a goal and a pet share the time at the LP optimum, earlier th
   const tr = trackRates(initState(p, mJ), p, mJ, ctxJ);
   const LA = tr['skill:brew:t10:scrap'].luckXp, LB = tr['skill:fish:t10'].luckXp, fB = tr['skill:fish:t10'].xp.fish;
   assert.ok(LA > LB, LA + ' vs ' + LB);
-  const hB = LN2 * 1e7 / fB, hA = (G - LB * hB) / LA;
+  const hB = PET / fB, hA = (G - LB * hB) / LA;
   assert.ok(hA > 0);
   const splits = [];
   const r = simulate(mJ, p, empty, { ...ctxJ, goals: { luck: X(120) + G }, log: true }, { onSplit: (t, sh) => splits.push([t, sh]) });

@@ -62,9 +62,9 @@
 //    groups (drops.js: a hit gives one you don't own; the lantern, at half weight, arrives last in the group's order);
 //    the extender and reducer families are sequential (lowest unowned tier first): only the family's lowest missing
 //    item is open, as a single entry, and a chest serves it when its tier allows it (t even, t ≥ 2 × its index); once it
-//    is owned the next one opens. Each stage is a true first-hit (memoryless), so its 0.5 crossing is exact; the
-//    stages' medians are added, where the median of their sum would be a little later (unmodelled: the hypoexponential
-//    median of a family's stages). The first chest of a tier is a single entry at Λ = chests of that tier.
+//    is owned the next one opens. Each stage is a true first-hit (memoryless), expected at Λ = 1, and the
+//    stages are sequential, so their expected arrivals add exactly (Ruling AR, Task AR). The first chest of a tier is
+//    an entry at Λ = chests of that tier, rolled in parallel with its tier's unlocks (drops.parallelFamilies).
 
 /** Bard loot weights (client). */
 export const BARD_NON_SCROLL_WEIGHT_TOTAL = 297; // 195 gold + 60 raw scraps + 30 misc + 12 nothing

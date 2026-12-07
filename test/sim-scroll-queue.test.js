@@ -120,7 +120,7 @@ const pol = { detours: [], levers: [] };
 
 test('hand LP: Bard T0 makes T0 and T1 scrolls alike, so a T0 coin purse costs the T1 chests\' steps too', () => {
   // Bard tier 0 drops scroll tiers 0 and 1 at the same rate σ (1 step each). Steps land on a random held scroll, so the
-  // two tiers get equal steps: C purse chests (C = 100 ln 2) take C/σ Bard hours and 2C/δ Discover hours (the relaxation
+  // two tiers get equal steps: C purse chests (C = 100, the purse's expected chests, Ruling AR) take C/σ Bard hours and 2C/δ Discover hours (the relaxation
   // took C/δ: it sent every step to tier 0).
   const ad = { bard: one('bard', 0, 1), discover: one('discover', 10, 99) };
   const ctx = { ad, levers: {}, measured: { goldPerAction: {} } };
@@ -129,7 +129,7 @@ test('hand LP: Bard T0 makes T0 and T1 scrolls alike, so a T0 coin purse costs t
   const tr0 = trackRates(initState(p, mC), p, mC, ctx);
   const sig = tr0['skill:bard:t0'].src.scrollsPerHour[0], del = tr0['skill:discover:t10'].src.stepsPerHour;
   near(tr0['skill:bard:t0'].src.scrollsPerHour[1], sig);
-  const C = 100 * Math.LN2;
+  const C = 100;
   const splits = [];
   const r = simulate(mC, p, pol, { ...ctx, goals: {}, log: true }, { onSplit: (t, sh, pr, info) => splits.push({ t, sh, pr, info }) });
   near(r.partialFinishHours, C / sig + 2 * C / del, 'finish');
@@ -159,7 +159,7 @@ test('passive steps only (r_pass set, no Discover, no trips): B = 1 + D tools ow
   near(splits[0].pr.t00, B * rr); near(splits[0].pr.t01, B * rr);
   assert.equal(splits[0].info.queue.B, B); near(splits[0].info.queue.r, rr);
   assert.equal(splits[0].info.queue.tau, null, 'no map: no trips');
-  near(r.partialFinishHours, 100 * Math.LN2 / (B * rr), 'the purse at Λ = chests/100 = ln 2');
+  near(r.partialFinishHours, 100 / (B * rr), 'the purse at Λ = chests/100 = 1');
   // without ctx.scrollTrip the measured travel changes nothing: no step at all, the purse is unreachable
   const r0 = simulate(mC, p, pol, { ...ctx, scrollTrip: undefined, goals: {}, log: true });
   assert.equal(r0.finishHours, null);

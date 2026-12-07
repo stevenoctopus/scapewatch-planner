@@ -42,7 +42,8 @@ for (const [name, mk] of Object.entries(runCases(M, realisticAccount))) {
     const want = golden.runs[name];
     assert.ok(want, 'no golden run');
     const t0 = performance.now();
-    const r = simulate(...mk(), { replanAlways: true });
+    // medianRule: the parent priced a chance entry at its median (Ruling AR prices it at its mean since Task AR)
+    const r = simulate(...mk(), { replanAlways: true, medianRule: true });
     t.diagnostic(`${(performance.now() - t0).toFixed(0)} ms, ${r.steps} steps, last event at ${want.lastT} h`);
     assert.deepStrictEqual(digestDiff(digest(r), want), []);
   });

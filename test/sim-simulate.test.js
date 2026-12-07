@@ -135,13 +135,15 @@ test('a lucky stamp adds one lucky task of Luck XP each day; seal and writ are r
   assert.ok(r.finishHours !== null);
 });
 
-test('a pet arrives when its chance reaches one half, and its log entry pays Luck XP', () => {
+test('a pet arrives at its expected XP (the first of pet and shiny, Ruling AR), and its log entry pays Luck XP', () => {
   // Luck sits early in level 99 so its chance (and the brew rate) stays constant until the pet lands
   const p = player({ brew: { xp: 50e6 + 5 }, luck: { xp: X(99) + 1 } });
   const st = initState(p, m);
   const t = trackRates(st, p, m, ctx0)['skill:brew:t10:scrap'];
-  // only brew trains: pet chance per hour = brew XP per hour ÷ 10M
-  const tPet = Math.LN2 * 1e7 / t.xp.brew;
+  // only brew trains: the pet (÷ 10M) and the shiny (÷ 50M) roll in parallel on Brew XP, so the first of them, the
+  // pet's event, is expected after 1 / (1/10M + 1/50M) XP (was ln 2 × 10M before Ruling AR)
+  const FIRST = 1 / (1 / 1e7 + 1 / 5e7);
+  const tPet = FIRST / t.xp.brew;
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 50e6 + 5 + t.xp.brew * tPet * 1.5 } });
   const pet = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:brew');
   assert.ok(pet, 'pet event');
@@ -235,7 +237,7 @@ test('a farm detour puts all time on the track that drops the target until it is
   const p = player({ brew: { xp: 50e6 + 5 }, fish: { xp: 50e6 + 5 }, luck: { xp: X(99) + 1 } });
   const st = initState(p, m);
   const tr = trackRates(st, p, m, ctx0);
-  const tPet = Math.LN2 * 1e7 / tr['skill:brew:t10:scrap'].xp.brew;
+  const tPet = 1 / (1 / 1e7 + 1 / 5e7) / tr['skill:brew:t10:scrap'].xp.brew; // the first of pet and shiny (Ruling AR)
   const goals = { fish: 50e6 + 5 + 1000 };
   const plain = simulate(m, p, empty, { ...ctx0, goals });
   const r = simulate(m, p, { detours: [{ id: 'd1', kind: 'farm', target: 'pet:brew', at: 0 }], levers: [] }, { ...ctx0, goals });
@@ -283,10 +285,17 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
   assert.equal(r.finishHours, null);
   // Task 7c (was: partialFinishHours = plain.finishHours): the priced entries missing (Brew's pets, the all-skills
   // pets, the shiny lucky tool) now gate it too, so it is when the last of them arrives, after the goal
-  const gated = ['pet:brew', 'shiny:brew', 'pet:allSkills', 'shiny:allSkills', 'tools:brew_shiny_lucky'];
+  const gated = ['pet:brew', 'shiny:brew', 'pet:allSkills', 'tools:brew_shiny_lucky'];
   const owns = gated.map(k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t);
   assert.ok(r.partialFinishHours > plain.finishHours);
-  assert.equal(r.partialFinishHours, Math.max(...owns));
+  assert.ok(r.partialFinishHours >= Math.max(...owns));
+  // Task AR: the all-skills pets roll in parallel on all XP; both are expected after 100M + 500M − 1/(1/100M + 1/500M)
+  // = 516.7M XP, more than the one skill here can give under its 500M cap. So the shiny one is unreachable (the
+  // median rule had it at ln 2 × 500M = 347M), named and excluded; the rest is done when Brew hits the cap trying.
+  const noShiny = 'log shiny:allSkills: no known track drops it';
+  assert.ok(r.excluded.includes(noShiny), JSON.stringify(r.excluded));
+  assert.ok(!r.timeline.some(e => e.kind === 'own' && e.detail.key === 'shiny:allSkills'));
+  assert.equal(r.partialFinishHours, r.timeline.find(e => e.kind === 'cap' && e.detail.skill === 'brew').t);
   // (Task 7f: the chest section is priced, no longer among them)
   // (Task 7g: almanacs, relics and telescopes are priced, no longer unpriced sections)
   for (const k of ['fortress', 'chaos', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
@@ -294,7 +303,7 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
   assert.ok(!('chest' in UNPRICED) && !r.excluded.some(e => /chest/i.test(e)), JSON.stringify(r.excluded));
   // shiny skill lucky tools are priced (skill XP ÷ 5M): never an unpriced section
   assert.equal(UNPRICED.shinyTools, undefined);
-  assert.ok(!r.excluded.some(e => /shiny/.test(e)), JSON.stringify(r.excluded));
+  assert.ok(!r.excluded.some(e => /shiny/.test(e) && e !== noShiny), JSON.stringify(r.excluded));
   assert.deepEqual([...r.blocking].sort(), [...r.excluded].sort());
   // a full log leaves nothing unpriced, the shiny tool still missing included
   const full = { ...p, collectionsCount: 2368 };
@@ -304,15 +313,16 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
 });
 
 test('ruling X: donated gold is Alms XP and rolls the Alms pet like any XP gain', () => {
-  // 8M gold donated at t=0 is 8M+ Alms XP: Λ = XP / 10M > ln 2 for the Alms pet, so it is owned at once
-  const p = { ...player({ alms: { xp: 0 } }), gold: 8e6 };
+  // 9M gold donated at t=0 is 9M+ Alms XP, past the 8.33M XP at which the first of the Alms pet (÷ 10M) and its shiny
+  // (÷ 50M) is expected (1 / (1/10M + 1/50M), Ruling AR): the pet is owned at once
+  const p = { ...player({ alms: { xp: 0 } }), gold: 9e6 };
   const r = simulate(m, p, empty, { ...ctx0, goals: { alms: 1e6 } });
   const don = r.timeline.find(e => e.kind === 'donate');
-  assert.ok(don && don.detail.xp >= 8e6);
+  assert.ok(don && don.detail.xp >= 9e6);
   assert.equal(r.finishHours, 0);
   const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:alms');
   assert.ok(own && own.t === 0, 'the pet from the donation');
-  // the shiny (÷ 50M) and the all-skills pets (÷ 100M) roll too, but stay under 0.5
+  // the shiny (÷ 50M) and the all-skills pets (÷ 100M) roll too, but stay short of their expected XP
   assert.ok(!r.timeline.some(e => e.kind === 'own' && /^(shiny:alms|pet:allSkills|shiny:allSkills)$/.test(e.detail.key)));
   assert.ok(!r.unknown.some(u => /XP lumps/.test(u)), JSON.stringify(r.unknown));
   assert.ok(r.unknown.includes('unmodelled: Alms Path reward effects (lamps, crystals, chests)'));
