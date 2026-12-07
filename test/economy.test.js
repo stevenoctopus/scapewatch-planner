@@ -90,3 +90,19 @@ test('a lucky slay task pays Luck XP equal to 2 × (Slay + focus XP) per kill', 
   assert.ok(Math.abs(l.xp.luck - 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * 50) < 1e-9, l.xp.luck + ' vs ' + 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * 50);
   assert.ok(Math.abs(l.xp.luck - (l.xp.slay + l.xp[focus])) < 1e-9);
 });
+
+// Task 7d (Ruling Y): a chest comes from a completed Treasure Scroll, not from each Discover action, so a Discover task
+// is not worth chest log slots or D tools per action (the chest value block is gone until treasure scrolls are modelled).
+test('a Discover task values no chest log slots or D tools per action', () => {
+  const adD = { ...ad, discover: { type: 'gathering', activities: [{ id: 'dig0', tier: 0, level: 1, baseQty: 60, successXP: 10 }] } };
+  const sk = createSkillingModel({ items, raidTrees: {}, nodesById: {}, activitiesData: adD });
+  const VD = createValuation({ skilling: sk, combat, encounters: fx.encounters });
+  const pD = { ...p, skills: { ...p.skills, discover: { level: 1, xp: 0 } } };
+  const rates = { ...VD.bestRates(pD, adD), alms: 500 };
+  const c = econ.context({ p: pD, ad: adD, rates, goldPerHour: 500, have: () => 0, collected: () => false, recipe, horizonHours: 100 });
+  let asked = 0;
+  const o = { activitiesData: adD, econ: c, goldPerHour: 500, recipe, have: () => 0, logCost: () => { asked++; return 100; } };
+  const v = VD.optionValue(pD, { kind: 'skill', task: { skill: 'discover', type: 'gathering', activityId: 'dig0', tier: 0, quantity: 60 } }, o);
+  assert.ok(v && !v.parts.some(x => /Chest|D tools/.test(x.label)), JSON.stringify(v && v.parts));
+  assert.equal(asked, 0);
+});

@@ -3,7 +3,14 @@
 //
 // Track = { known: true, hours: 1, xp: {[skill]: perHour}, luckXp, gold, drops: [{key, perHour}] }
 //       | { known: false, missing }
-// Ids: 'skill:<s>' (rollable skilling skills), 'combat:<melee|range|magic>', 'delve:<raid>', 'fortify', 'quests'.
+// Ids: 'skill:<s>' (rollable skilling skills), 'combat:<melee|range|magic>:<accuracy|strength>', 'delve:<raid>',
+// 'fortify', 'quests'; on demand (fightTrack), 'fight:<taskId>' for one monster.
+//
+// Combat (combat.js fight): a fight pays XP to the chosen skill of the style family's XP toggle (accuracy: strike /
+// sight / focus; strength: heft / draw / surge), plus Life, plus the secondary (accuracy: Dodge; strength: Defend),
+// plus Spirit and Slay. So there is one track per family and toggle, 'combat:<family>:<toggle>': the best safe fight
+// for that family with that toggle (over the family's loadouts and the monsters your Slay level allows; score = total
+// XP per hour), and the split can train either skill of a family and either secondary.
 //
 // Lucky tasks (docs/mechanics.md, valuation.optionValue; tips.json: "Every rolled task has a small chance to be Lucky:
 // 2x XP, 2x rewards, and no failed actions. XP from a Lucky task also grants Luck XP."), with chance c:
@@ -29,7 +36,8 @@
 // Drops are left to the drop model (drops.js `dropRates`), so `drops` is empty here. Known tracks carry a `src` with
 // what the drop model and the daily lucky stamp need:
 //  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, a lucky action counted twice), taskLuckXp }
-//  - combat: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times), taskLuckXp }
+//  - combat, fight: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times),
+//    taskLuckXp }
 //  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
 //  - fortify: { kind: 'fortress', runsPerHour, seconds, waves, clears, deposits, rareShare, banners, ledgers, role,
 //    clones, rare } — the best party's run (fortress.js), rare = the recorded odds (cal.rare). See fortifyTrack.
@@ -96,40 +104,92 @@ function skillTrack(m, pp, skill, ctx, notes, b = skillBase(m, pp, skill, ctx)) 
 // Monsters your Slay level allows.
 const slayOk = (e, slay) => e.isSlay !== false && (e.slayRequired || 1) <= slay;
 
-/** Best safe fight per style family over the monsters your Slay level allows (score = total XP per hour). */
-function combatFights(m, pp, fightOf) {
+/** The skill a fight's XP toggle trains in each style family (combat.js fight: accuracy → sm.acc, strength → sm.str). */
+export const COMBAT_TOGGLES = ['accuracy', 'strength'];
+export const FAMILY_SKILLS = Object.freeze({
+  melee: { accuracy: 'strike', strength: 'heft' }, range: { accuracy: 'sight', strength: 'draw' }, magic: { accuracy: 'focus', strength: 'surge' },
+});
+/** The secondary skill of each toggle (combat.js fight: accuracy → Dodge, strength → Defend). */
+export const SECONDARY = Object.freeze({ accuracy: 'dodge', strength: 'defend' });
+/** The skills track `id` ('combat:<family>:<toggle>') pays XP to, known or not; null for any other id. */
+export function combatTrackSkills(id) {
+  const [kind, fam, tg] = String(id).split(':');
+  if (kind !== 'combat' || !FAMILY_SKILLS[fam] || !SECONDARY[tg]) return null;
+  return [FAMILY_SKILLS[fam][tg], 'life', SECONDARY[tg], 'spirit', 'slay'];
+}
+// The first fight with the highest score (bestFightRaw's rule): combat.bestFight(p, id, () => 1) from its options.
+function bestOf(opts) {
+  let best = null;
+  for (const f of opts) if (!best || f.score > best.score) best = f;
+  return best;
+}
+
+/**
+ * Best safe fight per style family and XP toggle over the monsters your Slay level allows (score = total XP per hour;
+ * ties: the first monster, then the first option, in combat.fightOptions order). optsOf(pp, taskId) gives a monster's
+ * fight options (combat.fightOptions with weight 1).
+ */
+function combatFights(m, pp, optsOf) {
   const slay = (pp.skills.slay && pp.skills.slay.level) || 1;
   const best = {}, bestId = {};
   for (const e of m.encounters || []) {
     if (!slayOk(e, slay)) continue;
-    // fightOf passes a weight function, which makes bestFight skip its 5-second cache (it would hand back fights for
-    // an earlier state)
-    const f = fightOf(pp, e.taskId);
-    if (!f || !(f.killsPerHour > 0)) continue;
-    const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
-    if (fam && (!best[fam] || f.score > best[fam].score)) { best[fam] = f; bestId[fam] = e.taskId; }
+    for (const f of optsOf(pp, e.taskId)) {
+      if (!(f.killsPerHour > 0)) continue;
+      const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
+      if (!fam) continue;
+      const k = fam + ':' + f.xpToggle;
+      if (!best[k] || f.score > best[k].score) { best[k] = f; bestId[k] = e.taskId; }
+    }
   }
   return { best, bestId };
 }
 
-/** Combat tracks from the best fights, with lucky slay tasks (the slay luck chance). */
-function combatTracks(m, pp, ctx, { best, bestId } = combatFights(m, pp, freshFights(m))) {
+/**
+ * A known track from fight f against taskId, with lucky slay tasks at slay luck chance c (Ruling F): the Slay XP and
+ * the chosen skill's XP × (1 + c), Luck XP 2c (Slay + chosen XP) per kill.
+ */
+function fightTrackOf(f, taskId, c) {
+  const sm = STYLE_MAP[f.style];
+  const focus = f.xpToggle === 'accuracy' ? sm.acc : sm.str;
+  const xp = {};
+  for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1);
+  const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
+  return known(xp, luckXp, 0, {
+    kind: 'fight', taskId, killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
+    taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
+  });
+}
+
+/** Combat tracks from the best fights per family and toggle, with lucky slay tasks (the slay luck chance). */
+function combatTracks(m, pp, ctx, { best, bestId }) {
   const c = luckChanceFor(pp, 0, true, 'slay', m.items);
   const out = {};
   for (const fam of FAMILIES) {
-    const f = best[fam];
-    if (!f) { out['combat:' + fam] = unknown('combat:' + fam + ': no safe fight at your Slay level and gear'); continue; }
-    const sm = STYLE_MAP[f.style];
-    const focus = f.xpToggle === 'accuracy' ? sm.acc : sm.str;
-    const xp = {};
-    for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1);
-    const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
-    out['combat:' + fam] = known(xp, luckXp, 0, {
-      kind: 'fight', taskId: bestId[fam], killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
-      taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
-    });
+    for (const tg of COMBAT_TOGGLES) {
+      const id = 'combat:' + fam + ':' + tg, f = best[fam + ':' + tg];
+      out[id] = f ? fightTrackOf(f, bestId[fam + ':' + tg], c) : unknown(id + ': no safe fight at your Slay level and gear');
+    }
   }
   return out;
+}
+
+/**
+ * The fight track for one monster, 'fight:<taskId>' (Ruling Z: a farm detour on a monster rare fights that monster):
+ * of its safe fights (every loadout and toggle) the one with the most kills per hour (ties: the higher total XP per
+ * hour, then the first), on slay tasks (corruption, lucky slay) as the combat tracks. Unknown when the monster isn't
+ * a slay task, your Slay level is below its requirement, or no fight is safe.
+ */
+function monsterTrack(m, pp, taskId, optsOf) {
+  const id = 'fight:' + taskId, e = (m.encounters || []).find(x => x.taskId === taskId);
+  if (!e) return unknown(id + ': no such monster');
+  if (e.isSlay === false) return unknown(id + ': not a slay task');
+  const slay = (pp.skills.slay && pp.skills.slay.level) || 1;
+  if (!slayOk(e, slay)) return unknown(id + ': needs Slay ' + (e.slayRequired || 1));
+  let f = null;
+  for (const o of optsOf(pp, taskId)) if (o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || (o.killsPerHour === f.killsPerHour && o.score > f.score))) f = o;
+  if (!f) return unknown(id + ': no safe fight with your gear');
+  return fightTrackOf(f, taskId, luckChanceFor(pp, 0, true, 'slay', m.items));
 }
 
 /** Delve XP per hour of every safe, available dungeon run (raids.js rules: you + 4 clones). */
@@ -145,18 +205,19 @@ function delveTracks(m, pp, raidModel) {
 
 // The raid model's fights go through combat.bestFight's 5-second cache, which keys on the player only every 5 s; in
 // a simulation that runs thousands of states a second it would return fights for an older state. This copy of the
-// raid model (same data, same rules) gets its fights from `fightOf` instead (fresh ones, or the rates cache's).
+// raid model (same data, same rules) gets its fights from `fightOf` instead (fresh ones, or the rates cache's):
+// bestOf(the monster's fight options), which is combat.bestFight(p, id, () => 1).
 function raidModelWith(m, fightOf) {
   if (!m.raids || !m.combat || !(m.raids.list && m.raids.list.length)) return null;
   const combat = Object.create(m.combat);
   combat.bestFight = fightOf;
   return createRaidModel({ raids: { raids: m.raids.list }, combat, mobTypes: m.mobTypes || {} });
 }
-// Fresh fights, memoised for one player object.
-function freshFights(m) {
+// Fresh fight options (combat.fightOptions, weight 1), memoised for one player object.
+function freshOptions(m) {
   const memo = new Map();
   return (p, id) => {
-    if (!memo.has(id)) memo.set(id, m.combat.bestFight(p, id, () => 1));
+    if (!memo.has(id)) memo.set(id, m.combat.fightOptions(p, id, () => 1));
     return memo.get(id);
   };
 }
@@ -176,9 +237,12 @@ function freshFights(m) {
 //  - fights (combatFights → combat.bestFight / fight, skilling.xpBonus of the XP-paying skills): levels of every combat
 //    skill but Spirit (fight never reads the Spirit level), Vigor and Alms (respawn); the Alms×Luck perk tiers; the
 //    monsters your Slay level allows; every cape tier; every owned unlock except log entries; the collector share;
-//    combat's kill factor. combatFights reads no ctx. Each monster's best fight is an entry of its own under the
-//    fights key without the Slay gate (bestFight never reads the Slay level), shared by the combat and delve tracks.
+//    combat's kill factor. combatFights reads no ctx. Each monster's fight options (every loadout and XP toggle) are
+//    an entry of their own under the fights key without the Slay gate (fight never reads the Slay level), shared by
+//    the combat, fight and delve tracks; its best fight (bestOf, for the raid model) is another.
 //  - combat tracks: the fights key plus the Luck level (luckChanceFor for slay; the rest of its inputs are in the key).
+//  - fight:<taskId> (fightTrack): the fights key without the Slay gate, whether your Slay level allows the monster, and
+//    the Luck level.
 //  - delve (raids.run → bestFight / fight on the raid's mobs): the fights key without the Slay gate, plus the Slay and
 //    Delve levels (availability).
 //  - fortify (fortifyTrack → fortress.bestParty → run / member → skilling.durationFor / successChance / doubleOrSave
@@ -373,6 +437,34 @@ function fortifyTrack(m, pp, ctx, xpBonus) {
 const calIds = new WeakMap();
 const calId = cal => { let i = calIds.get(cal); if (i === undefined) calIds.set(cal, i = calIds.n = (calIds.n || 0) + 1); return i; };
 
+// The fight key (see the cache notes) and the cached per-monster fight options and best fight under it.
+function fightParts(m, cache, get, lv, capes, all, log, perk) {
+  const kf = m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1;
+  const fightKey = FIGHT_LEVELS.map(s => lv[s]).join(',') + '|' + perk + '|' + capes + '|' + all + '|' + log + '|' + kf;
+  // one list of fight options per monster and fight key, shared by the combat, fight and delve tracks
+  const optsOf = (pl, id) => get('fopts|' + id + '|' + fightKey, () => m.combat.fightOptions(pl, id, () => 1));
+  const fightOf = (pl, id) => get('fight|' + id + '|' + fightKey, () => bestOf(optsOf(pl, id)));
+  return { fightKey, optsOf, fightOf };
+}
+
+/**
+ * The track 'fight:<taskId>' at state `st` (monsterTrack): the fight against that one monster, for a farm detour whose
+ * target is its rare (simulate.js builds it on demand). Cached as trackRates' tracks (same cache); opts.nocache works
+ * it out afresh. Read-only, as every track.
+ */
+export function fightTrack(st, p, m, ctx, taskId, opts) {
+  if (opts && opts.nocache) return monsterTrack(m, toPlayer(st, p), taskId, freshOptions(m));
+  const cache = cacheFor(m, p, ctx.ad);
+  if (cache.size > MAX_ENTRIES) cache.clear();
+  const get = (key, make) => { let v = cache.get(key); if (v === undefined) cache.set(key, v = make()); return v; };
+  const { lv, capes, all, log, perk } = stateParts(st, p, m, idsOf(cache));
+  const { fightKey, optsOf } = fightParts(m, cache, get, lv, capes, all, log, perk);
+  const e = (m.encounters || []).find(x => x.taskId === taskId);
+  const ok = e ? (slayOk(e, lv.slay || 1) ? 1 : 0) : -1;
+  let pp = null;
+  return get('fightTrack|' + taskId + '|' + ok + '|' + lv.luck + '|' + fightKey, () => monsterTrack(m, pp || (pp = toPlayer(st, p)), taskId, optsOf));
+}
+
 /**
  * Rates for every track at state `st`. `p` is the base player (gear, bank, loadouts); `st` supplies levels and
  * ownership. ctx = { ad, levers: { luck }, fortressCal?, measured: { goldPerAction: {'skill:tier': n}, fortify?: { xpPerHour } } }
@@ -386,8 +478,8 @@ export function trackRates(st, p, m, ctx = {}, opts) {
   const tracks = {}, notes = [];
   if (opts && opts.nocache) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) tracks['skill:' + s] = skillTrack(m, player(), s, ctx, notes);
-    const fightOf = freshFights(m);
-    Object.assign(tracks, combatTracks(m, player(), ctx, combatFights(m, player(), fightOf)), delveTracks(m, player(), raidModelWith(m, fightOf)));
+    const optsOf = freshOptions(m);
+    Object.assign(tracks, combatTracks(m, player(), ctx, combatFights(m, player(), optsOf)), delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(pl, id)))));
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
   } else {
     const cache = cacheFor(m, p, ctx.ad);
@@ -408,15 +500,12 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       tracks['skill:' + s] = hit.track;
       for (const x of hit.notes) notes.push(x);
     }
-    const kf = m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1;
-    const fightKey = FIGHT_LEVELS.map(s => lv[s]).join(',') + '|' + perk + '|' + capes + '|' + all + '|' + log + '|' + kf;
+    const { fightKey, optsOf, fightOf } = fightParts(m, cache, get, lv, capes, all, log, perk);
     const slay = lv.slay || 1;
     let gate = 0;
     for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
     const fightsKey = 'fights|' + gate + '|' + fightKey;
-    // one best fight per monster and fight key, shared by the combat and delve tracks
-    const fightOf = (pl, id) => get('fight|' + id + '|' + fightKey, () => m.combat.bestFight(pl, id, () => 1));
-    Object.assign(tracks, get('combat|' + lv.luck + '|' + fightsKey, () => combatTracks(m, player(), ctx, get(fightsKey, () => combatFights(m, player(), fightOf)))));
+    Object.assign(tracks, get('combat|' + lv.luck + '|' + fightsKey, () => combatTracks(m, player(), ctx, get(fightsKey, () => combatFights(m, player(), optsOf)))));
     Object.assign(tracks, get('delve|' + slay + '|' + lv.delve + '|' + fightKey, () => delveTracks(m, player(), raidModelWith(m, fightOf))));
     if (fortressModelled(m, ctx)) {
       const roles = ROLE_SKILLS.map(s => lv[s] + '.' + cape[s] + '.' + own(s)).join(',');

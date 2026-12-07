@@ -1,0 +1,157 @@
+// Task 7d: combat tracks per style family AND XP toggle (D1), and on-demand fight tracks for monster rares (D2,
+// Ruling Z). A fight pays XP to the toggle's chosen skill (accuracy: strike / sight / focus; strength: heft / draw /
+// surge), Life, the secondary (accuracy: Dodge; strength: Defend), Spirit and Slay (combat.js fight).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createModel } from '../src/core/model.js';
+import { initState, toPlayer } from '../src/core/sim/state.js';
+import { trackRates, fightTrack } from '../src/core/sim/rates.js';
+import { dropRates, pricedLogKeys } from '../src/core/sim/drops.js';
+import { simulate } from '../src/core/sim/simulate.js';
+import { luckChanceFor } from '../src/core/rules.js';
+import { realisticAccount } from './realistic-account.js';
+
+const cfx = JSON.parse(readFileSync(new URL('./fixture-combat.json', import.meta.url)));
+const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
+const X = l => xpTable.xpForLevel[l];
+const rel = (a, b) => Math.abs(a - b) / Math.abs(b);
+const empty = { detours: [], levers: [] };
+
+// the realistic account with a melee and a range loadout next to its magic one
+function threeStyles() {
+  const extraItems = {
+    test_club: { slot: 'mainhand', crushAttack: 12, meleeStrength: 10, attackSpeed: 3, attackStyle: 'crush' },
+    test_bow: { slot: 'mainhand', rangeAttack: 12, rangeStrength: 8, attackSpeed: 3, attackStyle: 'range' }, test_arrow: { slot: 'ammo', ammoType: 'arrow', rangeStrength: 1 },
+  };
+  const { m, p: p0, ctx } = realisticAccount({ extraItems });
+  const { ammo, mainhand, ...armour } = p0.equipmentLoadouts.magic_1;
+  const p = { ...p0, equipmentLoadouts: { ...p0.equipmentLoadouts, melee_1: { ...armour, mainhand: 'test_club' }, range_1: { ...armour, mainhand: 'test_bow', ammo: 'test_arrow' } }, bank: [...p0.bank, { itemId: 'test_arrow', qty: 50000 }] };
+  return { m, p, ctx };
+}
+const CHOSEN = { melee: { accuracy: 'strike', strength: 'heft' }, range: { accuracy: 'sight', strength: 'draw' }, magic: { accuracy: 'focus', strength: 'surge' } };
+const LOADOUT = { melee: 'melee_1', range: 'range_1', magic: 'magic_1' };
+
+test('six combat tracks, one per style family and XP toggle, each paying its chosen skill and secondary', () => {
+  const { m, p, ctx } = threeStyles();
+  const st = initState(p, m), pp = toPlayer(st, p);
+  const r = trackRates(st, p, m, ctx);
+  const ids = Object.keys(r).filter(k => k.startsWith('combat:'));
+  assert.deepEqual(ids, ['combat:melee:accuracy', 'combat:melee:strength', 'combat:range:accuracy', 'combat:range:strength', 'combat:magic:accuracy', 'combat:magic:strength']);
+  const c = luckChanceFor(pp, 0, true, 'slay', m.items);
+  for (const fam of ['melee', 'range', 'magic']) {
+    for (const tg of ['accuracy', 'strength']) {
+      const t = r['combat:' + fam + ':' + tg], chosen = CHOSEN[fam][tg], secondary = tg === 'accuracy' ? 'dodge' : 'defend';
+      assert.equal(t.known, true, fam + ' ' + tg + ' ' + t.missing);
+      assert.deepEqual(Object.keys(t.xp).sort(), [chosen, 'life', secondary, 'spirit', 'slay'].sort(), fam + ' ' + tg);
+      // the best fight for this family and toggle over the monsters Slay 10 allows: that monster's fight with this
+      // loadout and toggle, the highest total XP per hour
+      let best = null;
+      for (const e of m.encounters) {
+        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg });
+        if (!f || !f.safe) continue;
+        const score = Object.values(f.xpPerKill).reduce((a, v) => a + v, 0) * f.killsPerHour;
+        if (!best || score > best.score) best = { f, score, id: e.taskId };
+      }
+      assert.equal(t.src.taskId, best.id);
+      const f = best.f;
+      assert.ok(rel(t.src.killsPerHour, f.killsPerHour) < 1e-12);
+      for (const [s, x] of Object.entries(f.xpPerKill)) assert.ok(rel(t.xp[s], x * f.killsPerHour * (s === 'slay' || s === chosen ? 1 + c : 1)) < 1e-12, s);
+      assert.ok(rel(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[chosen]) * f.killsPerHour) < 1e-12);
+    }
+  }
+  // the uncached path agrees
+  assert.deepStrictEqual(trackRates(st, p, m, { ...ctx }, { nocache: true }), r);
+});
+
+test('the split can train both skills of a family: a goal on Strike and one on Heft both finish', () => {
+  const { m, p, ctx } = threeStyles();
+  const goals = { strike: X(p.skills.strike.level + 5), heft: X(p.skills.heft.level + 5), dodge: X(p.skills.dodge.level + 3), defend: X(p.skills.defend.level + 3) };
+  const r = simulate(m, p, empty, { ...ctx, goals });
+  assert.ok(r.finishHours > 0, JSON.stringify(r.blocking));
+  for (const s of Object.keys(goals)) assert.ok(r.timeline.some(e => e.kind === 'goal' && e.detail.skill === s), s);
+});
+
+// The combat fixture plus a big slime: twice the slime's life, so more XP per hour (both toggles' best fight) but
+// fewer kills per hour. The slime's rare then drops on no combat track, only on 'fight:feeble_acid_slime'.
+const A = 'feeble_acid_slime';
+function bigSlime(slayRequired) {
+  const slime = cfx.mobTypes[A];
+  const mobTypes = { ...cfx.mobTypes, big_slime: { ...slime, life: slime.life * 2 } };
+  const encounters = [...cfx.encounters.map(e => (e.taskId === A && slayRequired ? { ...e, slayRequired } : e)), { ...cfx.encounters[0], taskId: 'big_slime', name: 'Big slime', mobs: [{ mobType: 'big_slime' }], rareDrops: [] }];
+  const m = createModel({ nodes: [], paths: [], encounters, mobTypes, items: cfx.items, xpTable });
+  const skills = Object.fromEntries(Object.entries({ ...cfx.player.skills, slay: { level: 10 } }).map(([s, v]) => [s, { level: v.level, xp: X(v.level) || 0 }]));
+  const pets = Object.fromEntries([...Object.keys(skills), 'allSkills'].map(s => [s, { normal: 1, shiny: 1 }]));
+  const p = { ...cfx.player, skills, pets };
+  return { m, p, ctx: { ad: {}, levers: {}, measured: {} } };
+}
+const GEM = 'log:' + A + ':feeble_gem';
+
+test("fight:<taskId>: the monster's fight with the most kills per hour, from any loadout and toggle", () => {
+  const { m, p, ctx } = bigSlime();
+  const st = initState(p, m), pp = toPlayer(st, p);
+  const r = trackRates(st, p, m, ctx);
+  for (const tg of ['accuracy', 'strength']) assert.equal(r['combat:magic:' + tg].src.taskId, 'big_slime');
+  const t = fightTrack(st, p, m, ctx, A);
+  assert.equal(t.known, true);
+  const opts = m.combat.fightOptions(pp, A);
+  const most = Math.max(...opts.map(f => f.killsPerHour));
+  assert.equal(t.src.kind, 'fight');
+  assert.equal(t.src.taskId, A);
+  assert.equal(t.src.killsPerHour, most);
+  assert.equal(t.src.rollsPerKill, 1 + 2 * opts[0].corrupt);
+  assert.ok(most > r['combat:magic:strength'].src.killsPerHour);
+  // the same object from the cache, equal to a fresh one
+  assert.equal(fightTrack(st, p, m, ctx, A), t);
+  assert.deepStrictEqual(fightTrack(st, p, m, ctx, A, { nocache: true }), t);
+  // the gem: on that track only
+  for (const id of Object.keys(r)) if (r[id].known) assert.ok(!dropRates(st, p, m, { [id]: 1 }, r).some(d => d.key === GEM), id);
+  const d = dropRates(st, p, m, { ['fight:' + A]: 1 }, { ['fight:' + A]: t }).find(x => x.key === GEM);
+  assert.ok(rel(d.perHour, most * t.src.rollsPerKill / 500) < 1e-12);
+  // Slay gate, and monsters that aren't slay tasks
+  const g = bigSlime(20);
+  assert.deepEqual(fightTrack(initState(g.p, g.m), g.p, g.m, g.ctx, A), { known: false, missing: 'fight:' + A + ': needs Slay 20' });
+  assert.equal(fightTrack(st, p, m, ctx, 'nope').known, false);
+});
+
+test("a monster rare no family's best fight drops is auto-farmed on 'fight:<taskId>', at Λ = ln 2", () => {
+  const { m, p, ctx } = bigSlime();
+  assert.deepEqual(pricedLogKeys(m, initState(p, m)), [GEM]);
+  const goals = { surge: X(10) };
+  const T = simulate(m, p, empty, { ...ctx, goals }).finishHours;
+  const r = simulate(m, p, empty, { ...ctx, goals, log: true });
+  assert.ok(!r.blocking.some(b => b.startsWith('log ')), JSON.stringify(r.blocking));
+  const start = r.timeline.find(e => e.kind === 'detour' && e.detail.auto && e.detail.track);
+  assert.deepEqual({ ...start.detail }, { id: 'auto:' + GEM, kind: 'farm', target: GEM, track: 'fight:' + A, auto: true });
+  assert.equal(start.t, T);
+  const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === GEM);
+  assert.ok(own && r.partialFinishHours === own.t);
+  // the reference: Λ = Σ (drops per hour of the fight track at each stretch's levels) × its hours reaches ln 2 at the
+  // own time; the levels move at the timeline's level events
+  const lv = Object.fromEntries(Object.entries(p.skills).map(([s, v]) => [s, v.level]));
+  for (const e of r.timeline) if (e.kind === 'level' && e.t <= T) lv[e.detail.skill] = e.detail.level;
+  const marks = r.timeline.filter(e => e.t > T && e.t <= own.t && e.kind === 'level');
+  let lam = 0, t0 = T;
+  const rate = () => {
+    const q = { ...p, skills: Object.fromEntries(Object.entries(lv).map(([s, l]) => [s, { level: l, xp: X(l) || 0 }])) };
+    const tr = fightTrack(initState(q, m), q, m, ctx, A, { nocache: true });
+    return tr.src.killsPerHour * tr.src.rollsPerKill / 500;
+  };
+  for (const e of marks) { lam += rate() * (e.t - t0); t0 = e.t; lv[e.detail.skill] = e.detail.level; }
+  lam += rate() * (own.t - t0);
+  assert.ok(Math.abs(lam - Math.LN2) < 1e-9, lam + ' vs ln 2');
+});
+
+test('a monster rare above your Slay level: unreachable with the reason; a train detour on Slay reaches it', () => {
+  const { m, p, ctx } = bigSlime(12);
+  const goals = { surge: X(10) };
+  const r = simulate(m, p, empty, { ...ctx, goals, log: true });
+  const n = 'log ' + GEM + ': no known track drops it (fight:' + A + ': needs Slay 12)';
+  assert.ok(r.blocking.includes(n) && r.excluded.includes(n), JSON.stringify(r.blocking));
+  assert.ok(r.partialFinishHours > 0);
+  const pol = { detours: [{ id: 't', kind: 'train', target: 'slay', level: 12, at: 0 }], levers: [] };
+  const r2 = simulate(m, p, pol, { ...ctx, goals, log: true });
+  assert.ok(!r2.blocking.some(b => b.startsWith('log ')), JSON.stringify(r2.blocking));
+  assert.ok(r2.timeline.some(e => e.kind === 'own' && e.detail.key === GEM));
+  assert.equal(r2.partialFinishHours, r2.timeline.find(e => e.kind === 'own' && e.detail.key === GEM).t);
+});

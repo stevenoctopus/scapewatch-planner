@@ -8,7 +8,7 @@ import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, fortressModelled, FORTRESS_STEPS_NOTE, FORTRESS_BAG_NOTE } from '../src/core/sim/rates.js';
 import { trainLevels } from '../src/core/sim/optimize.js';
-import { dropRates, UNPRICED, poissonAtLeast, poissonMedian, fortressUnreached } from '../src/core/sim/drops.js';
+import { dropRates, UNPRICED, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, unpricedLogSections } from '../src/core/sim/drops.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { rareChance, TIER_LEVELS } from '../src/core/fortress.js';
@@ -177,23 +177,23 @@ test('fortressUnreached: what a run reaches is priced, what it does not is named
   assert.ok(!dropRates(st, p, m, { fortify: 1 }, { fortify: low }).some(x => x.group));
 });
 
-test('D tools: a hit gives a D tool you lack, one missing-only group per kind (shared with the Fortress bands)', () => {
+// Task 7d (Ruling Y): a chest comes from a completed Treasure Scroll, not from each Discover action, so the D1 / D2
+// tools (chest loot rolls) are in the unpriced chest section until a treasure-scroll model exists: Discover rolls none.
+test('D tools are listed under the unpriced chest section: not priced, not rolled by Discover', () => {
   const TL = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
   const tools = { d1_b: { unlockType: 'tool', unlockSkill: 'fish', dtool: 1 }, d1_a: { unlockType: 'tool', unlockSkill: 'mine', dtool: 1 }, d1_c: { unlockType: 'tool', unlockSkill: 'cook', dtool: 1 }, d2_a: { unlockType: 'tool', unlockSkill: 'farm', dtool: 2 } };
   const ad = { discover: { type: 'gathering', activities: TL.map((level, tier) => ({ id: 'd' + tier, tier, level, successXP: 10 + tier })) } };
   const mD = createModel({ nodes: [], paths: [], encounters: [], items: tools, xpTable, activitiesData: ad });
-  const p = { pets: {}, capes: {}, unlocks: { tools: { d1_c: true } }, collectionsCount: 0, collectionsTotal: 0, skills: { discover: { xp: X(20) } } };
+  const p = { pets: {}, capes: {}, unlocks: { tools: { d1_c: true } }, collectionsCount: 0, collectionsTotal: 100, skills: { discover: { xp: X(20) } } };
   const st = initState(p, mD);
   const tr = trackRates(st, p, mD, { ad, levers: {}, measured: {} });
-  const src = tr['skill:discover'].src;
-  const d = dropRates(st, p, mD, { 'skill:discover': 1 }, tr);
-  const rolls = src.successPerHour * Math.ceil((src.tier + 1) / 2);
-  const g1 = d.find(x => x.key === 'group:dtool1'), g2 = d.find(x => x.key === 'group:dtool2');
-  assert.deepEqual(g1.keys, ['tools:d1_a', 'tools:d1_b']);
-  assert.ok(rel(g1.perHour, rolls / (300 - 20 * src.tier)) < 1e-12);
-  assert.deepEqual(g2.keys, ['tools:d2_a']);
-  assert.ok(rel(g2.perHour, rolls / (1500 - 100 * src.tier)) < 1e-12);
-  assert.ok(!d.some(x => x.key.startsWith('tools:d')), 'no single-item entries for D tools');
+  const notes = [];
+  const d = dropRates(st, p, mD, { 'skill:discover': 1 }, tr, { notes });
+  assert.ok(!d.some(x => x.group || x.key.startsWith('tools:d')), JSON.stringify(d.map(x => x.key)));
+  assert.deepEqual(notes, [UNPRICED.chest]);
+  assert.ok(/D1\/D2 tools/.test(UNPRICED.chest) && /Treasure Scroll/.test(UNPRICED.chest), UNPRICED.chest);
+  assert.ok(!pricedLogKeys(mD, st).some(k => k.startsWith('tools:d')), JSON.stringify(pricedLogKeys(mD, st)));
+  assert.ok(unpricedLogSections(mD, st).includes(UNPRICED.chest));
 });
 
 // Fix round 1: the lobby's walking speed and bag are scaled to each state. Steps/s = base × (1 + move bonus) and a

@@ -202,19 +202,9 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
           if (used > 0) add('Inputs used (' + Math.round(used) + ' ' + input + ')', -used * E.value(input));
         }
       }
-      // Discover: every chest it makes rolls ceil((tier+1)/2) times for that chest tier's log drops (1 in 100 + 50 ×
-      // tier each; even tiers also hold 2 specials) and for the D1 / D2 tools (1 in 300 − 20 × tier, 1 in 1,500 −
-      // 100 × tier). Each empty slot is worth what it would take to farm later.
-      if (E && t.skill === 'discover' && o.logCost) {
-        const tier = t.tier || 0, col = p.collections || {};
-        const n = k => Object.values(col[k] || {}).filter(Boolean).length;
-        const rolls = remaining * (r.success != null ? r.success : 1) * Math.ceil((tier + 1) / 2) * (t.lucky ? 2 : 1);
-        const miss = Math.max(0, 4 + (tier % 2 === 0 ? 2 : 0) - n('chest_t' + tier));
-        let v = miss * (1 - Math.pow(1 - 1 / (100 + 50 * tier), rolls)) * o.logCost('chest', 'chest_t' + tier);
-        if (n('chest_d1') < 31) v += (1 - Math.pow(1 - 1 / (300 - 20 * tier), rolls)) * o.logCost('d1', 'chest_d1');
-        if (n('chest_d2') < 31) v += (1 - Math.pow(1 - 1 / (1500 - 100 * tier), rolls)) * o.logCost('d2', 'chest_d2');
-        add('Chest log slots and D tools (chance)', v);
-      }
+      // Discover: no chest value per action. A treasure chest (its log slots and D1 / D2 tools) comes only from a
+      // completed Treasure Scroll, not from each Discover action (game client; Ruling Y), so valuing chest rolls per
+      // action overcounted chests. To be modelled with treasure scrolls (the constants are in core/sim/drops.js).
       // Plunder: each successful action can drop that tier's Thief's Gauntlets (1 in 500 at T0, 1 in 1,000 × tier):
       // hand-slot gear with attack and strength for every style, and a collection-log entry. Counted until you own it.
       if (E && t.skill === 'plunder') {

@@ -323,8 +323,14 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     }
     return bestFightRaw(p, taskId, weightOf);
   }
-  function bestFightRaw(p, taskId, weightOf) {
-    let best = null;
+  /**
+   * Every safe fight against this monster: one per combat loadout (melee_/range_/magic_ with a mainhand; else the
+   * equipped one) and XP toggle ('strength', then 'accuracy'), in that order, each with its score = Σ XP per kill ×
+   * weightOf(skill) (1 without weightOf) × kills per hour. A ranged/magic fight without ammo for a whole task (~60
+   * kills) is judged as the game fights once the ammo runs out.
+   */
+  function fightOptions(p, taskId, weightOf) {
+    const out = [];
     const ids = Object.keys(p.equipmentLoadouts || {}).filter(id => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
     for (const id of ids.length ? ids : [p.equippedLoadout || 'melee_1']) {
       for (const xpToggle of ['strength', 'accuracy']) {
@@ -338,11 +344,16 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
           f = f2;
         }
         const score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
-        if (!best || score > best.score) best = { ...f, score };
+        out.push({ ...f, score });
       }
     }
+    return out;
+  }
+  function bestFightRaw(p, taskId, weightOf) {
+    let best = null;
+    for (const f of fightOptions(p, taskId, weightOf)) if (!best || f.score > best.score) best = f;
     return best;
   }
 
-  return { setKillFactor, getKillFactor: () => killFactor, fight, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
+  return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
 }

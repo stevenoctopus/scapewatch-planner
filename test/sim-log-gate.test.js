@@ -62,7 +62,8 @@ test('pricedLogKeys: every log entry drops.js prices that the account lacks, sor
   const st = initState(p, mK);
   const keys = pricedLogKeys(mK, st);
   const rares = cfx.encounters.flatMap(e => (e.rareDrops || []).filter(d => d.oneInChance > 0).map(d => 'log:' + e.taskId + ':' + d.itemId));
-  const want = ['pet:allSkills', 'shiny:allSkills', 'shiny:fish', 'pet:luck', 'shiny:luck', 'tools:fish_lucky', 'tools:lantern_lucky', 'tools:d1_a',
+  // D tools are chest loot: in the unpriced chest section (Task 7d, Ruling Y), not priced entries
+  const want = ['pet:allSkills', 'shiny:allSkills', 'shiny:fish', 'pet:luck', 'shiny:luck', 'tools:fish_lucky', 'tools:lantern_lucky',
     'log:raid_feeble:x', 'log:plunder_gauntlets:thiefs_gauntlets_t0', ...rares].sort();
   assert.deepEqual(keys, want);
   // Chaos dungeon drops are an unpriced section (UNPRICED.chaos), not priced entries; an owned pet is not listed

@@ -176,7 +176,7 @@ test('dropRates: pets, shiny pets, the all-skills pet and lucky tools scale with
 
 test('dropRates: monster rares per kill, dungeon rares per run, Fortress rares unknown', () => {
   const tracks = {
-    'combat:magic': { known: true, xp: { slay: 10 }, luckXp: 0, src: { kind: 'fight', taskId: 'feeble_acid_slime', killsPerHour: 120, rollsPerKill: 1.02 } },
+    'combat:magic:strength': { known: true, xp: { slay: 10 }, luckXp: 0, src: { kind: 'fight', taskId: 'feeble_acid_slime', killsPerHour: 120, rollsPerKill: 1.02 } },
     'delve:feeble': { known: true, xp: { delve: 100 }, luckXp: 0, src: { kind: 'raid', raidId: 'feeble', runsPerHour: 12, rares: [{ itemId: 'x', p: 0.01 }] } },
     fortify: { known: true, xp: { fortify: 50 }, luckXp: 0 },
   };
@@ -184,7 +184,7 @@ test('dropRates: monster rares per kill, dungeon rares per run, Fortress rares u
   const p = player({ slay: { xp: 0 } });
   const st = initState(p, mC);
   const notes = [];
-  const d = Object.fromEntries(dropRates(st, p, mC, { 'combat:magic': 0.5, 'delve:feeble': 0.25, fortify: 0.25 }, tracks, { notes }).map(x => [x.key, x.perHour]));
+  const d = Object.fromEntries(dropRates(st, p, mC, { 'combat:magic:strength': 0.5, 'delve:feeble': 0.25, fortify: 0.25 }, tracks, { notes }).map(x => [x.key, x.perHour]));
   const enc = cfx.encounters.find(e => e.taskId === 'feeble_acid_slime');
   assert.ok((enc.rareDrops || []).length > 0);
   for (const r of enc.rareDrops) assert.ok(rel(d['log:feeble_acid_slime:' + r.itemId], 0.5 * 120 * 1.02 / r.oneInChance) < 1e-12, r.itemId);

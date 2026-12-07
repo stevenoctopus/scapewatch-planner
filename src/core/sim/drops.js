@@ -11,23 +11,31 @@
 //  - Monster rares: 1 / oneInChance per loot roll; a corrupted kill rolls the loot 2 more times (rollsPerKill).
 //  - Dungeon rares: one roll per finished run for every rare in the dungeon at the raid model's chance.
 //  - Plunder: Thief's Gauntlets of the task's tier, 1 in 500 (T0) or 1 in 1,000 × tier per successful action.
-//  - Treasure chests come from completed Treasure Scrolls, not from each Discover action (game client), so the
-//    chest-drop section stays unpriced (UNPRICED.chest) until a treasure-scroll model exists. The D1 / D2 tools
-//    (1 in (300 − 20 × tier) / (1,500 − 100 × tier) per chest loot roll, ceil((tier + 1) / 2) rolls per chest, a hit
-//    giving a random D tool you don't own) are still rolled here as if each successful Discover action opened one
-//    chest of the task's tier: an overcount of chests, kept until that model exists (see the Task 7c report).
+//  - Treasure chests come only from completed Treasure Scrolls (game client: "Jar of Dirt from Discover actions; a
+//    chest when you complete a Treasure Scroll"), not from each Discover action, so the chest section, its D1 / D2
+//    tools included (Ruling Y), stays unpriced (UNPRICED.chest) until a treasure-scroll model exists. Discover rolls
+//    none of it here. The sourced constants, for that model (t = the chest's tier):
+//      chestDToolOneIn(t, 1 | 2) = 300 − 20t | 1500 − 100t per loot roll (a hit gives a random D tool you don't own,
+//        the lantern at half weight);
+//      chestUnlockOneIn(t) = 100 + 50t per loot roll for enchanted_compass_t / coin_purse_t / looters_sack_t /
+//        wayfarer_wrap_t, and on even tiers also extender_ / reducer_<t1..t5, c> at 300 − 20t ("a hit fills the
+//        family from its lowest unowned tier");
+//      loot rolls per chest = scrollSteps(t) = ceil((t + 1) / 2); scrollStepChance(lv) = .02 + (lv − 1) / 98 × .08;
+//      chestCompletionXP(t) = (t + 1) × 250; discovery potions add chestBonusRolls 0 / 1 / 2.
 //  - The Fortress (track src.kind 'fortress', the exact run model's best run, core/fortress.js): per band b, hits per
 //    hour = Σ over the run's cleared waves of rareChance(w, b, cal.rare) × runs per hour, when your share of the
 //    deposits is over 5% (RARE_MIN_SHARE); a hit gives one of the band's items you're missing. Banners (team reaches
 //    wave 20…140) and Ledgers (you deposit 800…85,000 in one run) are certain once a run reaches them: owned as soon
 //    as the Fortress gets time at a state whose best run does. Entries no run reaches are named by fortressUnreached.
 //
-// Missing-only groups (D1 tools, D2 tools, each Fortress band): a hit gives one of the group's items you don't own, so
+// Missing-only groups (each Fortress band): a hit gives one of the group's items you don't own, so
 // with Λ group hits so far the j-th missing item is owned with probability P(Poisson(Λ) ≥ j), and owned (≥ 0.5) once
 // Λ reaches the median of Gamma(j, 1) (poissonMedian; j = 1 gives ln 2, as for a single item). The items arrive in id
 // order: which one a hit gives is uniform among the missing ones, and the 0.5 model needs some order. A group is one
 // entry { key: 'group:<id>', group: true, keys: [missing own keys, in order], perHour: hits per hour } (simulate.js).
-// Only XP from training actions rolls (ruling K): XP lumps (log-entry Luck XP, the lucky stamp, donated gold) don't.
+// Every XP gain rolls (Ruling X, narrowing ruling K to lamps and quest rewards, which the simulator doesn't model):
+// training actions here; the Alms XP of donated gold here through opts.almsPerGold; XP lumps (Thank You Alms XP,
+// log-entry Luck XP, the lucky stamp) in simulate.js.
 // Past the 500M XP cap a skill gains nothing, so its XP rolls nothing, but its lucky tasks still pay Luck XP
 // (ruling L). Log sections the model can't price are listed by unpricedLogSections (ruling J).
 
@@ -42,7 +50,7 @@ export const XP_CAP = 500e6;
  * dropRates' notes, simulate's `blocking` and its `excluded`.
  */
 export const UNPRICED = Object.freeze({
-  chest: 'chest drops: add the chest loot table (items per chest tier) to the game data',
+  chest: 'chest drops and chest D1/D2 tools: model Treasure Scroll completions (a chest comes from a completed Treasure Scroll, not from each Discover action)',
   fortress: 'fortress log: open the Fortress lobby once (the run model needs your walking speed and bag)',
   chaos: 'chaos dungeon drops: record the odds from a Chaos run',
   almanacs: 'almanacs: add what triggers an almanac roll to the game rules',
@@ -75,12 +83,13 @@ export function unpricedLogSections(m, st, fortressPriced = false) {
  * as unpricedLogSections. They are:
  *  - pets and shiny pets of every skill in st.skills, the all-skills pet and its shiny, and the lucky tools of those
  *    skills and of all skills (xpChanceKeys: chance per XP gained);
- *  - D1 / D2 tools (missing-only groups, rolled per Discover action);
- *  - monster rares (every encounter's rareDrops with a oneInChance), 'log:<taskId>:<itemId>';
+ *  - monster rares (the rareDrops with a oneInChance of every encounter that is a slay task: an isSlay false
+ *    encounter has no log entries, app/collectionLog.js), 'log:<taskId>:<itemId>';
  *  - tiered-dungeon rares, 'log:raid_<id>:<itemId>' (the Chaos dungeon and the Fortress are not tiered dungeons: the
  *    Chaos drops are an unpriced section, UNPRICED.chaos);
  *  - Thief's Gauntlets, 'log:plunder_gauntlets:thiefs_gauntlets_t<tier>' for every tier the game data has;
  *  - with fortressPriced, the Fortress entries (band rares, Banners, Ledgers; fortressLog), by their first own key.
+ * D1 / D2 tools are chest loot: in the unpriced chest section (UNPRICED.chest, Ruling Y), not here.
  * Whether some track drops an entry is not checked here: that depends on the state (levels, gear), and simulate
  * reports an entry no known track drops by the end.
  */
@@ -91,10 +100,9 @@ export function pricedLogKeys(m, st, fortressPriced = false) {
   for (const s in x.bySkill) for (const e of x.bySkill[s]) keys.add(e.key);
   for (const e of x.any) keys.add(e.key);
   for (const [id, it] of Object.entries(items)) {
-    if (it && it.unlockType === 'tool' && it.dtool) keys.add('tools:' + id);
     if (/^thiefs_gauntlets_t\d+$/.test(id)) keys.add('log:plunder_gauntlets:' + id);
   }
-  for (const e of m.encounters || []) for (const d of e.rareDrops || []) if (d.oneInChance > 0) keys.add('log:' + e.taskId + ':' + d.itemId);
+  for (const e of m.encounters || []) if (e.isSlay !== false) for (const d of e.rareDrops || []) if (d.oneInChance > 0) keys.add('log:' + e.taskId + ':' + d.itemId);
   for (const r of (m.raids && m.raids.list) || []) {
     if (r.id === 'chaos' || r.id === 'gauntlet' || !(r.waves && r.waves.length)) continue;
     for (const d of (r.dropTable && r.dropTable.rare) || []) keys.add('log:raid_' + r.id + ':' + d.itemId);
@@ -135,8 +143,6 @@ export function xpChanceKeys(m, skills) {
   byM.set(sig, out = { bySkill, any });
   return out;
 }
-
-const D_ONE_IN = { 1: t => 300 - 20 * t, 2: t => 1500 - 100 * t };
 
 /** P(Poisson(lam) ≥ j): the chance that j or more hits have landed. j = 1 gives 1 − e^{−lam}. */
 export function poissonAtLeast(j, lam) {
@@ -276,12 +282,7 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       const gid = 'thiefs_gauntlets_t' + src.tier;
       if (m.items && m.items[gid]) add('log:plunder_gauntlets:' + gid, s * src.successPerHour / (src.tier === 0 ? 500 : 1000 * src.tier));
     } else if (src.kind === 'skill' && src.skill === 'discover') {
-      const rolls = s * src.successPerHour * Math.ceil((src.tier + 1) / 2);
-      for (const d of [1, 2]) {
-        // a hit gives a D tool you don't own: one missing-only group per kind
-        const free = Object.keys(m.items || {}).sort().filter(k => { const it = m.items[k]; return it && it.unlockType === 'tool' && it.dtool && (it.dtool === 2 ? 2 : 1) === d && !owned('tools:' + k); });
-        addGroup('dtool' + d, free.map(k => 'tools:' + k), rolls / D_ONE_IN[d](src.tier));
-      }
+      // chests (and their D tools) come from completed Treasure Scrolls: unpriced (see the header)
       note(UNPRICED.chest);
     } else if (src.kind === 'fortress') {
       const f = fortressLog(m), runs = s * src.runsPerHour;

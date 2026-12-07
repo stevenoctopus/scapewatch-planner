@@ -9,7 +9,8 @@
 //  - shift a detour or lever phase earlier or later by 1, 8 or 64 events of the current plan's timeline (±1 event, plus
 //    two longer jumps so a far-off detour doesn't take hundreds of steps to arrive);
 //  - add a 'farm' detour, at t = 0 or at a random event time, for a missing own key that some known track drops (from
-//    dropRates at the starting state) or that the current plan collects later. Raid grinding is a farm detour on a
+//    dropRates at the starting state; a monster rare on its own monster's fight track, rates.fightTrack, Ruling Z) or
+//    that the current plan collects later. Raid grinding is a farm detour on a
 //    dungeon drop (ruling M). With the log required, the priced entries the skill goals leave missing are farmed by
 //    simulate's auto-farm at the end (drops.pricedLogKeys, ruling U); they arrive on the plan's timeline like any
 //    other entry, so the search can move each one earlier as a farm detour of its own. 'quest' detours are never proposed: quest times are not in the game data, so they block;
@@ -36,8 +37,8 @@
 //  - alms: the Alms×Luck XP perk tiers (rules.R.ALMS_LUCK_PERK_XP_TIERS, read by skilling.xpBonus with Luck's level)
 //    and the respawn steps (combat.RESPAWN_REDUCTION_ALMS);
 //  - combat skills but Spirit (rates.js FIGHT_LEVELS): every level (combat.fight reads each in its accuracy, damage,
-//    HP and defence formulas, so every level changes the best fight's kill rate, shared by the combat and delve
-//    tracks); Spirit: none (fight never reads it);
+//    HP and defence formulas, so every level changes the best fight's kill rate, shared by the combat ('combat:
+//    <family>:<toggle>'), fight and delve tracks); Spirit: none (fight never reads it);
 //  - slay: the distinct slayRequired of the encounters (rates.js slayOk) and the raids' slayLevelRequired;
 //  - delve: the raids' delveLevelRequired (raids.js availability);
 //  - a skill with activity data: its activities' unlock levels (valuation.bestActivityAt switches activity there; the
@@ -63,7 +64,7 @@ import { simulate } from './simulate.js';
 import { initState, levelFor } from './state.js';
 import { R as RULES } from '../rules.js';
 import { COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
-import { trackRates, fortressModelled, fortressCalFor } from './rates.js';
+import { trackRates, fightTrack, fortressModelled, fortressCalFor } from './rates.js';
 import { ROLE_SKILLS, TIER_LEVELS } from '../fortress.js';
 import { toPlayer } from './state.js';
 import { dropRates } from './drops.js';
@@ -335,6 +336,12 @@ function init(m, p, ctx = {}, opts = {}) {
     if (!tracks[id].known) continue;
     // a missing-only group (D tools, a Fortress band) offers each of its items
     for (const d of dropRates(st, p, m, { [id]: 1 }, tracks)) if (d.perHour > 0) for (const k of d.group ? d.keys : [d.key]) keys.add(k);
+  }
+  // monster rares on their own monster's fight (Ruling Z: a farm detour on one may fight that monster, simulate.js)
+  for (const e of m.encounters || []) {
+    if (e.isSlay === false) continue;
+    const rares = (e.rareDrops || []).filter(d => d.oneInChance > 0).map(d => 'log:' + e.taskId + ':' + d.itemId).filter(k => !(st.own[k] >= 0.5));
+    if (rares.length && fightTrack(st, p, m, rctx, e.taskId).known) for (const k of rares) keys.add(k);
   }
   state.farmKeys = [...keys].sort();
   // train candidates: every skill on the account (and every goal skill), at the levels where it changes other tracks

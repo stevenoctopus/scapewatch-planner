@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
-import { trackRates, xpBonusAt } from '../src/core/sim/rates.js';
+import { trackRates, xpBonusAt, fightTrack } from '../src/core/sim/rates.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { STYLE_MAP } from '../src/core/combat.js';
 
@@ -144,38 +144,44 @@ const pC = { ...cp, skills: withXp({ ...cfx.player.skills, slay: { level: 10 } }
 const stC = initState(pC, mC);
 const ctxC = { ad: {}, levers: { luck: 5 }, measured: {} };
 
-test('combat track: best safe fight per style, lucky slay doubles Slay and the trained skill, Luck gets both doubled', () => {
+test('combat tracks: best safe fight per style family and XP toggle, lucky slay doubles Slay and the chosen skill, Luck gets both doubled', () => {
   const pp = toPlayer(stC, pC);
   const r = trackRates(stC, pC, mC, ctxC);
-  const t = r['combat:magic'];
-  assert.equal(t.known, true);
-  const f = mC.combat.bestFight(pp, A);
   const c = luckChanceFor(pp, 0, true, 'slay', mC.items);
-  const focus = f.xpToggle === 'accuracy' ? STYLE_MAP[f.style].acc : STYLE_MAP[f.style].str;
-  for (const [s, x] of Object.entries(f.xpPerKill)) {
-    near(t.xp[s], x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1), s);
+  for (const tg of ['accuracy', 'strength']) {
+    const t = r['combat:magic:' + tg];
+    assert.equal(t.known, true);
+    // the only safe monster: its fight with this toggle (the magic loadout is the only one)
+    const f = mC.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: tg });
+    const focus = tg === 'accuracy' ? 'focus' : 'surge', secondary = tg === 'accuracy' ? 'dodge' : 'defend';
+    assert.deepEqual(Object.keys(t.xp).sort(), [focus, 'life', secondary, 'spirit', 'slay'].sort());
+    for (const [s, x] of Object.entries(f.xpPerKill)) {
+      near(t.xp[s], x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1), s);
+    }
+    // changelog v0.9.0: "Lucky slay tasks now grant Luck XP equal to both the doubled chosen-skill XP per hit and the
+    // doubled slay XP per kill"
+    near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
+    near(t.src.taskLuckXp, 40 * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]));
+    assert.equal(t.gold, 0);
   }
-  // changelog v0.9.0: "Lucky slay tasks now grant Luck XP equal to both the doubled chosen-skill XP per hit and the
-  // doubled slay XP per kill"
-  near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
-  near(t.src.taskLuckXp, 40 * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]));
-  assert.equal(t.gold, 0);
-  // no melee or range loadout: those styles have no safe fight
-  assert.equal(r['combat:melee'].known, false);
-  assert.equal(r['combat:range'].known, false);
+  // no melee or range loadout: those families have no safe fight, with either toggle
+  for (const id of ['combat:melee:accuracy', 'combat:melee:strength', 'combat:range:accuracy', 'combat:range:strength']) {
+    assert.equal(r[id].known, false);
+    assert.equal(r[id].missing, id + ': no safe fight at your Slay level and gear');
+  }
 });
 test('a lucky slay tool raises the slay luck chance and Luck XP', () => {
   const items = { ...cfx.items, slay_tool_lucky: { unlockType: 'tool', lucky: true, unlockSkill: 'slay' } };
   const mT = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items, xpTable, raids });
   const pT = { ...pC, unlocks: { ...pC.unlocks, tools: { ...((pC.unlocks || {}).tools || {}), slay_tool_lucky: true } } };
   const sT = initState(pT, mT);
-  const base = trackRates(stC, pC, mC, ctxC)['combat:magic'];
-  const t = trackRates(sT, pT, mT, ctxC)['combat:magic'];
+  const base = trackRates(stC, pC, mC, ctxC)['combat:magic:strength'];
+  const t = trackRates(sT, pT, mT, ctxC)['combat:magic:strength'];
   const pp = toPlayer(sT, pT);
   const c = luckChanceFor(pp, 0, true, 'slay', items);
   assert.ok(Math.abs(c - luckChanceFor(toPlayer(stC, pC), 0, true, 'slay', mC.items) - 0.005) < 1e-12);
-  const f = mT.combat.bestFight(pp, A);
-  const focus = f.xpToggle === 'accuracy' ? STYLE_MAP[f.style].acc : STYLE_MAP[f.style].str;
+  const f = mT.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: 'strength' });
+  const focus = STYLE_MAP[f.style].str;
   near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
   assert.ok(t.luckXp > base.luckXp);
 });
@@ -184,10 +190,10 @@ test('monsters above your Slay level are left out', () => {
   const encs = cfx.encounters.map(e => (e.taskId === A ? { ...e, slayRequired: 5 } : e));
   const mL = createModel({ nodes: [], paths: [], encounters: encs, mobTypes: cfx.mobTypes, items: cfx.items, xpTable });
   const s = initState(pLow, mL);
-  assert.equal(trackRates(s, pLow, mL, ctxC)['combat:magic'].known, false);
+  assert.equal(trackRates(s, pLow, mL, ctxC)['combat:magic:accuracy'].known, false);
   const pHigh = { ...cp, skills: withXp({ ...cfx.player.skills, slay: { level: 5 } }) };
   const s2 = initState(pHigh, mL);
-  assert.equal(trackRates(s2, pHigh, mL, ctxC)['combat:magic'].known, true);
+  assert.equal(trackRates(s2, pHigh, mL, ctxC)['combat:magic:accuracy'].known, true);
 });
 test('delve track: Delve XP per hour of a safe, available dungeon run', () => {
   const pp = toPlayer(stC, pC);
@@ -215,9 +221,9 @@ test('a stronger state right after a weaker one gets fresh fights (no 5-second f
   const weakP = { ...pC, skills: { ...pC.skills, life: { level: 1, xp: 0 }, surge: { level: 1, xp: 0 } } };
   const weak = initState(weakP, mF);
   const w = trackRates(weak, pC, mF, ctxC);
-  assert.equal(w['combat:magic'].known, false);
+  assert.equal(w['combat:magic:strength'].known, false);
   const s = trackRates(stC, pC, mF, ctxC);
-  assert.equal(s['combat:magic'].known, true);
+  assert.equal(s['combat:magic:strength'].known, true);
   // the same run worked out on a model that has never fought
   const mN = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items: cfx.items, xpTable, raids });
   const run = mN.raids.runs(toPlayer(stC, pC))[0];
@@ -294,6 +300,8 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
     assert.deepEqual(Object.keys(got), Object.keys(want), 'track order at step ' + i);
     assert.deepStrictEqual(got, want, 'tracks at step ' + i);
     assert.deepStrictEqual(a.unknownGold, b.unknownGold, 'gold notes at step ' + i);
+    // the on-demand fight tracks (Task 7d), one per monster
+    for (const e of m.encounters) assert.deepStrictEqual(fightTrack(st, p, m, a, e.taskId), fightTrack(st, p, m, b, e.taskId, { nocache: true }), 'fight:' + e.taskId + ' at step ' + i);
     const pp = toPlayer(st, p);
     for (const s of ['alms', 'fish', 'surge', 'slay', 'fortify']) assert.equal(xpBonusAt(st, p, m, s), m.skilling.xpBonus(pp, s), s + ' XP bonus at step ' + i);
   };

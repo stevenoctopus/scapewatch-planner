@@ -86,24 +86,23 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
+import { trackRates, fightTrack, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys } from './drops.js';
 import { collectionLuckXp, R } from '../rules.js';
-import { COMBAT_SKILLS } from '../combat.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
 const SKILL_CAPE_XP = 50e6, TRIM_XP = 100e6, TRIM_EXT_XP = 400e6;
 const ALL_SKILLS = 30; // docs/mechanics.md: the game has 30 skills; the max capes need every one
 const LN2 = Math.LN2;
 const EPS = 1e-9;
-const FIGHT_SKILLS = new Set([...COMBAT_SKILLS, 'slay']);
 const NOTE_LUMPS = 'unmodelled: pet/tool rolls from XP lumps';
 const NOTE_ALMS_PATH = 'unmodelled: Alms Path reward effects (lamps, crystals, chests)';
 
 const capCount = s => (EXT.has(s) ? 120 : 99);
+// whether track `id` trains skill s (known or not): a combat track the skills of its family and XP toggle
 const trainsSkill = (id, s) => id === 'skill:' + s || (id === 'fortify' && s === 'fortify')
-  || (id.startsWith('combat:') && FIGHT_SKILLS.has(s)) || (id.startsWith('delve:') && s === 'delve');
+  || (id.startsWith('combat:') && (combatTrackSkills(id) || []).includes(s)) || (id.startsWith('delve:') && s === 'delve');
 
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
@@ -136,6 +135,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the priced log entries the account lacks: each must be owned (≥ 0.5) before the run is done (ruling U)
   const gate = logRequired ? pricedLogKeys(m, st, fortressPriced) : [];
   let unreached = []; // the gated entries no known track dropped when everything else was done
+  // monster rares (Ruling Z): own key -> the monster that drops it. A farm detour on one (policy or auto-farm) may run
+  // on that monster's own fight, the track 'fight:<taskId>' (rates.fightTrack), built on demand: it is offered to the
+  // farm and the auto-farm next to the regular tracks, never to the split.
+  const rareMonster = new Map();
+  for (const e of m.encounters || []) if (e.isSlay !== false) for (const d of e.rareDrops || []) if (d.oneInChance > 0) rareMonster.set('log:' + e.taskId + ':' + d.itemId, e.taskId);
 
   // Λ of everything not owned for certain
   const lam = {};
@@ -248,7 +252,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const allMet = () => Object.keys(goals).every(s => goalDone.has(s));
 
   // --- rates and split ---
-  let dirty = true, tracks = null, shares = {}, basis, drops = [];
+  let dirty = true, tracks = null, active = null, shares = {}, basis, drops = [];
   let xpRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
   const dropNotes = [];
   const infeasible = new Map(); // requirement -> reasons, as of the last split
@@ -282,23 +286,37 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return out;
   }
   const rates = () => applyCaps(trackRates(st, p, m, rctx));
+  // tr plus the fight track of the monsters that drop `keys` (monster rares; Ruling Z), capped as the rest
+  function withFights(tr, keys) {
+    let out = tr;
+    for (const k of keys) {
+      const id = rareMonster.get(k);
+      if (!id || out['fight:' + id]) continue;
+      if (out === tr) out = { ...tr };
+      out['fight:' + id] = applyCaps({ t: fightTrack(st, p, m, rctx, id) }).t;
+    }
+    return out;
+  }
 
-  function plan() {
-    tracks = applyCaps(trackRates(st, p, m, rctx));
+  // pre: the tracks at this state, when the caller has them already (autoPick, the same step)
+  function plan(pre) {
+    tracks = pre || rates();
     for (const t of Object.values(tracks)) if (!t.known && String(t.missing).startsWith('unmodelled:')) info(t.missing);
     if (goals.alms != null) almsBonus = xpBonusAt(st, p, m, 'alms');
     items = dailyItems();
     infeasible.clear();
+    // the tracks the time can go to: the farm's target's fight track too (Ruling Z)
+    active = farm ? withFights(tracks, [farm.target]) : tracks;
     if (farm) {
       // levels can move the best fight or activity: farm on whichever track drops the target now
-      const id = farmTrack(tracks, farm.target);
-      if (!id) { block('farm ' + farm.target + ': no known track drops it any more'); farmEntry({ end: true }); farm = null; return plan(); }
+      const id = farmTrack(active, farm.target);
+      if (!id) { block('farm ' + farm.target + ': no known track drops it any more'); farmEntry({ end: true }); farm = null; return plan(tracks); }
       if (id !== farm.track) { farm.track = id; farmEntry({ track: id }); }
       shares = { [farm.track]: 1 };
     }
     else if (train) {
       const id = trainTrack(tracks, train.target);
-      if (!id) { block('train ' + train.target + ': no known track trains it any more'); endTrain(); return plan(); }
+      if (!id) { block('train ' + train.target + ': no known track trains it any more'); endTrain(); return plan(tracks); }
       if (id !== train.track) { train.track = id; push('detour', { id: train.id, kind: 'train', target: train.target, level: train.level, track: id }); }
       shares = { [train.track]: 1 };
     }
@@ -324,7 +342,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     xpRate = {}; goldRate = 0;
     for (const id in shares) {
-      const s = shares[id], t = tracks[id];
+      const s = shares[id], t = active[id];
       if (!(s > 0) || !t || !t.known) continue;
       for (const k in t.xp) if (st.skills[k]) xpRate[k] = (xpRate[k] || 0) + s * t.xp[k];
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
@@ -333,7 +351,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     almsXpRate = goals.alms != null && st.skills.alms && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
     if (almsXpRate > 0) { xpRate.alms = (xpRate.alms || 0) + almsXpRate; info(NOTE_LUMPS); }
     // donated gold is an XP lump: it rolls no pet or tool (ruling K)
-    drops = dropRates(st, p, m, shares, tracks, { notes: dropNotes });
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);
@@ -342,8 +360,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // --- policy and dailies ---
-  // the known track that drops `target` fastest (ties: the first id in sorted order), or null
+  // the known track that drops `target` fastest (ties: the first id in sorted order), or null; a monster rare's own
+  // fight track (Ruling Z) is a candidate too
   function farmTrack(tr, target) {
+    tr = withFights(tr, [target]);
     let best = null, bestRate = 0;
     for (const id of Object.keys(tr).sort()) {
       if (!tr[id].known) continue;
@@ -371,8 +391,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // hour; ties: the first id in sorted order, as farmTrack). A single item needs Λ = ln 2; the j-th missing item of a
   // missing-only group (counting from the group's next) needs the group's Λ to reach poissonMedian(n + j); an entry
   // certain once its track has time (instant) needs none. Ties between entries: the first key in sorted order.
+  // A monster rare is offered on its own fight track too (Ruling Z). Returns { key, id, hours, tracks } (tracks: the
+  // regular tracks at this state, for plan to reuse) or null.
   function autoPick(left) {
-    const tr = rates(), best = new Map();
+    const base = rates(), tr = withFights(base, left), best = new Map();
     const offer = (key, id, perHour, need) => {
       const b = best.get(key);
       if (!b || perHour > b.perHour) best.set(key, { id, perHour, hours: perHour === Infinity ? 0 : Math.max(0, need) / perHour });
@@ -390,7 +412,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
     }
     let pick = null;
-    for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours }; }
+    for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, tracks: base }; }
     return pick;
   }
   // a detour coming due ends the running one
@@ -512,6 +534,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let steps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
+    let pre = null; // the tracks autoPick worked out at this state, reused by plan
     if (allMet()) {
       // the skill goals are met: done once every gated log entry is owned, else the auto-farm takes the next one
       // (a policy detour still running goes on first; the auto-farm picks again when it ends)
@@ -523,9 +546,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         farm = { id: 'auto:' + pick.key, target: pick.key, track: pick.id, auto: true };
         farmEntry({ track: pick.id });
         dirty = true;
+        pre = pick.tracks;
       }
     }
-    if (dirty && !plan()) break;
+    if (dirty && !plan(pre)) break;
     if (steps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
 
     // earliest event
@@ -627,7 +651,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const fk = fortressPriced ? fortressKeys(m) : new Set();
     for (const k of unreached) {
       if (fk.has(k) && fortressNotes.length) continue;
-      const n = 'log ' + k + ': no known track drops it';
+      // a monster rare whose own fight is unknown (a Slay level too low, no safe fight) says why
+      const mon = rareMonster.get(k), ft = mon ? fightTrack(st, p, m, rctx, mon) : null;
+      const n = 'log ' + k + ': no known track drops it' + (ft && !ft.known ? ' (' + ft.missing + ')' : '');
       if (!excluded.includes(n)) excluded.push(n);
       block(n);
     }
