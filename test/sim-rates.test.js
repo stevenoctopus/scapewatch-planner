@@ -21,11 +21,13 @@ const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, (msg || '') + ' ' 
 // Fix round 1 (Task 7a): lucky tasks from the game's own task figures. The game's owner: a lucky task is "2x XP, 2x
 // rewards, and no failed actions"; skilling.taskRates gives a normal and a lucky task of the best activity at the
 // default size (brew: process, 40), and the track mixes them by the lucky chance c per task.
+// Task R: Luck XP of a lucky task = that task's full (doubled) XP (tips.json "XP from a Lucky task also grants Luck
+// XP"; changelog v0.8.7 "the mirrored Luck XP"), and a lucky action makes normal progress (changelog v0.9.87).
 const mixLucky = (pp, skill, best, c, qty) => {
   const task = { skill, activityId: best.activity.id, quantity: qty }, opt = { req: best.activity.level || 1, successXP: best.activity.successXP };
   const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
   const den = (1 - c) * n.seconds + c * l.seconds;
-  return { n, l, xp: 3600 * ((1 - c) * n.xp + c * l.xp) / den, luck: 3600 * c * (l.xp / 2) / den,
+  return { n, l, xp: 3600 * ((1 - c) * n.xp + c * l.xp) / den, luck: 3600 * c * l.xp / den,
     succ: 3600 * ((1 - c) * n.success * n.actions + c * 2 * l.actions) / den };
 };
 test('skilling track: normal and lucky tasks from skilling.taskRates, mixed by the lucky chance', () => {
@@ -39,12 +41,14 @@ test('skilling track: normal and lucky tasks from skilling.taskRates, mixed by t
   near(t.xp.brew, k.xp);
   near(t.luckXp, k.luck);
   near(t.src.successPerHour, k.succ);
-  near(t.src.taskLuckXp, k.l.xp / 2);
+  near(t.src.taskLuckXp, k.l.xp);
   assert.equal(t.gold, 0);
   assert.deepEqual(t.drops, []);
-  // the lucky task: no fails, 2 progress and 2× XP per action
+  // the lucky task: no fails, 1 progress (as a successful normal action: no double speed) and 2× XP per action
   assert.equal(k.l.success, 1);
-  near(k.l.actions, 20);
+  near(k.l.actions, 40);
+  // its Luck XP is its whole XP: 40 actions × 2 × the success XP
+  near(t.src.taskLuckXp, 40 * 2 * best.activity.successXP * (1 + m.skilling.xpBonus(p, 'brew')));
   near(k.l.xpPerAction, 2 * best.activity.successXP * (1 + m.skilling.xpBonus(p, 'brew')));
   // the uncached path agrees
   assert.deepStrictEqual(trackRates(st, p, m, ctx, { nocache: true })['skill:brew'], t);
@@ -63,8 +67,8 @@ test('skilling track: with success < 1 a lucky task saves the fails too, unlike 
   const k = mixLucky(ppl, 'brew', bl, c, 40);
   near(t.xp.brew, k.xp);
   near(t.luckXp, k.luck);
-  // a lucky task takes s/2 of a normal one's time: shorter than the old τ/2 whenever s < 1
-  near(k.l.seconds / k.n.seconds, s / 2);
+  // a lucky task takes s of a normal one's time (its actions are the normal task's successes)
+  near(k.l.seconds / k.n.seconds, s);
   const base = m.valuation.rateAt(ppl, 'brew', lv, ctx.ad);
   const old = { xp: base * (1 + c) / (1 - c / 2), luck: base * c / (1 - c / 2) };
   assert.ok(Math.abs(t.xp.brew - old.xp) > 1e-3 * old.xp, t.xp.brew + ' vs ' + old.xp);
@@ -140,7 +144,7 @@ const pC = { ...cp, skills: withXp({ ...cfx.player.skills, slay: { level: 10 } }
 const stC = initState(pC, mC);
 const ctxC = { ad: {}, levers: { luck: 5 }, measured: {} };
 
-test('combat track: best safe fight per style, lucky slay doubles Slay and the trained skill', () => {
+test('combat track: best safe fight per style, lucky slay doubles Slay and the trained skill, Luck gets both doubled', () => {
   const pp = toPlayer(stC, pC);
   const r = trackRates(stC, pC, mC, ctxC);
   const t = r['combat:magic'];
@@ -151,7 +155,10 @@ test('combat track: best safe fight per style, lucky slay doubles Slay and the t
   for (const [s, x] of Object.entries(f.xpPerKill)) {
     near(t.xp[s], x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1), s);
   }
-  near(t.luckXp, c * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
+  // changelog v0.9.0: "Lucky slay tasks now grant Luck XP equal to both the doubled chosen-skill XP per hit and the
+  // doubled slay XP per kill"
+  near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
+  near(t.src.taskLuckXp, 40 * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]));
   assert.equal(t.gold, 0);
   // no melee or range loadout: those styles have no safe fight
   assert.equal(r['combat:melee'].known, false);
@@ -169,7 +176,7 @@ test('a lucky slay tool raises the slay luck chance and Luck XP', () => {
   assert.ok(Math.abs(c - luckChanceFor(toPlayer(stC, pC), 0, true, 'slay', mC.items) - 0.005) < 1e-12);
   const f = mT.combat.bestFight(pp, A);
   const focus = f.xpToggle === 'accuracy' ? STYLE_MAP[f.style].acc : STYLE_MAP[f.style].str;
-  near(t.luckXp, c * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
+  near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
   assert.ok(t.luckXp > base.luckXp);
 });
 test('monsters above your Slay level are left out', () => {

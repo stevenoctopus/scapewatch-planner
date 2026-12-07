@@ -55,6 +55,11 @@ export const R = {
   PROCESS_SKILLS: ['cook', 'smith', 'craft', 'imbue', 'brew', 'barter'],
   SCRAP_XP_DIVISOR: 2,
   LUCK_TASK_XP_MULT: 2,
+  // Thank You reward (game client constants): claimable every 12 h, a flat 1,000 Alms XP, 1,000 gold, 10 reroll credits
+  THANKS_REWARD_COOLDOWN_MS: 720 * 60 * 1e3,
+  THANKS_REWARD_ALMS_XP: 1e3,
+  THANKS_REWARD_GOLD: 1e3,
+  THANKS_REWARD_REROLL_CREDITS: 10,
 
   // unlock effects (game Constants / unlock tooltips)
   SHARD_SETS: [

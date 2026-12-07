@@ -1,194 +1,162 @@
 {
- "note": "Written by scripts/regen-searched-policy.mjs: searchPlan(m, p, cR, { seed: 1 }) on test/realistic-account.js with goals = the 15 skilling skills and Luck to 99 (sim-prices.test.js cR), run to convergence (~2400 s). Rerun that script if simulate/allocate/optimize change.",
+ "note": "Written by scripts/regen-searched-policy.mjs: searchPlan(m, p, cR, { seed: 1 }) on test/realistic-account.js with goals = the 15 skilling skills and Luck to 99 (sim-prices.test.js cR), run to convergence (~3800 s). Rerun that script if simulate/allocate/optimize change.",
  "seed": 1,
- "tried": 33137,
+ "tried": 53002,
  "done": true,
- "finishHours": 46733.15779717291,
+ "finishHours": 16214.538426813102,
  "policy": {
   "detours": [
    {
     "at": 0,
-    "id": "train:vigor",
-    "kind": "train",
-    "level": 99,
-    "target": "vigor"
+    "id": "farm:shiny:luck",
+    "kind": "farm",
+    "target": "shiny:luck"
    },
    {
-    "at": 90.8317683041757,
-    "id": "train:luck",
-    "kind": "train",
-    "level": 99,
-    "target": "luck"
+    "at": 3422.175464737486,
+    "id": "farm:shiny:discover",
+    "kind": "farm",
+    "target": "shiny:discover"
    },
    {
-    "at": 3455.5200187370842,
+    "at": 4116,
     "id": "farm:shiny:farm",
     "kind": "farm",
     "target": "shiny:farm"
    },
    {
-    "at": 3718.983306045348,
-    "id": "farm:log:raid_feeble:x",
+    "at": 4892.484744633795,
+    "id": "farm:pet:invoke",
     "kind": "farm",
-    "target": "log:raid_feeble:x"
+    "target": "pet:invoke"
    },
    {
-    "at": 3732.796291876802,
+    "at": 5148,
+    "id": "farm:pet:cook",
+    "kind": "farm",
+    "target": "pet:cook"
+   },
+   {
+    "at": 5362.372589784159,
     "id": "farm:shiny:plunder",
     "kind": "farm",
     "target": "shiny:plunder"
    },
    {
-    "at": 3990.9182198809444,
-    "id": "farm:log:feeble_acid_slime:feeble_gem",
-    "kind": "farm",
-    "target": "log:feeble_acid_slime:feeble_gem"
-   },
-   {
-    "at": 3992.671792792218,
-    "id": "farm:shiny:imbue",
-    "kind": "farm",
-    "target": "shiny:imbue"
-   },
-   {
-    "at": 4732.346567978329,
-    "id": "farm:pet:fish",
-    "kind": "farm",
-    "target": "pet:fish"
-   },
-   {
-    "at": 5266.413673408661,
-    "id": "farm:shiny:forage",
-    "kind": "farm",
-    "target": "shiny:forage"
-   },
-   {
-    "at": 5536.367803688577,
-    "id": "farm:shiny:barter",
-    "kind": "farm",
-    "target": "shiny:barter"
-   },
-   {
-    "at": 5756.247974468036,
-    "id": "train:forage",
-    "kind": "train",
-    "level": 99,
-    "target": "forage"
-   },
-   {
-    "at": 6322.861991107575,
-    "id": "farm:shiny:brew",
-    "kind": "farm",
-    "target": "shiny:brew"
-   },
-   {
-    "at": 6617.100419867875,
-    "id": "train:brew",
-    "kind": "train",
-    "level": 99,
-    "target": "brew"
-   },
-   {
-    "at": 7140.719349473781,
-    "id": "train:discover",
-    "kind": "train",
-    "level": 99,
-    "target": "discover"
-   },
-   {
-    "at": 8566.117282250263,
-    "id": "farm:pet:smith",
-    "kind": "farm",
-    "target": "pet:smith"
-   },
-   {
-    "at": 8878.02214641531,
-    "id": "farm:pet:craft",
-    "kind": "farm",
-    "target": "pet:craft"
-   },
-   {
-    "at": 9188.892277486098,
-    "id": "train:cook",
-    "kind": "train",
-    "level": 99,
-    "target": "cook"
-   },
-   {
-    "at": 10020.034562507539,
-    "id": "train:farm",
-    "kind": "train",
-    "level": 99,
-    "target": "farm"
-   },
-   {
-    "at": 10699.831892327587,
-    "id": "farm:shiny:mine",
-    "kind": "farm",
-    "target": "shiny:mine"
-   },
-   {
-    "at": 11275.76217504311,
-    "id": "train:mine",
-    "kind": "train",
-    "level": 99,
-    "target": "mine"
-   },
-   {
-    "at": 11548.40856449228,
-    "id": "train:imbue",
-    "kind": "train",
-    "level": 99,
-    "target": "imbue"
-   },
-   {
-    "at": 11834.319157691982,
-    "id": "train:invoke",
-    "kind": "train",
-    "level": 99,
-    "target": "invoke"
-   },
-   {
-    "at": 12706.320960956242,
-    "id": "train:plunder",
-    "kind": "train",
-    "level": 99,
-    "target": "plunder"
-   },
-   {
-    "at": 13262.819200557004,
-    "id": "train:bard",
-    "kind": "train",
-    "level": 99,
-    "target": "bard"
-   },
-   {
-    "at": 14147.140028731146,
-    "id": "train:fish",
-    "kind": "train",
-    "level": 99,
-    "target": "fish"
-   },
-   {
-    "at": 14804.334860807592,
+    "at": 5604,
     "id": "train:barter",
     "kind": "train",
     "level": 99,
     "target": "barter"
    },
    {
-    "at": 15370.238249131377,
+    "at": 6392.278835333137,
+    "id": "train:plunder",
+    "kind": "train",
+    "level": 99,
+    "target": "plunder"
+   },
+   {
+    "at": 6938.752234530723,
+    "id": "train:imbue",
+    "kind": "train",
+    "level": 99,
+    "target": "imbue"
+   },
+   {
+    "at": 8268,
+    "id": "farm:pet:smith",
+    "kind": "farm",
+    "target": "pet:smith"
+   },
+   {
+    "at": 9799.028097676563,
+    "id": "train:farm",
+    "kind": "train",
+    "level": 99,
+    "target": "farm"
+   },
+   {
+    "at": 9945.817274799498,
+    "id": "train:cook",
+    "kind": "train",
+    "level": 99,
+    "target": "cook"
+   },
+   {
+    "at": 10413.164062899537,
     "id": "train:smith",
     "kind": "train",
     "level": 99,
     "target": "smith"
    },
    {
-    "at": 15944.436404004327,
+    "at": 10896.643190817274,
+    "id": "train:fish",
+    "kind": "train",
+    "level": 99,
+    "target": "fish"
+   },
+   {
+    "at": 11468.649048424495,
+    "id": "farm:shiny:invoke",
+    "kind": "farm",
+    "target": "shiny:invoke"
+   },
+   {
+    "at": 11664,
+    "id": "train:invoke",
+    "kind": "train",
+    "level": 99,
+    "target": "invoke"
+   },
+   {
+    "at": 11935.095312699725,
+    "id": "train:forage",
+    "kind": "train",
+    "level": 99,
+    "target": "forage"
+   },
+   {
+    "at": 12506.630268526502,
+    "id": "train:discover",
+    "kind": "train",
+    "level": 99,
+    "target": "discover"
+   },
+   {
+    "at": 12652.97427358609,
     "id": "train:craft",
     "kind": "train",
     "level": 99,
     "target": "craft"
+   },
+   {
+    "at": 13223.841091563201,
+    "id": "train:bard",
+    "kind": "train",
+    "level": 99,
+    "target": "bard"
+   },
+   {
+    "at": 13794.493992612526,
+    "id": "train:brew",
+    "kind": "train",
+    "level": 99,
+    "target": "brew"
+   },
+   {
+    "at": 14364.9844814943,
+    "id": "farm:shiny:mine",
+    "kind": "farm",
+    "target": "shiny:mine"
+   },
+   {
+    "at": 14760,
+    "id": "train:mine",
+    "kind": "train",
+    "level": 99,
+    "target": "mine"
    }
   ],
   "levers": []

@@ -22,7 +22,7 @@ const base = { pets: {}, capes: {}, unlocks: {}, collectionsCount: 73, collectio
 // Brew and fish pay the same Luck XP per hour, so the split stays on brew and the fish lucky tool never drops on its
 // own; farming it early makes every later hour on fish pay more Luck XP. Luck binds.
 const p = { ...base, skills: { brew: { xp: X(99) + 1 }, fish: { xp: X(99) + 1 }, luck: { xp: X(50) } } };
-const ctx = { ad, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000 } }, goals: { luck: X(50) + 3e5 } };
+const ctx = { ad, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000 } }, goals: { luck: X(50) + 1.2e6 } };
 const start = { detours: [{ id: 'farm:tools:fish_lucky', kind: 'farm', target: 'tools:fish_lucky', at: 200 }], levers: [] };
 
 test('never worse than the starting policy', () => {

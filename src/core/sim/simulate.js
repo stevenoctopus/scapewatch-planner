@@ -11,10 +11,11 @@
 //    item you lack, drops.js) its next item's, at Λ_group = poissonMedian(j) for the j-th item it gives; an entry that
 //    is certain once its track has time (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
 //  - a daily reset (every 24 h) while a daily item is owned;
+//  - the Thank You reward (every 12 h, rules R.THANKS_REWARD_*);
 //  - a lever phase or a detour coming due (policy).
 // A new log entry (pet, tool, rare, cape, Alms Path reward) adds 1 to the collector count and 10 × Luck level Luck XP
 // (rules.collectionLuckXp). The run ends when every goal is met. Only training actions roll pets and lucky tools:
-// XP lumps (log-entry Luck XP, the lucky stamp, donated gold) add XP but no chance ('unmodelled: …').
+// XP lumps (log-entry Luck XP, the lucky stamp, donated gold, the Thank You reward) add XP but no chance ('unmodelled: …').
 //
 // Goals: ctx.goals ({skill: targetXp}) when given (only those skills), else m.valuation.targetXp(s) for every skill.
 // Luck is met through Luck XP (lucky tasks, log entries, the daily lucky stamp); Alms through gold, donated as it is
@@ -28,6 +29,14 @@
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
+//
+// Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3,
+// THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10; the app claims it as soon as it is ready, app/rewards.js):
+// claimed every 12 h of sim time from the start (12, 24, …: the account's own cooldown isn't in the state). It pays a
+// flat 1,000 Alms XP (an XP lump, up to the 500M cap; the game grants a flat amount, no Alms XP bonus), and 1,000 gold,
+// donated at once (gold × (1 + Alms XP bonus) Alms XP) when Alms is a goal, else kept. The 10 reroll credits are
+// recorded on the timeline only: the simulation tracks no reroll credits (task rerolls aren't modelled). When nothing
+// else moves, the reward is an event only while Alms is the one open goal (with another goal stuck the finish is null).
 //
 // Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned.
@@ -44,6 +53,8 @@
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
 //           unknown: string[], blocking: string[], excluded: string[], steps }.
+// `steps` counts every event step; opts.maxSteps (default 20,000) bounds the steps that aren't a Thank You claim (a
+// claim comes once per 12 h of sim time, so long runs take many of them; they can't loop without time passing).
 // `unknown` lists everything the model can't price; entries starting 'unmodelled:' are informational. `blocking` is
 // the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null. `excluded` is
 // the part of `blocking` that is unpriced log sections; partialFinishHours is the finish of everything else (null when
@@ -53,7 +64,7 @@ import { initState, toPlayer } from './state.js';
 import { trackRates, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached } from './drops.js';
-import { collectionLuckXp } from '../rules.js';
+import { collectionLuckXp, R } from '../rules.js';
 import { COMBAT_SKILLS } from '../combat.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
@@ -380,6 +391,20 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     push('daily', detail);
   }
 
+  // the Thank You reward, every 12 h
+  const THANKS_H = R.THANKS_REWARD_COOLDOWN_MS / 3600e3;
+  let nextThanks = THANKS_H;
+  function thanks() {
+    const detail = { almsXp: 0, gold: R.THANKS_REWARD_GOLD, rerollCredits: R.THANKS_REWARD_REROLL_CREDITS };
+    // the Alms XP bonus at the claim, for the gold donated (before the reward's own XP moves any level)
+    const donate = goals.alms != null && !!st.skills.alms;
+    const b = donate ? xpBonusAt(st, p, m, 'alms') : 0;
+    if (st.skills.alms) detail.almsXp = gainLump('alms', R.THANKS_REWARD_ALMS_XP);
+    if (donate) { detail.donatedXp = gainLump('alms', R.THANKS_REWARD_GOLD * (1 + b)); dirty = true; }
+    else st.gold += R.THANKS_REWARD_GOLD;
+    push('thanks', detail);
+  }
+
   // --- start: donate the gold you hold when Alms is a goal ---
   if (goals.alms != null && st.gold > 0 && st.skills.alms) {
     const b = m.skilling.xpBonus(toPlayer(st, p), 'alms');
@@ -393,16 +418,17 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   settle();
 
-  let steps = 0, finishHours = null, reached = null;
+  let steps = 0, claimSteps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
     if (allMet()) { finishHours = reached = st.t; break; }
     if (dirty && !plan()) break;
-    if (steps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
+    if (steps - claimSteps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
 
     // earliest event
     let dt = Infinity, hit = null;
     const consider = (d, h) => { if (d < dt) { dt = Math.max(0, d); hit = h; } };
+    const nextT = {}; // each moving skill's next XP threshold
     for (const s of skills) {
       const r = xpRate[s];
       if (!(r > 0)) continue;
@@ -413,6 +439,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!capes[s].trim) T = Math.min(T, EXT.has(s) ? TRIM_EXT_XP : TRIM_XP);
       if (goals[s] != null && !goalDone.has(s)) T = Math.min(T, goals[s]);
       T = Math.min(T, XP_CAP);
+      nextT[s] = T;
       if (T > v.xp) consider((T - v.xp) / r, { s, T });
     }
     for (const d of drops) {
@@ -425,6 +452,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (dailyEvent) consider(nextDay - st.t, { day: true });
     if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
     if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
+    // the Thank You reward: always an event while anything else moves; alone, only while Alms is the one open goal
+    // (then it is all that still moves; with another goal stuck the finish is null whatever Alms does)
+    if (dt < Infinity || (goals.alms != null && !capped.has('alms') && st.skills.alms && Object.keys(goals).every(s => s === 'alms' ? !goalDone.has(s) : goalDone.has(s)))) consider(nextThanks - st.t, { thanks: true });
     if (dt === Infinity) {
       for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);
       if (blocking.every(b => excluded.includes(b))) block('stuck: no track makes progress on ' + Object.keys(goals).filter(s => !goalDone.has(s)).join(', '));
@@ -438,6 +468,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     st.t = t1;
     for (const s of skills) if (xpRate[s] > 0) st.skills[s].xp = Math.min(XP_CAP, st.skills[s].xp + xpRate[s] * dt);
     if (hit.s) st.skills[hit.s].xp = Math.max(st.skills[hit.s].xp, hit.T);
+    // skills that reach a threshold at the same time as the hit one (the split often finishes goals together) land on
+    // it, not a rounding error below it (goals are met within 1e-12; levels and capes then agree with them)
+    for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
     if (goals.alms == null) st.gold += goldRate * dt;
     for (const d of drops) {
       if (d.instant) {
@@ -458,7 +491,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       st.own[d.key] = 1 - Math.exp(-lam[d.key]);
     }
     steps++;
+    if (hit.thanks) claimSteps++;
     if (dailyEvent && nextDay <= st.t + EPS) { st.t = nextDay; daily(); st.t = t1; nextDay += 24; }
+    if (nextThanks <= st.t + EPS) { st.t = nextThanks; thanks(); st.t = t1; nextThanks += THANKS_H; }
     settle();
   }
 

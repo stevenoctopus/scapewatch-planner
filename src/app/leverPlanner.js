@@ -125,7 +125,8 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
     const goldPerHour = planner.goldRatesBySkill(m, p, ad, overhead);
     const almsLeft = Math.max(0, T('alms') - ((p.skills.alms && p.skills.alms.xp) || 0) - (qr.xp.alms || 0) - qr.gold) / (1 + m.skilling.xpBonus(p, 'alms'));
     // Luck: what's left after quest rewards and the collection log (10 × Luck level per entry), and the XP per hour
-    // of training over the rest of the game (lucky tasks pay Luck XP equal to their own XP)
+    // of training over the rest of the game (lucky tasks pay Luck XP equal to their own doubled XP: planSkillLevers
+    // counts 2 × chance × this rate)
     const lvLuck = (p.skills.luck && p.skills.luck.level) || 1;
     const logLeft = Math.max(0, (p.collectionsTotal || 0) - (p.collectionsCount || 0));
     const luckLeft = Math.max(0, T('luck') - ((p.skills.luck && p.skills.luck.xp) || 0) - (qr.xp.luck || 0) - logLeft * collectionLuckXp((lvLuck + 110) / 2));

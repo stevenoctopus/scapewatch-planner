@@ -173,7 +173,12 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     const succ = task.lucky ? 1 : successChance(p, skill, req);
     const dbl = doubleOrSave(p, skill, req);
     const gather = R.GATHER_SKILLS.includes(skill);
-    const progressPerAction = task.lucky ? (gather ? 2 * (1 + dbl) : 2) : (gather ? succ * (1 + dbl) : succ);
+    // Lucky task (Ruling V, pending the owner's confirmation): changelog v0.9.87 (Sep 14 2026) "Lucky tasks no longer
+    // run at double speed. They still give 2x XP, 2x rewards and no failed actions". A lucky action never fails (succ
+    // 1 above) and makes the progress of a successful normal action (gather 1 + double, process 1); 2x XP below. The
+    // client's ETA display (_estimateProgressPerCooldown, _projectTask) still counts 2 × (1 + double): stale display
+    // code, not the rule.
+    const progressPerAction = gather ? succ * (1 + dbl) : succ;
     const remaining = Math.max(0, (task.quantity || 0) - (task.progress || 0));
     const actions = progressPerAction > 0 ? remaining / progressPerAction : Infinity;
     const bxp = successXP != null ? successXP : baseXp(skill, task.activityId);

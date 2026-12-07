@@ -62,3 +62,31 @@ test('goals raise the value of missing materials and their inputs until you have
   assert.equal(withGoal.value('raw_shrimp'), 5); // input of a goal item
   assert.equal(mk({ shrimp: 10 }, { shrimp: { need: 10, unit: 5 } }).value('shrimp'), base.value('shrimp'));
 });
+
+// Task R: Luck XP of a lucky task = the task's full (doubled) XP. tips.json: "Every rolled task has a small chance to
+// be Lucky: 2x XP, 2x rewards, and no failed actions. XP from a Lucky task also grants Luck XP."
+test('a lucky skilling task pays Luck XP equal to its full (doubled) XP', () => {
+  const { o } = ctx({});
+  const task = { skill: 'fish', type: 'gathering', activityId: 'raw_shrimp', quantity: 60 };
+  const v = V.optionValue(p, { kind: 'skill', task: { ...task, lucky: true } }, o);
+  const r = skilling.taskRates(p, { ...task, lucky: true });
+  assert.ok(r.xp > 0);
+  assert.equal(v.xp.fish, r.xp);
+  assert.equal(v.xp.luck, r.xp);
+  // a normal task pays no Luck XP
+  assert.equal(V.optionValue(p, { kind: 'skill', task }, o).xp.luck, undefined);
+});
+// changelog v0.9.0: "Lucky slay tasks now grant Luck XP equal to both the doubled chosen-skill XP per hit and the
+// doubled slay XP per kill"; slay tooltip: "2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both".
+test('a lucky slay task pays Luck XP equal to 2 × (Slay + focus XP) per kill', () => {
+  const { o } = ctx({});
+  const t = { taskId: 'feeble_acid_slime', killTarget: 50, killCount: 0 };
+  const n = V.optionValue(p, { kind: 'slay', task: t }, o), l = V.optionValue(p, { kind: 'slay', task: { ...t, lucky: true } }, o);
+  assert.ok(n && l && !l.unsafe);
+  const f = combat.bestFight(p, t.taskId);
+  const focus = Object.keys(l.xp).find(s => s !== 'slay' && s !== 'luck' && Math.abs(l.xp[s] - 2 * n.xp[s]) < 1e-9 && n.xp[s] > 0);
+  assert.ok(focus, JSON.stringify([n.xp, l.xp]));
+  assert.ok(Math.abs(l.xp.slay - 2 * n.xp.slay) < 1e-9);
+  assert.ok(Math.abs(l.xp.luck - 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * 50) < 1e-9, l.xp.luck + ' vs ' + 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * 50);
+  assert.ok(Math.abs(l.xp.luck - (l.xp.slay + l.xp[focus])) < 1e-9);
+});

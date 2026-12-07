@@ -11,6 +11,9 @@ export const innerCost = p => 5 * (Math.pow(2, Math.abs(p)) - 1);
 const W = p => Math.pow(1.25, p);
 
 export const LUCK = { base: 0.005, perLever: 0.002, perLevel: 0.0001, max: 0.05 };
+// Luck XP per hour from lucky tasks ÷ (lucky chance × XP per hour trained): a lucky task's Luck XP is its doubled XP
+// (rules R.LUCK_TASK_XP_MULT) over about a normal task's time.
+const LUCKY_LUCK = 2;
 export const luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base + LUCK.perLever * lever + LUCK.perLevel * luckLevel + (luckLevel >= 99 ? 0.0001 : 0));
 
 /**
@@ -57,7 +60,9 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
       const during = goldPerHour * (gold.gameHours || 0);
       almsHours = gold.endRate > 0 && gold.gameHours > 0 && during < gold.left ? gold.gameHours + (gold.left - during) / gold.endRate : (goldPerHour > 0 ? gold.left / goldPerHour : Infinity);
     }
-    // Luck levels from lucky tasks: chance × the XP per hour you're training. The chance grows over the game (Luck
+    // Luck levels from lucky tasks: a lucky task pays Luck its full doubled XP (tips.json "XP from a Lucky task also
+    // grants Luck XP"; 2x XP) and takes about a normal task's time (changelog v0.9.87: no double speed), so Luck gets
+    // 2 × chance × the XP per hour you're training (LUCKY_LUCK). The chance grows over the game (Luck
     // level, luck unlocks, telescopes, lucky tools), so the game's own training is counted at the average of now and
     // the end; whatever Luck is still missing after that is trained at the end-game chance and rate.
     // luck: { left, xpPerHour, extra, inCap, gameHours, endExtra, endRate }
@@ -67,9 +72,9 @@ export function planSkillLevers({ current, hoursLeft, free, locked = {}, quests 
       if (luck.endRate > 0 && luck.gameHours > 0) {
         const cEnd = Math.min(LUCK.max, LUCK.base + LUCK.perLever * (t.luck || 0) + 0.0121 + 0.016) + (luck.endExtra || 0);
         const cAvg = (cNow + cEnd) / 2;
-        const during = cAvg * luck.xpPerHour * luck.gameHours;
-        luckHours = during >= luck.left ? luck.left / Math.max(1e-9, cAvg * luck.xpPerHour) : luck.gameHours + (luck.left - during) / (cEnd * luck.endRate);
-      } else luckHours = luck.left / Math.max(1e-9, cNow * luck.xpPerHour);
+        const during = LUCKY_LUCK * cAvg * luck.xpPerHour * luck.gameHours;
+        luckHours = during >= luck.left ? luck.left / Math.max(1e-9, LUCKY_LUCK * cAvg * luck.xpPerHour) : luck.gameHours + (luck.left - during) / (LUCKY_LUCK * cEnd * luck.endRate);
+      } else luckHours = luck.left / Math.max(1e-9, LUCKY_LUCK * cNow * luck.xpPerHour);
     }
     const finish = Math.max(skillHours + questHours, almsHours, luckHours);
     // tiny tie-break so improvements on the non-binding side still count a little

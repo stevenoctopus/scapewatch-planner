@@ -119,11 +119,14 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
       // Food: a slay task you can't finish without dying is worse than useless (you die, respawn far away and walk back).
       if (kills > (f.maxKills ?? Infinity)) return { hours: -50, unsafe: true, noFood: true, parts: [{ label: 'Not enough food: you would die after ~' + f.maxKills + ' of ' + kills + ' kills', hours: -50 }] };
       const mult = t.lucky ? 2 : 1;
-      // Lucky slay task: 2x Slay XP and 2x XP in your training focus, and Luck gets XP equal to both.
+      // Lucky slay task: 2x Slay XP and 2x XP in your training focus, and Luck gets XP equal to both doubled amounts
+      // (changelog v0.9.0: "Lucky slay tasks now grant Luck XP equal to both the doubled chosen-skill XP per hit and the
+      // doubled slay XP per kill"; slay tooltip: "2x slay XP, 2x combat XP for your training focus, +Luck XP equal to
+      // both").
       const sm = STYLE_MAP[f.style] || {};
       const focus = f.xpToggle === 'accuracy' ? sm.acc : sm.str;
       for (const [sk, x] of Object.entries(f.xpPerKill)) xp[sk] = x * kills * (t.lucky && (sk === 'slay' || sk === focus) ? 2 : 1);
-      if (t.lucky) xp.luck = (xp.luck || 0) + ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * kills;
+      if (t.lucky) xp.luck = (xp.luck || 0) + 2 * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * kills;
       spend = kills * f.secPerKill / 3600;
       const enc = combat.encById[t.taskId];
       if (E) {
@@ -169,7 +172,9 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
       const r = skilling.taskRates(p, t, { haveInputs: input && input !== 'scrap_loot' ? have(input) : Infinity });
       if (r.xp == null || !isFinite(r.seconds)) return null;
       xp = { [t.skill]: r.xp };
-      if (t.lucky) xp.luck = r.xp / 2; // the lucky half also goes to Luck
+      // tips.json: "XP from a Lucky task also grants Luck XP"; changelog v0.8.7: each action floats "both the skill XP
+      // and the mirrored Luck XP". Luck gets the task's full (doubled) XP.
+      if (t.lucky) xp.luck = r.xp;
       spend = r.seconds / 3600;
       const remaining = Math.max(0, (t.quantity || 0) - (t.progress || 0));
       if (E) {
@@ -431,9 +436,11 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
       if (s === 'alms') per[s] = goldPerHour ? left / (goldPerHour * (1 + skilling.xpBonus(p, 'alms'))) : Infinity;
       if (isFinite(per[s]) && s !== 'alms' && s !== 'luck') h += per[s]; // Alms and Luck fill in parallel (below)
     }
-    // Luck: no tasks of its own. A lucky task (chance c) pays Luck XP equal to that task's own XP, so Luck rises at
-    // c × the XP per hour of whatever you're training; collection-log entries (10 × Luck level each) and quest
-    // rewards add to it. It levels alongside everything else, so the finish is the later of the two.
+    // Luck: no tasks of its own. A lucky task (chance c) pays Luck XP equal to that task's own XP, which is doubled
+    // (tips.json "2x XP ... XP from a Lucky task also grants Luck XP"), and takes about a normal task's time (changelog
+    // v0.9.87: no double speed), so Luck rises at 2c × the XP per hour of whatever you're training; collection-log
+    // entries (10 × Luck level each) and quest rewards add to it. It levels alongside everything else, so the finish
+    // is the later of the two.
     if (p.skills && p.skills.luck) {
       const lv = guesses && guesses.luck;
       const c = lv && lv.chance != null ? lv.chance : luckChanceFor(p, 3, false);
@@ -442,7 +449,8 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
       for (const s2 of Object.keys(p.skills)) if (s2 !== 'luck' && s2 !== 'alms' && isFinite(per[s2]) && per[s2] > 0) xpAll += xpLeft(p, s2, goal);
       const avg = h > 0 ? xpAll / h : 0;
       const left = Math.max(0, xpLeft(p, 'luck', goal) - (goal ? 0 : (qx.luck || 0) + ((lv && lv.logXp) || 0)));
-      per.luck = left <= 0 ? 0 : (c * avg > 0 ? left / (c * avg) : Infinity);
+      const luckRate = R.LUCK_TASK_XP_MULT * c * avg;
+      per.luck = left <= 0 ? 0 : (luckRate > 0 ? left / luckRate : Infinity);
     }
     const val = { total: Math.max(h, isFinite(per.luck) ? per.luck : 0), skillsTotal: h, per, unknown };
     hCache.set(key, val);

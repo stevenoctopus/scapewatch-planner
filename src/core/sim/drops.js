@@ -3,9 +3,11 @@
 // (docs/mechanics.md, the collection-log catalog's rate column) or the game data in the model; nothing is assumed:
 //  - Pets: chance per action = XP gained ÷ 10M, 1 pet drop in 5 shiny (÷ 50M); all-skills pet: XP in any skill
 //    ÷ 100M (shiny ÷ 500M). The chance is linear in XP, so per hour it is XP per hour ÷ 10M, whatever the action size.
-//  - Lucky tools (items with unlockType 'tool' and lucky, not shiny): skill XP ÷ 1M per action; the Enchanted Lantern
-//    (unlockSkill 'all_skills') XP in any skill ÷ 10M, its shiny ÷ 50M. Shiny skill lucky tools have no rate in the
-//    rules, so they are an unpriced log section (UNPRICED.shinyTools).
+//  - Lucky tools (items with unlockType 'tool' and lucky): skill XP ÷ 1M per action (changelog v0.9.56 "Lucky tool
+//    drop rate is now 1 in 1,000,000 XP per skill", client LUCKY_TOOL_XP_DIVISOR 1e6), and 1 drop in 5 is shiny
+//    (changelog v0.9.46 "One-time XP-roll drops (1/10M per skill XP, plus 1/5 shiny on a successful drop)", as pets:
+//    PET_SHINY_CHANCE .2), so a shiny skill lucky tool rolls at skill XP ÷ 5M; the Enchanted Lantern
+//    (unlockSkill 'all_skills') XP in any skill ÷ 10M, its shiny ÷ 50M.
 //  - Monster rares: 1 / oneInChance per loot roll; a corrupted kill rolls the loot 2 more times (rollsPerKill).
 //  - Dungeon rares: one roll per finished run for every rare in the dungeon at the raid model's chance.
 //  - Plunder: Thief's Gauntlets of the task's tier, 1 in 500 (T0) or 1 in 1,000 × tier per successful action.
@@ -40,7 +42,6 @@ export const UNPRICED = Object.freeze({
   chest: 'chest drops: add the chest loot table (items per chest tier) to the game data',
   fortress: 'fortress log: open the Fortress lobby once (the run model needs your walking speed and bag)',
   chaos: 'chaos dungeon drops: record the odds from a Chaos run',
-  shinyTools: 'shiny skill lucky tools: record their drop rate (not in docs/mechanics.md)',
   almanacs: 'almanacs: add what triggers an almanac roll to the game rules',
   relics: 'relics and telescopes: model task completions (they drop per finished task)',
   quests: 'quests and quest unlocks: record quest times (not in the game data)',
@@ -52,16 +53,13 @@ export const FORTRESS_NOTE = 'fortress: ';
 export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsWith(FORTRESS_NOTE);
 
 /**
- * The unpriced log sections that still hold entries you lack. Shiny skill lucky tools are checked item by item; the
- * other sections can't be told apart in the model, so they count as open while the log is incomplete. With
+ * The unpriced log sections that still hold entries you lack. The sections can't be told apart in the model, so they
+ * count as open while the log is incomplete. With
  * fortressPriced (the Fortress run model is on: rates.js fortressModelled) the Fortress is priced entry by entry
  * instead, and what no run reaches is reported by fortressUnreached.
  */
 export function unpricedLogSections(m, st, fortressPriced = false) {
   const out = [];
-  const shiny = Object.entries(m.items || {}).some(([id, it]) => it && it.unlockType === 'tool' && it.lucky && it.shiny
-    && it.unlockSkill !== 'all_skills' && !(st.own['tools:' + id] >= 0.5));
-  if (shiny) out.push(UNPRICED.shinyTools);
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
     for (const k of ['chest', 'fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
   }
@@ -72,7 +70,7 @@ export function unpricedLogSections(m, st, fortressPriced = false) {
 export const taskSkill = t => (t && t.src ? (t.src.kind === 'skill' ? t.src.skill : t.src.kind === 'fight' ? 'slay' : null) : null);
 
 const LOG_PETS = 1e7, SHINY_PETS = 5e7, ALL_PET = 1e8, ALL_SHINY = 5e8;
-const TOOL = 1e6, LANTERN = 1e7, LANTERN_SHINY = 5e7;
+const TOOL = 1e6, TOOL_SHINY = 5e6, LANTERN = 1e7, LANTERN_SHINY = 5e7;
 
 /**
  * Keys whose chance scales with XP gained: { bySkill: {[skill]: [{key, div}]}, any: [{key, div}] }. A gain of x XP in
@@ -89,7 +87,7 @@ export function xpChanceKeys(m, skills) {
   for (const [id, it] of Object.entries(m.items || {})) {
     if (!it || it.unlockType !== 'tool' || !it.lucky) continue;
     if (it.unlockSkill === 'all_skills') any.push({ key: 'tools:' + id, div: it.shiny ? LANTERN_SHINY : LANTERN });
-    else if (bySkill[it.unlockSkill] && !it.shiny) bySkill[it.unlockSkill].push({ key: 'tools:' + id, div: TOOL });
+    else if (bySkill[it.unlockSkill]) bySkill[it.unlockSkill].push({ key: 'tools:' + id, div: it.shiny ? TOOL_SHINY : TOOL });
   }
   byM.set(sig, out = { bySkill, any });
   return out;

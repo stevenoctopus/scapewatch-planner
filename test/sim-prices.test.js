@@ -149,7 +149,7 @@ test('realistic account: XP prices keep their sign and size when Δ is halved', 
 });
 
 // Prices under the searched plan (Task 6b). The policy is searchPlan's converged result for cR (seed 1), stored in
-// test/realistic-searched-policy.json because the search takes ~25 minutes; `node scripts/regen-searched-policy.mjs`
+// test/realistic-searched-policy.json because the search takes ~65 minutes; `node scripts/regen-searched-policy.mjs`
 // reruns it and rewrites the file. Rerun it when a change to simulate, allocate or optimize moves the replay below.
 //
 // Residual instability, and why it is not a tie: a farm detour runs on whichever track drops its target fastest *now*

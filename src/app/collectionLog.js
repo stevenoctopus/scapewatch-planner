@@ -26,7 +26,7 @@ export function collectionLogStatus(m, p, questState) {
   add('Shiny pets', skills.filter(s => pets[s] && pets[s].shiny >= 1).length + (pets.allSkills && pets.allSkills.shiny >= 1 ? 1 : 0), 31, '1 in 5 pet drops; all-skills shiny XP ÷ 500M');
   const tools = (p.unlocks && p.unlocks.tools) || {};
   add('Lucky tools', Object.keys(tools).filter(k => tools[k] && /_lucky$/.test(k) && !/_shiny_lucky$/.test(k)).length, 31, 'chance per action = XP ÷ 1M (lantern ÷ 10M)');
-  add('Shiny lucky tools', Object.keys(tools).filter(k => tools[k] && /_shiny_lucky$/.test(k)).length, 31, 'lantern XP ÷ 50M');
+  add('Shiny lucky tools', Object.keys(tools).filter(k => tools[k] && /_shiny_lucky$/.test(k)).length, 31, 'skill XP ÷ 5M (lantern ÷ 50M)');
   add('Quests', ((questState && questState.completed) || []).length, (m.quests || []).length);
   for (const w of TIERS) {
     let have = 0, total = 0;

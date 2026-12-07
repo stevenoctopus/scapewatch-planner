@@ -5,21 +5,25 @@
 //       | { known: false, missing }
 // Ids: 'skill:<s>' (rollable skilling skills), 'combat:<melee|range|magic>', 'delve:<raid>', 'fortify', 'quests'.
 //
-// Lucky tasks (docs/mechanics.md, valuation.optionValue; the game's owner: "2x XP, 2x rewards, and no failed
-// actions"), with chance c:
+// Lucky tasks (docs/mechanics.md, valuation.optionValue; tips.json: "Every rolled task has a small chance to be Lucky:
+// 2x XP, 2x rewards, and no failed actions. XP from a Lucky task also grants Luck XP."), with chance c:
 //  - skilling: the game's own task figures, skilling.taskRates, for a normal and a lucky task of the best activity at
 //    the default size (gather 60, process 40; 1 for a skill with no default: every figure is linear in the size, so
-//    the rates don't depend on it). A lucky action never fails, makes 2 progress and pays 2× XP and 2× rewards. With
-//    τ_n, X_n, A_n (seconds, XP, actions of a normal task), τ_l, X_l, A_l (a lucky one) and success chance s:
+//    the rates don't depend on it). A lucky action never fails, makes the progress of a successful normal action
+//    (Ruling V, changelog v0.9.87: "Lucky tasks no longer run at double speed") and pays 2× XP and 2× rewards. Luck
+//    gets the lucky task's full (doubled) XP (changelog v0.8.7: each action floats "both the skill XP and the mirrored
+//    Luck XP"). With τ_n, X_n, A_n (seconds, XP, actions of a normal task), τ_l, X_l, A_l (a lucky one) and success
+//    chance s:
 //      skill XP/h = ((1−c) X_n + c X_l) / ((1−c) τ_n + c τ_l)       (× 3600 s/h, as every rate below)
-//      Luck XP/h  = c X_l/2 / ((1−c) τ_n + c τ_l)                    (optionValue: xp.luck = r.xp / 2 of the lucky task)
+//      Luck XP/h  = c X_l / ((1−c) τ_n + c τ_l)                      (optionValue: xp.luck = r.xp of the lucky task)
 //      successful actions/h = ((1−c) s A_n + c · 2 A_l) / ((1−c) τ_n + c τ_l)   (a lucky action's rewards count twice)
 //      gold/h = gold per successful action (measured gold per action ÷ s: a failed action pays none) × that.
 //    A normal task's XP includes the fails' XP (max(1, ⌊XP/10⌋) each), as taskRates counts it.
 //  - slay (combat): c is the slay chance (3% cap, no lever). As optionValue counts it (Ruling F), a lucky slay task takes
-//    the same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck the normal Slay + trained XP.
-//    Checked against "2x XP, 2x rewards, no failed actions": a kill can't fail, so a lucky slay task takes the same
-//    time and only the XP doubles (skill XP × (1 + c), Luck XP × c per hour). Its 2× rewards are the loot quantities
+//    the same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck both doubled amounts
+//    (changelog v0.9.0: "Lucky slay tasks now grant Luck XP equal to both the doubled chosen-skill XP per hit and the
+//    doubled slay XP per kill"). A kill can't fail, so a lucky slay task takes the same time and only the XP doubles
+//    (skill XP × (1 + c), Luck XP 2c (Slay + trained XP) per hour). Its 2× rewards are the loot quantities
 //    (optionValue: lootMult); the rare-drop odds per kill are not doubled there (chance ÷ mult), so the log's drop
 //    rolls per kill are the same on a lucky slay task.
 // Drops are left to the drop model (drops.js `dropRates`), so `drops` is empty here. Known tracks carry a `src` with
@@ -30,7 +34,8 @@
 //  - fortify: { kind: 'fortress', runsPerHour, seconds, waves, clears, deposits, rareShare, banners, ledgers, role,
 //    clones, rare } — the best party's run (fortress.js), rare = the recorded odds (cal.rare). See fortifyTrack.
 // taskLuckXp is the Luck XP of one lucky task of the default size (gather 60, process 40, slay 40 kills;
-// docs/mechanics.md), or null when the skill has no default size in the rules.
+// docs/mechanics.md): its full doubled XP (skilling: X_l; slay: 2 × 40 × (Slay + trained XP per kill)), or null when
+// the skill has no default size in the rules.
 
 import { toPlayer, levelFor } from './state.js';
 import { luckChanceFor, R, unlockCount } from '../rules.js';
@@ -82,9 +87,9 @@ function skillTrack(m, pp, skill, ctx, notes, b = skillBase(m, pp, skill, ctx)) 
     if (gpa > 0) gold = gpa / succ * successPerHour;
     else notes.push(key + ': record gold per action');
   }
-  return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * (l.xp / 2) * perH, gold, {
+  return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * l.xp * perH, gold, {
     kind: 'skill', skill, tier: best.activity.tier || 0, successPerHour,
-    taskLuckXp: qty ? l.xp / 2 : null,
+    taskLuckXp: qty ? l.xp : null,
   });
 }
 
@@ -118,10 +123,10 @@ function combatTracks(m, pp, ctx, { best, bestId } = combatFights(m, pp, freshFi
     const focus = f.xpToggle === 'accuracy' ? sm.acc : sm.str;
     const xp = {};
     for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1);
-    const luckXp = c * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
+    const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
     out['combat:' + fam] = known(xp, luckXp, 0, {
       kind: 'fight', taskId: bestId[fam], killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
-      taskLuckXp: TASK_QTY.slay * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
+      taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
     });
   }
   return out;

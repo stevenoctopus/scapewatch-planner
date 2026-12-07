@@ -24,9 +24,16 @@
 - Credits: total skill credits start 200 (+1 per level up); individual skill credits start 10 (+1 per task completed in that skill).
   Cost to reach position p: total pool 25*(2^|p|-1); individual 5*(2^|p|-1) (per-step 25*2^(p-1) / 5*2^(p-1)).
 - Reroll: 5 credits (slay 10); +1 reroll credit per completed task. Start 200 reroll credits.
+- Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3, THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10): every 12 h, a flat 1,000 Alms XP (no XP bonus), 1,000 gold and 10 reroll credits. The app claims it when ready (app/rewards.js); the simulator claims it every 12 h of sim time.
 - Queue rows: 5 base, +1 per 500 total level up to 3000 (TASK_QUEUE_LEVEL_STEP/CAP), max 12 (+ quest unlock rows). Slay queue 4.
 - 4th option unlock: 20% chance per new row. Lucky stamp/bounty seal (x2)/master's writ: once per day each (quest unlocks).
 - Lucky task chance = 0.5% + 0.2%/luck lever + 0.05%/unlock + 0.01%/level (+0.01% at 99), cap 5% (slay 3%, lever ignored). Lucky task = 2x task XP.
+  Lucky task (tips.json: "Every rolled task has a small chance to be Lucky: 2x XP, 2x rewards, and no failed actions. XP from a Lucky task also grants Luck XP."):
+  no failed actions, 2x XP, 2x rewards, and since changelog v0.9.87 (Sep 14 2026) no double speed ("Lucky tasks no longer run at double speed. They still give 2x XP, 2x rewards and no failed actions"):
+  a lucky action makes the progress of a successful normal action (gather 1 + double gather, process 1). The client's ETA display (_estimateProgressPerCooldown, _projectTask) still counts 2 × (1 + double): stale display code. (Ruling V, pending owner confirmation.)
+  Luck XP from a lucky task = the task's full (doubled) XP (changelog v0.8.7: each action floats "both the skill XP and the mirrored Luck XP").
+  Lucky slay task: 2x Slay XP and 2x XP in the training focus, Luck XP equal to both doubled amounts (changelog v0.9.0: "Lucky slay tasks now grant Luck XP equal to both the doubled chosen-skill XP per hit and the doubled slay XP per kill"; tooltip "2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both").
+  A skill at the 500M cap gains no XP of its own, but its lucky tasks still pay Luck XP (from the task's XP as if uncapped).
   Unlock count (_getLuckUnlockCount): Lucky Charm + Enchanted Lantern t1-5, d1, d2, q1 (1 each), their lucky/shiny-lucky versions (2 each), Luck pet + all-skills pet (+shinies), Luck cape + trim, max cape + trim = 32 max.
   On top of the cap: novice and expert Lucky Protractor +0.1% each when enabled (adept adds none), +0.05% per telescope, +0.5% per lucky/shiny-lucky tool of the task's skill (non-combat skills only).
 - Quantity milestones every 100: bonus gather 6 / process 6 / slay 3 (meaning TBD).
@@ -96,7 +103,7 @@
 - Flat duration reduction = ledgers*0.1 + haste beacons + collector*1s + vigor (lvl+1)*0.005 + talent actionTimeSec (Momentum).
 - Success sources = duration sources + tool count + Fortress milestone count + 'sure' beacons + collector*10 + talent successPct.
 - Double gather (gather skills) = (sources + tools + milestones + bounty beacons)*1% + talent + collector*10%; process skills material save 0.5%/source.
-- Gathering progress per action = success * (1+doubleGather); lucky tasks 2 progress/action, no fails, 2x XP & rewards, lucky XP also to Luck.
+- Gathering progress per action = success * (1+doubleGather); lucky tasks: no fails (1 + doubleGather per action, no double speed since v0.9.87), 2x XP & rewards, the task's full doubled XP also to Luck.
 - Combat bonus levels (getCombatBonus) per combat skill = pets/capes + allSkills + delve pet/cape + tools (chaos tool 2) + Battle Prowess effLevel.
 - CombatMath (shared with server): A = floor(2*(acc+bonus)*spiritMod)+equipAcc; S = same for str; D = dodge score (+style def bonus);
   defend score → reduction = min(75%, floor(score/10)/100). maxHit = 2 + floor(S/5) + Onslaught + globe. hit = clamp(.6 + .003(A-D), .1, 1);
@@ -129,7 +136,7 @@
 - Full per-entry list (source, rate, requirements for all 2,368 entries): `docs/collection-log/collection-log-catalog.json`.
 - 2,368 entries = monsters 819 (feeble 138, dire 124, savage 141, fell 118, ancient 121, chaos 177; one entry per monster per rare drop, common loot not included) + gathering/processing 175 + creating 427 + chest drops 56 + chest D1/D2 tools 62 + plunder gauntlets 11 + relics/telescopes 43 + Alms Path 24 + quest unlocks 41 + almanacs 4 + dungeons 5 × 18 + Chaos Dungeon 140 + Fortress 90 + quests 200 + pets 62 + capes 62 + lucky tools 62. Holiday pets are shown but not counted.
 - Capes: skill cape at 50M XP; trimmed cape at 100M XP, except Slay/Delve/Fortify/Luck/Alms where it needs level 120 (400M XP) (trimmedCapeEarned). So the log needs 100M XP in 25 skills and 400M in those five.
-- Pets: chance per action = XP ÷ 10M, 20% of drops shiny; all-skills pet XP ÷ 100M (shiny ÷ 500M). Lucky tools XP ÷ 1M; lantern ÷ 10M (shiny ÷ 50M).
+- Pets: chance per action = XP ÷ 10M, 20% of drops shiny; all-skills pet XP ÷ 100M (shiny ÷ 500M). Lucky tools XP ÷ 1M (changelog v0.9.56 "Lucky tool drop rate is now 1 in 1,000,000 XP per skill", client LUCKY_TOOL_XP_DIVISOR 1e6), 1 drop in 5 shiny (v0.9.46 "plus 1/5 shiny on a successful drop"), so a shiny skill lucky tool is XP ÷ 5M; lantern ÷ 10M (shiny ÷ 50M).
 - Chests: each unlock 1 in (100 + 50 × tier) per loot roll; D1 tool 1 in (300 − 20 × tier), D2 1 in (1,500 − 100 × tier); loot rolls per chest = ceil((tier + 1) / 2).
 - Thief's Gauntlets are hands-slot equipment (attack + strength for all styles, tier 0-10); T10 is a material for Phantom Gauntlets. Drop: 1 in 500 (T0), 1 in 1,000 × tier per successful Plunder action. Dungeon rares: one roll per run at 1 in 100/200/400/800/1,600. Chaos monsters need Slay 100.
 - Quest XP bonus: +25% at Alms 25/50/75/100 (QUEST_XP_BONUS_TIERS).
