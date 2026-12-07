@@ -299,7 +299,7 @@
 
 import { initState, toPlayer, totalLevel } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
-import { panelCatalog, panelOffers, panelTradeValue, panelOpen, poolAccess, notesCount, panelsPerHour, BARTER, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, NOTES as BARTER_NOTES } from './barter.js';
+import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
@@ -312,7 +312,7 @@ import { questStateOf, questMissing, questSegments, questRewards, questKey, unlo
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
 import { walkPotionTrack, walkPotionId } from './walking.js';
-import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
+import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
 import { STYLE_MAP } from '../combat.js';
@@ -855,14 +855,26 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const c in panelCat) for (const e of panelCat[c]) for (const pl in stallPools(m.items, { [e.id]: 1 })) (per[pl] || (per[pl] = [])).push(e.id);
     for (const pl in per) if (per[pl].length === 1) panelItemOf[pl] = per[pl][0];
   }
-  // A panel sells items the plan can spare: a single-item resource pool (stallPools) that no candidate track and no
-  // missing craft draws on, less the 1 a sell keeps. It buys what the last split prices above its cost: a resource
-  // pool or a gear piece an upgrade draws on (piece:<id>) whose shadow price (hours per unit) beats the expected buy
-  // price at the gold's price (the gold pool's, else donated gold's Alms XP), up to what the plan still needs (the
-  // missing crafts' materials and the split's draw to its finish, less the stock). Credits: 2 per Barter task, +1 per
-  // slay task with Barter's Penny. Sales and buys move the pools; a pool sold down to 1 is an event (panelRate.pools).
-  // Per hour: { xp, gold, pools: { pool: net units }, panels, pFinish } under the split `shares`, or null.
-  let lastLp = null;
+  // Barter panels played optimally (barter.panelOptimal) under the last split's prices: an item's worth is its pool's
+  // shadow price (hours per unit) up to what the plan still needs (the missing crafts' materials and the split's draw
+  // to its finish, less the stock), gold's is the gold pool's price (else donated gold's Alms XP), panel XP's is
+  // Barter's XP price; a gear piece is worth buying when it would sit on a Pareto front of the owned gear (gear.js;
+  // GEAR_BUY_NOTE), and is worn from the moment the panels have bought it in expectation (Λ reaches ONE, as an
+  // entry's ownership: gearHaz). Credits: 2 per Barter task, +1 per slay task with Barter's Penny; XP: Trader's Notes
+  // and the barterPanelXp talent. Per hour: { xp, gold, pools: { pool: net units }, panels, pFinish, gear: { id: rate } }.
+  let lastLp = null, gearWant = null, gearWantKey = null;
+  const gearHaz = {};
+  function wearable(offers) {
+    const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(',') + '|' + offers.map(e => e.id).join(',');
+    if (key === gearWantKey) return gearWant;
+    gearWantKey = key; gearWant = new Set();
+    for (const e of offers) {
+      if (own[e.id] > 0) continue;
+      const { loadouts } = gearLoadouts(m.items, { ...own, [e.id]: 1 }, STYLE_MAP);
+      if (Object.values(loadouts).some(lo => Object.values(lo).includes(e.id))) gearWant.add(e.id);
+    }
+    return gearWant;
+  }
   function panelValue(shares, tracks) {
     const sk = st.skills.barter;
     if (!panelCat || !sk || !panelOpen(sk.level)) return null;
@@ -879,45 +891,37 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     const panels = panelsPerHour(tasks, penny);
     if (!(panels > 0)) return null;
-    const needed = new Set(), craftNeed = {};
-    for (const id in tracks) { const t = tracks[id]; if (t && t.src && t.src.uses) for (const pl in t.src.uses) needed.add(pl); }
-    for (const c of crafts) {
-      if (got.has(c.key)) continue;
-      c.ways.forEach((w, i) => { for (const pl in w.pools) { needed.add(pl); if (i === 0) craftNeed[pl] = (craftNeed[pl] || 0) + w.pools[pl]; } });
-    }
-    const spare = {}, poolOf = {};
-    for (const pl in panelItemOf) {
-      poolOf[panelItemOf[pl]] = pl;
-      if (needed.has(pl)) continue;
-      const u = Math.floor(st.stock[pl] || 0) - 1;
-      if (u > 0) spare[panelItemOf[pl]] = u;
-    }
+    const P = lastLp && lastLp.prices, fin = lastLp && lastLp.finish > 0 ? lastLp.finish : 0;
+    const craftNeed = {};
+    for (const c of crafts) if (!got.has(c.key) && c.ways.length) for (const pl in c.ways[0].pools) craftNeed[pl] = (craftNeed[pl] || 0) + c.ways[0].pools[pl];
     const lv = {};
     for (const k in st.skills) lv[k] = st.skills[k].level;
-    const notes = notesCount(st.own), offers = panelOffers(panelCat, poolAccess(lv));
-    // what the plan would buy: priced by the last split
-    const want = {}, P = lastLp && lastLp.prices;
+    const offers = panelOffers(panelCat, poolAccess(lv));
+    const items = {}, poolOf = {};
+    const add = (id, pl) => {
+      poolOf[id] = pl;
+      items[id] = { held: st.stock[pl] || 0, need: (craftNeed[pl] || 0) + (matUse[pl] || 0) * fin, price: (P && P.pool && P.pool[pl]) || 0 };
+    };
+    for (const e of offers.resource) { const pl = Object.keys(stallPools(m.items, { [e.id]: 1 }))[0]; if (pl && panelItemOf[pl] === e.id) add(e.id, pl); }
+    for (const e of offers.equipment) { const pl = 'piece:' + e.id; if (st.stock[pl] > 0 || craftNeed[pl] > 0) add(e.id, pl); }
     const goldP = !P ? 0 : P.pool && P.pool[GOLD_POOL] > 0 ? P.pool[GOLD_POOL] : donating ? Math.max(P.gold || 0, (P.xp && P.xp.alms ? P.xp.alms * (1 + almsBonus) : 0)) : 0;
-    if (P && P.pool && goldP > 0) {
-      const lo = BARTER.BUY_MIN - notes * BARTER.NOTES_MARGIN, hi = BARTER.BUY_MAX;
-      for (const type of ['resource', 'equipment']) for (const e of offers[type]) {
-        const pl = type === 'resource' ? poolOf[e.id] : 'piece:' + e.id;
-        if (!pl || !(P.pool[pl] > 0) || !(e.value > 0)) continue;
-        if (!(P.pool[pl] > goldP * e.value * (lo + hi) / 2)) continue;
-        const left = (craftNeed[pl] || 0) + (matUse[pl] || 0) * (lastLp.finish > 0 ? lastLp.finish : 0) - (st.stock[pl] || 0);
-        if (left >= 1) { want[e.id] = Math.floor(left); poolOf[e.id] = pl; }
-      }
-    }
-    let v = panelTradeValue({ L: sk.level, notes, offers, spare, want, charm });
-    // buys are paid from the gold held or earned: none when the gold would go below 0
+    const notes = notesCount(st.own), talent = (m.skilling.talents(p).barterPanelXp || 0);
+    const gear = gearOn ? wearable(offers.equipment) : new Set();
+    const xpP = !capped.has('barter') && P && P.xp ? P.xp.barter || 0 : 0;
+    const opt = { L: sk.level, notes, xpN: notes + talent, offers, info: items, gear, goldP, xpP, charm };
+    let v = panelOptimal(opt);
+    // buys are paid from the gold held or earned: with none held and income short of them, the panel only sells
     const goldHeld = goldPooled || barterGold ? (st.stock[GOLD_POOL] || 0) : st.gold || 0;
-    if (Object.keys(v.bought).length && !(goldHeld > 0) && goldRate + panels * v.gold < 0) v = panelTradeValue({ L: sk.level, notes, offers, spare, want: {}, charm });
-    info(UNIFORM_NOTE); info(BARTER_NOTES.panelNotes); info(BARTER_NOTES.panelSplit);
-    if (ctx.recipeBook) { info(EQUIP_VALUE_NOTE); info(BARTER_NOTES.panelGearCombat); }
+    if (v.gold < 0 && !(goldHeld > 0) && goldRate + panels * v.gold < 0) v = panelOptimal({ ...opt, goldP: 1e9 });
+    info(UNIFORM_NOTE); info(BARTER_NOTES.panelSplit); info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
+    if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
+    if (gear.size) info(GEAR_BUY_NOTE);
     const pools = {};
-    for (const id in v.sold) if (poolOf[id] && v.sold[id] > 0) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - panels * v.sold[id];
-    for (const id in v.bought) if (poolOf[id] && v.bought[id] > 0) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + panels * v.bought[id];
-    return { panels, xp: panels * v.xp, gold: panels * v.gold, pools, pFinish: v.pFinish };
+    for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - panels * v.sold[id];
+    for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + panels * v.bought[id];
+    const gearRate = {};
+    for (const id in v.gear) if (v.gear[id] > 0) gearRate[id] = panels * v.gear[id];
+    return { panels, xp: panels * v.xp, gold: panels * v.gold, pools, pFinish: v.pFinish, gear: gearRate };
   }
   // material units per hour under the split, net (made − used) and used, by pool (Task 7i)
   let matRate = {}, matUse = {};
@@ -2536,6 +2540,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // without the stock. A net draw within round-off of 0 (the LP's pool row binding at 0 stock) is not a draw.
     for (const pl in matRate) if (matRate[pl] < -1e-9 * (matUse[pl] || 0) && st.stock[pl] > 0) consider(st.stock[pl] / -matRate[pl], { stock: pl });
     // a pool the Barter panels sell from is down to the 1 a sell keeps: the panels are priced again (panelValue)
+    if (panelRate) for (const id in panelRate.gear) if (!gearGot[id]) consider(Math.max(0, (ONE - (gearHaz[id] || 0)) / panelRate.gear[id]), { gearBuy: id });
     if (panelRate) for (const pl in panelRate.pools) { const net = -(matRate[pl] || 0); if (panelRate.pools[pl] < 0 && net > 0 && st.stock[pl] > 1) consider((st.stock[pl] - 1) / net, { panel: pl }); }
     // the bank reaching an open craft's materials (Task FA part 2): it is made then (settle)
     for (const c of crafts) {
@@ -2600,6 +2605,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
     if (!donating && !goldPooled) st.gold += goldRate * dt;
+    if (panelRate) for (const id in panelRate.gear) gearHaz[id] = (gearHaz[id] || 0) + panelRate.gear[id] * dt;
     if (panelRate) { panelTot.panels += panelRate.panels * dt; panelTot.xp += (capped.has('barter') ? 0 : panelRate.xp) * dt; panelTot.gold += panelRate.gold * dt; }
     // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it:
     // stockAfter, which reports a real overdraw)
@@ -2611,6 +2617,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (goldPooled) st.gold = st.stock[GOLD_POOL] || 0;
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     if (hit.panel) dirty = true;
+    if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) { gearGot[hit.gearBuy] = 1; p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player; push('gear', { items: [hit.gearBuy], barter: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
     if (hit.questFree) dirty = true;
     // a craft's materials reached: each pool within round-off of its need lands on it
