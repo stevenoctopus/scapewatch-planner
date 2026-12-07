@@ -79,16 +79,28 @@ test('simContext: levers, lever budget, measured gold per action, Thank You timi
   assert.equal(simContext({ m: R.m, conn, knowledge: { ...knowledge, inputUse: () => ({}) } }).measured.inputUse, undefined);
 });
 
-test('poll: the bank materials the simulator reads restart the search at 2 significant figures (M5); other items do not', async () => {
+test('poll: the bank materials the plan draws on restart the search when a count halves or doubles (M5, N4); drift and other items do not', async () => {
   const { app, knowledge, conn } = setup({ debounceMs: 0 });
-  // the realistic bank holds 318 shrimp: a recorded Cook recipe makes them a raw pool
+  // the realistic bank holds 318 shrimp: a recorded Cook recipe makes them a raw pool, which the plan draws on
   knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 40, items: { gold: 2000 } } }, recipes: { 'cook:cook1': { input: 'shrimp', output: 'cooked_shrimp' } } });
   const bank = conn.state.player.bank, shrimp = bank.find(x => x.itemId === 'shrimp');
   try {
     await app.solveNow();
     const n0 = app.getPlan().search;
-    shrimp.qty = 321; // 320 at 2 significant figures, as 318
+    // drift within the power-of-2 bucket [256, 512): no restart (300 and 450 crossed a 2-significant-figure boundary)
+    for (const q of [321, 300, 450, 256, 511]) {
+      shrimp.qty = q;
+      app.poll();
+      await sleep(20); await app.idle();
+      assert.equal(app.getPlan().search, n0, 'shrimp ' + q);
+    }
     bank.find(x => x.itemId === 'perch').qty = 5000; // no recipe reads it
+    // cooked shrimp is a product pool: no split draws on it, so its count never restarts the search
+    bank.push({ itemId: 'cooked_shrimp', qty: 1000 });
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0);
+    bank[bank.length - 1].qty = 3;
     app.poll();
     await sleep(20); await app.idle();
     assert.equal(app.getPlan().search, n0);

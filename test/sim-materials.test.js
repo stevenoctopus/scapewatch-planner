@@ -10,7 +10,7 @@ import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, materialStock, rawPool, madePool, PROCESS_PAIRS } from '../src/core/sim/rates.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { dropRates } from '../src/core/sim/drops.js';
-import { simulate, stockAfter } from '../src/core/sim/simulate.js';
+import { simulate, stockAfter, overdrawText } from '../src/core/sim/simulate.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { realisticAccount } from './realistic-account.js';
 
@@ -265,6 +265,15 @@ test('stockAfter: round-off snaps to 0, a real overdraw is flagged and kept (M1)
   near(o.value, -1, 'kept'); near(o.overdrawn, 1, 'flagged');
 });
 
+test('an overdraw blocks with one stable text per pool, so a recurring one is one entry (N5)', () => {
+  const a = overdrawText('raw:mine:t3');
+  assert.match(a, /^error: material pool raw:mine:t3 overdrawn/);
+  // no amount or time in it: the same pool gives the same text at every step; another pool its own
+  assert.ok(!/\d+(\.\d+)? h|by \d/.test(a), a);
+  assert.equal(overdrawText('raw:mine:t3'), a);
+  assert.notEqual(overdrawText('raw:fish:t3'), a);
+});
+
 test('simulate: no stock goes negative over a whole run with Mine and Smith goals', () => {
   const m = model(), p = player({ mine: 30, smith: 40, fish: 20, cook: 10 });
   const r = simulate(m, p, empty, { ad, levers: {}, goals: { mine: X(60), smith: X(60), fish: X(40), cook: X(50) } });
@@ -292,4 +301,41 @@ test('pruning with material rows: the same run as without it (realistic account,
   assert.ok(a.sp.some(([, sh]) => Object.keys(sh).some(id => /^skill:smith:t\d+$/.test(id) && sh[id] > 0)));
   for (const k in a.r.stock) assert.ok(a.r.stock[k] >= 0, k + ' ' + a.r.stock[k]);
   assert.ok(!a.r.unknown.some(u => /overdrawn/.test(u)), a.r.unknown.join('; '));
+});
+
+// Ruling AO (Task 7i fix 2, N1): a farm detour whose best track is a processing skill's runs the chain's LP with the
+// target's log row in its need, so the chain drops the target (here only tier-0 tasks roll telescope_t0)
+test('a farm detour on a processing track keeps its target: the chain LP needs the target (Ruling AO, N1)', () => {
+  const items = Object.fromEntries([...Array(11).keys()].flatMap(t => [['telescope_t' + t, { unlockType: 'relic' }], ['shiny_telescope_t' + t, { unlockType: 'relic' }]]));
+  const m = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+  const key = 'relics:telescope_t0';
+  for (const mine of [1, 30]) {
+    const p = player({ mine, smith: 30 }), ctx = { ad, levers: {}, goals: { smith: X(40) } };
+    const splits = [];
+    const r = simulate(m, p, { detours: [{ id: 'f', kind: 'farm', target: key, at: 0 }], levers: [] }, ctx, { onSplit: (t, sh) => splits.push([t, sh]) });
+    const det = r.timeline.filter(e => e.kind === 'detour');
+    const end = det.find(e => e.detail.end);
+    assert.ok(end, 'mine ' + mine + ': the farm ends: ' + JSON.stringify(det.map(e => e.detail)));
+    // at 5991050 the single best track (skill:smith:t0:scrap) ended the farm at 7.01 h; the chain is no slower
+    assert.ok(end.t <= 7.012, 'mine ' + mine + ': ' + end.t);
+    // every split of the farm rolls the target on every track with time: only tier-0 tracks
+    const st = initState(p, m);
+    for (const [t, sh] of splits.filter(([t]) => t < end.t)) {
+      for (const id in sh) if (sh[id] > 0) assert.match(id, /^skill:(smith|mine):t0(:scrap)?$/, 'mine ' + mine + ' at ' + t + ': ' + id);
+    }
+    // the first split is the chain LP over the target's row (Λ = ln 2) alone
+    const tr = trackRates(st, p, m, ctx);
+    const sub = Object.fromEntries(Object.entries(tr).filter(([id]) => /^skill:(smith|mine):/.test(id)));
+    const lr = {};
+    for (const id in sub) {
+      if (!sub[id].known) continue;
+      const d = dropRates(st, p, m, { [id]: 1 }, sub, { almsPerGold: 0 }).find(x => x.key === key);
+      if (d && d.perHour > 0) lr[id] = { [key]: d.perHour };
+    }
+    const pools = {};
+    for (const id in sub) { const s = sub[id].known && sub[id].src; if (s) for (const pl in s.uses || {}) (pools[pl] || (pools[pl] = {}))[id] = -s.uses[pl]; }
+    for (const id in sub) { const s = sub[id].known && sub[id].src; if (s) for (const pl in s.makes || {}) if (pools[pl]) pools[pl][id] = (pools[pl][id] || 0) + s.makes[pl]; }
+    const lp = allocate(sub, { log: { [key]: Math.LN2 } }, undefined, lr, { pools, stock: {} });
+    for (const id in lp.shares) near(splits[0][1][id] || 0, lp.shares[id], 'mine ' + mine + ' ' + id);
+  }
 });

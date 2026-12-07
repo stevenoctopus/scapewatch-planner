@@ -72,9 +72,10 @@
 // farm, a train, the backstop and the lucky stamp take a real-input track only while its raws are in stock (fed), so
 // they move to another track (its Scrap variant) when they run out. A train or farm detour on a paired processing
 // skill is not a single track (Ruling AM, Task 7i fix 1): it solves the LP over that skill's tracks (real input and
-// Scrap) and its gathering skill's, with that skill's XP the only requirement (chainSplit), so the chain that feeds the
-// real input is kept. The stock never goes below 0: a value within round-off of 0 lands on 0, and a real overdraw
-// (none should happen) is kept and blocks ('error: material pool … overdrawn', stockAfter).
+// Scrap) and its gathering skill's (chainSplit), so the chain that feeds the real input is kept: a train's requirement
+// is that skill's XP, a farm's the target's log row (Ruling AO, Task 7i fix 2). The stock never goes below 0: a value
+// within round-off of 0 lands on 0, and a real overdraw (none should happen) is kept and blocks, one entry per pool
+// (overdrawText, stockAfter).
 // The auto-farm is now only the backstop for entries the split can't serve, once the skill goals are met and the
 // split serves none of the entries left: those certain at once (Banners and Ledgers, instant: no time) and those only
 // the Thank You claims roll (the Alms pets with no gold donated: waited for on the first known track). It takes them
@@ -115,8 +116,10 @@
 // Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned (re-chosen
 //    when the rates change: a higher skilling tier unlocked is a new track, a timeline entry with its id). When that
-//    track is a paired processing skill's, the time goes to the chain's split over the XP to that skill's next level
-//    instead (Ruling AM; track 'chain:<skill>' when more than one track has time).
+//    track is a paired processing skill's, the time goes to the chain's split instead (Ruling AM), the LP over that
+//    skill's tracks and its gathering skill's with the target's log row its requirement (Ruling AO: so the chain
+//    drops the target; the single best track when no chain track does; track 'chain:<skill>' when more than one track
+//    has time).
 //  - train: from `at`, all time goes to the known track with the most XP per hour in skill `target` (Luck: Luck XP;
 //    Alms: gold, which is donated as XP when Alms is a goal; ties by track id), re-chosen whenever the rates change,
 //    until that skill reaches `level` (at most its level cap), meets its goal or hits the 500M cap. Then the split is
@@ -131,10 +134,11 @@
 //  - levers: from `at`, ctx.levers merged with these.
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
-//           unknown: string[], blocking: string[], excluded: string[], steps, gold, stock }.
+//           unknown: string[], blocking: string[], excluded: string[], steps, gold, stock, poolsUsed }.
 // `steps` counts every event step (the auto-farm's included), bounded by opts.maxSteps (default 20,000). `gold` is the
 // gold held at the end (kept when it is not donated: Alms not a goal and the log not required). `stock` is the raws and
-// products held at the end, by pool ('raw:<gathering skill>:t<k>', 'made:<processing skill>:t<k>').
+// products held at the end, by pool ('raw:<gathering skill>:t<k>', 'made:<processing skill>:t<k>'). `poolsUsed` is
+// the sorted pools some split of the run drew on (a real-input track with time; app/simApp.js restarts on their bank).
 // `unknown` lists everything the model can't price; entries starting 'unmodelled:' are informational. `blocking` is
 // the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null. `excluded` is
 // the part of `blocking` that is unpriced log sections and log entries no known track drops; partialFinishHours is the
@@ -171,6 +175,11 @@ export function stockAfter(before, net, use, dt) {
   if (Math.abs(v) <= tol) return { value: 0, overdrawn: 0 };
   return { value: v, overdrawn: v < 0 ? -v : 0 };
 }
+/**
+ * The blocking entry of an overdrawn pool (stockAfter): one stable text per pool, so a recurring overdraw is one entry,
+ * not one per step (block deduplicates by text; Task 7i fix 2, N5).
+ */
+export const overdrawText = pool => 'error: material pool ' + pool + ' overdrawn (a split used more than its stock and supply)';
 
 /** Is the collection log required? Explicit `ctx.log` wins; else it is required with the default goals only. */
 export const logRequiredOf = ctx => (ctx.log != null ? !!ctx.log : !ctx.goals);
@@ -364,6 +373,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let xpRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
   // material units per hour under the split, net (made − used) and used, by pool (Task 7i)
   let matRate = {}, matUse = {};
+  // the pools any split of the run drew on (a real-input track with time): the result's poolsUsed (simApp's restart
+  // signature watches the bank of these only, Task 7i fix 2, N4)
+  const poolsUsed = new Set();
   const dropNotes = [];
   const infeasible = new Map(); // requirement -> reasons, as of the last split
   const allGoldNotes = () => [...new Set([rctx, ...phases.map(ph => ph.ctx)].flatMap(c => c.unknownGold || []))];
@@ -947,7 +959,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (t.src.inputDefault) failDefault = true;
         if (t.src.activityId && !(recipes && recipes[t.src.skill + ':' + t.src.activityId])) info(stockNote(t.src.skill, t.src.activityId));
         usesRaw = true;
-        for (const pl in t.src.uses) { matRate[pl] = (matRate[pl] || 0) - s * t.src.uses[pl]; matUse[pl] = (matUse[pl] || 0) + s * t.src.uses[pl]; }
+        for (const pl in t.src.uses) { matRate[pl] = (matRate[pl] || 0) - s * t.src.uses[pl]; matUse[pl] = (matUse[pl] || 0) + s * t.src.uses[pl]; poolsUsed.add(pl); }
       }
       for (const k in t.xp) if (st.skills[k]) xpRate[k] = (xpRate[k] || 0) + s * t.xp[k];
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
@@ -988,34 +1000,58 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
     if (best) {
-      // a processing skill's track: the chain's split instead (Ruling AM), over the XP to its next level
-      const src = tr[best].src, ch = src && src.kind === 'skill' && PROCESS_PAIRS[src.skill] ? chainSplit(tr, src.skill, levelNeed(src.skill)) : null;
+      // a processing skill's track: the chain's split instead (Ruling AM), over the target's own row (Ruling AO), or
+      // the single best track when no chain track drops the target
+      const src = tr[best].src, ch = src && src.kind === 'skill' && PROCESS_PAIRS[src.skill] ? chainSplit(tr, src.skill, 0, target, opt.almsPerGold) : null;
       return ch ? { id: ch.id, shares: ch.shares, wait: false } : { id: best, wait: false };
     }
     const first = claimRolled(target) ? Object.keys(tr).sort().find(id => tr[id].known && fed(tr[id])) : null;
     return first ? { id: first, wait: true } : null;
   }
   // Ruling AM (Task 7i fix 1, M2): a train or farm detour on a processing skill s with a gathering pair gives its time to
-  // the LP over s's tier tracks (real input and Scrap) and its gathering skill's, with s's XP (`need`) the only
-  // requirement, at the stock now (materialAux): so a chain that feeds the real input (Mine + Smith) is kept, which no
-  // single track can be. { id, shares } (id: the one track with time, or 'chain:<s>' when several have), or null (s
-  // not paired, nothing needed, or no split).
-  function chainSplit(tr, s, need) {
+  // the LP over s's tier tracks (real input and Scrap) and its gathering skill's, at the stock now (materialAux): so a
+  // chain that feeds the real input (Mine + Smith) is kept, which no single track can be. A train's requirement is s's
+  // XP (`need`). A farm (Ruling AO, Task 7i fix 2, N1) passes its `target` instead: its requirement is the target's log
+  // row (Λ to its crossing, as logNeeds and autoPick count it, with each chain track's rate of it full time, soloDrops
+  // at almsPerGold `apg`), so the chain drops the target as fast as the chain can; null when no chain track drops it
+  // (the caller keeps its single best track). The target's row replaces the XP to the next level that fix 1 used, not
+  // added to it: with both, the XP row binds near a level-up and moves time to a tier that does not roll the target
+  // (the N1 fixture ends at 8.05 h instead of 7.01 h). { id, shares } (id: the one track with time, or 'chain:<s>' when
+  // several have), or null (s not paired, nothing needed, or no split).
+  function chainSplit(tr, s, need, target, apg) {
     const g = PROCESS_PAIRS[s];
-    if (!g || !(need > 0)) return null;
+    if (!g || (target == null && !(need > 0))) return null;
     const sub = {};
     for (const id in tr) if (tr[id].known && (isSkillTrackOf(id, s) || isSkillTrackOf(id, g))) sub[id] = tr[id];
-    const a = allocate(sub, { xp: { [s]: need } }, bases.get('chain:' + s), undefined, materialAux(sub) || undefined);
-    if (a.basis) bases.set('chain:' + s, a.basis);
+    const req = target == null ? { xp: { [s]: need } } : {};
+    let lr;
+    if (target != null) {
+      lr = {};
+      let row = null, rowNeed = 0;
+      for (const id of Object.keys(sub).sort()) {
+        const d = soloDrops(id, tr, apg).find(x => x.key === target || (x.group && x.keys.includes(target)));
+        if (!d || !(d.perHour > 0) || d.perHour === Infinity) continue;
+        if (row == null) {
+          row = d.key;
+          if (d.group) {
+            // the target is the j-th missing item of its group (counting from the group's next), as autoPick
+            const gr = groups[d.key] || { lam: 0, n: 0 };
+            let j = 0;
+            for (const k of d.keys) if (!got.has(k)) { j++; if (k === target) break; }
+            rowNeed = poissonMedian(gr.n + j) - gr.lam;
+          } else rowNeed = LN2 - (lam[d.key] || 0);
+        }
+        if (d.key === row) lr[id] = { [row]: d.perHour };
+      }
+      if (row == null) return null;
+      req.log = { [row]: rowNeed };
+    }
+    const bk = (target != null ? 'farm:' : 'chain:') + s;
+    const a = allocate(sub, req, bases.get(bk), lr, materialAux(sub) || undefined);
+    if (a.basis) bases.set(bk, a.basis);
     if (a.error || a.infeasible || !(a.finish > 0)) return null;
     const on = Object.keys(a.shares).filter(id => a.shares[id] > 0);
     return on.length ? { id: on.length === 1 ? on[0] : 'chain:' + s, shares: a.shares } : null;
-  }
-  // the XP skill s still needs to its next level (to the 500M cap past its last level)
-  function levelNeed(s) {
-    const v = st.skills[s];
-    const T = v.level < capCount(s) && tbl[v.level + 1] != null ? tbl[v.level + 1] : XP_CAP;
-    return T - v.xp;
   }
   // a train's time: the chain's split for a paired processing skill (to the train's level, its goal or the cap,
   // whichever ends it first: trainDone), else the one best track (trainTrack). { id, shares? } or null.
@@ -1321,7 +1357,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const pl in matRate) {
       const { value, overdrawn } = stockAfter(st.stock[pl] || 0, matRate[pl], matUse[pl] || 0, dt);
       st.stock[pl] = hit.stock === pl && !overdrawn ? 0 : value;
-      if (overdrawn) block('error: material pool ' + pl + ' overdrawn by ' + overdrawn + ' at ' + st.t.toFixed(3) + ' h');
+      if (overdrawn) block(overdrawText(pl));
     }
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = true; }
     for (const d of drops) {
@@ -1382,5 +1418,5 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // everything priced is done, and only unpriced log sections stand in the way
   const partialFinishHours = reached !== null && blocking.every(b => excluded.includes(b)) ? reached : null;
   if (partialFinishHours !== null) push('finish', finishHours === null ? { partial: true } : {});
-  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock };
+  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort() };
 }

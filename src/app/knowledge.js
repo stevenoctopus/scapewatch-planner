@@ -308,7 +308,9 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
   // with Scrap ('scrap_loot') as its input, an action taken with none of the input in the bank (it runs on Scrap), a
   // result of another skill, and a message with both a success and a fail (which one used what is unknown). A deposit
   // (the count rising) is not a use. Only 'action' messages count (the export has them; 'action_result' carries no
-  // skill and may repeat them).
+  // skill and may repeat them). The pending action keeps its own input item and count (Task 7i fix 2, N3): a
+  // queue_update to a task with another input, arriving between the action and its bank_update, does not move or lose
+  // that action's use; the new task's actions count from their own result on.
   if (!k.inputUse) k.inputUse = {};
   let inputItem = null, inputHeld = 0, inputPending = null;
   const inputCount = id => {
@@ -322,16 +324,19 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
   };
   function inputSync() {
     const t = inputTask(), id = t ? t.input : null;
-    if (id !== inputItem) { inputItem = id; inputPending = null; }
+    inputItem = id;
     inputHeld = id ? inputCount(id) : 0;
   }
   conn.onMessage((type, d) => {
+    if (type === 'game_init') inputPending = null; // a new session: its bank is not a use
     if (type === 'game_init' || type === 'queue_update' || (type === 'state_update' && d && d.currentTask !== undefined)) { inputSync(); return; }
     if (type === 'bank_update') {
-      if (!inputItem) return;
-      const now = inputCount(inputItem), used = inputHeld - now;
-      inputHeld = now;
-      if (used > 0 && inputPending) { const r = (k.inputUse || {})[inputPending.key]; if (!r) return; if (inputPending.ok) r.us += used; else r.uf += used; dirty = true; }
+      if (inputItem) inputHeld = inputCount(inputItem);
+      const pd = inputPending;
+      if (!pd) return;
+      const now = inputCount(pd.item), used = pd.held - now;
+      pd.held = now;
+      if (used > 0) { const r = (k.inputUse || {})[pd.key]; if (!r) return; if (pd.ok) r.us += used; else r.uf += used; dirty = true; }
       return;
     }
     if (type !== 'action' || !d || !Array.isArray(d.results)) return;
@@ -343,7 +348,7 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
     if (rs.some(x => !!x.success !== ok)) return;
     const key = t.skill + ':' + (t.tier || 0), iu = k.inputUse || (k.inputUse = {}), r = iu[key] || (iu[key] = { s: 0, f: 0, us: 0, uf: 0 });
     if (ok) r.s += rs.length; else r.f += rs.length;
-    inputPending = { key, ok };
+    inputPending = { key, ok, item: t.input, held: inputHeld };
     dirty = true;
   });
 

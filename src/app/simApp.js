@@ -10,7 +10,8 @@
 // Each time the best plan changes it is published (getPlan, onChange).
 //
 // Re-planning: a level-up, a new unlock or log entry (game messages), or a new measurement (poll(), every pollMs:
-// the measured part of the context, or the bank's materials at 2 significant figures, changed) restarts the search from
+// the measured part of the context changed, or the bank's count of a material the current plan draws on halved or
+// doubled: bankSig) restarts the search from
 // the last best policy. Restarts are debounced
 // (debounceMs), so a burst of events causes one restart.
 //
@@ -86,23 +87,37 @@ export function simContext({ m, conn, knowledge, rewards }) {
 // What a restart depends on besides levels and unlocks (those come as game messages): the measurements, points and
 // bank materials. A measurement that drifts with every action or minute would restart the search all the time, so the
 // signature holds gold per action to 2 significant figures and, of the scroll steps, only the count of completions per
-// tier (a new completion is a new measurement; held hours passing is not). The bank (Task 7i fix 1, M5): the raws and
-// products the simulator reads (sim/rates.js materialStock, by pool), to 2 significant figures, so a bank change alone
-// restarts once it is more than drift; the inputs per action only per class rates.js uses (MIN_INPUT_ACTIONS actions),
-// to 2 significant figures.
+// tier (a new completion is a new measurement; held hours passing is not). The inputs per action count only per class
+// rates.js uses (MIN_INPUT_ACTIONS actions), to 2 significant figures. The bank (Task 7i fix 1, M5; coarse since fix 2,
+// N4) is not in this signature: bankSig below.
 const sig2 = v => (typeof v === 'number' && v > 0 ? Number(v.toPrecision(2)) : v);
-function ctxSig(ctx, p) {
+function ctxSig(ctx) {
   const c = ctx.fortressCal, me = ctx.measured || {};
   const gold = Object.fromEntries(Object.entries(me.goldPerAction || {}).map(([k, v]) => [k, sig2(v)]));
   const steps = Object.fromEntries(Object.entries(me.scrollSteps || {}).map(([k, v]) => [k, v && v.n]));
   const recipes = Object.keys(me.recipes || {}).length;
-  const stock = materialStock(p, ctx);
-  const bank = Object.keys(stock).sort().map(k => [k, sig2(stock[k])]);
   const inputs = Object.keys(me.inputUse || {}).sort().map(k => {
     const u = me.inputUse[k];
     return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
   }).filter(x => x[1] != null || x[2] != null);
-  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, bank, inputs]);
+  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs]);
+}
+// The bank's raws and products the simulator reads (sim/rates.js materialStock), by pool, each bucketed by powers of 2
+// (⌊log2 count⌋; null for none): { pool: bucket }. Task 7i fix 2 (N4): at 2 significant figures a pool of a few
+// hundred raws crossed a boundary every 10 units, so nearly every poll restarted the search during play; a bucket
+// moves only when the count halves or doubles. A poll compares only the pools the current plan's material rows draw
+// on (the simulate result's poolsUsed: a real-input track with time in some split); a pool the plan never draws on
+// does not restart the search, whatever its count.
+const bucket2 = v => (v >= 1 ? Math.floor(Math.log2(v)) : null);
+function bankSig(ctx, p) {
+  const stock = materialStock(p, ctx), out = {};
+  for (const k in stock) out[k] = bucket2(stock[k]);
+  return out;
+}
+/** Whether the bank moved past its bucket (bankSig) in any of `pools` between signatures a and b. */
+function bankMoved(a, b, pools) {
+  for (const k of pools || []) if ((a[k] ?? null) !== (b[k] ?? null)) return true;
+  return false;
 }
 
 const clone = o => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
@@ -118,7 +133,7 @@ export function accountSnapshot(player) {
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30 }) {
-  let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null;
+  let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null, lastBank = {};
   let debounce = null, starting = 0, waiting = 'Waiting for the game data…';
   const listeners = [];
   let priceMemo = { key: null, val: null };
@@ -169,7 +184,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (!conn.state.initialized || !p || !p.skills) { waiting = 'Waiting for the game data…'; return; }
       const ctx = simContext({ m, conn, knowledge, rewards });
       if (!ctx.ad) { waiting = 'Waiting for skill data from the game (arrives a few seconds after login)…'; return; }
-      lastSig = ctxSig(ctx, p);
+      lastSig = ctxSig(ctx); lastBank = bankSig(ctx, p);
       waiting = null;
       const t0 = Date.now();
       const st = searchPlan.init(m, accountSnapshot(p), ctx, { ...searchOpts, ...(startPolicy ? { start: startPolicy } : {}) });
@@ -190,8 +205,10 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
   function poll() {
     getModel().then(m => {
       if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
-      const sig = ctxSig(simContext({ m, conn, knowledge, rewards }), conn.state.player);
-      if (!plan || sig !== lastSig) request();
+      const ctx = simContext({ m, conn, knowledge, rewards });
+      // the pools the plan being searched draws on (the current best's result: the search's own start bank)
+      const used = cur && cur.st.best && cur.st.best.result ? cur.st.best.result.poolsUsed : null;
+      if (!plan || ctxSig(ctx) !== lastSig || bankMoved(lastBank, bankSig(ctx, conn.state.player), used)) request();
     }).catch(e => console.warn('Whole-game plan poll failed:', e));
   }
 

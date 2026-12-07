@@ -55,3 +55,15 @@ test('inputs per action: per tier; Scrap tasks, actions with none of the input h
   run([act(false), ore(0, 8)]);
   assert.deepEqual(h.k.inputUse()['smith:2'], { perSuccess: null, perFail: 1, n: 1, nSuccess: 0, nFail: 1 });
 });
+
+test('inputs per action: a task change with a new input before the action\'s bank_update keeps that use on the action (N3)', () => {
+  const h = harness([{ itemId: 'copper_ore', qty: 10 }, { itemId: 'tin_ore', qty: 10 }], smith(1));
+  const run = msgs => { for (const [t, d] of msgs) h.send(t, d); };
+  // the last copper action, then the next task (tin) is current before the copper drop arrives
+  run([act(true), ['queue_update', { currentTask: smith(4, 'tin_ore') }], ore(0, 9)]);
+  assert.deepEqual(h.k.inputUse()['smith:1'], { perSuccess: 1, perFail: null, n: 1, nSuccess: 1, nFail: 0 });
+  // the tin task's own actions count on its tier; a copper drop after a tin action is not a tin use
+  run([act(false), ['bank_update', { bankDelta: { 1: { itemId: 'tin_ore', qty: 9 } } }], ore(0, 8)]);
+  assert.deepEqual(h.k.inputUse()['smith:4'], { perSuccess: null, perFail: 1, n: 1, nSuccess: 0, nFail: 1 });
+  assert.deepEqual(h.k.inputUse()['smith:1'], { perSuccess: 1, perFail: null, n: 1, nSuccess: 1, nFail: 0 });
+});
