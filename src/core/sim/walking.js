@@ -192,7 +192,11 @@ export const walkVigorXp = px => (px > 0 ? px / VIGOR_XP_PER_PIXELS : 0);
 // the server spends on a teleport is not in the client (its animation is ~2.8 s: TELEPORT_IDLE_CYCLES), so the delay
 // is a parameter (TELEPORT_DELAY_NOTE). Which bank T1 picks is not in the client: uniform over every bank is taken.
 export const TELEPORT_THRESHOLD = Object.freeze({ 1: 15000, 2: 12000, 3: 10000 });
-export const TELEPORT_DELAY_NOTE = 'unmodelled: the time a teleport takes on the server (recorded twice: 5.5 and 6.3 s more than the walk from the landing bank)';
+export const TELEPORT_DELAY_NOTE = 'unmodelled: the time a teleport takes on the server: TELEPORT_DELAY_SEC, the mean of the two recorded (5.54 and 6.27 s more than the walk from the landing bank)';
+/** Seconds a teleport takes besides the walk after it: the mean of the two recorded (TELEPORT_DELAY_NOTE). */
+export const TELEPORT_DELAY_SEC = (5.54 + 6.27) / 2;
+/** The charge pool of teleport tier k: 'teleport:t<k>' (charges). */
+export const teleportPool = k => 'teleport:t' + k;
 export const TELEPORT_RANDOM_BANK_NOTE = 'unmodelled: a T1 crystal\'s random bank is taken to be uniform over every bank';
 const bankMeans = new WeakMap();
 function meanFromBanks(m, to) {
@@ -252,7 +256,7 @@ export function scaleTrack(t, k) {
   const sc = o => { const r = {}; for (const x in o) r[x] = o[x] * k; return r; };
   const src = { ...t.src };
   for (const f of Object.keys(src)) {
-    if (!(f.endsWith('PerHour') || f === 'makes' || f === 'uses')) continue;
+    if (!(f.endsWith('PerHour') || f === 'makes' || f === 'uses' || f === 'drain')) continue;
     const v = src[f];
     if (typeof v === 'number') src[f] = v * k;
     else if (Array.isArray(v)) src[f] = v.map(x => x * k);
@@ -271,19 +275,19 @@ export const tasksPerHourOf = t => (t && t.src ? (t.src.kind === 'skill' ? t.src
  * × k = T / (T + Δ), T the hours of a task now; the walk's Vigor XP is the new walk's; src.stamp (the same tasks, all
  * lucky) gets the same walk. null when t has no tasks per hour.
  */
-export function retravelTrack(t, travelPx, v) {
+export function retravelTrack(t, travelPx, v, extraSec = 0) {
   const tph = tasksPerHourOf(t);
   if (!(tph > 0) || !(travelPx >= 0)) return null;
   const w0 = t.src.walk || { pxPerHour: 0, share: 0, tripsPerTask: 0, travelPx: 0, v };
   if (!(w0.v > 0)) return null;
-  const T = 1 / tph, dT = (travelPx - (w0.travelPx || 0)) / w0.v / 3600, k = T / (T + dT);
+  const T = 1 / tph, dT = (travelPx - (w0.travelPx || 0)) / w0.v / 3600 + (extraSec - (w0.extraSec || 0)) / 3600, k = T / (T + dT);
   const out = scaleTrack(t, k), src = out.src;
   const pxTask = w0.pxPerHour / tph - (w0.travelPx || 0) + travelPx, px = pxTask * tph * k;
   out.xp = { ...out.xp };
   const vig = (out.xp.vigor || 0) - walkVigorXp(w0.pxPerHour) * k + walkVigorXp(px);
   if (Math.abs(vig) > 1e-12) out.xp.vigor = vig; else delete out.xp.vigor;
-  src.walk = { ...w0, pxPerHour: px, share: (pxTask / w0.v / 3600) / (T + dT), travelPx };
-  if (t.src.stamp) { const s2 = retravelTrack(t.src.stamp, travelPx, v); if (s2) src.stamp = s2; }
+  src.walk = { ...w0, pxPerHour: px, share: (pxTask / w0.v / 3600) / (T + dT), travelPx, extraSec };
+  if (t.src.stamp) { const s2 = retravelTrack(t.src.stamp, travelPx, v, extraSec); if (s2) src.stamp = s2; }
   return out;
 }
 

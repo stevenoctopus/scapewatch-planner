@@ -311,7 +311,7 @@ import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
-import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, meanFrom, activityNodes, encounterNodes, WALK_NOTES } from './walking.js';
+import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, meanFrom, activityNodes, encounterNodes, expectedTravelTeleport, teleportPool, tasksPerHourOf, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
@@ -1267,6 +1267,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const prev = taskMixNodes(lastShares, lastActive, trackNodes);
     if (!prev.length) return act;
     const mean = meanFrom(m, prev), v = m.valuation.moveSpeed(toPlayer(st, p, true));
+    const tpMemo = new Map(), tier = [3, 2, 1].find(k => st.stock[teleportPool(k)] > 0) || 0;
     let out = null;
     for (const id of Object.keys(act)) {
       const t = act[id];
@@ -1276,7 +1277,31 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!ns || !ns.length) continue;
       let px = 0;
       for (const n of ns) px += n.p * mean(n.id);
-      const u = retravelTrack(t, px, v);
+      let u = retravelTrack(t, px, v);
+      // Teleport crystals (walking.expectedTravelTeleport): the client has no off switch, and a charge fires on every
+      // task walk past its tier's threshold, highest tier first. The thresholds fall as the tier rises (15,000 /
+      // 12,000 / 10,000), so a walk too short for the highest tier in stock is too short for every lower one: while
+      // any charges are held, every walk is priced on the highest tier held (a T1 random bank can be farther than
+      // walking: it still fires). The charges are a forced drain (src.drain, not src.uses: not a choice for the LP);
+      // the stretch ends when the pool runs out (the stock event), and the next plan walks on the next tier.
+      if (u && tier) {
+        let tpx = 0, ch = 0;
+        for (const n of ns) {
+          const key = n.id;
+          let e = tpMemo.get(key);
+          if (!e) tpMemo.set(key, e = expectedTravelTeleport(m, prev, [{ ...n, p: 1 }], tier));
+          tpx += n.p * e.px; ch += n.p * e.charges;
+        }
+        if (ch > 0) {
+          const w = retravelTrack(t, tpx, v, ch * TELEPORT_DELAY_SEC);
+          if (w) {
+            w.src.drain = { ...(w.src.drain || {}), [teleportPool(tier)]: ch * tasksPerHourOf(w) };
+            w.src.teleport = { tier, chargesPerTask: ch };
+            u = w;
+            info(TELEPORT_DELAY_NOTE); info(TELEPORT_RANDOM_BANK_NOTE);
+          }
+        }
+      }
       if (u) (out || (out = { ...act }))[id] = u;
     }
     if (out) { info(WALK_NOTES.rollOrder); info(WALK_NOTES.fightLoot); }
@@ -1967,6 +1992,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         usesRaw = true;
         for (const pl in t.src.uses) { matRate[pl] = (matRate[pl] || 0) - s * t.src.uses[pl]; matUse[pl] = (matUse[pl] || 0) + s * t.src.uses[pl]; poolsUsed.add(pl); }
       }
+      // forced drains (teleport charges on task walks): they run the stock down but are no choice for the LP
+      if (t.src && t.src.drain) for (const pl in t.src.drain) { matRate[pl] = (matRate[pl] || 0) - s * t.src.drain[pl]; matUse[pl] = (matUse[pl] || 0) + s * t.src.drain[pl]; }
       for (const k in t.xp) if (st.skills[k]) xpRate[k] = (xpRate[k] || 0) + s * t.xp[k];
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);

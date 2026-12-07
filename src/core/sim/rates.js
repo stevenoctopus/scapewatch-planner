@@ -206,6 +206,14 @@ export function materialStock(p, ctx, items) {
   }
   // the movement potion being drunk (and any queued): its charges left, as a share of a potion (one lasts
   // potionDuration(id, Alms) charges: Potion Efficiency at the player's Alms level now)
+  // teleport crystals (items.json consumableType 'teleport'): chargesPerUse each in the bank, plus the charges left
+  // active (activePotions.teleport [{ tier, chargesRemaining }]), per tier in 'teleport:t<k>' (walking.js)
+  for (const b of p.bank) {
+    const it = b && items && items[b.itemId], q = b && (b.qty || b.count);
+    if (it && it.consumableType === 'teleport' && it.teleportTier > 0 && q > 0) out['teleport:t' + it.teleportTier] = (out['teleport:t' + it.teleportTier] || 0) + q * (it.chargesPerUse || 0);
+  }
+  const tp = p.activePotions && p.activePotions.teleport;
+  for (const x of Array.isArray(tp) ? tp : []) if (x && x.tier > 0 && x.chargesRemaining > 0) out['teleport:t' + x.tier] = (out['teleport:t' + x.tier] || 0) + x.chargesRemaining;
   const mv = p.activePotions && p.activePotions.movement;
   for (const x of Array.isArray(mv) ? mv : []) {
     const P = x && R.MOVEMENT_POTION_LOOKUP[x.potionId], y = x && x.yardsRemaining;

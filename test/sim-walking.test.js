@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, retravelTrack, taskMixNodes, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
-import { trackRates, skillTrackId, gameTaskRange } from '../src/core/sim/rates.js';
+import { trackRates, skillTrackId, gameTaskRange, materialStock } from '../src/core/sim/rates.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { luckChanceFor } from '../src/core/rules.js';
-import { realisticAccount } from './realistic-account.js';
+import { realisticAccount, syntheticMap } from './realistic-account.js';
 import { createModel } from '../src/core/model.js';
 import { simulate } from '../src/core/sim/simulate.js';
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
@@ -271,4 +271,26 @@ test('simulate: after the first split every task walks from the last split\'s ta
     }
   }
   assert.ok(checked >= 2, 'tracks checked: ' + checked);
+});
+
+test('simulate: teleport charges in stock fire on far task walks (forced, as in the client) and run down', () => {
+  // the synthetic map's banks are 3,000 apart: stretch it so walks between its ends pass 10,000
+  const { m: m0, p, ctx, xpTable: xt } = realisticAccount({ map: true });
+  const mp = syntheticMap(ctx.ad);
+  for (const n of mp.nodes) { n.position = { x: n.position.x * 4, y: n.position.y }; if (n.nearestBankPath) n.nearestBankPath = n.nearestBankPath.map(q => ({ x: q.x * 4, y: q.y })); }
+  for (const k in mp.paths.bankPaths) mp.paths.bankPaths[k] = mp.paths.bankPaths[k].map(q => ({ x: q.x * 4, y: q.y }));
+  const m = createModel({ nodes: mp.nodes, paths: mp.paths, encounters: m0.encounters, mobTypes: m0.mobTypes, items: m0.items, xpTable: xt, raids: { raids: m0.raids.list }, activitiesData: ctx.ad });
+  const c = { ...ctx, goals: { fish: xt.xpForLevel[35], cook: xt.xpForLevel[35], mine: xt.xpForLevel[35] } };
+  const pt = { ...p, activePotions: { teleport: [{ tier: 3, chargesRemaining: 30 }] } };
+  const r = simulate(m, pt, {}, c);
+  assert.ok((r.stock['teleport:t3'] || 0) < 30 - 1e-6, 'charges spent: ' + r.stock['teleport:t3']);
+  const r0 = simulate(m, p, {}, c);
+  assert.ok(r.partialFinishHours < r0.partialFinishHours, r.partialFinishHours + ' vs ' + r0.partialFinishHours);
+});
+
+test('stock: crystals in the bank and active charges go to their tier\'s charge pool', () => {
+  const items = { stable_crystal: { consumableType: 'teleport', teleportTier: 2, chargesPerUse: 5 } };
+  const s = materialStock({ bank: [{ itemId: 'stable_crystal', qty: 3 }], activePotions: { teleport: [{ tier: 2, chargesRemaining: 44 }, { tier: 1, chargesRemaining: 75 }] } }, {}, items);
+  assert.equal(s['teleport:t2'], 59);
+  assert.equal(s['teleport:t1'], 75);
 });
