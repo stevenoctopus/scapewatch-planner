@@ -4,16 +4,22 @@
 //
 // Each step: rates for every track (rates.js, only when something changed), the time split that minimises the latest
 // finish (allocate.js, warm-started), drop rates under that split (drops.js), then advance to the earliest event:
-//  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills) or its goal;
+//  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills), its goal
+//    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, and its lucky tasks
+//    are taken to pay no Luck XP, 'unmodelled: …'; a goal above 500M is a blocking error);
 //  - an item's ownership reaching 0.5 (Λ = ln 2);
 //  - a daily reset (every 24 h) while a daily item is owned;
 //  - a lever phase or a detour coming due (policy).
 // A new log entry (pet, tool, rare, cape, Alms Path reward) adds 1 to the collector count and 10 × Luck level Luck XP
-// (rules.collectionLuckXp). The run ends when every goal is met.
+// (rules.collectionLuckXp). The run ends when every goal is met. Only training actions roll pets and lucky tools:
+// XP lumps (log-entry Luck XP, the lucky stamp, donated gold) add XP but no chance ('unmodelled: …').
 //
 // Goals: ctx.goals ({skill: targetXp}) when given (only those skills), else m.valuation.targetXp(s) for every skill.
 // Luck is met through Luck XP (lucky tasks, log entries, the daily lucky stamp); Alms through gold, donated as it is
 // earned (XP = gold × (1 + Alms XP bonus), as valuation.hoursToMax counts it).
+//
+// The collection log (ruling J): with the default goals (or ctx.log true) every log entry is required, so each log
+// section the model can't price (drops.js unpricedLogSections) is blocking and named in `excluded`.
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
@@ -23,14 +29,17 @@
 //  - quest: quest durations are not in the game data, so a quest detour makes the finish unknown.
 //  - levers: from `at`, ctx.levers merged with these.
 //
-// Result: { finishHours: number|null, timeline: [{t, kind, detail}], unknown: string[], blocking: string[], steps }.
+// Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
+//           unknown: string[], blocking: string[], excluded: string[], steps }.
 // `unknown` lists everything the model can't price; entries starting 'unmodelled:' are informational. `blocking` is
-// the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null.
+// the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null. `excluded` is
+// the part of `blocking` that is unpriced log sections; partialFinishHours is the finish of everything else (null when
+// anything else blocks too).
 
 import { initState, toPlayer } from './state.js';
 import { trackRates } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, xpChanceKeys } from './drops.js';
+import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, taskSkill } from './drops.js';
 import { collectionLuckXp } from '../rules.js';
 import { COMBAT_SKILLS } from '../combat.js';
 
@@ -40,7 +49,9 @@ const ALL_SKILLS = 30; // docs/mechanics.md: the game has 30 skills; the max cap
 const LN2 = Math.LN2;
 const EPS = 1e-9;
 const FIGHT_SKILLS = new Set([...COMBAT_SKILLS, 'slay']);
-const NO_ITEMS = Object.freeze({}); // detail of a daily reset with no daily item owned (shared: there can be thousands)
+const NOTE_LUMPS = 'unmodelled: pet/tool rolls from XP lumps';
+const NOTE_CAPPED_LUCK = 'unmodelled: Luck XP from lucky tasks of a capped skill';
+const NOTE_ALMS_PATH = 'unmodelled: Alms Path reward effects (lamps, crystals, chests)';
 
 const capCount = s => (EXT.has(s) ? 120 : 99);
 const trainsSkill = (id, s) => id === 'skill:' + s || (id === 'fortify' && s === 'fortify')
@@ -62,10 +73,20 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const block = u => { info(u); if (!blocking.includes(u)) blocking.push(u); };
   const push = (kind, detail) => timeline.push({ t: st.t, kind, detail });
 
+  // 500M hard cap: a goal above it can't be met
+  for (const s in goals) if (goals[s] > XP_CAP) { block('error: goal above the 500M cap for ' + s); goals[s] = XP_CAP; }
+  const capped = new Set(skills.filter(s => st.skills[s].xp >= XP_CAP));
+  for (const s of capped) st.skills[s].xp = XP_CAP;
+  if (capped.size) info(NOTE_CAPPED_LUCK);
+
+  // the collection log: every entry is required with the default goals; sections the model can't price block
+  const logRequired = ctx.log != null ? !!ctx.log : !ctx.goals;
+  const excluded = logRequired ? unpricedLogSections(m, st) : [];
+  excluded.forEach(block);
+
   // Λ of everything not owned for certain
   const lam = {};
   for (const [k, v] of Object.entries(st.own)) if (v < 1) lam[k] = -Math.log(1 - v);
-  const xpKeys = xpChanceKeys(m, skills);
   const got = new Set(Object.keys(st.own).filter(k => st.own[k] >= 0.5)); // ownership events already taken
 
   // capes and max capes already held (from the account, or XP already past the threshold)
@@ -91,17 +112,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const dailyItems = () => ({ stamp: ownedPrefix('luckyStamps:'), seal: ownedPrefix('bountySeals:'), writ: ownedPrefix('mastersWrits:') });
 
   // --- XP and log entries ---
+  // an XP lump (no training action): XP up to the cap, no pet or tool roll (ruling K). Returns the XP gained.
   function gainLump(s, x) {
-    if (!(x > 0) || !st.skills[s]) return;
-    st.skills[s].xp += x;
-    for (const e of xpKeys.bySkill[s] || []) if (!(st.own[e.key] >= 0.5)) lam[e.key] = (lam[e.key] || 0) + x / e.div;
-    for (const e of xpKeys.any) if (!(st.own[e.key] >= 0.5)) lam[e.key] = (lam[e.key] || 0) + x / e.div;
+    if (!(x > 0) || !st.skills[s]) return 0;
+    const g = Math.min(x, XP_CAP - st.skills[s].xp);
+    if (!(g > 0)) return 0;
+    st.skills[s].xp += g;
+    info(NOTE_LUMPS);
+    return g;
   }
   function logEntry(kind, key) {
     if (st.logTotal > 0 && st.logCount >= st.logTotal) return;
     st.logCount++;
-    const luckXp = hasLuck ? collectionLuckXp(st.skills.luck.level) : 0;
-    gainLump('luck', luckXp);
+    const luckXp = hasLuck ? gainLump('luck', collectionLuckXp(st.skills.luck.level)) : 0;
     push(kind, { key, logCount: st.logCount, luckXp });
     dirty = true;
   }
@@ -115,8 +138,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           v.level++;
           push('level', { skill: s, level: v.level });
           dirty = true;
-          if (s === 'alms' && v.level % 5 === 0 && !almsClaimed.has('lv' + v.level)) { almsClaimed.add('lv' + v.level); logEntry('own', 'log:alms_rewards:lv' + v.level); again = true; }
+          if (s === 'alms' && v.level % 5 === 0 && !almsClaimed.has('lv' + v.level)) { almsClaimed.add('lv' + v.level); info(NOTE_ALMS_PATH); logEntry('own', 'log:alms_rewards:lv' + v.level); again = true; }
         }
+        if (!capped.has(s) && v.xp >= XP_CAP * (1 - 1e-12)) { v.xp = XP_CAP; capped.add(s); info(NOTE_CAPPED_LUCK); push('cap', { skill: s }); dirty = true; }
         const c = capes[s];
         if (!c.skill && v.xp >= SKILL_CAPE_XP) { c.skill = true; logEntry('cape', s + ':skillCape'); again = true; }
         if (!c.trim && v.xp >= (EXT.has(s) ? TRIM_EXT_XP : TRIM_XP)) { c.trim = true; logEntry('cape', s + ':trimmedCape'); again = true; }
@@ -162,12 +186,34 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return out;
   }
 
+  // tracks as the capped skills leave them: no XP in a capped skill, no Luck XP from a capped skill's lucky tasks
+  const capMemo = new WeakMap();
+  function applyCaps(raw) {
+    if (!capped.size) return raw;
+    const sig = [...capped].sort().join(','), out = {};
+    for (const id in raw) {
+      const t = raw[id];
+      if (!t.known) { out[id] = t; continue; }
+      const e = capMemo.get(t);
+      if (e && e.sig === sig) { out[id] = e.t; continue; }
+      const xp = {};
+      for (const k in t.xp) if (!capped.has(k)) xp[k] = t.xp[k];
+      const ts = taskSkill(t);
+      const d = { ...t, xp, luckXp: capped.has('luck') || (ts && capped.has(ts)) ? 0 : t.luckXp };
+      capMemo.set(t, { sig, t: d });
+      out[id] = d;
+    }
+    return out;
+  }
+  const rates = () => applyCaps(trackRates(st, p, m, rctx));
+
   function plan() {
-    tracks = trackRates(st, p, m, rctx);
+    const raw = trackRates(st, p, m, rctx);
+    tracks = applyCaps(raw);
     for (const t of Object.values(tracks)) if (!t.known && String(t.missing).startsWith('unmodelled:')) info(t.missing);
     if (goals.alms != null) {
       // tracks from one rates-cache entry share their objects, so the bonus is worked out once per rates state
-      const k = tracks.quests;
+      const k = raw.quests;
       if (!almsMemo.has(k)) almsMemo.set(k, m.skilling.xpBonus(toPlayer(st, p), 'alms'));
       almsBonus = almsMemo.get(k);
     }
@@ -208,10 +254,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
-    almsXpRate = goals.alms != null && st.skills.alms ? goldRate * (1 + almsBonus) : 0;
-    if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
-    drops = dropRates(st, p, m, shares, tracks, { extraXp: almsXpRate > 0 ? { alms: almsXpRate } : {}, notes: dropNotes });
-    for (const n of dropNotes) info(n);
+    almsXpRate = goals.alms != null && st.skills.alms && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
+    if (almsXpRate > 0) { xpRate.alms = (xpRate.alms || 0) + almsXpRate; info(NOTE_LUMPS); }
+    // donated gold is an XP lump: it rolls no pet or tool (ruling K)
+    drops = dropRates(st, p, m, shares, tracks, { notes: dropNotes });
+    // unpriced log sections matter only when the log is a goal, and then they already block from the start
+    for (const n of dropNotes) if (!isUnpriced(n)) info(n);
     dirty = false;
     return true;
   }
@@ -239,7 +287,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (d.kind === 'quest') { block('quest ' + d.target + ': quest time not in the game data'); push('detour', { id: d.id, kind: 'quest', target: d.target, skipped: true }); continue; }
       if (d.kind !== 'farm') { block('detour ' + d.id + ': unknown kind ' + d.kind); continue; }
       if (st.own[d.target] >= 0.5) { push('detour', { id: d.id, kind: 'farm', target: d.target, skipped: true }); continue; }
-      const best = farmTrack(trackRates(st, p, m, rctx), d.target);
+      const best = farmTrack(rates(), d.target);
       if (!best) { block('farm ' + d.target + ': no known track drops it'); push('detour', { id: d.id, kind: 'farm', target: d.target, skipped: true }); continue; }
       farm = { id: d.id, target: d.target, track: best };
       push('detour', { id: d.id, kind: 'farm', target: d.target, track: best });
@@ -249,11 +297,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function daily() {
     const it = dailyItems(), detail = {};
     if (it.stamp && hasLuck) {
-      const tr = tracks || trackRates(st, p, m, rctx);
+      const tr = tracks || rates();
       let best = null;
       for (const [id, t] of Object.entries(tr)) if (t.known && t.luckXp > 0 && (!best || t.luckXp > tr[best].luckXp)) best = id;
       const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
-      if (best && x > 0) { gainLump('luck', x); detail.luckyStamp = { track: best, luckXp: x }; dirty = true; }
+      if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = true; }
       else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
     }
     if (it.seal) info('unmodelled: bounty seal');
@@ -265,8 +313,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // --- start: donate the gold you hold when Alms is a goal ---
   if (goals.alms != null && st.gold > 0 && st.skills.alms) {
     const b = m.skilling.xpBonus(toPlayer(st, p), 'alms');
-    push('donate', { gold: st.gold, xp: st.gold * (1 + b) });
-    gainLump('alms', st.gold * (1 + b));
+    push('donate', { gold: st.gold, xp: gainLump('alms', st.gold * (1 + b)) });
     st.gold = 0;
   }
   {
@@ -276,10 +323,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   settle();
 
-  let steps = 0, finishHours = null;
+  let steps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
-    if (allMet()) { finishHours = st.t; break; }
+    if (allMet()) { finishHours = reached = st.t; break; }
     if (dirty && !plan()) break;
     if (steps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
 
@@ -295,6 +342,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!capes[s].skill) T = Math.min(T, SKILL_CAPE_XP);
       if (!capes[s].trim) T = Math.min(T, EXT.has(s) ? TRIM_EXT_XP : TRIM_XP);
       if (goals[s] != null && !goalDone.has(s)) T = Math.min(T, goals[s]);
+      T = Math.min(T, XP_CAP);
       if (T > v.xp) consider((T - v.xp) / r, { s, T });
     }
     for (const d of drops) if (d.perHour > 0 && !(st.own[d.key] >= 0.5)) consider((LN2 - (lam[d.key] || 0)) / d.perHour, { key: d.key });
@@ -310,9 +358,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
     // advance (closed form)
     const t1 = st.t + dt;
-    if (!dailyEvent) while (nextDay <= t1 + EPS) { timeline.push({ t: nextDay, kind: 'daily', detail: NO_ITEMS }); nextDay += 24; }
+    // with no daily item owned a reset does nothing, so it is not a timeline entry
+    if (!dailyEvent && nextDay <= t1 + EPS) nextDay += 24 * Math.floor((t1 + EPS - nextDay) / 24 + 1);
     st.t = t1;
-    for (const s of skills) if (xpRate[s] > 0) st.skills[s].xp += xpRate[s] * dt;
+    for (const s of skills) if (xpRate[s] > 0) st.skills[s].xp = Math.min(XP_CAP, st.skills[s].xp + xpRate[s] * dt);
     if (hit.s) st.skills[hit.s].xp = Math.max(st.skills[hit.s].xp, hit.T);
     if (goals.alms == null) st.gold += goldRate * dt;
     for (const d of drops) {
@@ -321,7 +370,6 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hit.key === d.key) lam[d.key] = Math.max(lam[d.key], LN2);
       st.own[d.key] = 1 - Math.exp(-lam[d.key]);
     }
-    // skill-XP lumps aside, pets and tools from this stretch's XP are already in the drop rates
     steps++;
     if (dailyEvent && nextDay <= st.t + EPS) { st.t = nextDay; daily(); st.t = t1; nextDay += 24; }
     settle();
@@ -330,6 +378,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // goals still open for a reason the model can't price
   if (finishHours === null) for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);
   if (blocking.length) finishHours = null;
-  if (finishHours !== null) push('finish', {});
-  return { finishHours, timeline, unknown, blocking, steps };
+  // everything priced is done, and only unpriced log sections stand in the way
+  const partialFinishHours = reached !== null && blocking.every(b => excluded.includes(b)) ? reached : null;
+  if (partialFinishHours !== null) push('finish', finishHours === null ? { partial: true } : {});
+  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps };
 }

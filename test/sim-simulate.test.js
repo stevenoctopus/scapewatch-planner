@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates } from '../src/core/sim/rates.js';
-import { dropRates } from '../src/core/sim/drops.js';
+import { dropRates, UNPRICED } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { luckChanceFor, collectionLuckXp } from '../src/core/rules.js';
 
@@ -57,6 +57,8 @@ test('unknown fortify rate gives finishHours null and names it', () => {
   assert.equal(r.finishHours, null);
   assert.ok(r.unknown.some(u => u.startsWith('fortify')), JSON.stringify(r.unknown));
   assert.ok(r.unknown.includes('fortify: record one Fortress run'));
+  assert.ok(r.blocking.includes('fortify: record one Fortress run'), JSON.stringify(r.blocking));
+  assert.equal(r.partialFinishHours, null);
   // with the run measured, the same goals finish
   const r2 = simulate(m, p, empty, ctx);
   assert.ok(r2.finishHours > 0, JSON.stringify(r2.unknown));
@@ -80,12 +82,16 @@ test('level-1 account terminates under maxSteps', () => {
 });
 
 test('daily items arrive every 24 h', () => {
-  const p = player({ brew: { xp: X(5) } });
+  const p = { ...player({ brew: { xp: X(5) } }), unlocks: { bountySeals: { bounty_seal: true } } };
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(70) } });
   assert.ok(r.finishHours > 72);
   const days = r.timeline.filter(e => e.kind === 'daily' && e.t <= 72);
   assert.equal(days.length, 3);
   assert.deepEqual(days.map(e => e.t), [24, 48, 72]);
+  // with no daily item owned a reset does nothing and is not on the timeline
+  const plain = simulate(m, player({ brew: { xp: X(5) } }), empty, { ...ctx0, goals: { brew: X(70) } });
+  assert.ok(plain.finishHours > 72);
+  assert.ok(!plain.timeline.some(e => e.kind === 'daily'));
 });
 
 test('a lucky stamp adds one lucky task of Luck XP each day; seal and writ are reported unmodelled', () => {
@@ -139,7 +145,9 @@ test('dropRates: pets, shiny pets, the all-skills pet and lucky tools scale with
   near('pet:brew', brew / 1e7); near('shiny:brew', brew / 5e7);
   near('pet:fish', fish / 1e7); near('pet:luck', luck / 1e7);
   near('pet:allSkills', all / 1e8); near('shiny:allSkills', all / 5e8);
-  near('tools:brew_lucky', brew / 1e6); near('tools:brew_shiny_lucky', brew / 5e6);
+  near('tools:brew_lucky', brew / 1e6);
+  // a shiny skill lucky tool has no rate in the rules: not priced (an unpriced log section)
+  assert.equal(d['tools:brew_shiny_lucky'], undefined);
   near('tools:lantern_lucky', all / 1e7); near('tools:lantern_shiny_lucky', all / 5e7);
   // owned things drop out
   st.own['pet:brew'] = 1;
@@ -161,7 +169,22 @@ test('dropRates: monster rares per kill, dungeon rares per run, Fortress rares u
   assert.ok((enc.rareDrops || []).length > 0);
   for (const r of enc.rareDrops) assert.ok(rel(d['log:feeble_acid_slime:' + r.itemId], 0.5 * 120 * 1.02 / r.oneInChance) < 1e-12, r.itemId);
   assert.ok(rel(d['log:raid_feeble:x'], 0.25 * 12 * 0.01) < 1e-12);
-  assert.ok(notes.some(n => n.startsWith('fortress rares')), JSON.stringify(notes));
+  assert.ok(notes.includes(UNPRICED.fortress), JSON.stringify(notes));
+});
+
+test('dropRates counts XP only in skills on the account and under the 500M cap', () => {
+  const p = player({ brew: { xp: 500e6 }, fish: { xp: X(40) }, luck: { xp: X(10) } });
+  const st = initState(p, m);
+  const tracks = {
+    a: { known: true, xp: { brew: 1000 }, luckXp: 20, src: { kind: 'skill', skill: 'brew' } },
+    b: { known: true, xp: { fish: 3000, cook: 500 }, luckXp: 60, src: { kind: 'skill', skill: 'fish' } },
+  };
+  const d = Object.fromEntries(dropRates(st, p, m, { a: 0.5, b: 0.5 }, tracks).map(x => [x.key, x.perHour]));
+  // brew is capped: no brew XP, no Luck XP from its lucky tasks; cook is not on the account
+  assert.equal(d['pet:brew'], undefined);
+  assert.equal(d['pet:cook'], undefined);
+  assert.ok(rel(d['pet:luck'], 30 / 1e7) < 1e-12);
+  assert.ok(rel(d['pet:allSkills'], (1500 + 30) / 1e8) < 1e-12);
 });
 
 test('smoke: the fixture account simulates fast', () => {
@@ -175,6 +198,11 @@ test('smoke: the fixture account simulates fast', () => {
   // vigor has no activity data and Alms has no gold source in this fixture, so the finish is unknown
   assert.equal(r.finishHours, null);
   assert.ok(r.unknown.includes('vigor: no activity data'));
+  // default goals: the whole log is required, so its unpriced sections block and are listed
+  assert.ok(r.excluded.includes(UNPRICED.fortress) && r.excluded.includes(UNPRICED.chest), JSON.stringify(r.excluded));
+  assert.ok(r.excluded.every(e => r.blocking.includes(e)));
+  assert.equal(r.partialFinishHours, null); // vigor blocks too
+  assert.ok(r.timeline.filter(e => e.kind === 'daily').length === 0, 'no daily item, no daily entries');
   assert.ok(r.steps < 20000);
 });
 
@@ -216,4 +244,61 @@ test('an allocation error comes back as a blocking error, not a throw', () => {
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: NaN } });
   assert.equal(r.finishHours, null);
   assert.ok(r.unknown.some(u => u.startsWith('error: ')), JSON.stringify(r.unknown));
+});
+
+test('ruling J: unpriced log sections block, partialFinishHours is the finish of everything priced', () => {
+  const items = { brew_shiny_lucky: { unlockType: 'tool', lucky: true, shiny: true, unlockSkill: 'brew' } };
+  const mI = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+  const p = player({ brew: { xp: X(5) } });
+  const goals = { brew: X(30) };
+  const plain = simulate(mI, p, empty, { ...ctx0, goals });
+  assert.ok(plain.finishHours > 0);
+  assert.deepEqual(plain.excluded, []);
+  const r = simulate(mI, p, empty, { ...ctx0, goals, log: true });
+  assert.equal(r.finishHours, null);
+  assert.equal(r.partialFinishHours, plain.finishHours);
+  for (const k of ['chest', 'fortress', 'chaos', 'shinyTools', 'almanacs', 'relics', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
+  assert.deepEqual([...r.blocking].sort(), [...r.excluded].sort());
+  // a full log (and the shiny tool owned) leaves nothing unpriced
+  const full = { ...p, collectionsCount: 2368, unlocks: { tools: { brew_shiny_lucky: true } } };
+  const r2 = simulate(mI, full, empty, { ...ctx0, goals, log: true });
+  assert.deepEqual(r2.excluded, []);
+  assert.ok(r2.finishHours > 0 && r2.partialFinishHours === r2.finishHours);
+});
+
+test('ruling K: XP lumps roll no pet or tool (donated gold)', () => {
+  // 8M gold donated at t=0 is 8M+ Alms XP: as rolls it would be Λ > ln 2 for the Alms pet
+  const p = { ...player({ alms: { xp: 0 } }), gold: 8e6 };
+  const r = simulate(m, p, empty, { ...ctx0, goals: { alms: 1e6 } });
+  const don = r.timeline.find(e => e.kind === 'donate');
+  assert.ok(don && don.detail.xp >= 8e6);
+  assert.equal(r.finishHours, 0);
+  assert.ok(!r.timeline.some(e => e.kind === 'own' && e.detail.key.startsWith('pet:')), 'no pet from a lump');
+  assert.ok(r.unknown.includes('unmodelled: pet/tool rolls from XP lumps'));
+  assert.ok(r.unknown.includes('unmodelled: Alms Path reward effects (lamps, crystals, chests)'));
+});
+
+test('ruling L: 500M cap per skill', () => {
+  // a goal above the cap is a blocking error
+  const p = player({ brew: { xp: X(5) } });
+  const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 900e6 } });
+  assert.equal(r.finishHours, null);
+  assert.equal(r.partialFinishHours, null);
+  assert.ok(r.blocking.includes('error: goal above the 500M cap for brew'), JSON.stringify(r.blocking));
+
+  // near the cap: a cap event when it is reached, then the skill rolls nothing
+  const near = player({ brew: { xp: 500e6 - 1e5 }, luck: { xp: X(99) + 1 } });
+  const t = trackRates(initState(near, m), near, m, ctx0)['skill:brew'];
+  const tCap = 1e5 / t.xp.brew;
+  const r1 = simulate(m, near, empty, { ...ctx0, goals: { brew: 500e6 } });
+  const cap = r1.timeline.find(e => e.kind === 'cap');
+  assert.deepEqual(cap.detail, { skill: 'brew' });
+  assert.ok(rel(cap.t, tCap) < 1e-9 && rel(r1.finishHours, tCap) < 1e-9, cap.t + ' vs ' + tCap);
+  assert.ok(r1.unknown.includes('unmodelled: Luck XP from lucky tasks of a capped skill'));
+  // farming the brew pet: Λ grows until the cap, then no track drops it any more
+  const r2 = simulate(m, near, { detours: [{ id: 'd', kind: 'farm', target: 'pet:brew', at: 0 }], levers: [] }, { ...ctx0, goals: { luck: X(99) + 1 + 1e6 } });
+  assert.ok(r2.blocking.includes('farm pet:brew: no known track drops it any more'), JSON.stringify(r2.blocking));
+  const end = r2.timeline.find(e => e.kind === 'detour' && e.detail.end);
+  assert.ok(rel(end.t, tCap) < 1e-9, end.t + ' vs ' + tCap);
+  assert.ok(!r2.timeline.some(e => e.kind === 'own' && e.detail.key === 'pet:brew'));
 });
