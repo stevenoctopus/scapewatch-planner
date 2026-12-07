@@ -311,7 +311,7 @@ import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
-import { walkPotionTrack, walkPotionId } from './walking.js';
+import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, meanFrom, activityNodes, encounterNodes, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
@@ -579,7 +579,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // lever phases: one rates ctx per phase, so rates.js memoises by identity
   const baseLevers = ctx.levers || {};
-  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, ...(QC ? { queueAll: true, taskWeights: QC.weights || null } : {}) });
+  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...(QC ? { queueAll: true, taskWeights: QC.weights || null } : {}) });
   const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map(ph => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;
@@ -1249,6 +1249,39 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) if (pools[R.MOVEMENT_POTION_FINISH[id].unf]) unfPool[id] = pools[R.MOVEMENT_POTION_FINISH[id].unf];
     return { speed: b => m.valuation.moveSpeed(pp, b), stock: at.stock || st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, alms: (pp.skills.alms && pp.skills.alms.level) || 1, unfPool };
   }
+  // The walk to each task (walking.js): the queue's tasks are done in the order they were rolled (no reordering: a
+  // policy the player can always follow, so its walk is an upper bound on the best order's), so the previous task is
+  // a draw from the split's task mix, independent of the next: its node is a draw from taskMixNodes(the last split).
+  // The split that the walk prices is not known before the LP, so the last one stands in (as for scroll trips); before
+  // the first split rates.js's default stands (the previous task is another task of the same track). Every skilling
+  // and fight track then walks E[d(prev, its node)] to each task (retravelTrack). Main split only.
+  let lastActive = null;
+  function trackNodes(t) {
+    if (!t || !t.src) return null;
+    if (t.src.kind === 'skill') return t.src.activityId ? activityNodes(m, t.src.activityId, rctx.nodeLevers && rctx.nodeLevers[t.src.skill]) : null;
+    if (t.src.kind === 'fight') return encounterNodes(m, t.src.taskId);
+    return null;
+  }
+  function withTravel(act) {
+    if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
+    const prev = taskMixNodes(lastShares, lastActive, trackNodes);
+    if (!prev.length) return act;
+    const mean = meanFrom(m, prev), v = m.valuation.moveSpeed(toPlayer(st, p, true));
+    let out = null;
+    for (const id of Object.keys(act)) {
+      const t = act[id];
+      if (!t.known || !t.src || (t.src.kind !== 'skill' && t.src.kind !== 'fight')) continue;
+      if (t.src.kind === 'skill' && !t.src.walk) continue; // no walking (no map node, or ctx.noWalk)
+      const ns = trackNodes(t);
+      if (!ns || !ns.length) continue;
+      let px = 0;
+      for (const n of ns) px += n.p * mean(n.id);
+      const u = retravelTrack(t, px, v);
+      if (u) (out || (out = { ...act }))[id] = u;
+    }
+    if (out) { info(WALK_NOTES.rollOrder); info(WALK_NOTES.fightLoot); }
+    return out || act;
+  }
   // Movement potions on task walks (walking.js walkPotionTrack): next to each skilling track that walks, its variant on
   // the potion option that pays at the last split's pool prices (movePotions.potionForRate: the same option for every
   // track, as the saving per map unit is the same), drawing on the potion's pools. Main split only (the farms walk plain).
@@ -1807,7 +1840,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
-    active = withPanels(withDiscovery(withWalkPotions(withFights(tracks, farm ? [...left, farm.target] : left))));
+    active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
     const key = structKey(active), spec = chestSpec(active, st, true);
     if (quest) active = withQuestSeg(active);
     keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
@@ -1908,7 +1941,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
       lpQueue = null;
     }
-    if (!quest) lastShares = shares; // a quest's segment is not where the work is (scroll trips, quest walks)
+    if (!quest) { lastShares = shares; lastActive = active; } // a quest's segment is not where the work is (scroll trips, quest walks)
     // the chests this split makes: the queue's at it (Task 7h), whatever made the split (the LP, a farm or a train)
     let queueNow = null;
     if (spec) {
