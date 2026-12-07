@@ -103,6 +103,19 @@
 // turn a two-supplier row into a single-supplier one, still changes nothing. allocate(…, { noPresolve: true }) (sixth
 // argument, tests) solves the full programme.
 //
+// Prices (Task DP): the result's `prices` = { xp: { skill: h per XP }, luck: h per Luck XP, gold: h per gold, log: {
+// key: h per unit of Λ }, pool: { name: h per unit of stock }, row: { rowId: h per unit } } are this split's dual
+// values, unscaled: the hours of the remaining plan one more unit saves, at the margin, in this stretch's split (one
+// XP less to earn, one more unit of a pool in the bank; a general row's is per unit of its right-hand side, signed on
+// an equality). They are the optimum of the dual above, so Σ need⁺ · price − Σ stock · price = finish and no track's
+// hour is worth more than an hour (Σ rate · price ≤ 1, with equality on every track that gets time). A requirement
+// with no need left is priced 0, and zero entries are left out of the maps. With the presolve on they are still the
+// full programme's duals: the rows it took out get theirs back (fullDuals, with the proof), with no second solve.
+// Where the dual optimum is not unique (a degenerate split: more tight requirements than tracks with time) the
+// vector returned is one valid optimum; a price is then exact for a small change in one direction only (the finish
+// is piecewise linear in the needs, and such a point is a kink). `poolPrices` is the older reading of the pool and
+// row columns alone (rows under their 'r:' keys), kept for its callers; `prices.pool` has the same values.
+//
 // Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
 // so a skill reaching its goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and
 // cannot change the optimum (its coefficients are ≥ 0). A pool's right-hand side −stock is kept as it is (its
@@ -220,7 +233,7 @@ export function allocate(tracks, need, warm, logRates, aux, opts) {
     else if (cand[k].need > 0) infeasible.push(cand[k].name);
   }
   if (infeasible.length) return { shares: {}, finish: null, infeasible };
-  if (!anyNeed) return { shares: {}, finish: 0, production: {} };
+  if (!anyNeed) return { shares: {}, finish: 0, production: {}, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} } };
   const lp = { ids, n, a, c, raw, X, reqs, best, from, mReq: reqs.length };
   // Presolved first (exact: see presolve). When the presolved programme has no optimum (an unbounded dual: some
   // requirement can't be met) the full one is solved instead, so the answer (which requirements, which pools) is the
@@ -263,7 +276,8 @@ export function allocate(tracks, need, warm, logRates, aux, opts) {
 // makes the comparison (before it works out which requirements are supplied, which the structure also holds) and
 // passes the structure as `kept` when it fits.
 // Returns { st (the structure), hit (it was the warm basis's), L (n), obj (the merged rows' scaled needs, one per
-// st.rep), stock (P, adjusted) }, or null when there is nothing to reduce.
+// st.rep), stock (P, adjusted), bind (n) and pick (one per st.rep): the rows the bounds and the merged needs come
+// from, for the prices (fullDuals) }, or null when there is nothing to reduce.
 const PARALLEL_TOL = 1e-13;
 const DUST = 1e-15; // of the largest track's hours: below what a solve resolves (solveLP)
 function presolveStruct({ ids, n, a, c, raw, X, reqs, best, from, mReq }, cand) {
@@ -342,10 +356,12 @@ function presolve(lp, cand, kept) {
   if (!st) return null;
   const { n, c, raw, X, reqs, best, from, mReq } = lp;
   const L = new Float64Array(n), { single, singleK, singleTrack, classes } = st;
+  // bind[i]: the requirement that gives track i its bound (the first of the largest, in requirement order), or −1
+  const bind = new Int32Array(n).fill(-1);
   let anyL = false;
   for (let q = 0; q < singleK.length; q++) {
     const k = singleK[q], f = singleTrack[q];
-    if (reqs[k].need > 0) { const b = reqs[k].need / raw[f * c + from[k]]; if (b > L[f]) { L[f] = b; anyL = true; } }
+    if (reqs[k].need > 0) { const b = reqs[k].need / raw[f * c + from[k]]; if (b > L[f]) { L[f] = b; bind[f] = k; anyL = true; } }
   }
   // what the bound hours already give
   const P = X.pools.length, stock = X.stock.slice();
@@ -360,18 +376,20 @@ function presolve(lp, cand, kept) {
     }
   }
   // a merged row's scaled need: the largest of its members'
-  const obj = new Float64Array(classes.length);
+  // pick[q]: the member whose need it is (the first of the largest, in requirement order), or −1 when none is left
+  // (every member met by the bound hours or already met)
+  const obj = new Float64Array(classes.length), pick = new Int32Array(classes.length);
   for (let q = 0; q < classes.length; q++) {
     const cl = classes[q];
-    let o = 0;
+    let o = 0, pk = -1;
     for (let w = 0; w < cl.length; w++) {
       const k = cl[w], left = given ? reqs[k].need - given[k] : reqs[k].need, v = left > 0 ? left / best[k] : 0;
-      if (w === 0 || v > o) o = v;
+      if (v > o) { o = v; pk = k; }
     }
-    obj[q] = o;
+    obj[q] = o; pick[q] = pk;
   }
   allocateStats.presolved += st.removed;
-  return { st, hit, L, obj, stock };
+  return { st, hit, L, obj, stock, bind, pick };
 }
 
 // The programme `lp` (allocate's rates, requirements and production columns), presolved by `pre` or in full (pre
@@ -529,14 +547,14 @@ function solveLP(lp, warm, pre) {
   // Primal hours and production: the final basis's shadow prices, read afresh from the scaled rates.
   const h0 = shadowPrices(S, obj, N, m);
   if (!h0) return fail('singular basis (numerical trouble)');
-  let x;
+  let x, F = null;
   if (!pre) x = canonical(h0, S.A, obj, N, m);
   else {
     // With the presolve's bound hours back on their tracks this is the full programme's vertex up to round-off; the
     // canonical read is then made on the full programme (every requirement row, the stock as given), where it depends
     // only on the vertex's support and tight rows: the same bits as the solve without the presolve.
     for (let i = 0; i < n; i++) h0[i] += L[i];
-    const F = fullSystem(lp, pre.st);
+    F = fullSystem(lp, pre.st);
     x = canonical(h0, F.A, F.obj, N, F.m);
   }
   // Hours below the solve's own round-off are none (Task S1): when the canonical read falls back to the basis
@@ -571,7 +589,93 @@ function solveLP(lp, warm, pre) {
     const b = basic[i];
     if (b >= mReq && b < m && reqs[b].kind === 'pool') { const v = rhs[i] / best[b]; if (v > 0) poolPrices[reqs[b].name] = v; }
   }
-  return { shares, finish, production, basis: S, poolPrices };
+  // Every requirement's and row's price (fullDuals): the solve's dual values (a basic dual column's value is its
+  // tableau row's right-hand side; a nonbasic one is 0), carried back to the full programme when it was presolved.
+  const z = new Float64Array(m);
+  for (let i = 0; i < N; i++) { const b = basic[i]; if (b < m) z[b] = rhs[i]; }
+  const prices = readPrices(lp, fullDuals(lp, pre, F, z, mReq));
+  return { shares, finish, production, basis: S, poolPrices, prices };
+}
+
+// The full programme's dual optimum (scaled as its rows are: one value per supplied requirement, in requirement
+// order, then one per pool or row), from the dual values `z` of the solve just made (its mReq requirement columns,
+// then the pools). With (y, z) the unscaled duals, the full dual is
+//   maximise Σ_k need⁺_k y_k − Σ_p stock_p z_p   subject to   Σ_k rate_i[k] y_k + Σ_p S_i[p] z_p ≤ 1 (track i),
+//   Σ_k G_j[k] y_k + Σ_p U_j[p] z_p ≤ 0 (column j),   y, z ≥ 0,   need⁺ = max(need, 0).
+//
+// A requirement with no need left (need ≤ 0; in a presolved solve, a merged row whose every member is met by the
+// bound hours) has objective 0 and coefficients ≥ 0 in every dual row, so setting its dual to 0 keeps the vector
+// feasible and its objective the same: still an optimum. It is set to 0 (a met requirement has no price: its true
+// marginal value is 0 for every need < 0), which is the only value complementary slackness allows when the row is
+// slack.
+//
+// Without the presolve that is all. With it (presolve above), let (w, z) be the presolved dual's optimum after that
+// step: w_C per merged class C, in its scaled units, z per pool; it satisfies Σ_C ā_i[C] w_C + Σ_p S_i[p] z_p ≤ 1 on
+// every track and the column rows, where ā_i[C] is the class's scaled coefficient (rate_i[k] / best_k, the same for
+// every member k of C), and its value is  Σ_i L_i + Σ_C o_C w_C − Σ_p (stock_p + Σ_i L_i S_i[p]) z_p  = the finish T,
+// with o_C = max over the members of (need_k − given_k)⁺ / best_k and given_k = Σ_i L_i rate_i[k]. The full dual
+// (y, z) built from it:
+//  - z is kept (the presolve leaves the pool and row columns alone).
+//  - Merged class C: y_k = w_C / best_k on one member k = pick(C) with (need_k − given_k)⁺ / best_k = o_C (the binding
+//    one; when several tie, the first in requirement order: any split of w_C over the tied members with the same total
+//    is a valid dual, this is the deterministic one), y = 0 on the others. Then Σ_{k∈C} rate_i[k] y_k = ā_i[C] w_C on
+//    every track and column: those rows read as in the presolved dual.
+//  - Single-supplier rows of track i (coefficient rate_i[k] on track i's dual row only, none on a column): with
+//    ρ_i = 1 − Σ_{k merged} rate_i[k] y_k − Σ_p S_i[p] z_p ≥ 0 the presolved row's slack (track i's reduced cost), the
+//    row that gives the bound, b = bind(i) with L_i = need_b / rate_i[b] (the first of the largest), gets
+//    y_b = ρ_i / rate_i[b] and the track's other single-supplier rows 0. A track with no bound (L_i = 0: none of its
+//    single-supplier rows has a need) gets none.
+// Feasible: y ≥ 0; track i's row is now exactly tight when L_i > 0 and unchanged otherwise; the column rows are
+// unchanged. Optimal: its value is
+//   Σ_C need_pick y_pick + Σ_i L_i ρ_i − Σ_p stock_p z_p
+//   = Σ_C (need_pick / best_pick) w_C + Σ_i L_i − Σ_C (given_pick / best_pick) w_C − Σ_p (Σ_i L_i S_i[p]) z_p − Σ_p stock_p z_p
+//   = Σ_i L_i + Σ_C o_C w_C − Σ_p (stock_p + Σ_i L_i S_i[p]) z_p = T
+// (Σ_i L_i ā_i[C] = given_k / best_k for every member; w_C > 0 only where o_C > 0, by the first step, and there
+// (need_pick − given_pick) / best_pick = o_C), the full programme's optimum (the presolve is exact), so by weak duality
+// it is a dual optimum of the full programme. Where that optimum is unique it is therefore the one the solve without
+// the presolve finds. Where the bound is not tight (track i has hours beyond L_i) complementary slackness in the
+// presolved programme makes ρ_i = 0, so the bound's row is priced 0, as it must be; no case split is needed. Where the
+// dual optimum is not unique (a degenerate primal: more tight rows than tracks with hours, tied members, a bound that
+// exactly covers another row) this is one optimal dual and the full solve may return another; both are exact prices
+// at the margin of some direction, neither for every direction. "The same coefficients" is to PARALLEL_TOL (1e-13
+// relative), so a track's row is met to that, far inside any use of the prices.
+function fullDuals(lp, pre, F, z, mSolve) {
+  const mReq = lp.mReq, P = lp.X.pools.length, y = new Float64Array(mReq + P);
+  for (let p = 0; p < P; p++) y[mReq + p] = z[mSolve + p];
+  if (!pre) {
+    for (let k = 0; k < mReq; k++) if (lp.reqs[k].need > 0) y[k] = z[k];
+    return y;
+  }
+  const { pick, bind, L } = pre, A = F.A, m = F.m, n = lp.n;
+  for (let q = 0; q < pick.length; q++) if (pick[q] >= 0) y[pick[q]] = z[q];
+  for (let i = 0; i < n; i++) {
+    const b = bind[i];
+    if (b < 0 || !(L[i] > 0)) continue;
+    let rho = 1;
+    const row = i * m;
+    for (let k = 0; k < m; k++) if (y[k] !== 0) rho -= A[row + k] * y[k];
+    if (rho > 0) y[b] = rho / A[row + b];
+  }
+  return y;
+}
+
+// `prices` of the result from the full programme's scaled duals `y` (fullDuals): each divided by its row's scale, by
+// kind. Zero entries are left out of the maps. A general row's price is by its aux.rows id: an equality's is its two
+// rows' difference (of either sign: hours per unit of Σ = b at b = 0), an inequality's is ≥ 0 (per unit of Σ ≥ b).
+function readPrices(lp, y) {
+  const { reqs, best, mReq, X } = lp, prices = { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} };
+  for (let k = 0; k < mReq; k++) {
+    if (!(y[k] > 0)) continue;
+    const r = reqs[k], v = y[k] / best[k];
+    if (r.kind === 'xp') prices.xp[r.skill] = v; else if (r.kind === 'log') prices.log[r.entry] = v; else prices[r.kind] = v;
+  }
+  for (let p = 0; p < X.pools.length; p++) {
+    if (!(y[mReq + p] > 0)) continue;
+    const v = y[mReq + p] / X.bestS[p], id = X.rowId[p];
+    if (id == null) prices.pool[X.pools[p]] = v;
+    else prices.row[id] = (prices.row[id] || 0) + X.rowSign[p] * v;
+  }
+  return prices;
 }
 
 // The full programme's scaled rows and objective (as solveLP builds them without a presolve), for the canonical read
@@ -624,11 +728,12 @@ const AUX = '\0aux:';
 // column, sorted: the pools, then the rows, an equality twice: as itself and negated), G (a × c: XP and Λ per unit, on
 // the candidate columns), U (a × P: a column's coefficient on each row, so −use on a pool), S (n × P: a track's, signed:
 // made − used on a pool), stock (P: a pool's stock, 0 on every other row), bestS (P: the row's scale, its largest
-// |track coefficient|, or its largest |column coefficient| when no track has one) }. A pool is a row when a usable
+// |track coefficient|, or its largest |column coefficient| when no track has one), rowId and rowSign (P: an aux.rows
+// row's id and ±1 (−1: an equality's negated twin); null and 0 on a pool) }. A pool is a row when a usable
 // column or a track draws on it (a pool nothing draws on can't bind). A column is usable when each pool it draws on
 // (use > 0) has stock or a track supplying it (`ids` are the live tracks: liveTracks); an unusable one could only be 0.
 // aux.rows' columns are always usable.
-const NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Array(0), S: new Float64Array(0), bestS: [], stock: [] };
+const NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Array(0), S: new Float64Array(0), bestS: [], stock: [], rowId: [], rowSign: [] };
 const sgn = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const stockOf = (aux, p) => rate(aux.stock && aux.stock[p]);
 function auxColumns(aux, ids, col, logCol, c) {
@@ -662,18 +767,19 @@ function auxColumns(aux, ids, col, logCol, c) {
     const r = rows[k], tr = {}, cl = {};
     for (const id in r.tracks || {}) { const v = sgn(r.tracks[id]); if (v && index.has(id)) tr[id] = v; }
     for (const j in r.cols || {}) { const v = sgn(r.cols[j]); if (v && colSet.has(j)) cl[j] = v; }
-    spec.push({ key: 'r:' + k, tr, cl, stock: 0 });
+    spec.push({ key: 'r:' + k, tr, cl, stock: 0, row: k, sign: 1 });
     if (r.eq) {
       const ntr = {}, ncl = {};
       for (const id in tr) ntr[id] = -tr[id];
       for (const j in cl) ncl[j] = -cl[j];
-      spec.push({ key: 'r:' + k + ':-', tr: ntr, cl: ncl, stock: 0 });
+      spec.push({ key: 'r:' + k + ':-', tr: ntr, cl: ncl, stock: 0, row: k, sign: -1 });
     }
   }
   const pl = [], a = cols.length;
   const keep = spec.filter(r => { for (const id in r.tr) if (r.tr[id]) return true; for (const j in r.cl) if (r.cl[j]) return true; return false; });
   const P = keep.length;
   const G = new Float64Array(a * c), U = new Float64Array(a * P), S = new Float64Array(n * P), bestS = new Array(P).fill(0), stock = new Array(P).fill(0);
+  const rowId = new Array(P).fill(null), rowSign = new Array(P).fill(0);
   for (let j = 0; j < a; j++) {
     const cj = auxCols[cols[j]];
     if (cj.xp) for (const s in cj.xp) { const k = col.get(s); if (k !== undefined) G[j * c + k] = rate(cj.xp[s]); }
@@ -683,12 +789,13 @@ function auxColumns(aux, ids, col, logCol, c) {
     const r = keep[p];
     pl.push(r.key);
     stock[p] = r.stock;
+    if (!r.pool) { rowId[p] = r.row; rowSign[p] = r.sign; }
     let colMax = 0;
     for (const id in r.tr) { const v = r.tr[id]; S[index.get(id) * P + p] = v; if (Math.abs(v) > bestS[p]) bestS[p] = Math.abs(v); }
     for (let j = 0; j < a; j++) { const v = r.cl[cols[j]] || 0; U[j * P + p] = v; if (Math.abs(v) > colMax) colMax = Math.abs(v); }
     if (!r.pool || !(bestS[p] > 0)) bestS[p] = Math.max(bestS[p], colMax);
   }
-  return { cols, pools: pl, G, U, S, bestS, stock };
+  return { cols, pools: pl, G, U, S, bestS, stock, rowId, rowSign };
 }
 
 // The known tracks `ids` (sorted) less the ones that can't run: a track that draws on a material pool (a negative
