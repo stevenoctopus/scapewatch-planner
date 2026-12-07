@@ -223,9 +223,7 @@ test('smoke: the fixture account simulates fast', () => {
   assert.ok(r.excluded.every(e => r.blocking.includes(e)));
   assert.equal(r.partialFinishHours, null); // vigor blocks too
   assert.ok(r.timeline.filter(e => e.kind === 'daily').length === 0, 'no daily item, no daily entries');
-  // the run is long (default goals): most steps are Thank You claims (every 12 h), which the step limit doesn't count
-  assert.ok(!r.blocking.some(b => b.startsWith('error: step limit')), JSON.stringify(r.blocking));
-  assert.ok(r.steps - r.timeline.filter(e => e.kind === 'thanks').length < 20000);
+  assert.ok(r.steps < 20000);
 });
 
 test('a farm detour puts all time on the track that drops the target until it is owned', () => {
@@ -434,34 +432,129 @@ test('a detour coming due ends the running one (replaced)', () => {
 
 // Task R4: the Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3,
 // THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10) is claimed every 12 h: a flat 1,000 Alms XP, 1,000 gold and
-// 10 reroll credits.
-test('Thank You reward: every 12 h, 1,000 Alms XP (flat), 1,000 gold and 10 reroll credits', () => {
+// 10 reroll credits. Fix round 1: the claims between two events are applied together, as one timeline entry
+// ({ claims, from, almsXp, gold, rerollCredits, donatedXp? }, at the last claim's time).
+const thanksOf = r => r.timeline.filter(e => e.kind === 'thanks');
+const sumOf = (es, k) => es.reduce((a, e) => a + (e.detail[k] || 0), 0);
+test('Thank You reward: every 12 h, 1,000 Alms XP (flat), 1,000 gold kept when Alms is not a goal, 10 reroll credits', () => {
   const p = player({ brew: { xp: X(5) }, alms: { xp: 0 } });
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(70) } });
   assert.ok(r.finishHours > 48);
-  const thanks = r.timeline.filter(e => e.kind === 'thanks');
-  assert.deepEqual(thanks.filter(e => e.t <= 48).map(e => e.t), [12, 24, 36, 48]);
+  const n = Math.floor(r.finishHours / 12);
+  const thanks = thanksOf(r);
+  assert.equal(sumOf(thanks, 'claims'), n);
+  // the claims at 12, 24, 36, 48 h each move an Alms level, so each is its own event at the claim time
+  assert.deepEqual(thanks.filter(e => e.t <= 48).map(e => [e.t, e.detail.from, e.detail.claims]), [[12, 12, 1], [24, 24, 1], [36, 36, 1], [48, 48, 1]]);
   const day = thanks.filter(e => e.t <= 24);
-  assert.equal(day.reduce((a, e) => a + e.detail.almsXp, 0), 2000);
-  assert.equal(day.reduce((a, e) => a + e.detail.gold, 0), 2000);
-  assert.equal(day.reduce((a, e) => a + e.detail.rerollCredits, 0), 20);
+  assert.equal(sumOf(day, 'almsXp'), 2000);
+  assert.equal(sumOf(day, 'gold'), 2000);
+  assert.equal(sumOf(day, 'rerollCredits'), 20);
+  assert.equal(sumOf(thanks, 'almsXp'), 1000 * n);
+  assert.equal(sumOf(thanks, 'rerollCredits'), 10 * n);
+  // Alms is not a goal: the gold is kept (no track here earns gold), none of it donated
+  assert.equal(r.gold, 1000 * n);
+  assert.ok(thanks.every(e => !('donatedXp' in e.detail)), JSON.stringify(thanks.slice(0, 3)));
+  assert.ok(r.timeline.some(e => e.kind === 'level' && e.detail.skill === 'alms' && e.t === 12));
   // Alms XP from the reward is a lump: no pet roll
   assert.ok(r.unknown.includes('unmodelled: pet/tool rolls from XP lumps'));
-  // a capped Alms gains nothing; the gold still comes
+  // a capped Alms gains nothing; the gold still comes (and nothing ties a claim to an event then)
   const capped = simulate(m, player({ brew: { xp: X(5) }, alms: { xp: 500e6 } }), empty, { ...ctx0, goals: { brew: X(70) } });
-  const c1 = capped.timeline.find(e => e.kind === 'thanks');
-  assert.equal(c1.detail.almsXp, 0);
-  assert.equal(c1.detail.gold, 1000);
+  const tc = thanksOf(capped), nc = Math.floor(capped.finishHours / 12);
+  assert.ok(nc > 4);
+  assert.equal(sumOf(tc, 'almsXp'), 0);
+  assert.equal(sumOf(tc, 'claims'), nc);
+  assert.equal(sumOf(tc, 'gold'), 1000 * nc);
+  assert.equal(capped.gold, 1000 * nc);
 });
 test('Thank You reward: with Alms a goal its gold is donated too, and nothing else trains Alms', () => {
   // no gold skill: the reward is the only Alms XP. At 12 h: 1,000 flat + 1,000 gold × (1 + Alms XP bonus) ≥ 2,000
   const p = player({ brew: { xp: X(5) }, alms: { xp: 0 } });
   const r = simulate(m, p, empty, { ...ctx0, goals: { alms: 2000 } });
   assert.equal(r.finishHours, 12);
-  const t = r.timeline.find(e => e.kind === 'thanks');
+  const t = thanksOf(r)[0];
   assert.equal(t.detail.almsXp, 1000);
   assert.ok(t.detail.donatedXp >= 1000, JSON.stringify(t.detail));
+  assert.equal(r.gold, 0);
   // just over two rewards' worth: the third one (36 h) finishes it
   const r2 = simulate(m, p, empty, { ...ctx0, goals: { alms: 1000 + t.detail.donatedXp + 1000 + t.detail.donatedXp + 1 } });
   assert.equal(r2.finishHours, 36);
+});
+test('Thank You reward: ctx.thanksInHours is the time to the first claim (0 = now), then every 12 h', () => {
+  const p = player({ brew: { xp: X(5) }, alms: { xp: 0 } });
+  const one = simulate(m, p, empty, { ...ctx0, goals: { alms: 2000 } });
+  const L = one.timeline.find(e => e.kind === 'thanks').detail;
+  const per = L.almsXp + L.donatedXp;
+  for (const [inH, oneClaim, twoClaims] of [[0, 0, 12], [5, 5, 17], [12, 12, 24], [undefined, 12, 24]]) {
+    const c = { ...ctx0, thanksInHours: inH };
+    assert.equal(simulate(m, p, empty, { ...c, goals: { alms: 2000 } }).finishHours, oneClaim, 'in ' + inH);
+    assert.equal(simulate(m, p, empty, { ...c, goals: { alms: per + 1 } }).finishHours, twoClaims, 'in ' + inH);
+  }
+  // Alms not a goal: the claims' times follow it too
+  const r = simulate(m, p, empty, { ...ctx0, thanksInHours: 3, goals: { brew: X(70) } });
+  assert.deepEqual(thanksOf(r).filter(e => e.t <= 30).map(e => e.t), [3, 15, 27]);
+  assert.equal(sumOf(thanksOf(r), 'claims'), Math.floor((r.finishHours - 3) / 12) + 1);
+});
+
+// Fix round 1: claims between events are applied in closed form; a claim is its own event only when it moves Alms past
+// a threshold (level, cape, goal, cap). The result is the reference run's (opts.thanksEachClaim: every claim its own
+// event, as Task R had it) to round-off, with far fewer steps.
+function sameRun(a, b, what) {
+  const near = (x, y, k) => assert.ok(x === y || Math.abs(x - y) <= 1e-9 * Math.max(1, Math.abs(y)), what + ' ' + k + ': ' + x + ' vs ' + y);
+  if (b.finishHours === null) assert.equal(a.finishHours, null, what); else near(a.finishHours, b.finishHours, 'finish');
+  assert.deepEqual(a.blocking, b.blocking, what);
+  near(a.gold, b.gold, 'gold');
+  const ev = r => r.timeline.filter(e => !['thanks', 'detour', 'finish'].includes(e.kind));
+  const ea = ev(a), eb = ev(b);
+  assert.deepEqual(ea.map(e => e.kind + ':' + JSON.stringify({ ...e.detail, luckXp: undefined })), eb.map(e => e.kind + ':' + JSON.stringify({ ...e.detail, luckXp: undefined })), what);
+  ea.forEach((e, i) => near(e.t, eb[i].t, 't of ' + e.kind + ' ' + JSON.stringify(e.detail)));
+  for (const k of ['claims', 'almsXp', 'gold', 'rerollCredits', 'donatedXp']) near(sumOf(thanksOf(a), k), sumOf(thanksOf(b), k), k);
+}
+test('Thank You claims in closed form give the one-claim-per-event result', () => {
+  const adA = { brew: acts('brew', 'processing'), plunder: acts('plunder', 'gathering') };
+  const mA = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: adA });
+  const ctxA = { ad: adA, levers: {}, measured: { goldPerAction: Object.fromEntries(TIER_LEVELS.map((_, t) => ['plunder:' + t, 3 + t])), fortify: { xpPerHour: 5000 } } };
+  const pA = player({ brew: { xp: X(5) }, plunder: { xp: X(5) }, alms: { xp: 0 } });
+  const cases = [
+    ['Alms not a goal', m, player({ brew: { xp: X(5) }, alms: { xp: 0 } }), { ...ctx0, goals: { brew: X(70) } }],
+    ['Alms not a goal, gold kept', mA, { ...pA, skills: { ...pA.skills, alms: { xp: X(55) } } }, { ...ctxA, thanksInHours: 7.25, goals: { brew: X(70), plunder: X(60) } }],
+    ['Alms a goal, gold donated', mA, pA, { ...ctxA, goals: { alms: X(60), plunder: X(50), brew: X(40) } }],
+    ['Alms a goal, claims and donations alone', mA, pA, { ...ctxA, thanksInHours: 0, goals: { alms: X(75) } }],
+    ['Alms the one open goal, claims alone', m, player({ brew: { xp: X(5) }, alms: { xp: 0 } }), { ...ctx0, goals: { alms: X(50), brew: X(20) } }],
+  ];
+  for (const [what, mm, pp, c] of cases) {
+    const fast = simulate(mm, pp, empty, c), slow = simulate(mm, pp, empty, c, { thanksEachClaim: true, maxSteps: 1e6 });
+    assert.ok(fast.finishHours > 100, what + ': ' + fast.finishHours);
+    assert.ok(sumOf(thanksOf(fast), 'claims') > 10, what);
+    sameRun(fast, slow, what);
+    assert.ok(fast.steps < slow.steps, what + ': ' + fast.steps + ' vs ' + slow.steps);
+  }
+});
+test('Thank You claims alone: one step per Alms threshold, finishing on the exact claim', () => {
+  // nothing earns gold: 10M Alms XP from claims of 1,000 flat + 1,000 donated gold × (1 + Alms XP bonus)
+  const p = player({ brew: { xp: X(5) }, alms: { xp: 0 } });
+  const c = { ...ctx0, goals: { alms: 10e6 } };
+  const r = simulate(m, p, empty, c);
+  const slow = simulate(m, p, empty, c, { thanksEachClaim: true, maxSteps: 1e6 });
+  sameRun(r, slow, 'claims alone');
+  assert.equal(r.finishHours % 12, 0);
+  assert.equal(sumOf(thanksOf(r), 'claims'), r.finishHours / 12);
+  assert.ok(r.steps < 200, 'steps ' + r.steps);
+  assert.ok(slow.steps >= r.finishHours / 12, 'slow steps ' + slow.steps);
+});
+// Task R: a skill that reaches its threshold at the same moment as the event's skill lands on it, not a rounding error
+// below it: goals are met within 1e-12, and the level (and cape) the goal stands for must come with it.
+test('skills reaching a threshold together all level at that moment', () => {
+  let tried = 0;
+  for (let k = 0; k < 40; k++) {
+    const p = player({ brew: { xp: X(20) + 37 * k }, fish: { xp: X(22) + 101 * k } });
+    const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(40), fish: X(40) } });
+    const goalsAt = r.timeline.filter(e => e.kind === 'goal').map(e => e.t);
+    if (goalsAt.length !== 2 || goalsAt[0] !== goalsAt[1]) continue; // the split finishes both together
+    tried++;
+    for (const s of ['brew', 'fish']) {
+      const lv = r.timeline.find(e => e.kind === 'level' && e.detail.skill === s && e.detail.level === 40);
+      assert.ok(lv && lv.t === goalsAt[0], s + ' level 40 at the goal time (k = ' + k + ')');
+    }
+  }
+  assert.ok(tried >= 20, 'tried ' + tried);
 });

@@ -11,7 +11,7 @@
 //    item you lack, drops.js) its next item's, at Λ_group = poissonMedian(j) for the j-th item it gives; an entry that
 //    is certain once its track has time (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
 //  - a daily reset (every 24 h) while a daily item is owned;
-//  - the Thank You reward (every 12 h, rules R.THANKS_REWARD_*);
+//  - a Thank You claim (every 12 h, rules R.THANKS_REWARD_*) whose Alms XP takes Alms past one of the thresholds above;
 //  - a lever phase or a detour coming due (policy).
 // A new log entry (pet, tool, rare, cape, Alms Path reward) adds 1 to the collector count and 10 × Luck level Luck XP
 // (rules.collectionLuckXp). The run ends when every goal is met. Only training actions roll pets and lucky tools:
@@ -32,11 +32,20 @@
 //
 // Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3,
 // THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10; the app claims it as soon as it is ready, app/rewards.js):
-// claimed every 12 h of sim time from the start (12, 24, …: the account's own cooldown isn't in the state). It pays a
-// flat 1,000 Alms XP (an XP lump, up to the 500M cap; the game grants a flat amount, no Alms XP bonus), and 1,000 gold,
-// donated at once (gold × (1 + Alms XP bonus) Alms XP) when Alms is a goal, else kept. The 10 reroll credits are
-// recorded on the timeline only: the simulation tracks no reroll credits (task rerolls aren't modelled). When nothing
-// else moves, the reward is an event only while Alms is the one open goal (with another goal stuck the finish is null).
+// claimed every 12 h of sim time, the first after ctx.thanksInHours (hours until the account's next claim is ready, 0 =
+// now; default 12, i.e. just claimed; app/rewards.js knows it as thanksIn). It pays a flat 1,000 Alms XP (an XP lump, up
+// to the 500M cap; the game grants a flat amount, no Alms XP bonus), and 1,000 gold, donated at once (gold × (1 + Alms
+// XP bonus) Alms XP) when Alms is a goal, else kept. The 10 reroll credits are recorded on the timeline only: the
+// simulation tracks no reroll credits (task rerolls aren't modelled).
+// The claims between two events are applied in closed form when the later event is reached, as one timeline entry
+// (kind 'thanks', at the last claim's time, detail { claims, from: first claim's time, almsXp, gold, rerollCredits,
+// donatedXp? }). That is exact because a claim changes nothing the rates depend on unless its Alms XP takes Alms past a
+// threshold (level, cape, goal, 500M cap); so the first claim time at which the stretch's Alms XP (its rate plus the
+// claims so far) reaches the next Alms threshold is an event like any other (crossAt below), and the level moves at
+// that claim. Nothing else re-plans on a claim: the donated XP lowers the Alms need, which the split sees at its next
+// solve. When nothing else moves, the claims are an event only while Alms is the one open goal (with another goal
+// stuck the finish is null). opts.thanksEachClaim (tests only) makes every claim its own event instead: the reference
+// the closed form is checked against.
 //
 // Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned.
@@ -52,9 +61,9 @@
 //  - levers: from `at`, ctx.levers merged with these.
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
-//           unknown: string[], blocking: string[], excluded: string[], steps }.
-// `steps` counts every event step; opts.maxSteps (default 20,000) bounds the steps that aren't a Thank You claim (a
-// claim comes once per 12 h of sim time, so long runs take many of them; they can't loop without time passing).
+//           unknown: string[], blocking: string[], excluded: string[], steps, gold }.
+// `steps` counts every event step, bounded by opts.maxSteps (default 20,000). `gold` is the gold held at the end (kept
+// when Alms is not a goal).
 // `unknown` lists everything the model can't price; entries starting 'unmodelled:' are informational. `blocking` is
 // the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null. `excluded` is
 // the part of `blocking` that is unpriced log sections; partialFinishHours is the finish of everything else (null when
@@ -391,18 +400,52 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     push('daily', detail);
   }
 
-  // the Thank You reward, every 12 h
+  // the Thank You reward: claim j (from 0) at thanksAt(j)
   const THANKS_H = R.THANKS_REWARD_COOLDOWN_MS / 3600e3;
-  let nextThanks = THANKS_H;
-  function thanks() {
-    const detail = { almsXp: 0, gold: R.THANKS_REWARD_GOLD, rerollCredits: R.THANKS_REWARD_REROLL_CREDITS };
-    // the Alms XP bonus at the claim, for the gold donated (before the reward's own XP moves any level)
-    const donate = goals.alms != null && !!st.skills.alms;
-    const b = donate ? xpBonusAt(st, p, m, 'alms') : 0;
-    if (st.skills.alms) detail.almsXp = gainLump('alms', R.THANKS_REWARD_ALMS_XP);
-    if (donate) { detail.donatedXp = gainLump('alms', R.THANKS_REWARD_GOLD * (1 + b)); dirty = true; }
-    else st.gold += R.THANKS_REWARD_GOLD;
-    push('thanks', detail);
+  const thanksIn = ctx.thanksInHours;
+  const thanks0 = typeof thanksIn === 'number' && isFinite(thanksIn) ? Math.max(0, thanksIn) : THANKS_H;
+  const thanksAt = j => thanks0 + j * THANKS_H;
+  let thanksIdx = 0;
+  const eachClaim = !!opts.thanksEachClaim;
+  // the Alms XP one claim gives at Alms XP bonus b (no cap; the cap is a threshold)
+  const almsDonating = () => goals.alms != null && !!st.skills.alms;
+  const claimXp = b => R.THANKS_REWARD_ALMS_XP + (almsDonating() ? R.THANKS_REWARD_GOLD * (1 + b) : 0);
+  // The first time (from now) at which Alms XP gained, r·τ + L·(claims in [0, τ]), reaches `need`, with claims at
+  // c_1 = thanksAt(thanksIdx) − now, c_k = c_1 + (k − 1)·12. It is reached at τ iff for some k ≥ 0, τ ≥ c_k (c_0 = 0)
+  // and τ ≥ τ_k = (need − kL)/r (no wait once kL ≥ need), so the crossing is min_k max(c_k, τ_k): c_k rises and τ_k
+  // falls in k, so the minimum lies where they cross, k* = (need/r − c_1 + 12)/(12 + L/r), or at K = ⌈need/L⌉.
+  // Returns { d, at }: `at` is the claim's absolute time when the crossing is that claim, else null.
+  function crossAt(need, r, L) {
+    const K = Math.ceil(need / L);
+    const ck = k => (k === 0 ? 0 : thanksAt(thanksIdx + k - 1) - st.t);
+    let best = { d: Math.max(0, ck(K)), at: thanksAt(thanksIdx + K - 1) };
+    if (!(r > 0)) return best;
+    const ks = (need / r - ck(1) + THANKS_H) / (THANKS_H + L / r);
+    for (const k of [0, Math.floor(ks), Math.ceil(ks), K - 1]) {
+      if (!(k >= 0 && k < K)) continue;
+      const c = ck(k), tk = (need - k * L) / r;
+      if (Math.max(c, tk) < best.d) best = tk >= c ? { d: tk, at: null } : { d: Math.max(0, c), at: thanksAt(thanksIdx + k - 1) };
+    }
+    return best;
+  }
+  // every claim due by t1, as one timeline entry; bBefore is the Alms XP bonus over the stretch (before the advance)
+  function claimThanks(t1, bBefore) {
+    const donate = almsDonating();
+    const detail = { claims: 0, from: thanksAt(thanksIdx), almsXp: 0, gold: 0, rerollCredits: 0 };
+    if (donate) detail.donatedXp = 0;
+    let last = detail.from;
+    for (let c; (c = thanksAt(thanksIdx)) <= t1 + EPS; thanksIdx++) {
+      last = c;
+      detail.claims++;
+      detail.gold += R.THANKS_REWARD_GOLD;
+      detail.rerollCredits += R.THANKS_REWARD_REROLL_CREDITS;
+      // the bonus at the claim, before its own XP moves any level: the stretch's, or the state's at a claim on t1
+      const b = !donate ? 0 : c < t1 - EPS ? bBefore : xpBonusAt(st, p, m, 'alms');
+      if (st.skills.alms) detail.almsXp += gainLump('alms', R.THANKS_REWARD_ALMS_XP);
+      if (donate) detail.donatedXp += gainLump('alms', R.THANKS_REWARD_GOLD * (1 + b));
+      else st.gold += R.THANKS_REWARD_GOLD;
+    }
+    timeline.push({ t: last, kind: 'thanks', detail });
   }
 
   // --- start: donate the gold you hold when Alms is a goal ---
@@ -418,20 +461,25 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   settle();
 
-  let steps = 0, claimSteps = 0, finishHours = null, reached = null;
+  let steps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
     if (allMet()) { finishHours = reached = st.t; break; }
     if (dirty && !plan()) break;
-    if (steps - claimSteps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
+    if (steps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
 
     // earliest event
     let dt = Infinity, hit = null;
     const consider = (d, h) => { if (d < dt) { dt = Math.max(0, d); hit = h; } };
     const nextT = {}; // each moving skill's next XP threshold
+    // Alms XP per Thank You claim in this stretch (no claim in it moves an Alms level, so the bonus is the stretch's)
+    const almsMoves = !!st.skills.alms && !capped.has('alms');
+    const bNow = almsDonating() ? xpBonusAt(st, p, m, 'alms') : 0;
+    const perClaim = !eachClaim && almsMoves ? claimXp(bNow) : 0;
+    let claimsOnly = null; // Alms moved by claims alone: an event only if something else moves or Alms is all that's left
     for (const s of skills) {
-      const r = xpRate[s];
-      if (!(r > 0)) continue;
+      const r = xpRate[s] > 0 ? xpRate[s] : 0, L = s === 'alms' ? perClaim : 0;
+      if (!(r > 0) && !(L > 0)) continue;
       const v = st.skills[s];
       let T = Infinity;
       if (v.level < capCount(s) && tbl[v.level + 1] != null) T = tbl[v.level + 1];
@@ -440,7 +488,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (goals[s] != null && !goalDone.has(s)) T = Math.min(T, goals[s]);
       T = Math.min(T, XP_CAP);
       nextT[s] = T;
-      if (T > v.xp) consider((T - v.xp) / r, { s, T });
+      if (!(T > v.xp)) continue;
+      if (!(L > 0)) { consider((T - v.xp) / r, { s, T }); continue; }
+      const c = crossAt(T - v.xp, r, L);
+      if (r > 0) consider(c.d, { s, T, claims: true, at: c.at });
+      else claimsOnly = { d: c.d, h: { s, T, claims: true, at: c.at } };
     }
     for (const d of drops) {
       if (!(d.perHour > 0)) continue;
@@ -452,24 +504,31 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (dailyEvent) consider(nextDay - st.t, { day: true });
     if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
     if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
-    // the Thank You reward: always an event while anything else moves; alone, only while Alms is the one open goal
-    // (then it is all that still moves; with another goal stuck the finish is null whatever Alms does)
-    if (dt < Infinity || (goals.alms != null && !capped.has('alms') && st.skills.alms && Object.keys(goals).every(s => s === 'alms' ? !goalDone.has(s) : goalDone.has(s)))) consider(nextThanks - st.t, { thanks: true });
+    // Thank You claims that move Alms: an event while anything else moves; alone, only while Alms is the one open goal
+    // (then it is all that still moves; with another goal stuck the finish is null)
+    const almsAlone = goals.alms != null && almsMoves && Object.keys(goals).every(s => s === 'alms' ? !goalDone.has(s) : goalDone.has(s));
+    if (claimsOnly && (dt < Infinity || almsAlone)) consider(claimsOnly.d, claimsOnly.h);
+    // the reference: every claim its own event
+    if (eachClaim && (dt < Infinity || almsAlone)) consider(thanksAt(thanksIdx) - st.t, { thanks: true, at: thanksAt(thanksIdx) });
     if (dt === Infinity) {
       for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);
       if (blocking.every(b => excluded.includes(b))) block('stuck: no track makes progress on ' + Object.keys(goals).filter(s => !goalDone.has(s)).join(', '));
       break;
     }
 
-    // advance (closed form)
-    const t1 = st.t + dt;
+    // advance (closed form); an event on a Thank You claim is at that claim's time exactly
+    const t1 = hit.at != null ? hit.at : st.t + dt;
+    dt = t1 - st.t;
     // with no daily item owned a reset does nothing, so it is not a timeline entry
     if (!dailyEvent && nextDay <= t1 + EPS) nextDay += 24 * Math.floor((t1 + EPS - nextDay) / 24 + 1);
     st.t = t1;
     for (const s of skills) if (xpRate[s] > 0) st.skills[s].xp = Math.min(XP_CAP, st.skills[s].xp + xpRate[s] * dt);
-    if (hit.s) st.skills[hit.s].xp = Math.max(st.skills[hit.s].xp, hit.T);
+    // the claims due by t1 (their Alms XP is in the hit when they cross a threshold)
+    if (thanksAt(thanksIdx) <= t1 + EPS) claimThanks(t1, bNow);
+    if (hit.s && !hit.claims) st.skills[hit.s].xp = Math.max(st.skills[hit.s].xp, hit.T);
     // skills that reach a threshold at the same time as the hit one (the split often finishes goals together) land on
-    // it, not a rounding error below it (goals are met within 1e-12; levels and capes then agree with them)
+    // it, not a rounding error below it (goals are met within 1e-12; levels and capes then agree with them); so does
+    // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
     if (goals.alms == null) st.gold += goldRate * dt;
     for (const d of drops) {
@@ -491,9 +550,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       st.own[d.key] = 1 - Math.exp(-lam[d.key]);
     }
     steps++;
-    if (hit.thanks) claimSteps++;
     if (dailyEvent && nextDay <= st.t + EPS) { st.t = nextDay; daily(); st.t = t1; nextDay += 24; }
-    if (nextThanks <= st.t + EPS) { st.t = nextThanks; thanks(); st.t = t1; nextThanks += THANKS_H; }
     settle();
   }
 
@@ -507,5 +564,5 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // everything priced is done, and only unpriced log sections stand in the way
   const partialFinishHours = reached !== null && blocking.every(b => excluded.includes(b)) ? reached : null;
   if (partialFinishHours !== null) push('finish', finishHours === null ? { partial: true } : {});
-  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps };
+  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps, gold: st.gold };
 }

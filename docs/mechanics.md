@@ -24,7 +24,7 @@
 - Credits: total skill credits start 200 (+1 per level up); individual skill credits start 10 (+1 per task completed in that skill).
   Cost to reach position p: total pool 25*(2^|p|-1); individual 5*(2^|p|-1) (per-step 25*2^(p-1) / 5*2^(p-1)).
 - Reroll: 5 credits (slay 10); +1 reroll credit per completed task. Start 200 reroll credits.
-- Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3, THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10): every 12 h, a flat 1,000 Alms XP (no XP bonus), 1,000 gold and 10 reroll credits. The app claims it when ready (app/rewards.js); the simulator claims it every 12 h of sim time.
+- Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3, THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10): every 12 h, a flat 1,000 Alms XP (no XP bonus), 1,000 gold and 10 reroll credits. The app claims it when ready (app/rewards.js); the simulator claims it every 12 h of sim time, the first after `ctx.thanksInHours` (hours until the next claim is ready, 0 = now; default 12; the app's `thanksIn`). Claims between two simulator events are applied together in closed form; a claim is its own event only when its Alms XP takes Alms past a level, cape, goal or the 500M cap.
 - Queue rows: 5 base, +1 per 500 total level up to 3000 (TASK_QUEUE_LEVEL_STEP/CAP), max 12 (+ quest unlock rows). Slay queue 4.
 - 4th option unlock: 20% chance per new row. Lucky stamp/bounty seal (x2)/master's writ: once per day each (quest unlocks).
 - Lucky task chance = 0.5% + 0.2%/luck lever + 0.05%/unlock + 0.01%/level (+0.01% at 99), cap 5% (slay 3%, lever ignored). Lucky task = 2x task XP.

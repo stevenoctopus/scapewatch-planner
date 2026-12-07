@@ -5,6 +5,8 @@
 // Lever weight = 1.25^points. Shared pool cost 25*(2^|p|-1), skill pool 5*(2^|p|-1). Lowering refunds, so the budget
 // is what the current levers cost plus the unspent credits.
 
+import { R } from './rules.js';
+
 export const LEVER_MIN = -5, LEVER_MAX = 5, PROCESSING_LEVER_MIN = -3;
 export const leverCost = p => 25 * (Math.pow(2, Math.abs(p)) - 1);
 export const innerCost = p => 5 * (Math.pow(2, Math.abs(p)) - 1);
@@ -13,7 +15,7 @@ const W = p => Math.pow(1.25, p);
 export const LUCK = { base: 0.005, perLever: 0.002, perLevel: 0.0001, max: 0.05 };
 // Luck XP per hour from lucky tasks ÷ (lucky chance × XP per hour trained): a lucky task's Luck XP is its doubled XP
 // (rules R.LUCK_TASK_XP_MULT) over about a normal task's time.
-const LUCKY_LUCK = 2;
+const LUCKY_LUCK = R.LUCK_TASK_XP_MULT;
 export const luckChance = (lever, luckLevel = 1) => Math.min(LUCK.max, LUCK.base + LUCK.perLever * lever + LUCK.perLevel * luckLevel + (luckLevel >= 99 ? 0.0001 : 0));
 
 /**
