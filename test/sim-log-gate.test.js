@@ -82,13 +82,19 @@ test('the finish waits for a priced entry: the split serves it next to the goal 
   const goals = { brew: X(30) };
   const T = simulate(m, p, empty, { ...ctx0, goals }).finishHours; // skills only (the log not required)
   assert.ok(T > 0);
-  const r = simulate(m, p, empty, { ...ctx0, goals, log: true });
+  // (replanAlways: a new split at every level keeps the two landing together; Task S1 d's default is below)
+  const r = simulate(m, p, empty, { ...ctx0, goals, log: true }, { replanAlways: true });
   // the unpriced sections still block (ruling J): everything priced is done at partialFinishHours
   assert.equal(r.finishHours, null);
   assert.equal(autoStarts(r).length, 0);
   // Brew and Fish feed separate requirements, so the split's finish is the sum of the two: T + the level-by-level
   // hours for ln 2 × 10M Fish XP; both requirements bind, so the goal and the pet land together
   const want = T + hoursFor(p, 'fish', LN2 * 1e7);
+  // a split kept between structural events (Task S1 d) drifts off "together" as the two skills' rates grow apart, and
+  // loses nothing by it here: the first to land frees its time for the other, and the finish is the same sum
+  const kept = simulate(m, p, empty, { ...ctx0, goals, log: true });
+  assert.ok(rel(kept.partialFinishHours, want) < 1e-9, kept.partialFinishHours + ' vs ' + want);
+  assert.ok(kept.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'brew').t <= want * (1 + 1e-9));
   assert.ok(rel(r.partialFinishHours, want) < 1e-9, r.partialFinishHours + ' vs ' + want);
   assert.ok(rel(ownAt(r, 'pet:fish'), want) < 1e-9);
   const goal = r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'brew');

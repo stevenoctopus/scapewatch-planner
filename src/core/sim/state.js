@@ -51,14 +51,18 @@ export function initState(p, m) {
   };
 }
 
-/** A copy of `p` with the state's skills, gold and everything owned at >= 0.5 written back. */
-export function toPlayer(st, p) {
-  const skills = {}, capes = {}, pets = {}, unlocks = {}, collections = {};
+/**
+ * A copy of `p` with the state's skills, gold and everything owned at >= 0.5 written back.
+ * `shareOwned` (rates.js, Task S1): when the state counts its ownership changes (st.ownRev, simulate.js), the pets,
+ * unlocks and collections are built once per count and the same objects are given to every player made at it; they
+ * are read-only. (The count moves in simulate's settle, so this is only for callers that run between settles, as
+ * the rates do.)
+ */
+const ownedMemo = new WeakMap();
+export function toPlayer(st, p, shareOwned) {
+  const skills = {}, capes = {};
   for (const [s, v] of Object.entries(p.skills || {})) skills[s] = { ...v };
   for (const [s, v] of Object.entries(p.capes || {})) capes[s] = v && typeof v === 'object' ? { ...v } : v;
-  for (const [s, v] of Object.entries(p.pets || {})) pets[s] = { ...v };
-  for (const [b, v] of Object.entries(p.unlocks || {})) unlocks[b] = { ...v };
-  for (const [src, v] of Object.entries(p.collections || {})) collections[src] = { ...v };
 
   for (const [s, v] of Object.entries(st.skills)) {
     skills[s] = { ...(skills[s] || {}), xp: v.xp, level: st.xpTable ? skillLevel(s, v.xp, st.xpTable) : v.level };
@@ -68,6 +72,20 @@ export function toPlayer(st, p) {
     const trimmedCape = !!old.trimmedCape || v.xp >= trim;
     if (skillCape || trimmedCape || capes[s]) capes[s] = { ...old, skillCape, trimmedCape };
   }
+
+  let o = null;
+  if (shareOwned && st.ownRev !== undefined) {
+    const e = ownedMemo.get(st);
+    if (e && e.rev === st.ownRev && e.p === p) o = e.o;
+    else ownedMemo.set(st, { rev: st.ownRev, p, o: o = ownedOf(st, p) });
+  } else o = ownedOf(st, p);
+  return { ...p, skills, capes, pets: o.pets, unlocks: o.unlocks, collections: o.collections, gold: st.gold, collectionsCount: st.logCount, collectionsTotal: st.logTotal };
+}
+function ownedOf(st, p) {
+  const pets = {}, unlocks = {}, collections = {};
+  for (const [s, v] of Object.entries(p.pets || {})) pets[s] = { ...v };
+  for (const [b, v] of Object.entries(p.unlocks || {})) unlocks[b] = { ...v };
+  for (const [src, v] of Object.entries(p.collections || {})) collections[src] = { ...v };
 
   for (const [key, prob] of Object.entries(st.own)) {
     if (!(prob >= 0.5)) continue;
@@ -84,5 +102,5 @@ export function toPlayer(st, p) {
   }
   for (const v of Object.values(pets)) { if (v.normal === undefined) v.normal = 0; if (v.shiny === undefined) v.shiny = 0; }
 
-  return { ...p, skills, capes, pets, unlocks, collections, gold: st.gold, collectionsCount: st.logCount, collectionsTotal: st.logTotal };
+  return { pets, unlocks, collections };
 }

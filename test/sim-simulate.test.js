@@ -570,7 +570,8 @@ test('skills reaching a threshold together all level at that moment', () => {
   let tried = 0;
   for (let k = 0; k < 40; k++) {
     const p = player({ brew: { xp: X(20) + 37 * k }, fish: { xp: X(22) + 101 * k } });
-    const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(40), fish: X(40) } });
+    // (a new split at every level, so the two goals land together: Task S1 d's kept splits drift apart)
+    const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(40), fish: X(40) } }, { replanAlways: true });
     const goalsAt = r.timeline.filter(e => e.kind === 'goal').map(e => e.t);
     if (goalsAt.length !== 2 || goalsAt[0] !== goalsAt[1]) continue; // the split finishes both together
     tried++;

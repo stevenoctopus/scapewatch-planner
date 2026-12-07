@@ -194,6 +194,9 @@ export const logRequiredOf = ctx => (ctx.log != null ? !!ctx.log : !ctx.goals);
 /** Does simulate donate gold (and allow `train alms`)? When Alms is a goal or the log is required (Task 7d). */
 export const donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(ctx);
 
+/** Counters for benchmarks (never read by the simulator): splits chosen (plans) and splits kept at a level (kept). */
+export const simulateStats = { plans: 0, kept: 0 };
+
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
   // opts.allocate (tests only): stands in for allocate.js's allocate (the presolve's oracle test wraps it)
@@ -270,7 +273,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let detourIdx = 0, farm = null, train = null;
 
   const ownedPrefix = pre => Object.keys(st.own).some(k => k.startsWith(pre) && st.own[k] >= 0.5);
-  const dailyItems = () => ({ stamp: ownedPrefix('luckyStamps:'), seal: ownedPrefix('bountySeals:'), writ: ownedPrefix('mastersWrits:') });
+  // (ownership moves only in settle, which counts it: st.ownRev)
+  let itemsAt = -1, itemsNow = null;
+  const dailyItems = () => {
+    if (itemsAt !== st.ownRev) { itemsAt = st.ownRev; itemsNow = { stamp: ownedPrefix('luckyStamps:'), seal: ownedPrefix('bountySeals:'), writ: ownedPrefix('mastersWrits:') }; }
+    return itemsNow;
+  };
 
   // --- XP and log entries ---
   // Every XP gain rolls the pets and lucky tools of its skill and of all skills (Ruling X: ruling K's "XP lumps don't
@@ -305,7 +313,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     st.logCount++;
     const luckXp = hasLuck ? gainLump('luck', collectionLuckXp(st.skills.luck.level)) : 0;
     push(kind, { key, logCount: st.logCount, luckXp });
-    dirty = true;
+    dirty = hard = true;
   }
   // levels, capes, Alms Path rewards, max capes, goals; repeats while Luck XP from new entries moves things on
   function settle() {
@@ -319,7 +327,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           dirty = true;
           if (s === 'alms' && v.level % 5 === 0 && !almsClaimed.has('lv' + v.level)) { almsClaimed.add('lv' + v.level); info(NOTE_ALMS_PATH); logEntry('own', 'log:alms_rewards:lv' + v.level); again = true; }
         }
-        if (!capped.has(s) && v.xp >= XP_CAP * (1 - 1e-12)) { v.xp = XP_CAP; capped.add(s); push('cap', { skill: s }); dirty = true; }
+        if (!capped.has(s) && v.xp >= XP_CAP * (1 - 1e-12)) { v.xp = XP_CAP; capped.add(s); push('cap', { skill: s }); dirty = hard = true; }
         const c = capes[s];
         if (!c.skill && v.xp >= SKILL_CAPE_XP) { c.skill = true; logEntry('cape', s + ':skillCape'); again = true; }
         if (!c.trim && v.xp >= (EXT.has(s) ? TRIM_EXT_XP : TRIM_XP)) { c.trim = true; logEntry('cape', s + ':trimmedCape'); again = true; }
@@ -358,7 +366,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       goalDone.add(s);
       push('goal', { skill: s });
     }
-    if (train && trainDone(train)) { endTrain(); dirty = true; }
+    if (train && trainDone(train)) { endTrain(); dirty = hard = true; }
   }
   function trainDone(tr) {
     const v = st.skills[tr.target];
@@ -371,7 +379,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const allMet = () => Object.keys(goals).every(s => goalDone.has(s));
 
   // --- rates and split ---
-  let dirty = true, tracks = null, active = null, shares = {}, drops = [];
+  let dirty = true, hard = true, tracks = null, active = null, shares = {}, drops = [];
   // warm bases by LP shape: '' without chest rows, else the queue classification's signature (queueSolve)
   const bases = new Map();
   let chestRate = {}; // treasure chests of tier t opened per hour under the split (the queue's at it; Task 7h)
@@ -425,16 +433,27 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const rates = () => applyCaps(trackRates(st, p, m, rctx));
   // tr plus the fight track of the monsters that drop `keys` (monster rares; Ruling Z), capped as the rest
   // (one fightTracks call: the state's cache-key pieces are worked out once for all of them)
+  let fightIds = null; // the monsters of the last `keys` (gateLeft's array is one object per owned set)
   function withFights(tr, keys) {
-    const ids = [];
-    for (const k of keys) {
-      const id = rareMonster.get(k);
-      if (id && !tr['fight:' + id] && !ids.includes(id)) ids.push(id);
+    let ids;
+    if (fightIds && fightIds.keys === keys) ids = fightIds.ids;
+    else {
+      const seen = new Set();
+      ids = [];
+      for (const k of keys) {
+        const id = rareMonster.get(k);
+        if (id && !seen.has(id)) { seen.add(id); ids.push(id); }
+      }
+      fightIds = { keys, ids };
     }
     if (!ids.length) return tr;
-    const out = { ...tr }, ft = fightTracks(st, p, m, rctx, ids);
-    for (const id of ids) out['fight:' + id] = applyCaps({ t: ft[id] }).t;
-    return out;
+    let out = null, ft = null;
+    for (const id of ids) {
+      if (tr['fight:' + id]) continue;
+      if (!out) { out = { ...tr }; ft = fightTracks(st, p, m, rctx, ids); }
+      out['fight:' + id] = capped.size ? applyCaps({ t: ft[id] }).t : ft[id];
+    }
+    return out || tr;
   }
 
   // dropRates with all of the time on track `id` of `tr` (what logNeeds, farmTrack and autoPick weigh), at almsPerGold
@@ -464,7 +483,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // the gated entries still missing
-  const gateLeft = () => (gate.length ? gate.filter(k => !got.has(k)) : gate);
+  let leftAt = -1, leftNow = null;
+  const gateLeft = () => {
+    if (!gate.length) return gate;
+    if (leftAt !== st.ownRev) { leftAt = st.ownRev; leftNow = gate.filter(k => !got.has(k)); }
+    return leftNow;
+  };
   // The split's log requirements (Ruling AA) for the entries `left` over the tracks `act`: { need: { key: Λ still
   // needed }, rates: { trackId: { key: Λ per hour on it full time } }, covered: Set of the entries they serve }, or
   // null when no candidate track drops any. Each track's rates are dropRates with all its time on it (linear in its
@@ -955,21 +979,62 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const fed = t => { if (!t.src || !t.src.uses) return true; for (const pl in t.src.uses) if (!(st.stock[pl] > 0)) return false; return true; };
 
   // pre: the tracks at this state, when the caller has them already (autoPick, the same step)
-  function plan(pre) {
+  // The structure the split was chosen for (Task S1 d): the known tracks and what each one is (a combat track's
+  // monster, a Delve's dungeon; a skill's tier is in its id), so a tier, a Slay gate or a safe fight opening, or the
+  // best monster of a style changing, is a new key.
+  // Also each skill's tier with the most XP per hour (per variant: real input, Scrap): a level moves the tiers'
+  // success chances, and a split kept on a tier another has overtaken would be a worse plan than the one it was.
+  function structKey(act) {
+    let k = '', top = null;
+    for (const id in act) {
+      const t = act[id];
+      if (!t.known) continue;
+      const src = t.src;
+      k += id + (src ? '=' + (src.taskId || src.raidId || '') : '') + ';';
+      if (src && src.kind === 'skill') {
+        const g = src.skill + (src.uses ? ':in' : ''), x = t.xp[src.skill] || 0, e = (top || (top = {}))[g];
+        if (!e || x > e.x) top[g] = { x, id };
+      }
+    }
+    if (top) for (const g in top) k += g + '>' + top[g].id + ';';
+    return k;
+  }
+  // the queue's classification at a split: the tiers made, and which of them are full (scrolls.scrollQueue)
+  const queueSig = (spec, q) => (spec ? spec.tiers.join(',') + '|' + spec.tiers.map(t => (q.full[t] ? 'F' : 'L')).join('') + (spec.trips ? '|trips' : '') : '');
+  // a kept split must not draw on an empty pool: the LP held every pool at ≥ 0 for the rates it saw, and a level can
+  // speed a processing track past what feeds it. (A pool with stock is drawn down to its stock-out event, as ever.)
+  function poolsHold(act, sh) {
+    let net = null, use = null;
+    for (const id in sh) {
+      const sv = sh[id], t = act[id];
+      if (!(sv > 0) || !t || !t.known || !t.src) continue;
+      if (t.src.makes) for (const pl in t.src.makes) (net || (net = {}))[pl] = (net[pl] || 0) + sv * t.src.makes[pl];
+      if (t.src.uses) for (const pl in t.src.uses) { (net || (net = {}))[pl] = (net[pl] || 0) - sv * t.src.uses[pl]; (use || (use = {}))[pl] = (use[pl] || 0) + sv * t.src.uses[pl]; }
+    }
+    if (use) for (const pl in use) if (net[pl] < -1e-9 * use[pl] && !(st.stock[pl] > 0)) return false;
+    return true;
+  }
+  let planKey = null, planGoals = -1, planQueue = '';
+  // plan(pre): choose the split for the state now (pre: the rates, when the caller has them). plan(null, true) (Task
+  // S1 d): the event was a level and nothing else, so the split is kept when the structure it was chosen for stands
+  // (the same tracks, goals, queue classification, pools fed); every rate under it is recomputed at the new levels.
+  function plan(pre, keep) {
     tracks = pre || rates();
     for (const t of Object.values(tracks)) if (!t.known && String(t.missing).startsWith('unmodelled:')) info(t.missing);
     if (donating) almsBonus = xpBonusAt(st, p, m, 'alms');
-    items = dailyItems();
-    infeasible.clear();
     // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
     active = withFights(tracks, farm ? [...left, farm.target] : left);
-    splitKeys = EMPTY;
+    const key = structKey(active), spec = chestSpec(active);
+    keep = !!keep && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
+      && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
+    simulateStats[keep ? 'kept' : 'plans']++;
+    if (!keep) { items = dailyItems(); infeasible.clear(); splitKeys = EMPTY; }
     chestRate = {};
     let planned = null, converged = null, lpFinish = null;
-    const spec = chestSpec(active);
-    if (farm) {
+    if (keep) shares = lastShares;
+    else if (farm) {
       // levels can move the best fight or activity: farm on whichever track drops the target now
       const ft = farmTrack(active, farm.target);
       if (!ft) { block('farm ' + farm.target + ': no known track drops it any more'); farmEntry({ end: true }); farm = null; return plan(tracks); }
@@ -1028,10 +1093,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     lastShares = shares;
     // the chests this split makes: the queue's at it (Task 7h), whatever made the split (the LP, a farm or a train)
+    let queueNow = null;
     if (spec) {
       const { q } = queueAt(spec, shares);
+      queueNow = q;
       for (const t of TIERS) if (q.c[t] > 0) chestRate[t] = q.c[t];
     }
+    if (!keep) { planKey = key; planGoals = goalDone.size; planQueue = queueSig(spec, queueNow); }
     xpRate = {}; goldRate = 0; matRate = {}; matUse = {};
     let usesRaw = false, usesBrew = false, failDefault = false;
     const recipes = ctx.measured && ctx.measured.recipes;
@@ -1059,7 +1127,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // chests opened pay Discover XP (scrolls.chestCompletionXP), while Discover is under the cap
     if (st.skills.discover && !capped.has('discover')) for (const t in chestRate) xpRate.discover = (xpRate.discover || 0) + chestRate[t] * chestCompletionXP(+t);
     if (opts.onSplit) opts.onSplit(st.t, shares, Object.fromEntries(Object.entries(chestRate).map(([t, v]) => [chestCol(+t), v])),
-      { planned, converged, queue: spec ? { tracks: active, B: spec.B, r: spec.r, tau: spec.tau } : null, finish: lpFinish });
+      { planned, converged, queue: spec ? { tracks: active, B: spec.B, r: spec.r, tau: spec.tau } : null, finish: lpFinish, tracks: active, ...(keep ? { kept: true } : {}) });
     almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
     if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
     // donated gold is Alms XP, and rolls as any (Ruling X)
@@ -1067,7 +1135,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);
-    dirty = false;
+    dirty = hard = false;
     return true;
   }
 
@@ -1235,11 +1303,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     while (phaseIdx < phases.length && phases[phaseIdx].at <= st.t + EPS) {
       rctx = phases[phaseIdx].ctx;
       push('levers', { levers: phases[phaseIdx].levers });
-      phaseIdx++; dirty = true;
+      phaseIdx++; dirty = hard = true;
     }
     while (detourIdx < detours.length && detours[detourIdx].at <= st.t + EPS) {
       const d = detours[detourIdx++];
-      dirty = true;
+      dirty = hard = true;
       if (d.kind === 'quest') { block('quest ' + d.target + ': quest time not in the game data'); push('detour', { id: d.id, kind: 'quest', target: d.target, skipped: true }); continue; }
       if (d.kind === 'train') { startTrain(d); continue; }
       if (d.kind !== 'farm') { block('detour ' + d.id + ': unknown kind ' + d.kind); continue; }
@@ -1259,7 +1327,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       let best = null;
       for (const id of Object.keys(tr).sort()) if (tr[id].known && fed(tr[id]) && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
       const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
-      if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = true; }
+      if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = hard = true; }
       else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
     }
     if (it.seal) info('unmodelled: bounty seal');
@@ -1335,7 +1403,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the skill goals are met: done once every gated log entry is owned
     const done = allMet(), left = done ? gateLeft() : null;
     if (done && !left.length) { finishHours = reached = st.t; break; }
-    if (dirty && !plan()) break;
+    if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
     if (done) {
       // the split serves the entries a candidate track drops (Ruling AA); when it serves none of those left, the
       // backstop auto-farm takes the next one (a policy detour still running goes on first; the backstop picks again
@@ -1445,7 +1513,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       st.stock[pl] = hit.stock === pl && !overdrawn ? 0 : value;
       if (overdrawn) block(overdrawText(pl));
     }
-    if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = true; }
+    if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     for (const d of drops) {
       if (d.instant) {
         // certain once the track has time (dt is 0 while one is pending): owned now

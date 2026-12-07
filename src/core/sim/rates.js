@@ -580,7 +580,7 @@ export function xpBonusAt(st, p, m, skill) {
   const own = s => (per[s] === undefined ? '' : per[s]);
   const key = 'xpParts|' + skill + '|' + perk + '|' + cape[skill] + '|' + own(skill) + '|' + own('allSkills') + '|' + shared;
   let v = cache.get(key);
-  if (v === undefined) cache.set(key, v = m.skilling.xpBonusParts(toPlayer(st, p), skill));
+  if (v === undefined) cache.set(key, v = m.skilling.xpBonusParts(toPlayer(st, p, true), skill));
   return m.skilling.xpBonusFrom(v, st.logTotal > 0 ? Math.max(0, Math.min(1, (st.logCount || 0) / st.logTotal)) : 0);
 }
 
@@ -773,7 +773,7 @@ export function fightTracks(st, p, m, ctx, taskIds, opts) {
   const get = (key, make) => { let v = cache.get(key); if (v === undefined) cache.set(key, v = make()); return v; };
   const slot = slotOf(cache);
   let pp = null;
-  const player = () => pp || (pp = toPlayer(st, p));
+  const player = () => pp || (pp = toPlayer(st, p, true));
   const parts = stateParts(st, p, m, idsOf(cache));
   const board = fightBoard(m, p, st, get, parts, player), luckOf = slayLuck(m, get, parts, player);
   const slay = parts.lv.slay || 1;
@@ -794,7 +794,7 @@ export function fightTracks(st, p, m, ctx, taskIds, opts) {
  */
 export function trackRates(st, p, m, ctx = {}, opts) {
   let pp = null;
-  const player = () => pp || (pp = toPlayer(st, p));
+  const player = () => pp || (pp = toPlayer(st, p, true));
   const tracks = {}, notes = [];
   if (opts && opts.nocache) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
