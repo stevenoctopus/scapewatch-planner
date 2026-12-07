@@ -295,10 +295,10 @@
 // finish of everything else, the skill goals and the gated entries that could be farmed (null when anything else
 // blocks too).
 
-import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
+import { initState, toPlayer, totalLevel } from './state.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
-import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus } from './taskQueue.js';
+import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote } from './firsts.js';
@@ -352,6 +352,7 @@ export const simulateStats = { plans: 0, kept: 0, carried: 0 };
 // The task queue's row policies (taskQueue.rowPolicies: both lanes, up to 12 skilling and 6 slay rerolls a row), and
 // what the simulator takes as given about the queue beyond taskQueue.js's own notes.
 const QUEUE_POLICIES = rowPolicies({ maxS: 12, maxC: 6 });
+const QUEUE_POLICIES_FOURTH = rowPolicies({ maxS: 12, maxC: 6, fourth: QUEUE.FOURTH_OPTION_CHANCE });
 export const QUEST_DRAW_NOTE = 'unmodelled: Quests draws (a task at a quest visit node) run no track: they are spill rows, and the Quests share is in the draw while any quest is left';
 export const COMBAT_CHOICE_NOTE = 'unmodelled: a rolled mob is fought only as its own fight track (best kills per hour) or as a combat family track whose best mob it is; other loadout and toggle choices per mob are not offered';
 const p0Credits = p => (p && typeof p.rerollCredits === 'number' ? p.rerollCredits : 0);
@@ -897,14 +898,25 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const encs = new Map((m.encounters || []).map(e => [e.taskId, e]));
     const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W, canFight: id => { const e = encs.get(id); return !!e && (e.slayRequired || 0) <= slay; } });
     const typeOf = {}, rowsPerHour = {}, combat = new Set();
+    // the daily tools, once their quest unlocks are owned (taskQueue dailyCols): the Master's Writ writes any skilling
+    // task at quantity lever LEVER_MAX (WRIT_NOTE), r = its size ÷ the track's own task size; the Bounty Seal doubles one
+    const hasWrit = owns('mastersWrits:masters_writ'), seal = owns('bountySeals:bounty_seal');
+    const tot = totalLevel(st, p), ratio = {};
     for (const id in tracks) {
       const src = tracks[id] && tracks[id].known && tracks[id].src;
       if (!src) continue;
-      if (src.kind === 'skill' && src.activityId && src.tasksPerHour > 0) { typeOf[id] = 'act:' + src.skill + ':' + src.activityId; rowsPerHour[id] = src.tasksPerHour; }
+      if (src.kind === 'skill' && src.activityId && src.tasksPerHour > 0) {
+        typeOf[id] = 'act:' + src.skill + ':' + src.activityId; rowsPerHour[id] = src.tasksPerHour;
+        if (hasWrit && src.taskSize > 0) {
+          const big = gameTaskSize(src.skill, src.activityId, tot, { activities: { [src.skill]: { [src.activityId]: { quantity: QUEUE.LEVER_MAX } } } });
+          if (big > 0) ratio[id] = big / src.taskSize;
+        }
+      }
       else if (src.kind === 'fight' && src.taskId && src.slayTasksPerHour > 0) { typeOf[id] = 'mob:' + src.taskId; rowsPerHour[id] = src.slayTasksPerHour; combat.add(id); }
     }
     return {
-      typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: QUEUE_POLICIES, cutPool,
+      typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
+      writ: hasWrit ? { ratio } : null, seal,
       creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
     };
   }
@@ -927,7 +939,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (r && r.taskQueue) {
       let earned = 0;
       for (const id in r.shares) if (spec.typeOf[id] && !spec.combat.has(id)) earned += r.shares[id] * spec.rowsPerHour[id];
-      r.taskQueue.creditsEarnedPerHour = earned;
+      r.taskQueue.creditsEarnedPerHour = earned - (r.taskQueue.dailyCredits || 0);
       r.taskQueue.finish = r.finish; r.taskQueue.stock = spec.creditStock;
       for (const n of r.taskQueue.unknown) info(n);
       info(QUEST_DRAW_NOTE); info(COMBAT_CHOICE_NOTE);

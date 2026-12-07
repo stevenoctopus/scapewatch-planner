@@ -24,6 +24,9 @@ appear in the run's `unknown` notes.
 | Reorder | rows can be reordered freely | `task_queue_reorder` |
 | Surveyor's Mark | the NEW TASKS bar (rows below it are held; the bar's lowest row is 2) | client |
 | Fourth option | each new row has a 20% chance of a 4th option | `FOURTH_OPTION_CHANCE` |
+| Master's Writ | once a day, swap a queued task for any skilling task you pick ("any activity you have the level for, at any place you have discovered"), at the quantity lever you pick (up to `LEVER_MAX` 5) | client `DAILY_TOOLS`, writ panel, changelog |
+| Bounty Seal | once a day, double a queued task: "twice the quantity: 2x XP and 2x rewards" (slay: "twice the kills") | client `_toolEffect`, changelog |
+| Daily tools | one of each per 24 h (new at 00:00 UTC); one daily tool per task | `LUCKY_STAMP_DAY_MS`, "One daily tool per task." |
 | Task size | base = 60 / 40 / 40 (gather / process / slay) + floor(total level / 100) × 6 / 6 / 3; adjusted = max(10, base + 10 × quantity lever); rolled in [round(b/2), round(1.5b)] | `DEFAULT_*_QUANTITY`, `QUANTITY_BONUS_*`, `QUANTITY_MILESTONE_INTERVAL`; all 30 options in the export fit |
 
 ## Draw odds (client display formula, **unproven** on the server)
@@ -50,6 +53,15 @@ skilling types are sorted by x/p and combat types by x/q. `mostViolated` does th
 
 The LP split (`allocateQueued`) adds the policies as columns (rows per hour, credits used) and adds cuts from
 `mostViolated` until the mix is reachable. Rows that only offer tasks no track runs are **spill**: they take no time.
+The daily tools are columns too. Per track i, u_i writs and v_i seals per hour (each tool at most one per 24 h of
+play). The queue's own rows then only have to give n_i = ρ_i h_i − r_i u_i − v_i task-equivalents, where r_i is the
+written task's size (lever 5) over the track's own task size. A writ row replaces a row before it is rolled again, so it
+is not a queue row. A seal row is one, so v_i ≤ n_i (added as a row only where the split breaks it). A written or sealed
+skilling task pays 1 credit for its r_i or 2 task-equivalents, so the credit pool loses (r_i − 1) and 1 per use.
+
+With the Fourth Option, each policy's coverage is 0.8 f_{A,B} + 0.2 f_{A',B'} (one more draw of the lane's kind). That is
+still a positive sum of terms of the same form, so the separation stays exact (the brute-force test covers it).
+
 Credits are a pool. The whole-game LP gets the stock; farm-pricing and chain LPs get none, so they can't spend it
 twice.
 
@@ -58,7 +70,11 @@ twice.
 - Server odds, and whether a row's draws are independent (`QUEUE_ROLL_MAX_RETRIES` 20 suggests duplicates are rerolled).
 - Adaptive rerolling: the model uses a fixed reroll count per row. Adaptive play would spend fewer credits, so the
   model is a sound inner bound.
-- The fourth option's kind is not in the client, so the 20% row is ignored.
+- The fourth option's kind is not in the client. Steven's assumption (7 Dec 2026) is used: one more draw of the lane's
+  own kind (3 skilling + 1 combat on the skills lane, 3 combat + 1 skilling on the slay lane), and a reroll still
+  rolls 2 new options.
+- The writ is written at lever 5. A sealed or written task counts as one task for per-task rolls and bank trips at
+  the track's own size.
 - Task size is taken as uniform over its range (mean = adjusted base).
 - The queue order does not feed walking yet (walking.js assumes the previous task was of the same track).
 - Lucky options are not picked on purpose (rates carry the average lucky chance).
@@ -68,5 +84,8 @@ twice.
 
 - **Auditor's Docket** (+1 row) and **Surveyor's Mark** (insert bar): under "always present" with free reorder,
   rows are never the bottleneck, so both are worth about 0 in time.
-- **Fourth Option**: can't be valued until its kind is known.
+- **Master's Writ**, **Bounty Seal** and **Fourth Option** are in the model once owned (`mastersWrits:masters_writ`,
+  `bountySeals:bounty_seal`, `fourthOptions:fourth_option`). They save queue rows on the scarcest tasks, so their value
+  in hours is whatever the split gains with them. On the real account the LP spends both daily tools on the rarest
+  Bard tier.
 - **Barter charms** belong to the Barter panel, not the queue.

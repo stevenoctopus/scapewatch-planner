@@ -68,6 +68,8 @@ export const QUEUE = {
   QUANTITY_BONUS_PROCESS: 6,
   QUANTITY_BONUS_SLAY: 3,
   CHAOS_LEVER_MULT: 2,
+  LEVER_MAX: 5, // the Master's Writ's quantity lever picker opens at LEVER_MAX (client writ panel _qty)
+  DAILY_TOOL_HOURS: 24, // LUCKY_STAMP_DAY_MS 864e5; the seal and writ come back at 00:00 UTC
   QUESTING_SEXTANT_BONUS_PER: 0.025,
   TELESCOPE_QUEST_BONUS_PER: 0.01,
   LANES: { skills: { skill: 2, combat: 1 }, slay: { skill: 1, combat: 2 } },
@@ -77,9 +79,15 @@ export const QUEUE_ODDS_NOTE = 'unmodelled: task queue odds are the client displ
 export const QUEST_BONUS_NOTE = 'unmodelled: Questing Sextant / telescope Quest bonus added to the Quests share as the client shows it (server rule unknown)';
 export const DRAWS_NOTE = 'unmodelled: the draws in a row are taken as independent (the server may re-roll duplicates: QUEUE_ROLL_MAX_RETRIES 20)';
 export const ADAPTIVE_NOTE = 'unmodelled: rerolls are a fixed count per row (adaptive rerolling would use fewer credits)';
-export const FOURTH_NOTE = 'unmodelled: the Fourth Option row is ignored (which kind of task the fourth one is is not in the client)';
+export const FOURTH_NOTE = "unmodelled: a Fourth Option row (chance 0.2 per row once owned) is taken to add one draw of the lane's own kind (Steven's assumption, 7 Dec 2026: 3 skilling + 1 combat on the skills lane, 3 combat + 1 skilling on the slay lane; the client doesn't show it), and a reroll still rolls 2 new options";
 export const QUANTITY_NOTE = 'unmodelled: task size uniform over its range (mean = adjusted base), server roll unknown';
 export const WALK_NOTE = 'unmodelled: the walk to a task starts from another task of the same track (walking.js), not from the task before it in the queue; the queue order is not chosen to shorten walks';
+// The daily tools (client DAILY_TOOLS, _toolEffect, changelog): one each per 24 h, and one daily tool per task.
+//  Master's Writ: swap a queued task for any skilling task you pick ("Any activity you have the level for, at any place
+//    you have discovered"), at the quantity lever you pick (LEVER_MIN or PROCESSING_LEVER_MIN to LEVER_MAX).
+//  Bounty Seal: "Twice the quantity: 2x XP and 2x rewards" (a slay task: "Twice the kills").
+export const WRIT_NOTE = "unmodelled: the Master's Writ task is written at quantity lever 5 (the most work per writ; a smaller lever would cost fewer credits per hour, worth well under a credit a day)";
+export const DAILY_TASK_NOTE = 'unmodelled: a sealed or written task counts as one task for per-task rolls and bank trips at the track\'s own size (its work is counted as task-equivalents)';
 export const LUCKY_PICK_NOTE = 'unmodelled: lucky options are not picked on purpose (rates carry the average lucky chance)';
 
 const W = p => Math.pow(1.25, p);
@@ -172,7 +180,7 @@ export function combatDraw(spec) {
  * Row policies: { id, lane, rS, rC, A, B, cost } for roll lane × rerolls, rS ≤ maxS, rC ≤ maxC. Policies that see the
  * same draws for no less credits than another are dropped.
  */
-export function rowPolicies({ maxS = 12, maxC = 6, slayLane = true } = {}) {
+export function rowPolicies({ maxS = 12, maxC = 6, slayLane = true, fourth = 0 } = {}) {
   const out = [], seen = new Map();
   for (const lane of slayLane ? ['skills', 'slay'] : ['skills']) {
     const L = QUEUE.LANES[lane];
@@ -181,6 +189,8 @@ export function rowPolicies({ maxS = 12, maxC = 6, slayLane = true } = {}) {
       const k = A + ',' + B, prev = seen.get(k);
       if (prev && prev.cost <= cost) continue;
       const pol = { id: lane + ':s' + rS + ':c' + rC, lane, rS, rC, A, B, cost };
+      // Fourth Option (FOURTH_NOTE): with chance `fourth` the row has one more draw of the lane's own kind
+      if (fourth > 0) pol.fourth = { p: fourth, A: A + (lane === 'skills' ? 1 : 0), B: B + (lane === 'slay' ? 1 : 0) };
       if (prev) out.splice(out.indexOf(prev), 1, pol); else out.push(pol);
       seen.set(k, pol);
     }
@@ -189,7 +199,10 @@ export function rowPolicies({ maxS = 12, maxC = 6, slayLane = true } = {}) {
 }
 
 /** f_π(S) from S's skilling and combat mass. */
-export const coverage = (pol, PS, QS) => 1 - Math.pow(1 - PS, pol.A) * Math.pow(1 - QS, pol.B);
+// With the Fourth Option it is the mix (1 − p) f_{A,B} + p f_{A',B'}: still a positive sum of terms of this form, so
+// mostViolated's prefix-pair separation stays exact.
+const cov = (A, B, PS, QS) => 1 - Math.pow(1 - PS, A) * Math.pow(1 - QS, B);
+export const coverage = (pol, PS, QS) => pol.fourth ? (1 - pol.fourth.p) * cov(pol.A, pol.B, PS, QS) + pol.fourth.p * cov(pol.fourth.A, pol.fourth.B, PS, QS) : cov(pol.A, pol.B, PS, QS);
 
 /**
  * The most violated set for row shares x ({ typeId: share of rows }, Σ ≤ 1) under policy weights w ({ policyId: share
@@ -426,16 +439,63 @@ export function queueAux(tracks, spec, cuts) {
   // a spill element only when some draw lands on a type no track runs
   if (spec.untracked && spec.untracked.skill > 0) { cols['q:spillS'] = {}; rowCols['q:spillS'] = 1; }
   if (spec.untracked && spec.untracked.combat > 0) { cols['q:spillC'] = {}; rowCols['q:spillC'] = 1; }
+  // the daily tools (dailyCols): their columns' coefficients in n_i, the track's task-equivalents from queue rows
+  const daily = dailyCols(rowT, spec);
+  for (const [j, d] of Object.entries(daily.cols)) {
+    cols[j] = d.credits > 0 ? { uses: { 'q:credits': d.credits } } : {};
+    rowCols[j] = d.n;
+  }
   rows['q:rows'] = { tracks: { ...rowT }, cols: rowCols, eq: true };
   cuts.forEach((ct, k) => {
     const set = new Set(ct.S), tr = {}, cc = {};
     for (const [id, rho] of Object.entries(rowT)) if (set.has(spec.typeOf[id])) tr[id] = -rho;
     for (const pl of spec.policies) { const f = coverage(pl, ct.PS, ct.QS); if (f > 0) cc['q:pol:' + pl.id] = f; }
+    for (const [j, d] of Object.entries(daily.cols)) if (set.has(spec.typeOf[d.track])) cc[j] = -d.n;
     if (set.has(UNT_S)) cc['q:spillS'] = -1;
     if (set.has(UNT_C)) cc['q:spillC'] = -1;
     rows['q:cut' + k] = { tracks: tr, cols: cc };
   });
-  return { cols, pools, stock: { 'q:credits': Math.max(0, spec.creditStock || 0) }, rows, rowT };
+  // one writ and one seal per day of play: Σ u ≤ Σ h / 24
+  for (const [tool, list] of Object.entries(daily.byTool)) {
+    if (!list.length) continue;
+    const tr = {}, cc = {};
+    for (const id of ids) tr[id] = 1 / QUEUE.DAILY_TOOL_HOURS;
+    for (const j of list) cc[j] = -1;
+    rows['q:' + tool + 'Cap'] = { tracks: tr, cols: cc };
+  }
+  // a seal doubles a task the queue offered: v_i ≤ n_i (rows added lazily by allocateQueued, spec.bound)
+  for (const id of spec.bound || []) {
+    if (!rowT[id]) continue;
+    const cc = {};
+    for (const [j, d] of Object.entries(daily.cols)) if (d.track === id) cc[j] = d.n - (d.tool === 'seal' ? 1 : 0);
+    rows['q:n:' + id] = { tracks: { [id]: rowT[id] }, cols: cc };
+  }
+  return { cols, pools, stock: { 'q:credits': Math.max(0, spec.creditStock || 0) }, rows, rowT, daily };
+}
+
+// The daily tools' columns (spec.writ: { ratio: { trackId: writ task size ÷ the track's task size } } for the skilling
+// tracks a writ can write; spec.seal: true when the Bounty Seal is owned). Per row track i, u_i writs and v_i seals per
+// hour; the task-equivalents the queue's own rows must give are n_i = ρ_i h_i − r_i u_i − v_i (a writ row is not a
+// queue row: it replaces one before it is rolled again; a seal row is, and gives its pick twice). Credits: a written
+// skilling task is one task for r_i task-equivalents, a sealed one is one for two, so they use (r_i − 1) and 1 of the
+// credits the pool counts per task-equivalent.
+function dailyCols(rowT, spec) {
+  const cols = {}, byTool = { writ: [], seal: [] };
+  const ratio = spec.writ && spec.writ.ratio;
+  for (const id of Object.keys(rowT)) {
+    const skilling = !spec.combat.has(id), c = skilling ? QUEUE.CREDIT_PER_SKILL_TASK : QUEUE.CREDIT_PER_COMBAT_TASK;
+    if (ratio && skilling && ratio[id] > 0) {
+      const j = 'q:writ:' + id;
+      cols[j] = { track: id, tool: 'writ', n: -ratio[id], credits: Math.max(0, ratio[id] - 1) * c };
+      byTool.writ.push(j);
+    }
+    if (spec.seal) {
+      const j = 'q:seal:' + id;
+      cols[j] = { track: id, tool: 'seal', n: -1, credits: c };
+      byTool.seal.push(j);
+    }
+  }
+  return { cols, byTool };
 }
 
 /** Merge two allocate aux objects (cols, pools, stock, rows). */
@@ -460,6 +520,7 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
   const sig = drawSig(p, q);
   const pool = spec.cutPool ? (spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig)) : [];
   const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
+  spec.bound = new Set();
   let res = null, info = null;
   for (let k = 0; k <= maxCuts; k++) {
     const qa = queueAux(tracks, spec, cuts);
@@ -467,12 +528,26 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
     const prod = res.production || {};
     let rows = 0;
-    const x = {};
-    for (const [id, rho] of Object.entries(qa.rowT)) {
-      const s = res.shares[id] || 0;
-      if (!(s > 0)) continue;
+    const x = {}, nOf = {}, sealOf = {}, writ = {}, seal = {};
+    let dailyCredits = 0;
+    for (const [id, rho] of Object.entries(qa.rowT)) { const s = res.shares[id] || 0; if (s > 0) nOf[id] = s * rho; }
+    for (const [j, d] of Object.entries(qa.daily.cols)) {
+      const v = prod[j] || 0;
+      if (!(v > 0)) continue;
+      nOf[d.track] = (nOf[d.track] || 0) + d.n * v;
+      dailyCredits += d.credits * v;
+      if (d.tool === 'seal') { sealOf[d.track] = v; seal[d.track] = v; } else writ[d.track] = v;
+    }
+    // a seal needs a queue row of its track to double (v_i ≤ n_i): add the bound where the split breaks it
+    let bounded = false;
+    for (const id in sealOf) if (!spec.bound.has(id) && (nOf[id] || 0) - sealOf[id] < -tol) { spec.bound.add(id); bounded = true; }
+    for (const id in nOf) if (!spec.bound.has(id) && nOf[id] < -tol) { spec.bound.add(id); bounded = true; }
+    if (bounded) continue;
+    for (const id in nOf) {
+      const n = Math.max(0, nOf[id]);
+      if (!(n > 0)) continue;
       const t = spec.typeOf[id];
-      x[t] = (x[t] || 0) + s * rho; rows += s * rho;
+      x[t] = (x[t] || 0) + n; rows += n;
     }
     const sS = prod['q:spillS'] || 0, sC = prod['q:spillC'] || 0;
     if (sS > 0) x[UNT_S] = sS;
@@ -481,7 +556,7 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     let wsum = 0;
     const w = {};
     for (const pl of spec.policies) { const v = prod['q:pol:' + pl.id] || 0; if (v > 0) { w[pl.id] = v; wsum += v; } }
-    info = { cuts: cuts.length, rowsPerHour: rows, spill: { skill: sS, combat: sC }, rerollCreditsPerHour: spec.policies.reduce((s, pl) => s + (w[pl.id] || 0) * pl.cost, 0), w: {}, gap: 0, converged: false, unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE] };
+    info = { cuts: cuts.length, rowsPerHour: rows, spill: { skill: sS, combat: sC }, rerollCreditsPerHour: spec.policies.reduce((s, pl) => s + (w[pl.id] || 0) * pl.cost, 0), w: {}, gap: 0, converged: false, writ, seal, dailyCredits, unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE, ...(qa.daily.byTool.writ.length ? [WRIT_NOTE] : []), ...(Object.keys(qa.daily.cols).length ? [DAILY_TASK_NOTE] : [])] };
     if (!(rows > 0)) { info.converged = true; break; }
     for (const id in w) info.w[id] = w[id] / wsum;
     const xs = {};

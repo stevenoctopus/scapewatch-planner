@@ -208,3 +208,63 @@ test('allocateQueued: credits held let the split reroll harder; spill when no tr
   const r1 = allocateQueued(allocate, tracks, { xp: { x: 1000 } }, undefined, undefined, undefined, undefined, { ...base, creditStock: 1e6 });
   assert.ok(r1.taskQueue.spill.skill < r0.taskQueue.spill.skill);
 });
+
+// --- Fourth Option and the daily tools ---
+
+test('fourth option: θ from the polytope = brute force over the mixed menus (assumed: one more draw of the lane kind)', () => {
+  const p = { s1: 0.5, s2: 0.3, s3: 0.2 }, q = { c1: 0.6, c2: 0.4 };
+  const pols = rowPolicies({ maxS: 0, maxC: 0, fourth: 0.2 });
+  const sk = pols.find(pl => pl.id === 'skills:s0:c0'), sl = pols.find(pl => pl.id === 'slay:s0:c0');
+  assert.deepEqual([sk.fourth.A, sk.fourth.B, sl.fourth.A, sl.fourth.B], [3, 1, 1, 3]);
+  // brute force: menus of the 3-option row with prob 0.8, of the 4-option row with 0.2
+  const mixTheta = (x, A, B, A4, B4) => {
+    const ms = [...menus(p, q, A, B).map(m => ({ ...m, pr: 0.8 * m.pr })), ...menus(p, q, A4, B4).map(m => ({ ...m, pr: 0.2 * m.pr }))];
+    const keys = Object.keys(x), vars = [];
+    ms.forEach((m, i) => { for (const k of new Set(m.items)) if (keys.includes(k)) vars.push({ i, k }); });
+    const n = vars.length + 1, rows = [];
+    for (const k of keys) rows.push({ a: [...vars.map(v => (v.k === k ? 1 : 0)), -x[k]], b: 0 });
+    ms.forEach((m, i) => rows.push({ a: [...vars.map(v => (v.i === i ? -1 : 0)), 0], b: -m.pr }));
+    rows.push({ a: [...new Array(vars.length).fill(0), -1], b: -1 });
+    const c = new Array(n).fill(0); c[n - 1] = -1;
+    return solveLP(c, rows).v[n - 1];
+  };
+  for (const x of [{ s1: 0.2, s2: 0.5, c2: 0.3 }, { s3: 0.7, c2: 0.3 }, { s1: 0.1, s2: 0.1, s3: 0.1, c1: 0.35, c2: 0.35 }]) {
+    close(bestMix(x, p, q, [sk]).theta, mixTheta(x, 2, 1, 3, 1), 1e-7);
+    close(bestMix(x, p, q, [sl]).theta, mixTheta(x, 1, 2, 1, 3), 1e-7);
+  }
+});
+
+// A rare track A (type a, 1% of skilling draws, no rerolls) and a filler B: every row that doesn't offer a runs B.
+// Without daily tools: n_A = f·W rows with f = 1 − 0.99², so T = h_A + (n_A/f − n_A)/ρ_B.
+const dailySetup = (rhoA, rhoB, xpA) => ({
+  tracks: { A: trk({ x: xpA }), B: trk({ y: 1 }) },
+  spec: { typeOf: { A: 'a', B: 'b' }, rowsPerHour: { A: rhoA, B: rhoB }, p: { a: 0.01, b: 0.99 }, q: {}, combat: new Set(), policies: rowPolicies({ maxS: 0, maxC: 0, slayLane: false }), creditStock: 0, thanksPerHour: 0 },
+});
+const F1 = 1 - 0.99 ** 2;
+
+test("master's writ: one written task a day, r task-equivalents each, saves the rows the queue would need", () => {
+  const { tracks, spec } = dailySetup(10, 10, 100);
+  const need = { xp: { x: 1000 } }; // h_A = 10, ρ_A h_A = 100 task-equivalents
+  const k = (1 / F1 - 1) / 10;
+  const r0 = allocateQueued(allocate, tracks, need, undefined, undefined, undefined, undefined, spec);
+  close(r0.finish, 10 + 100 * k, 1e-6);
+  // writ at r = 2: n_A = 100 − 2T/24 rows, T = 10 + k n_A
+  const r1 = allocateQueued(allocate, tracks, need, undefined, undefined, undefined, undefined, { ...spec, writ: { ratio: { A: 2 } } });
+  close(r1.finish, (10 + 100 * k) / (1 + 2 * k / 24), 1e-6);
+  close(r1.taskQueue.writ.A, r1.finish / 24 / r1.finish, 1e-6); // per hour of the split: one a day
+  close(r1.taskQueue.dailyCredits, r1.taskQueue.writ.A * 1, 1e-9); // 2 equivalents for 1 task: 1 credit fewer each
+});
+
+test('bounty seal: one doubled task a day, only on a task the queue offered (v ≤ n)', () => {
+  const { tracks, spec } = dailySetup(10, 10, 100);
+  const need = { xp: { x: 1000 } };
+  const k = (1 / F1 - 1) / 10;
+  const r1 = allocateQueued(allocate, tracks, need, undefined, undefined, undefined, undefined, { ...spec, seal: true });
+  close(r1.finish, (10 + 100 * k) / (1 + k / 24), 1e-6);
+  // a small need: the day's seal is more than the rows of A, so v = n = ρ_A h_A / 2
+  const small = dailySetup(1, 0.1, 100);
+  const nd = { xp: { x: 10 } }; // h_A = 0.1, 0.1 task-equivalents
+  const r2 = allocateQueued(allocate, small.tracks, nd, undefined, undefined, undefined, undefined, { ...small.spec, seal: true });
+  close(r2.finish, 0.1 + (0.05 / F1 - 0.05) / 0.1, 1e-6);
+  close(r2.taskQueue.seal.A * r2.finish, 0.05, 1e-6);
+});
