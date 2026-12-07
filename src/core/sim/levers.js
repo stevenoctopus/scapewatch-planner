@@ -64,29 +64,6 @@ export const NOTES = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NO
 
 const clampW = v => Math.max(LEVERS.LEVER_MIN, Math.min(LEVERS.LEVER_MAX, v));
 
-/**
- * The credits the planned levers can use, from the export (customState): { total, individual: { skill: n } }.
- *  total = unspent shared + Σ cost of the current skill levers (the planned ones; Quests and Luck stay where they are,
- *    so their cost stays spent) + cost(Luck now in the export) − cost(Luck in the plan, `luck`).
- *  individual[s] = unspent own + Σ cost of s's current activity weight levers (quantity and node levers stay, so their
- *    cost, net of Diary free points, stays spent: it is not in the balance and not added back).
- */
-export function plannedBudget(cs, { luck } = {}) {
-  const w = (cs && cs.weights) || {}, sk = w.skills || {};
-  let total = Math.max(0, (cs && cs.totalSkillCredits) || 0);
-  for (const k in sk) if (k !== 'quests' && k !== 'luck') total += totalCost(sk[k]);
-  if (luck != null) total += totalCost(sk.luck || 0) - totalCost(luck);
-  const individual = {};
-  const ind = (cs && cs.individualSkillCredits) || {};
-  const skills = new Set([...Object.keys(ind), ...Object.keys(w.activities || {})]);
-  for (const s of skills) {
-    let v = Math.max(0, ind[s] || 0);
-    for (const a of Object.values((w.activities || {})[s] || {})) v += individualCost((a && a.weight) || 0);
-    individual[s] = v;
-  }
-  return { total, individual };
-}
-
 /** A setting from the export's weights: { skills: { skill: p }, acts: { skill: { id: p } } } (Slay's mobs under acts.slay). */
 export function settingOf(weights) {
   const w = weights || {}, skills = {}, acts = {};
