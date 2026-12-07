@@ -87,6 +87,7 @@ export function createFortressRunner({ win, conn, cfg, knowledge, getModel, stat
 
   conn.onMessage((type, d) => {
     if (type === 'raid_state') lobby = d && d.lobby ? d.lobby : null;
+    if (type === 'raid_left' || type === 'raid_lobby_left') lobby = null;
     if (!active) return;
     if (type === 'gauntlet_start') { tr = { startedAt: Date.now(), waves: {}, lastDep: {}, deposited: {} }; note('Run ' + (runsDone + 1) + ' started'); }
     if (type === 'gauntlet_wave_start' && tr && d && d.enemy) tr.waves[d.waveNumber] = { lanes: { melee: d.enemy.melee, range: d.enemy.range, magic: d.enemy.magic } };

@@ -65,6 +65,17 @@ test('the run reaches about the depth the live runs did (wave 11, wiped)', () =>
   assert.ok([b.xp.role, ...b.xp.clones].filter(x => x === 'fish').length >= 2);
 });
 
+test('live check 7 Dec: one of each died in wave 12 (11 cleared), 3× Fish died in wave 16 (15 cleared)', () => {
+  const sk = { durationFor: () => 9.7127, successChance: (pp, x) => ({ farm: 0.855, brew: 0.845, fish: 0.715, cook: 0.735, mine: 0.715, smith: 0.705, forage: 0.725, craft: 0.735, invoke: 0.815, imbue: 0.785 }[x]), doubleOrSave: () => 0 };
+  const G = createFortressModel({ skilling: sk });
+  const a = G.run(p, { you: 'farm', clones: ['fish', 'mine', 'forage', 'invoke'] }, cal);
+  assert.equal(a.waves, 11);
+  assert.equal(a.reason, 'wipe');
+  // the model's army health tracked the live run within a few HP; the last wave came down to ~4 HP either way
+  const b = G.run(p, { you: 'fish', clones: ['fish', 'fish', 'forage', 'mine'] }, cal);
+  assert.ok(b.waves >= 15 && b.waves <= 16, 'waves ' + b.waves);
+});
+
 test('switching role from a live snapshot never does worse than staying', () => {
   const snap = { t: 200, wave: 5, nextWave: 220, stack: [], stats: { health: 71, melee: 67, range: 58, magic: 54, defense: 73 }, hp: 52, youRole: 'farm',
     clones: [{ role: 'forage', nextDeposit: 230 }, { role: 'fish', nextDeposit: 225 }, { role: 'mine', nextDeposit: 228 }, { role: 'invoke', nextDeposit: 226 }] };

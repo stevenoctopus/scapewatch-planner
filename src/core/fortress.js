@@ -15,7 +15,7 @@
 // Measured from live runs (7 Dec 2026, docs/mechanics.md "Fortress: measured"):
 //  - Both hits are rounded: army hit = round(…), enemy hit = round(sum of the three lanes). Every round matched.
 //  - The first round is fought 1.5 s after a wave lands on an empty field; the wave hits back in every round,
-//    the one that kills it included.
+//    the one that kills it included, and a wipe in that round means the wave isn't cleared.
 //  - An action inside the Fortress takes the normal action time ÷ 10. Gathering fails at the normal success chance
 //    (time lost); the bag holds 28 (lobby `bagSlots`); a failed process destroys the item.
 //  - A bag is one trip: base → gather spot (257 steps) → gather a bag → process spot (103 steps) → process it →
@@ -143,13 +143,14 @@ export function createFortressModel({ skilling }) {
       const front = stack[0];
       front.hp -= armyHit(st, front.w);
       for (const s of stack) hp -= enemyHit(st, s.lanes || waveLanes(s.w));
-      if (front.hp <= 0) { stack.shift(); cleared = front.w; clears.push(front.w); }
+      // a wipe wins over a kill in the same round: the wave isn't counted (live runs 7 Dec: wave 12 and 16)
       if (hp <= 0) { reason = 'wipe'; break; }
+      if (front.hp <= 0) { stack.shift(); cleared = front.w; clears.push(front.w); }
       nextRound = stack.length ? t + ROUND : Infinity;
     }
     const share = all > 0 ? mine / all : 0;
     return {
-      role: you, waves: cleared, seconds: t, deposits: mine, team: all, rareShare: share, reason, clears,
+      role: you, waves: cleared, seconds: t, deposits: mine, team: all, rareShare: share, reason, clears, hp, stats: { ...st },
       banners: BANNERS.filter(b => cleared >= b).length, ledgers: LEDGERS.filter(l => mine >= l).length, members: team,
     };
   }
@@ -215,8 +216,8 @@ export function createFortressModel({ skilling }) {
       const front = stack[0];
       front.hp -= armyHit(st, front.w);
       for (const s of stack) hp -= enemyHit(st, s.lanes || waveLanes(s.w));
-      if (front.hp <= 0) { stack.shift(); cleared = front.w; }
       if (hp <= 0) break;
+      if (front.hp <= 0) { stack.shift(); cleared = front.w; }
       nextRound = stack.length ? t + ROUND : Infinity;
     }
     return { waves: cleared, seconds: t };
