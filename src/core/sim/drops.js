@@ -13,8 +13,8 @@
 //  - Plunder: Thief's Gauntlets of the task's tier, 1 in 500 (T0) or 1 in 1,000 × tier per successful action.
 //  - Treasure Scrolls and chests (scrolls.js, Task 7f): a Bard track rolls the first scroll of each tier (skilling_gather
 //    scroll_t<j>, Λ = scrolls of tier j made) and Barding Notes (certain once Bard has time, like a Banner). Chests are
-//    not a track's: they are the split's production (allocate.js columns, chests of tier t per hour in opts.chests),
-//    from Bard's scrolls and Discover's steps. Each chest opened gives (t + 1) × 250 Discover XP (rolling as any XP)
+//    not a track's: they are the split's, the Treasure Scroll queue's at it (scrolls.scrollQueue, Task 7h; chests of
+//    tier t per hour in opts.chests), from Bard's scrolls, Discover's steps and travel. Each chest opened gives (t + 1) × 250 Discover XP (rolling as any XP)
 //    and its loot (scrolls.chestYield): the first chest of its tier, its tier's four unlocks, the lowest missing
 //    extender / reducer its tier reaches, and hits of the two D-tool groups.
 //  - Almanacs, task automaters and telescopes (taskDrops.js, Task 7g): a Barter track rolls each almanac line, a
@@ -61,7 +61,7 @@ const UNPRICED_SET = new Set(Object.values(UNPRICED));
 /** Informational: what the chest model leaves out (scrolls.js). */
 const um = x => 'unmodelled: ' + x;
 /** Notes for the choices the client is silent on, emitted when the split makes chests (dropRates). */
-export const SCROLL_QUEUE_NOTE = um('Discover steps land on a random held scroll; the split chooses the tier mix (optimistic when steps are scarce, pessimistic when scrolls are scarce)');
+export const SCROLL_QUEUE_NOTE = um('Discover steps land uniformly on held scrolls (the client\'s "a random step on one of your treasure scrolls" could also mean uniform over the steps left; the client bundle could not be read to settle it)');
 export const SCROLL_LIMIT_NOTE = um('a Treasure Scroll dropped at the holding limit (1 + Discover tools per tier) is lost; the client does not say');
 export const SCROLL_LUCKY_NOTE = um('a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder\'s per-action side roll, which a lucky action doubles); the client does not say it doubles');
 export const CHEST_XP_NOTE = um('the XP bonus on chest-opening Discover XP (the client constant is used as is)');
@@ -72,7 +72,7 @@ export const TASK_BONUS_ROLL_NOTE = um('the "+1 Task Automater and Telescope rol
 export const RELIC_STAGE_NOTE = um('task automater stages (novice, adept, expert) add their medians (the median of their sum is a little later)');
 export const TELESCOPE_SHINY_NOTE = um('a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client');
 export const TASK_SIZE_NOTE = um('task automater and telescope rolls from tasks of a skill with no default task size');
-export const SCROLL_NODE_NOTE = 'unmodelled: Treasure Scroll steps completed by passing their nodes while travelling (the server picks the nodes; chests would only come sooner)';
+export const SCROLL_NODE_NOTE = 'unmodelled: scroll steps completed by travel not measured yet (chests come sooner in the game)';
 /** Fortress log entries no run reaches yet are unpriced too, one note per requirement (fortressUnreached). */
 export const FORTRESS_NOTE = 'fortress: ';
 export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsWith(FORTRESS_NOTE);
@@ -264,8 +264,9 @@ export function fortressUnreached(m, st, t) {
  * Expected drops per hour of everything not yet owned (own < 0.5) under the time split `shares`. `log` marks a
  * collection-log entry. Only skills in st.skills and under the 500M cap count, as in simulate. opts.notes: an array
  * that collects what the model can't price (deduplicated). opts.almsPerGold: Alms XP per gold earned when the gold is
- * donated (0 or absent: kept, no Alms XP). opts.chests: { [tier]: treasure chests opened per hour } (the split's
- * production, allocate.js), whose Discover XP and loot count too.
+ * donated (0 or absent: kept, no Alms XP). opts.chests: { [tier]: treasure chests opened per hour } (the queue's at
+ * the split, simulate.js), whose Discover XP and loot count too; opts.travelMeasured: travel's scroll steps are measured
+ * (otherwise a note says they are not).
  */
 export function dropRates(st, p, m, shares, tracks, opts = {}) {
   const notes = opts.notes || [];
@@ -392,7 +393,8 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       for (const g of y.groups) addGroup(g.key.slice('group:'.length), g.keys, c * g.perUnit);
     }
     if (any) {
-      note(SCROLL_NODE_NOTE); note(SCROLL_QUEUE_NOTE); note(SCROLL_LIMIT_NOTE); note(SCROLL_LUCKY_NOTE); note(CHEST_XP_NOTE);
+      if (!opts.travelMeasured) note(SCROLL_NODE_NOTE);
+      note(SCROLL_QUEUE_NOTE); note(SCROLL_LIMIT_NOTE); note(SCROLL_LUCKY_NOTE); note(CHEST_XP_NOTE);
       if (fam) note(CHEST_FAMILY_NOTE);
     }
   }

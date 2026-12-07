@@ -17,7 +17,7 @@
 // unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measured gold per action per
 // gold-skill tier (knowledge's action yields), the Fortress run model once the lobby has been seen (raidRates.
 // fortressCal; never ctx.measured.fortify, a test-only override), the measured Treasure Scroll step completions
-// (knowledge.scrollSteps, ctx.measured.scrollSteps: the simulator doesn't read it yet) and the hours until the next
+// (knowledge.scrollSteps, ctx.measured.scrollSteps: the scroll queue's travel rate, scrolls.travelRate) and the hours until the next
 // Thank You claim. No ctx.goals: the default goals (every skill's target XP), so the whole collection log is required.
 // The account is a copy of the live player with the gold held in the bank and bag as p.gold (accountSnapshot).
 

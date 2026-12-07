@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { realisticAccount } from './realistic-account.js';
 import { initState } from '../src/core/sim/state.js';
 import { trackRates } from '../src/core/sim/rates.js';
-import { TIERS, scrollChance, scrollStepChance, scrollSteps, chestCompletionXP, bardScrollMaxTier, chestUnlockOneIn, chestSpecialOneIn, chestDToolOneIn } from '../src/core/sim/scrolls.js';
+import { TIERS, scrollChance, scrollStepChance, scrollSteps, chestCompletionXP, bardScrollMaxTier, chestUnlockOneIn, chestSpecialOneIn, chestDToolOneIn, scrollQueue } from '../src/core/sim/scrolls.js';
 
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 
@@ -48,7 +48,7 @@ test('rates: Bard makes scrolls of tier j at successes/h ÷ (297 + scroll tiers)
   }
 });
 
-// --- the split: chests are a production column of the LP (allocate.js), from Bard's scrolls and Discover's steps ---
+// --- the split: chests are the Treasure Scroll queue's at the split (Task 7h), from Bard's scrolls and Discover's steps ---
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { simulate } from '../src/core/sim/simulate.js';
@@ -71,7 +71,7 @@ const owned = { normal: 1, shiny: 1 };
 const playerBD = (extra = {}) => ({ pets: { bard: owned, discover: owned, allSkills: owned }, capes: {}, unlocks: {}, collectionsCount: 73, collectionsTotal: 2368,
   skills: { bard: { xp: X(99) }, discover: { xp: X(99) } }, ...extra });
 
-test('a missing coin_purse_t0: the finish is the hand-solved LP (Discover XP from chests included), limits respected', () => {
+test('a missing coin_purse_t0: the finish is the hand-solved queue LP, chests are the queue\'s, limits respected', () => {
   const mC = createModel({ nodes: [], paths: [], encounters: [], items: { coin_purse_t0: { unlockType: 'coin_purse' } }, xpTable, activitiesData: adTop });
   const p = playerBD();
   const st = initState(p, mC);
@@ -79,31 +79,25 @@ test('a missing coin_purse_t0: the finish is the hand-solved LP (Discover XP fro
   assert.ok(!unpricedLogSections(mC, st).some(n => /chest/i.test(n)) && UNPRICED.chest === undefined);
   const tr = trackRates(st, p, mC, ctxTop);
   const sig = tr['skill:bard:t10'].src.scrollsPerHour[0], del = tr['skill:discover:t10'].src.stepsPerHour, xD = tr['skill:discover:t10'].xp.discover;
-  // T0 chest: 1 loot roll, coin purse 1/100 → C = 100 ln 2 chests; each takes a T0 scroll and 1 step, and gives 250 XP.
-  // Bard at 99 (activity tier 10) makes scrolls of every tier 0..10 at the same rate σ, so the hB = C/σ hours the purse
-  // needs also make C scrolls of each other tier for free; Discover XP (goal G) then comes from Discover's own XP and
-  // from opening the free chests that pay the most XP per step: the odd tiers, (t + 1) × 250 / ceil((t + 1) / 2) = 500.
+  // T0 chest: 1 loot roll, coin purse 1/100 → C = 100 ln 2 chests. Bard at 99 (activity tier 10) makes scrolls of every
+  // tier 0..10 at the same rate σ (A of each in the stretch), and the Treasure Scroll queue (Task 7h) gives every held
+  // scroll the same steps: with K the steps a held tier gets, tier t finishes min(A, K/s_t) chests and takes
+  // min(s_t A, K) steps. The purse needs min(A, K) ≥ C, so the cheapest is A = K = C: C/σ Bard hours and 11 C/δ
+  // Discover hours (every tier full at the boundary; the relaxation of Task 7f sent every step to tier 0: C/δ).
   const C = 100 * Math.LN2;
-  const perStep = TIERS.map(t => chestCompletionXP(t) / scrollSteps(t));
-  assert.equal(Math.max(...perStep), 500);
-  const cap = C * TIERS.filter(t => perStep[t] === 500).reduce((a, t) => a + scrollSteps(t), 0); // steps the free 500/step chests take
-  const G = 3 * (C / del) * xD;
-  const hB = C / sig;
-  // Discover hours: xD·hD + 250·C + 500·(δ·hD − C) = G
-  const hD = (G - 250 * C + 500 * C) / (xD + 500 * del);
-  assert.ok(del * hD > C && del * hD - C < cap, 'steps for the purse chests, extras below the free supply');
-  // more Bard hours (more free scrolls) are not worth it: the 500/step chests are not used up
-  const splits = [];
-  const r = simulate(mC, p, { detours: [], levers: [] }, { ...ctxTop, goals: { discover: X(99) + G }, log: true }, { onSplit: (t, sh, pr) => splits.push({ t, sh, pr }) });
-  near(r.partialFinishHours, hB + hD, 'finish');
-  near(splits[0].sh['skill:bard:t10'], hB / (hB + hD)); near(splits[0].sh['skill:discover:t10'], hD / (hB + hD));
-  near(splits[0].pr.t00, C / (hB + hD));
-  // the extra chests (ties between the 500/step tiers go to the last column in id order: the canonical fewest-first)
-  near(Object.values(splits[0].pr).reduce((a, v) => a + v, 0) * (hB + hD) - C, (del * hD - C) / 5);
-  assert.deepEqual(Object.keys(splits[0].pr).sort(), ['t00', 't09']);
-  // without a Discover goal the chests serve only the purse: exactly C of them, hB + C/δ
   const r0 = simulate(mC, p, { detours: [], levers: [] }, { ...ctxTop, goals: {}, log: true });
-  near(r0.partialFinishHours, hB + C / del, 'finish, no goal');
+  near(r0.partialFinishHours, C / sig + 11 * C / del, 'finish, no goal');
+  // with a Discover goal (Discover XP from every chest opened) the split is the LP's with the queue's chests
+  const G = 3 * (C / del) * xD;
+  const splits = [];
+  const r = simulate(mC, p, { detours: [], levers: [] }, { ...ctxTop, goals: { discover: X(99) + G }, log: true }, { onSplit: (t, sh, pr, info) => splits.push({ t, sh, pr, info }) });
+  assert.ok(r.partialFinishHours > 0 && r.partialFinishHours < r0.partialFinishHours + G / xD);
+  for (const s of splits) {
+    assert.equal(s.info.converged, true);
+    const a = TIERS.map(t => (s.sh['skill:bard:t10'] || 0) * tr['skill:bard:t10'].src.scrollsPerHour[t]);
+    const q = scrollQueue({ a, D: (s.sh['skill:discover:t10'] || 0) * del, r: 0, B: 1 });
+    for (const t of TIERS) near(s.pr['t' + String(t).padStart(2, '0')] || 0, q.c[t], 'tier ' + t);
+  }
   // limits: chests ≤ scrolls made, steps used ≤ steps made, on every split
   for (const s of splits) for (const [col, v] of Object.entries(s.pr)) {
     const t = +col.slice(1);
@@ -113,15 +107,14 @@ test('a missing coin_purse_t0: the finish is the hand-solved LP (Discover XP fro
     const steps = Object.entries(s.pr).reduce((a, [col, v]) => a + v * scrollSteps(+col.slice(1)), 0);
     assert.ok(steps <= (s.sh['skill:discover:t10'] || 0) * del * (1 + 1e-12) + 1e-15);
   }
-  const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'coinPurses:coin_purse_t0');
-  near(own.t, hB + hD);
-  assert.ok(r.unknown.some(u => /^unmodelled: Treasure Scroll steps/.test(u)), JSON.stringify(r.unknown));
+  assert.ok(r.timeline.some(e => e.kind === 'own' && e.detail.key === 'coinPurses:coin_purse_t0'));
+  assert.ok(r.unknown.some(u => /^unmodelled: scroll steps completed by travel not measured yet/.test(u)), JSON.stringify(r.unknown));
   // the client-silent choices are noted once each, only because chests are made (no extender/reducer here)
-  for (const re of [/random held scroll.*optimistic when steps are scarce/, /holding limit.*lost/, /lucky Discover action rolls.*once.*Plunder/, /XP bonus on chest/])
+  for (const re of [/Discover steps land uniformly on held scrolls/, /holding limit.*lost/, /lucky Discover action rolls.*once.*Plunder/, /XP bonus on chest/])
     assert.equal(r.unknown.filter(u => u.startsWith('unmodelled:') && re.test(u)).length, 1, String(re));
   assert.ok(!r.unknown.some(u => /family stages/.test(u)));
-  assert.ok(!r0.unknown.some(u => /family stages/.test(u)) && r0.unknown.some(u => /random held scroll/.test(u)));
-  // with no Discover track (no activity data) no chest can be made: the purse blocks with its reason
+  assert.ok(!r0.unknown.some(u => /family stages/.test(u)) && r0.unknown.some(u => /uniformly on held scrolls/.test(u)));
+  // with no Discover track (no activity data) and travel unmeasured no chest can be made: the purse blocks with its reason
   const r2 = simulate(mC, p, { detours: [], levers: [] }, { ...ctxTop, ad: { bard: adTop.bard }, goals: {}, log: true });
   assert.equal(r2.finishHours, null);
   assert.ok(r2.excluded.some(e => e.startsWith('log coinPurses:coin_purse_t0: no known track drops it')), JSON.stringify(r2.excluded));
@@ -202,19 +195,18 @@ test('the reducer family fills from its lowest tier: reducer_t2 opens when reduc
   const t1 = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'log:chest_t0:reducer_t1').t;
   const t2 = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'log:chest_t2:reducer_t2').t;
   assert.ok(t1 > 0 && t2 > t1 && r.partialFinishHours === t2, t1 + ' ' + t2);
-  // Each stage is a fresh first hit (Λ from 0, ln 2 to cross). Bard at 99 makes scrolls of every tier at the same rate
-  // σ, so an hour of Bard makes one scroll of each tier: the LP opens the even tiers with the most hits per step
-  // (1/(300 − 20t): T10, then T8, …) and the vertex is "the top k even tiers, all their scrolls": per Bard hour,
-  // hits Σ s_t/(300 − 20t) σ for 1 + σ Σ s_t / δ hours. The stage takes ln 2 × the best hours per hit over k.
+  // Each stage is a fresh first hit (Λ from 0, ln 2 to cross). Bard at 99 makes A scrolls of every tier, and the queue
+  // (Task 7h) gives every held tier the same steps K: tier t finishes min(A, K/s_t) chests from min(s_t A, K) steps,
+  // and an even tier t ≥ 2i serves stage i at s_t/(300 − 20t) per chest. Hours and hits are homogeneous in (A, K), and
+  // linear between the kinks K = s_j A, so per Bard hour (A = σ) the best stage hours per hit is the best over k = K/A
+  // in {1, …, 6}: (1 + σ Σ_t min(s_t, k)/δ) / (σ Σ_{even t ≥ 2i} min(1, k/s_t) s_t/(300 − 20t)).
   const tr = trackRates(initState(p, mC), p, mC, ctxTop);
   const sig = tr['skill:bard:t10'].src.scrollsPerHour[10], del = tr['skill:discover:t10'].src.stepsPerHour;
-  // stage i (reducer index i) is served by even tiers t ≥ 2i only
   const bestFrom = (lo, sig, del) => {
-    const even = [10, 8, 6, 4, 2, 0].filter(t => t >= lo);
     let best = Infinity;
-    for (let k = 1; k <= even.length; k++) {
-      const top = even.slice(0, k);
-      const hits = sig * top.reduce((a, t) => a + scrollSteps(t) / (300 - 20 * t), 0), hours = 1 + sig * top.reduce((a, t) => a + scrollSteps(t), 0) / del;
+    for (let k = 1; k <= 6; k++) {
+      const hours = 1 + sig * TIERS.reduce((a, t) => a + Math.min(scrollSteps(t), k), 0) / del;
+      const hits = sig * TIERS.filter(t => t % 2 === 0 && t >= lo).reduce((a, t) => a + Math.min(1, k / scrollSteps(t)) * scrollSteps(t) / (300 - 20 * t), 0);
       best = Math.min(best, hours / hits);
     }
     return best;
