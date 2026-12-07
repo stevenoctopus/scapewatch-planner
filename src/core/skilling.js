@@ -163,10 +163,12 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
   /**
    * Expected numbers for a skilling task as the game would run it.
    * Returns per-action and whole-task figures (walking and banking not included).
+   * req / successXP (optional): the activity's level requirement and success XP when the caller has the activity
+   * itself (the simulator: no node to look the level up on); default the node's level and activitiesData's XP.
    */
-  function taskRates(p, task, { haveInputs = Infinity } = {}) {
+  function taskRates(p, task, { haveInputs = Infinity, req: reqIn, successXP } = {}) {
     const skill = task.skill;
-    const req = levelRequired(task.nodeId, task.activityId) || 1;
+    const req = reqIn != null ? reqIn : (levelRequired(task.nodeId, task.activityId) || 1);
     const dur = durationFor(p, skill, req);
     const succ = task.lucky ? 1 : successChance(p, skill, req);
     const dbl = doubleOrSave(p, skill, req);
@@ -174,7 +176,7 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     const progressPerAction = task.lucky ? (gather ? 2 * (1 + dbl) : 2) : (gather ? succ * (1 + dbl) : succ);
     const remaining = Math.max(0, (task.quantity || 0) - (task.progress || 0));
     const actions = progressPerAction > 0 ? remaining / progressPerAction : Infinity;
-    const bxp = baseXp(skill, task.activityId);
+    const bxp = successXP != null ? successXP : baseXp(skill, task.activityId);
     const mult = (1 + xpBonus(p, skill)) * (task.lucky ? R.LUCK_TASK_XP_MULT : 1);
     let xpPerAction = bxp == null ? null : (succ * bxp + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
     // Processing without enough real input uses Scrap (half XP, scrap product).

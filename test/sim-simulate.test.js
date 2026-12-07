@@ -24,15 +24,33 @@ const player = skills => ({ ...base, skills });
 const empty = { detours: [], levers: [] };
 const ctx0 = { ad, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000 } } };
 
-test('one skilling skill, constant chance: matches hoursToMax within 0.5%', () => {
+// Skill XP per hour with lucky tasks (fix round 1): skilling.taskRates for a normal and a lucky task of the best
+// activity (default size; the rate doesn't depend on it), mixed by the lucky chance c per task.
+function luckyMix(mm, pp, skill, best, c) {
+  const task = { skill, activityId: best.activity.id, quantity: 60 }, opt = { req: best.activity.level || 1, successXP: best.activity.successXP };
+  const n = mm.skilling.taskRates(pp, task, opt), l = mm.skilling.taskRates(pp, { ...task, lucky: true }, opt);
+  return 3600 * ((1 - c) * n.xp + c * l.xp) / ((1 - c) * n.seconds + c * l.seconds);
+}
+// Fix round 1: was "matches hoursToMax within 0.5%". hoursToMax counts no fail XP and the old half-time lucky task;
+// the track now uses the game's task figures, so the finish is the sum over levels of the XP per level ÷ that rate.
+test('one skilling skill, constant chance: the finish is the sum over levels of the lucky-mixed task rate', () => {
   const p = player({ brew: { xp: X(5) } });
   const goal = X(45);
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: goal } });
-  const pp = toPlayer(initState(p, m), p);
-  const c = luckChanceFor(pp, 0, false, 'brew', m.items);
-  const h = m.valuation.hoursToMax(pp, ad, { brew: goal }).per.brew / ((1 + c) / (1 - c / 2));
+  let h = 0;
+  for (let l = 5; l < 45; l++) {
+    const pl = player({ brew: { xp: X(l), level: l } });
+    const pp = toPlayer(initState(pl, m), pl);
+    const c = luckChanceFor(pp, 0, false, 'brew', m.items);
+    h += (X(l + 1) - X(l)) / luckyMix(m, pp, 'brew', m.valuation.bestActivityAt(pp, 'brew', l, ad), c);
+  }
   assert.ok(h > 0 && isFinite(h));
-  assert.ok(Math.abs(r.finishHours - h) / h < 0.005, r.finishHours + ' vs ' + h);
+  assert.ok(Math.abs(r.finishHours - h) / h < 1e-9, r.finishHours + ' vs ' + h);
+  // within a few % of the old hoursToMax figure (fail XP and the faster lucky task are the difference)
+  const pp0 = toPlayer(initState(p, m), p);
+  const c0 = luckChanceFor(pp0, 0, false, 'brew', m.items);
+  const old = m.valuation.hoursToMax(pp0, ad, { brew: goal }).per.brew / ((1 + c0) / (1 - c0 / 2));
+  assert.ok(Math.abs(r.finishHours - old) / old < 0.05, r.finishHours + ' vs ' + old);
   assert.deepEqual(r.blocking, []);
   assert.ok(r.unknown.every(u => u.startsWith('unmodelled:')), JSON.stringify(r.unknown));
 });
@@ -328,7 +346,7 @@ const pV = player({ fish: { xp: X(1) }, vigor: { xp: X(1) } });
 function rateAt(s, f, v) {
   const pp = player({ fish: { xp: X(f), level: f }, vigor: { xp: X(v), level: v } });
   const c = luckChanceFor(pp, 0, false, s, mV.items);
-  return mV.valuation.bestActivityAt(pp, s, s === 'fish' ? f : v, adV).xpPerHour * (1 + c) / (1 - c / 2);
+  return luckyMix(mV, pp, s, mV.valuation.bestActivityAt(pp, s, s === 'fish' ? f : v, adV), c);
 }
 // Vigor 1 → L on its own, then Fish 1 → F at Vigor L: a sum over levels
 function vigorFirst(L, F) {

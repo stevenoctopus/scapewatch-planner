@@ -1,6 +1,6 @@
 // Regenerates test/realistic-searched-policy.json: runs searchPlan with seed 1 to convergence on the realistic account
 // (test/realistic-account.js) with the goals of sim-prices.test.js's `cR` (the 15 skilling skills and Luck to 99), and
-// writes the converged plan and its finish. It takes ~25 minutes on a 4-core box. Rerun it when a change to simulate,
+// writes the converged plan and its finish. It takes ~40 minutes on a 4-core box. Rerun it when a change to simulate,
 // allocate or optimize moves the replay test in test/sim-prices.test.js.
 //
 //   node scripts/regen-searched-policy.mjs [budgetSeconds] [outPath]
@@ -38,7 +38,7 @@ const sorted = v => Array.isArray(v) ? v.map(sorted)
   : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])])) : v;
 const doc = {
   note: 'Written by scripts/regen-searched-policy.mjs: searchPlan(m, p, cR, { seed: 1 }) on test/realistic-account.js ' +
-    'with goals = the 15 skilling skills and Luck to 99 (sim-prices.test.js cR), run to convergence (~1400 s). ' +
+    'with goals = the 15 skilling skills and Luck to 99 (sim-prices.test.js cR), run to convergence (~2400 s). ' +
     'Rerun that script if simulate/allocate/optimize change.',
   seed,
   tried: state.tried,

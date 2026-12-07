@@ -18,7 +18,9 @@ const ad = { brew: acts('brew', 'processing'), fish: acts('fish', 'gathering') }
 const items = { fish_lucky: { unlockType: 'tool', lucky: true, unlockSkill: 'fish' } };
 const m = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
 const base = { pets: {}, capes: {}, unlocks: {}, collectionsCount: 73, collectionsTotal: 2368 };
-const p = { ...base, skills: { brew: { xp: X(99) + 1 }, fish: { xp: X(99) + 1 }, luck: { xp: X(50) } } };
+// Brew's capes are held already: with lucky tasks from the game's task figures (fix round 1) Luck takes long enough
+// that Brew would reach its trimmed cape (a log entry) before the finish, and its XP would then be worth something.
+const p = { ...base, capes: { brew: { skillCape: true, trimmedCape: true } }, skills: { brew: { xp: X(99) + 1 }, fish: { xp: X(99) + 1 }, luck: { xp: X(50) } } };
 const ctx = { ad, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000 } }, goals: { luck: X(50) + 3e5 } };
 const pol = { detours: [], levers: [] };
 const KEYS = ['xp:brew', 'xp:luck', 'log', 'gold', 'item:tools:fish_lucky', 'item:fish_lucky', 'credit', 'xp:nope', 'item:nope', 'item:tools:nope'];

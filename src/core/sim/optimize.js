@@ -40,9 +40,14 @@
 //  - delve: the raids' delveLevelRequired (raids.js availability);
 //  - a skill with activity data: its activities' unlock levels (valuation.bestActivityAt switches activity there; the
 //    activity's XP sets the track's Luck XP and gold too);
-//  - the ten Fortress role skills (fortress.js ROLES), when the Fortress run model is on (rates.js fortressModelled):
-//    every level (fortress.member reads each through skilling.durationFor / successChance / doubleOrSave, so every
-//    level moves the best run and the fortify track); otherwise their activities' unlock levels as above;
+//  - the ten Fortress role skills (fortress.js ROLE_SKILLS), when the Fortress run model is on (rates.js
+//    fortressModelled): their activities' unlock levels as above, plus the role tier levels (fortress.js TIER_LEVELS:
+//    a role's tier, and so its deposit per item, steps up there), plus the levels where the best party (your role and
+//    the clones') changes as that skill alone rises from the starting state (partyChanges: the party is checked at the
+//    starting level, each tier level and the last level, and between two checks that differ the first change is found
+//    by bisection and the search goes on from it; a party that changes and changes back between two checks that
+//    agree is not looked for). Every level moves the fortify rate a little (durationFor / successChance read each),
+//    but those are the levels where the run itself changes shape. At most 120 levels, as for any skill;
 //  - anything else (fortify: no other track reads its level): only its last level.
 //
 // searchPlan(m, p, ctx, { seed, budgetMs, start, restarts, batch, maxCandidates })
@@ -56,8 +61,9 @@ import { simulate } from './simulate.js';
 import { initState, levelFor } from './state.js';
 import { R as RULES } from '../rules.js';
 import { COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
-import { trackRates, fortressModelled } from './rates.js';
-import { FORTRESS } from '../fortress.js';
+import { trackRates, fortressModelled, fortressCalFor } from './rates.js';
+import { ROLE_SKILLS, TIER_LEVELS } from '../fortress.js';
+import { toPlayer } from './state.js';
 import { dropRates } from './drops.js';
 import { leverCost, LEVER_MIN, LEVER_MAX } from '../points.js';
 
@@ -67,14 +73,47 @@ const JUMPS = [1, 8, 64];
 const NOT_FARMABLE = 'log:alms_rewards:'; // Alms Path rewards come from levels, not drops
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
 const levelCap = s => (EXT.has(s) ? 120 : 99);
-const ROLE_SKILLS = new Set(Object.values(FORTRESS.ROLES).flatMap(([g, pr]) => [g, pr]));
+const ROLE_SET = new Set(ROLE_SKILLS);
 const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
 
 /**
- * Candidate levels for a 'train' detour of each skill on the account (see the header): { [skill]: number[] }, sorted,
- * above the starting level, ending with the skill's last level. Skills with nothing to train are left out.
+ * The levels in (cur, last] where the best Fortress party changes as role skill s alone rises from state st (base
+ * player p), checked at cur, each tier level and last, with bisection between checks that differ (see the header).
  */
-export function trainLevels(m, st, ctx = {}, goals) {
+function partyChanges(m, st, p, ctx, s, cur, last) {
+  const pp0 = toPlayer(st, p || {});
+  const memo = new Map();
+  const party = L => {
+    let k = memo.get(L);
+    if (k === undefined) {
+      const pp = { ...pp0, skills: { ...pp0.skills, [s]: { ...(pp0.skills[s] || {}), level: L } } };
+      const r = m.fortress.bestParty(pp, fortressCalFor(m, pp, ctx.fortressCal, m.skilling.xpBonus(pp, 'fortify')), 'waves');
+      memo.set(L, k = r ? r.role + '|' + r.clones.join(',') : '');
+    }
+    return k;
+  };
+  const checks = [...new Set([cur, ...TIER_LEVELS.filter(l => l > cur && l < last), last])].sort((a, b) => a - b);
+  const out = [];
+  for (let i = 1; i < checks.length; i++) {
+    let a = checks[i - 1];
+    const b = checks[i];
+    while (party(a) !== party(b)) {
+      // the first level in (a, b] whose party differs from a's
+      let lo = a, hi = b;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (party(mid) === party(a)) lo = mid; else hi = mid; }
+      out.push(hi);
+      a = hi;
+    }
+  }
+  return out;
+}
+
+/**
+ * Candidate levels for a 'train' detour of each skill on the account (see the header): { [skill]: number[] }, sorted,
+ * above the starting level, ending with the skill's last level. Skills with nothing to train are left out. p (the base
+ * player) is read only for the Fortress role skills' party changes; without it the state alone is used.
+ */
+export function trainLevels(m, st, ctx = {}, goals, p) {
   const out = {};
   const xpTable = (m && m.xpTable) || null;
   const slayGates = [...(m.encounters || []).map(e => e.slayRequired || 1), ...((m.raids && m.raids.list) || []).map(r => r.slayLevelRequired || 1)];
@@ -90,11 +129,12 @@ export function trainLevels(m, st, ctx = {}, goals) {
     }
     if (st.skills[s].xp >= 500e6 || (g != null && st.skills[s].xp >= g)) continue;
     let lv;
-    if (s === 'vigor' || s === 'luck' || (COMBAT_SKILLS.includes(s) && s !== 'spirit') || (fort && ROLE_SKILLS.has(s))) lv = range(1, cap);
+    if (s === 'vigor' || s === 'luck' || (COMBAT_SKILLS.includes(s) && s !== 'spirit')) lv = range(1, cap);
     else if (s === 'alms') lv = [...RULES.ALMS_LUCK_PERK_XP_TIERS.map(t => t.level), ...RESPAWN_REDUCTION_ALMS];
     else if (s === 'slay') lv = slayGates;
     else if (s === 'delve') lv = delveGates;
     else lv = ((ctx.ad && ctx.ad[s] && ctx.ad[s].activities) || []).map(a => a.level || 1);
+    if (fort && ROLE_SET.has(s) && last > cur) lv = [...lv, ...TIER_LEVELS, ...partyChanges(m, st, p, ctx, s, cur, last)];
     const set = new Set(lv.filter(l => Number.isInteger(l) && l > cur && l < last));
     if (last > cur) set.add(last);
     if (set.size) out[s] = [...set].sort((a, b) => a - b);
@@ -300,7 +340,7 @@ function init(m, p, ctx = {}, opts = {}) {
   if (ctx.goals) Object.assign(goals, ctx.goals);
   else for (const s of Object.keys(st.skills)) goals[s] = m.valuation.targetXp(s);
   for (const s in goals) if (!st.skills[s]) st.skills[s] = { xp: 0, level: 1 };
-  state.trainLevels = trainLevels(m, st, ctx, goals);
+  state.trainLevels = trainLevels(m, st, ctx, goals, p);
   // Alms gains XP only from gold donated, and simulate donates only when Alms is a goal
   if (goals.alms == null) delete state.trainLevels.alms;
 

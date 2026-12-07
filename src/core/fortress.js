@@ -31,7 +31,7 @@
 //    212.6) and a run's total (986 = three bags + 586 at the end). fitXp() re-checks it on your recorded bags.
 
 const ROLES = { fish: ['fish', 'cook', 'health'], mine: ['mine', 'smith', 'melee'], forage: ['forage', 'craft', 'range'], invoke: ['invoke', 'imbue', 'magic'], farm: ['farm', 'brew', 'defense'] };
-const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+export const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
 const LEDGERS = [800, 2850, 6050, 17000, 31750, 53250, 85000];
 const BANNERS = [20, 40, 60, 80, 100, 120, 140];
 const BAND_START = [1, 21, 41, 61, 81, 101, 121];
@@ -39,6 +39,8 @@ const BAND_KEYS = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'];
 const K = 600, SHIELD_W = 1.5, ROUND = 1.5, FIRST = 120, EVERY = 20, STACK_CAP = 3;
 const ACTION_DIV = 10, BAG = 28, SPOT_STEPS = 257, PROCESS_STEPS = 103, BASE_STEPS = { you: 10, clone: 9 };
 const RARE_BASE = 0.0002381, RARE_CAP_L = 64, RARE_MIN_SHARE = 0.05;
+/** The ten role skills (a gather and a process skill per role, ROLES order); clones use your levels. */
+export const ROLE_SKILLS = Object.freeze(Object.values(ROLES).flatMap(([g, pr]) => [g, pr]));
 export const FORTRESS = { ROLES, LEDGERS, BANNERS, BAND_START, BAND_KEYS, BAG, SPOT_STEPS, PROCESS_STEPS, BASE_STEPS, ACTION_DIV, RARE_BASE, RARE_CAP_L, RARE_MIN_SHARE };
 
 const section = w => (w >= 1 ? Math.floor(w / 20) : 0);
@@ -71,7 +73,11 @@ export const depositValue = tier => Math.round(2 * Math.pow(1.35, tier || 0));
  */
 export function waveLanes(w) { const a = w * Math.pow(1.06, w) / 3; return { melee: a, range: a, magic: a }; }
 /** One round: the army's hit on a wave, and that wave's hit on the army. */
-export function armyHit(st, w) { const d = waveDefense(w); return Math.round((st.melee + st.range + st.magic) * (1 - d / (d + K))); }
+export function armyHit(st, w) { return armyHitDef(st, waveDefense(w)); }
+/** armyHit against a wave of defense d (waveDefense(w), worked out once per wave by run / runFrom). */
+const armyHitDef = (st, d) => Math.round((st.melee + st.range + st.magic) * (1 - d / (d + K)));
+/** A wave as it lands: its health, and its lanes and defense, which stay the same while it is on the field. */
+const landed = w => ({ w, hp: waveHealth(w), lanes: waveLanes(w), def: waveDefense(w) });
 export function enemyHit(st, lanes) {
   let dmg = 0;
   for (const l of ['melee', 'range', 'magic']) { const sh = st.defense * SHIELD_W + st[l]; dmg += lanes[l] * (1 - sh / (sh + K)); }
@@ -148,12 +154,13 @@ export function createFortressModel({ skilling }) {
    * A run. roles: your role (string) with clones in the other four, or { you, clones: [4 roles] }.
    * cal: { steps: { you, clone }, bag, rare: measured odds, xpBonus } from the lobby and your runs.
    * policy (optional): (snapshot) → your role for your next trip; called each time you deposit.
+   * mk (optional): (role, clone) → member(p, role, cal, clone), e.g. memoised by bestParty (p and cal fixed there).
    * → { waves, seconds, deposits (yours), team, reason, clears, banners, ledgers, rareShare, team members }
    */
-  function run(p, roles, cal, policy) {
+  function run(p, roles, cal, policy, mk = (r, clone) => member(p, r, cal, clone)) {
     const you = typeof roles === 'string' ? roles : roles.you;
     const cloneRoles = typeof roles === 'string' ? Object.keys(ROLES).filter(r => r !== you) : roles.clones;
-    const team = [member(p, you, cal, false), ...cloneRoles.map(r => member(p, r, cal, true))];
+    const team = [mk(you, false), ...cloneRoles.map(r => mk(r, true))];
     const next = team.map(x => x.trip);                 // everyone starts at base: first deposit after one trip
     const st = { health: 10, melee: 10, range: 10, magic: 10, defense: 10 };
     let hp = 10, t = 0, nextWave = FIRST, nextRound = Infinity, w = 0, cleared = 0, mine = 0, all = 0, reason = 'time', xp = 0;
@@ -185,7 +192,7 @@ export function createFortressModel({ skilling }) {
           xp += tripXp(x, t - x.trip, t);
           if (policy) {
             const r = policy({ t, wave: w, stack: stack.map(s => ({ ...s })), stats: { ...st }, hp, team, next: [...next] });
-            if (r && r !== x.role) team[0] = member(p, r, cal, false);
+            if (r && r !== x.role) team[0] = mk(r, false);
           }
         }
         next[i] = t + team[i].trip;
@@ -193,13 +200,13 @@ export function createFortressModel({ skilling }) {
       }
       if (t === nextWave) {
         if (stack.length >= STACK_CAP) { reason = 'overrun'; break; }
-        w++; stack.push({ w, hp: waveHealth(w) }); nextWave += EVERY;
+        w++; stack.push(landed(w)); nextWave += EVERY;
         if (nextRound === Infinity) nextRound = t + ROUND;
         continue;
       }
       // a round: the army hits the oldest wave, every wave on the field hits back
       const front = stack[0];
-      front.hp -= armyHit(st, front.w);
+      front.hp -= front.def != null ? armyHitDef(st, front.def) : armyHit(st, front.w);
       for (const s of stack) hp -= enemyHit(st, s.lanes || waveLanes(s.w));
       // a wipe wins over a kill in the same round: the wave isn't counted (live runs 7 Dec: wave 12 and 16)
       if (hp <= 0) { reason = 'wipe'; break; }
@@ -222,10 +229,13 @@ export function createFortressModel({ skilling }) {
    */
   function bestParty(p, cal, by = 'waves') {
     const R = Object.keys(ROLES);
+    // p and cal are fixed here, so each (role, clone) member is the same in all 350 runs: build it once
+    const memo = new Map();
+    const mk = (r, clone) => { const k = r + (clone ? '+' : ''); let x = memo.get(k); if (!x) memo.set(k, x = member(p, r, cal, clone)); return x; };
     let top = null;
     for (const you of R) {
       for (let a = 0; a < R.length; a++) for (let b = a; b < R.length; b++) for (let c = b; c < R.length; c++) for (let d = c; d < R.length; d++) {
-        const x = run(p, { you, clones: [R[a], R[b], R[c], R[d]] }, cal);
+        const x = run(p, { you, clones: [R[a], R[b], R[c], R[d]] }, cal, null, mk);
         // Fortify XP per hour: what the time is for (depth, rare odds and Banners rise with it)
         const better = !top || (by === 'deposits'
           ? x.deposits > top.deposits + 1e-9 || (Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves)
@@ -271,12 +281,12 @@ export function createFortressModel({ skilling }) {
       if (i >= 0) { const x = team[i]; st[x.stat] += x.points; if (x.stat === 'health') hp += x.points; next[i] = t + x.trip; continue; }
       if (t === nextWave) {
         if (stack.length >= STACK_CAP) break;
-        w++; stack.push({ w, hp: waveHealth(w) }); nextWave += EVERY;
+        w++; stack.push(landed(w)); nextWave += EVERY;
         if (nextRound === Infinity) nextRound = t + ROUND;
         continue;
       }
       const front = stack[0];
-      front.hp -= armyHit(st, front.w);
+      front.hp -= front.def != null ? armyHitDef(st, front.def) : armyHit(st, front.w);
       for (const s of stack) hp -= enemyHit(st, s.lanes || waveLanes(s.w));
       if (hp <= 0) break;
       if (front.hp <= 0) { stack.shift(); cleared = front.w; }

@@ -18,17 +18,57 @@ const p = toPlayer(st, fx.player);
 const ctx = { ad, levers: { luck: 2 }, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000, secondsPerRun: 600 } } };
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, (msg || '') + ' ' + a + ' vs ' + b);
 
-test('skilling track uses rateAt and the lucky formula', () => {
+// Fix round 1 (Task 7a): lucky tasks from the game's own task figures. The game's owner: a lucky task is "2x XP, 2x
+// rewards, and no failed actions"; skilling.taskRates gives a normal and a lucky task of the best activity at the
+// default size (brew: process, 40), and the track mixes them by the lucky chance c per task.
+const mixLucky = (pp, skill, best, c, qty) => {
+  const task = { skill, activityId: best.activity.id, quantity: qty }, opt = { req: best.activity.level || 1, successXP: best.activity.successXP };
+  const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
+  const den = (1 - c) * n.seconds + c * l.seconds;
+  return { n, l, xp: 3600 * ((1 - c) * n.xp + c * l.xp) / den, luck: 3600 * c * (l.xp / 2) / den,
+    succ: 3600 * ((1 - c) * n.success * n.actions + c * 2 * l.actions) / den };
+};
+test('skilling track: normal and lucky tasks from skilling.taskRates, mixed by the lucky chance', () => {
   const t = trackRates(st, p, m, ctx)['skill:brew'];
-  const base = m.valuation.rateAt(p, 'brew', p.skills.brew.level, ctx.ad);
+  const best = m.valuation.bestActivityAt(p, 'brew', p.skills.brew.level, ctx.ad);
   const c = luckChanceFor(p, ctx.levers.luck || 0, false, 'brew', m.items);
-  assert.ok(base > 0 && c > 0);
+  assert.ok(best && c > 0);
+  const k = mixLucky(p, 'brew', best, c, 40);
   assert.equal(t.known, true);
   assert.equal(t.hours, 1);
-  near(t.xp.brew, base * (1 + c) / (1 - c / 2));
-  near(t.luckXp, base * c / (1 - c / 2));
+  near(t.xp.brew, k.xp);
+  near(t.luckXp, k.luck);
+  near(t.src.successPerHour, k.succ);
+  near(t.src.taskLuckXp, k.l.xp / 2);
   assert.equal(t.gold, 0);
   assert.deepEqual(t.drops, []);
+  // the lucky task: no fails, 2 progress and 2× XP per action
+  assert.equal(k.l.success, 1);
+  near(k.l.actions, 20);
+  near(k.l.xpPerAction, 2 * best.activity.successXP * (1 + m.skilling.xpBonus(p, 'brew')));
+  // the uncached path agrees
+  assert.deepStrictEqual(trackRates(st, p, m, ctx, { nocache: true })['skill:brew'], t);
+});
+test('skilling track: with success < 1 a lucky task saves the fails too, unlike the old half-time formula', () => {
+  // brew at its own level for the best activity: success well under 1
+  const best = m.valuation.bestActivityAt(p, 'brew', p.skills.brew.level, ctx.ad);
+  const lv = best.activity.level || 1;
+  const pl = { ...fx.player, skills: { ...fx.player.skills, brew: { level: lv, xp: xpTable.xpForLevel[lv] || 0 } } };
+  const sl = initState(pl, m), ppl = toPlayer(sl, pl);
+  const bl = m.valuation.bestActivityAt(ppl, 'brew', lv, ctx.ad);
+  const s = m.skilling.successChance(ppl, 'brew', bl.activity.level || 1);
+  assert.ok(s < 1, 'success ' + s);
+  const c = luckChanceFor(ppl, ctx.levers.luck || 0, false, 'brew', m.items);
+  const t = trackRates(sl, pl, m, ctx)['skill:brew'];
+  const k = mixLucky(ppl, 'brew', bl, c, 40);
+  near(t.xp.brew, k.xp);
+  near(t.luckXp, k.luck);
+  // a lucky task takes s/2 of a normal one's time: shorter than the old τ/2 whenever s < 1
+  near(k.l.seconds / k.n.seconds, s / 2);
+  const base = m.valuation.rateAt(ppl, 'brew', lv, ctx.ad);
+  const old = { xp: base * (1 + c) / (1 - c / 2), luck: base * c / (1 - c / 2) };
+  assert.ok(Math.abs(t.xp.brew - old.xp) > 1e-3 * old.xp, t.xp.brew + ' vs ' + old.xp);
+  assert.ok(Math.abs(t.luckXp - old.luck) > 1e-3 * old.luck, t.luckXp + ' vs ' + old.luck);
 });
 // Task 7a: the fortify track now comes from the Fortress run model (ctx.fortressCal); with no lobby seen it names that.
 test('fortify without a measured Fortress lobby is unknown, not a number', () => {
@@ -64,9 +104,16 @@ test('gold per hour comes only from a measured gold per action', () => {
   const g = { ad: adG, levers: {}, measured: { goldPerAction: { 'plunder:2': 12 } } };
   const t = trackRates(stG, toPlayer(stG, pG), mG, g)['skill:plunder'];
   const pp = toPlayer(stG, pG);
-  const dur = mG.skilling.durationFor(pp, 'plunder', 1);
   const c = luckChanceFor(pp, 0, false, 'plunder', mG.items);
-  near(t.gold, 12 * 3600 / dur * (1 + c) / (1 - c / 2));
+  // gold per successful action = gold per action ÷ success; a lucky action pays twice and never fails
+  const task = { skill: 'plunder', activityId: 'pick', quantity: 60 }, opt = { req: 1, successXP: 20 };
+  const n = mG.skilling.taskRates(pp, task, opt), l = mG.skilling.taskRates(pp, { ...task, lucky: true }, opt);
+  const den = (1 - c) * n.seconds + c * l.seconds;
+  near(t.gold, 12 / n.success * 3600 * ((1 - c) * n.success * n.actions + c * 2 * l.actions) / den);
+  near(t.src.successPerHour * 12 / n.success, t.gold);
+  // with no lucky tasks it is gold per action × actions per hour
+  const dur = mG.skilling.durationFor(pp, 'plunder', 1);
+  near(12 * 3600 / n.seconds * n.actions, 12 * 3600 / dur);
   assert.equal(g.unknownGold, undefined);
 });
 test('a gold skill with no measurement gives gold 0 and is listed in ctx.unknownGold', () => {
@@ -212,11 +259,13 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
     'glyphs:glyph_t1', 'tablets:tablet_t0', 'relics:telescope_t0', 'relics:shiny_telescope_t3', 'relics:novice_lucky_protractor',
     'relics:expert_lucky_protractor', 'ancientShards:ancient_shard_1', 'ancientShards:ancient_slate', 'chaosShards:chaos_shard_2',
     'spices:spice_a', 'hotsauces:hot_a', 'corruptions:idol_a', 'conduits:conduit_a', 'globes:globe_of_skills_t1', 'questCape:quest_cape',
-    'feathers:f1', 'coinPurses:c1', 'log:monster:x', 'log:raid_feeble:x',
+    'feathers:f1', 'coinPurses:c1', 'log:monster:x', 'log:raid_feeble:x', 'satchels:satchel_a', 'satchels:satchel_b',
     ...['fish', 'cook', 'mine', 'farm', 'fortify', 'vigor', 'plunder', 'luck', 'allSkills', 'strike', 'heft', 'spirit', 'life', 'slay', 'delve', 'dodge', 'alms'].flatMap(s => ['pet:' + s, 'shiny:' + s]),
   ];
-  // the Fortress run model (Task 7a): two cals (a run cap keeps the uncached side fast; both sides read the same cal)
-  const calA = { steps: { you: 10, clone: 9 }, bag: 28, rare: null, xpBonus: 0, measured: true, maxSeconds: 300 };
+  // the Fortress run model (Task 7a): two cals (a run cap keeps the uncached side fast; both sides read the same cal).
+  // calA has the lobby's move bonus and satchels, so the state's steps and bag are scaled from it (fix round 1: the
+  // move items, satchels and the collector share move the fortify track); calB is an older lobby, left as it was.
+  const calA = { steps: { you: 10, clone: 9 }, bag: 28, rare: null, xpBonus: 0, measured: true, maxSeconds: 300, moveBonus: 0.03, satchels: 1 };
   const calB = { steps: { you: 10.5, clone: 9.5 }, bag: 32, rare: [{ 3: 0.01 }, null, null, null, null, null, null], xpBonus: 0, measured: true, maxSeconds: 300 };
   const fctx = { ...ctx, measured: { goldPerAction: ctx.measured.goldPerAction }, fortressCal: calA };
   // the skills whose levels fortress.bestParty or the Fortify XP bonus read (and Fortify itself, to show it isn't)

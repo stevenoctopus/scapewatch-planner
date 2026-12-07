@@ -2,26 +2,30 @@
 // Both skills only level inside raids and both need 400M XP for their trimmed capes, so almost all of that XP is
 // earned late, at end-game speed: what matters for the plan is the end rate, and when each dungeon opens.
 
-import { FORTRESS, fitXp } from '../core/fortress.js';
+import { FORTRESS, ROLE_SKILLS, fitXp } from '../core/fortress.js';
 import { endPlayer } from '../core/endState.js';
 
-const ROLE_SKILLS = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
 let memo = { key: null, val: null };
 
 /**
  * What the Fortress model takes from the game and your runs:
  *  steps: your and a clone's steps/sec (lobby), bag slots (lobby), rare: odds by waves into each band (live),
- *  xpBonus: your Fortify XP bonus; xpCheck: the XP formula re-fitted on your recorded bags (a ≈ 1, b ≈ 0.36).
+ *  xpBonus: your Fortify XP bonus; xpCheck: the XP formula re-fitted on your recorded bags (a ≈ 1, b ≈ 0.36);
+ *  moveBonus, satchels: your move bonus (valuation.moveBonus) and satchel count when the lobby was seen, so a later
+ *  player's steps are steps × (1 + its move bonus) / (1 + moveBonus) and its bag bag + 4 × (its satchels − satchels)
+ *  (steps/s = base × (1 + move bonus), +4 slots per satchel); null for a lobby recorded before they were kept.
  * measured: true once the lobby has been seen (the run model needs nothing else).
  */
 export function fortressCal(m, p, knowledge) {
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
-  const cal = { steps: null, bag: null, rare: null, xpBonus: 0, xpCheck: null, measured: false };
+  const cal = { steps: null, bag: null, rare: null, xpBonus: 0, xpCheck: null, moveBonus: null, satchels: null, measured: false };
   if (!fk) return cal;
   if (fk.lobby && fk.lobby.you) {
     // a clone walks at 9 base steps to your 10, with the same move bonus
     cal.steps = { you: fk.lobby.you, clone: fk.lobby.clone || Math.round(fk.lobby.you * 0.9 * 10) / 10 };
     cal.bag = fk.lobby.bag || null;
+    if (typeof fk.lobby.moveBonus === 'number' && isFinite(fk.lobby.moveBonus)) cal.moveBonus = fk.lobby.moveBonus;
+    if (typeof fk.lobby.satchels === 'number' && isFinite(fk.lobby.satchels)) cal.satchels = fk.lobby.satchels;
     cal.measured = true;
   }
   if (fk.curve) {

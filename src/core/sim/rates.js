@@ -5,14 +5,26 @@
 //       | { known: false, missing }
 // Ids: 'skill:<s>' (rollable skilling skills), 'combat:<melee|range|magic>', 'delve:<raid>', 'fortify', 'quests'.
 //
-// Lucky tasks (docs/mechanics.md, valuation.optionValue), with chance c:
-//  - skilling: a lucky task takes half the time with no fails and gives 2× XP (and rewards) plus the normal XP as
-//    Luck XP, so per hour: skill XP × (1 + c) / (1 − c/2), Luck XP × c / (1 − c/2), gold like skill XP.
-//  - slay (combat): c is the slay chance (3% cap, no lever). As optionValue counts it, a lucky slay task takes the
-//    same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck the normal Slay + trained XP.
+// Lucky tasks (docs/mechanics.md, valuation.optionValue; the game's owner: "2x XP, 2x rewards, and no failed
+// actions"), with chance c:
+//  - skilling: the game's own task figures, skilling.taskRates, for a normal and a lucky task of the best activity at
+//    the default size (gather 60, process 40; 1 for a skill with no default: every figure is linear in the size, so
+//    the rates don't depend on it). A lucky action never fails, makes 2 progress and pays 2× XP and 2× rewards. With
+//    τ_n, X_n, A_n (seconds, XP, actions of a normal task), τ_l, X_l, A_l (a lucky one) and success chance s:
+//      skill XP/h = ((1−c) X_n + c X_l) / ((1−c) τ_n + c τ_l)       (× 3600 s/h, as every rate below)
+//      Luck XP/h  = c X_l/2 / ((1−c) τ_n + c τ_l)                    (optionValue: xp.luck = r.xp / 2 of the lucky task)
+//      successful actions/h = ((1−c) s A_n + c · 2 A_l) / ((1−c) τ_n + c τ_l)   (a lucky action's rewards count twice)
+//      gold/h = gold per successful action (measured gold per action ÷ s: a failed action pays none) × that.
+//    A normal task's XP includes the fails' XP (max(1, ⌊XP/10⌋) each), as taskRates counts it.
+//  - slay (combat): c is the slay chance (3% cap, no lever). As optionValue counts it (Ruling F), a lucky slay task takes
+//    the same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck the normal Slay + trained XP.
+//    Checked against "2x XP, 2x rewards, no failed actions": a kill can't fail, so a lucky slay task takes the same
+//    time and only the XP doubles (skill XP × (1 + c), Luck XP × c per hour). Its 2× rewards are the loot quantities
+//    (optionValue: lootMult); the rare-drop odds per kill are not doubled there (chance ÷ mult), so the log's drop
+//    rolls per kill are the same on a lucky slay task.
 // Drops are left to the drop model (drops.js `dropRates`), so `drops` is empty here. Known tracks carry a `src` with
 // what the drop model and the daily lucky stamp need:
-//  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, lucky tasks counted twice), taskLuckXp }
+//  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, a lucky action counted twice), taskLuckXp }
 //  - combat: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times), taskLuckXp }
 //  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
 //  - fortify: { kind: 'fortress', runsPerHour, seconds, waves, clears, deposits, rareShare, banners, ledgers, role,
@@ -21,10 +33,10 @@
 // docs/mechanics.md), or null when the skill has no default size in the rules.
 
 import { toPlayer, levelFor } from './state.js';
-import { luckChanceFor, R } from '../rules.js';
+import { luckChanceFor, R, unlockCount } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
-import { FORTRESS } from '../fortress.js';
+import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -34,7 +46,6 @@ const GOLD_SKILLS = new Set(['plunder', 'bard']);
 const FAMILY = { strike: 'melee', sight: 'range', focus: 'magic' };
 const FAMILIES = ['melee', 'range', 'magic'];
 
-const lucky = c => ({ main: (1 + c) / (1 - c / 2), luck: c / (1 - c / 2) });
 const unknown = missing => ({ known: false, missing });
 const known = (xp, luckXp = 0, gold = 0, src) => (src ? { known: true, hours: 1, xp, luckXp, gold, drops: [], src } : { known: true, hours: 1, xp, luckXp, gold, drops: [] });
 // Default task sizes (docs/mechanics.md "Task rolls"): gather 60, process 40, slay 40 kills.
@@ -50,26 +61,30 @@ function skillBase(m, pp, skill, ctx) {
   const best = m.valuation.bestActivityAt(pp, skill, L, ctx.ad);
   const base = best ? best.xpPerHour : 0;
   if (!(base > 0) || !best) return { track: unknown(skill + ': no activity unlocked at level ' + L) };
-  const req = best.activity.level || 1;
-  return { best, base, succ: m.skilling.successChance(pp, skill, req), ar: m.skilling.activityRate(pp, skill, best.activity) };
+  const a = best.activity, req = a.level || 1;
+  const qty = R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : R.PROCESS_SKILLS.includes(skill) ? TASK_QTY.process : null;
+  const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
+  const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
+  if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return { track: unknown(skill + ': no task figures for ' + a.id) };
+  return { best, qty, succ: n.success, n, l };
 }
 
 function skillTrack(m, pp, skill, ctx, notes, b = skillBase(m, pp, skill, ctx)) {
   if (b.track) return b.track;
-  const { best, base, succ, ar } = b;
-  const k = lucky(luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items));
+  const { best, qty, succ, n, l } = b;
+  const c = luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items);
+  const perH = 3600 / ((1 - c) * n.seconds + c * l.seconds); // tasks per hour, normal and lucky mixed
+  const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
   let gold = 0;
   if (GOLD_SKILLS.has(skill)) {
     const key = skill + ':' + (best.activity.tier || 0);
     const gpa = ctx.measured && ctx.measured.goldPerAction && ctx.measured.goldPerAction[key];
-    if (gpa > 0) gold = gpa * 3600 / best.seconds * k.main;
+    if (gpa > 0) gold = gpa / succ * successPerHour;
     else notes.push(key + ': record gold per action');
   }
-  const qty = R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : R.PROCESS_SKILLS.includes(skill) ? TASK_QTY.process : null;
-  return known({ [skill]: base * k.main }, base * k.luck, gold, {
-    kind: 'skill', skill, tier: best.activity.tier || 0,
-    successPerHour: succ * 3600 / best.seconds * k.main,
-    taskLuckXp: qty && ar ? qty * ar.xpPerProgress : null,
+  return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * (l.xp / 2) * perH, gold, {
+    kind: 'skill', skill, tier: best.activity.tier || 0, successPerHour,
+    taskLuckXp: qty ? l.xp / 2 : null,
   });
 }
 
@@ -148,7 +163,7 @@ function freshFights(m) {
 // per (model, base player, activity data): the base player's gear, bank, potions, raid trees, relic toggles and its
 // skills, pets, capes and unlocks missing from the state are fixed within one. Keys (see stateParts for the pieces):
 //  - skill base (skillBase → valuation.bestActivityAt, skilling.durationFor / successChance / doubleOrSave / xpBonus /
-//    activityRate): levels of the skill and of Vigor (flatReduction); the Alms×Luck XP perk tiers reached (xpBonus;
+//    taskRates, normal and lucky): levels of the skill and of Vigor (flatReduction); the Alms×Luck XP perk tiers reached (xpBonus;
 //    the only place skilling reads the Luck and Alms levels); the skill's cape tier; owned pets and tools of the skill
 //    and of allSkills; every other owned unlock (ownerOf); the collector share (logCount / logTotal).
 //  - skill track (skillTrack): the base key plus the Luck level, Luck cape tier, Luck pets and tools (luckChanceFor:
@@ -166,7 +181,10 @@ function freshFights(m) {
 //    pets and tools (as the skill base key); Vigor (flatReduction), the Alms×Luck perk tiers, the collector share,
 //    allSkills pets and tools and every other owned unlock (baseCommon: beacons, Banners and Ledgers feed duration,
 //    success and double/save); the Fortify XP bonus (skilling.xpBonus(pp, 'fortify'): Fortify's cape tier, pets and
-//    tools, plus pieces already in the key); the cal's identity (steps, bag, rare odds; a cal is fixed for a run). The
+//    tools, plus pieces already in the key); the walking speed and bag (fortressCalFor: valuation.moveBonus reads
+//    telescopes, Banners, Ledgers, swift beacons, compasses, shards, slates, globes and the quest cape, all owned
+//    unlocks in `shared`, the collector share `log`, and talents from the base player; the satchel count is in
+//    `shared`); the cal's identity (steps, bag, rare odds, moveBonus and satchels at the lobby; fixed for a run). The
 //    Fortify level is not in the key: nothing on this path reads it (member reads the role skills' levels; the XP per
 //    action is 1 + 0.36 × wave, whatever the level). With the measured.fortify override or no measured cal the track
 //    reads only ctx and is built each call.
@@ -299,20 +317,46 @@ export const FORTIFY_MISSING = 'fortify: open the Fortress lobby once';
 const fortifyOverride = ctx => { const fm = ctx.measured && ctx.measured.fortify; return fm && fm.xpPerHour > 0 ? fm.xpPerHour : 0; };
 /** Whether the fortify track comes from the Fortress run model (and the Fortress log is priced entry by entry). */
 export const fortressModelled = (m, ctx) => !fortifyOverride(ctx || {}) && !!(ctx && ctx.fortressCal && ctx.fortressCal.measured && m.fortress);
-// The ten role skills (fortress.js ROLES: a gather and a process skill per role); clones use your levels.
-const ROLE_SKILLS = [...new Set(Object.values(FORTRESS.ROLES).flatMap(([g, pr]) => [g, pr]))];
+const num = x => typeof x === 'number' && isFinite(x);
+/**
+ * The cal for player pp: the lobby's steps and bag as pp would see them. Steps/s = base (10 you, 9 a clone) ×
+ * (1 + move bonus) and a satchel adds 4 bag slots (fortress.js header, docs/mechanics.md), so relative to the lobby:
+ * steps × (1 + moveBonus(pp)) / (1 + cal.moveBonus), bag + 4 × (satchels(pp) − cal.satchels). A lobby recorded
+ * before the move bonus (satchel count) was kept with it leaves the steps (bag) at the lobby's value:
+ * fortressCalNotes names that.
+ */
+export function fortressCalFor(m, pp, cal, xpBonus) {
+  const out = { ...cal, xpBonus };
+  if (num(cal.moveBonus) && cal.steps) {
+    const b = m.valuation.moveBonus(pp);
+    out.steps = { you: cal.steps.you * (1 + b) / (1 + cal.moveBonus), clone: cal.steps.clone * (1 + b) / (1 + cal.moveBonus) };
+  }
+  if (num(cal.satchels)) out.bag = (cal.bag || FORTRESS.BAG) + 4 * (unlockCount(pp, 'satchels') - cal.satchels);
+  return out;
+}
+export const FORTRESS_STEPS_NOTE = 'unmodelled: Fortress walking speed fixed at the lobby value';
+export const FORTRESS_BAG_NOTE = 'unmodelled: Fortress bag fixed at the lobby value';
+/** Informational notes for a cal recorded before the lobby's move bonus / satchel count were kept with it. */
+export function fortressCalNotes(m, ctx) {
+  if (!fortressModelled(m, ctx)) return [];
+  const cal = ctx.fortressCal, out = [];
+  if (!num(cal.moveBonus)) out.push(FORTRESS_STEPS_NOTE);
+  if (!num(cal.satchels)) out.push(FORTRESS_BAG_NOTE);
+  return out;
+}
 /**
  * The fortify track: the best party's run for player pp (fortress.bestParty(pp, cal, 'waves'), which is
  * fortress.best(pp, cal).xp) with the cal's XP bonus being pp's own Fortify XP bonus (fortressCal reads
- * skilling.xpBonus(p, 'fortify') for the player it is given). Only Fortify XP is paid; raids roll no lucky tasks and
- * pay no gold. src keeps the run for drops.js. xpBonus is skilling.xpBonus(pp, 'fortify').
+ * skilling.xpBonus(p, 'fortify') for the player it is given), and its steps and bag pp's own (fortressCalFor). Only
+ * Fortify XP is paid; raids roll no lucky tasks and pay no gold. src keeps the run for drops.js. xpBonus is
+ * skilling.xpBonus(pp, 'fortify').
  */
 function fortifyTrack(m, pp, ctx, xpBonus) {
   const over = fortifyOverride(ctx);
   if (over) return known({ fortify: over });
   if (!fortressModelled(m, ctx)) return unknown(FORTIFY_MISSING);
   const cal = ctx.fortressCal;
-  const r = m.fortress.bestParty(pp, { ...cal, xpBonus }, 'waves');
+  const r = m.fortress.bestParty(pp, fortressCalFor(m, pp, cal, xpBonus), 'waves');
   if (!r || !(r.seconds > 0) || !(r.xpPerHour > 0)) return unknown('fortify: the Fortress model found no run');
   return known({ fortify: r.xpPerHour }, 0, 0, {
     kind: 'fortress', runsPerHour: 3600 / r.seconds, seconds: r.seconds, waves: r.waves, clears: r.clears.slice(),

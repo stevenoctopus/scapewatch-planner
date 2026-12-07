@@ -53,7 +53,7 @@ export function startWorker(win, ui) {
   const store = openStore(win.indexedDB);
   const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
   telemetry.loadCounts();
-  const knowledge = createKnowledge({ win, conn });
+  const knowledge = createKnowledge({ win, conn, moveBonus: p => (model ? model.valuation.moveBonus(p) : null) });
   const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
   const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
   const levers0 = { suggest: m => levers.suggest(m) };

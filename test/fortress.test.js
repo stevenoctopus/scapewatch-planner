@@ -140,3 +140,33 @@ test('Fortify XP: per action (1 + 0.36·max(1, wave)), ¼ on a fail; the check f
   const r = F.run(p, 'farm', cal);
   assert.ok(r.xp > r.waves * r.waves && r.xpPerHour > 0);
 });
+
+// Fix round 1 (Task 7a): bestParty builds each (role, clone) member once and run() works each wave's lanes and defense
+// out once. The results must be byte-identical to the code before (stored: sha256 of JSON.stringify of the 'waves'
+// and 'deposits' parties, taken before the change at role levels 10 / 30 / 60 / 99 with the real skilling model).
+test('bestParty with the member memo and per-wave lanes is byte-identical to before', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { createHash } = await import('node:crypto');
+  const { createModel } = await import('../src/core/model.js');
+  const { ROLE_SKILLS } = await import('../src/core/fortress.js');
+  const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
+  const m = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: {} });
+  const c = { steps: { you: 10, clone: 9 }, bag: 28, rare: null, xpBonus: 0.1, measured: true };
+  const want = {
+    10: 'e2af194f8506a0faafcacc28b58f8a09cfb47bdac1223f17c1dff6dd35140fa2',
+    30: '5e397d39a635be747bc81f7705b488800b4fb62fd41c2e1ecefeb4b0ab13e019',
+    60: '4ac823e8002ae58e3861b00f8855fdb6a7e56115a52152acd41c7795c1699500',
+    99: '3b3d500717a7081de3aa719013b5d66f24168f96466d1211e865f2ad86c8d172',
+  };
+  for (const L of [10, 30, 60, 99]) {
+    const pl = { pets: {}, capes: {}, unlocks: {}, skills: Object.fromEntries(ROLE_SKILLS.map(s => [s, { level: L, xp: xpTable.xpForLevel[L] }])) };
+    const got = [m.fortress.bestParty(pl, c, 'waves'), m.fortress.bestParty(pl, c, 'deposits')];
+    assert.equal(createHash('sha256').update(JSON.stringify(got)).digest('hex'), want[L], 'level ' + L);
+    // and the same as run() with fresh members (no memo) for the parties found
+    for (const r of got) {
+      const fresh = m.fortress.run(pl, { you: r.role, clones: r.clones }, c);
+      assert.equal(JSON.stringify({ ...fresh, clones: r.clones }), JSON.stringify(r), 'level ' + L + ' fresh run');
+    }
+  }
+  assert.deepEqual(ROLE_SKILLS, ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew']);
+});

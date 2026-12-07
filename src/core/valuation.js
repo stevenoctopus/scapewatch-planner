@@ -24,13 +24,11 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
   const xpLeft = (p, s, goal) => Math.max(0, (goal && goal[s] != null ? goal[s] : targetXp(s)) - xpOf(p, s));
 
   /**
-   * Movement speed in px/s, as the game works it out (totalMovementSpeed): the Vigor base × (1 + telescopes +
-   * Fortress banners/ledgers + swift beacons + compasses + Fortify talents + collection log + shards/slates + globes
-   * + quest cape). Movement potions are left out (they're temporary).
+   * The move bonus b in the game's totalMovementSpeed = base × (1 + b): telescopes + Fortress banners/ledgers + swift
+   * beacons + compasses + Fortify talents + collection log + shards/slates + globes + quest cape. Movement potions are
+   * left out (they're temporary). The Fortress walks at its own base (10 steps/s, 9 for a clone) × (1 + b) too.
    */
-  function moveSpeed(p) {
-    const v = lvl(p, 'vigor');
-    const base = 10 + (v + 1) * (0.1 + 0.0005 * v);
+  function moveBonus(p) {
     const it = id => (items && items[id]) || {};
     let b = 0;
     for (let t = 0; t <= 10; t++) {
@@ -44,7 +42,14 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
     b += (p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0) * R.COLLECTOR_MAX_MOVE_SPEED;
     b += shardEffects(p).move + globeBonuses(p).moveSpeedPct / 100;
     if (ownsUnlock(p, 'questCape', 'quest_cape')) b += R.QUEST_CAPE_MOVE_SPEED_PCT / 100;
-    return base * (1 + b);
+    return b;
+  }
+
+  /** Movement speed in px/s, as the game works it out (totalMovementSpeed): the Vigor base × (1 + moveBonus). */
+  function moveSpeed(p) {
+    const v = lvl(p, 'vigor');
+    const base = 10 + (v + 1) * (0.1 + 0.0005 * v);
+    return base * (1 + moveBonus(p));
   }
 
   /** Best XP/hour you can currently get in each skill (skilling: best unlocked activity; combat: best safe fight). */
@@ -456,5 +461,5 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
   // slime doesn't tick the Feeble Gem of another). With a source key, only that source's entry counts.
   const collectedOf = p => (id, source) => (source ? !!(p.collections && p.collections[source] && p.collections[source][id]) : Object.values(p.collections || {}).some(c => c && c[id]));
 
-  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, bestActivityAt, rateAfter, targetXp, setGoalMode, goalMode: () => goalMode };
+  return { moveSpeed, moveBonus, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, bestActivityAt, rateAfter, targetXp, setGoalMode, goalMode: () => goalMode };
 }

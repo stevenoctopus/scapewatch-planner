@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, fortressModelled } from '../src/core/sim/rates.js';
+import { trackRates, fortressModelled, FORTRESS_STEPS_NOTE, FORTRESS_BAG_NOTE } from '../src/core/sim/rates.js';
+import { trainLevels } from '../src/core/sim/optimize.js';
 import { dropRates, UNPRICED, poissonAtLeast, poissonMedian, fortressUnreached } from '../src/core/sim/drops.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { simulate } from '../src/core/sim/simulate.js';
-import { rareChance } from '../src/core/fortress.js';
+import { rareChance, TIER_LEVELS } from '../src/core/fortress.js';
 
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
 const X = l => xpTable.xpForLevel[l];
@@ -23,6 +24,8 @@ const items = {};
 for (const x of ['a', 'b', 'c', 'd', 'e', 'f']) items['spice_' + x + '_t1'] = { unlockType: 'spice', gauntletRareTier: 't1' };
 for (const x of ['a', 'b']) { items['spice_' + x + '_t2'] = { unlockType: 'spice', gauntletRareTier: 't2' }; items['spice_' + x + '_t3'] = { unlockType: 'spice', gauntletRareTier: 't3' }; }
 for (const k of ['t1', 't2']) { items['gauntlet_banner_' + k] = { unlockType: 'banner', tier: 0 }; items['gauntlet_ledger_' + k] = { unlockType: 'ledger', tier: 0 }; }
+// a swift beacon (move bonus) for the walking-speed tests; nothing else reads it but the XP bonus (beacons count)
+items.beacon_swift_t1 = { unlockType: 'beacon', tier: 1 };
 const m = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: {} });
 const cal = { steps: { you: 10, clone: 9 }, bag: 28, rare: null, xpBonus: 0, xpCheck: null, measured: true };
 // collectionsTotal 0: no collector share, so new log entries leave every rate as it is
@@ -191,4 +194,91 @@ test('D tools: a hit gives a D tool you lack, one missing-only group per kind (s
   assert.deepEqual(g2.keys, ['tools:d2_a']);
   assert.ok(rel(g2.perHour, rolls / (1500 - 100 * src.tier)) < 1e-12);
   assert.ok(!d.some(x => x.key.startsWith('tools:d')), 'no single-item entries for D tools');
+});
+
+// Fix round 1: the lobby's walking speed and bag are scaled to each state. Steps/s = base × (1 + move bonus) and a
+// satchel adds 4 slots, so relative to the lobby: steps × (1 + b(pp)) / (1 + cal.moveBonus), bag + 4 × Δsatchels.
+test('walking speed and bag follow the state: steps × (1 + b) / (1 + b_lobby), bag + 4 per satchel', () => {
+  const calM = { ...cal, moveBonus: 0, satchels: 0 };
+  const ctxM = { ...ctxF, fortressCal: calM };
+  const p = player(10, { unlocks: { beacons: { beacon_swift_t1: true }, satchels: { satchel_a: true } } });
+  const st = initState(p, m), pp = toPlayer(st, p);
+  const b = m.valuation.moveBonus(pp), xb = m.skilling.xpBonus(pp, 'fortify');
+  assert.ok(Math.abs(b - 0.01) < 1e-15, 'swift beacon t1: +1% move: ' + b);
+  const t = trackRates(st, p, m, ctxM).fortify;
+  const byHand = m.fortress.best(pp, { ...calM, xpBonus: xb, steps: { you: 10 * (1 + b) / (1 + 0), clone: 9 * (1 + b) / (1 + 0) }, bag: 28 + 4 }).xp;
+  assert.equal(t.xp.fortify, byHand.xpPerHour);
+  assert.equal(t.src.waves, byHand.waves);
+  assert.deepStrictEqual(trackRates(st, p, m, ctxM, { nocache: true }).fortify, t);
+  // more move bonus, more Fortify XP per hour (the same player at the lobby's speed and bag is slower)
+  const lobby = m.fortress.best(pp, { ...calM, xpBonus: xb }).xp;
+  assert.ok(t.xp.fortify > lobby.xpPerHour, t.xp.fortify + ' vs ' + lobby.xpPerHour);
+  // a lobby seen with the same bonus and satchel: the lobby values as they are
+  const same = { ...ctxF, fortressCal: { ...cal, moveBonus: b, satchels: 1 } };
+  assert.equal(trackRates(st, p, m, same).fortify.xp.fortify, lobby.xpPerHour);
+  // a lobby recorded before the move bonus was kept: lobby values, and the simulation says so
+  const old = trackRates(st, p, m, ctxF).fortify;
+  assert.equal(old.xp.fortify, lobby.xpPerHour);
+  const r = simulate(m, p, {}, { ...ctxF, goals: { fortify: 1000 } });
+  assert.ok(r.unknown.includes(FORTRESS_STEPS_NOTE) && r.unknown.includes(FORTRESS_BAG_NOTE), JSON.stringify(r.unknown));
+  assert.ok(!r.blocking.includes(FORTRESS_STEPS_NOTE), 'informational only');
+  assert.ok(!simulate(m, p, {}, { ...ctxM, goals: { fortify: 1000 } }).unknown.includes(FORTRESS_STEPS_NOTE));
+});
+
+// role skills with the run model on: activity levels, tier levels and the levels where the best party changes
+test('trainLevels: Fortress role skills at the tier levels and where the best party changes, not every level', () => {
+  const p = player(10);
+  const st = initState(p, m);
+  const lv = trainLevels(m, st, ctxF, { fish: X(60) }, p);
+  const fish = lv.fish;
+  for (const L of TIER_LEVELS.filter(l => l > 10 && l < 60)) assert.ok(fish.includes(L), L + ' in ' + fish);
+  assert.equal(fish[fish.length - 1], 60);
+  assert.ok(fish.length < 49, 'not every level: ' + fish);
+  // every extra level is a party change: the party at L differs from the one at L − 1
+  const cal1 = { ...cal, xpBonus: 0 };
+  const party = L => { const q = toPlayer(st, p); q.skills = { ...q.skills, fish: { ...q.skills.fish, level: L } }; const r = m.fortress.bestParty(q, cal1, 'waves'); return r.role + '|' + r.clones; };
+  for (const L of fish.filter(l => !TIER_LEVELS.includes(l) && l !== 60)) assert.notEqual(party(L), party(L - 1), 'level ' + L);
+  // with the model off: only the last level (no activity data)
+  assert.deepEqual(trainLevels(m, st, { ...ctxF, fortressCal: undefined }, { fish: X(60) }, p).fish, [60]);
+});
+
+test('a Fortress share that starts at 0 grants Banners and Ledgers the moment it turns positive', () => {
+  const ad = { fish: { type: 'gathering', activities: TIER_LEVELS.map((level, tier) => ({ id: 'f' + tier, tier, level, successXP: 10 + tier })) } };
+  const mA = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+  const p = player(50);
+  const ctxA = { ...ctxF, ad };
+  // a train detour puts all the time on fish first: no Fortress, so no Banner yet
+  const r = simulate(mA, p, { detours: [{ id: 'd1', kind: 'train', target: 'fish', level: 52, at: 0 }] }, { ...ctxA, goals: { fortify: 1e5 } });
+  const end = r.timeline.find(e => e.kind === 'detour' && e.detail.id === 'd1' && e.detail.end);
+  assert.ok(end && end.t > 0, JSON.stringify(r.timeline.slice(0, 5)));
+  const at = k => (r.timeline.find(e => e.kind === 'own' && e.detail.key === k) || {}).t;
+  assert.equal(at('banners:gauntlet_banner_t1'), end.t);
+  assert.equal(at('ledgers:gauntlet_ledger_t1'), end.t);
+  assert.ok(r.finishHours > end.t);
+});
+
+test('a band the run reaches only later (role skills levelling) is priced inside the simulation', () => {
+  const ad = Object.fromEntries(ROLE.map(s => [s, { type: 'gathering', activities: TIER_LEVELS.map((level, tier) => ({ id: s + tier, tier, level, successXP: 10 + tier })) }]));
+  const mA = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+  const p = player(30);
+  const st = initState(p, mA);
+  const ctxA = { ...ctxF, ad };
+  const t0 = trackRates(st, p, mA, ctxA).fortify;
+  assert.ok(fortressUnreached(mA, st, t0).includes('fortress: band t2 needs wave 21'), 'band t2 out of reach at the start');
+  const goals = { ...Object.fromEntries(ROLE.map(s => [s, X(35)])), fortify: 3e6 };
+  const r = simulate(mA, p, {}, { ...ctxA, goals, log: false });
+  const own = r.timeline.filter(e => e.kind === 'own' && /_t2$/.test(e.detail.key));
+  assert.ok(own.length > 0, 'a T2 rare arrives: ' + JSON.stringify(r.blocking));
+  // it arrives after the first state whose best run clears wave 21: replay the level events to find that moment
+  const lv = Object.fromEntries(ROLE.map(s => [s, 30]));
+  let reach = null;
+  for (const e of r.timeline) {
+    if (e.kind !== 'level' || !(e.detail.skill in lv)) continue;
+    lv[e.detail.skill] = e.detail.level;
+    const q = { ...p, skills: Object.fromEntries(ROLE.map(s => [s, { level: lv[s], xp: X(lv[s]) }])) };
+    if (m.fortress.bestParty(q, cal, 'waves').waves >= 21) { reach = e.t; break; }
+  }
+  assert.ok(reach > 0, 'the run reaches wave 21 only after some levels');
+  assert.ok(own[0].t > reach, own[0].t + ' vs ' + reach);
+  assert.ok(r.finishHours > 0);
 });

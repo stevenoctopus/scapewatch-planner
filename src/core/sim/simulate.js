@@ -50,7 +50,7 @@
 // anything else blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, xpBonusAt, fortressModelled } from './rates.js';
+import { trackRates, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached } from './drops.js';
 import { collectionLuckXp } from '../rules.js';
@@ -93,6 +93,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the collection log: every entry is required with the default goals; sections the model can't price block
   const logRequired = ctx.log != null ? !!ctx.log : !ctx.goals;
   const fortressPriced = fortressModelled(m, ctx);
+  // a lobby recorded before its move bonus / satchel count were kept: steps / bag stay at the lobby's (rates.js)
+  fortressCalNotes(m, ctx).forEach(info);
   const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced) : [];
   excluded.forEach(block);
 

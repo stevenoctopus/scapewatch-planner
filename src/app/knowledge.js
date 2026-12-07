@@ -25,7 +25,9 @@ export function estimateTaskGold(t) {
   return (t.quantity || 0) * goldPerSuccess(t.skill, t.tier || 0) * (t.lucky ? 2 : 1);
 }
 
-export function createKnowledge({ win, conn }) {
+// moveBonus (optional): p → the move bonus b (valuation.moveBonus), recorded with the Fortress lobby so the simulator
+// can scale the lobby's walking speed to a later state exactly; null while the model isn't loaded.
+export function createKnowledge({ win, conn, moveBonus }) {
   let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
   try { Object.assign(k, JSON.parse(win.localStorage.getItem(KEY) || '{}')); } catch (e) { /* fresh */ }
   // v0.36.5: row/option rates used to include the per-task credit value, which fed back on itself; start them over
@@ -55,7 +57,8 @@ export function createKnowledge({ win, conn }) {
   });
   // Fortress and Chaos Dungeon runs: what the server reports (depth, time, deposits, live rare odds). The client
   // doesn't hold these rules, so real runs replace the planner's estimates.
-  //  fortress.lobby: your and a clone's steps/sec and bag slots (raid_state, sent whenever the lobby changes)
+  //  fortress.lobby: your and a clone's steps/sec and bag slots (raid_state, sent whenever the lobby changes), with
+  //  your move bonus and satchel count at that moment (moveBonus, satchels), so later states can be scaled from it
   //  fortress.odds: { band: { pct, capped } } highest seen; fortress.curve: { band: { wavesIntoBand: chance } }
   //  fortress.runs: { waves, sec, team, mine, size, reason, xp (Fortify XP gained), trips: { role: [s per bag] } }
   if (!k.fortress) k.fortress = { runs: [], odds: {} };
@@ -88,8 +91,16 @@ export function createKnowledge({ win, conn }) {
       const me = d.lobby.members.find(x => x && x.isHost && typeof x.playerId === 'number') || d.lobby.members.find(x => x && typeof x.playerId === 'number');
       const cl = d.lobby.members.find(x => x && String(x.playerId).indexOf('clone:') === 0);
       const lb = { you: me && me.move && me.move.steps, clone: cl && cl.move && cl.move.steps, bag: me && me.bagSlots, at: Date.now() };
-      if (lb.you && (!k.fortress.lobby || k.fortress.lobby.you !== lb.you || (lb.clone && k.fortress.lobby.clone !== lb.clone) || k.fortress.lobby.bag !== lb.bag)) {
-        k.fortress.lobby = { ...(k.fortress.lobby || {}), ...Object.fromEntries(Object.entries(lb).filter(([, v]) => v != null)) }; dirty = true;
+      let mb = null;
+      try { mb = moveBonus ? moveBonus(S.player) : null; } catch (e) { mb = null; }
+      if (typeof mb === 'number' && isFinite(mb)) { lb.moveBonus = mb; lb.satchels = Object.values((S.player.unlocks && S.player.unlocks.satchels) || {}).filter(Boolean).length; }
+      const old = k.fortress.lobby;
+      if (lb.you && (!old || old.you !== lb.you || (lb.clone && old.clone !== lb.clone) || old.bag !== lb.bag
+        || (lb.moveBonus != null && (old.moveBonus !== lb.moveBonus || old.satchels !== lb.satchels)))) {
+        const rec = { ...(old || {}), ...Object.fromEntries(Object.entries(lb).filter(([, v]) => v != null)) };
+        // a move bonus from an earlier lobby doesn't describe this one: drop it when it couldn't be worked out now
+        if (lb.moveBonus == null) { delete rec.moveBonus; delete rec.satchels; }
+        k.fortress.lobby = rec; dirty = true;
       }
     }
     if (type === 'gauntlet_start') {
@@ -307,7 +318,7 @@ export function createKnowledge({ win, conn }) {
     /** Last run of a dungeon: { result: 'wipe'|..., wave, of, combat (sum of combat levels then), at } */
     raidResult: id => (k.raids && k.raids[id]) || null,
     combatSum,
-    /** Fortress runs: { runs: [{ waves, sec, team, mine, size, xp, trips }], odds: { band: { pct, capped } }, curve: { band: { into: chance } }, lobby: { you, clone, bag } } */
+    /** Fortress runs: { runs: [{ waves, sec, team, mine, size, xp, trips }], odds: { band: { pct, capped } }, curve: { band: { into: chance } }, lobby: { you, clone, bag, moveBonus, satchels } } */
     fortress: () => k.fortress || { runs: [], odds: {}, curve: {} },
     chaos: () => k.chaos || { runs: [], odds: {} },
     rowRates: () => ((k.rows && k.rows.list) || []).slice(),

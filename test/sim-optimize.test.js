@@ -135,7 +135,11 @@ const pV = { ...base, skills: { fish: { xp: X(1) }, vigor: { xp: X(1) } } };
 function rateAt(s, f, v) {
   const pp = { ...base, skills: { fish: { xp: X(f), level: f }, vigor: { xp: X(v), level: v } } };
   const c = luckChanceFor(pp, 0, false, s, mV.items);
-  return mV.valuation.bestActivityAt(pp, s, s === 'fish' ? f : v, adV).xpPerHour * (1 + c) / (1 - c / 2);
+  // lucky tasks (fix round 1): skilling.taskRates for a normal and a lucky task, mixed by the lucky chance per task
+  const b = mV.valuation.bestActivityAt(pp, s, s === 'fish' ? f : v, adV);
+  const task = { skill: s, activityId: b.activity.id, quantity: 60 }, opt = { req: b.activity.level || 1, successXP: b.activity.successXP };
+  const n = mV.skilling.taskRates(pp, task, opt), l = mV.skilling.taskRates(pp, { ...task, lucky: true }, opt);
+  return 3600 * ((1 - c) * n.xp + c * l.xp) / ((1 - c) * n.seconds + c * l.seconds);
 }
 
 test('search finds the vigor-first plan from an empty start', () => {
