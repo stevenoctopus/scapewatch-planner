@@ -20,6 +20,7 @@ import { createBarterPanel } from '../app/barterPanel.js';
 import { createTalentApp } from '../app/talentApp.js';
 import { createAlms } from '../app/alms.js';
 import { createFortressRunner } from '../app/fortressRunner.js';
+import { createSimApp } from '../app/simApp.js';
 import { exportData } from '../app/exportData.js';
 import { createPanel } from '../ui/panel.js';
 import { openStore } from '../app/store.js';
@@ -53,7 +54,10 @@ export function startWorker(win, ui) {
   const store = openStore(win.indexedDB);
   const telemetry = createTelemetry({ conn, store, getModel, peekModel: () => model });
   telemetry.loadCounts();
-  const knowledge = createKnowledge({ win, conn, moveBonus: p => (model ? model.valuation.moveBonus(p) : null) });
+  const knowledge = createKnowledge({
+    win, conn, moveBonus: p => (model ? model.valuation.moveBonus(p) : null),
+    isEquipment: id => (model && model.items ? !!(model.items[id] && model.items[id].slot) : null),
+  });
   const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
   const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
   const levers0 = { suggest: m => levers.suggest(m) };
@@ -73,8 +77,12 @@ export function startWorker(win, ui) {
   const barterPanel = createBarterPanel({ conn, cfg, planner, status });
   const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
+  // The whole-game plan (core/sim): searched in short slices here; restarts on level-ups, unlocks, log entries and new
+  // measurements (app/simApp.js). It starts once the game data and the model are in.
+  const sim = createSimApp({ conn, getModel, knowledge, rewards });
+  sim.onChange(() => panel && panel.scheduleRender());
   panel = createPanel({
-    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, getModel, peekModel: () => model, version: VERSION,
+    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, ui, telemetry, knowledge }),
   });
@@ -86,6 +94,7 @@ export function startWorker(win, ui) {
     if (type !== 'game_init') return;
     getModel().then(mm => { crafting.feedCurve(mm); win.setTimeout(() => crafting.feedCurve(mm), 8000); }).catch(() => {});
     win.setTimeout(refreshCustom, 3000);
+    win.setTimeout(() => sim.poll(), 10000); // the skill data from refreshCustom is in by then
     if (!customTimer) customTimer = win.setInterval(refreshCustom, 15 * 60 * 1000);
   });
 
@@ -135,6 +144,6 @@ export function startWorker(win, ui) {
   }, 30000);
 
   // Debug handle (the page's __swPlanner.query(code) runs code here with these in scope).
-  const debug = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, talents, slayLane, consumables, dailyTools, barterPanel, rewards, fortress, model: () => model };
+  const debug = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, talents, slayLane, consumables, dailyTools, barterPanel, rewards, fortress, sim, model: () => model };
   return { panel, debug };
 }

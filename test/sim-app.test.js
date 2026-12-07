@@ -1,0 +1,226 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createSimApp, simContext, groupBlocking, describeStep, trackName, accountSnapshot } from '../src/app/simApp.js';
+import { createAutoMode } from '../src/app/autoMode.js';
+import { simPlanHtml } from '../src/ui/panel.js';
+import { leverCost } from '../src/core/points.js';
+import { realisticAccount } from './realistic-account.js';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function fakeConn(p, customState) {
+  const ls = [];
+  return {
+    state: { initialized: true, player: p, customState },
+    onMessage(fn) { ls.push(fn); return () => { const i = ls.indexOf(fn); if (i >= 0) ls.splice(i, 1); }; },
+    emit(type, d) { for (const fn of ls.slice()) fn(type, d); },
+  };
+}
+const fakeKnowledge = (yields = {}, scrollSteps = {}) => ({ data: () => ({ yields }), fortress: () => ({ runs: [], odds: {}, curve: {} }), scrollSteps: () => scrollSteps });
+
+function setup(opts = {}) {
+  const R = realisticAccount();
+  const conn = fakeConn(R.p, { weights: { skills: { luck: 3, fish: 1 } }, totalSkillCredits: 40 });
+  const knowledge = fakeKnowledge({ 'plunder:plunder10': { n: 40, items: { gold: 2000 } } });
+  const rewards = { status: () => ({ thanksReady: false, thanksIn: 5 }) };
+  const app = createSimApp({ conn, getModel: () => Promise.resolve(R.m), knowledge, rewards, searchOpts: { maxCandidates: 2, seed: 1 }, pollMs: 0, ...opts });
+  return { R, conn, knowledge, app };
+}
+
+test('getPlan is null before the first solve; after solveNow it has a finish date or says what is unknown', async () => {
+  const { app } = setup();
+  try {
+    assert.equal(app.getPlan(), null);
+    await app.solveNow();
+    const plan = app.getPlan();
+    assert.ok(plan);
+    assert.ok(plan.finishAt instanceof Date || plan.unknown.length > 0);
+    // no Fortress lobby recorded: the Fortress log can't be priced, so the finish is null and never Infinity
+    assert.equal(plan.finishAt, null);
+    assert.ok(plan.blocking.length > 0);
+    assert.ok(plan.next.length <= 10);
+    assert.ok(plan.next.length > 0);
+    for (const e of plan.next) assert.ok(Number.isFinite(e.t));
+  } finally { app.stop(); }
+});
+
+test('simContext: levers, lever budget, measured gold per action, Thank You timing; no Fortify override, no goals', () => {
+  const R = realisticAccount();
+  const conn = fakeConn(R.p, { weights: { skills: { luck: 3, fish: -2, cook: 0 } }, totalSkillCredits: 40 });
+  const sst = { 3: { travelPerHeldHour: 0.5, discoverSteps: 4, n: 6, heldHours: 4 } };
+  const knowledge = fakeKnowledge({ 'plunder:plunder10': { n: 40, items: { gold: 2000 } }, 'plunder:plunder3': { n: 2, items: { gold: 10 } }, 'fish:fish1': { n: 50, items: { fish: 50 } } }, sst);
+  const ctx = simContext({ m: R.m, conn, knowledge, rewards: { status: () => ({ thanksReady: false, thanksIn: 5 }) } });
+  assert.deepEqual(ctx.levers, { luck: 3, fish: -2, cook: 0 });
+  assert.equal(ctx.leverBudget, leverCost(3) + leverCost(-2) + leverCost(0) + 40);
+  assert.deepEqual(ctx.measured.goldPerAction, { 'plunder:10': 50 }); // too few actions on tier 3 to count
+  assert.equal(ctx.measured.fortify, undefined);
+  assert.deepEqual(ctx.measured.scrollSteps, sst); // passed through for a later task (the simulator ignores it today)
+  assert.equal(ctx.fortressCal, null); // no lobby recorded
+  assert.equal(ctx.thanksInHours, 5);
+  assert.equal(ctx.goals, undefined);
+  assert.equal(ctx.ad, R.m.skilling.getActivitiesData());
+  // ready now: 0; unknown: left out (simulate's default)
+  assert.equal(simContext({ m: R.m, conn, knowledge, rewards: { status: () => ({ thanksReady: true, thanksIn: 0 }) } }).thanksInHours, 0);
+  assert.equal('thanksInHours' in simContext({ m: R.m, conn, knowledge, rewards: { status: () => ({ thanksReady: false, thanksIn: 0 }) } }), false);
+  // no point settings yet: no lever budget (no lever moves), no levers
+  const c2 = simContext({ m: R.m, conn: fakeConn(R.p, null), knowledge });
+  assert.equal(c2.leverBudget, undefined);
+  assert.deepEqual(c2.levers, {});
+});
+
+test('simContext: a recorded Fortress lobby gives the measured run model', () => {
+  const R = realisticAccount();
+  const conn = fakeConn(R.p, null);
+  const knowledge = { data: () => ({ yields: {} }), fortress: () => ({ runs: [], odds: {}, curve: {}, lobby: { you: 10, clone: 9, bag: 28 } }) };
+  const ctx = simContext({ m: R.m, conn, knowledge });
+  assert.ok(ctx.fortressCal && ctx.fortressCal.measured);
+});
+
+test('a burst of level-ups and log entries restarts the search once, from the last best policy', async () => {
+  const { app, conn } = setup({ debounceMs: 30 });
+  try {
+    await app.solveNow();
+    const n0 = app.getPlan().search;
+    let changes = 0;
+    app.onChange(() => changes++);
+    conn.emit('level_up', {});
+    conn.emit('collection_unlocked', {});
+    conn.emit('level_up', {});
+    conn.emit('action', {}); // not a trigger
+    await sleep(60);
+    await app.idle();
+    assert.equal(app.getPlan().search, n0 + 1);
+    assert.ok(changes >= 1);
+  } finally { app.stop(); }
+});
+
+test('a new measurement restarts the search when polled', async () => {
+  const { app, knowledge } = setup({ debounceMs: 0 });
+  try {
+    await app.solveNow();
+    const n0 = app.getPlan().search;
+    app.poll(); // nothing changed
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0);
+    knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 80, items: { gold: 6000 } } } });
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0 + 1);
+  } finally { app.stop(); }
+});
+
+test('poll: held-scroll hours and small gold drifts do not restart; a new scroll step does', async () => {
+  const { app, knowledge } = setup({ debounceMs: 0 });
+  try {
+    let sst = { 2: { travelPerHeldHour: 0.25, discoverSteps: 1, n: 2, heldHours: 4 } };
+    knowledge.scrollSteps = () => sst;
+    await app.solveNow();
+    const n0 = app.getPlan().search;
+    sst = { 2: { travelPerHeldHour: 0.2, discoverSteps: 1, n: 2, heldHours: 5 } }; // time passes, nothing new
+    knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 41, items: { gold: 2050 } } } }); // same 50 per action
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0);
+    sst = { 2: { travelPerHeldHour: 0.4, discoverSteps: 1, n: 3, heldHours: 5 } };
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0 + 1);
+  } finally { app.stop(); }
+});
+
+test('the account snapshot carries the gold held in the bank and bag', async () => {
+  const R = realisticAccount();
+  const p = { ...R.p, bank: [{ itemId: 'gold', qty: 1000 }, { itemId: 'x', qty: 3 }], inventory: [{ itemId: 'gold', qty: 234 }, null] };
+  assert.equal(accountSnapshot(p).gold, 1234);
+  assert.notEqual(accountSnapshot(p), p);
+  assert.equal(p.gold, undefined, 'the live player is not changed');
+});
+
+test('the search runs in slices: control returns to the event loop between steps', async () => {
+  const { app } = setup({ searchOpts: { maxCandidates: 4, seed: 1 } });
+  try {
+    await app.solveNow();
+    assert.equal(app.getPlan().done, false, 'solveNow returns after the first plan; the rest runs in slices');
+    let ticks = 0;
+    const iv = setInterval(() => ticks++, 0);
+    await app.idle();
+    clearInterval(iv);
+    assert.ok(ticks >= 1, 'timer ran while searching');
+    assert.equal(app.getPlan().done, true);
+  } finally { app.stop(); }
+});
+
+test('groupBlocking: log entries with the same reason are one line; others stay as they are', () => {
+  const g = groupBlocking([
+    'log log:a:x: no known track drops it',
+    'log log:b:y: no known track drops it (fight:b: needs Slay 50)',
+    'log pet:fish: no known track drops it',
+    'chaos dungeon drops: record the odds from a Chaos run',
+    'combat:range:strength: no safe fight at your Slay level and gear',
+  ]);
+  assert.equal(g.length, 3);
+  assert.equal(g[0].text, '3 log entries: no known track drops them');
+  assert.equal(g[0].items.length, 3);
+  assert.equal(g[1].text, 'chaos dungeon drops: record the odds from a Chaos run');
+  assert.equal(g[2].text, 'combat:range:strength: no safe fight at your Slay level and gear');
+  assert.equal(groupBlocking(['log pet:fish: no known track drops it'])[0].text, 'log pet:fish: no known track drops it');
+});
+
+test('describeStep: timeline entries in plain words', () => {
+  assert.equal(describeStep({ t: 1, kind: 'level', detail: { skill: 'vigor', level: 18 } }), 'Vigor reaches level 18');
+  assert.equal(describeStep({ t: 1, kind: 'goal', detail: { skill: 'fish' } }), 'Fish goal reached');
+  assert.equal(describeStep({ t: 1, kind: 'cap', detail: { skill: 'fish' } }), 'Fish hits the 500M XP cap');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'slay', level: 50, track: 'combat:melee:accuracy' } }), 'Train Slay to level 50 (Melee, accuracy XP)');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'fish', level: 40, track: 'skill:fish:t4' } }), 'Train Fish to level 40 (Fish at tier 4)');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'slay', level: 50, end: true } }), 'Stop training Slay');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'pet:fish', track: 'skill:fish:t0' } }), 'Farm the Fish pet (Fish at tier 0)');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'pet:alms', track: 'skill:fish:t2', wait: true } }), 'Wait for Thank You claims to give the Alms pet (Fish at tier 2)');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'log:feeble_acid_slime:x', track: 'fight:feeble_acid_slime' } }, { items: { x: { name: 'Slime Gem' } }, encounters: [{ taskId: 'feeble_acid_slime', name: 'Feeble Acid Slime' }] }), 'Farm Slime Gem (Fight Feeble Acid Slime)');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'log:raid_feeble:x', track: 'delve:feeble', auto: true } }, { items: {}, raids: { list: [{ id: 'feeble', name: 'Feeble Dungeon' }] } }), 'Farm log:raid_feeble:x (Feeble Dungeon raids)');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'x', track: 'fortify' } }), 'Farm x (Fortress runs)');
+  assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'tools:fish_lucky', luckXp: 100 } }), 'New log entry: tools:fish_lucky');
+  assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'shiny:fish' } }), 'New log entry: the shiny Fish pet');
+  assert.equal(describeStep({ t: 1, kind: 'cape', detail: { key: 'fish:skillCape' } }), 'New cape: Fish skill cape');
+  assert.equal(describeStep({ t: 1, kind: 'cape', detail: { key: 'fish:trimmedCape' } }), 'New cape: Fish trimmed cape');
+  assert.equal(describeStep({ t: 1, kind: 'thanks', detail: { claims: 2, almsXp: 2000, gold: 2000 } }), 'Claim the Thank You reward ×2 (+2,000 Alms XP, +2,000 gold)');
+  assert.equal(describeStep({ t: 1, kind: 'finish', detail: {} }), 'Finished');
+  // an item the model names
+  assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'log:m:x' } }, { items: { x: { name: 'Shiny X' } } }), 'New log entry: Shiny X');
+  assert.equal(trackName('skill:fish'), 'Fish');
+  assert.equal(trackName('combat:magic:strength'), 'Magic, strength XP');
+  assert.equal(trackName('quests'), 'Quests');
+});
+
+test('autoMode: a failed step whose label is a function logs the label, not its source', async () => {
+  const intervals = [];
+  const win = { setInterval: (f) => { intervals.push(f); return 1; }, clearInterval: () => {} };
+  const cfg = { autoRun: true, mode: 'value', locks: {} };
+  const planner = { isRunning: () => false, filledSlots: () => [], buildPlan: () => ({ same: true }), execute: async () => {} };
+  const levers = { isBusy: () => true, suggest: () => null };
+  const talents = { apply: async () => { throw new Error('boom'); }, unconfirmed: 0 };
+  const auto = createAutoMode({ win, conn: { state: { initialized: true }, onMessage: () => {} }, cfg, planner, levers, talents, getModel: async () => ({ slotSig: () => '' }), status: () => {} });
+  await sleep(50); // sync() ran the first tick
+  const line = auto.log().find(l => /failed/.test(l));
+  assert.ok(line, 'failure logged');
+  assert.doesNotMatch(line, /=>/);
+  assert.match(line, /Talents.*failed: boom/);
+});
+
+test('simPlanHtml: finish date, or "Not solvable yet" with the priced finish; blocking grouped; next steps', () => {
+  assert.match(simPlanHtml(null, 'searching'), /Working out the whole-game plan/);
+  const base = { tried: 12, unknown: ['unmodelled: bounty seal'], blocking: [], next: [{ t: 2, kind: 'level', detail: { skill: 'vigor', level: 18 } }] };
+  const solved = simPlanHtml({ ...base, finishHours: 100, partialFinishHours: 100, finishAt: new Date(2027, 0, 5), partialAt: new Date(2027, 0, 5) }, 'done');
+  assert.match(solved, /Finish: <b>/);
+  assert.match(solved, /2027/);
+  assert.match(solved, /in 2\.0 h: Vigor reaches level 18/);
+  assert.match(solved, /Left out of the model.*: 1 item/);
+  const blocked = ['log a:x: no known track drops it', 'log b:y: no known track drops it', 'chaos dungeon drops: record the odds from a Chaos run'];
+  const part = simPlanHtml({ ...base, blocking: blocked, unknown: blocked, finishHours: null, partialFinishHours: 300, finishAt: null, partialAt: new Date(2027, 1, 1) }, 'searching');
+  assert.match(part, /Not solvable yet/);
+  assert.match(part, /everything priced done by <b>/);
+  assert.match(part, /2 log entries: no known track drops them/);
+  assert.match(part, /chaos dungeon drops/);
+  assert.match(part, /still searching/);
+  assert.doesNotMatch(part, /Left out of the model/);
+  assert.doesNotMatch(part, /Infinity|NaN/);
+});

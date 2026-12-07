@@ -1,0 +1,303 @@
+// The whole-game plan: the simulator's plan search (core/sim/optimize.js) run in the worker in short slices, on the
+// live account, with what the app has measured. Read-only: it shows the plan, it changes nothing in the game.
+//
+// createSimApp({ conn, getModel, knowledge, rewards?, searchOpts?, debounceMs?, pollMs?, sliceMs? })
+//   -> { getPlan(), getPrices(keys), onChange(fn), solveNow(), poll(), idle(), status(), stop() }
+//
+// The search: searchPlan.init on a snapshot of the account, then searchPlan.step one candidate at a time inside
+// setTimeout(…, 0) slices of at most sliceMs (30 ms) of work. A single simulation can take longer than that (a realistic
+// account takes 0.2–1.2 s); a slice always runs at least one step and never starts another once it is past its time.
+// Each time the best plan changes it is published (getPlan, onChange).
+//
+// Re-planning: a level-up, a new unlock or log entry (game messages), or a new measurement (poll(), every pollMs:
+// the measured part of the context changed) restarts the search from the last best policy. Restarts are debounced
+// (debounceMs), so a burst of events causes one restart.
+//
+// The context (simContext): the activity data, the current skill levers and the shared-pool credits they and the
+// unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measured gold per action per
+// gold-skill tier (knowledge's action yields), the Fortress run model once the lobby has been seen (raidRates.
+// fortressCal; never ctx.measured.fortify, a test-only override), the measured Treasure Scroll step completions
+// (knowledge.scrollSteps, ctx.measured.scrollSteps: the simulator doesn't read it yet) and the hours until the next
+// Thank You claim. No ctx.goals: the default goals (every skill's target XP), so the whole collection log is required.
+// The account is a copy of the live player with the gold held in the bank and bag as p.gold (accountSnapshot).
+
+import { searchPlan } from '../core/sim/optimize.js';
+import { prices } from '../core/sim/prices.js';
+import { leverCost } from '../core/points.js';
+import { fortressCal } from './raidRates.js';
+
+/** Fewest recorded actions of one gold-skill tier before its gold per action is used. */
+export const MIN_GOLD_ACTIONS = 20;
+const TRIGGERS = new Set(['level_up', 'collection_unlocked', 'unlocks_update', 'cape_unlock', 'game_init']);
+
+/**
+ * Measured gold per action ('skill:tier' → gold per action, failed actions included, as rates.js reads it) from the
+ * knowledge's action yields ('skill:activityId' → { n, items: { gold } }), tiers looked up in the activity data.
+ */
+export function measuredGoldPerAction(ad, yields) {
+  const sum = {};
+  for (const [id, y] of Object.entries(yields || {})) {
+    const gold = y && y.items && y.items.gold;
+    if (!(gold > 0) || !(y.n > 0)) continue;
+    const i = id.indexOf(':');
+    const skill = id.slice(0, i), act = id.slice(i + 1);
+    const a = ad && ad[skill] && (ad[skill].activities || []).find(x => x.id === act);
+    if (!a) continue;
+    const key = skill + ':' + (a.tier || 0);
+    const s = sum[key] || (sum[key] = { n: 0, gold: 0 });
+    s.n += y.n; s.gold += gold;
+  }
+  const out = {};
+  for (const [k, s] of Object.entries(sum)) if (s.n >= MIN_GOLD_ACTIONS) out[k] = s.gold / s.n;
+  return out;
+}
+
+/** The simulator's ctx for the live account (see the header). */
+export function simContext({ m, conn, knowledge, rewards }) {
+  const ad = m.skilling && m.skilling.getActivitiesData ? m.skilling.getActivitiesData() : null;
+  const cs = conn.state.customState;
+  const cur = cs && cs.weights && cs.weights.skills;
+  const ctx = { ad, levers: cur ? { ...cur } : {} };
+  if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
+  const k = knowledge && knowledge.data ? knowledge.data() : null;
+  ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };
+  const ss = knowledge && knowledge.scrollSteps ? knowledge.scrollSteps() : null;
+  if (ss) ctx.measured.scrollSteps = ss;
+  const p = conn.state.player || {};
+  let cal = null;
+  try { cal = fortressCal(m, p, knowledge); } catch (e) { cal = null; }
+  ctx.fortressCal = cal && cal.measured ? cal : null;
+  const ts = rewards && rewards.status ? rewards.status() : null;
+  if (ts && ts.thanksReady) ctx.thanksInHours = 0;
+  else if (ts && ts.thanksIn > 0) ctx.thanksInHours = ts.thanksIn;
+  return ctx;
+}
+
+// What a restart depends on besides levels and unlocks (those come as game messages): the measurements and points.
+// A measurement that drifts with every action or minute would restart the search all the time, so the signature holds
+// gold per action to 2 significant figures and, of the scroll steps, only the count of completions per tier (a new
+// completion is a new measurement; held hours passing is not).
+const sig2 = v => (typeof v === 'number' && v > 0 ? Number(v.toPrecision(2)) : v);
+function ctxSig(ctx) {
+  const c = ctx.fortressCal, me = ctx.measured || {};
+  const gold = Object.fromEntries(Object.entries(me.goldPerAction || {}).map(([k, v]) => [k, sig2(v)]));
+  const steps = Object.fromEntries(Object.entries(me.scrollSteps || {}).map(([k, v]) => [k, v && v.n]));
+  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves]]);
+}
+
+const clone = o => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
+
+/** A copy of the live player for the simulator, with the gold held in the bank and bag as p.gold (sim/state.js). */
+export function accountSnapshot(player) {
+  const p = clone(player);
+  let gold = 0;
+  for (const list of [p.bank, p.inventory]) if (Array.isArray(list)) for (const x of list) if (x && x.itemId === 'gold') gold += x.qty || x.count || 0;
+  p.gold = gold;
+  return p;
+}
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30 }) {
+  let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null;
+  let debounce = null, starting = 0, waiting = 'Waiting for the game data…';
+  const listeners = [];
+  let priceMemo = { key: null, val: null };
+
+  function publish() {
+    const st = cur.st, r = st.best.result;
+    startPolicy = st.best.policy;
+    const at = cur.t0;
+    plan = {
+      at: new Date(at),
+      finishHours: r.finishHours,
+      partialFinishHours: r.partialFinishHours,
+      finishAt: r.finishHours != null && Number.isFinite(r.finishHours) ? new Date(at + r.finishHours * 3600e3) : null,
+      partialAt: r.partialFinishHours != null && Number.isFinite(r.partialFinishHours) ? new Date(at + r.partialFinishHours * 3600e3) : null,
+      next: (r.timeline || []).slice(0, 10),
+      unknown: (r.unknown || []).slice(),
+      blocking: (r.blocking || []).slice(),
+      excluded: (r.excluded || []).slice(),
+      policy: st.best.policy,
+      tried: st.tried, done: st.done, search: cur.search,
+    };
+    cur.published = st.best;
+    for (const fn of listeners) { try { fn(plan); } catch (e) { /* a listener's problem */ } }
+  }
+
+  function slice(my) {
+    if (!cur || cur.gen !== my) return;
+    const st = cur.st, t = now();
+    try {
+      do searchPlan.step(st); while (!st.done && now() - t < sliceMs);
+    } catch (e) { st.done = true; cur.error = e; }
+    if (st.best !== cur.published || st.done) publish();
+    if (!st.done) setTimeout(() => slice(my), 0);
+  }
+
+  async function start() {
+    if (debounce) { clearTimeout(debounce); debounce = null; }
+    const my = ++gen;
+    starting++;
+    try {
+      const m = await getModel();
+      if (my !== gen) return;
+      const p = conn.state.player;
+      if (!conn.state.initialized || !p || !p.skills) { waiting = 'Waiting for the game data…'; return; }
+      const ctx = simContext({ m, conn, knowledge, rewards });
+      if (!ctx.ad) { waiting = 'Waiting for skill data from the game (arrives a few seconds after login)…'; return; }
+      lastSig = ctxSig(ctx);
+      waiting = null;
+      const t0 = Date.now();
+      const st = searchPlan.init(m, accountSnapshot(p), ctx, { ...searchOpts, ...(startPolicy ? { start: startPolicy } : {}) });
+      cur = { gen: my, st, m, p: null, ctx, t0, search: ++searches, published: null };
+      cur.p = st.p;
+      publish();
+      if (!st.done) setTimeout(() => slice(my), 0);
+    } catch (e) {
+      waiting = 'Whole-game plan failed: ' + (e && e.message ? e.message : e);
+    } finally { starting--; }
+  }
+
+  function request() {
+    if (debounce) clearTimeout(debounce);
+    debounce = setTimeout(() => { debounce = null; start(); }, debounceMs);
+  }
+
+  function poll() {
+    getModel().then(m => {
+      if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
+      const sig = ctxSig(simContext({ m, conn, knowledge, rewards }));
+      if (!plan || sig !== lastSig) request();
+    }).catch(() => {});
+  }
+
+  const off = conn.onMessage(type => { if (TRIGGERS.has(type)) request(); });
+  const pollTimer = pollMs > 0 ? setInterval(poll, pollMs) : null;
+
+  const busy = () => !!debounce || starting > 0 || !!(cur && !cur.st.done);
+
+  return {
+    /** The last published plan, or null before the first solve (see publish for the fields). */
+    getPlan: () => plan,
+    /**
+     * prices (core/sim/prices.js) under the current best policy, from the snapshot the search runs on, or null before
+     * the first solve. Memoised per plan and keys.
+     */
+    getPrices(keys) {
+      if (!cur || !plan) return null;
+      const key = JSON.stringify([cur.search, plan.policy, keys]);
+      if (priceMemo.key !== key) priceMemo = { key, val: prices(cur.m, cur.p, plan.policy, cur.ctx, keys) };
+      return priceMemo.val;
+    },
+    onChange(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
+    /** Restart the search now (no debounce); resolves once its first plan is published (or it can't start yet). */
+    solveNow: () => start(),
+    /** Restart when the measured context changed since the last start (or nothing is planned yet). */
+    poll,
+    /** Resolves when no search is running or pending. */
+    idle: () => new Promise(res => { const chk = () => (busy() ? setTimeout(chk, 5) : res()); chk(); }),
+    status: () => (waiting ? waiting : cur && !cur.st.done ? 'searching' : cur && cur.error ? 'Search stopped: ' + (cur.error.message || cur.error) : 'done'),
+    stop() {
+      gen++;
+      if (debounce) { clearTimeout(debounce); debounce = null; }
+      if (pollTimer) clearInterval(pollTimer);
+      if (typeof off === 'function') off();
+      if (cur) cur.st.done = true;
+    },
+  };
+}
+
+// --- plain words for the panel -------------------------------------------------------------------------------------
+
+/**
+ * The blocking list grouped by reason: entries 'log <key>: <reason>' with the same reason (any '(…)' detail aside)
+ * become one line, '<n> log entries: <reason>'; anything else stays as it is. -> [{ text, items }]
+ */
+export function groupBlocking(list) {
+  const out = [], groups = new Map();
+  for (const b of list || []) {
+    const s = String(b);
+    const mm = /^log (.+?): (.*)$/.exec(s);
+    if (!mm) { out.push({ text: s, items: [s] }); continue; }
+    const reason = mm[2].replace(/\s*\(.*\)\s*$/, '');
+    let g = groups.get(reason);
+    if (!g) { g = { reason, text: s, items: [] }; groups.set(reason, g); out.push(g); }
+    g.items.push(s);
+  }
+  for (const g of groups.values()) {
+    if (g.items.length > 1) g.text = g.items.length + ' log entries: ' + g.reason.replace(/\bdrops it\b/, 'drops them').replace(/\bit\b/, 'them');
+    delete g.reason;
+  }
+  return out;
+}
+
+const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
+const num = v => Math.round(v).toLocaleString('en-US');
+
+/** A track id (core/sim/rates.js) in plain words; m (optional) names monsters and dungeons. */
+export function trackName(id, m) {
+  const parts = String(id).split(':');
+  if (parts[0] === 'skill') return cap1(parts[1]) + (parts[2] ? ' at tier ' + parts[2].replace(/^t/, '') : '');
+  if (parts[0] === 'combat') return cap1(parts[1]) + (parts[2] ? ', ' + parts[2] + ' XP' : '');
+  if (parts[0] === 'fight') {
+    const e = m && (m.encounters || []).find(x => x.taskId === parts[1]);
+    return 'Fight ' + (e && e.name ? e.name : parts[1]);
+  }
+  if (parts[0] === 'delve') {
+    const r = m && m.raids && (m.raids.list || []).find(x => x.id === parts[1]);
+    return (r && r.name ? r.name : parts[1]) + ' raids';
+  }
+  if (id === 'fortify') return 'Fortress runs';
+  return cap1(String(id).replace(/_/g, ' '));
+}
+
+/** An own key (sim/state.js: 'pet:<s>', 'shiny:<s>', 'log:<source>:<item>', '<bucket>:<item>') in plain words. */
+function keyName(key, m) {
+  const k = String(key);
+  const i = k.indexOf(':'), kind = k.slice(0, i), rest = k.slice(i + 1);
+  if (kind === 'pet') return rest === 'allSkills' ? 'the all-skills pet' : 'the ' + cap1(rest) + ' pet';
+  if (kind === 'shiny') return rest === 'allSkills' ? 'the shiny all-skills pet' : 'the shiny ' + cap1(rest) + ' pet';
+  const id = k.slice(k.lastIndexOf(':') + 1);
+  const it = m && m.items && m.items[id];
+  return it && it.name ? it.name : k;
+}
+function capeName(key) {
+  const [s, c] = String(key).split(':');
+  if (!c) return s === 'maxCape' ? 'Max cape' : s === 'trimmedMaxCape' ? 'Trimmed max cape' : s;
+  return cap1(s) + (c === 'skillCape' ? ' skill cape' : c === 'trimmedCape' ? ' trimmed cape' : ' ' + c);
+}
+
+/** One timeline entry ({ t, kind, detail }) in plain words; m (optional) names items, monsters and dungeons. */
+export function describeStep(e, m) {
+  const d = e.detail || {};
+  switch (e.kind) {
+    case 'level': return cap1(d.skill) + ' reaches level ' + d.level;
+    case 'goal': return cap1(d.skill) + ' goal reached';
+    case 'cap': return cap1(d.skill) + ' hits the 500M XP cap';
+    case 'own': return 'New log entry: ' + keyName(d.key, m);
+    case 'cape': return 'New cape: ' + capeName(d.key);
+    case 'levers': return 'Levers: ' + Object.entries(d.levers || {}).map(([k, v]) => k + ' ' + v).join(', ');
+    case 'daily': return 'Daily reset' + (d.luckyStamp ? ': lucky stamp, +' + num(d.luckyStamp.luckXp) + ' Luck XP' : '');
+    case 'thanks': return 'Claim the Thank You reward' + (d.claims > 1 ? ' ×' + d.claims : '') + ' (+' + num(d.almsXp || 0) + ' Alms XP, +' + num(d.gold || 0) + ' gold)';
+    case 'donate': return 'Donate ' + num(d.gold || 0) + ' gold to Alms (+' + num(d.xp || 0) + ' Alms XP)';
+    case 'finish': return d.partial ? 'Everything priced is done' : 'Finished';
+    case 'detour': {
+      const on = d.track ? ' (' + trackName(d.track, m) + ')' : '';
+      if (d.kind === 'train') {
+        if (d.skipped) return 'Skip: train ' + cap1(d.target) + ' to level ' + d.level;
+        if (d.end) return 'Stop training ' + cap1(d.target);
+        return 'Train ' + cap1(d.target) + ' to level ' + d.level + on;
+      }
+      if (d.kind === 'farm') {
+        const what = keyName(d.target, m);
+        if (d.skipped) return 'Skip: farm ' + what;
+        if (d.end) return 'Stop farming ' + what;
+        if (d.wait) return 'Wait for Thank You claims to give ' + what + on;
+        return 'Farm ' + what + on;
+      }
+      if (d.kind === 'quest') return 'Quest ' + d.target + ': quest time not in the game data';
+      return 'Detour ' + (d.id || '');
+    }
+    default: return cap1(e.kind);
+  }
+}

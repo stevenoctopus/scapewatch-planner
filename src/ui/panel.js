@@ -1,12 +1,34 @@
 import { collectionLogStatus } from '../app/collectionLog.js';
 import { talentSig } from '../app/talentSig.js';
+import { groupBlocking, describeStep } from '../app/simApp.js';
 // The planner panel's contents. Runs in the background worker: it builds the HTML and handles the clicks; the page
 // side (ui/shell.js) only shows it, so the game never waits on the planner's maths.
 
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, getModel, peekModel, version, onExport, telemetry }) {
+/** The whole-game plan block of the Plan tab (app/simApp.js getPlan / status): read-only, no settings. */
+export function simPlanHtml(plan, st, m) {
+  let h = '<div class="sec">Whole-game plan</div>';
+  if (!plan) return h + '<div class="help">' + esc(st === 'searching' || st === 'done' ? 'Working out the whole-game plan…' : st) + '</div>';
+  const day = d => d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const when = t => (t < 48 ? t.toFixed(1) + ' h' : (t / 24).toFixed(1) + ' d');
+  h += '<div class="help">';
+  if (plan.finishAt) h += 'Finish: <b>' + esc(day(plan.finishAt)) + '</b> (' + esc(when(plan.finishHours)) + ' of 24/7 play)';
+  else {
+    h += '<b>Not solvable yet</b>';
+    if (plan.partialAt) h += ' · everything priced done by <b>' + esc(day(plan.partialAt)) + '</b> (' + esc(when(plan.partialFinishHours)) + ')';
+  }
+  h += ' <span class="help">(' + (st === 'searching' ? 'still searching, ' : '') + fmt(plan.tried) + ' plans tried)</span>';
+  const groups = groupBlocking(plan.blocking);
+  if (groups.length) h += '<br>What stands in the way:<br>' + groups.map(g => '<span title="' + esc(g.items.join('\n')) + '">• ' + esc(g.text) + '</span>').join('<br>');
+  const info = plan.unknown.filter(u => !plan.blocking.includes(u));
+  if (info.length) h += '<br><span title="' + esc(info.join('\n')) + '">Left out of the model (hover for the list): ' + info.length + ' item' + (info.length === 1 ? '' : 's') + '</span>';
+  if (plan.next.length) h += '<br>Next steps:<br>' + plan.next.map(e => esc('in ' + when(e.t) + ': ' + describeStep(e, m))).join('<br>');
+  return h + '</div>';
+}
+
+export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let renderTimer = null, mounted = false;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -98,10 +120,12 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   }
   function lazyReset() { for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0; }
 
+  function wholeGameHtml(m) { return sim ? simPlanHtml(sim.getPlan(), sim.status(), m) : ''; }
+
   function planTabHtml(m) {
     if (!m || !levers) return '<div class="help">Loading…</div>';
     const sg = lazy('levers', () => levers.suggest(m));
-    let h = '';
+    let h = wholeGameHtml(m);
     if (!sg) h += '<div class="help">' + (S.customState ? 'Working out the plan…' : 'Waiting for your point settings from the game (arrives a few seconds after login).') + '</div>';
     else {
       const rows = Object.keys(sg.current).map(k => {

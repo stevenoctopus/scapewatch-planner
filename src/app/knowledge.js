@@ -3,6 +3,8 @@
 //  - yields: items per action for each activity (incl. gold from Plunder / Bard)
 //  - gold income per hour of play (for valuing gold as Alms XP)
 //  - food and ammo used per kill
+//  - Treasure Scroll step completions (travel vs Discover) and held-scroll hours per tier (scrollSteps)
+//  - Barter panel rolls: each panel's equipment rows (barterPanels)
 
 import { bardGoldChance } from '../core/sim/scrolls.js';
 
@@ -30,7 +32,14 @@ export function estimateTaskGold(t) {
 
 // moveBonus (optional): p → the move bonus b (valuation.moveBonus), recorded with the Fortress lobby so the simulator
 // can scale the lobby's walking speed to a later state exactly; null while the model isn't loaded.
-export function createKnowledge({ win, conn, moveBonus }) {
+// isEquipment (optional): itemId → true / false (an item with an equipment slot), or null while the item data isn't
+// loaded: which Barter panel rows are kept. now (optional): the clock for the scroll and Barter records (tests).
+
+/** A step completed within this long of a Discover action (before or after it) is the action's. */
+export const DISCOVER_STEP_WINDOW_MS = 3000;
+const MAX_SCROLL_STEPS = 1000, MAX_BARTER_PANELS = 500;
+
+export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () => Date.now() }) {
   let k = { recipes: {}, yields: {}, gold: { hours: 0, gained: 0 }, taskGold: { n: 0, actual: 0, est: 0, tasks: [] }, combat: { kills: 0, eats: 0 } };
   try { Object.assign(k, JSON.parse(win.localStorage.getItem(KEY) || '{}')); } catch (e) { /* fresh */ }
   // v0.36.5: row/option rates used to include the per-task credit value, which fed back on itself; start them over
@@ -185,6 +194,107 @@ export function createKnowledge({ win, conn, moveBonus }) {
       dirty = true;
     }
   });
+  // Treasure Scroll steps. Each step completion: { at, tier, via: 'discover' | 'travel' }. A step completed within
+  // DISCOVER_STEP_WINDOW_MS of a Discover action is that action's (the client: "Each action can complete a random step
+  // on one of your treasure scrolls"), anything else came from passing the step's node while travelling. Per tier:
+  // travel and Discover completions, and the hours scrolls of that tier were held (with a step left), so a travel
+  // completion rate per held scroll-hour can be worked out. Gaps over a minute between messages (offline, tab
+  // asleep) add no held time, and a fresh login re-reads the scrolls without counting what changed meanwhile.
+  if (!k.scrolls) k.scrolls = { tiers: {}, steps: [] };
+  let scrollSnap = null, scrollT = null, lastDiscoverAt = -Infinity;
+  const pendingSteps = [];
+  const tierRec = t => k.scrolls.tiers[t] || (k.scrolls.tiers[t] = { travel: 0, discover: 0, heldHours: 0 });
+  const snapOf = sd => (sd ? { tier: sd.tier || 0, done: (sd.steps || []).filter(x => x && x.completed).length, total: (sd.steps || []).length } : null);
+  const snapAll = sc => { const o = {}; for (const id in sc || {}) { const v = snapOf(sc[id]); if (v) o[id] = v; } return o; };
+  function scrollClock() {
+    const t = now();
+    if (scrollT != null && scrollSnap) {
+      const dt = Math.min(60000, t - scrollT);
+      if (dt > 0) for (const v of Object.values(scrollSnap)) if (v.done < v.total) { tierRec(v.tier).heldHours += dt / 3.6e6; dirty = true; }
+    }
+    scrollT = t;
+  }
+  function recordStep(tier, via, at) {
+    const r = tierRec(tier);
+    r[via]++;
+    k.scrolls.steps.push({ at, tier, via });
+    if (k.scrolls.steps.length > MAX_SCROLL_STEPS) k.scrolls.steps.shift();
+    dirty = true;
+  }
+  // pending steps (no Discover action yet) older than the window came from travel
+  function settleSteps() {
+    const t = now();
+    while (pendingSteps.length && t - pendingSteps[0].at > DISCOVER_STEP_WINDOW_MS) { const x = pendingSteps.shift(); recordStep(x.tier, 'travel', x.at); }
+  }
+  function stepDone(tier) {
+    const t = now();
+    if (t - lastDiscoverAt <= DISCOVER_STEP_WINDOW_MS) recordStep(tier, 'discover', t);
+    else { pendingSteps.push({ tier, at: t }); win.setTimeout(settleSteps, DISCOVER_STEP_WINDOW_MS + 50); }
+  }
+  function discoverAction() {
+    const t = now();
+    lastDiscoverAt = t;
+    while (pendingSteps.length) { const x = pendingSteps.shift(); recordStep(x.tier, t - x.at <= DISCOVER_STEP_WINDOW_MS ? 'discover' : 'travel', x.at); }
+  }
+  function scrollChanged(id, sd) {
+    const prev = scrollSnap[id], cur = snapOf(sd);
+    if (prev && cur) for (let i = prev.done; i < cur.done; i++) stepDone(cur.tier);
+    if (cur) scrollSnap[id] = cur; else delete scrollSnap[id];
+  }
+  const isDiscover = (type, d) => (type === 'action_result' && d.skill === 'discover')
+    || (type === 'action' && Array.isArray(d.results) && d.results.some(r => r && r.skill === 'discover'));
+
+  // Barter panels: every new panel (a change of its rows' items, sides or prices; a trade only uses charges) with the
+  // Barter level and time, and its equipment rows (itemId, buy/sell, price); slots = unlocked rows with an item. Rows
+  // whose item isn't known yet (item data not loaded) are kept too, marked equip: null.
+  if (!k.barter) k.barter = { panels: [], sig: null };
+  function notePanel(bp) {
+    if (!bp || !Array.isArray(bp.slots)) return;
+    const rows = bp.slots.filter(x => x && x.unlocked && x.itemId);
+    const sig = JSON.stringify(rows.map(x => [x.itemId, !!x.xpOnBuy, x.price]));
+    if (sig === k.barter.sig) return;
+    k.barter.sig = sig;
+    const kept = [];
+    for (const x of rows) {
+      let eq = null;
+      try { eq = isEquipment ? isEquipment(x.itemId) : null; } catch (e) { eq = null; }
+      if (eq === false) continue;
+      const row = { itemId: x.itemId, side: x.xpOnBuy ? 'buy' : 'sell', price: x.price };
+      if (eq !== true) row.equip = null;
+      kept.push(row);
+    }
+    const level = (S.player.skills && S.player.skills.barter && S.player.skills.barter.level) || null;
+    k.barter.panels.push({ at: now(), level, slots: rows.length, rows: kept });
+    if (k.barter.panels.length > MAX_BARTER_PANELS) k.barter.panels.shift();
+    dirty = true;
+  }
+
+  conn.onMessage((type, d) => {
+    d = d || {};
+    if (type === 'game_init') {
+      scrollSnap = snapAll(S.scrolls || d.scrolls); scrollT = now(); pendingSteps.length = 0;
+      if (S.player && S.player.barterPanel) notePanel(S.player.barterPanel);
+      return;
+    }
+    if (scrollSnap) {
+      scrollClock();
+      settleSteps();
+      if (isDiscover(type, d)) discoverAction();
+      if (type === 'scroll_drop' || type === 'scroll_update') scrollChanged(d.scrollId, d.scrollData);
+      if (type === 'scroll_complete') {
+        // the last step makes the scroll a chest: whatever it still had left was done now
+        const prev = scrollSnap[d.scrollId];
+        if (prev) for (let i = prev.done; i < prev.total; i++) stepDone(prev.tier);
+        delete scrollSnap[d.scrollId];
+      }
+      if (type === 'state_update' && d.scrolls) {
+        for (const id of Object.keys(d.scrolls)) scrollChanged(id, d.scrolls[id]);
+        for (const id of Object.keys(scrollSnap)) if (!d.scrolls[id]) delete scrollSnap[id];
+      }
+    }
+    if (type === 'barter_panel_update') notePanel(d.barterPanel || (d.slots ? d : null));
+  });
+
   const goldNow = () => {
     let n = 0;
     const add = list => { if (Array.isArray(list)) for (const x of list) if (x && x.itemId === 'gold') n += x.qty || x.count || 0; };
@@ -325,6 +435,17 @@ export function createKnowledge({ win, conn, moveBonus }) {
     fortress: () => k.fortress || { runs: [], odds: {}, curve: {} },
     chaos: () => k.chaos || { runs: [], odds: {} },
     rowRates: () => ((k.rows && k.rows.list) || []).slice(),
-    reset: () => { k = { recipes: k.recipes, raids: k.raids, fortress: k.fortress, chaos: k.chaos, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
+    /**
+     * Treasure Scroll step completions per tier: { [tier]: { travelPerHeldHour, discoverSteps, n, heldHours } }
+     * (travelPerHeldHour: travel completions per hour of holding one scroll of that tier; null with no held time).
+     */
+    scrollSteps: () => {
+      const out = {};
+      for (const [t, r] of Object.entries(k.scrolls.tiers)) out[t] = { travelPerHeldHour: r.heldHours > 0 ? r.travel / r.heldHours : null, discoverSteps: r.discover, n: r.travel + r.discover, heldHours: r.heldHours };
+      return out;
+    },
+    /** Barter panels seen: [{ at, level, slots, rows: [{ itemId, side: 'buy' | 'sell', price, equip?: null }] }]. */
+    barterPanels: () => k.barter.panels.map(x => ({ ...x, rows: x.rows.map(r => ({ ...r })) })),
+    reset: () => { k = { recipes: k.recipes, raids: k.raids, fortress: k.fortress, chaos: k.chaos, scrolls: k.scrolls, barter: k.barter, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
   };
 }

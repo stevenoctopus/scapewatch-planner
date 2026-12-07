@@ -18,7 +18,12 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
   async function step(label, fn) {
     if (planner.isRunning()) return;
     try { const n = await fn(); if (n) note(typeof label === 'function' ? label(n) : label + ' (' + n + ')'); }
-    catch (e) { note(label + ' failed: ' + (e.message || e)); }
+    catch (e) {
+      // a function label formats the count; with no count, show it with '?'
+      let name = label;
+      if (typeof label === 'function') { try { name = label('?'); } catch (e2) { name = 'A step'; } }
+      note(name + ' failed: ' + (e.message || e));
+    }
   }
 
   async function tick() {
