@@ -209,3 +209,33 @@ export function expectedTravelTeleport(m, from, to, tier) {
   }
   return { px, charges, teleports: charges };
 }
+
+// Movement potions on task walks (R.MOVEMENT_POTION_LOOKUP; movePotions.js): a potion adds its speedMultiplier to the
+// move bonus while it has charges, one charge per map unit walked. A skilling track walks a share w of its time
+// (src.walk.share) at speed v0; on the potion it walks at v, so an hour of the plain track's work takes
+// (1 − w) + w · v0 / v hours and every per-hour figure is the plain one × k = 1 / ((1 − w) + w · v0 / v). The potion
+// is drawn at (map units walked per hour) / duration from each of its pools (a banked potion, or an (Unf) potion and
+// a Jar of Sweat finished on the spot: Steven, instant).
+const PER_HOUR_SRC = ['successPerHour', 'successActionsPerHour', 'tasksPerHour', 'stepsPerHour'];
+/**
+ * The potion variant of a skilling track t (src.walk) at plain speed v0: pot = { potion, brewed, pools, v, duration }
+ * (movePotions.potionForRate). → a new track, its src.potionWalk = { potion, brewed }, or null when t doesn't walk.
+ */
+export function walkPotionTrack(t, v0, pot) {
+  const w = t && t.known && t.src && t.src.walk;
+  if (!w || !(w.pxPerHour > 0) || !(v0 > 0) || !(pot && pot.v > 0 && pot.duration > 0)) return null;
+  const k = 1 / ((1 - w.share) + w.share * v0 / pot.v);
+  const sc = o => { const r = {}; for (const x in o) r[x] = o[x] * k; return r; };
+  const src = { ...t.src };
+  for (const f of PER_HOUR_SRC) if (src[f] != null) src[f] = src[f] * k;
+  if (src.scrollsPerHour) src.scrollsPerHour = src.scrollsPerHour.map(x => x * k);
+  if (src.makes) src.makes = sc(src.makes);
+  const px = w.pxPerHour * k, use = px / pot.duration;
+  src.uses = src.uses ? sc(src.uses) : {};
+  for (const pl of pot.pools) src.uses[pl] = (src.uses[pl] || 0) + use;
+  src.walk = { ...w, pxPerHour: px, share: w.share * (v0 / pot.v) * k };
+  src.potionWalk = { potion: pot.potion, brewed: !!pot.brewed };
+  return { ...t, xp: sc(t.xp), luckXp: t.luckXp * k, gold: t.gold * k, drops: (t.drops || []).map(d => ({ ...d, perHour: d.perHour * k })), src };
+}
+/** The id of track id's variant on a movement potion: '<id>:walk:<potion>' (':brew' when finished on the spot). */
+export const walkPotionId = (id, pot) => id + ':walk:' + pot.potion + (pot.brewed ? ':brew' : '');

@@ -305,6 +305,7 @@ import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool
 import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
+import { walkPotionTrack, walkPotionId } from './walking.js';
 import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 import { STYLE_MAP } from '../combat.js';
 
@@ -966,6 +967,21 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) if (pools[R.MOVEMENT_POTION_FINISH[id].unf]) unfPool[id] = pools[R.MOVEMENT_POTION_FINISH[id].unf];
     return { speed: b => m.valuation.moveSpeed(pp, b), stock: at.stock || st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, unfPool };
   }
+  // Movement potions on task walks (walking.js walkPotionTrack): next to each skilling track that walks, its variant on
+  // the potion option that pays at the last split's pool prices (movePotions.potionForRate: the same option for every
+  // track, as the saving per map unit is the same), drawing on the potion's pools. Main split only (the farms walk plain).
+  function withWalkPotions(act) {
+    if (opts.noWalkPotions || !m.valuation) return act;
+    let any = false;
+    for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.walk && t.src.walk.pxPerHour > 0) { any = true; break; } }
+    if (!any) return act;
+    const pp = toPlayer(st, p, true), pot = potionForRate(walkPotionEnv(pp));
+    if (!pot) return act;
+    const v0 = m.valuation.moveSpeed(pp), out = { ...act };
+    for (const id of Object.keys(act)) { const v = walkPotionTrack(act[id], v0, pot); if (v) out[walkPotionId(id, pot)] = v; }
+    info(WALK_PRICE_NOTE);
+    return out;
+  }
   // the trip tracks: no XP, no drops, only hours (their rows are the queue's, scrolls.queueRows); with a movement potion
   // that pays (spec.potTrips) a second one per tier walks on it and draws on its pools (spec.tripUses per hour)
   const tripTracks = TIERS.map(t => ({ known: true, xp: {}, luckXp: 0, gold: 0, drops: [], src: { kind: 'trip', tier: t } }));
@@ -1451,7 +1467,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
-    active = withFights(tracks, farm ? [...left, farm.target] : left);
+    active = withWalkPotions(withFights(tracks, farm ? [...left, farm.target] : left));
     const key = structKey(active), spec = chestSpec(active, st, true);
     if (quest) active = withQuestSeg(active);
     keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)

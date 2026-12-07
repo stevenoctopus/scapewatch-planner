@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
+import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
 import { trackRates, skillTrackId } from '../src/core/sim/rates.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { realisticAccount } from './realistic-account.js';
 import { createModel } from '../src/core/model.js';
+import { simulate } from '../src/core/sim/simulate.js';
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
 import { realAccount, realDataMissing, EXPORT_FILE } from './real-account.js';
 
@@ -180,4 +181,35 @@ test('teleports: a trip past the tier threshold lands at a random bank, the near
   const t2 = expectedTravelTeleport(m, both, both, 2); // n1↔n2: 7,400, walked both ways
   near(t2.px, 0.5 * 7400, 1e-12);
   assert.equal(t2.charges, 0);
+});
+
+test('movement potion variant: every per-hour figure × 1 / ((1 − w) + w v0 / v), the potion drawn per map unit', () => {
+  const t = { known: true, hours: 1, xp: { fish: 1000, vigor: 20 }, luckXp: 10, gold: 5, drops: [],
+    src: { kind: 'skill', skill: 'fish', tier: 0, successPerHour: 100, successActionsPerHour: 90, tasksPerHour: 2, taskLuckXp: 50, makes: { 'raw:fish:t0': 100 }, walk: { pxPerHour: 10000, share: 0.4, tripsPerTask: 2 } } };
+  const pot = { potion: 'haste_potion', brewed: false, pools: ['potion:haste_potion'], v: 15, duration: 1500 };
+  const v = walkPotionTrack(t, 10, pot), k = 1 / (0.6 + 0.4 * 10 / 15);
+  near(v.xp.fish, 1000 * k, 1e-12); near(v.xp.vigor, 20 * k, 1e-12); near(v.luckXp, 10 * k, 1e-12); near(v.gold, 5 * k, 1e-12);
+  near(v.src.tasksPerHour, 2 * k, 1e-12); near(v.src.successPerHour, 100 * k, 1e-12); near(v.src.makes['raw:fish:t0'], 100 * k, 1e-12);
+  assert.equal(v.src.taskLuckXp, 50); // per task
+  near(v.src.walk.pxPerHour, 10000 * k, 1e-12);
+  near(v.src.uses['potion:haste_potion'], 10000 * k / 1500, 1e-12);
+  // the time per task: actions 0.6 / 2 h, walk 0.4 / 2 h × 10 / 15
+  near(1 / v.src.tasksPerHour, 0.3 + 0.2 * 10 / 15, 1e-12);
+  near(v.src.walk.share, (0.2 * 10 / 15) / (0.3 + 0.2 * 10 / 15), 1e-12);
+  assert.deepEqual(v.src.potionWalk, { potion: 'haste_potion', brewed: false });
+  assert.equal(walkPotionTrack({ ...t, src: { ...t.src, walk: undefined } }, 10, pot), null);
+});
+
+test('simulate: skilling tracks get a variant on a held movement potion, the stock is spent, the goal comes sooner', () => {
+  const { m, p, ctx, xpTable: xt } = realisticAccount({ map: true });
+  const goals = { fish: xt.xpForLevel[40] };
+  const c = { ...ctx, goals };
+  const withPots = { ...p, bank: [...(p.bank || []), { itemId: 'haste_potion', qty: 40 }] };
+  const splits = [];
+  const r = simulate(m, withPots, {}, c, { onSplit: (t, sh) => splits.push(sh) });
+  const r0 = simulate(m, withPots, {}, c, { noWalkPotions: true });
+  const ids = new Set(splits.flatMap(sh => Object.keys(sh).filter(id => sh[id] > 0)));
+  assert.ok([...ids].some(id => /^skill:fish:t\d+:walk:haste_potion$/.test(id)), [...ids].join(','));
+  assert.ok((r.stock['potion:haste_potion'] || 0) < 40 - 1e-6, 'potions used');
+  assert.ok(r.partialFinishHours < r0.partialFinishHours, r.partialFinishHours + ' vs ' + r0.partialFinishHours);
 });
