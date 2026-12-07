@@ -132,7 +132,11 @@ export function accountSnapshot(player) {
 }
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30 }) {
+export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false }) {
+  // manual (v0.45.4 hotfix): nothing starts on its own; solveNow() starts a search and later game events / polls
+  // restart it only while `armed` (from solveNow until stop or the search finishing). A realistic simulation blocks
+  // its thread for seconds, so an always-on search starved everything else in the worker.
+  let armed = !manual;
   let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null, lastBank = {};
   let debounce = null, starting = 0, waiting = 'Waiting for the game data…';
   const listeners = [];
@@ -171,6 +175,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     if (st.best !== cur.published || st.done) publish();
     // duty cycle: rest as long as this slice worked, so the search takes at most about half of the worker
     if (!st.done) setTimeout(() => slice(my), Math.max(0, now() - t));
+    else if (manual) armed = false;
   }
 
   async function start() {
@@ -198,11 +203,13 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
   }
 
   function request() {
+    if (!armed) return;
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => { debounce = null; start(); }, debounceMs);
   }
 
   function poll() {
+    if (!armed) return;
     getModel().then(m => {
       if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
       const ctx = simContext({ m, conn, knowledge, rewards });
@@ -232,12 +239,21 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     },
     onChange(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
     /** Restart the search now (no debounce); resolves once its first plan is published (or it can't start yet). */
-    solveNow: () => start(),
+    solveNow: () => { armed = true; return start(); },
+    /** Stop the running search (manual mode: until the next solveNow); the last plan stays. */
+    cancel() {
+      gen++;
+      if (manual) armed = false;
+      if (debounce) { clearTimeout(debounce); debounce = null; }
+      if (cur && !cur.st.done) { cur.st.done = true; cur.stopped = true; }
+      for (const fn of listeners) { try { fn(plan); } catch (e) { /* a listener's problem */ } }
+    },
+    manual,
     /** Restart when the measured context changed since the last start (or nothing is planned yet). */
     poll,
     /** Resolves when no search is running or pending. */
     idle: () => new Promise(res => { const chk = () => (busy() ? setTimeout(chk, 5) : res()); chk(); }),
-    status: () => (waiting ? waiting : cur && !cur.st.done ? 'searching' : cur && cur.error ? 'Search stopped: ' + (cur.error.message || cur.error) : 'done'),
+    status: () => (manual && !cur && !armed ? 'idle' : waiting ? waiting : cur && !cur.st.done ? 'searching' : cur && cur.stopped ? 'stopped' : cur && cur.error ? 'Search stopped: ' + (cur.error.message || cur.error) : 'done'),
     stop() {
       gen++;
       if (debounce) { clearTimeout(debounce); debounce = null; }

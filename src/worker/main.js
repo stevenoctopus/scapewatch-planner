@@ -79,7 +79,8 @@ export function startWorker(win, ui) {
   const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
   // The whole-game plan (core/sim): searched in short slices here; restarts on level-ups, unlocks, log entries and new
   // measurements (app/simApp.js). It starts once the game data and the model are in.
-  const sim = createSimApp({ conn, getModel, knowledge, rewards });
+  // v0.45.4: only when asked (Plan tab button); a realistic simulation blocks this worker for seconds at a time.
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, manual: true });
   sim.onChange(() => panel && panel.scheduleRender());
   panel = createPanel({
     ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel: () => model, version: VERSION,

@@ -8,20 +8,27 @@ const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
 /** The whole-game plan block of the Plan tab (app/simApp.js getPlan / status): read-only, no settings. */
-export function simPlanHtml(plan, st, m) {
+export function simPlanHtml(plan, st, m, manual = false) {
   let h = '<div class="sec">Whole-game plan</div>';
+  // manual (v0.45.4): the search runs only when asked; it slows the rest of the planner while it runs
+  if (manual) {
+    const running = st === 'searching';
+    h += '<div class="btns">' + (running ? '<button class="sim-stop">Stop the search</button>' : '<button class="sim-go">' + (plan ? 'Search again' : 'Work out the whole-game plan') + '</button>') + '</div>';
+    if (running || !plan) h += '<div class="help">' + (running ? 'Searching… the rest of the planner is slower until this finishes or you stop it.' : 'Takes a few minutes and slows the rest of the planner while it runs, so it only runs when you ask.') + '</div>';
+    if (!plan) return st && !['searching', 'done', 'idle', 'stopped'].includes(st) ? h + '<div class="help">' + esc(st) + '</div>' : h;
+  }
   if (!plan) return h + '<div class="help">' + esc(st === 'searching' || st === 'done' ? 'Working out the whole-game plan…' : st) + '</div>';
   const day = d => d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   const ago = plan.at ? Math.max(0, (Date.now() - plan.at.getTime()) / 3.6e6) : 0;
   const when = t => (t < 48 ? t.toFixed(1) + ' h' : (t / 24).toFixed(1) + ' d');
-  if (st && st !== 'searching' && st !== 'done') h += '<div class="help">' + esc(st) + '</div>';
+  if (st && !['searching', 'done', 'idle', 'stopped'].includes(st)) h += '<div class="help">' + esc(st) + '</div>';
   h += '<div class="help">';
   if (plan.finishAt) h += 'Finish: <b>' + esc(day(plan.finishAt)) + '</b> (' + esc(when(plan.finishHours)) + ' of 24/7 play)';
   else {
     h += '<b>Not solvable yet</b>';
     if (plan.partialAt) h += ' · everything priced done by <b>' + esc(day(plan.partialAt)) + '</b> (' + esc(when(plan.partialFinishHours)) + ')';
   }
-  h += ' <span class="help">(' + (st === 'searching' ? 'still searching, ' : '') + fmt(plan.tried) + ' plans tried)</span>';
+  h += ' <span class="help">(' + (st === 'searching' ? 'still searching, ' : st === 'stopped' ? 'search stopped, ' : '') + fmt(plan.tried) + ' plans tried)</span>';
   const groups = groupBlocking(plan.blocking);
   if (groups.length) h += '<br>What stands in the way:<br>' + groups.map(g => '<span title="' + esc(g.items.join('\n')) + '">• ' + esc(g.text) + '</span>').join('<br>');
   const info = plan.unknown.filter(u => !plan.blocking.includes(u));
@@ -122,7 +129,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   }
   function lazyReset() { for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0; }
 
-  function wholeGameHtml(m) { return sim ? simPlanHtml(sim.getPlan(), sim.status(), m) : ''; }
+  function wholeGameHtml(m) { return sim ? simPlanHtml(sim.getPlan(), sim.status(), m, !!sim.manual) : ''; }
 
   function planTabHtml(m) {
     if (!m || !levers) return '<div class="help">Loading…</div>';
@@ -437,6 +444,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       if (g.kind === 'item' && !g.itemId) return status('Pick a Fortress log entry first.', true);
       return fortress.start(g).finally(() => render(true));
     }
+    if (has('sim-go') && sim) { sim.solveNow().finally(() => render(true)); return render(true); }
+    if (has('sim-stop') && sim) { sim.cancel(); return render(true); }
     if (has('fo-stop') && fortress) { fortress.stop(false); return render(true); }
     if (has('fo-stopnow') && fortress) { fortress.stop(true); return render(true); }
     if (!m) return;

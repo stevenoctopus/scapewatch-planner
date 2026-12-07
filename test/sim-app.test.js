@@ -331,3 +331,21 @@ test('groupBlocking: only the exact "drops it" phrase becomes plural', () => {
   const g = groupBlocking(['log a:x: nothing gives it a home', 'log b:y: nothing gives it a home']);
   assert.equal(g[0].text, '2 log entries: nothing gives it a home');
 });
+
+test('manual mode (v0.45.4): nothing starts on its own; solveNow starts, cancel stops, game events restart only while armed', async () => {
+  const { conn, app } = setup({ manual: true, debounceMs: 10, searchOpts: { seed: 1 } });
+  try {
+    assert.equal(app.status(), 'idle');
+    conn.emit('level_up'); await sleep(50);
+    assert.equal(app.getPlan(), null);
+    assert.match(simPlanHtml(null, app.status(), null, true), /sim-go/);
+    await app.solveNow();
+    assert.ok(app.getPlan());
+    app.cancel();
+    assert.equal(app.status(), 'stopped');
+    assert.match(simPlanHtml(app.getPlan(), app.status(), null, true), /Search again/);
+    const before = app.getPlan();
+    conn.emit('level_up'); await sleep(50);
+    assert.equal(app.getPlan(), before); // not armed after cancel: no restart
+  } finally { app.stop(); }
+});
