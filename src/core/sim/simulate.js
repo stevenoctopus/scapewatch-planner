@@ -298,6 +298,7 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
+import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
@@ -347,11 +348,28 @@ export const donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(c
  * log-only ownership events whose owned-set structure was carried over (carried). */
 export const simulateStats = { plans: 0, kept: 0, carried: 0 };
 
+// The task queue's row policies (taskQueue.rowPolicies: both lanes, up to 12 skilling and 6 slay rerolls a row), and
+// what the simulator takes as given about the queue beyond taskQueue.js's own notes.
+const QUEUE_POLICIES = rowPolicies({ maxS: 12, maxC: 6 });
+export const QUEST_DRAW_NOTE = 'unmodelled: Quests draws (a task at a quest visit node) run no track: they are spill rows, and the Quests share is in the draw while any quest is left';
+export const COMBAT_CHOICE_NOTE = 'unmodelled: a rolled mob is fought only as its own fight track (best kills per hour) or as a combat family track whose best mob it is; other loadout and toggle choices per mob are not offered';
+const p0Credits = p => (p && typeof p.rerollCredits === 'number' ? p.rerollCredits : 0);
+
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
   // opts.allocate (tests only): stands in for allocate.js's allocate (the presolve's oracle test wraps it)
-  const allocate = opts.allocate || allocateLP;
+  const allocBase = opts.allocate || allocateLP;
   const st = initState(p, m);
+  // The task queue (taskQueue.js; Steven, 7 Dec 2026: the queue is the game). With ctx.taskQueue (simContext: the Task
+  // Weights levers, the slay master pool) every LP split is one the queue can play: allocate is wrapped in the cutting
+  // planes of allocateQueued. Reroll credits are tracked (st.rerollCredits): +1 per skilling task, +10 per Thank You
+  // claim, a quest's rerollCredits; the split's rerolls spend them. Without ctx.taskQueue, free choice as before.
+  const QC = ctx.taskQueue || null;
+  st.rerollCredits = QC ? Math.max(0, (p0Credits(p)) || 0) : 0;
+  let creditRate = 0, lastQueue = null, lpQueue = null;
+  const cutPool = new Map(); // taskQueue.allocateQueued's cuts, by draws
+  let queueNoStock = 0; // > 0 while pricing farms: steady rates, so no credits held are spent
+  const allocate = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
   st.stock = materialStock(p, ctx, m.items);
   // Gear (gear.js): the base player p wears, per monster, the best sets of everything the run owns: the account's
@@ -528,7 +546,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // lever phases: one rates ctx per phase, so rates.js memoises by identity
   const baseLevers = ctx.levers || {};
-  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers });
+  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, ...(QC ? { queueAll: true, taskWeights: QC.weights || null } : {}) });
   const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map(ph => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;
@@ -814,6 +832,69 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return out;
   }
   const rates = () => applyCaps(trackRates(st, p, m, rctx));
+
+  // The queue's view of the state now (taskQueue.js): the draws, which type each track runs and its rows per hour.
+  // Rows per hour: the track's tasks completed per hour (rates.js, at the game's task size: sizedTrack).
+  function queueSpec(tracks) {
+    const lv = {};
+    let total = 0;
+    for (const s in st.skills) { lv[s] = st.skills[s].level; total += st.skills[s].level; }
+    const W = QC.weights || {}, aw = W.activities || {};
+    const owns = k => (st.own[k] || 0) >= 0.5;
+    const almanacs = {};
+    for (const [s, pre] of [['farm', 'farmers_almanac'], ['brew', 'brewers_almanac']]) almanacs[s] = (owns('almanacs:' + pre + '_t1') ? 1 : 0) + (owns('almanacs:' + pre + '_t2') ? 1 : 0);
+    const toggles = p.relicToggles || {};
+    let sextants = 0, telescopes = 0;
+    if (toggles.questing_sextant !== false) for (const v of ['novice', 'adept', 'expert']) if (owns('relics:' + v + '_questing_sextant')) sextants++;
+    for (let t = 0; t <= 10; t++) { if (owns('relics:telescope_t' + t)) telescopes++; if (owns('relics:shiny_telescope_t' + t)) telescopes++; }
+    // the Quests pseudo-skill is in the draw while a quest is left (its visit step: QUEST_DRAW_NOTE)
+    const questViable = (m.quests || []).some(q => !QS.done.has(q.id));
+    const sd = skillDraw({ ad: ctx.ad, levels: lv, weights: W, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }) });
+    const sdata = QC.slayData || {}, master = QC.master || 'tier1';
+    const cfg = (sdata.tierConfig || {})[master] || {};
+    const pool = cfg.isChaos ? [...new Set(Object.values(sdata.tierEncounters || {}).flat())] : ((sdata.tierEncounters || {})[master] || []);
+    const slay = lv.slay || 1;
+    const encs = new Map((m.encounters || []).map(e => [e.taskId, e]));
+    const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W, canFight: id => { const e = encs.get(id); return !!e && (e.slayRequired || 0) <= slay; } });
+    const typeOf = {}, rowsPerHour = {}, combat = new Set();
+    for (const id in tracks) {
+      const src = tracks[id] && tracks[id].known && tracks[id].src;
+      if (!src) continue;
+      if (src.kind === 'skill' && src.activityId && src.tasksPerHour > 0) { typeOf[id] = 'act:' + src.skill + ':' + src.activityId; rowsPerHour[id] = src.tasksPerHour; }
+      else if (src.kind === 'fight' && src.taskId && src.slayTasksPerHour > 0) { typeOf[id] = 'mob:' + src.taskId; rowsPerHour[id] = src.slayTasksPerHour; combat.add(id); }
+    }
+    return {
+      typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: QUEUE_POLICIES, cutPool,
+      creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
+    };
+  }
+  function queueAllocate(tr, need, warm, lr, aux, o) {
+    const spec = queueSpec(tr);
+    const noStock = (o && o.queueNoStock) || queueNoStock > 0;
+    if (noStock) spec.creditStock = 0;
+    // a track whose task the queue never offers (a mob outside the master's pool, ...) can't run
+    let use = tr;
+    for (const id in spec.typeOf) {
+      const t = spec.typeOf[id];
+      if (!(spec.p[t] > 0) && !(spec.q[t] > 0)) { if (use === tr) use = { ...tr }; delete use[id]; delete spec.typeOf[id]; }
+    }
+    const r = allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
+    if (r && r.production) {
+      const prod = {};
+      for (const k in r.production) if (!k.startsWith('q:')) prod[k] = r.production[k];
+      r.production = prod;
+    }
+    if (r && r.taskQueue) {
+      let earned = 0;
+      for (const id in r.shares) if (spec.typeOf[id] && !spec.combat.has(id)) earned += r.shares[id] * spec.rowsPerHour[id];
+      r.taskQueue.creditsEarnedPerHour = earned;
+      r.taskQueue.finish = r.finish; r.taskQueue.stock = spec.creditStock;
+      for (const n of r.taskQueue.unknown) info(n);
+      info(QUEST_DRAW_NOTE); info(COMBAT_CHOICE_NOTE);
+      if (!noStock) lastQueue = r.taskQueue;
+    }
+    return r;
+  }
   // tr plus the fight track of the monsters that drop `keys` (monster rares; Ruling Z), capped as the rest
   // (one fightTracks call: the state's cache-key pieces are worked out once for all of them)
   let fightIds = null; // the monsters of the last `keys` (gateLeft's array is one object per owned set)
@@ -1554,8 +1635,20 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         shares = a.shares;
         lpFinish = a.finish;
         if (!quest) lastPrices = a.poolPrices || null;
+        if (a.taskQueue) { lpQueue = a.taskQueue; lpQueue.finish = a.finish; }
         if (a.queue) { planned = a.production; converged = a.converged; }
       }
+    }
+    // the reroll credits the split earns and spends per hour (taskQueue.js): an LP split's are the queue's; a farm's,
+    // train's or quest's single track rerolls nothing and earns its skilling tasks' credits
+    if (QC && !keep) {
+      if (lpQueue) creditRate = lpQueue.creditsEarnedPerHour - lpQueue.rerollCreditsPerHour;
+      else {
+        const sp = queueSpec(active);
+        creditRate = 0;
+        for (const id in shares) if (sp.typeOf[id] && !sp.combat.has(id)) creditRate += shares[id] * sp.rowsPerHour[id];
+      }
+      lpQueue = null;
     }
     if (!quest) lastShares = shares; // a quest's segment is not where the work is (scroll trips, quest walks)
     // the chests this split makes: the queue's at it (Task 7h), whatever made the split (the LP, a farm or a train)
@@ -1671,7 +1764,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       req.log = { [row]: rowNeed };
     }
     const bk = (target != null ? 'farm:' : 'chain:') + s;
-    const a = allocate(sub, req, bases.get(bk), lr, materialAux(sub) || undefined);
+    // a farm's or train's chain is a short stretch of the game: it rerolls on what its tasks and claims earn, not on
+    // the credits held (those are the whole remaining game's, spent by the whole-game split)
+    const a = allocate(sub, req, bases.get(bk), lr, materialAux(sub) || undefined, QC ? { queueNoStock: true } : undefined);
     if (a.basis) bases.set(bk, a.basis);
     if (a.error || a.infeasible || !(a.finish > 0)) return null;
     const on = Object.keys(a.shares).filter(id => a.shares[id] > 0);
@@ -2014,6 +2109,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (Object.keys(rw.xp).length) info(QUEST_NOTES.bonus);
     const items = questItems(rw.items);
     for (const id of items.left) questLeftItems.add(id);
+    if (QC) st.rerollCredits += rw.rerollCredits || 0;
     const detail = { id: q.id, xp, gold: rw.gold, rerollCredits: rw.rerollCredits, ...(items.chests ? { chests: items.chests } : {}), ...(items.stock ? { stock: items.stock } : {}) };
     if (rw.gold > 0) {
       if (donating) detail.donatedXp = gainLump('alms', rw.gold * (1 + xpBonusAt(st, p, m, 'alms')));
@@ -2092,6 +2188,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       detail.claims++;
       detail.gold += R.THANKS_REWARD_GOLD;
       detail.rerollCredits += R.THANKS_REWARD_REROLL_CREDITS;
+      if (QC) st.rerollCredits += R.THANKS_REWARD_REROLL_CREDITS;
       // the bonus at the claim, before its own XP moves any level: the stretch's, or the state's at a claim on t1
       const b = !donate ? 0 : c < t1 - EPS ? bBefore : xpBonusAt(st, p, m, 'alms');
       if (st.skills.alms) detail.almsXp += gainLump('alms', R.THANKS_REWARD_ALMS_XP);
@@ -2236,6 +2333,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (rec) recFlush();
     const t0 = st.t;
     st.t = t1;
+    if (QC) st.rerollCredits = Math.max(0, st.rerollCredits + creditRate * dt);
     for (const s of skills) {
       if (xpRate[s] > 0) {
         const x0 = st.skills[s].xp, x1 = Math.min(XP_CAP, x0 + xpRate[s] * dt);
@@ -2384,6 +2482,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (spec) {
       const cand = spec.trips ? withTrips(tr, spec) : tr, ROW = 'farm:chest';
       bases.clear(); lastCls = null;
+      queueNoStock++;
       for (const t of spec.tiers) {
         const cols = {};
         for (const j of spec.tiers) cols[chestCol(j)] = { xp: {}, log: j === t ? { [ROW]: 1 } : {} };
@@ -2392,6 +2491,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         const c = !a.error && !a.infeasible && a.shares ? queueAt(spec, a.shares).q.c[t] : 0;
         if (c > 0) cFarm[t] = c;
       }
+      queueNoStock--;
     }
     // Λ per hour of entry or group `key` while farmed, with ownership `own`: its fastest track, or its best tier's chests
     const rateOf = (key, own) => {
@@ -2448,5 +2548,5 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, bodyErr: 0, tailErr: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0 };
   const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
   const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
-  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort() };
+  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), ...(QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {}) };
 }

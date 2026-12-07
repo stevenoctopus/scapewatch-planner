@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, materialStock, rawPool, madePool, PROCESS_PAIRS } from '../src/core/sim/rates.js';
+import { trackRates, materialStock, rawPool, madePool, PROCESS_PAIRS, gameTaskSize } from '../src/core/sim/rates.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { dropRates } from '../src/core/sim/drops.js';
 import { simulate, stockAfter, overdrawText } from '../src/core/sim/simulate.js';
@@ -28,6 +28,8 @@ const player = (skills, bank) => ({ pets: { ...Object.fromEntries(Object.keys(sk
   skills: Object.fromEntries(Object.entries(skills).map(([s, l]) => [s, { xp: X(l) }])), ...(bank ? { bank } : {}) });
 
 // the figures of a tier (rates.js header): normal and lucky task of the default size, mixed at the lucky chance
+// the game's task size (rates.js gameTaskSize: the default + 6 per 100 total level)
+const SZ = (s, a, pp) => gameTaskSize(s, a.id, Object.values(pp.skills).reduce((t, v) => t + (v.level || 0), 0), null);
 function figures(m, pp, s, a, size, extra = {}) {
   const task = { skill: s, activityId: a.id, quantity: size, ...extra }, opt = { req: a.level, successXP: a.successXP };
   const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
@@ -46,7 +48,7 @@ test('processing tiers: a real-input track and a Scrap variant; gathering tiers 
     assert.deepEqual(smithIds, ['t0', 't0:scrap', 't1', 't1:scrap', 't2', 't2:scrap', 't3', 't3:scrap'].map(x => 'skill:smith:' + x));
     for (let k = 0; k <= 3; k++) {
       const a = ad.smith.activities[k], real = tr['skill:smith:t' + k], scrap = tr['skill:smith:t' + k + ':scrap'];
-      const f = figures(m, pp, 'smith', a, 40), save = f.n.doubleOrSave;
+      const f = figures(m, pp, 'smith', a, SZ('smith', a, pp)), save = f.n.doubleOrSave;
       // the real track keeps the free-input figures and gains its material flow
       near(real.xp.smith, f.xp, 't' + k + ' real xp'); near(real.luckXp, f.luckXp, 't' + k + ' real luck');
       // Ruling AL: every action uses its input, a failed one too (the default reading), a lucky action once
@@ -58,9 +60,9 @@ test('processing tiers: a real-input track and a Scrap variant; gathering tiers 
       near(real.src.successPerHour, ((1 - f.c) * f.n.success * f.n.actions + f.c * 2 * f.l.actions) * f.perH);
       assert.deepEqual(Object.keys(real.src.uses), [rawPool('mine', k)]);
       // Scrap: the game's half XP (skilling.taskRates with no input), the same actions, no material
-      const g = figures(m, pp, 'smith', a, 40, { type: 'processing' });
-      const gs = { ...g, n: m.skilling.taskRates(pp, { skill: 'smith', activityId: a.id, quantity: 40, type: 'processing' }, { haveInputs: 0, req: a.level, successXP: a.successXP }),
-        l: m.skilling.taskRates(pp, { skill: 'smith', activityId: a.id, quantity: 40, type: 'processing', lucky: true }, { haveInputs: 0, req: a.level, successXP: a.successXP }) };
+      const g = figures(m, pp, 'smith', a, SZ('smith', a, pp), { type: 'processing' });
+      const gs = { ...g, n: m.skilling.taskRates(pp, { skill: 'smith', activityId: a.id, quantity: SZ('smith', a, pp), type: 'processing' }, { haveInputs: 0, req: a.level, successXP: a.successXP }),
+        l: m.skilling.taskRates(pp, { skill: 'smith', activityId: a.id, quantity: SZ('smith', a, pp), type: 'processing', lucky: true }, { haveInputs: 0, req: a.level, successXP: a.successXP }) };
       near(gs.n.xp, f.n.xp / 2, 'taskRates halves the XP');
       // the Scrap track is taskRates' own figures with no input, to the bit
       assert.equal(scrap.xp.smith, ((1 - f.c) * gs.n.xp + f.c * gs.l.xp) * f.perH, 't' + k + ' scrap xp (taskRates, no input)');
@@ -75,7 +77,7 @@ test('processing tiers: a real-input track and a Scrap variant; gathering tiers 
       assert.ok(!scrap.src.uses && !scrap.src.makes);
     }
     for (let k = 0; k <= 4; k++) {
-      const a = ad.mine.activities[k], t = tr['skill:mine:t' + k], f = figures(m, pp, 'mine', a, 60);
+      const a = ad.mine.activities[k], t = tr['skill:mine:t' + k], f = figures(m, pp, 'mine', a, SZ('mine', a, pp));
       // raws per success: 1 + double gather; a lucky action's 2x rewards
       near(t.src.makes[rawPool('mine', k)], t.src.successPerHour * (1 + f.n.doubleOrSave), 'mine t' + k + ' raws');
       assert.ok(!t.src.uses);
@@ -88,7 +90,7 @@ test('processing tiers: a real-input track and a Scrap variant; gathering tiers 
 
 test('inputs per action: measured once each class has 50 actions (Ruling AL), else a failed action uses its input', () => {
   const m = model(), p = player({ mine: 45, smith: 32 });
-  const st = initState(p, m), pp = toPlayer(st, p), a = ad.smith.activities[3], f = figures(m, pp, 'smith', a, 40);
+  const st = initState(p, m), pp = toPlayer(st, p), a = ad.smith.activities[3], f = figures(m, pp, 'smith', a, SZ('smith', a, pp));
   const succA = ((1 - f.c) * f.n.success * f.n.actions + f.c * f.l.actions) * f.perH; // a lucky action once
   const failA = (1 - f.c) * (1 - f.n.success) * f.n.actions * f.perH;
   const save = f.n.doubleOrSave;

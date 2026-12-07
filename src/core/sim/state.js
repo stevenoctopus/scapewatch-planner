@@ -58,6 +58,14 @@ export function initState(p, m) {
  * are read-only. (The count moves in simulate's settle, so this is only for callers that run between settles, as
  * the rates do.)
  */
+// The total level of toPlayer(st, p): the export's skills, with the state's skills' levels from their XP (task sizes,
+// rates.gameTaskSize, read it; computed without building the player)
+export function totalLevel(st, p) {
+  let t = 0;
+  for (const s in p.skills || {}) if (!(s in st.skills)) t += p.skills[s].level || 0;
+  for (const s in st.skills) { const v = st.skills[s]; t += (st.xpTable ? skillLevel(s, v.xp, st.xpTable) : v.level) || 0; }
+  return t;
+}
 const ownedMemo = new WeakMap();
 export function toPlayer(st, p, shareOwned) {
   const skills = {}, capes = {};

@@ -449,10 +449,17 @@ export function mergeAux(a, b) {
  * Returns allocate's result plus result.taskQueue = { cuts, rowsPerHour, spill: { skill, combat } (rows per hour of
  * the split), rerollCreditsPerHour, w: { policyId: share of rows }, gap, converged, unknown }.
  */
+const cutKey = ct => ct.S.slice().sort().join(',');
+const drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map(k => [k, p[k]]), Object.keys(q).sort().map(k => [k, q[k]])]);
+const MAX_POOL = 400;
 export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
   const { p, q } = withSpill(spec);
   spec = { ...spec, untracked: { skill: p[UNT_S] || 0, combat: q[UNT_C] || 0 } };
-  const cuts = [];
+  // the cuts found by earlier calls with the same draws are valid here too (a cut is a set of types and its masses):
+  // start from them (spec.cutPool: a Map the caller keeps; the draws' signature picks the pool)
+  const sig = drawSig(p, q);
+  const pool = spec.cutPool ? (spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig)) : [];
+  const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
   let res = null, info = null;
   for (let k = 0; k <= maxCuts; k++) {
     const qa = queueAux(tracks, spec, cuts);
@@ -483,7 +490,12 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     info.gap = mv.gap;
     if (!(mv.gap > tol)) { info.converged = true; break; }
     if (mv.gap === Infinity) throw new Error('allocateQueued: a track runs a type the queue never offers: ' + mv.S.join(', '));
+    // a set already cut and still violated is the LP's own round-off (allocate solves to its scaled tolerance): stop
+    const key = cutKey(mv);
+    if (have.has(key)) { info.converged = true; info.roundOff = mv.gap; break; }
+    have.add(key);
     cuts.push(mv);
+    if (spec.cutPool && pool.length < MAX_POOL) pool.push(mv);
   }
   res.taskQueue = info;
   return res;

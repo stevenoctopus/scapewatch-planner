@@ -61,7 +61,7 @@
 // docs/mechanics.md; Discover 40): its full doubled XP (skilling: X_l; slay: 2 × 40 × (Slay + trained XP per kill)),
 // or null when the skill has no default size.
 
-import { toPlayer, levelFor } from './state.js';
+import { toPlayer, levelFor, totalLevel } from './state.js';
 import { luckChanceFor, R, unlockCount } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
@@ -70,6 +70,7 @@ import { TIERS, scrollChance, scrollStepChance } from './scrolls.js';
 import { firstsLogOf, ownedEntry } from './drops.js';
 import { firstOf } from './firsts.js';
 import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
+import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -90,6 +91,49 @@ const TASK_QTY = { gather: 60, process: 40, slay: 40 };
 // (skilling.doubleOrSave), so only its task size is taken from the category here.
 const PROCESS_CATEGORY = new Set([...R.PROCESS_SKILLS, 'discover']);
 export const taskSize = skill => (R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : PROCESS_CATEGORY.has(skill) ? TASK_QTY.process : null);
+
+// The game's task size (taskQueue.js; client rules DEFAULT_*_QUANTITY + QUANTITY_BONUS_* per QUANTITY_MILESTONE_INTERVAL
+// total levels, adjustedBaseQuantity with the quantity lever, quantityRange ½..1½): the mean size of a task of skill
+// `skill` (activity `activityId`) or, with skill 'slay', of a slay task on monster `activityId`, at total level `total`
+// with the Task Weights quantity levers `weights` (customState.weights; absent: lever 0). Steven, 7 Dec 2026: sizes
+// grow with total level. A skilling tier's figures are those of a task of this size (skillBasesAt: with walking, the
+// bank trips per task depend on it); a fight's are linear in it, so sizedTrack scales its per-task figures (slay tasks
+// per hour, a slay task's Luck XP) from the default 40. The size is the range's mean (taskQueue.QUANTITY_NOTE).
+export function gameTaskSize(skill, activityId, total, weights) {
+  const kind = skill === 'slay' ? 'slay' : R.GATHER_SKILLS.includes(skill) ? 'gather' : PROCESS_CATEGORY.has(skill) ? 'process' : null;
+  if (!kind) return null;
+  const aw = weights && weights.activities && weights.activities[skill];
+  const lever = (aw && aw[activityId] && aw[activityId].quantity) || 0;
+  return taskQuantity(baseTaskQuantity(kind, total), lever).mean;
+}
+const taskWeightsOf = ctx => ctx.taskWeights || (ctx.taskQueue && ctx.taskQueue.weights) || null;
+// sizedTrack: the track with its per-task figures at the game's size, one object per (track, size) so callers that
+// memoise by track object keep working
+const sizedMemo = new WeakMap();
+function sizedTrack(t, total, weights) {
+  const src = t && t.known && t.src;
+  if (!src) return t;
+  let skill, id, def, fields;
+  if (src.kind === 'fight') { skill = 'slay'; id = src.taskId; def = TASK_QTY.slay; fields = ['slayTasksPerHour', 'taskLuckXp']; }
+  else return t;
+  const size = def ? gameTaskSize(skill, id, total, weights) : null;
+  if (!size || size === def) return t;
+  let byT = sizedMemo.get(t);
+  if (!byT) sizedMemo.set(t, byT = new Map());
+  let out = byT.get(size);
+  if (!out) {
+    const s2 = { ...src, taskSize: size };
+    for (const f of fields) if (typeof src[f] === 'number') s2[f] = f === 'taskLuckXp' ? src[f] * size / def : src[f] * def / size;
+    out = { ...t, src: s2 };
+    byT.set(size, out);
+  }
+  return out;
+}
+function sizedTracks(tracks, st, p, ctx) {
+  const total = totalLevel(st, p), w = taskWeightsOf(ctx);
+  for (const id in tracks) tracks[id] = sizedTrack(tracks[id], total, w);
+  return tracks;
+}
 
 // Material flow (Task 7i, Ruling AF). The game pairs each processing skill with the gathering skill whose raws it uses
 // (client SKILLING_GATHER_PAIRS fish→cook, mine→smith, forage→craft, invoke→imbue; SKILLING_FARM_PAIRS farm raw→brew
@@ -215,11 +259,15 @@ export const isSkillTrackOf = (id, s) => id.startsWith('skill:') && id.startsWit
 // are tier 0.
 function skillBases(m, pp, skill, ctx) {
   if (!(ctx.ad && ctx.ad[skill])) return { track: unknown(skill + ': no activity data') };
-  return skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx);
+  let total = 0;
+  for (const s in pp.skills || {}) total += pp.skills[s].level || 0;
+  return skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx, total);
 }
 // skillBases from the skill's kit (skilling.skillKit: what the rate functions read from the player but the collector
 // share) at collector share `share`: the cached path keeps the kit while only the log count moves (Task S1).
-function skillBasesAt(m, k, share, skill, ctx) {
+// A task's size (gameTaskSize): the game's mean size at total level `total` with the activity's quantity lever (the
+// figures are those of a task of that size; with walking, bank trips depend on it, so it is not a rescale).
+function skillBasesAt(m, k, share, skill, ctx, total = 0) {
   const sd = ctx.ad && ctx.ad[skill];
   if (!sd) return { track: unknown(skill + ': no activity data') };
   const S = m.skilling, L = k.lv;
@@ -237,10 +285,11 @@ function skillBasesAt(m, k, share, skill, ctx) {
     (all.get(t) || all.set(t, []).get(t)).push(a);
   }
   if (!byTier.size) return { track: unknown(skill + ': no activity unlocked at level ' + L) };
-  const qty = taskSize(skill), out = [];
+  const def = taskSize(skill), w = taskWeightsOf(ctx), out = [];
   const F = firstsLogOf(m);
   const base = (t, a, alt) => {
     const req = a.level || 1;
+    const qty = def ? gameTaskSize(skill, a.id, total, w) : null;
     const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
     const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
     if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return alt ? null : { tier: t, track: unknown(skill + ': no task figures for ' + a.id) };
@@ -251,7 +300,9 @@ function skillBasesAt(m, k, share, skill, ctx) {
     out.push(base(t, best, false));
     // the tier's other activities with a first-action log entry (Task FA): an alternate track each (trackRates drops
     // the ones whose entry is owned)
-    for (const a of all.get(t)) if (a !== best && firstOf(F, skill, a.id)) { const b = base(t, a, true); if (b) out.push(b); }
+    // with the task queue (ctx.queueAll, taskQueue.js) every other activity of the tier too: the queue rolls activities,
+    // not tiers, so a row can offer only a tier's lesser activity and the split must be able to run it
+    for (const a of all.get(t)) if (a !== best && (ctx.queueAll || firstOf(F, skill, a.id))) { const b = base(t, a, true); if (b) out.push(b); }
   }
   return out;
 }
@@ -331,7 +382,7 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false) {
   }
   // tasks completed per hour (Task 7g: relics and telescopes roll per task), at the default size; null when the skill has
   // no default size (a 1-action task is not the game's task)
-  const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, activityId: b.a.id };
+  const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
   src.successActionsPerHour = successActionsPerHour;
   if (b.alt) src.alt = true;
   // material flow (Task 7i; see PROCESS_PAIRS)
@@ -957,7 +1008,7 @@ export function fightTracks(st, p, m, ctx, taskIds, opts) {
   if (opts && opts.nocache) {
     const pp = toPlayer(st, p), optsOf = freshOptions(m, pp), slay = (pp.skills.slay && pp.skills.slay.level) || 1;
     for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay, taskId, optsOf, null, () => luckChanceFor(pp, 0, true, 'slay', m.items));
-    return out;
+    return sizedTracks(out, st, p, ctx);
   }
   const cache = cacheFor(m, p, ctx.ad);
   if (cache.size > MAX_ENTRIES) cache.clear();
@@ -973,7 +1024,7 @@ export function fightTracks(st, p, m, ctx, taskIds, opts) {
     const ok = e ? (slayOk(e, slay) ? 1 : 0) : -1;
     out[taskId] = slot('ft|' + taskId, ok + '|' + luckOf() + '|' + board.sig, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf));
   }
-  return out;
+  return sizedTracks(out, st, p, ctx);
 }
 
 /**
@@ -1007,16 +1058,19 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const kitCommon = [lv.vigor, perk, own('allSkills'), shared].join('|');
     const baseCommon = kitCommon + '|' + log;
     const luckCommon = [lv.luck, cape.luck, own('luck'), cp.luck, own('allSkills'), shared].join('|');
+    // the task sizes (gameTaskSize) read the total level's milestone and the skill's quantity levers
+    const totalLv = totalLevel(st, p), tw = taskWeightsOf(ctx);
+    const sizeKey = sk => Math.floor(totalLv / 100) + (tw && tw.activities && tw.activities[sk] ? ':' + JSON.stringify(tw.activities[sk]) : '');
     const xpShare = st.logTotal > 0 ? Math.max(0, Math.min(1, (st.logCount || 0) / st.logTotal)) : 0; // skilling.collector
     for (const s of Object.keys(st.skills)) {
       if (NOT_SKILLING.has(s)) continue;
       const kitKey = 'kit:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + kitCommon;
       // the walk (walkEnv) reads the move speed (Vigor, in kitCommon; the move bonus: owned unlocks in `shared`, the
       // collector share xpShare, talents of the base player), the satchels (in `shared`) and the skill's node levers
-      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + '|' + kitKey + '|' + xpShare + '|' + cp.walk + (cp.nodes[s] || ''), () => {
+      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + '|' + kitKey + '|' + xpShare + '|' + cp.walk + (cp.nodes[s] || '') + (ctx.queueAll ? '|Q' : '') + '|' + sizeKey(s), () => {
         const n = [];
         if (!(ctx.ad && ctx.ad[s])) return { tracks: skillTracksOf(s, ctx, n, { track: unknown(s + ': no activity data') }, 0), notes: n };
-        const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx);
+        const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv);
         const c = bases.track ? 0 : get('luckc|' + s + '|' + own(s) + '|' + luckCommon, () => luckChanceFor(player(), (ctx.levers && ctx.levers.luck) || 0, false, s, m.items));
         return { tracks: skillTracksOf(s, ctx, n, bases, c, bases.track ? null : walkEnv(m, player(), ctx, s)), notes: n };
       });
@@ -1050,7 +1104,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
   const F = firstsLogOf(m);
   for (const id in tracks) {
     const src = tracks[id].src;
-    if (src && src.alt) { const e = firstOf(F, src.skill, src.activityId); if (!e || ownedEntry(st, e)) delete tracks[id]; }
+    if (src && src.alt && !ctx.queueAll) { const e = firstOf(F, src.skill, src.activityId); if (!e || ownedEntry(st, e)) delete tracks[id]; }
   }
   // movement potions in the Fortress: what the model takes as given there
   for (const id in tracks) if (id.startsWith('fortify:')) { notes.push(FORTRESS_POTION_DRAIN_NOTE, FORTRESS_POTION_CLONE_NOTE, FORTRESS_POTION_LEFTOVER_NOTE, JAR_RATE_NOTE, JAR_LUCKY_NOTE, POTION_FINISH_XP_NOTE); break; }
@@ -1060,5 +1114,5 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const u = ctx.unknownGold || (ctx.unknownGold = []);
     for (const n of notes) if (!u.includes(n)) u.push(n);
   }
-  return tracks;
+  return sizedTracks(tracks, st, p, ctx);
 }

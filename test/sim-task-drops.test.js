@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, fightTrack } from '../src/core/sim/rates.js';
+import { trackRates, fightTrack, gameTaskSize } from '../src/core/sim/rates.js';
 import { dropRates, pricedLogKeys, unpricedLogSections, UNPRICED } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { luckChanceFor } from '../src/core/rules.js';
@@ -57,7 +57,9 @@ test('rates: skill tracks carry tasks per hour (normal and lucky mixed), fights 
       const qty = s === 'fish' ? 60 : 40, task = { skill: s, activityId: best.activity.id, quantity: qty }, opt = { req: best.activity.level, successXP: best.activity.successXP };
       const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
       const c = luckChanceFor(pp, 0, false, s, m.items);
-      near(src.tasksPerHour, 3600 / ((1 - c) * n.seconds + c * l.seconds), s + ' ' + lv);
+      // at the game's task size (sizedTrack: + 6 per 100 total level): the figures above are at the default size
+      const total = Object.values(st.skills).reduce((a, v) => a + v.level, 0);
+      near(src.tasksPerHour, 3600 / ((1 - c) * n.seconds + c * l.seconds) * qty / gameTaskSize(s, best.activity.id, total, null), s + ' ' + lv);
     }
   }
   const pD = { ...player(), skills: { ...player().skills, discover: { xp: X(50) } } };
@@ -67,10 +69,12 @@ test('rates: skill tracks carry tasks per hour (normal and lucky mixed), fights 
   const R = realisticAccount();
   const f = fightTrack(initState(R.p, R.m), R.p, R.m, R.ctx, 'feeble_acid_slime');
   assert.ok(f.known && f.src.killsPerHour > 0);
-  near(f.src.slayTasksPerHour, f.src.killsPerHour / 40);
+  const totR = Object.values(initState(R.p, R.m).skills).reduce((a, v) => a + v.level, 0);
+  near(f.src.slayTasksPerHour, f.src.killsPerHour / gameTaskSize('slay', 'feeble_acid_slime', totR, R.ctx.taskQueue && R.ctx.taskQueue.weights));
   const ct = Object.entries(trackRates(initState(R.p, R.m), R.p, R.m, R.ctx)).filter(([id, t]) => id.startsWith('combat:') && t.known);
   assert.ok(ct.length > 0);
-  for (const [id, t] of ct) near(t.src.slayTasksPerHour, t.src.killsPerHour / 40, id);
+  for (const [id, t] of ct) near(t.src.slayTasksPerHour, t.src.killsPerHour / t.src.taskSize, id);
+  for (const [, t] of ct) assert.equal(t.src.taskSize, gameTaskSize('slay', t.src.taskId, totR, null));
 });
 
 test('almanacs: a line is a missing-only group of 2 rolled per successful Barter action at 1/(base − perTier·tier)', () => {
@@ -130,7 +134,7 @@ test('relics: per completed task each kind rolls its next unowned variant; adept
   const stR = initState(R.p, R.m), f = fightTrack(stR, R.p, R.m, R.ctx, 'feeble_acid_slime');
   const dF = dropRates(stR, R.p, R.m, { 'fight:feeble_acid_slime': 1 }, { 'fight:feeble_acid_slime': f });
   const rF = k => { const x = dF.find(e => e.key === k); return x ? x.perHour : 0; };
-  for (const k of ['lucky_protractor', 'questing_sextant', 'slay_chronometer', 'altimeter', 'bulk_loupe']) near(rF('relics:novice_' + k), f.src.killsPerHour / 40 / 100, k);
+  for (const k of ['lucky_protractor', 'questing_sextant', 'slay_chronometer', 'altimeter', 'bulk_loupe']) near(rF('relics:novice_' + k), f.src.slayTasksPerHour / 100, k);
   for (const k of ['skill_chronometer', 'material_caliper']) assert.equal(rF('relics:novice_' + k), 0, k);
   assert.ok(!dF.some(x => /telescope/.test(x.key)), 'a slay task rolls no telescope');
   // in the simulation: adept's Λ starts when novice lands, so it lands 500 tasks later, its expected wait (rates

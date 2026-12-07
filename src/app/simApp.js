@@ -67,6 +67,8 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
   if (cs && cs.weights && cs.weights.nodes) ctx.nodeLevers = cs.weights.nodes;
   // the game script's crafting recipes (gameScript.recipeBookFrom; sim/crafting.js), when the caller has them
   if (recipeBook) ctx.recipeBook = recipeBook;
+  // the task queue (sim/taskQueue.js): the Task Weights levers, the slay data and the master the queue rolls from
+  if (cs && cs.weights && cs.slayData) ctx.taskQueue = { weights: cs.weights, slayData: cs.slayData || null, master: (conn.state.player && conn.state.player.queueMaster) || 'tier1' };
   if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
   const k = knowledge && knowledge.data ? knowledge.data() : null;
   ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };

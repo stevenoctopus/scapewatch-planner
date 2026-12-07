@@ -86,9 +86,10 @@ test('skill track: the task time gains its walk at the move speed, the walk pays
     assert.ok(c > 0);
     assert.equal(old[id].src.walk, undefined);
   }
-  // fishing 60 items in a 28 bag: 2 trips a normal task, 4 a lucky one (2 items per item of progress)
-  const c = luckChanceFor(pp, ctx.levers.luck, false, 'fish', m.items);
-  near(got['skill:fish:t0'].src.walk.tripsPerTask, (1 - c) * 2 + c * 4, 1e-12);
+  // fishing q items (the game's task size, rates.gameTaskSize) in a 28 bag: gatherTrips(q) a normal task, gatherTrips(2q)
+  // a lucky one (2 items per item of progress)
+  const c = luckChanceFor(pp, ctx.levers.luck, false, 'fish', m.items), q = got['skill:fish:t0'].src.taskSize;
+  near(got['skill:fish:t0'].src.walk.tripsPerTask, (1 - c) * gatherTrips(q, 28) + c * gatherTrips(2 * q, 28), 1e-12);
   // Scrap processing fills no bag: no bank trips, the same travel
   assert.equal(got['skill:cook:t0:scrap'].src.walk.tripsPerTask, 0);
   assert.equal(got['skill:plunder:t0'].src.walk.tripsPerTask, 0); // loot: unknown, none counted (noted)

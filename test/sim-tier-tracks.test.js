@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates } from '../src/core/sim/rates.js';
+import { trackRates, gameTaskSize } from '../src/core/sim/rates.js';
 import { dropRates } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { luckChanceFor } from '../src/core/rules.js';
@@ -31,7 +31,9 @@ const SIZE = { fish: 60, barter: 40, bard: 60, plunder: 60, discover: 40 };
 // The figures a tier's track must carry: skilling.taskRates of that tier's activity, normal and lucky, mixed at the
 // lucky chance (rates.js header).
 function expected(m, pp, s, a, lever = 0) {
-  const task = { skill: s, activityId: a.id, quantity: SIZE[s] }, opt = { req: a.level, successXP: a.successXP };
+  // at the game's task size (rates.js sizedTrack: + 6 per 100 total level over the default SIZE)
+  const total = Object.values(pp.skills).reduce((t, v) => t + (v.level || 0), 0);
+  const task = { skill: s, activityId: a.id, quantity: gameTaskSize(s, a.id, total, null) }, opt = { req: a.level, successXP: a.successXP };
   const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
   const c = luckChanceFor(pp, lever, false, s, m.items);
   const perH = 3600 / ((1 - c) * n.seconds + c * l.seconds);
@@ -178,13 +180,13 @@ test('realistic account with the real items: every telescope is reached (none bl
 // Performance (Task 7g2): simulate leaves out of each split the tier tracks strictly dominated by another tier of the
 // same skill in every row of that LP (they get no hours in any optimal split), and memoises each track's full-time drop
 // rates per track object and ownership state. Neither may change a result: checked against opts.noPrune /
-// opts.noDropMemo, which do neither, bit for bit over the first 600 events of the realistic account with the real items (the first tier is pruned at the
+// opts.noDropMemo, which do neither, bit for bit over the first 1000 events of the realistic account with the real items (with the game's task sizes the first tier is pruned after event 800; before them, at the
 // 498th split since Ruling AR: a tier's telescopes take 517 expected tasks, not ln 2 × 500).
-test('pruning dominated tiers and the drop memo change nothing (realistic account with items, first 600 events)', () => {
+test('pruning dominated tiers and the drop memo change nothing (realistic account with items, first 1000 events)', () => {
   const R = realisticAccount({ extraItems: taskItems() });
   const X99 = R.xpTable.xpForLevel[99];
   const ctx = { ...R.ctx, goals: { ...Object.fromEntries(SK.map(s => [s, X99])), luck: X99 }, log: true };
-  const run = o => { const sp = []; const r = simulate(R.m, R.p, empty, ctx, { maxSteps: 600, onSplit: (t, sh, pr) => sp.push([t, sh, pr]), ...o }); return { r, sp }; };
+  const run = o => { const sp = []; const r = simulate(R.m, R.p, empty, ctx, { maxSteps: 1000, onSplit: (t, sh, pr) => sp.push([t, sh, pr]), ...o }); return { r, sp }; };
   const a = run({}), b = run({ noPrune: true, noDropMemo: true });
   assert.deepStrictEqual(a.r, b.r);
   assert.equal(a.sp.length, b.sp.length);
