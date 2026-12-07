@@ -94,3 +94,9 @@ test('rules: DISCOVERY_TASK_BONUS 1, charges 1/2/3, chest rolls 0/1/2', () => {
   assert.equal(R.DISCOVERY_TASK_BONUS, 1);
   assert.deepEqual(Object.values(R.DISCOVERY_POTION_LOOKUP).map(x => [x.tier, x.charges, x.chestBonusRolls]), [[2, 1, 0], [5, 2, 1], [8, 3, 2]]);
 });
+
+test('Barter reroll credits: +1 per Barter task on a Potion of Discovery, on top of the 2 per Barter task', async () => {
+  const { creditsPerHour } = await import('../src/core/sim/barter.js');
+  assert.equal(creditsPerHour({ barterTasks: 3 }, false), 6);
+  assert.equal(creditsPerHour({ barterTasks: 3, discoveryBarterTasks: 2 }, false), 8);
+});

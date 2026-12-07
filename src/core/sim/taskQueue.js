@@ -402,7 +402,9 @@ export function creditPerTask(spec, id) {
   return (combat ? QUEUE.CREDIT_PER_COMBAT_TASK : QUEUE.CREDIT_PER_SKILL_TASK) + ((spec.discovery && spec.discovery[id]) || 0);
 }
 export const DISCOVERY_SLAY_NOTE = 'unknown: whether a slay task drinks a Potion of Discovery charge and earns its +1 reroll credit (the tooltip says "per task"; the server applies it): read as yes';
-export const DISCOVERY_CHEST_NOTE = 'unmodelled: a Potion of Discovery\'s extra treasure chest rolls (+1 at T5, +2 at T8; when they roll is server-side), and its +1 skill credit, bloodcoin and Barter reroll credit per task (the sim values none of them)';
+export const DISCOVERY_CHEST_NOTE = 'unmodelled: a Potion of Discovery\'s extra treasure chest loot rolls (+1 at T5, +2 at T8; whether opening a chest spends a charge is server-side) and its +1 skill credit per task (the sim does not plan skill levers over time yet)';
+// Bloodcoins (the potion's "+1 bloodcoin per task"): items.json value 0, no shop and no collection-log entry; the client
+// only stakes them in PvP and clan coffers. They change no finish time, so the sim leaves them out (exactly 0).
 
 // --- The simulator's LP with the queue (allocate.js aux) ---
 //

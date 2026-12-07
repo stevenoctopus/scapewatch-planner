@@ -867,11 +867,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const sk = st.skills.barter;
     if (!panelCat || !sk || !panelOpen(sk.level)) return null;
     const penny = (st.own[PENNY_KEY] || 0) >= 0.5, charm = (st.own[CHARM_KEY] || 0) >= 0.5;
-    const tasks = { barterTasks: 0, skillTasks: 0, slayTasks: 0 };
+    const tasks = { barterTasks: 0, skillTasks: 0, slayTasks: 0, discoveryBarterTasks: 0 };
     for (const id in shares) {
       const t = tracks[id];
       if (!(shares[id] > 0) || !t || !t.known || !t.src) continue;
-      if (t.src.skill === 'barter' && t.src.tasksPerHour > 0) tasks.barterTasks += shares[id] * t.src.tasksPerHour;
+      if (t.src.skill === 'barter' && t.src.tasksPerHour > 0) {
+        tasks.barterTasks += shares[id] * t.src.tasksPerHour;
+        if (t.src.discovery) tasks.discoveryBarterTasks += shares[id] * t.src.tasksPerHour;
+      }
       if (t.src.slayTasksPerHour > 0) tasks.slayTasks += shares[id] * t.src.slayTasksPerHour;
     }
     const panels = panelsPerHour(tasks, penny);

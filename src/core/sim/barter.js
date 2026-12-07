@@ -42,6 +42,8 @@
 // Quest rewards: Trader's Charm from "Reefrun Short Change" (Barter 20), Barter's Penny from "Riverwatch Market Audit"
 // (Barter 40) (quests.json). Both are quest unlocks (log section quest_unlocks), bucket barterCharms.
 
+import { R } from '../rules.js';
+
 export const BARTER = Object.freeze({
   PANEL_UNLOCK_LEVELS: Object.freeze([10, 40, 70, 20, 50, 80]),
   SLOT_TYPES: Object.freeze(['resource', 'resource', 'resource', 'equipment', 'equipment', 'equipment']),
@@ -96,12 +98,14 @@ export function poolAccess(lv) {
 }
 
 /**
- * Barter reroll credits per hour: 2 per Barter task, 0 per other skill task, +1 per slay task with Barter's Penny.
- * rates: { barterTasks, skillTasks, slayTasks } per hour.
+ * Barter reroll credits per hour: 2 per Barter task, 0 per other skill task, +1 per slay task with Barter's Penny, and
+ * +DISCOVERY_TASK_BONUS per Barter task on a Potion of Discovery ("+1 barter reroll credit on Barter tasks").
+ * rates: { barterTasks, skillTasks, slayTasks, discoveryBarterTasks } per hour.
  */
 export function creditsPerHour(rates, penny) {
   const r = rates || {};
-  return BARTER.CREDIT_PER_BARTER_TASK * (r.barterTasks || 0) + BARTER.CREDIT_PER_TASK * (r.skillTasks || 0) + (penny ? BARTER.PENNY_SLAY_CREDIT : 0) * (r.slayTasks || 0);
+  return BARTER.CREDIT_PER_BARTER_TASK * (r.barterTasks || 0) + BARTER.CREDIT_PER_TASK * (r.skillTasks || 0) + (penny ? BARTER.PENNY_SLAY_CREDIT : 0) * (r.slayTasks || 0)
+    + R.DISCOVERY_TASK_BONUS * (r.discoveryBarterTasks || 0);
 }
 /** Panels per hour the credits pay for (every credit has no other use: a used-up panel is always rerolled). */
 export const panelsPerHour = (rates, penny) => creditsPerHour(rates, penny) / BARTER.REROLL_COST;
