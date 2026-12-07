@@ -12,7 +12,7 @@
 //    same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck the normal Slay + trained XP.
 // Drops are left to the drop model (Task 4 `dropRates`), so `drops` is empty here.
 
-import { toPlayer } from './state.js';
+import { toPlayer, levelFor } from './state.js';
 import { luckChanceFor } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
@@ -29,33 +29,19 @@ const lucky = c => ({ main: (1 + c) / (1 - c / 2), luck: c / (1 - c / 2) });
 const unknown = missing => ({ known: false, missing });
 const known = (xp, luckXp = 0, gold = 0) => ({ known: true, hours: 1, xp, luckXp, gold, drops: [] });
 
-/** The best activity at the player's level, scored like valuation.rateAt (XP per hour). */
-function bestActivity(m, pp, skill, sd) {
-  const L = (pp.skills[skill] && pp.skills[skill].level) || 1;
-  const bonus = m.skilling.xpBonus(pp, skill);
-  let best = null;
-  for (const a of sd.activities || []) {
-    if ((a.level || 1) > L) continue;
-    const dur = m.skilling.durationFor(pp, skill, a.level || 1);
-    const xph = m.skilling.successChance(pp, skill, a.level || 1) * a.successXP * (1 + bonus) * 3600 / dur;
-    if (!best || xph > best.xph) best = { a, dur, xph };
-  }
-  return best;
-}
-
 function skillTrack(m, pp, skill, ctx, notes) {
   const sd = ctx.ad && ctx.ad[skill];
   if (!sd) return unknown(skill + ': no activity data');
   const L = (pp.skills[skill] && pp.skills[skill].level) || 1;
   const base = m.valuation.rateAt(pp, skill, L, ctx.ad);
-  const best = bestActivity(m, pp, skill, sd);
+  const best = m.valuation.bestActivityAt(pp, skill, L, ctx.ad);
   if (!(base > 0) || !best) return unknown(skill + ': no activity unlocked at level ' + L);
   const k = lucky(luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items));
   let gold = 0;
   if (GOLD_SKILLS.has(skill)) {
-    const key = skill + ':' + (best.a.tier || 0);
+    const key = skill + ':' + (best.activity.tier || 0);
     const gpa = ctx.measured && ctx.measured.goldPerAction && ctx.measured.goldPerAction[key];
-    if (gpa > 0) gold = gpa * 3600 / best.dur * k.main;
+    if (gpa > 0) gold = gpa * 3600 / best.seconds * k.main;
     else notes.push(key + ': record gold per action');
   }
   return known({ [skill]: base * k.main }, base * k.luck, gold);
@@ -73,7 +59,7 @@ function combatTracks(m, pp, ctx) {
     const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
     if (fam && (!best[fam] || f.score > best[fam].score)) best[fam] = f;
   }
-  const c = luckChanceFor(pp, 0, true);
+  const c = luckChanceFor(pp, 0, true, 'slay', m.items);
   const out = {};
   for (const fam of FAMILIES) {
     const f = best[fam];
@@ -124,10 +110,16 @@ function freshRaidModel(m) {
 const caches = new WeakMap();
 const NO_AD = {};
 const capeTier = (s, xp) => (xp >= 400e6 ? 3 : xp >= 100e6 ? 2 : xp >= 50e6 ? 1 : 0);
+const ctxKeys = new WeakMap();
+function ctxKey(ctx) {
+  let k = ctxKeys.get(ctx);
+  if (k === undefined) ctxKeys.set(ctx, k = JSON.stringify([ctx.levers || null, ctx.measured || null]));
+  return k;
+}
 function stateKey(st, ctx) {
-  const lv = Object.keys(st.skills).sort().map(s => s + ':' + st.skills[s].level + ':' + capeTier(s, st.skills[s].xp)).join(',');
+  const lv = Object.keys(st.skills).sort().map(s => s + ':' + (st.xpTable ? levelFor(st.skills[s].xp, st.xpTable) : st.skills[s].level) + ':' + capeTier(s, st.skills[s].xp)).join(',');
   const own = Object.keys(st.own).filter(k => !k.startsWith('log:') && st.own[k] >= 0.5).sort().join(',');
-  return lv + '|' + own + '|' + st.logCount + '/' + st.logTotal + '|' + JSON.stringify([ctx.levers || null, ctx.measured || null]);
+  return lv + '|' + own + '|' + st.logCount + '/' + st.logTotal + '|' + ctxKey(ctx);
 }
 function cacheFor(m, p, ad) {
   let byP = caches.get(m); if (!byP) caches.set(m, byP = new WeakMap());

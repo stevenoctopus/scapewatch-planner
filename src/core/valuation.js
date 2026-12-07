@@ -248,16 +248,23 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
     return out;
   }
 
-  /** Best skilling XP/hour at a given level (activities unlocked by then, action time at that level). */
-  function rateAtLevel(p, skill, sd, L, bonus) {
+  /** Best skilling activity at a given level: { activity, xpPerHour, seconds } (activities unlocked by then, action time at that level), or null. */
+  function bestActivityAtLevel(p, skill, sd, L, bonus) {
     const pl = { ...p, skills: { ...p.skills, [skill]: { ...(p.skills && p.skills[skill]), level: L } } };
-    let best = 0;
+    let best = null;
     for (const a of sd.activities || []) {
       if ((a.level || 1) > L) continue;
-      const xph = skilling.successChance(pl, skill, a.level || 1) * a.successXP * (1 + bonus) * 3600 / skilling.durationFor(pl, skill, a.level || 1);
-      if (xph > best) best = xph;
+      const seconds = skilling.durationFor(pl, skill, a.level || 1);
+      const xph = skilling.successChance(pl, skill, a.level || 1) * a.successXP * (1 + bonus) * 3600 / seconds;
+      if (xph > (best ? best.xpPerHour : 0)) best = { activity: a, xpPerHour: xph, seconds };
     }
     return best;
+  }
+  const rateAtLevel = (p, skill, sd, L, bonus) => { const b = bestActivityAtLevel(p, skill, sd, L, bonus); return b ? b.xpPerHour : 0; };
+  /** The best activity at level L for a skill: { activity, xpPerHour, seconds }, or null when none is unlocked. */
+  function bestActivityAt(p, skill, L, activitiesData) {
+    const sd = activitiesData && activitiesData[skill];
+    return sd ? bestActivityAtLevel(p, skill, sd, L, skilling.xpBonus(p, skill)) : null;
   }
 
   /** Hours to take one skilling skill from `xp` to max (rates improve as levels unlock activities / faster actions). */
@@ -449,5 +456,5 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
   // slime doesn't tick the Feeble Gem of another). With a source key, only that source's entry counts.
   const collectedOf = p => (id, source) => (source ? !!(p.collections && p.collections[source] && p.collections[source][id]) : Object.values(p.collections || {}).some(c => c && c[id]));
 
-  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, rateAfter, targetXp, setGoalMode, goalMode: () => goalMode };
+  return { moveSpeed, bestRates, optionValue, hoursToMax, xpLeft, have, collectedOf, skillHoursFrom, rateAt, bestActivityAt, rateAfter, targetXp, setGoalMode, goalMode: () => goalMode };
 }

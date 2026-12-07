@@ -95,7 +95,7 @@ test('combat track: best safe fight per style, lucky slay doubles Slay and the t
   const t = r['combat:magic'];
   assert.equal(t.known, true);
   const f = mC.combat.bestFight(pp, A);
-  const c = luckChanceFor(pp, ctxC.levers.luck, true);
+  const c = luckChanceFor(pp, 0, true, 'slay', mC.items);
   const focus = f.xpToggle === 'accuracy' ? STYLE_MAP[f.style].acc : STYLE_MAP[f.style].str;
   for (const [s, x] of Object.entries(f.xpPerKill)) {
     near(t.xp[s], x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1), s);
@@ -105,6 +105,21 @@ test('combat track: best safe fight per style, lucky slay doubles Slay and the t
   // no melee or range loadout: those styles have no safe fight
   assert.equal(r['combat:melee'].known, false);
   assert.equal(r['combat:range'].known, false);
+});
+test('a lucky slay tool raises the slay luck chance and Luck XP', () => {
+  const items = { ...cfx.items, slay_tool_lucky: { unlockType: 'tool', lucky: true, unlockSkill: 'slay' } };
+  const mT = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items, xpTable, raids });
+  const pT = { ...pC, unlocks: { ...pC.unlocks, tools: { ...((pC.unlocks || {}).tools || {}), slay_tool_lucky: true } } };
+  const sT = initState(pT, mT);
+  const base = trackRates(stC, pC, mC, ctxC)['combat:magic'];
+  const t = trackRates(sT, pT, mT, ctxC)['combat:magic'];
+  const pp = toPlayer(sT, pT);
+  const c = luckChanceFor(pp, 0, true, 'slay', items);
+  assert.ok(Math.abs(c - luckChanceFor(toPlayer(stC, pC), 0, true, 'slay', mC.items) - 0.005) < 1e-12);
+  const f = mT.combat.bestFight(pp, A);
+  const focus = f.xpToggle === 'accuracy' ? STYLE_MAP[f.style].acc : STYLE_MAP[f.style].str;
+  near(t.luckXp, c * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
+  assert.ok(t.luckXp > base.luckXp);
 });
 test('monsters above your Slay level are left out', () => {
   const pLow = { ...cp, skills: withXp({ ...cfx.player.skills, slay: { level: 1 } }) };
@@ -149,5 +164,11 @@ test('a stronger state right after a weaker one gets fresh fights (no 5-second f
   const mN = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items: cfx.items, xpTable, raids });
   const run = mN.raids.runs(toPlayer(stC, pC))[0];
   near(s['delve:feeble'].xp.delve, run.delveXp * 3600 / run.seconds);
-  assert.notEqual(w['delve:feeble'] && w['delve:feeble'].xp.delve, s['delve:feeble'].xp.delve);
+  // the weak state still has a delve track (a slower run), computed from its own player rather than the strong one
+  const mW = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items: cfx.items, xpTable, raids });
+  const runW = mW.raids.runs(toPlayer(weak, pC))[0];
+  assert.ok(w['delve:feeble'] && w['delve:feeble'].known);
+  near(w['delve:feeble'].xp.delve, runW.delveXp * 3600 / runW.seconds);
+  assert.ok(w['delve:feeble'].xp.delve < s['delve:feeble'].xp.delve);
+  assert.ok(s['delve:feeble'] && s['delve:feeble'].known);
 });
