@@ -325,3 +325,151 @@ export function meanFrom(m, from) {
 
 /** The id of track id's variant on a movement potion: '<id>:walk:<potion>' (':brew' when finished on the spot). */
 export const walkPotionId = (id, pot) => id + ':walk:' + pot.potion + (pot.brewed ? ':brew' : '');
+
+// Queue order by place (Steven: the player, or the tool, is always there and can reorder the queue's rows freely;
+// taskQueue.js task_queue_reorder). Every task the queue rolls is still done, so only the order changes the walk.
+// Batched tour order, a policy the player can always follow, and whose expected walk is exact:
+//  - the H ≤ R oldest rows (R: queue rows, taskQueue.queueRowCount) form a batch; their nodes are H independent draws
+//    from the split's task mix (taskMixNodes: rows are rolled and picked independently of one another);
+//  - a batch is walked in a fixed tour order of the map's nodes (nodeTour), the next batch (the rows rolled meanwhile,
+//    held below it) after it; with `zigzag` every second batch is walked backwards (it starts where the last ended).
+// With the mix in tour order, p_i its odds, P_i = Σ_{k<i} p_k, a batch walks i → j (i before j) exactly when it holds
+// i and j and nothing strictly between: (1−q)^H − (1−q−p_i)^H − (1−q−p_j)^H + (1−q−p_i−p_j)^H, q = P_j − P_{i+1}
+// (repeats of a node are walked 0). Its first node is j with P(min = j) = (1−P_j)^H − (1−P_j−p_j)^H, its last i with
+// P(max = i) = (P_i+p_i)^H − P_i^H, and batches are independent, so the walk into a batch's first node is exact too.
+// H = 1 is the rolled order (expectedTravel from the mix); H and zigzag are chosen for the least expected time a task.
+// Any tour gives an exact, feasible bound; a better tour (or a smarter policy, e.g. choosing each next row by place)
+// can only lower it: QUEUE_ORDER_NOTE.
+export const QUEUE_ORDER_NOTE = 'unmodelled: queue rows are walked in batches in a fixed tour order of the map (an upper bound on the best reordering: a row-by-row choice by place can walk less)';
+
+/** An open tour over node ids: nearest neighbour from the node farthest from the rest, then 2-opt (m.dist). */
+export function nodeTour(m, ids) {
+  const n = ids.length;
+  if (n <= 2) return ids.slice();
+  const d = (a, b) => m.dist(a, b);
+  let start = ids[0], far = -1;
+  for (const a of ids) { let s = 0; for (const b of ids) s += d(a, b); if (s > far) { far = s; start = a; } }
+  const left = new Set(ids), t = [start];
+  left.delete(start);
+  while (left.size) {
+    const a = t[t.length - 1];
+    let best = null, bd = Infinity;
+    for (const b of left) { const v = d(a, b); if (v < bd || (v === bd && b < best)) { bd = v; best = b; } }
+    t.push(best); left.delete(best);
+  }
+  // 2-opt on the open path: reverse t[i..j] when d(t[i−1], t[j]) + d(t[i], t[j+1]) is shorter
+  for (let pass = 0, better = true; better && pass < 50; pass++) {
+    better = false;
+    for (let i = 1; i < n - 1; i++) for (let j = i + 1; j < n; j++) {
+      const before = d(t[i - 1], t[i]) + (j + 1 < n ? d(t[j], t[j + 1]) : 0);
+      const after = d(t[i - 1], t[j]) + (j + 1 < n ? d(t[i], t[j + 1]) : 0);
+      if (after < before - 1e-9) { for (let a = i, b = j; a < b; a++, b--) { const x = t[a]; t[a] = t[b]; t[b] = x; } better = true; }
+    }
+  }
+  return t;
+}
+
+/**
+ * The batched tour order's walk (see above): mix [{ id, p }] (the split's task mix), R (queue rows), pair(a, b) →
+ * [px, charges] (the walk a → b), score(px, charges) → the cost a task's walk is chosen by (seconds), tour (node ids:
+ * the mix's order; default nodeTour), extra (node ids outside the mix to price too). → { H, zigzag, px, charges (per task), at: Map id → [px, charges] (the expected
+ * walk into a task at that node) }. fix { H, zigzag } (tests): only that policy.
+ */
+export function batchOrderTravel(m, mix, R, pair, score, tour, extra, fix) {
+  const pos = new Map((tour || nodeTour(m, [...new Set([...mix.map(x => x.id), ...(extra || [])])].sort())).map((id, i) => [id, i]));
+  const xs = mix.filter(x => x.p > 0 && pos.has(x.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+  const N = xs.length, p = xs.map(x => x.p), P = new Float64Array(N + 1);
+  for (let i = 0; i < N; i++) P[i + 1] = P[i] + p[i];
+  const tot = P[N];
+  for (let i = 0; i < N; i++) p[i] /= tot;
+  for (let i = 0; i <= N; i++) P[i] /= tot;
+  const C = [];
+  for (let i = 0; i < N; i++) { C.push([]); for (let j = 0; j < N; j++) C[i].push(i === j ? [0, 0] : pair(xs[i].id, xs[j].id)); }
+  let best = null;
+  for (let H = 1; H <= Math.max(1, R); H++) {
+    if (fix && fix.H !== H) continue;
+    const pw = x => (x > 0 ? Math.pow(x, H) : 0);
+    const minP = new Float64Array(N), maxP = new Float64Array(N);
+    for (let j = 0; j < N; j++) { minP[j] = pw(1 - P[j]) - pw(1 - P[j] - p[j]); maxP[j] = pw(P[j] + p[j]) - pw(P[j]); }
+    // within a batch: into j walking forwards (asc), into i walking backwards (desc)
+    const asc = xs.map(() => [0, 0]), desc = xs.map(() => [0, 0]);
+    for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+      const q = P[j] - P[i + 1], pc = pw(1 - q) - pw(1 - q - p[i]) - pw(1 - q - p[j]) + pw(1 - q - p[i] - p[j]);
+      if (!(pc > 0)) continue;
+      asc[j][0] += pc * C[i][j][0]; asc[j][1] += pc * C[i][j][1];
+      desc[i][0] += pc * C[j][i][0]; desc[i][1] += pc * C[j][i][1];
+    }
+    const link = (wFrom, wTo) => xs.map((_, j) => { let a = 0, b = 0; for (let i = 0; i < N; i++) if (wFrom[i] > 0) { a += wFrom[i] * C[i][j][0]; b += wFrom[i] * C[i][j][1]; } return [wTo[j] * a, wTo[j] * b]; });
+    const fwd = link(maxP, minP); // last (max) of a forward batch → first (min) of the next
+    const zA = link(minP, minP), zD = link(maxP, maxP); // backwards batch ends at its min; forwards at its max
+    const opts = [
+      { zigzag: false, inc: xs.map((_, j) => [asc[j][0] + fwd[j][0], asc[j][1] + fwd[j][1]]), per: H },
+      { zigzag: true, inc: xs.map((_, j) => [asc[j][0] + zA[j][0] + desc[j][0] + zD[j][0], asc[j][1] + zA[j][1] + desc[j][1] + zD[j][1]]), per: 2 * H },
+    ];
+    for (const o of opts) {
+      if (fix && fix.zigzag !== undefined && fix.zigzag !== o.zigzag) continue;
+      let px = 0, ch = 0;
+      for (const v of o.inc) { px += v[0]; ch += v[1]; }
+      px /= o.per; ch /= o.per;
+      const s = score(px, ch);
+      if (!best || s < best.s - 1e-9) best = { s, H, zigzag: o.zigzag, px, charges: ch, inc: o.inc, per: o.per };
+    }
+  }
+  const at = new Map();
+  xs.forEach((x, j) => { const w = best.per * p[j]; at.set(x.id, w > 0 ? [best.inc[j][0] / w, best.inc[j][1] / w] : [0, 0]); });
+  // A node the mix doesn't hold (a track with no time yet): the walk into a task there as its share → 0 (the limit of
+  // the formula above). With it in a batch, the other H − 1 rows are draws from the mix: walking forwards its
+  // predecessor is the last of them before it, i with (1 − (P_x − P_{i+1}))^{H−1} − (1 − (P_x − P_i))^{H−1}, or, with
+  // none before it ((1 − P_x)^{H−1}), the previous batch's last; backwards the same from the other end.
+  const H = best.H, pw = (x, k) => (k === 0 ? 1 : x > 0 ? Math.pow(x, k) : 0);
+  const minP = xs.map((_, j) => pw(1 - P[j], H) - pw(1 - P[j] - p[j], H)), maxP = xs.map((_, j) => pw(P[j] + p[j], H) - pw(P[j], H));
+  for (const id of extra || []) {
+    if (at.has(id) || !pos.has(id)) continue;
+    const k = pos.get(id);
+    let b = 0; // mix entries before the node in the tour: xs[0..b)
+    while (b < N && pos.get(xs[b].id) < k) b++;
+    const Px = P[b], c = i => pair(xs[i].id, id);
+    const fromLast = w => { let a = 0, z = 0; for (let i = 0; i < N; i++) if (w[i] > 0) { const v = c(i); a += w[i] * v[0]; z += w[i] * v[1]; } return [a, z]; };
+    // forwards: predecessor before it, else the previous batch's end (its max, or with zigzag the backwards batch's min)
+    let fa = 0, fz = 0;
+    for (let i = 0; i < b; i++) { const w = pw(1 - (Px - P[i + 1]), H - 1) - pw(1 - (Px - P[i]), H - 1); if (w > 0) { const v = c(i); fa += w * v[0]; fz += w * v[1]; } }
+    const none = pw(1 - Px, H - 1), lf = fromLast(best.zigzag ? minP : maxP);
+    fa += none * lf[0]; fz += none * lf[1];
+    if (!best.zigzag) { at.set(id, [fa, fz]); continue; }
+    // backwards: predecessor the first of them after it, else the forwards batch's end (its max)
+    let ba = 0, bz = 0;
+    const after = 1 - Px;
+    for (let i = b; i < N; i++) { const w = pw(1 - (P[i] - Px), H - 1) - pw(1 - (P[i] + p[i] - Px), H - 1); if (w > 0) { const v = c(i); ba += w * v[0]; bz += w * v[1]; } }
+    const nb = pw(1 - after, H - 1), lb = fromLast(maxP);
+    ba += nb * lb[0]; bz += nb * lb[1];
+    at.set(id, [(fa + ba) / 2, (fz + bz) / 2]);
+  }
+  return { H: best.H, zigzag: best.zigzag, px: best.px, charges: best.charges, at };
+}
+
+// Which charge fires when several tiers are held: the lowest tier whose threshold the walk passes (T3 past 10,000,
+// T2 past 12,000, T1 past 15,000), each tier with its own charges. The client's getTeleportPlan shows only the head
+// stack, so the choice is the server's; Steven (7 Dec) and the recorded walks agree: the two T2-shaped trips were
+// 12,186 and 13,609 map units (T1 also held, not fired), the two teleported trips past 15,000 fit a bank other than
+// the destination's (T1). TELEPORT_TIER_NOTE.
+export const TELEPORT_TIER_NOTE = 'unmodelled: with several teleport tiers held, the lowest tier whose threshold a walk passes fires (Steven and the recorded walks; the client only shows the head stack)';
+/** The tier that fires on a walk of d map units with the tiers `held` (a set of 1..3): the lowest that d passes, or 0. */
+export function firingTier(d, held) {
+  for (const k of [1, 2, 3]) if (held.has(k) && d > TELEPORT_THRESHOLD[k]) return k;
+  return 0;
+}
+/**
+ * The walk a → b as [px, charges] with the teleport tiers `held` (a Set; empty: none), as expectedTravelTeleport;
+ * with `only` = k, [1, 0] when tier k fires on it and [0, 0] otherwise (to count each tier's charges).
+ */
+export function pairTravel(m, held, only) {
+  const h = held instanceof Set ? held : new Set(held ? [held] : []);
+  return (a, b) => {
+    if (a === b) return [0, 0];
+    const d = m.dist(a, b), k = firingTier(d, h);
+    if (only) return [k === only ? 1 : 0, 0];
+    if (!k) return [d, 0];
+    const n = m.nodesById[b];
+    return [k === 3 ? 0 : k === 2 ? (n.type === 'bank' ? 0 : n.nearestBankDistance || 0) : meanFromBanks(m, b), 1];
+  };
+}

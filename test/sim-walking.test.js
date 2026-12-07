@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, retravelTrack, taskMixNodes, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
+import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, retravelTrack, taskMixNodes, taskWalkPx, batchOrderTravel, pairTravel, nodeTour, firingTier, encounterNodes, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
 import { trackRates, skillTrackId, gameTaskRange, materialStock } from '../src/core/sim/rates.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { luckChanceFor } from '../src/core/rules.js';
@@ -252,25 +252,67 @@ test('taskMixNodes: the previous task\'s node is a draw from the split\'s tasks,
   near(mix[0].p, 0.5 / 1.5, 1e-12); near(mix[1].p, 1 / 1.5, 1e-12);
 });
 
-test('simulate: after the first split every task walks from the last split\'s task mix', () => {
+test('simulate: after the first split every task walks the batched tour order of the last split\'s task mix', () => {
   const { m, p, ctx, xpTable: xt } = realisticAccount({ map: true });
   const c = { ...ctx, goals: { fish: xt.xpForLevel[35], cook: xt.xpForLevel[35] } };
   const splits = [];
   simulate(m, p, {}, c, { maxSteps: 6, onSplit: (t, sh, pr, info) => splits.push({ sh, tracks: info.tracks }) });
   assert.ok(splits.length >= 2);
-  const nodesOf = t => (t.src.kind === 'skill' ? activityNodes(m, t.src.activityId, null) : []);
+  const nodesOf = t => (t.src.kind === 'skill' ? (t.src.walk ? activityNodes(m, t.src.activityId, null) : []) : t.src.kind === 'fight' ? encounterNodes(m, t.src.taskId) : []);
   let checked = 0;
   for (let i = 1; i < splits.length; i++) {
     const prev = taskMixNodes(splits[i - 1].sh, splits[i - 1].tracks, nodesOf);
-    for (const id of Object.keys(splits[i].sh).filter(id => splits[i].sh[id] > 0 && splits[i].tracks[id].src.kind === 'skill')) {
-      const t = splits[i].tracks[id], ns = nodesOf(t);
+    const T = splits[i].tracks, all = new Set(prev.map(x => x.id));
+    for (const id in T) if (T[id].known && T[id].src && !/:walk:/.test(id)) for (const n of nodesOf(T[id])) all.add(n.id);
+    const ids = [...all].sort();
+    for (const id of Object.keys(splits[i].sh).filter(id => splits[i].sh[id] > 0 && T[id].src.kind === 'skill' && T[id].src.queueOrder)) {
+      const t = T[id], ns = nodesOf(t), q = t.src.queueOrder;
+      const ord = batchOrderTravel(m, prev, q.H, pairTravel(m, 0), px => px, nodeTour(m, ids), ids, q);
       let want = 0;
-      for (const b of ns) for (const a of prev) want += a.p * b.p * m.dist(a.id, b.id);
+      for (const b of ns) want += b.p * ord.at.get(b.id)[0];
       near(t.src.walk.travelPx, want, 1e-9, 'split ' + i + ' ' + id);
+      // never more walk a task than the rolled order (H = 1 is one of the policies chosen from)
+      const rolled = batchOrderTravel(m, prev, 1, pairTravel(m, 0), px => px, nodeTour(m, ids), ids, { H: 1, zigzag: false });
+      assert.ok(ord.px <= rolled.px + 1e-9, ord.px + ' vs ' + rolled.px);
       checked++;
     }
   }
   assert.ok(checked >= 2, 'tracks checked: ' + checked);
+});
+
+test('batchOrderTravel: the walk per task and into each node match the policy simulated (asymmetric walks, a node outside the mix)', () => {
+  const X = { a: 0, b: 3, c: 4, d: 9, e: 15, f: 6 };
+  const m = { dist: (u, v) => (u === v ? 0 : Math.abs(X[u] - X[v]) + (u < v ? 0.5 : 0)), nodesById: {} };
+  const mix = [{ id: 'a', p: 0.1 }, { id: 'b', p: 0.3 }, { id: 'c', p: 0.2 }, { id: 'd', p: 0.25 }, { id: 'e', p: 0.15 }];
+  const tour = ['a', 'b', 'c', 'f', 'd', 'e'], pos = Object.fromEntries(tour.map((x, i) => [x, i]));
+  const pair = (u, v) => [m.dist(u, v), m.dist(u, v) > 5 ? 1 : 0];
+  // exact enumeration of the batches: every H-tuple of draws, in tour order (reversed on backwards batches)
+  const tuples = H => { let out = [[[], 1]]; for (let k = 0; k < H; k++) out = out.flatMap(([t, w]) => mix.map(x => [[...t, x.id], w * x.p])); return out; };
+  for (const H of [1, 2, 3]) for (const zigzag of [false, true]) {
+    const r = batchOrderTravel(m, mix, 3, pair, px => px, tour, ['f'], { H, zigzag });
+    const T = tuples(H).map(([t, w]) => [t.slice().sort((u, v) => pos[u] - pos[v]), w]);
+    // stationary: the batch before is independent; its last node is the asc batch's last (or, zigzag, the other direction's)
+    let px = 0, ch = 0, inD = 0, wD = 0, inF = 0;
+    const dirs = zigzag ? [false, true] : [false];
+    for (const back of dirs) for (const [b, w] of T) for (const [b0, w0] of T) {
+      const prevDir = zigzag ? !back : back, last = prevDir ? b0[0] : b0[b0.length - 1];
+      const seq = back ? b.slice().reverse() : b;
+      let pr = last;
+      for (const x of seq) { const c = pair(pr, x); px += w * w0 * c[0] / dirs.length / H; ch += w * w0 * c[1] / dirs.length / H; if (x === 'd') { inD += w * w0 * c[0]; wD += w * w0; } pr = x; }
+    }
+    near(r.px, px, 1e-9, 'px H' + H + zigzag); near(r.charges, ch, 1e-9, 'charges H' + H + zigzag);
+    near(r.at.get('d')[0], inD / wD, 1e-9, 'into d H' + H + zigzag);
+    // f outside the mix: one row of the batch is f, the other H − 1 are draws
+    let wf = 0;
+    for (const back of dirs) for (const [o, w] of tuples(H - 1)) for (const [b0, w0] of T) {
+      const prevDir = zigzag ? !back : back, last = prevDir ? b0[0] : b0[b0.length - 1];
+      let seq = [...o, 'f'].sort((u, v) => pos[u] - pos[v]);
+      if (back) seq = seq.reverse();
+      const k = seq.indexOf('f');
+      inF += w * w0 * pair(k ? seq[k - 1] : last, 'f')[0]; wf += w * w0;
+    }
+    near(r.at.get('f')[0], inF / wf, 1e-9, 'into f H' + H + zigzag);
+  }
 });
 
 test('simulate: teleport charges in stock fire on far task walks (forced, as in the client) and run down', () => {
@@ -293,4 +335,15 @@ test('stock: crystals in the bank and active charges go to their tier\'s charge 
   const s = materialStock({ bank: [{ itemId: 'stable_crystal', qty: 3 }], activePotions: { teleport: [{ tier: 2, chargesRemaining: 44 }, { tier: 1, chargesRemaining: 75 }] } }, {}, items);
   assert.equal(s['teleport:t2'], 59);
   assert.equal(s['teleport:t1'], 75);
+});
+
+test('firingTier: the lowest held tier whose threshold the walk passes fires', () => {
+  const all = new Set([1, 2, 3]);
+  assert.equal(firingTier(9000, all), 0);
+  assert.equal(firingTier(11000, all), 3);
+  assert.equal(firingTier(13000, all), 2);
+  assert.equal(firingTier(16000, all), 1);
+  assert.equal(firingTier(16000, new Set([2, 3])), 2);
+  assert.equal(firingTier(13000, new Set([1])), 0);
+  assert.equal(firingTier(11000, new Set([1, 2])), 0);
 });

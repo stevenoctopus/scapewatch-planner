@@ -318,7 +318,7 @@ import { initState, toPlayer, totalLevel, levelFor } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
-import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
+import { allocateQueued, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote } from './firsts.js';
@@ -329,7 +329,7 @@ import { questStateOf, questMissing, questSegments, questRewards, questKey, unlo
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
 import { sharedCost, SKILL_CREDITS, SKILL_POOL_NOTE } from './credits.js';
-import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, meanFrom, activityNodes, encounterNodes, expectedTravelTeleport, teleportPool, tasksPerHourOf, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, WALK_NOTES } from './walking.js';
+import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, TELEPORT_TIER_NOTE, QUEUE_ORDER_NOTE, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
@@ -1368,12 +1368,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) if (pools[R.MOVEMENT_POTION_FINISH[id].unf]) unfPool[id] = pools[R.MOVEMENT_POTION_FINISH[id].unf];
     return { speed: b => m.valuation.moveSpeed(pp, b), stock: at.stock || st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, alms: (pp.skills.alms && pp.skills.alms.level) || 1, unfPool };
   }
-  // The walk to each task (walking.js): the queue's tasks are done in the order they were rolled (no reordering: a
-  // policy the player can always follow, so its walk is an upper bound on the best order's), so the previous task is
-  // a draw from the split's task mix, independent of the next: its node is a draw from taskMixNodes(the last split).
-  // The split that the walk prices is not known before the LP, so the last one stands in (as for scroll trips); before
-  // the first split rates.js's default stands (the previous task is another task of the same track). Every skilling
-  // and fight track then walks E[d(prev, its node)] to each task (retravelTrack). Main split only.
+  // The walk to each task (walking.js): the queue's rows are drawn from the split's task mix (taskMixNodes), and the
+  // split that the walk prices is not known before the LP, so the last one stands in (as for scroll trips); before the
+  // first split rates.js's default stands (the previous task is another task of the same track). Every skilling and
+  // fight track then walks the batched tour order's expected walk into its node(s) (withTravel). Main split only.
   let lastActive = null;
   function trackNodes(t) {
     if (!t || !t.src) return null;
@@ -1381,49 +1379,59 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (t.src.kind === 'fight') return encounterNodes(m, t.src.taskId);
     return null;
   }
+  // The queue's rows are walked in batches in a tour order of the map (walking.batchOrderTravel: exact for that
+  // policy, an upper bound on the best reordering): the walk into each node from the last split's task mix, with the
+  // batch size (≤ the queue's rows) and direction chosen for the least time a task. Teleport crystals fire on every
+  // task walk past a threshold, with no off switch (client getTeleportPlan); with several tiers held the lowest tier
+  // whose threshold the walk passes fires (walking.firingTier: Steven and the recorded walks). Each tier's charges are
+  // a forced drain (src.drain, not src.uses: no choice for the LP); the stretch ends when a pool runs out (the stock
+  // event), and the next plan walks on the tiers left.
+  const tourMemo = new Map();
   function withTravel(act) {
     if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
     const prev = taskMixNodes(lastShares, lastActive, trackNodes);
     if (!prev.length) return act;
-    const mean = meanFrom(m, prev), v = m.valuation.moveSpeed(toPlayer(st, p, true));
-    const tpMemo = new Map(), tier = [3, 2, 1].find(k => st.stock[teleportPool(k)] > 0) || 0;
-    let out = null;
+    const v = m.valuation.moveSpeed(toPlayer(st, p, true));
+    const held = new Set([1, 2, 3].filter(k => st.stock[teleportPool(k)] > 0));
+    const nodesOf = {}, all = new Set(prev.map(x => x.id));
     for (const id of Object.keys(act)) {
       const t = act[id];
       if (!t.known || !t.src || (t.src.kind !== 'skill' && t.src.kind !== 'fight')) continue;
       if (t.src.kind === 'skill' && !t.src.walk) continue; // no walking (no map node, or ctx.noWalk)
       const ns = trackNodes(t);
       if (!ns || !ns.length) continue;
-      let px = 0;
-      for (const n of ns) px += n.p * mean(n.id);
-      let u = retravelTrack(t, px, v);
-      // Teleport crystals (walking.expectedTravelTeleport): the client has no off switch, and a charge fires on every
-      // task walk past its tier's threshold, highest tier first. The thresholds fall as the tier rises (15,000 /
-      // 12,000 / 10,000), so a walk too short for the highest tier in stock is too short for every lower one: while
-      // any charges are held, every walk is priced on the highest tier held (a T1 random bank can be farther than
-      // walking: it still fires). The charges are a forced drain (src.drain, not src.uses: not a choice for the LP);
-      // the stretch ends when the pool runs out (the stock event), and the next plan walks on the next tier.
-      if (u && tier) {
-        let tpx = 0, ch = 0;
-        for (const n of ns) {
-          const key = n.id;
-          let e = tpMemo.get(key);
-          if (!e) tpMemo.set(key, e = expectedTravelTeleport(m, prev, [{ ...n, p: 1 }], tier));
-          tpx += n.p * e.px; ch += n.p * e.charges;
-        }
-        if (ch > 0) {
-          const w = retravelTrack(t, tpx, v, ch * TELEPORT_DELAY_SEC);
-          if (w) {
-            w.src.drain = { ...(w.src.drain || {}), [teleportPool(tier)]: ch * tasksPerHourOf(w) };
-            w.src.teleport = { tier, chargesPerTask: ch };
-            u = w;
-            info(TELEPORT_DELAY_NOTE); info(TELEPORT_RANDOM_BANK_NOTE);
-          }
-        }
-      }
-      if (u) (out || (out = { ...act }))[id] = u;
+      nodesOf[id] = ns;
+      for (const n of ns) all.add(n.id);
     }
-    if (out) { info(WALK_NOTES.rollOrder); info(WALK_NOTES.fightLoot); }
+    const ids = [...all].sort(), key = ids.join(',');
+    let tour = tourMemo.get(key);
+    if (!tour) { tour = nodeTour(m, ids); if (tourMemo.size > 64) tourMemo.clear(); tourMemo.set(key, tour); }
+    const rows = queueRowCount(totalLevel(st, p), (st.own[unlockKey(m, 'auditors_docket')] || 0) >= 0.5);
+    const ord = batchOrderTravel(m, prev, rows, pairTravel(m, held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+    // each tier's charges under the chosen order (the same policy, counting the walks that tier fires on)
+    const byTier = [...held].map(k => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), px => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
+    let out = null;
+    for (const id of Object.keys(nodesOf)) {
+      const t = act[id], ns = nodesOf[id];
+      let px = 0, ch = 0;
+      for (const n of ns) { const e = ord.at.get(n.id); if (e) { px += n.p * e[0]; ch += n.p * e[1]; } }
+      const u = retravelTrack(t, px, v, ch * TELEPORT_DELAY_SEC);
+      if (!u) continue;
+      if (ch > 0) {
+        const drain = { ...(u.src.drain || {}) }, per = {};
+        for (const [k, o] of byTier) {
+          let c = 0;
+          for (const n of ns) { const e = o.at.get(n.id); if (e) c += n.p * e[0]; }
+          if (c > 0) { drain[teleportPool(k)] = (drain[teleportPool(k)] || 0) + c * tasksPerHourOf(u); per[k] = c; if (k === 1) info(TELEPORT_RANDOM_BANK_NOTE); }
+        }
+        u.src.drain = drain;
+        u.src.teleport = { chargesPerTask: per };
+        info(TELEPORT_DELAY_NOTE); if (held.size > 1) info(TELEPORT_TIER_NOTE);
+      }
+      u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
+      (out || (out = { ...act }))[id] = u;
+    }
+    if (out) { info(QUEUE_ORDER_NOTE); info(WALK_NOTES.fightLoot); }
     return out || act;
   }
   // Movement potions on task walks (walking.js walkPotionTrack): next to each skilling track that walks, its variant on

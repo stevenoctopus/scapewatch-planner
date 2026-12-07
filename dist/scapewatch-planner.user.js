@@ -4929,21 +4929,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return v;
   }
-  function expectedTravelTeleport(m, from, to, tier) {
-    const thr = TELEPORT_THRESHOLD[tier];
-    let px = 0, charges = 0;
-    for (const a of from) for (const b of to) {
-      if (a.id === b.id) continue;
-      const d = m.dist(a.id, b.id), w = a.p * b.p;
-      if (!thr || d <= thr) {
-        px += w * d;
-        continue;
-      }
-      charges += w;
-      px += w * (tier === 3 ? 0 : tier === 2 ? b.bankPx : meanFromBanks(m, b.id));
-    }
-    return { px, charges, teleports: charges };
-  }
   function walkPotionTrack(t, v0, pot) {
     const w = t && t.known && t.src && t.src.walk;
     if (!w || !(w.pxPerHour > 0) || !(v0 > 0) || !(pot && pot.v > 0 && pot.duration > 0)) return null;
@@ -5013,19 +4998,182 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const x of out) x.p /= z;
     return out;
   }
-  function meanFrom(m, from) {
-    const memo6 = /* @__PURE__ */ new Map();
-    return (id) => {
-      let v = memo6.get(id);
-      if (v === void 0) {
-        v = 0;
-        for (const a of from) if (a.id !== id) v += a.p * m.dist(a.id, id);
-        memo6.set(id, v);
+  var walkPotionId = (id, pot) => id + ":walk:" + pot.potion + (pot.brewed ? ":brew" : "");
+  var QUEUE_ORDER_NOTE = "unmodelled: queue rows are walked in batches in a fixed tour order of the map (an upper bound on the best reordering: a row-by-row choice by place can walk less)";
+  function nodeTour(m, ids) {
+    const n = ids.length;
+    if (n <= 2) return ids.slice();
+    const d = (a, b) => m.dist(a, b);
+    let start = ids[0], far = -1;
+    for (const a of ids) {
+      let s = 0;
+      for (const b of ids) s += d(a, b);
+      if (s > far) {
+        far = s;
+        start = a;
       }
-      return v;
+    }
+    const left = new Set(ids), t = [start];
+    left.delete(start);
+    while (left.size) {
+      const a = t[t.length - 1];
+      let best = null, bd = Infinity;
+      for (const b of left) {
+        const v = d(a, b);
+        if (v < bd || v === bd && b < best) {
+          bd = v;
+          best = b;
+        }
+      }
+      t.push(best);
+      left.delete(best);
+    }
+    for (let pass = 0, better2 = true; better2 && pass < 50; pass++) {
+      better2 = false;
+      for (let i = 1; i < n - 1; i++) for (let j = i + 1; j < n; j++) {
+        const before = d(t[i - 1], t[i]) + (j + 1 < n ? d(t[j], t[j + 1]) : 0);
+        const after = d(t[i - 1], t[j]) + (j + 1 < n ? d(t[i], t[j + 1]) : 0);
+        if (after < before - 1e-9) {
+          for (let a = i, b = j; a < b; a++, b--) {
+            const x = t[a];
+            t[a] = t[b];
+            t[b] = x;
+          }
+          better2 = true;
+        }
+      }
+    }
+    return t;
+  }
+  function batchOrderTravel(m, mix, R2, pair, score, tour, extra, fix) {
+    const pos = new Map((tour || nodeTour(m, [.../* @__PURE__ */ new Set([...mix.map((x) => x.id), ...extra || []])].sort())).map((id, i) => [id, i]));
+    const xs = mix.filter((x) => x.p > 0 && pos.has(x.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+    const N = xs.length, p = xs.map((x) => x.p), P = new Float64Array(N + 1);
+    for (let i = 0; i < N; i++) P[i + 1] = P[i] + p[i];
+    const tot = P[N];
+    for (let i = 0; i < N; i++) p[i] /= tot;
+    for (let i = 0; i <= N; i++) P[i] /= tot;
+    const C2 = [];
+    for (let i = 0; i < N; i++) {
+      C2.push([]);
+      for (let j = 0; j < N; j++) C2[i].push(i === j ? [0, 0] : pair(xs[i].id, xs[j].id));
+    }
+    let best = null;
+    for (let H3 = 1; H3 <= Math.max(1, R2); H3++) {
+      if (fix && fix.H !== H3) continue;
+      const pw2 = (x) => x > 0 ? Math.pow(x, H3) : 0;
+      const minP2 = new Float64Array(N), maxP2 = new Float64Array(N);
+      for (let j = 0; j < N; j++) {
+        minP2[j] = pw2(1 - P[j]) - pw2(1 - P[j] - p[j]);
+        maxP2[j] = pw2(P[j] + p[j]) - pw2(P[j]);
+      }
+      const asc = xs.map(() => [0, 0]), desc = xs.map(() => [0, 0]);
+      for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+        const q = P[j] - P[i + 1], pc = pw2(1 - q) - pw2(1 - q - p[i]) - pw2(1 - q - p[j]) + pw2(1 - q - p[i] - p[j]);
+        if (!(pc > 0)) continue;
+        asc[j][0] += pc * C2[i][j][0];
+        asc[j][1] += pc * C2[i][j][1];
+        desc[i][0] += pc * C2[j][i][0];
+        desc[i][1] += pc * C2[j][i][1];
+      }
+      const link = (wFrom, wTo) => xs.map((_, j) => {
+        let a = 0, b = 0;
+        for (let i = 0; i < N; i++) if (wFrom[i] > 0) {
+          a += wFrom[i] * C2[i][j][0];
+          b += wFrom[i] * C2[i][j][1];
+        }
+        return [wTo[j] * a, wTo[j] * b];
+      });
+      const fwd = link(maxP2, minP2);
+      const zA = link(minP2, minP2), zD = link(maxP2, maxP2);
+      const opts = [
+        { zigzag: false, inc: xs.map((_, j) => [asc[j][0] + fwd[j][0], asc[j][1] + fwd[j][1]]), per: H3 },
+        { zigzag: true, inc: xs.map((_, j) => [asc[j][0] + zA[j][0] + desc[j][0] + zD[j][0], asc[j][1] + zA[j][1] + desc[j][1] + zD[j][1]]), per: 2 * H3 }
+      ];
+      for (const o of opts) {
+        if (fix && fix.zigzag !== void 0 && fix.zigzag !== o.zigzag) continue;
+        let px = 0, ch = 0;
+        for (const v of o.inc) {
+          px += v[0];
+          ch += v[1];
+        }
+        px /= o.per;
+        ch /= o.per;
+        const s = score(px, ch);
+        if (!best || s < best.s - 1e-9) best = { s, H: H3, zigzag: o.zigzag, px, charges: ch, inc: o.inc, per: o.per };
+      }
+    }
+    const at = /* @__PURE__ */ new Map();
+    xs.forEach((x, j) => {
+      const w = best.per * p[j];
+      at.set(x.id, w > 0 ? [best.inc[j][0] / w, best.inc[j][1] / w] : [0, 0]);
+    });
+    const H2 = best.H, pw = (x, k) => k === 0 ? 1 : x > 0 ? Math.pow(x, k) : 0;
+    const minP = xs.map((_, j) => pw(1 - P[j], H2) - pw(1 - P[j] - p[j], H2)), maxP = xs.map((_, j) => pw(P[j] + p[j], H2) - pw(P[j], H2));
+    for (const id of extra || []) {
+      if (at.has(id) || !pos.has(id)) continue;
+      const k = pos.get(id);
+      let b = 0;
+      while (b < N && pos.get(xs[b].id) < k) b++;
+      const Px = P[b], c = (i) => pair(xs[i].id, id);
+      const fromLast = (w) => {
+        let a = 0, z = 0;
+        for (let i = 0; i < N; i++) if (w[i] > 0) {
+          const v = c(i);
+          a += w[i] * v[0];
+          z += w[i] * v[1];
+        }
+        return [a, z];
+      };
+      let fa = 0, fz = 0;
+      for (let i = 0; i < b; i++) {
+        const w = pw(1 - (Px - P[i + 1]), H2 - 1) - pw(1 - (Px - P[i]), H2 - 1);
+        if (w > 0) {
+          const v = c(i);
+          fa += w * v[0];
+          fz += w * v[1];
+        }
+      }
+      const none = pw(1 - Px, H2 - 1), lf = fromLast(best.zigzag ? minP : maxP);
+      fa += none * lf[0];
+      fz += none * lf[1];
+      if (!best.zigzag) {
+        at.set(id, [fa, fz]);
+        continue;
+      }
+      let ba = 0, bz = 0;
+      const after = 1 - Px;
+      for (let i = b; i < N; i++) {
+        const w = pw(1 - (P[i] - Px), H2 - 1) - pw(1 - (P[i] + p[i] - Px), H2 - 1);
+        if (w > 0) {
+          const v = c(i);
+          ba += w * v[0];
+          bz += w * v[1];
+        }
+      }
+      const nb = pw(1 - after, H2 - 1), lb = fromLast(maxP);
+      ba += nb * lb[0];
+      bz += nb * lb[1];
+      at.set(id, [(fa + ba) / 2, (fz + bz) / 2]);
+    }
+    return { H: best.H, zigzag: best.zigzag, px: best.px, charges: best.charges, at };
+  }
+  var TELEPORT_TIER_NOTE = "unmodelled: with several teleport tiers held, the lowest tier whose threshold a walk passes fires (Steven and the recorded walks; the client only shows the head stack)";
+  function firingTier(d, held) {
+    for (const k of [1, 2, 3]) if (held.has(k) && d > TELEPORT_THRESHOLD[k]) return k;
+    return 0;
+  }
+  function pairTravel(m, held, only) {
+    const h = held instanceof Set ? held : new Set(held ? [held] : []);
+    return (a, b) => {
+      if (a === b) return [0, 0];
+      const d = m.dist(a, b), k = firingTier(d, h);
+      if (only) return [k === only ? 1 : 0, 0];
+      if (!k) return [d, 0];
+      const n = m.nodesById[b];
+      return [k === 3 ? 0 : k === 2 ? n.type === "bank" ? 0 : n.nearestBankDistance || 0 : meanFromBanks(m, b), 1];
     };
   }
-  var walkPotionId = (id, pot) => id + ":walk:" + pot.potion + (pot.brewed ? ":brew" : "");
 
   // src/core/sim/state.js
   var EXT2 = ["slay", "delve", "fortify", "luck", "alms"];
@@ -5855,6 +6003,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var DAILY_TASK_NOTE = "unmodelled: a sealed or written task counts as one task for per-task rolls and bank trips at the track's own size (its work is counted as task-equivalents)";
   var LUCKY_PICK_NOTE = "unmodelled: lucky options are not picked on purpose (rates carry the average lucky chance)";
   var W = (p) => Math.pow(1.25, p);
+  function queueRowCount(totalLevel2, hasDocket = false) {
+    const q = QUEUE;
+    const lvl = Math.floor(Math.min(totalLevel2 || 0, q.TASK_QUEUE_LEVEL_CAP) / q.TASK_QUEUE_LEVEL_STEP);
+    return Math.min(q.TASK_QUEUE_SLOTS, q.TASK_QUEUE_BASE_SLOTS + lvl + (hasDocket ? 1 : 0));
+  }
   function baseTaskQuantity(kind, totalLevel2) {
     const q = QUEUE, n = Math.floor((totalLevel2 || 0) / q.QUANTITY_MILESTONE_INTERVAL);
     if (kind === "gather") return q.DEFAULT_GATHER_QUANTITY + n * q.QUANTITY_BONUS_GATHER;
@@ -14217,46 +14370,70 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (t.src.kind === "fight") return encounterNodes(m, t.src.taskId);
       return null;
     }
+    const tourMemo = /* @__PURE__ */ new Map();
     function withTravel(act) {
       if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
       const prev = taskMixNodes(lastShares, lastActive, trackNodes);
       if (!prev.length) return act;
-      const mean = meanFrom(m, prev), v = m.valuation.moveSpeed(toPlayer(st, p, true));
-      const tpMemo = /* @__PURE__ */ new Map(), tier = [3, 2, 1].find((k) => st.stock[teleportPool(k)] > 0) || 0;
-      let out = null;
+      const v = m.valuation.moveSpeed(toPlayer(st, p, true));
+      const held = new Set([1, 2, 3].filter((k) => st.stock[teleportPool(k)] > 0));
+      const nodesOf2 = {}, all = new Set(prev.map((x) => x.id));
       for (const id of Object.keys(act)) {
         const t = act[id];
         if (!t.known || !t.src || t.src.kind !== "skill" && t.src.kind !== "fight") continue;
         if (t.src.kind === "skill" && !t.src.walk) continue;
         const ns = trackNodes(t);
         if (!ns || !ns.length) continue;
-        let px = 0;
-        for (const n of ns) px += n.p * mean(n.id);
-        let u = retravelTrack(t, px, v);
-        if (u && tier) {
-          let tpx = 0, ch = 0;
-          for (const n of ns) {
-            const key = n.id;
-            let e = tpMemo.get(key);
-            if (!e) tpMemo.set(key, e = expectedTravelTeleport(m, prev, [{ ...n, p: 1 }], tier));
-            tpx += n.p * e.px;
-            ch += n.p * e.charges;
-          }
-          if (ch > 0) {
-            const w = retravelTrack(t, tpx, v, ch * TELEPORT_DELAY_SEC);
-            if (w) {
-              w.src.drain = { ...w.src.drain || {}, [teleportPool(tier)]: ch * tasksPerHourOf(w) };
-              w.src.teleport = { tier, chargesPerTask: ch };
-              u = w;
-              info(TELEPORT_DELAY_NOTE);
-              info(TELEPORT_RANDOM_BANK_NOTE);
-            }
+        nodesOf2[id] = ns;
+        for (const n of ns) all.add(n.id);
+      }
+      const ids = [...all].sort(), key = ids.join(",");
+      let tour = tourMemo.get(key);
+      if (!tour) {
+        tour = nodeTour(m, ids);
+        if (tourMemo.size > 64) tourMemo.clear();
+        tourMemo.set(key, tour);
+      }
+      const rows = queueRowCount(totalLevel(st, p), (st.own[unlockKey(m, "auditors_docket")] || 0) >= 0.5);
+      const ord = batchOrderTravel(m, prev, rows, pairTravel(m, held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+      const byTier = [...held].map((k) => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), (px) => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
+      let out = null;
+      for (const id of Object.keys(nodesOf2)) {
+        const t = act[id], ns = nodesOf2[id];
+        let px = 0, ch = 0;
+        for (const n of ns) {
+          const e = ord.at.get(n.id);
+          if (e) {
+            px += n.p * e[0];
+            ch += n.p * e[1];
           }
         }
-        if (u) (out || (out = { ...act }))[id] = u;
+        const u = retravelTrack(t, px, v, ch * TELEPORT_DELAY_SEC);
+        if (!u) continue;
+        if (ch > 0) {
+          const drain = { ...u.src.drain || {} }, per = {};
+          for (const [k, o] of byTier) {
+            let c = 0;
+            for (const n of ns) {
+              const e = o.at.get(n.id);
+              if (e) c += n.p * e[0];
+            }
+            if (c > 0) {
+              drain[teleportPool(k)] = (drain[teleportPool(k)] || 0) + c * tasksPerHourOf(u);
+              per[k] = c;
+              if (k === 1) info(TELEPORT_RANDOM_BANK_NOTE);
+            }
+          }
+          u.src.drain = drain;
+          u.src.teleport = { chargesPerTask: per };
+          info(TELEPORT_DELAY_NOTE);
+          if (held.size > 1) info(TELEPORT_TIER_NOTE);
+        }
+        u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
+        (out || (out = { ...act }))[id] = u;
       }
       if (out) {
-        info(WALK_NOTES.rollOrder);
+        info(QUEUE_ORDER_NOTE);
         info(WALK_NOTES.fightLoot);
       }
       return out || act;
@@ -22325,21 +22502,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return v;
   }
-  function expectedTravelTeleport(m, from, to, tier) {
-    const thr = TELEPORT_THRESHOLD[tier];
-    let px = 0, charges = 0;
-    for (const a of from) for (const b of to) {
-      if (a.id === b.id) continue;
-      const d = m.dist(a.id, b.id), w = a.p * b.p;
-      if (!thr || d <= thr) {
-        px += w * d;
-        continue;
-      }
-      charges += w;
-      px += w * (tier === 3 ? 0 : tier === 2 ? b.bankPx : meanFromBanks(m, b.id));
-    }
-    return { px, charges, teleports: charges };
-  }
   function walkPotionTrack(t, v0, pot) {
     const w = t && t.known && t.src && t.src.walk;
     if (!w || !(w.pxPerHour > 0) || !(v0 > 0) || !(pot && pot.v > 0 && pot.duration > 0)) return null;
@@ -22409,19 +22571,182 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const x of out) x.p /= z;
     return out;
   }
-  function meanFrom(m, from) {
-    const memo4 = /* @__PURE__ */ new Map();
-    return (id) => {
-      let v = memo4.get(id);
-      if (v === void 0) {
-        v = 0;
-        for (const a of from) if (a.id !== id) v += a.p * m.dist(a.id, id);
-        memo4.set(id, v);
+  var walkPotionId = (id, pot) => id + ":walk:" + pot.potion + (pot.brewed ? ":brew" : "");
+  var QUEUE_ORDER_NOTE = "unmodelled: queue rows are walked in batches in a fixed tour order of the map (an upper bound on the best reordering: a row-by-row choice by place can walk less)";
+  function nodeTour(m, ids) {
+    const n = ids.length;
+    if (n <= 2) return ids.slice();
+    const d = (a, b) => m.dist(a, b);
+    let start2 = ids[0], far = -1;
+    for (const a of ids) {
+      let s = 0;
+      for (const b of ids) s += d(a, b);
+      if (s > far) {
+        far = s;
+        start2 = a;
       }
-      return v;
+    }
+    const left = new Set(ids), t = [start2];
+    left.delete(start2);
+    while (left.size) {
+      const a = t[t.length - 1];
+      let best = null, bd = Infinity;
+      for (const b of left) {
+        const v = d(a, b);
+        if (v < bd || v === bd && b < best) {
+          bd = v;
+          best = b;
+        }
+      }
+      t.push(best);
+      left.delete(best);
+    }
+    for (let pass = 0, better2 = true; better2 && pass < 50; pass++) {
+      better2 = false;
+      for (let i = 1; i < n - 1; i++) for (let j = i + 1; j < n; j++) {
+        const before = d(t[i - 1], t[i]) + (j + 1 < n ? d(t[j], t[j + 1]) : 0);
+        const after = d(t[i - 1], t[j]) + (j + 1 < n ? d(t[i], t[j + 1]) : 0);
+        if (after < before - 1e-9) {
+          for (let a = i, b = j; a < b; a++, b--) {
+            const x = t[a];
+            t[a] = t[b];
+            t[b] = x;
+          }
+          better2 = true;
+        }
+      }
+    }
+    return t;
+  }
+  function batchOrderTravel(m, mix, R2, pair, score, tour, extra, fix) {
+    const pos = new Map((tour || nodeTour(m, [.../* @__PURE__ */ new Set([...mix.map((x) => x.id), ...extra || []])].sort())).map((id, i) => [id, i]));
+    const xs = mix.filter((x) => x.p > 0 && pos.has(x.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+    const N = xs.length, p = xs.map((x) => x.p), P = new Float64Array(N + 1);
+    for (let i = 0; i < N; i++) P[i + 1] = P[i] + p[i];
+    const tot = P[N];
+    for (let i = 0; i < N; i++) p[i] /= tot;
+    for (let i = 0; i <= N; i++) P[i] /= tot;
+    const C2 = [];
+    for (let i = 0; i < N; i++) {
+      C2.push([]);
+      for (let j = 0; j < N; j++) C2[i].push(i === j ? [0, 0] : pair(xs[i].id, xs[j].id));
+    }
+    let best = null;
+    for (let H3 = 1; H3 <= Math.max(1, R2); H3++) {
+      if (fix && fix.H !== H3) continue;
+      const pw2 = (x) => x > 0 ? Math.pow(x, H3) : 0;
+      const minP2 = new Float64Array(N), maxP2 = new Float64Array(N);
+      for (let j = 0; j < N; j++) {
+        minP2[j] = pw2(1 - P[j]) - pw2(1 - P[j] - p[j]);
+        maxP2[j] = pw2(P[j] + p[j]) - pw2(P[j]);
+      }
+      const asc = xs.map(() => [0, 0]), desc = xs.map(() => [0, 0]);
+      for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+        const q = P[j] - P[i + 1], pc = pw2(1 - q) - pw2(1 - q - p[i]) - pw2(1 - q - p[j]) + pw2(1 - q - p[i] - p[j]);
+        if (!(pc > 0)) continue;
+        asc[j][0] += pc * C2[i][j][0];
+        asc[j][1] += pc * C2[i][j][1];
+        desc[i][0] += pc * C2[j][i][0];
+        desc[i][1] += pc * C2[j][i][1];
+      }
+      const link = (wFrom, wTo) => xs.map((_, j) => {
+        let a = 0, b = 0;
+        for (let i = 0; i < N; i++) if (wFrom[i] > 0) {
+          a += wFrom[i] * C2[i][j][0];
+          b += wFrom[i] * C2[i][j][1];
+        }
+        return [wTo[j] * a, wTo[j] * b];
+      });
+      const fwd = link(maxP2, minP2);
+      const zA = link(minP2, minP2), zD = link(maxP2, maxP2);
+      const opts = [
+        { zigzag: false, inc: xs.map((_, j) => [asc[j][0] + fwd[j][0], asc[j][1] + fwd[j][1]]), per: H3 },
+        { zigzag: true, inc: xs.map((_, j) => [asc[j][0] + zA[j][0] + desc[j][0] + zD[j][0], asc[j][1] + zA[j][1] + desc[j][1] + zD[j][1]]), per: 2 * H3 }
+      ];
+      for (const o of opts) {
+        if (fix && fix.zigzag !== void 0 && fix.zigzag !== o.zigzag) continue;
+        let px = 0, ch = 0;
+        for (const v of o.inc) {
+          px += v[0];
+          ch += v[1];
+        }
+        px /= o.per;
+        ch /= o.per;
+        const s = score(px, ch);
+        if (!best || s < best.s - 1e-9) best = { s, H: H3, zigzag: o.zigzag, px, charges: ch, inc: o.inc, per: o.per };
+      }
+    }
+    const at = /* @__PURE__ */ new Map();
+    xs.forEach((x, j) => {
+      const w = best.per * p[j];
+      at.set(x.id, w > 0 ? [best.inc[j][0] / w, best.inc[j][1] / w] : [0, 0]);
+    });
+    const H2 = best.H, pw = (x, k) => k === 0 ? 1 : x > 0 ? Math.pow(x, k) : 0;
+    const minP = xs.map((_, j) => pw(1 - P[j], H2) - pw(1 - P[j] - p[j], H2)), maxP = xs.map((_, j) => pw(P[j] + p[j], H2) - pw(P[j], H2));
+    for (const id of extra || []) {
+      if (at.has(id) || !pos.has(id)) continue;
+      const k = pos.get(id);
+      let b = 0;
+      while (b < N && pos.get(xs[b].id) < k) b++;
+      const Px = P[b], c = (i) => pair(xs[i].id, id);
+      const fromLast = (w) => {
+        let a = 0, z = 0;
+        for (let i = 0; i < N; i++) if (w[i] > 0) {
+          const v = c(i);
+          a += w[i] * v[0];
+          z += w[i] * v[1];
+        }
+        return [a, z];
+      };
+      let fa = 0, fz = 0;
+      for (let i = 0; i < b; i++) {
+        const w = pw(1 - (Px - P[i + 1]), H2 - 1) - pw(1 - (Px - P[i]), H2 - 1);
+        if (w > 0) {
+          const v = c(i);
+          fa += w * v[0];
+          fz += w * v[1];
+        }
+      }
+      const none = pw(1 - Px, H2 - 1), lf = fromLast(best.zigzag ? minP : maxP);
+      fa += none * lf[0];
+      fz += none * lf[1];
+      if (!best.zigzag) {
+        at.set(id, [fa, fz]);
+        continue;
+      }
+      let ba = 0, bz = 0;
+      const after = 1 - Px;
+      for (let i = b; i < N; i++) {
+        const w = pw(1 - (P[i] - Px), H2 - 1) - pw(1 - (P[i] + p[i] - Px), H2 - 1);
+        if (w > 0) {
+          const v = c(i);
+          ba += w * v[0];
+          bz += w * v[1];
+        }
+      }
+      const nb = pw(1 - after, H2 - 1), lb = fromLast(maxP);
+      ba += nb * lb[0];
+      bz += nb * lb[1];
+      at.set(id, [(fa + ba) / 2, (fz + bz) / 2]);
+    }
+    return { H: best.H, zigzag: best.zigzag, px: best.px, charges: best.charges, at };
+  }
+  var TELEPORT_TIER_NOTE = "unmodelled: with several teleport tiers held, the lowest tier whose threshold a walk passes fires (Steven and the recorded walks; the client only shows the head stack)";
+  function firingTier(d, held) {
+    for (const k of [1, 2, 3]) if (held.has(k) && d > TELEPORT_THRESHOLD[k]) return k;
+    return 0;
+  }
+  function pairTravel(m, held, only) {
+    const h = held instanceof Set ? held : new Set(held ? [held] : []);
+    return (a, b) => {
+      if (a === b) return [0, 0];
+      const d = m.dist(a, b), k = firingTier(d, h);
+      if (only) return [k === only ? 1 : 0, 0];
+      if (!k) return [d, 0];
+      const n = m.nodesById[b];
+      return [k === 3 ? 0 : k === 2 ? n.type === "bank" ? 0 : n.nearestBankDistance || 0 : meanFromBanks(m, b), 1];
     };
   }
-  var walkPotionId = (id, pot) => id + ":walk:" + pot.potion + (pot.brewed ? ":brew" : "");
 
   // src/core/sim/taskQueue.js
   var QUEUE = {
@@ -22464,6 +22789,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var DAILY_TASK_NOTE = "unmodelled: a sealed or written task counts as one task for per-task rolls and bank trips at the track's own size (its work is counted as task-equivalents)";
   var LUCKY_PICK_NOTE = "unmodelled: lucky options are not picked on purpose (rates carry the average lucky chance)";
   var W = (p) => Math.pow(1.25, p);
+  function queueRowCount(totalLevel2, hasDocket = false) {
+    const q = QUEUE;
+    const lvl = Math.floor(Math.min(totalLevel2 || 0, q.TASK_QUEUE_LEVEL_CAP) / q.TASK_QUEUE_LEVEL_STEP);
+    return Math.min(q.TASK_QUEUE_SLOTS, q.TASK_QUEUE_BASE_SLOTS + lvl + (hasDocket ? 1 : 0));
+  }
   function baseTaskQuantity(kind, totalLevel2) {
     const q = QUEUE, n = Math.floor((totalLevel2 || 0) / q.QUANTITY_MILESTONE_INTERVAL);
     if (kind === "gather") return q.DEFAULT_GATHER_QUANTITY + n * q.QUANTITY_BONUS_GATHER;
@@ -27042,46 +27372,70 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (t.src.kind === "fight") return encounterNodes(m, t.src.taskId);
       return null;
     }
+    const tourMemo = /* @__PURE__ */ new Map();
     function withTravel(act) {
       if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
       const prev = taskMixNodes(lastShares, lastActive, trackNodes);
       if (!prev.length) return act;
-      const mean = meanFrom(m, prev), v = m.valuation.moveSpeed(toPlayer(st, p, true));
-      const tpMemo = /* @__PURE__ */ new Map(), tier = [3, 2, 1].find((k) => st.stock[teleportPool(k)] > 0) || 0;
-      let out = null;
+      const v = m.valuation.moveSpeed(toPlayer(st, p, true));
+      const held = new Set([1, 2, 3].filter((k) => st.stock[teleportPool(k)] > 0));
+      const nodesOf2 = {}, all = new Set(prev.map((x) => x.id));
       for (const id of Object.keys(act)) {
         const t = act[id];
         if (!t.known || !t.src || t.src.kind !== "skill" && t.src.kind !== "fight") continue;
         if (t.src.kind === "skill" && !t.src.walk) continue;
         const ns = trackNodes(t);
         if (!ns || !ns.length) continue;
-        let px = 0;
-        for (const n of ns) px += n.p * mean(n.id);
-        let u = retravelTrack(t, px, v);
-        if (u && tier) {
-          let tpx = 0, ch = 0;
-          for (const n of ns) {
-            const key = n.id;
-            let e = tpMemo.get(key);
-            if (!e) tpMemo.set(key, e = expectedTravelTeleport(m, prev, [{ ...n, p: 1 }], tier));
-            tpx += n.p * e.px;
-            ch += n.p * e.charges;
-          }
-          if (ch > 0) {
-            const w = retravelTrack(t, tpx, v, ch * TELEPORT_DELAY_SEC);
-            if (w) {
-              w.src.drain = { ...w.src.drain || {}, [teleportPool(tier)]: ch * tasksPerHourOf(w) };
-              w.src.teleport = { tier, chargesPerTask: ch };
-              u = w;
-              info(TELEPORT_DELAY_NOTE);
-              info(TELEPORT_RANDOM_BANK_NOTE);
-            }
+        nodesOf2[id] = ns;
+        for (const n of ns) all.add(n.id);
+      }
+      const ids = [...all].sort(), key = ids.join(",");
+      let tour = tourMemo.get(key);
+      if (!tour) {
+        tour = nodeTour(m, ids);
+        if (tourMemo.size > 64) tourMemo.clear();
+        tourMemo.set(key, tour);
+      }
+      const rows = queueRowCount(totalLevel(st, p), (st.own[unlockKey(m, "auditors_docket")] || 0) >= 0.5);
+      const ord = batchOrderTravel(m, prev, rows, pairTravel(m, held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+      const byTier = [...held].map((k) => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), (px) => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
+      let out = null;
+      for (const id of Object.keys(nodesOf2)) {
+        const t = act[id], ns = nodesOf2[id];
+        let px = 0, ch = 0;
+        for (const n of ns) {
+          const e = ord.at.get(n.id);
+          if (e) {
+            px += n.p * e[0];
+            ch += n.p * e[1];
           }
         }
-        if (u) (out || (out = { ...act }))[id] = u;
+        const u = retravelTrack(t, px, v, ch * TELEPORT_DELAY_SEC);
+        if (!u) continue;
+        if (ch > 0) {
+          const drain = { ...u.src.drain || {} }, per = {};
+          for (const [k, o] of byTier) {
+            let c = 0;
+            for (const n of ns) {
+              const e = o.at.get(n.id);
+              if (e) c += n.p * e[0];
+            }
+            if (c > 0) {
+              drain[teleportPool(k)] = (drain[teleportPool(k)] || 0) + c * tasksPerHourOf(u);
+              per[k] = c;
+              if (k === 1) info(TELEPORT_RANDOM_BANK_NOTE);
+            }
+          }
+          u.src.drain = drain;
+          u.src.teleport = { chargesPerTask: per };
+          info(TELEPORT_DELAY_NOTE);
+          if (held.size > 1) info(TELEPORT_TIER_NOTE);
+        }
+        u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
+        (out || (out = { ...act }))[id] = u;
       }
       if (out) {
-        info(WALK_NOTES.rollOrder);
+        info(QUEUE_ORDER_NOTE);
         info(WALK_NOTES.fightLoot);
       }
       return out || act;
