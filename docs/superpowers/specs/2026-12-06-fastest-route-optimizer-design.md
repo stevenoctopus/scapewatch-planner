@@ -81,8 +81,10 @@ entries, gold, credits, quest progress and lever settings. It's the shape `S.pla
 starts from the live account and the existing model functions (`skilling.activityRate`, `combat.bestFight`,
 `raids.runs`, `fortress`, `rules.luckChanceFor`, `endState`) work on it unchanged.
 
-Chance items are held as **probability of owning** (0 to 1). A bonus from an item counts at that probability. That
-is exact for the game's additive bonuses (XP %, lucky chance, collector share) and stays deterministic.
+Chance items are held as **probability of owning** (0 to 1), and the drop chance grows with the time spent on
+their source. Because the existing model functions take owned or not-owned, an item counts as owned from the moment
+its probability reaches 0.5 (its median arrival), and that moment is an event. Each re-plan after a real drop
+corrects the plan.
 
 ### 2. Simulator (`src/core/sim/`)
 
@@ -205,8 +207,8 @@ how slices are scheduled in the worker.
 
 - The objective is the **expected** finish time, re-planned after every outcome. It isn't a worst case or 90th
   percentile.
-- Chance items count as probability of owning. This is exact for additive bonuses and avoids running thousands of
-  random simulations.
+- Chance items count as owned from their median arrival (50% chance), re-planned after every real drop. This
+  avoids running thousands of random simulations.
 - Missing numbers stop the plan from pricing that part of the log and add a "measure this" step. Nothing falls back
   to a default.
 - The route solver keeps its search but scores options by hours to the finish. Distance mode is removed. The
