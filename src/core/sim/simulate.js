@@ -296,7 +296,7 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, isFortifyTrack, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
-import { craftLog, openWay, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
+import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
@@ -395,6 +395,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const craft = logRequired && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
   const crafts = craft ? craft.priced.filter(c => !ownedEntry(st, c)).map(c => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
   const craftKeys = new Set(crafts.map(c => c.key));
+  // gear pieces an upgrade draws on (craftLog.piecePool): the ones held now
+  if (craft) { const ps = pieceStock(craft, p0); if (Object.keys(ps).length) { Object.assign(st.stock, ps); info(PIECE_HELD_NOTE); } }
   const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft) : [];
   excluded.forEach(block);
   // the priced log entries the account lacks: each must be owned before the run is done (ruling U)
@@ -606,6 +608,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       for (const pl in w.pools) if (!((st.stock[pl] || 0) >= w.pools[pl])) { ok = false; break; }
       if (!ok) continue;
       for (const pl in w.pools) st.stock[pl] -= w.pools[pl];
+      for (const pl in w.makes || {}) st.stock[pl] = (st.stock[pl] || 0) + w.makes[pl]; // the piece an upgrade draws on
       got.add(c.key);
       st.ownRev++;
       st.own[c.key] = 1;

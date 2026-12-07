@@ -30,12 +30,15 @@ export const FINISH_XP_NOTE = 'inferred: a finishing recipe\'s cookXP / bardXP /
 export const SAVE_NOTE = 'unmodelled: a craft\'s chance to save a material (craft_result savedMatId; the chance is not in the client)';
 export { CRAFT_XP_BONUS_NOTE };
 
+/** The pool of crafted gear piece `id` used as an upgrade's material: 'piece:<id>'. */
+export const piecePool = id => 'piece:' + id;
+
 const EXTRA_XP = { cookXP: 'cook', bardXP: 'bard', discoverXP: 'discover' };
 
 /**
  * The crafted log entries of the game data and the recipe book: { priced: [{ id, keys, ways }], unpriced: [{ id, keys }] }.
  * keys as firsts.js (keys[0] the own key; keyOf is drops.js's). Each priced way: { skill, pools: { pool: qty }, xp: {
- * skill: XP per craft }, level, trimmedCape, alms } (a recipe made under several skills has a way each, in the
+ * skill: XP per craft }, level, trimmedCape, alms, makes? { 'piece:<id>': n } for a piece some upgrade uses } (a recipe made under several skills has a way each, in the
  * recipe's order). Memoised per book, items and ctx.
  */
 const memo = new WeakMap();
@@ -55,25 +58,47 @@ export function craftLog(m, book, ctx, keyOf) {
   const list = [];
   for (const id of createEntries(items, (book && book.equipment) || {})) list.push({ id, section: 'skilling_create' });
   for (const e of F.unpriced) list.push({ id: e.id, section: 'skilling_gather' });
-  const priced = [], unpriced = [];
-  for (const { id, section } of list) {
-    const keys = [...new Set([keyOf(m, id, section), 'log:' + section + ':' + id])];
-    const ways = [];
-    for (const w of craftWays(book, items, id)) {
-      const pools = {};
-      let ok = w.uses.length > 0;
-      for (const u of w.uses) { const pl = poolOf[u.itemId]; if (!pl) { ok = false; break; } pools[pl] = (pools[pl] || 0) + u.qty; }
-      if (!ok) continue;
-      const xp = {};
-      if (w.xp > 0) xp[w.skill] = w.xp;
-      if (w.kind === 'potion') {
-        const f = (book.finishing || []).find(x => x.resultId === id && x.unfPotionId === w.uses[0].itemId);
-        for (const k in EXTRA_XP) if (f && f[k] > 0) xp[EXTRA_XP[k]] = (xp[EXTRA_XP[k]] || 0) + f[k];
+  // Gear upgrades (Task FA part 3): a recipe whose material is another crafted gear piece (a gem upgrade, a Chaos or God
+  // piece) draws that piece from pool 'piece:<itemId>' (piecePool): a piece is made by its own craft (way.makes) and
+  // held in the bank or a loadout (simulate.js pieceStock). A piece counts as a material only once its own craft is
+  // priced (repeated until nothing changes), so an upgrade is never priced on a piece the model can't make.
+  const ways0 = new Map();
+  for (const { id } of list) ways0.set(id, craftWays(book, items, id));
+  const pieceOf = id => { const ws = ways0.get(id); return ws && ws.some(w => w.kind === 'equipment') ? piecePool(id) : null; };
+  const isPiece = new Set();
+  for (const ws of ways0.values()) for (const w of ws) for (const u of w.uses) if (!poolOf[u.itemId] && pieceOf(u.itemId)) isPiece.add(u.itemId);
+  const pricedIds = new Set();
+  let res;
+  for (let changed = true; changed;) {
+    changed = false;
+    res = list.map(({ id, section }) => {
+      const keys = [...new Set([keyOf(m, id, section), 'log:' + section + ':' + id])];
+      const ways = [];
+      for (const w of ways0.get(id)) {
+        const pools = {};
+        let ok = w.uses.length > 0;
+        for (const u of w.uses) {
+          const pl = poolOf[u.itemId] || (isPiece.has(u.itemId) && pricedIds.has(u.itemId) ? piecePool(u.itemId) : null);
+          if (!pl) { ok = false; break; }
+          pools[pl] = (pools[pl] || 0) + u.qty;
+        }
+        if (!ok) continue;
+        const xp = {};
+        if (w.xp > 0) xp[w.skill] = w.xp;
+        if (w.kind === 'potion') {
+          const f = (book.finishing || []).find(x => x.resultId === id && x.unfPotionId === w.uses[0].itemId);
+          for (const k in EXTRA_XP) if (f && f[k] > 0) xp[EXTRA_XP[k]] = (xp[EXTRA_XP[k]] || 0) + f[k];
+        }
+        const way = { skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, kind: w.kind };
+        if (isPiece.has(id) && w.kind === 'equipment') way.makes = { [piecePool(id)]: w.makes || 1 };
+        ways.push(way);
       }
-      ways.push({ skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, kind: w.kind });
-    }
-    if (ways.length) priced.push({ id, keys, ways }); else unpriced.push({ id, keys });
+      if (ways.length && !pricedIds.has(id)) { pricedIds.add(id); changed = true; }
+      return { id, keys, ways };
+    });
   }
+  const priced = [], unpriced = [];
+  for (const { id, keys, ways } of res) if (ways.length) priced.push({ id, keys, ways }); else unpriced.push({ id, keys });
   L = { priced, unpriced };
   byCtx.set(ck, L);
   return L;
@@ -92,4 +117,24 @@ export function openWay(c, lv, trim) {
     return w;
   }
   return null;
+}
+
+export const PIECE_HELD_NOTE = 'inferred: a gear piece named in any equipment loadout is held once (loadouts point at your pieces; the export does not say whether they share one)';
+/**
+ * The held count of each piece pool the priced crafts draw on or make, { 'piece:<id>': n }: the bank's quantity, plus 1
+ * when a loadout (p.equipmentLoadouts) names the piece (PIECE_HELD_NOTE).
+ */
+export function pieceStock(L, p) {
+  const out = {}, ids = new Set();
+  for (const c of (L && L.priced) || []) for (const w of c.ways) for (const pl of [...Object.keys(w.pools), ...Object.keys(w.makes || {})]) if (pl.startsWith('piece:')) ids.add(pl.slice(6));
+  if (!ids.size) return out;
+  const worn = new Set();
+  for (const lo of Object.values((p && p.equipmentLoadouts) || {})) for (const v of Object.values(lo || {})) if (typeof v === 'string') worn.add(v);
+  for (const id of ids) {
+    let q = 0;
+    for (const b of (p && Array.isArray(p.bank) ? p.bank : [])) if (b && b.itemId === id) q += b.qty || b.count || 0;
+    if (worn.has(id)) q += 1;
+    out[piecePool(id)] = q;
+  }
+  return out;
 }

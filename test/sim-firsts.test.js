@@ -195,6 +195,34 @@ test('simulate: a craft is made the moment its gates are met and the bank holds 
   assert.ok(Math.abs(r2.stock['made:smith:t0']) < 1e-6, 'the bars made are the 8 used: ' + r2.stock['made:smith:t0']);
 });
 
+test('simulate: a gear upgrade draws the piece it upgrades (piece pool), made by that piece\'s craft or held in a loadout', () => {
+  const m = sModel();
+  // the upgrade's second material a pool here (bars), so the piece is what gates it
+  const book = { ...sBook, equipment: { ...sBook.equipment, feeble_copper_dagger: { skill: 'smith', materials: [{ itemId: 'copper_dagger', qty: 1 }, { itemId: 'copper_bar', qty: 2 }], xpPerCraft: 0 } } };
+  const recipes = { 'smith:copper_bar': { input: 'copper_ore', output: 'copper_bar' }, 'mine:copper_ore': { output: 'copper_ore' } };
+  const ctx = { ad: sAd, levers: {}, measured: { recipes }, log: true, goals: {}, recipeBook: book };
+  const L = craftLog(m, book, ctx, logKeyOf);
+  const fd = L.priced.find(c => c.id === 'feeble_copper_dagger');
+  assert.deepEqual(fd && fd.ways[0].pools, { 'piece:copper_dagger': 1, 'made:smith:t0': 2 });
+  assert.deepEqual(L.priced.find(c => c.id === 'copper_dagger').ways[0].makes, { 'piece:copper_dagger': 1 });
+  const owned = { skilling_create: { copper_platebody: 1, copper_whetstone: 1, copper_helmet: 1 }, skilling_gather: { copper_ore: 1, copper_bar: 1 } };
+  // the gem upgrade is tier 10: Smith 99
+  const base = { ...player({ mine: 1, smith: 99, alms: 1 }, owned), bank: [{ itemId: 'copper_bar', qty: 12 }] };
+  const r = simulate(m, base, { detours: [], levers: [] }, ctx);
+  const at = k => { const e = r.timeline.find(x => x.kind === 'own' && x.detail.key === C(k)); return e && e.t; };
+  // the dagger from 10 bars, then at once its upgrade from the dagger and 2 bars
+  assert.equal(at('copper_dagger'), 0);
+  assert.equal(at('feeble_copper_dagger'), 0);
+  assert.equal(r.stock['piece:copper_dagger'], 0);
+  // a logged dagger worn in a loadout is the piece: only the upgrade is made, from 2 bars
+  const worn = { ...base, bank: [{ itemId: 'copper_bar', qty: 2 }], equipmentLoadouts: { melee_1: { mainhand: 'copper_dagger' } }, collections: { ...owned, skilling_create: { ...owned.skilling_create, copper_dagger: 1 } } };
+  const r2 = simulate(m, worn, { detours: [], levers: [] }, ctx);
+  assert.equal(r2.timeline.find(x => x.kind === 'own' && x.detail.key === C('feeble_copper_dagger')).t, 0);
+  // logged but not held: the upgrade has no piece (re-crafting a logged piece is not modelled)
+  const r3 = simulate(m, { ...worn, equipmentLoadouts: {} }, { detours: [], levers: [] }, ctx);
+  assert.ok(!r3.timeline.some(x => x.kind === 'own' && x.detail.key === C('feeble_copper_dagger')));
+});
+
 const GAME = join(GAME_DATA_DIR, 'game.js.gz');
 test('real game script: the Creating section is the catalog\'s 427 entries, and 365 crafts are priced (the movement potions from the jar pool)', { skip: realDataMissing() || (existsSync(GAME) ? false : 'no game.js.gz') }, () => {
   const { m, ctx } = realAccount();
