@@ -29,7 +29,10 @@ the finish as the later of other training and Luck). About 20 settings fill in n
 
 - Rewriting the route solver's search (`core/routeOptimizer.js`, exact up to 13 rows). Its **objective** changes
   (see section 5), its search stays.
-- Modelling other players.
+- Other players. Dungeons (Delve) and the Fortress (Fortify) are modelled as you plus clones. Clones carry no food,
+  so the simulation counts party survival wave by wave without them eating, as the raid model does since v0.37.3.
+  Side note, not planned: a party of real players as strong as you would eat, so it could survive deeper or harder
+  runs than you plus clones.
 - A UI redesign. The Plan tab gains a plan timeline and a "needs measuring" list, nothing more.
 
 ## Anti-goals (this would be a failure even if it ran)
