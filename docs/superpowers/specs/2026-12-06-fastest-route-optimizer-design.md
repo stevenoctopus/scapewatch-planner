@@ -33,7 +33,6 @@ the finish as the later of other training and Luck). About 20 settings fill in n
   so the simulation counts party survival wave by wave without them eating, as the raid model does since v0.37.3.
   Side note, not planned: a party of real players as strong as you would eat, so it could survive deeper or harder
   runs than you plus clones.
-- A UI redesign. The Plan tab gains a plan timeline and a "needs measuring" list, nothing more.
 
 ## Anti-goals (this would be a failure even if it ran)
 
@@ -158,7 +157,33 @@ mode keeps doing what it does, using the new prices.
 | talent effects "estimates" (talentApp) | the talent's real effect applied in the simulation |
 | `sellFactor` | items with no use in the plan are worth their sell price |
 
-### 8. Checking it
+### 8. Panel redesign (last stage)
+
+Once the plan drives every choice, most of today's Queue / Plan / Data sections (points, crafting, quests, potions,
+food, Alms, gear, rerolls, each with its own suggestions and Apply button) are no longer separate decisions. Steven
+wants a simpler, friendlier panel (7 Dec 2026). The proposal is one screen with no tabs:
+
+```
+ Scapewatch Planner                         [ Auto: ON ]
+ Log 1,412 / 2,368 · finish ≈ 14 Mar 2028 (−6 d this week)
+ ─ Now ──────────────────────────────────────────────────
+ Fishing T8 at Coral Reef → then Slay: Ghoul (quest step)
+ Next change: Luck lever +1 in 2 min
+ ─ Next in the plan ─────────────────────────────────────
+ ▸ Craft Dire bow (opens Savage gear)          in ~3 h
+ ▸ Start Savage dungeon runs                   in ~2 d
+ ▸ Farm lucky fishing rod                      in ~5 d
+ ─ Needs measuring (2) ──────────────────────────────────
+ ▸ Fortress: do 1 run to learn action time
+ ▸ Chaos Dungeon: reach wave 20 once
+ ▸ Details (locks, pins, prediction checks, export)   ▾
+```
+
+The settings that only existed to steer the old pickers (pick mode, guess values, horizons) go away. Locks, pins,
+the Auto switch and data export stay under Details. The exact layout gets its own short design with mockups when
+this stage starts. It comes last because what the panel shows depends on what the plan produces.
+
+### 9. Checking it
 
 - Unit tests for the step maths: a single-skill account must match `hoursToMax` exactly, and Luck must match the
   closed form when the chance is constant.
