@@ -10,10 +10,16 @@
 //    Luck XP, so per hour: skill XP × (1 + c) / (1 − c/2), Luck XP × c / (1 − c/2), gold like skill XP.
 //  - slay (combat): c is the slay chance (3% cap, no lever). As optionValue counts it, a lucky slay task takes the
 //    same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck the normal Slay + trained XP.
-// Drops are left to the drop model (Task 4 `dropRates`), so `drops` is empty here.
+// Drops are left to the drop model (drops.js `dropRates`), so `drops` is empty here. Known tracks carry a `src` with
+// what the drop model and the daily lucky stamp need:
+//  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, lucky tasks counted twice), taskLuckXp }
+//  - combat: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times), taskLuckXp }
+//  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
+// taskLuckXp is the Luck XP of one lucky task of the default size (gather 60, process 40, slay 40 kills;
+// docs/mechanics.md), or null when the skill has no default size in the rules.
 
 import { toPlayer, levelFor } from './state.js';
-import { luckChanceFor } from '../rules.js';
+import { luckChanceFor, R } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
 
@@ -27,14 +33,17 @@ const FAMILIES = ['melee', 'range', 'magic'];
 
 const lucky = c => ({ main: (1 + c) / (1 - c / 2), luck: c / (1 - c / 2) });
 const unknown = missing => ({ known: false, missing });
-const known = (xp, luckXp = 0, gold = 0) => ({ known: true, hours: 1, xp, luckXp, gold, drops: [] });
+const known = (xp, luckXp = 0, gold = 0, src) => (src ? { known: true, hours: 1, xp, luckXp, gold, drops: [], src } : { known: true, hours: 1, xp, luckXp, gold, drops: [] });
+// Default task sizes (docs/mechanics.md "Task rolls"): gather 60, process 40, slay 40 kills.
+const TASK_QTY = { gather: 60, process: 40, slay: 40 };
 
 function skillTrack(m, pp, skill, ctx, notes) {
   const sd = ctx.ad && ctx.ad[skill];
   if (!sd) return unknown(skill + ': no activity data');
   const L = (pp.skills[skill] && pp.skills[skill].level) || 1;
-  const base = m.valuation.rateAt(pp, skill, L, ctx.ad);
+  // rateAt(pp, skill, L) is exactly this best activity's xpPerHour; one call instead of working it out twice
   const best = m.valuation.bestActivityAt(pp, skill, L, ctx.ad);
+  const base = best ? best.xpPerHour : 0;
   if (!(base > 0) || !best) return unknown(skill + ': no activity unlocked at level ' + L);
   const k = lucky(luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items));
   let gold = 0;
@@ -44,20 +53,28 @@ function skillTrack(m, pp, skill, ctx, notes) {
     if (gpa > 0) gold = gpa * 3600 / best.seconds * k.main;
     else notes.push(key + ': record gold per action');
   }
-  return known({ [skill]: base * k.main }, base * k.luck, gold);
+  const req = best.activity.level || 1;
+  const succ = m.skilling.successChance(pp, skill, req);
+  const ar = m.skilling.activityRate(pp, skill, best.activity);
+  const qty = R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : R.PROCESS_SKILLS.includes(skill) ? TASK_QTY.process : null;
+  return known({ [skill]: base * k.main }, base * k.luck, gold, {
+    kind: 'skill', skill, tier: best.activity.tier || 0,
+    successPerHour: succ * 3600 / best.seconds * k.main,
+    taskLuckXp: qty && ar ? qty * ar.xpPerProgress : null,
+  });
 }
 
 /** Best safe fight per style family over the monsters your Slay level allows (score = total XP per hour). */
 function combatTracks(m, pp, ctx) {
   const slay = (pp.skills.slay && pp.skills.slay.level) || 1;
-  const best = {};
+  const best = {}, bestId = {};
   for (const e of m.encounters || []) {
     if (e.isSlay === false || (e.slayRequired || 1) > slay) continue;
     // a weight function makes bestFight skip its 5-second cache, which would hand back fights for an earlier state
     const f = m.combat.bestFight(pp, e.taskId, () => 1);
     if (!f || !(f.killsPerHour > 0)) continue;
     const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
-    if (fam && (!best[fam] || f.score > best[fam].score)) best[fam] = f;
+    if (fam && (!best[fam] || f.score > best[fam].score)) { best[fam] = f; bestId[fam] = e.taskId; }
   }
   const c = luckChanceFor(pp, 0, true, 'slay', m.items);
   const out = {};
@@ -69,7 +86,10 @@ function combatTracks(m, pp, ctx) {
     const xp = {};
     for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1);
     const luckXp = c * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
-    out['combat:' + fam] = known(xp, luckXp, 0);
+    out['combat:' + fam] = known(xp, luckXp, 0, {
+      kind: 'fight', taskId: bestId[fam], killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
+      taskLuckXp: TASK_QTY.slay * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
+    });
   }
   return out;
 }
@@ -80,7 +100,7 @@ function delveTracks(m, pp, raidModel) {
   if (!raidModel) return out;
   for (const r of raidModel.runs(pp)) {
     if (!r.available || !r.safe || !(r.seconds > 0)) continue;
-    out['delve:' + r.id] = known({ delve: r.delveXp * 3600 / r.seconds });
+    out['delve:' + r.id] = known({ delve: r.delveXp * 3600 / r.seconds }, 0, 0, { kind: 'raid', raidId: r.id, runsPerHour: 3600 / r.seconds, rares: r.rares || [] });
   }
   return out;
 }
