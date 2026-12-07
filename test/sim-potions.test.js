@@ -96,3 +96,15 @@ test('movement potions on a walk last their efficiency-scaled charges', () => {
   assert.ok(Math.abs(b.hours - (6000 / 11.5 + 6000 / 10) / 3600) < 1e-12);
   assert.ok(Math.abs(b.uses[potionPool('swift_potion')] - 1) < 1e-12);
 });
+
+test('max Spirit follows the Spirit level as the sim levels it (export: maxSpirit 12 at Spirit 12)', async () => {
+  const { initState, toPlayer } = await import('../src/core/sim/state.js');
+  const { createModel } = await import('../src/core/model.js');
+  const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
+  const m = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: {} });
+  const p = { pets: {}, capes: {}, unlocks: {}, maxSpirit: 12, skills: { spirit: { xp: xpTable.xpForLevel[12] } } };
+  const st = initState(p, m);
+  assert.equal(toPlayer(st, p).maxSpirit, 12);
+  st.skills.spirit.xp = xpTable.xpForLevel[40]; st.skills.spirit.level = 40;
+  assert.equal(toPlayer(st, p).maxSpirit, 40);
+});

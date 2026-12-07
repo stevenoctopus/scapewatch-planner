@@ -152,7 +152,7 @@ test('combat tracks: best safe fight per style family and XP toggle, lucky slay 
     const t = r['combat:magic:' + tg];
     assert.equal(t.known, true);
     // the only safe monster: its fight with this toggle (the magic loadout is the only one)
-    const f = mC.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: tg });
+    const f = mC.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: tg, potions: {} });
     const focus = tg === 'accuracy' ? 'focus' : 'surge', secondary = tg === 'accuracy' ? 'dodge' : 'defend';
     assert.deepEqual(Object.keys(t.xp).sort(), [focus, 'life', secondary, 'spirit', 'slay'].sort());
     for (const [s, x] of Object.entries(f.xpPerKill)) {
@@ -180,7 +180,7 @@ test('a lucky slay tool raises the slay luck chance and Luck XP', () => {
   const pp = toPlayer(sT, pT);
   const c = luckChanceFor(pp, 0, true, 'slay', items);
   assert.ok(Math.abs(c - luckChanceFor(toPlayer(stC, pC), 0, true, 'slay', mC.items) - 0.005) < 1e-12);
-  const f = mT.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: 'strength' });
+  const f = mT.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: 'strength', potions: {} });
   const focus = STYLE_MAP[f.style].str;
   near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
   assert.ok(t.luckXp > base.luckXp);
@@ -198,7 +198,7 @@ test('monsters above your Slay level are left out', () => {
 test('delve track: Delve XP per hour of a safe, available dungeon run', () => {
   const pp = toPlayer(stC, pC);
   const t = trackRates(stC, pC, mC, ctxC)['delve:feeble'];
-  const run = mC.raids.runs(pp)[0];
+  const run = mC.raids.runs({ ...pp, activePotions: {} })[0]; // dungeons are fought with no potion
   assert.ok(run.available && run.safe);
   assert.equal(t.known, true);
   near(t.xp.delve, run.delveXp * 3600 / run.seconds);
@@ -226,11 +226,11 @@ test('a stronger state right after a weaker one gets fresh fights (no 5-second f
   assert.equal(s['combat:magic:strength'].known, true);
   // the same run worked out on a model that has never fought
   const mN = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items: cfx.items, xpTable, raids });
-  const run = mN.raids.runs(toPlayer(stC, pC))[0];
+  const run = mN.raids.runs({ ...toPlayer(stC, pC), activePotions: {} })[0];
   near(s['delve:feeble'].xp.delve, run.delveXp * 3600 / run.seconds);
   // the weak state still has a delve track (a slower run), computed from its own player rather than the strong one
   const mW = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items: cfx.items, xpTable, raids });
-  const runW = mW.raids.runs(toPlayer(weak, pC))[0];
+  const runW = mW.raids.runs({ ...toPlayer(weak, pC), activePotions: {} })[0];
   assert.ok(w['delve:feeble'] && w['delve:feeble'].known);
   near(w['delve:feeble'].xp.delve, runW.delveXp * 3600 / runW.seconds);
   assert.ok(w['delve:feeble'].xp.delve < s['delve:feeble'].xp.delve);

@@ -140,9 +140,28 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
   // a little gold: spent to nothing (a stock event), then Scrap coins
   const c = run(p(200), ctx());
   assert.equal(realUsed(c.sp), true);
-  assert.ok(c.r.gold >= 0 && c.r.gold < 1, 'the gold all but used up (the last stretch needs a little less): ' + c.r.gold);
+  // spent to nothing, then Scrap coins; from Barter 10 the panels sell spare bank items for a little gold
+  assert.ok(c.r.gold >= 0 && c.r.gold < 200, 'the gold used up but for what the panels bring: ' + c.r.gold);
   assert.ok(c.r.finishHours < a.r.finishHours && c.r.finishHours > b.r.finishHours);
   // gold donated (Alms a goal): the gold split (simulate DONATE_COL) prices each coin between Alms and Barter
+  // the panels (from Barter 10): credits from Barter tasks, selling the shrimp and perch the stall bought (no track or
+  // craft uses them), paying panel XP when a panel's charges run out
+  const bp = b.r.barterPanels;
+  // (Barter XP is a goal: the panels buy to finish when the XP is worth the gold, so they may spend gold)
+  assert.ok(bp && bp.panels > 0 && bp.xp > 0, JSON.stringify(bp));
+  assert.ok(b.r.unknown.some(n => n.includes('equally likely')));
+  // with Trader's Charm a panel can flip one row: no fewer panels finish
+  const ch = run({ ...p(big), unlocks: { barterCharms: { traders_charm: 1 } } }, ctx()).r.barterPanels;
+  assert.ok(ch.xp >= bp.xp, JSON.stringify([bp, ch]));
+  // the split sees the panels: a Barter track's hour carries its panels' XP (credits / 10 × XP per panel)
+  let seen = null;
+  simulate(m, p(big), { detours: [], levers: [] }, ctx(), { noGear: true, expected: false, maxSteps: 6, onSplit: (t, sh, ch, x) => { seen = x.tracks; } }); // (the first split has no prices yet)
+  const base = trackRates(initState(p(big), m), toPlayer(initState(p(big), m), p(big)), m, ctx())['skill:barter:t0'], withP = seen['skill:barter:t0'];
+  near(withP.panels, withP.src.tasksPerHour * 2 / 10);
+  assert.ok(withP.xp.barter > base.xp.barter);
+  // below Barter 10 there are none
+  const d = run(p(big), ctx({ goals: { barter: X(9) } }));
+  assert.equal(d.r.barterPanels, undefined);
 });
 
 test('the gold split: Alms and Barter share the gold earned; never slower than donating it all, never below 0 gold', () => {
@@ -165,4 +184,86 @@ test('the gold split: Alms and Barter share the gold earned; never slower than d
 
 test('notes name what is unproven', () => {
   for (const k of ['luckyCost', 'stallLog', 'panel', 'panelGear', 'luckyCredit', 'charm', 'scrapAlmanac']) assert.equal(typeof NOTES[k], 'string', k);
+});
+
+test('panel odds (equal chances, Steven): catalog by category, offers by pool access, exact expected price, selling DP', async () => {
+  const B = await import('../src/core/sim/barter.js');
+  const items = {
+    raw_shrimp: { type: 'raw', skill: 'fish', tier: 0, value: 3 }, raw_perch: { type: 'raw', skill: 'fish', tier: 1, value: 5 },
+    copper_bar: { type: 'processed', skill: 'smith', tier: 0, value: 5 },
+    copper_helmet: { type: 'equipment', tier: 0 }, feeble_copper_helmet: { type: 'equipment', tier: 0, gemTier: 1 },
+    linen_coif: { type: 'equipment', tier: 1 }, gold: { type: 'currency', tier: 0, value: 1 },
+  };
+  const book = { equipment: { copper_helmet: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 8 }] }, feeble_copper_helmet: { skill: 'smith', materials: [] }, linen_coif: { skill: 'craft', materials: [{ itemId: 'linen_thread', qty: 8 }] } } };
+  assert.equal(B.panelCategory('raw_perch', items, book), 'raw_fish');
+  assert.equal(B.panelCategory('feeble_copper_helmet', items, book), null); // gem pieces left out
+  assert.equal(B.panelCategory('gold', items, book), null);
+  // Steven's recorded copper helmet: sell 20 at 67% → base 29.6–31.6; 0.75 × 8 bars × 5 = 30
+  assert.equal(B.equipValue('copper_helmet', items, book), 30);
+  assert.equal(B.equipValue('linen_coif', items, book), null); // linen_thread has no value here
+  const cat = B.panelCatalog(items, book);
+  assert.deepEqual(cat.raw_fish.map(e => e.id), ['raw_perch', 'raw_shrimp']);
+  const of = B.panelOffers(cat, { raw_fish: 0, bars: 0, smith_equip: 0, craft_equip: 1 });
+  assert.deepEqual(of.resource.map(e => e.id), ['raw_shrimp', 'copper_bar']);
+  assert.deepEqual(of.equipment.map(e => e.id), ['copper_helmet', 'linen_coif']);
+  // exact E[floor(b m)]: b = 5 on [0.5, 1.1]: floor 2 on [.5,.6), 3 on [.6,.8), 4 on [.8,1), 5 on [1,1.1]
+  near(B.expectedPrice(5, 0.5, 1.1), (2 * 0.1 + 3 * 0.2 + 4 * 0.2 + 5 * 0.1) / 0.6);
+  near(B.expectedPrice(1, 0.5, 1.1), 1); // never under 1
+  // Barter 20: one resource row and one equipment row, 100 charges. Spare 100 shrimp: the resource row sells them with
+  // chance ½ × ½ (sell side, shrimp of 2 items); nothing else spare.
+  const v = B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 100 } });
+  near(v.pFinish, 0.25); near(v.xp, 0.25 * 200); near(v.sold.raw_shrimp, 25); near(v.gold, 25 * B.expectedPrice(3, 0.5, 1.1));
+  // 60 shrimp and 60 bars spare: the resource row sells one of them, never 100 units: no finish
+  assert.equal(B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 60, copper_bar: 60 } }).pFinish, 0);
+  // add 50 helmets: finish when the resource row sells 60 and the equipment row sells the helmets (¼ × ¼ for each pair)
+  const w = B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 60, copper_bar: 60, copper_helmet: 50 } });
+  near(w.pFinish, 2 * 0.25 * 0.25);
+});
+
+test("panel trades: buy rows buy what the plan wants; Trader's Charm flips one row a panel; Trader's Notes counted", async () => {
+  const B = await import('../src/core/sim/barter.js');
+  const of = { resource: [{ id: 'raw_shrimp', value: 3 }, { id: 'copper_bar', value: 5 }], equipment: [{ id: 'copper_helmet', value: 30 }, { id: 'linen_coif', value: 48 }] };
+  // Barter 20: 100 charges; 100 bars wanted: the resource row buys them when it rolls a buy row of bars (¼)
+  const a = B.panelTradeValue({ L: 20, offers: of, want: { copper_bar: 100 } });
+  near(a.pFinish, 0.25); near(a.bought.copper_bar, 25); near(a.gold, -25 * B.expectedPrice(5, 0.9, 1.5));
+  // with the Charm a sell row of bars is flipped to buy (its price rerolled on the buy side): ½
+  const b = B.panelTradeValue({ L: 20, offers: of, want: { copper_bar: 100 }, charm: true });
+  near(b.pFinish, 0.5); near(b.bought.copper_bar, 50);
+  // a buy row of spare shrimp flipped to sell
+  near(B.panelTradeValue({ L: 20, offers: of, spare: { raw_shrimp: 100 }, charm: true }).pFinish, 0.5);
+  // one flip a panel: 60 shrimp spare and 60 helmets wanted: finishes when both rows trade, each rolled right (¼ × ¼)
+  // or one of them flipped (2 × ¼ × ¼ for one flipped, the other rolled right); never both flipped
+  const c = B.panelTradeValue({ L: 20, offers: of, spare: { raw_shrimp: 60 }, want: { copper_helmet: 60 }, charm: true });
+  near(c.pFinish, 3 / 16);
+  assert.equal(B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 100 }, want: { copper_bar: 100 }, charm: true }).pFinish, 0.25);
+  // Notes widen the margins and add 10 × level of XP each
+  assert.equal(B.notesCount({ 'notes:trader_notes_rare': 1, 'notes:trader_notes_epic': 0, [B.CHARM_KEY]: 1 }), 1);
+  near(B.panelTradeValue({ L: 20, notes: 2, offers: of, spare: { raw_shrimp: 100 } }).xp, 0.25 * B.panelXp(20, 2));
+});
+
+test('optimal panel: best trades by worth under nested caps, finishing when the XP is worth it; Monte Carlo agrees with the exact DP', async () => {
+  const B = await import('../src/core/sim/barter.js');
+  const segs = [{ v: 2, k: 'a' }, { v: -1, k: 'fill' }];
+  assert.deepEqual(B.bestTrades(segs, { a: 30 }, 100, 50), { worth: 60, finish: false, take: [30, 0] }); // 30·2 − 70 + 50 = 40 < 60
+  assert.deepEqual(B.bestTrades(segs, { a: 30 }, 100, 100), { worth: 90, finish: true, take: [30, 70] });
+  // one cap shared by two rows of the same item: the better price first
+  assert.deepEqual(B.bestTrades([{ v: 1, k: 'x' }, { v: 3, k: 'x' }], { x: 40 }, 100, 0).take, [0, 40]);
+  const of = { resource: [{ id: 'raw_shrimp', value: 3 }, { id: 'copper_bar', value: 5 }], equipment: [{ id: 'copper_helmet', value: 30 }, { id: 'linen_coif', value: 48 }] };
+  // XP worth nothing: never buy to fill; selling 100 spare shrimp finishes as often as the exact DP says (¼), within the MC error
+  const a = B.panelOptimal({ L: 20, offers: of, info: { raw_shrimp: { held: 101 } }, goldP: 1e-3, xpP: 0 });
+  assert.ok(Math.abs(a.pFinish - 0.25) < 3 * Math.sqrt(0.25 * 0.75 / a.samples), String(a.pFinish));
+  assert.deepEqual(a.bought, {});
+  // XP worth a lot: every panel with a buy row or 100 spare finishes
+  const b = B.panelOptimal({ L: 20, offers: of, info: { raw_shrimp: { held: 101 } }, goldP: 1e-3, xpP: 1 });
+  const pNo = 0.25 * 0.5; // the resource row sells bars and the equipment row sells
+  assert.ok(Math.abs(b.pFinish - (1 - pNo)) < 3 * Math.sqrt(pNo * (1 - pNo) / b.samples), String(b.pFinish));
+  // a gear piece worth wearing: bought when its buy row comes (½ × ½), or with the Charm on either side (½)
+  const g = B.panelOptimal({ L: 20, offers: of, gear: new Set(['linen_coif']), goldP: 1e-3 });
+  assert.ok(Math.abs(g.gear.linen_coif - 0.25) < 3 * Math.sqrt(0.25 * 0.75 / g.samples));
+  const gc = B.panelOptimal({ L: 20, offers: of, gear: new Set(['linen_coif']), goldP: 1e-3, charm: true });
+  assert.ok(Math.abs(gc.gear.linen_coif - 0.5) < 3 * Math.sqrt(0.25 / gc.samples));
+  // the barterPanelXp talent adds to the Notes for XP only
+  near(B.panelOptimal({ L: 20, offers: of, info: { raw_shrimp: { held: 101 } }, goldP: 1e-3, xpN: 1 }).xp, a.pFinish * B.panelXp(20, 1));
+  // the same seed: the same answer
+  assert.deepEqual(B.panelOptimal({ L: 20, offers: of, info: { raw_shrimp: { held: 101 } }, goldP: 1e-3, xpP: 0 }), a);
 });

@@ -48,7 +48,7 @@ test('six combat tracks, one per style family and XP toggle, each paying its cho
       // loadout and toggle, the highest total XP per hour
       let best = null;
       for (const e of m.encounters) {
-        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg });
+        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg, potions: {} }); // the plain track drinks nothing
         if (!f || !f.safe) continue;
         const score = Object.values(f.xpPerKill).reduce((a, v) => a + v, 0) * f.killsPerHour;
         if (!best || score > best.score) best = { f, score, id: e.taskId };
@@ -94,7 +94,7 @@ test("fight:<taskId>: the monster's fight with the most kills per hour, from any
   for (const tg of ['accuracy', 'strength']) assert.equal(r['combat:magic:' + tg].src.taskId, 'big_slime');
   const t = fightTrack(st, p, m, ctx, A);
   assert.equal(t.known, true);
-  const opts = m.combat.fightOptions(pp, A);
+  const opts = m.combat.fightOptions(pp, A, undefined, {}); // no potion: farm detours fight plain
   const most = Math.max(...opts.map(f => f.killsPerHour));
   assert.equal(t.src.kind, 'fight');
   assert.equal(t.src.taskId, A);
@@ -121,7 +121,15 @@ test("a monster rare no family's best fight drops gets a share of the split on '
   assert.deepEqual(pricedLogKeys(m, initState(p, m)), [GEM]);
   const goals = { surge: X(20) }; // enough Surge XP that the fight alone doesn't cover it
   const splits = [];
-  const r = simulate(m, p, empty, { ...ctx, goals, log: true }, { onSplit: (t, sh) => splits.push([t, sh]) });
+  // other tracks that fight the slime (a family's best fight once Spirit drains: max Spirit = the Spirit level) roll its
+  // rare too, at their own kills per hour
+  const others = [];
+  const r = simulate(m, p, empty, { ...ctx, goals, log: true }, { onSplit: (t, sh, pr, inf) => {
+    splits.push([t, sh]);
+    let o = 0;
+    for (const k in sh) { const s = inf.tracks[k] && inf.tracks[k].src; if (k !== 'fight:' + A && sh[k] > 0 && s && s.taskId === A) o += sh[k] * s.killsPerHour * s.rollsPerKill / 500; }
+    others.push(o);
+  } });
   assert.ok(!r.blocking.some(b => b.startsWith('log ')), JSON.stringify(r.blocking));
   assert.ok(!r.timeline.some(e => e.kind === 'detour'), 'no auto-farm');
   // the first split shares the time between the slime's fight and an XP track
@@ -144,7 +152,7 @@ test("a monster rare no family's best fight drops gets a share of the split on '
     if (t >= own.t) return;
     while (li < levels.length && levels[li].t <= t) { lv[levels[li].detail.skill] = levels[li].detail.level; li++; }
     const t1 = Math.min(i + 1 < splits.length ? splits[i + 1][0] : Infinity, own.t);
-    lam += (sh['fight:' + A] || 0) * rate() * (t1 - t);
+    lam += ((sh['fight:' + A] || 0) * rate() + others[i]) * (t1 - t);
   });
   assert.ok(Math.abs(lam - 1) < 1e-9, lam + ' vs 1');
 });

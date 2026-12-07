@@ -42,6 +42,8 @@
 // Quest rewards: Trader's Charm from "Reefrun Short Change" (Barter 20), Barter's Penny from "Riverwatch Market Audit"
 // (Barter 40) (quests.json). Both are quest unlocks (log section quest_unlocks), bucket barterCharms.
 
+import { R } from '../rules.js';
+
 export const BARTER = Object.freeze({
   PANEL_UNLOCK_LEVELS: Object.freeze([10, 40, 70, 20, 50, 80]),
   SLOT_TYPES: Object.freeze(['resource', 'resource', 'resource', 'equipment', 'equipment', 'equipment']),
@@ -96,15 +98,251 @@ export function poolAccess(lv) {
 }
 
 /**
- * Barter reroll credits per hour: 2 per Barter task, 0 per other skill task, +1 per slay task with Barter's Penny.
- * rates: { barterTasks, skillTasks, slayTasks } per hour.
+ * Barter reroll credits per hour: 2 per Barter task, 0 per other skill task, +1 per slay task with Barter's Penny, and
+ * +DISCOVERY_TASK_BONUS per Barter task on a Potion of Discovery ("+1 barter reroll credit on Barter tasks").
+ * rates: { barterTasks, skillTasks, slayTasks, discoveryBarterTasks } per hour.
  */
 export function creditsPerHour(rates, penny) {
   const r = rates || {};
-  return BARTER.CREDIT_PER_BARTER_TASK * (r.barterTasks || 0) + BARTER.CREDIT_PER_TASK * (r.skillTasks || 0) + (penny ? BARTER.PENNY_SLAY_CREDIT : 0) * (r.slayTasks || 0);
+  return BARTER.CREDIT_PER_BARTER_TASK * (r.barterTasks || 0) + BARTER.CREDIT_PER_TASK * (r.skillTasks || 0) + (penny ? BARTER.PENNY_SLAY_CREDIT : 0) * (r.slayTasks || 0)
+    + R.DISCOVERY_TASK_BONUS * (r.discoveryBarterTasks || 0);
 }
 /** Panels per hour the credits pay for (every credit has no other use: a used-up panel is always rerolled). */
 export const panelsPerHour = (rates, penny) => creditsPerHour(rates, penny) / BARTER.REROLL_COST;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The panel's odds (Steven, 7 Dec 2026: one player's rolls will never make a proper sample, so take every item equally
+// likely). Which items a row rolls, its side and its modifier are server-side; the client names the pool categories
+// and their tiers (POOLS, poolAccess). Read here: a resource row rolls one item, equally likely among every resource
+// item of the categories at tiers 0..poolAccess (the tooltip's "T0–T1"); an equipment row likewise among the
+// equipment; a side is buy or sell with equal chance; the modifier is uniform in its range; the rows of a panel are
+// independent. Category membership is read from items.json (type and skill) and the recipe book (an equipment
+// piece's crafting skill); gem-upgraded pieces are left out (Steven's recorded rows are all base pieces).
+export const UNIFORM_NOTE = "assumed (Steven, 7 Dec 2026): a Barter panel row's item is equally likely among all items of its type at the tiers its category offers, its side buy or sell with equal chance, its price modifier uniform in the range, rows independent (rolled by the server; one player's panels can't test it)";
+export const EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 × its recipe materials' value (it fits Steven's 4 recorded equipment rows; the server sends it: check it on panels recorded with baseValue)";
+export const EQUIP_VALUE_SHARE = 0.75;
+const RES_CATS = Object.freeze({ raw_fish: ['raw', 'fish'], cooked_fish: ['processed', 'cook'], raw_ore: ['raw', 'mine'], bars: ['processed', 'smith'], raw_forage: ['raw', 'forage'], craft_mats: ['processed', 'craft'], raw_essences: ['raw', 'invoke'], imbued_mats: ['processed', 'imbue'], raw_herbs: ['raw', 'farm'] });
+const EQUIP_CATS = Object.freeze({ smith: 'smith_equip', craft: 'craft_equip', imbue: 'imbue_equip' });
+/** The pool category of item id (POOLS ids), or null. book = gameScript.recipeBookFrom's. */
+export function panelCategory(id, items, book) {
+  const it = items && items[id];
+  if (!it || typeof it.tier !== 'number') return null;
+  for (const c in RES_CATS) if (it.type === RES_CATS[c][0] && it.skill === RES_CATS[c][1]) return c;
+  if (it.type === 'equipment' && !it.gemTier) { const r = book && book.equipment && book.equipment[id]; return (r && EQUIP_CATS[r.skill]) || null; }
+  if (it.type === 'potion') return 'potions';
+  return null;
+}
+/** An equipment piece's inferred base value (EQUIP_VALUE_NOTE), or null when a material has no value. */
+export function equipValue(id, items, book) {
+  const r = book && book.equipment && book.equipment[id];
+  if (!r || !r.materials || !r.materials.length) return null;
+  let v = 0;
+  for (const mt of r.materials) { const x = items[mt.itemId] && items[mt.itemId].value; if (typeof x !== 'number') return null; v += x * mt.qty; }
+  return v * EQUIP_VALUE_SHARE;
+}
+/** Every panel item by category: { category: [{ id, tier, value }] } (value: items.json, equipValue, or null). */
+export function panelCatalog(items, book) {
+  const out = {};
+  for (const c of POOLS) out[c.id] = [];
+  for (const id of Object.keys(items || {}).sort()) {
+    const c = panelCategory(id, items, book);
+    if (!c) continue;
+    const it = items[id];
+    const value = typeof it.value === 'number' ? it.value : it.type === 'equipment' ? equipValue(id, items, book) : null;
+    out[c].push({ id, tier: it.tier, value });
+  }
+  return out;
+}
+/** The items a row of each type can roll at pool access `access` (poolAccess): { resource: [entry], equipment: [entry] }. */
+export function panelOffers(catalog, access) {
+  const out = { resource: [], equipment: [] };
+  for (const c of POOLS) for (const e of catalog[c.id] || []) if (e.tier <= (access[c.id] || 0)) out[c.type].push({ ...e, category: c.id });
+  return out;
+}
+/** E[max(1, ⌊base × m⌋)] for m uniform on [lo, hi]: a row's expected price (exact). */
+export function expectedPrice(base, lo, hi) {
+  if (!(base > 0)) return 1;
+  if (!(hi > lo)) return Math.max(1, Math.floor(base * lo));
+  let s = 0;
+  for (let k = Math.floor(base * lo); k <= Math.floor(base * hi); k++) {
+    const a = Math.max(lo, k / base), b = Math.min(hi, (k + 1) / base);
+    if (b > a) s += Math.max(1, k) * (b - a);
+  }
+  return s / (hi - lo);
+}
+/**
+ * One panel under the trading policy, rows taken in slot order: a sell row sells an item you can spare; a buy row buys
+ * an item the plan wants (up to the units wanted); with Trader's Charm (charm: true) the first row that is useful only
+ * flipped is flipped (a buy row of a spare item to sell, a sell row of a wanted item to buy: its price rerolled on the
+ * new side, client "flips one barter row per panel roll"); every trade spends a charge, and the panel pays its XP when
+ * they are all spent. spare: { itemId: units } (bank less the 1 a sell keeps, less what the plan still needs); want:
+ * { itemId: units }; an item rolled on several rows of a type has its units split evenly among them (no unit counted
+ * twice). Exact expectation over the rows (independent, UNIFORM_NOTE) by dynamic programming on (charges left, charm
+ * used). Returns per panel { pFinish, xp, gold (sold less bought), sold: { id: units }, bought: { id: units },
+ * charges }.
+ */
+export function panelTradeValue({ L, notes = 0, offers, spare = {}, want = {}, values = null, charm = false }) {
+  const C = panelCharges(L), rows = panelRows(L);
+  const sellP = v => expectedPrice(v, ...priceRange('sell', notes)), buyP = v => expectedPrice(v, ...priceRange('buy', notes));
+  const types = BARTER.SLOT_TYPES, nType = { resource: rows.resource, equipment: rows.equipment };
+  // per row: { p, id, side, units, price } outcomes that trade (direct), and those that trade only flipped
+  const rowsOut = rows.slots.map(i => {
+    const list = offers[types[i]] || [], n = list.length, k = Math.max(1, nType[types[i]]), out = [];
+    for (const e of list) {
+      const v = values && values[e.id] != null ? values[e.id] : e.value;
+      if (!(v > 0)) continue;
+      const sp = Math.floor((spare[e.id] || 0) / k), wa = Math.floor((want[e.id] || 0) / k);
+      if (!(sp > 0) && !(wa > 0)) continue;
+      // rolled sell: sells if spare, else (charm) flips to buy; rolled buy: buys if wanted, else (charm) flips to sell
+      out.push({ p: 0.5 / n, id: e.id, act: sp > 0 ? { side: 'sell', units: sp, price: sellP(v) } : null, flip: wa > 0 ? { side: 'buy', units: wa, price: buyP(v) } : null });
+      out.push({ p: 0.5 / n, id: e.id, act: wa > 0 ? { side: 'buy', units: wa, price: buyP(v) } : null, flip: sp > 0 ? { side: 'sell', units: sp, price: sellP(v) } : null });
+    }
+    return out;
+  });
+  // dist: key c * 2 + used → probability
+  let dist = new Map([[C * 2, 1]]);
+  let gold = 0;
+  const sold = {}, bought = {};
+  for (const outs of rowsOut) {
+    const next = new Map();
+    const add = (k, p) => next.set(k, (next.get(k) || 0) + p);
+    for (const [key, p] of dist) {
+      const c = key >> 1, used = key & 1;
+      let rest = 1;
+      for (const o of outs) {
+        rest -= o.p;
+        let t = o.act, u = used;
+        if (!t && charm && !used && o.flip) { t = o.flip; u = 1; }
+        const q = t && c > 0 ? Math.min(c, t.units) : 0;
+        if (q > 0) {
+          const w = p * o.p * q;
+          if (t.side === 'sell') { gold += w * t.price; sold[o.id] = (sold[o.id] || 0) + w; } else { gold -= w * t.price; bought[o.id] = (bought[o.id] || 0) + w; }
+        }
+        add((c - q) * 2 + (q > 0 ? u : used), p * o.p);
+      }
+      add(key, p * rest);
+    }
+    dist = next;
+  }
+  const pFinish = (dist.get(0) || 0) + (dist.get(1) || 0);
+  return { pFinish, xp: pFinish * panelXp(L, notes), gold, sold, bought, charges: C };
+}
+// ---------------------------------------------------------------------------------------------------------------
+// The panel played optimally (coordinator for Steven, 7 Dec 2026: choices optimal under the plan's per-unit values).
+// Every unit traded is worth, in hours of the finish (the split's shadow prices): selling an item, π · goldP less the
+// item's own price if the plan still needs it; buying, the item's price if the plan needs it (up to what it lacks), a
+// gear piece to wear (gear: taken to be worth its gold, GEAR_BUY_NOTE), and otherwise nothing (−π · goldP: a buy only to
+// spend charges). Spending the last charge pays panelXp, worth xpP hours per XP. Seeing the panel, the best trades are:
+// all units of positive worth up to the charges, or the C best units whatever their sign plus the XP, whichever is
+// worth more. Units are capped by kind (an item's spare and needed bank units, its lacking units) and the kinds nest
+// in the charge limit (a laminar family), so taking units by worth, best first, is optimal (bestTrades). With Trader's
+// Charm the row to flip (or none) is the one whose flip is worth most in expectation over the rerolled price (its
+// modifier uniform on the new side: midpoint rule, FLIP_POINTS points), then the realized price is traded. The
+// expectation over panels is a Monte Carlo average over PANEL_SAMPLES panels drawn as UNIFORM_NOTE says, from a fixed
+// seed (the same panels every call, so it is reproducible and smooth in its inputs); its 95% half-width is reported.
+export const PANEL_SAMPLES = 1000, FLIP_POINTS = 3, PANEL_SEED = 0x5eed;
+export const GEAR_BUY_NOTE = 'assumed: a gear piece that would sit on a Pareto front of your owned gear (gear.js) is worth its gold at a panel (bought when offered, worn at once); its time value is not priced';
+export const PANEL_MC_NOTE = (n, hw) => 'estimated: Barter panel outcomes are a Monte Carlo average over ' + n + ' panels drawn by the equal-chance odds (fixed seed); panel XP per panel ±' + hw.toFixed(1) + ' (95%)';
+/** A seeded uniform generator on [0, 1) (mulberry32). */
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+/**
+ * The best trades of a seen panel. segs: [{ v (worth per unit, hours), k (cap kind), row, id, side, price }]; caps:
+ * { kind: units } (absent: unlimited); C charges; B: the panel XP's worth. Returns { worth, finish, take: [units per seg] }.
+ */
+export function bestTrades(segs, caps, C, B) {
+  const order = segs.map((_, i) => i).sort((a, b) => segs[b].v - segs[a].v || a - b);
+  const run = all => {
+    const left = { ...caps }, take = new Array(segs.length).fill(0);
+    let c = C, w = 0;
+    for (const i of order) {
+      if (c <= 0) break;
+      const sg = segs[i];
+      if (!all && !(sg.v > 0)) break;
+      const cap = left[sg.k] === undefined ? Infinity : left[sg.k];
+      const q = Math.min(c, cap);
+      if (!(q > 0)) continue;
+      take[i] = q; c -= q; w += q * sg.v;
+      if (left[sg.k] !== undefined) left[sg.k] -= q;
+    }
+    return { worth: w, left: c, take };
+  };
+  const a = run(false), f = run(true);
+  if (f.left === 0 && f.worth + B > a.worth + (a.left === 0 ? B : 0)) return { worth: f.worth + B, finish: true, take: f.take };
+  return { worth: a.worth + (a.left === 0 ? B : 0), finish: a.left === 0, take: a.take };
+}
+/**
+ * The optimal panel's expectation. info: { itemId: { held, need, price } } (bank units, units the plan still needs,
+ * hours per unit); gear: Set of pieces worth wearing (not held); goldP, xpP: hours per gold and per XP; notes: Trader's
+ * Notes (margins), xpN: notes + the barterPanelXp talent (XP). Returns per panel { pFinish, xp, gold, sold, bought,
+ * gear: { id: chance bought }, xpHalfWidth, samples }.
+ */
+export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gear = new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+  const C = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
+  const R = { buy: priceRange('buy', notes), sell: priceRange('sell', notes) };
+  const types = BARTER.SLOT_TYPES, r = rng(seed);
+  const price = (e, side, u) => { const [lo, hi] = R[side]; return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u))); };
+  // the units a row (item e, side, price) offers, as segments and caps
+  const segsOf = (row, e, side, pr, segs, caps) => {
+    const x = info[e.id] || null, h = x ? x.held || 0 : 0, nd = x ? Math.max(0, x.need || 0) : 0, ip = x ? x.price || 0 : 0;
+    if (side === 'sell') {
+      const sellable = Math.max(0, Math.floor(h) - 1), spare = Math.max(0, Math.min(sellable, Math.floor(h - nd)));
+      if (spare > 0) { segs.push({ v: pr * goldP, k: 'spare:' + e.id, row, id: e.id, side, price: pr }); caps['spare:' + e.id] = spare; }
+      if (sellable - spare > 0) { segs.push({ v: pr * goldP - ip, k: 'held:' + e.id, row, id: e.id, side, price: pr }); caps['held:' + e.id] = sellable - spare; }
+    } else {
+      const want = Math.max(0, Math.floor(nd - h));
+      if (want > 0 && ip > 0) { segs.push({ v: ip - pr * goldP, k: 'want:' + e.id, row, id: e.id, side, price: pr }); caps['want:' + e.id] = want; }
+      if (gear.has(e.id)) { segs.push({ v: 1e12, k: 'gear:' + e.id, row, id: e.id, side, price: pr }); caps['gear:' + e.id] = 1; }
+      segs.push({ v: -pr * goldP, k: 'fill:' + row, row, id: e.id, side, price: pr });
+    }
+  };
+  const solve = drawn => {
+    const segs = [], caps = {};
+    drawn.forEach((d, i) => { if (d) segsOf(i, d.e, d.side, d.price, segs, caps); });
+    return { ...bestTrades(segs, caps, C, B), segs };
+  };
+  const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, xp2: 0 };
+  for (let n = 0; n < samples; n++) {
+    const drawn = rows.slots.map(i => {
+      const list = offers[types[i]] || [];
+      const u1 = r(), u2 = r(), u3 = r();
+      if (!list.length) return null;
+      const e = list[Math.min(list.length - 1, Math.floor(u1 * list.length))], side = u2 < 0.5 ? 'buy' : 'sell';
+      return { e, side, price: price(e, side, u3) };
+    });
+    let best = solve(drawn);
+    if (charm) {
+      const u = r();
+      let pick = -1, pickW = best.worth;
+      drawn.forEach((d, i) => {
+        if (!d) return;
+        const side = d.side === 'buy' ? 'sell' : 'buy';
+        let w = 0;
+        for (let q = 0; q < FLIP_POINTS; q++) { const alt = drawn.slice(); alt[i] = { e: d.e, side, price: price(d.e, side, (q + 0.5) / FLIP_POINTS) }; w += solve(alt).worth; }
+        w /= FLIP_POINTS;
+        if (w > pickW + 1e-12) { pickW = w; pick = i; }
+      });
+      if (pick >= 0) { const d = drawn[pick], side = d.side === 'buy' ? 'sell' : 'buy'; const alt = drawn.slice(); alt[pick] = { e: d.e, side, price: price(d.e, side, u) }; best = solve(alt); }
+    }
+    if (best.finish) acc.fin++;
+    best.segs.forEach((sg, i) => {
+      const q = best.take[i];
+      if (!(q > 0)) return;
+      if (sg.side === 'sell') { acc.gold += q * sg.price; acc.sold[sg.id] = (acc.sold[sg.id] || 0) + q; }
+      else { acc.gold -= q * sg.price; acc.bought[sg.id] = (acc.bought[sg.id] || 0) + q; if (sg.k.startsWith('gear:')) acc.gear[sg.id] = (acc.gear[sg.id] || 0) + 1; }
+    });
+  }
+  const N = samples, per = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v / N]));
+  const pFinish = acc.fin / N;
+  return { pFinish, xp: pFinish * XP, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C };
+}
+
+/** panelTradeValue selling only (no wants, no charm). */
+export const panelSellValue = o => panelTradeValue({ ...o, want: {}, charm: false });
+/** Trader's Notes held: the unlocks of bucket `notes` (client _notesCount; st.own keys 'notes:…'). */
+export const notesCount = own => Object.keys(own || {}).filter(k => k.startsWith('notes:') && own[k] >= 0.5).length;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Measurements.
@@ -253,5 +491,8 @@ export const NOTES = Object.freeze({
   panelGear: um('gear bought at the Barter panel: its equipment rows are rolled by the server; the recorded panels give the odds (panelStats), not yet applied to gear upgrades'),
   luckyCredit: um('a lucky Barter task is taken to pay 2 barter reroll credits, as a normal one (the client does not say 2x rewards double them)'),
   charm: um("Trader's Charm (flip one row per panel) changes which trades a panel offers; it has no value while the panel's rows are unmeasured"),
+  panelNotes: um('the talent barterPanelXp (raid talents) is taken as 0 for panel XP (Trader\'s Notes are counted)'),
+  panelSplit: um('a panel is priced at the state and prices of the last split (its worth moves the split only at the next replan)'),
+  panelGearCombat: um('gear bought at a panel is used only as the piece a gear upgrade draws on, not worn for combat before it is crafted'),
   startCredits: um('barter reroll credits held at the start are not spent (they would pay a few panels of XP)'),
 });

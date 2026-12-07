@@ -87,7 +87,10 @@ export function toPlayer(st, p, shareOwned) {
     if (e && e.rev === st.ownRev && e.p === p) o = e.o;
     else ownedMemo.set(st, { rev: st.ownRev, p, o: o = ownedOf(st, p) });
   } else o = ownedOf(st, p);
-  return { ...p, skills, capes, pets: o.pets, unlocks: o.unlocks, collections: o.collections, gold: st.gold, collectionsCount: st.logCount, collectionsTotal: st.logTotal };
+  // max Spirit = the Spirit level (export: maxSpirit 12 at Spirit 12; a monster's maxSpirit is its spirit stat,
+  // game.js _applyMobPayload). The server sends it; SPIRIT_MAX_NOTE.
+  const maxSpirit = skills.spirit && skills.spirit.level > 0 ? skills.spirit.level : p.maxSpirit;
+  return { ...p, skills, capes, maxSpirit, pets: o.pets, unlocks: o.unlocks, collections: o.collections, gold: st.gold, collectionsCount: st.logCount, collectionsTotal: st.logTotal };
 }
 function ownedOf(st, p) {
   const pets = {}, unlocks = {}, collections = {};

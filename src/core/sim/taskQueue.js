@@ -379,7 +379,7 @@ export function reachable(shares, state) {
     const tph = tasksPerHour[t];
     if (!(s > 0) || !(tph > 0)) continue;
     rTrack[t] = s * tph; rows += rTrack[t];
-    if (!combat.has(t)) earned += rTrack[t] * QUEUE.CREDIT_PER_SKILL_TASK;
+    earned += rTrack[t] * creditPerTask(state, t);
   }
   if (!(rows > 0)) return { theta: 1, spill: 0, rowsPerHour: 0, rerollCreditsPerHour: 0, creditsEarnedPerHour: 0, w: {}, unknown };
   const x = {}, pm = {}, qm = {};
@@ -391,6 +391,20 @@ export function reachable(shares, state) {
   const mix = bestMix(x, pm, qm, policies, { budget });
   return { theta: mix.theta, spill: 1 - mix.theta, rowsPerHour: rows, rerollCreditsPerHour: mix.creditsPerRow * rows, creditsEarnedPerHour: earned, w: mix.w, unknown, never: mix.never };
 }
+
+/**
+ * The reroll credits one completed task of track id earns: CREDIT_PER_SKILL_TASK on a skilling track,
+ * CREDIT_PER_COMBAT_TASK on a combat one, plus spec.discovery[id] (a Potion of Discovery's +DISCOVERY_TASK_BONUS
+ * "reroll credit per task", rules.js; rates.js discoveryTrack; DISCOVERY_SLAY_NOTE for slay tasks).
+ */
+export function creditPerTask(spec, id) {
+  const combat = spec.combat && spec.combat.has(id);
+  return (combat ? QUEUE.CREDIT_PER_COMBAT_TASK : QUEUE.CREDIT_PER_SKILL_TASK) + ((spec.discovery && spec.discovery[id]) || 0);
+}
+export const DISCOVERY_SLAY_NOTE = 'unknown: whether a slay task drinks a Potion of Discovery charge and earns its +1 reroll credit (the tooltip says "per task"; the server applies it): read as yes';
+export const DISCOVERY_CHEST_NOTE = 'unmodelled: a Potion of Discovery\'s extra treasure chest loot rolls (+1 at T5, +2 at T8; whether opening a chest spends a charge is server-side) and its +1 skill credit per task (the sim does not plan skill levers over time yet)';
+// Bloodcoins (the potion's "+1 bloodcoin per task"): items.json value 0, no shop and no collection-log entry; the client
+// only stakes them in PvP and clan coffers. They change no finish time, so the sim leaves them out (exactly 0).
 
 // --- The simulator's LP with the queue (allocate.js aux) ---
 //
@@ -431,7 +445,7 @@ export function queueAux(tracks, spec, cuts) {
   for (const id of ids) {
     const rho = spec.typeOf[id] ? spec.rowsPerHour[id] || 0 : 0;
     if (rho > 0) rowT[id] = rho;
-    const earn = (rho > 0 && !spec.combat.has(id) ? QUEUE.CREDIT_PER_SKILL_TASK * rho : 0) + (spec.thanksPerHour || 0);
+    const earn = (rho > 0 ? creditPerTask(spec, id) * rho : 0) + (spec.thanksPerHour || 0);
     if (earn) pools['q:credits'][id] = earn;
   }
   const rowCols = {};

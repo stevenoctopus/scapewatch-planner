@@ -71,7 +71,7 @@ import { firstsLogOf, ownedEntry } from './drops.js';
 import { firstOf, SKILL_YIELDS } from './firsts.js';
 import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
 import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
-import { potionDuration, potionEfficiency, almsOf } from './potions.js';
+import { potionDuration, potionEfficiency, almsOf, potionKind, potionRecipes, combatPotionsOf, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE } from './potions.js';
 import { stallGoldPerItem, NOTES as BARTER_NOTES } from './barter.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
@@ -192,11 +192,28 @@ export function materialStock(p, ctx, items) {
   if (!p || !Array.isArray(p.bank)) return out;
   const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
   for (const b of p.bank) {
-    const pool = b && (poolOf[b.itemId] || (isFightMaterial(items, b.itemId) ? itemPool(b.itemId) : null)), q = b && (b.qty || b.count);
+    const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null)), q = b && (b.qty || b.count);
     if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
+  }
+  // the combat, spirit and discovery potions being drunk (and queued behind them): their attacks / charges / tasks
+  // left, as a share of a potion (POTION_QUEUE_NOTE: the field the export holds is read whatever its name)
+  for (const q of ['melee', 'ranged', 'magic', 'defensive', 'spirit', 'discovery']) {
+    const list = p.activePotions && p.activePotions[q];
+    for (const x of Array.isArray(list) ? list : []) {
+      const id = x && x.potionId, left = x && queueLeft(x), d = id && potionDuration(id, almsOf(p));
+      if (id && left > 0 && d > 0 && potionKind(id)) { const pl = potionPoolOf(id, ctx); out[pl] = (out[pl] || 0) + left / d; }
+    }
   }
   // the movement potion being drunk (and any queued): its charges left, as a share of a potion (one lasts
   // potionDuration(id, Alms) charges: Potion Efficiency at the player's Alms level now)
+  // teleport crystals (items.json consumableType 'teleport'): chargesPerUse each in the bank, plus the charges left
+  // active (activePotions.teleport [{ tier, chargesRemaining }]), per tier in 'teleport:t<k>' (walking.js)
+  for (const b of p.bank) {
+    const it = b && items && items[b.itemId], q = b && (b.qty || b.count);
+    if (it && it.consumableType === 'teleport' && it.teleportTier > 0 && q > 0) out['teleport:t' + it.teleportTier] = (out['teleport:t' + it.teleportTier] || 0) + q * (it.chargesPerUse || 0);
+  }
+  const tp = p.activePotions && p.activePotions.teleport;
+  for (const x of Array.isArray(tp) ? tp : []) if (x && x.tier > 0 && x.chargesRemaining > 0) out['teleport:t' + x.tier] = (out['teleport:t' + x.tier] || 0) + x.chargesRemaining;
   const mv = p.activePotions && p.activePotions.movement;
   for (const x of Array.isArray(mv) ? mv : []) {
     const P = x && R.MOVEMENT_POTION_LOOKUP[x.potionId], y = x && x.yardsRemaining;
@@ -211,6 +228,38 @@ export function materialStock(p, ctx, items) {
 // that one activity: T3 Swift, T6 Fleet, T9 Haste, so the pool is that item alone).
 /** The pool of finished movement potion `id`: 'potion:<id>'. */
 export const potionPool = id => 'potion:' + id;
+// What is left of a potion in an activePotions queue: attacksRemaining (combat, seen in the export), yardsRemaining
+// (movement), or the first other '…Remaining' number (spirit and discovery queues: their field is not in the export).
+export const POTION_QUEUE_NOTE = 'unknown: the field a spirit / discovery potion queue keeps its charges in (none in the export yet); read as any "…Remaining" number';
+function queueLeft(x) {
+  if (x.attacksRemaining > 0) return x.attacksRemaining;
+  if (x.yardsRemaining > 0) return x.yardsRemaining;
+  for (const k of Object.keys(x)) if (/Remaining$/.test(k) && x[k] > 0) return x[k];
+  return 0;
+}
+/**
+ * The pool potion `id` is held in: a spirit potion (made directly by the Brew activity of its id) its Brew tier's
+ * product pool, madePool('brew', tier), when ctx.ad has that activity; every other potion 'potion:<id>'.
+ */
+export function potionPoolOf(id, ctx) {
+  if (potionKind(id) === 'spirit') {
+    const a = ((ctx && ctx.ad && ctx.ad.brew && ctx.ad.brew.activities) || []).find(x => x.id === id);
+    if (a) return madePool('brew', a.tier || 0);
+  }
+  return potionPool(id);
+}
+/**
+ * The pool of every activity's output of a paired skill, { itemId: pool } (from ctx.ad: an activity's id is the item
+ * it makes): a gathering output its raw pool, a processing output its product pool. The pools a potion finish draws on.
+ */
+export function activityPoolsOf(ctx) {
+  const out = {}, ad = (ctx && ctx.ad) || {};
+  for (const skill of Object.keys(ad).sort()) {
+    const P = PROCESS_PAIRS[skill] ? s => madePool(skill, s) : GATHER_PAIRS[skill] ? s => rawPool(skill, s) : null;
+    if (P) for (const a of ad[skill].activities || []) if (a && a.id && !out[a.id]) out[a.id] = P(a.tier || 0);
+  }
+  return out;
+}
 /** The pool of a fight material (Jar of Sweat, a gem): 'item:<itemId>'. */
 export const itemPool = id => 'item:' + id;
 export const JAR_POOL = itemPool('jar_of_sweat');
@@ -393,7 +442,7 @@ function tierWalk(skill, b, walk, scrap, notes) {
   if (kind === 'loot') notes.push(WALK_NOTES.loot);
   if (kind === 'gather' || kind === 'process') notes.push(WALK_NOTES.lucky, WALK_NOTES.sameNode);
   if (kind === 'process') notes.push(WALK_NOTES.save);
-  return { n: wn.travel + wn.bank, l: wl.travel + wl.bank, tripsN: wn.trips, tripsL: wl.trips };
+  return { n: wn.travel + wn.bank, l: wl.travel + wl.bank, tripsN: wn.trips, tripsL: wl.trips, travel: wn.travel };
 }
 
 // The Scrap variant of a real-input processing tier track t (Task 7i): skilling.taskRates with no input scales every
@@ -473,7 +522,9 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
     // src.walk: map units walked per hour and the share of the time spent walking (movement potions read it); the
     // walk pays Vigor XP (walking.walkVigorXp), added after the Scrap divisor (scrapTrack divides the skill's XP only)
     const px = ((1 - c) * w.n + c * w.l) * perH;
-    src.walk = { pxPerHour: px, share: walkSec * perH / 3600, tripsPerTask: (1 - c) * w.tripsN + c * w.tripsL };
+    // travelPx: the walk to the task (the same for a normal and a lucky one; simulate.js withTravel replaces it with the
+    // walk from the queue's previous task), v: the speed it was costed at
+    src.walk = { pxPerHour: px, share: walkSec * perH / 3600, tripsPerTask: (1 - c) * w.tripsN + c * w.tripsL, travelPx: w.travel, v: walk.v };
     if (px > 0) xp.vigor = (xp.vigor || 0) + walkVigorXp(px);
   }
   if (qty && stampable) src.stamp = tierTrack(skill, ctx, [], b, 1, walk, scrap, false);
@@ -540,7 +591,7 @@ function fightTrackOf(f, taskId, c, m, stampable = true) {
   for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1);
   const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
   return known(xp, luckXp, 0, {
-    kind: 'fight', taskId, killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
+    kind: 'fight', taskId, killsPerHour: f.killsPerHour, score: f.score, rollsPerKill: 1 + 2 * (f.corrupt || 0),
     slayTasksPerHour: f.killsPerHour / TASK_QTY.slay, // a lucky slay task takes the same kills
     taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
     // the Lucky Stamp on a slay task ("2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both"): the
@@ -576,6 +627,163 @@ export function fightMaterialSources(m, id) {
     if (e.isSlay === false) continue;
     if ((e.lootTable || []).some(x => x.itemId === id && x.weight > 0) || (e.rareDrops || []).some(d => d.itemId === id && d.oneInChance > 0)) out.push(e.taskId);
   }
+  return out;
+}
+
+// Potions in fights. The plain fight tracks fight with no potion (NO_POTIONS: whether the player drinks is the plan's
+// choice, not the export's activePotions or combatPotionUse toggle, which the planner sets). Each family's two tracks
+// get potion variants 'combat:<fam>:<toggle>:pot:<sig>': the best safe fight of the family with those potions in
+// effect (combat.js opts.potions; it may be another monster than the plain track's, as a defensive potion can make one
+// safe), drawing on the potions' pools at
+//  - a combat potion (the family's style queue, or defensive): your attacks per hour (attacksPerKill × kills per
+//    hour) ÷ potionDuration(id, Alms) potions per hour (POTION_ATTACK_NOTE);
+//  - a spirit potion: spiritChargesPerKill × kills per hour ÷ potionDuration(id, Alms).
+// A potion is either banked (its pool, potionPoolOf) or finished as it goes (instant: Steven) from its recipe's
+// ingredients' pools (FINISHING_RECIPES: (Unf) potion + raw + processed item), paying the finish's XP. The split's LP
+// weighs every variant against the plain track and the potions' other uses. The options per queue (FIGHT_POTION_CHOICE_NOTE):
+// the highest-tier potion with stock, and the highest tier Brew can finish whose ingredients have stock or a track
+// making them; spirit potions: the highest tier with stock or made by a Brew track. Variants: each option alone, and the
+// queues' first options together and their last options together.
+export const NO_POTIONS = Object.freeze({});
+export const FIGHT_POTION_CHOICE_NOTE = 'unmodelled: fights weigh only the highest-tier held and the highest-tier brewable potion per queue, alone or all queues together (not every tier or mix)';
+export const FIGHT_POTION_NOTES = [FIGHT_POTION_CHOICE_NOTE, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE, 'unmodelled: farm detours (fight:<monster>) and dungeons fight with no potion'];
+const FAMILY_QUEUE = { melee: 'melee', range: 'ranged', magic: 'magic' };
+const SPIRIT_IDS = Object.keys(R.SPIRIT_POTION_LOOKUP).sort((a, b) => R.SPIRIT_POTION_LOOKUP[b].tier - R.SPIRIT_POTION_LOOKUP[a].tier);
+/**
+ * The potion options per queue at state st: { queue: [{ potion, brewed, per: { pool: units per potion }, xp: { skill:
+ * XP per potion } }] }. makers: the pools some track makes; brewLevel: the Brew level.
+ */
+export function fightPotionChoices(st, ctx, items, brewLevel, makers) {
+  const stock = st.stock || {}, pools = activityPoolsOf(ctx), book = ctx.recipeBook, out = {};
+  const has = pl => stock[pl] > 0 || makers.has(pl);
+  for (const q of ['melee', 'ranged', 'magic', 'defensive']) {
+    const ids = combatPotionsOf(q).reverse(), L = [];
+    const held = ids.find(id => stock[potionPool(id)] > 0);
+    if (held) L.push({ potion: held, brewed: false, per: { [potionPool(held)]: 1 }, xp: {} });
+    for (const id of ids) {
+      const r = potionRecipes(id, book, null).find(x => x.kind === 'finish' && x.level <= brewLevel);
+      if (!r) continue;
+      const per = {};
+      let ok = true;
+      for (const u of r.uses) {
+        const pl = pools[u.itemId] || (isFightMaterial(items, u.itemId) ? itemPool(u.itemId) : null);
+        if (!pl || !has(pl)) { ok = false; break; }
+        per[pl] = (per[pl] || 0) + u.qty;
+      }
+      if (ok) { L.push({ potion: id, brewed: true, per, xp: r.xp }); break; }
+    }
+    if (L.length) out[q] = L;
+  }
+  for (const id of SPIRIT_IDS) {
+    const pl = potionPoolOf(id, ctx);
+    if (has(pl)) { out.spirit = [{ potion: id, brewed: false, per: { [pl]: 1 }, xp: {} }]; break; }
+  }
+  return out;
+}
+// The potion sets to try for family fam: each option alone, then the queues' first options together and their last
+// together (when two or more queues have one): [{ potions: { queue: id }, sig, opts: { queue: option } }].
+function potionSets(fam, choices) {
+  const qs = [FAMILY_QUEUE[fam], 'defensive', 'spirit'].filter(q => choices[q]), sets = [], seen = new Set();
+  const add = opts => {
+    const potions = {}, parts = [];
+    for (const q of qs) if (opts[q]) { potions[q] = opts[q].potion; parts.push(q + '=' + opts[q].potion + (opts[q].brewed ? '+brew' : '')); }
+    const sig = parts.join(',');
+    if (parts.length && !seen.has(sig)) { seen.add(sig); sets.push({ potions, sig, opts }); }
+  };
+  for (const q of qs) for (const o of choices[q]) add({ [q]: o });
+  if (qs.length > 1) {
+    add(Object.fromEntries(qs.map(q => [q, choices[q][0]])));
+    add(Object.fromEntries(qs.map(q => [q, choices[q][choices[q].length - 1]])));
+  }
+  return sets;
+}
+/**
+ * A fight track with potions: fightTrackOf's, plus the potions' draw on their pools and their finishes' XP per hour;
+ * null when one of the potions is never used (Spirit doesn't run short: the set without it is the same fight).
+ */
+function potionFightTrack(f, taskId, c, m, set, alms) {
+  const t = fightTrackOf(f, taskId, c, m);
+  const uses = {}, xp = { ...t.xp };
+  for (const q in set.opts) {
+    const o = set.opts[q], d = potionDuration(o.potion, alms);
+    const per = q === 'spirit' ? f.spiritChargesPerKill : f.attacksPerKill;
+    const n = per > 0 && isFinite(per) && d > 0 ? per * f.killsPerHour / d : 0;
+    if (!(n > 0)) return null;
+    for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
+    for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
+  }
+  const potions = {};
+  for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
+  return { ...t, xp, src: { ...t.src, uses, potions } };
+}
+/**
+ * The potion variants of the combat tracks: { id: track } for every family and toggle whose plain track is known and
+ * each potion set (potionSets) whose fight beats the plain one (a different monster, or more kills or a higher score
+ * per hour; otherwise the potions only cost). fightsWith(set, fam) → combatFights' { best, bestId } for that family
+ * with those potions in effect.
+ */
+function fightPotionTracks(plain, choices, c, m, alms, fightsWith) {
+  const out = {};
+  for (const fam of FAMILIES) {
+    for (const set of potionSets(fam, choices)) {
+      const { best, bestId } = fightsWith(set, fam);
+      for (const tg of COMBAT_TOGGLES) {
+        const k = fam + ':' + tg, f = best[k], base = plain['combat:' + k];
+        if (!f) continue;
+        if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) continue;
+        const t = potionFightTrack(f, bestId[k], c, m, set, alms);
+        if (t) out['combat:' + k + ':pot:' + set.sig] = t;
+      }
+    }
+  }
+  return out;
+}
+// Potions of Discovery (rules.js DISCOVERY_POTION_LOOKUP): banked ('potion:<id>') or finished as they go from Barding
+// Notes + a Jar of Dirt ('item:barding_notes', 'item:jar_of_dirt': bank stock only, DISCOVERY_INPUT_NOTE).
+export const DISCOVERY_INPUTS = new Set(['barding_notes', 'jar_of_dirt']);
+export const DISCOVERY_INPUT_NOTE = 'unmodelled: Barding Notes and Jars of Dirt for Potions of Discovery come from the bank only (their rates per Bard / Discover action are not measured yet)';
+/**
+ * The Potion of Discovery options at state st: [{ potion, brewed, per: { pool: units per potion }, xp: { skill: XP per
+ * potion } }]: the highest tier held, and the highest tier Brew can finish (FINISHING_RECIPES, level TIER_LEVELS[tier])
+ * whose inputs have stock or a maker.
+ */
+export function discoveryChoices(st, ctx, brewLevel, makers = new Set()) {
+  const stock = st.stock || {}, out = [], has = pl => stock[pl] > 0 || makers.has(pl);
+  const ids = Object.keys(R.DISCOVERY_POTION_LOOKUP).sort((a, b) => R.DISCOVERY_POTION_LOOKUP[b].tier - R.DISCOVERY_POTION_LOOKUP[a].tier);
+  const held = ids.find(id => stock[potionPool(id)] > 0);
+  if (held) out.push({ potion: held, brewed: false, per: { [potionPool(held)]: 1 }, xp: {} });
+  for (const id of ids) {
+    const r = potionRecipes(id, ctx && ctx.recipeBook, null).find(x => x.kind === 'finish' && x.level <= brewLevel);
+    if (!r) continue;
+    const per = {};
+    if (!r.uses.every(u => { const pl = itemPool(u.itemId); per[pl] = (per[pl] || 0) + u.qty; return has(pl); })) continue;
+    out.push({ potion: id, brewed: true, per, xp: r.xp });
+    break;
+  }
+  return out;
+}
+/**
+ * A task track's variant on Potion of Discovery option `o` (discoveryChoices): every task it completes drinks a charge
+ * (tasks per hour ÷ potionDuration(potion, Alms) potions per hour) and gets DISCOVERY_TASK_BONUS more of the per-task
+ * rewards (src.discovery: the queue's reroll credits, taskQueue.js; the task automater and telescope rolls, drops.js).
+ * null for a track that completes no tasks, or one already on a potion.
+ */
+export function discoveryTrack(t, o, alms) {
+  const src = t && t.known && t.src;
+  if (!src || src.discovery || src.stampOf) return null;
+  const tasks = src.kind === 'skill' ? src.tasksPerHour : src.kind === 'fight' ? src.slayTasksPerHour : 0, d = potionDuration(o.potion, alms);
+  if (!(tasks > 0) || !(d > 0)) return null;
+  const n = tasks / d, uses = { ...(src.uses || {}) }, xp = { ...t.xp };
+  for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
+  for (const k in o.xp) xp[k] = (xp[k] || 0) + o.xp[k] * n;
+  return { ...t, xp, src: { ...src, uses, discovery: { potion: o.potion, brewed: o.brewed, bonus: R.DISCOVERY_TASK_BONUS } } };
+}
+/** The id of track id's variant on a Potion of Discovery: '<id>:disc:<potion>' (':brew' when finished as it goes). */
+export const discoveryId = (id, o) => id + ':disc:' + o.potion + (o.brewed ? ':brew' : '');
+/** The pools tracks make (src.makes > 0). */
+export function makersOf(tracks) {
+  const out = new Set();
+  for (const id in tracks) { const t = tracks[id]; if (t.known && t.src && t.src.makes) for (const pl in t.src.makes) if (t.src.makes[pl] > 0) out.add(pl); }
   return out;
 }
 
@@ -652,10 +860,10 @@ function raidModelWith(m, fightOf, fight) {
   return createRaidModel({ raids: { raids: m.raids.list }, combat, mobTypes: m.mobTypes || {} });
 }
 // Fresh fight options (combat.fightOptions, weight 1) of player p, memoised per monster.
-function freshOptions(m, p) {
+function freshOptions(m, p, potions = NO_POTIONS) {
   const memo = new Map();
   return id => {
-    if (!memo.has(id)) memo.set(id, m.combat.fightOptions(p, id, () => 1));
+    if (!memo.has(id)) memo.set(id, m.combat.fightOptions(p, id, () => 1, potions));
     return memo.get(id);
   };
 }
@@ -797,7 +1005,7 @@ function stateParts(st, p, m, ids) {
   let fcapes = '', fown = String(shared), respawn = 0;
   for (const s of FIGHT_OWNERS) { fcapes += cape[s] === undefined ? '-' : cape[s]; fown += '.' + (per[s] === undefined ? '' : per[s]); }
   for (const l of RESPAWN_REDUCTION_ALMS) if (alms >= l) respawn++;
-  const common = '|' + lv.vigor + ',' + lv.dodge + ',' + lv.defend + ',' + lv.life + '|' + respawn + '|' + perk + '|' + fcapes + '|' + fown;
+  const common = '|' + lv.vigor + ',' + lv.spirit + ',' + lv.dodge + ',' + lv.defend + ',' + lv.life + '|' + respawn + '|' + perk + '|' + fcapes + '|' + fown;
   const fam = {};
   for (const F of FAMILIES) fam[F] = lv[FAMILY_SKILLS[F].accuracy] + ',' + lv[FAMILY_SKILLS[F].strength] + common;
   return { lv, cape, shared, per, log: st.logCount + '/' + st.logTotal, perk, fam };
@@ -986,20 +1194,23 @@ function loadoutPlan(m, p) {
 
 // The fights at one state, for the cached tracks (Task S1). A loadout's fights are combat.fightSetup's: everything a
 // fight reads from the player but the collector share is worked out once per fight key of its style family (stateParts'
-// `fam`: its two skills' levels, Vigor, Dodge, Defend, Life, the respawn tier, the XP perk tiers, and the capes and
+// `fam`: its two skills' levels, Vigor, Spirit (max Spirit), Dodge, Defend, Life, the respawn tier, the XP perk tiers, and the capes and
 // owned keys fights read), so a Magic level leaves the Melee setups alone and a log entry leaves them all; the collector
 // share enters at the end (setup.options), and that part is redone when the log count moves. Only the loadouts no
 // other beats everywhere are fought (loadoutPlan); firstTied puts back the one case where a loadout left out is the
 // pick. Returns { optsOf(taskId): the kept loadouts' options in fightOptions order, firstTied(taskId, f, eq): f or the
 // option that comes before it in fightOptions order among those of the loadouts left out for which eq holds (eq: "ties
 // with the pick"), fightOf(pl, taskId): combat.bestFight(p, id, () => 1) }.
-function fightBoard(m, p, st, get, parts, player) {
+function fightBoard(m, p, st, get, parts, player, pot = null) {
   const C = m.combat, plan = loadoutPlan(m, p);
+  // pot (a potion variant, fightPotionTracks): { potions, sig, fam }: the potions in effect and only the loadouts of
+  // style family `fam`; without it every kept loadout fights with no potion
+  const potions = pot ? pot.potions : NO_POTIONS, psig = pot ? '|p:' + pot.sig : '';
   const total = st.logTotal, count = st.logCount || 0;
   const share = total > 0 ? count / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count / total)) : 0; // combat.js fight; skilling.collector
   const kf = C.getKillFactor ? C.getKillFactor() : 1;
   const famOf = new Map();
-  const setup = i => get('fset|' + i + '|' + (famOf.get(i) || famKeyOf(i)), () => C.fightSetup(player(), plan.ids[i]));
+  const setup = i => get('fset|' + i + '|' + (famOf.get(i) || famKeyOf(i)) + psig, () => C.fightSetup(player(), plan.ids[i], potions));
   // a loadout's family is its style's (fixed for the loadout): read off a setup under the three keys together
   const famKeyOf = i => {
     const st0 = get('fstyle|' + i, () => C.loadoutProfile(p, plan.ids[i]).style);
@@ -1007,17 +1218,19 @@ function fightBoard(m, p, st, get, parts, player) {
     famOf.set(i, k);
     return k;
   };
-  const memo = get('fmemo', () => new Map()); // per monster: the options at the last (setups, shares, kill factor) asked for
-  const sig = plan.keep.map(i => famOf.get(i) || famKeyOf(i)).join('/') + '|' + share + '|' + xpShare + '|' + kf;
+  const memo = get('fmemo' + psig, () => new Map()); // per monster: the options at the last (setups, shares, kill factor) asked for
+  const famIs = i => !pot || FAMILY[(STYLE_MAP[get('fstyle|' + i, () => C.loadoutProfile(p, plan.ids[i]).style)] || {}).acc] === pot.fam;
+  const keep = pot ? plan.keep.filter(famIs) : plan.keep;
+  const sig = keep.map(i => famOf.get(i) || famKeyOf(i)).join('/') + '|' + share + '|' + xpShare + '|' + kf + psig;
   const optsOf = id => {
     let e = memo.get(id);
     if (!e || e.sig !== sig) {
       let out = [];
-      for (const i of plan.keep) { const o = setup(i).options(id, share, xpShare); for (let q = 0; q < o.length; q++) out.push(o[q]); }
+      for (const i of keep) { const o = setup(i).options(id, share, xpShare); for (let q = 0; q < o.length; q++) out.push(o[q]); }
       // numbers that are not finite (broken game data) follow no order: fight every loadout then, as fightOptions does
       if (plan.keep.length < plan.ids.length && out.some(o => !Number.isFinite(o.score) || !Number.isFinite(o.killsPerHour))) {
         out = [];
-        for (let i = 0; i < plan.ids.length; i++) for (const o of setup(i).options(id, share, xpShare)) out.push(o);
+        for (let i = 0; i < plan.ids.length; i++) if (famIs(i)) for (const o of setup(i).options(id, share, xpShare)) out.push(o);
       }
       memo.set(id, e = { sig, out, best: undefined });
     }
@@ -1110,7 +1323,13 @@ export function trackRates(st, p, m, ctx = {}, opts) {
   if (opts && opts.nocache) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
     const optsOf = freshOptions(m, player()), slay = (player().skills.slay && player().skills.slay.level) || 1;
-    Object.assign(tracks, combatTracks(luckChanceFor(player(), 0, true, 'slay', m.items), combatFights(m, slay, optsOf), m), delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
+    const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m);
+    Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
+    const choices = fightPotionChoices(st, ctx, m.items, (player().skills.brew && player().skills.brew.level) || 1, makersOf(tracks));
+    const famOpts = (set, fam) => { const o = freshOptions(m, player(), set.potions); return id => o(id).filter(f => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam); };
+    const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)));
+    Object.assign(tracks, pots);
+    if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
     if (fortressModelled(m, ctx)) for (const v of potionTracksAt(st, ctx, (player().skills.brew && player().skills.brew.level) || 1)) tracks[v.id] = fortifyPotionTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify'), v.potion, v.brew, v.unfPool);
   } else {
@@ -1150,7 +1369,17 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const slay = lv.slay || 1;
     let gate = 0;
     for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-    Object.assign(tracks, slot('combat', gate + '|' + luckOf() + '|' + board.sig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m)));
+    const plain = slot('combat', gate + '|' + luckOf() + '|' + board.sig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m));
+    Object.assign(tracks, plain);
+    // potion variants (fightPotionTracks): keyed on the plain key, the potion choices and Potion Efficiency
+    const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
+    const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
+    const pots = slot('combat|pot', gate + '|' + luckOf() + '|' + board.sig + '|' + csig + '|' + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
+      const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
+      return combatFights(m, slay, b.optsOf, b.firstTied);
+    }));
+    Object.assign(tracks, pots);
+    if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
     // The dungeons: the raid model takes its fights from the board and reads only the Slay and Delve levels and the
     // loadout ids from the player it is given (raids.js run), so that player is the base one with those two levels;
     // its last resort, combat.fight on a monster with no safe fight, gets the state's real player.
@@ -1158,7 +1387,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       const rr = raidRespawnReduction(st, lv.alms || 1);
       Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + rr + '|' + board.sig, () => {
         const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
-        return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => m.combat.fight(player(), id, o)));
+        return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => m.combat.fight(player(), id, { ...o, potions: NO_POTIONS })));
       }));
     }
     if (fortressModelled(m, ctx)) {

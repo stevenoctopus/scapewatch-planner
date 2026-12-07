@@ -15,6 +15,8 @@ import { fightGrid, skillGrid, walkAccount, walk, ratesHash, WALK_STEPS, runCase
 // Task S1 (Ruling AQ): the speed pass must not move any result beyond round-off. test/speed-golden.json holds what the
 // parent commit (663cc9a) gives (scripts/gen-speed-golden.mjs, test/speed-oracle-lib.js); the code under test must
 // give the same: fights and rates bit for bit, whole runs to 1e-9 relative.
+// Runs and rates regenerated for fight potions (the plain fight tracks no longer drink the export's active potions
+// for free: a change meant to move results, +0.4% to +0.7% on the runs' last event), with this file's run options.
 const golden = JSON.parse(readFileSync(new URL('./speed-golden.json', import.meta.url)));
 const M = { createModel, createCombatModel, createSkillingModel, initState, toPlayer, levelFor, trackRates, fightTracks, simulate };
 

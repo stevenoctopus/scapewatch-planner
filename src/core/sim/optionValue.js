@@ -123,7 +123,13 @@ function sameProgramme(real, call) {
     for (const id of ids) if ((a[id] || 0) !== (b[id] || 0)) return false;
   }
   for (const id of ids) {
-    if (call.tracks[id] !== real.tracks[id]) return false;
+    // the same track: the object, or one built again with the same priced figures (simulate's withPanels builds a
+    // Barter or slay track anew at each plan)
+    const x = real.tracks[id], y = call.tracks[id];
+    if (x !== y) {
+      if (!y || !x.known !== !y.known || (x.luckXp || 0) !== (y.luckXp || 0) || (x.gold || 0) !== (y.gold || 0)) return false;
+      for (const k of new Set([...Object.keys(x.xp || {}), ...Object.keys(y.xp || {})])) if (((x.xp || {})[k] || 0) !== ((y.xp || {})[k] || 0)) return false;
+    }
     const a = (real.logRates || {})[id] || {}, b = (call.logRates || {})[id] || {};
     for (const k in a) if (a[k] !== b[k]) return false;
   }

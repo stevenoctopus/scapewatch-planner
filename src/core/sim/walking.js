@@ -53,6 +53,7 @@ export const WALK_NOTES = Object.freeze({
   sameNode: 'unmodelled: back-to-back tasks at the same node keep the bag; every task is taken to start with an empty bag',
   teleport: 'unmodelled: teleport crystal charges on task walks (none spent)',
   order: 'unmodelled: task order: the walk to a task starts at another task of the same track (until the queue model gives the order)',
+  rollOrder: 'unmodelled: task order: tasks are done in the order the queue rolls them (no reordering by place): the walk is an upper bound on the best order\'s; the previous task is a draw from the last split\'s task mix',
   nodeOdds: 'unmodelled: a task\'s node ∝ 1.25^node lever (client display odds; the server roll is unproven)',
   unknownNode: 'unmodelled: a task whose activity is at no map node walks 0',
 });
@@ -191,7 +192,11 @@ export const walkVigorXp = px => (px > 0 ? px / VIGOR_XP_PER_PIXELS : 0);
 // the server spends on a teleport is not in the client (its animation is ~2.8 s: TELEPORT_IDLE_CYCLES), so the delay
 // is a parameter (TELEPORT_DELAY_NOTE). Which bank T1 picks is not in the client: uniform over every bank is taken.
 export const TELEPORT_THRESHOLD = Object.freeze({ 1: 15000, 2: 12000, 3: 10000 });
-export const TELEPORT_DELAY_NOTE = 'unmodelled: the time a teleport takes on the server (recorded twice: 5.5 and 6.3 s more than the walk from the landing bank)';
+export const TELEPORT_DELAY_NOTE = 'unmodelled: the time a teleport takes on the server: TELEPORT_DELAY_SEC, the mean of the two recorded (5.54 and 6.27 s more than the walk from the landing bank)';
+/** Seconds a teleport takes besides the walk after it: the mean of the two recorded (TELEPORT_DELAY_NOTE). */
+export const TELEPORT_DELAY_SEC = (5.54 + 6.27) / 2;
+/** The charge pool of teleport tier k: 'teleport:t<k>' (charges). */
+export const teleportPool = k => 'teleport:t' + k;
 export const TELEPORT_RANDOM_BANK_NOTE = 'unmodelled: a T1 crystal\'s random bank is taken to be uniform over every bank';
 const bankMeans = new WeakMap();
 function meanFromBanks(m, to) {
@@ -224,7 +229,6 @@ export function expectedTravelTeleport(m, from, to, tier) {
 // (1 − w) + w · v0 / v hours and every per-hour figure is the plain one × k = 1 / ((1 − w) + w · v0 / v). The potion
 // is drawn at (map units walked per hour) / duration from each of its pools (a banked potion, or an (Unf) potion and
 // a Jar of Sweat finished on the spot: Steven, instant).
-const PER_HOUR_SRC = ['successPerHour', 'successActionsPerHour', 'tasksPerHour', 'stepsPerHour'];
 /**
  * The potion variant of a skilling track t (src.walk) at plain speed v0: pot = { potion, brewed, pools, v, duration }
  * (movePotions.potionForRate). → a new track, its src.potionWalk = { potion, brewed }, or null when t doesn't walk.
@@ -233,17 +237,91 @@ export function walkPotionTrack(t, v0, pot) {
   const w = t && t.known && t.src && t.src.walk;
   if (!w || !(w.pxPerHour > 0) || !(v0 > 0) || !(pot && pot.v > 0 && pot.duration > 0)) return null;
   const k = 1 / ((1 - w.share) + w.share * v0 / pot.v);
+  const out = scaleTrack(t, k), src = out.src;
+  const px = w.pxPerHour * k, use = px / pot.duration;
+  src.uses = src.uses ? { ...src.uses } : {};
+  for (const pl of pot.pools) src.uses[pl] = (src.uses[pl] || 0) + use;
+  src.walk = { ...w, pxPerHour: px, share: w.share * (v0 / pot.v) * k, v: pot.v };
+  src.potionWalk = { potion: pot.potion, brewed: !!pot.brewed };
+  return out;
+}
+
+/**
+ * Track t with every per-hour figure × k (the same work, a task taking 1 / k of the time): xp, luckXp, gold, drops'
+ * perHour, and in src every field named '…PerHour' (a number, an array or a { key: number } map), makes and uses, and
+ * src.walk.pxPerHour. Per-task and per-kill figures (taskLuckXp, taskSize, rollsPerKill…) are kept. src.stamp is left
+ * as it is (it has its own time).
+ */
+export function scaleTrack(t, k) {
   const sc = o => { const r = {}; for (const x in o) r[x] = o[x] * k; return r; };
   const src = { ...t.src };
-  for (const f of PER_HOUR_SRC) if (src[f] != null) src[f] = src[f] * k;
-  if (src.scrollsPerHour) src.scrollsPerHour = src.scrollsPerHour.map(x => x * k);
-  if (src.makes) src.makes = sc(src.makes);
-  const px = w.pxPerHour * k, use = px / pot.duration;
-  src.uses = src.uses ? sc(src.uses) : {};
-  for (const pl of pot.pools) src.uses[pl] = (src.uses[pl] || 0) + use;
-  src.walk = { ...w, pxPerHour: px, share: w.share * (v0 / pot.v) * k };
-  src.potionWalk = { potion: pot.potion, brewed: !!pot.brewed };
-  return { ...t, xp: sc(t.xp), luckXp: t.luckXp * k, gold: t.gold * k, drops: (t.drops || []).map(d => ({ ...d, perHour: d.perHour * k })), src };
+  for (const f of Object.keys(src)) {
+    if (!(f.endsWith('PerHour') || f === 'makes' || f === 'uses' || f === 'drain')) continue;
+    const v = src[f];
+    if (typeof v === 'number') src[f] = v * k;
+    else if (Array.isArray(v)) src[f] = v.map(x => x * k);
+    else if (v && typeof v === 'object') src[f] = sc(v);
+  }
+  if (src.walk) src.walk = { ...src.walk, pxPerHour: src.walk.pxPerHour * k };
+  return { ...t, xp: sc(t.xp || {}), luckXp: (t.luckXp || 0) * k, gold: (t.gold || 0) * k, drops: (t.drops || []).map(d => ({ ...d, perHour: d.perHour * k })), src };
 }
+
+/** Tasks per hour of a task track: a skilling track's tasksPerHour, a fight's slayTasksPerHour; else null. */
+export const tasksPerHourOf = t => (t && t.src ? (t.src.kind === 'skill' ? t.src.tasksPerHour : t.src.kind === 'fight' ? t.src.slayTasksPerHour : null) : null);
+
+/**
+ * Track t with the walk to each task `travelPx` map units (in place of src.walk.travelPx; a fight, which rates.js gives
+ * no walk, gets one at speed v): a task's time grows by the difference at the walk's speed, so every per-hour figure is
+ * × k = T / (T + Δ), T the hours of a task now; the walk's Vigor XP is the new walk's; src.stamp (the same tasks, all
+ * lucky) gets the same walk. null when t has no tasks per hour.
+ */
+export function retravelTrack(t, travelPx, v, extraSec = 0) {
+  const tph = tasksPerHourOf(t);
+  if (!(tph > 0) || !(travelPx >= 0)) return null;
+  const w0 = t.src.walk || { pxPerHour: 0, share: 0, tripsPerTask: 0, travelPx: 0, v };
+  if (!(w0.v > 0)) return null;
+  const T = 1 / tph, dT = (travelPx - (w0.travelPx || 0)) / w0.v / 3600 + (extraSec - (w0.extraSec || 0)) / 3600, k = T / (T + dT);
+  const out = scaleTrack(t, k), src = out.src;
+  const pxTask = w0.pxPerHour / tph - (w0.travelPx || 0) + travelPx, px = pxTask * tph * k;
+  out.xp = { ...out.xp };
+  const vig = (out.xp.vigor || 0) - walkVigorXp(w0.pxPerHour) * k + walkVigorXp(px);
+  if (Math.abs(vig) > 1e-12) out.xp.vigor = vig; else delete out.xp.vigor;
+  src.walk = { ...w0, pxPerHour: px, share: (pxTask / w0.v / 3600) / (T + dT), travelPx, extraSec };
+  if (t.src.stamp) { const s2 = retravelTrack(t.src.stamp, travelPx, v, extraSec); if (s2) src.stamp = s2; }
+  return out;
+}
+
+/**
+ * The previous task's node distribution when tasks are done in the order the queue rolled them (no reordering): the
+ * split's tasks mixed by how many of each it does. shares { id: hours share }, tracks { id: track }, nodesOf(track) →
+ * [{ id, p, bankPx }] → [{ id, p, bankPx }] (summed per node), or [] with no task.
+ */
+export function taskMixNodes(shares, tracks, nodesOf) {
+  const acc = new Map();
+  let z = 0;
+  for (const id of Object.keys(shares || {}).sort()) {
+    const s = shares[id], t = tracks[id], n = s > 0 && t && t.known ? s * (tasksPerHourOf(t) || 0) : 0;
+    if (!(n > 0)) continue;
+    const ns = nodesOf(t);
+    if (!ns || !ns.length) continue;
+    for (const x of ns) { const e = acc.get(x.id); if (e) e.p += n * x.p; else acc.set(x.id, { id: x.id, p: n * x.p, bankPx: x.bankPx }); }
+    z += n;
+  }
+  if (!(z > 0)) return [];
+  const out = [...acc.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const x of out) x.p /= z;
+  return out;
+}
+
+/** Mean walk from a node drawn from `from` to each node id: a function id → map units (memoised per call). */
+export function meanFrom(m, from) {
+  const memo = new Map();
+  return id => {
+    let v = memo.get(id);
+    if (v === undefined) { v = 0; for (const a of from) if (a.id !== id) v += a.p * m.dist(a.id, id); memo.set(id, v); }
+    return v;
+  };
+}
+
 /** The id of track id's variant on a movement potion: '<id>:walk:<potion>' (':brew' when finished on the spot). */
 export const walkPotionId = (id, pot) => id + ':walk:' + pot.potion + (pot.brewed ? ':brew' : '');
