@@ -298,7 +298,8 @@
 // blocks too).
 
 import { initState, toPlayer, totalLevel } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools } from './rates.js';
+import { panelCatalog, panelOffers, panelSellValue, panelOpen, poolAccess, BARTER, UNIFORM_NOTE, EQUIP_VALUE_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
@@ -844,6 +845,44 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the gold split (syncGold's note): gold donated per hour (null: all earned), the gold donated under the split now,
   // whether the gold held moves with the pool, and the gold kept back at the start for the gem scraps
   let donateRate = null, donGold = 0, goldPooled = false, reserveGold = 0;
+  // Barter panels per hour and what they pay (panelValue), the item each single-item resource pool holds
+  let panelRate = null;
+  const panelTot = { panels: 0, xp: 0, gold: 0 }; // what the panels paid over the run (result.barterPanels)
+  const panelCat = m.items ? panelCatalog(m.items, ctx.recipeBook || null) : null;
+  const panelItemOf = {};
+  if (panelCat) {
+    const per = {};
+    for (const c in panelCat) for (const e of panelCat[c]) for (const pl in stallPools(m.items, { [e.id]: 1 })) (per[pl] || (per[pl] = [])).push(e.id);
+    for (const pl in per) if (per[pl].length === 1) panelItemOf[pl] = per[pl][0];
+  }
+  // A panel sells only items the plan can spare: a single-item resource pool (stallPools) that no candidate track and
+  // no missing craft draws on, less the 1 a sell keeps; its sales draw the pool down (a stock event replans).
+  // Per hour: { xp, gold, pools: { pool: units }, panels } under the split `shares`, or null.
+  function panelValue(shares, tracks) {
+    const sk = st.skills.barter;
+    if (!panelCat || !sk || !panelOpen(sk.level)) return null;
+    let tasks = 0;
+    for (const id in shares) { const t = tracks[id]; if (shares[id] > 0 && t && t.known && t.src && t.src.skill === 'barter' && t.src.tasksPerHour > 0) tasks += shares[id] * t.src.tasksPerHour; }
+    const panels = tasks * BARTER.CREDIT_PER_BARTER_TASK / BARTER.REROLL_COST;
+    if (!(panels > 0)) return null;
+    const needed = new Set();
+    for (const id in tracks) { const t = tracks[id]; if (t && t.src && t.src.uses) for (const pl in t.src.uses) needed.add(pl); }
+    for (const c of crafts) if (!got.has(c.key)) for (const w of c.ways) for (const pl in w.pools) needed.add(pl);
+    const spare = {}, poolOf = {};
+    for (const pl in panelItemOf) {
+      if (needed.has(pl)) continue;
+      const u = Math.floor(st.stock[pl] || 0) - 1;
+      if (u > 0) { spare[panelItemOf[pl]] = u; poolOf[panelItemOf[pl]] = pl; }
+    }
+    const lv = {};
+    for (const k in st.skills) lv[k] = st.skills[k].level;
+    const v = panelSellValue({ L: sk.level, offers: panelOffers(panelCat, poolAccess(lv)), spare });
+    info(UNIFORM_NOTE); info(BARTER_NOTES.panelNotes); info(BARTER_NOTES.panelSplit);
+    if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
+    const pools = {};
+    for (const id in v.sold) if (poolOf[id] && v.sold[id] > 0) pools[poolOf[id]] = panels * v.sold[id];
+    return { panels, xp: panels * v.xp, gold: panels * v.gold, pools, pFinish: v.pFinish };
+  }
   // material units per hour under the split, net (made − used) and used, by pool (Task 7i)
   let matRate = {}, matUse = {};
   // the pools any split of the run drew on (a real-input track with time): the result's poolsUsed (simApp's restart
@@ -1799,6 +1838,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
+    // Barter panels (barter.js, odds by UNIFORM_NOTE): each Barter task pays 2 reroll credits, 10 roll a panel; each
+    // panel sells spare bank items on its sell rows (panelSellValue) for gold and pays its XP when its charges run out
+    panelRate = null;
+    const pv = panelValue(shares, active);
+    if (pv) {
+      panelRate = pv;
+      if (pv.xp > 0 && !capped.has('barter')) xpRate.barter = (xpRate.barter || 0) + pv.xp;
+      goldRate += pv.gold;
+      for (const pl in pv.pools) matRate[pl] = (matRate[pl] || 0) - pv.pools[pl];
+    }
     // the gold held (the pool Barter draws on): what the gold-paying tracks earn, less what is donated
     donGold = !donating ? 0 : donateRate === null ? goldRate : donateRate;
     goldPooled = barterGold && (matUse[GOLD_POOL] > 0 || (donating && donateRate !== null));
@@ -1823,7 +1872,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // donated gold is Alms XP, and rolls as any (Ruling X)
     // (the gold still rolls with Alms at the cap, Ruling AT; rollRate: the XP per hour the actions pay, by skill)
     rollRate = {};
-    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: donating && goldRate > 0 && donateRate === null ? 1 + almsBonus : 0, ...(donateRate > 0 ? { almsXp: donateRate * (1 + almsBonus) } : {}), chests: chestRate, xp: rollRate });
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: donating && goldRate > 0 && donateRate === null ? 1 + almsBonus : 0, ...(donateRate > 0 ? { almsXp: donateRate * (1 + almsBonus) } : {}), chests: chestRate, xp: rollRate, ...(panelRate ? { extraXp: { barter: panelRate.xp, alms: donating && donateRate === null ? panelRate.gold * (1 + almsBonus) : 0 } } : {}) });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);
@@ -2427,6 +2476,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // past that (a farm or a train on a fed track, or a split kept to its next event); the split is then re-solved
     // without the stock. A net draw within round-off of 0 (the LP's pool row binding at 0 stock) is not a draw.
     for (const pl in matRate) if (matRate[pl] < -1e-9 * (matUse[pl] || 0) && st.stock[pl] > 0) consider(st.stock[pl] / -matRate[pl], { stock: pl });
+    // a pool the Barter panels sell from is down to the 1 a sell keeps: the panels are priced again (panelValue)
+    if (panelRate) for (const pl in panelRate.pools) { const net = -(matRate[pl] || 0); if (net > 0 && st.stock[pl] > 1) consider((st.stock[pl] - 1) / net, { panel: pl }); }
     // the bank reaching an open craft's materials (Task FA part 2): it is made then (settle)
     for (const c of crafts) {
       const w = openCraft(c);
@@ -2490,6 +2541,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
     if (!donating && !goldPooled) st.gold += goldRate * dt;
+    if (panelRate) { panelTot.panels += panelRate.panels * dt; panelTot.xp += (capped.has('barter') ? 0 : panelRate.xp) * dt; panelTot.gold += panelRate.gold * dt; }
     // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it:
     // stockAfter, which reports a real overdraw)
     for (const pl in matRate) {
@@ -2499,6 +2551,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     if (goldPooled) st.gold = st.stock[GOLD_POOL] || 0;
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
+    if (hit.panel) dirty = true;
     const questDue = !!hit.quest;
     if (hit.questFree) dirty = true;
     // a craft's materials reached: each pool within round-off of its need lands on it
@@ -2687,5 +2740,5 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, bodyErr: 0, tailErr: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0 };
   const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
   const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
-  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), ...(QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {}) };
+  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), ...(panelTot.panels > 0 ? { barterPanels: panelTot } : {}), ...(QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {}) };
 }

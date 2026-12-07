@@ -140,9 +140,18 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
   // a little gold: spent to nothing (a stock event), then Scrap coins
   const c = run(p(200), ctx());
   assert.equal(realUsed(c.sp), true);
-  assert.ok(c.r.gold >= 0 && c.r.gold < 1, 'the gold all but used up (the last stretch needs a little less): ' + c.r.gold);
+  // spent to nothing, then Scrap coins; from Barter 10 the panels sell spare bank items for a little gold
+  assert.ok(c.r.gold >= 0 && c.r.gold < 200, 'the gold used up but for what the panels bring: ' + c.r.gold);
   assert.ok(c.r.finishHours < a.r.finishHours && c.r.finishHours > b.r.finishHours);
   // gold donated (Alms a goal): the gold split (simulate DONATE_COL) prices each coin between Alms and Barter
+  // the panels (from Barter 10): credits from Barter tasks, selling the shrimp and perch the stall bought (no track or
+  // craft uses them), paying panel XP when a panel's charges run out
+  const bp = b.r.barterPanels;
+  assert.ok(bp && bp.panels > 0 && bp.gold > 0 && bp.xp > 0, JSON.stringify(bp));
+  assert.ok(b.r.unknown.some(n => n.includes('equally likely')));
+  // below Barter 10 there are none
+  const d = run(p(big), ctx({ goals: { barter: X(9) } }));
+  assert.equal(d.r.barterPanels, undefined);
 });
 
 test('the gold split: Alms and Barter share the gold earned; never slower than donating it all, never below 0 gold', () => {

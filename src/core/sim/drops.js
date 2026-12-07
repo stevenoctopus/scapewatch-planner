@@ -433,6 +433,8 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
   }
   // opts.almsXp: Alms XP per hour donated under the gold split (simulate.js DONATE_COL), in place of almsPerGold
   if (opts.almsXp > 0 && live('alms')) { xp.alms = (xp.alms || 0) + opts.almsXp; total += opts.almsXp; }
+  // opts.extraXp: { skill: XP per hour } from outside the tracks (simulate.js: Barter panels' XP and donated gold)
+  if (opts.extraXp) for (const k in opts.extraXp) { const v = opts.extraXp[k]; if (v > 0 && live(k)) { xp[k] = (xp[k] || 0) + v; total += v; } }
 
   // chests opened (opts.chests: chests of tier t per hour, the split's production): Discover XP, rolling as any XP
   const chests = opts.chests || null;

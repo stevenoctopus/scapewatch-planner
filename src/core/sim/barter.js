@@ -358,5 +358,7 @@ export const NOTES = Object.freeze({
   panelGear: um('gear bought at the Barter panel: its equipment rows are rolled by the server; the recorded panels give the odds (panelStats), not yet applied to gear upgrades'),
   luckyCredit: um('a lucky Barter task is taken to pay 2 barter reroll credits, as a normal one (the client does not say 2x rewards double them)'),
   charm: um("Trader's Charm (flip one row per panel) changes which trades a panel offers; it has no value while the panel's rows are unmeasured"),
+  panelNotes: um("Trader's Notes and the panel XP talent are taken as 0 for panel XP and sell prices (fewer XP and gold than with them)"),
+  panelSplit: um('Barter panels are run on the split as it is (the LP does not count the credits a Barter task pays toward panels); a panel only sells spare resources (pools no track or missing craft uses), never buys: a policy, so its panels pay at least this'),
   startCredits: um('barter reroll credits held at the start are not spent (they would pay a few panels of XP)'),
 });
