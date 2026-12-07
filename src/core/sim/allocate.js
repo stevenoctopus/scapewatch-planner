@@ -98,7 +98,10 @@
 //
 // Presolve (Task S1): before the solve, a requirement only one track supplies becomes a lower bound on that track's
 // hours, and requirements whose rows are multiples of one another become one row (see presolve below). Both are
-// exact; allocate(…, { noPresolve: true }) (sixth argument, tests) solves the full programme.
+// exact, and the answer is read from the full programme at the vertex found (canonical: it depends only on the
+// vertex's support and tight rows), so it has the bits of the solve without the presolve: pruning tracks, which can
+// turn a two-supplier row into a single-supplier one, still changes nothing. allocate(…, { noPresolve: true }) (sixth
+// argument, tests) solves the full programme.
 //
 // Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
 // so a skill reaching its goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and
@@ -432,9 +435,16 @@ function solveLP(lp, warm, pre) {
   // Primal hours and production: the final basis's shadow prices, read afresh from the scaled rates.
   const h0 = shadowPrices(S, obj, N, m);
   if (!h0) return fail('singular basis (numerical trouble)');
-  const x = canonical(h0, S.A, obj, N, m);
-  // with the presolve's bound hours back on their tracks
-  if (L) for (let i = 0; i < n; i++) x[i] += L[i];
+  let x;
+  if (!pre) x = canonical(h0, S.A, obj, N, m);
+  else {
+    // With the presolve's bound hours back on their tracks this is the full programme's vertex up to round-off; the
+    // canonical read is then made on the full programme (every requirement row, the stock as given), where it depends
+    // only on the vertex's support and tight rows: the same bits as the solve without the presolve.
+    for (let i = 0; i < n; i++) h0[i] += L[i];
+    const F = fullSystem(lp);
+    x = canonical(h0, F.A, F.obj, N, F.m);
+  }
   let finish = 0;
   for (let i = 0; i < n; i++) finish += x[i];
   if (!(finish > 0) || !Number.isFinite(finish)) return fail('no positive finish (numerical trouble)');
@@ -450,6 +460,27 @@ function solveLP(lp, warm, pre) {
     if (b < mReq && members) for (const key of members[b]) hs.add(key); else hs.add(reqs[b].key);
   }
   return { shares, finish, production, basis: S };
+}
+
+// The full programme's scaled rows and objective (as solveLP builds them without a presolve), for the canonical read
+// of a presolved solve.
+let scratchF = new Float64Array(0);
+function fullSystem({ n, a, c, raw, X, reqs, best, from }) {
+  const P = X.pools.length, mReq = reqs.length, m = mReq + P, N = n + a;
+  if (scratchF.length < N * m) scratchF = new Float64Array(2 * N * m);
+  const A = scratchF, obj = new Float64Array(m);
+  for (let k = 0; k < mReq; k++) obj[k] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+  for (let p = 0; p < P; p++) { const need = -X.stock[p]; obj[mReq + p] = need ? need / X.bestS[p] : 0; }
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + from[k]] / best[k];
+    for (let p = 0; p < P; p++) A[i * m + mReq + p] = X.S[i * P + p] / X.bestS[p];
+  }
+  for (let j = 0; j < a; j++) {
+    const r = (n + j) * m;
+    for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + from[k]] / best[k];
+    for (let p = 0; p < P; p++) A[r + mReq + p] = X.U[j * P + p] / X.bestS[p];
+  }
+  return { A, obj, m };
 }
 
 // The dual is unbounded along the ray of entering column e (no row limits it): the primal is infeasible, and the ray's
