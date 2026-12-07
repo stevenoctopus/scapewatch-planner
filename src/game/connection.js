@@ -43,14 +43,19 @@ export function createConnection(win) {
   function handle(type, d) {
     d = d || {};
     // Any reply carrying the talent trees (allocate/refund answers, whatever their type) keeps our copy current.
-    const treesSeen = !!(d.raidTrees && typeof d.raidTrees === 'object');
-    if (treesSeen) state.player.raidTrees = d.raidTrees;
+    // Only a real tree payload (delve and/or fortify) counts; trees present replace ours, the others are kept.
+    const rt = d.raidTrees;
+    const treesSeen = !!(rt && typeof rt === 'object' && (rt.delve || rt.fortify));
+    if (treesSeen) {
+      const cur = state.player.raidTrees || {};
+      state.player.raidTrees = { ...cur, ...(rt.delve ? { delve: rt.delve } : {}), ...(rt.fortify ? { fortify: rt.fortify } : {}) };
+    }
     switch (type) {
       case 'game_init':
         state.currentTask = d.currentTask || null; state.taskQueue = d.taskQueue || null; state.slayTask = d.slayTask || null;
         state.quests = d.quests || { active: {}, completed: [] }; state.scrolls = d.scrolls || {};
         state.clientBuild = d.clientBuild || null; state.initialized = true;
-        for (const k of PLAYER_FIELDS) if (d[k] !== undefined) state.player[k] = d[k];
+        for (const k of PLAYER_FIELDS) if (d[k] !== undefined && k !== 'raidTrees') state.player[k] = d[k];
         break;
       case 'state_update':
         if (d.currentTask !== undefined) state.currentTask = d.currentTask;
@@ -193,6 +198,8 @@ export function createConnection(win) {
 
   return {
     state, samples, send, waitFor, refreshCustomState,
+    /** Tell listeners the state was changed locally (e.g. an optimistic edit). */
+    notify: () => emit('local'),
     onChange: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     /** Every game message (after the planner's own state is updated). fn(type, data) */
     onMessage: fn => { rawListeners.add(fn); return () => rawListeners.delete(fn); },

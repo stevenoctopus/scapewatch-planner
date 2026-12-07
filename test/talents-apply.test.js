@@ -49,12 +49,17 @@ test('after apply(), advise reports nothing left to change', async () => {
   assert.equal(a.delve.allocations.length + a.delve.refunds.length, 0);
 });
 
-test('apply() stops and reports when the game never confirms', async () => {
-  const { t, sent, msgs } = setup({ confirm: false, confirmMs: 20 });
+test('no confirmation: all changes sent, trees updated locally, advise() reports 0 left, status says unconfirmed', async () => {
+  const { t, S, sent, msgs } = setup({ confirm: false, confirmMs: 10 });
+  S.notified = 0;
   const n = await t.apply(m);
-  assert.equal(sent.length, 1, 'stops sending after the first unconfirmed change');
-  assert.equal(n, 0);
-  assert.ok(msgs.some(([s, e]) => e && /confirm|answer/i.test(s)), JSON.stringify(msgs));
+  assert.equal(sent.length, 2, 'keeps sending after an unconfirmed change');
+  assert.equal(n, 2);
+  assert.equal(t.unconfirmed, 2);
+  assert.deepEqual(S.player.raidTrees.delve.allocated, ['a', 'b']);
+  const a = t.advise(m);
+  assert.equal(a.delve.allocations.length + a.delve.refunds.length, 0);
+  assert.ok(msgs.some(([s]) => /2 changes, 2 not confirmed/.test(s)), JSON.stringify(msgs));
 });
 
 test('connection applies raidTrees from any message type', () => {
@@ -66,6 +71,16 @@ test('connection applies raidTrees from any message type', () => {
   conn._handle('talent_allocated', { raidTrees: { delve: { allocated: ['a'] } } });
   assert.deepEqual(conn.state.player.raidTrees.delve.allocated, ['a']);
   assert.ok(changed > before);
+});
+
+test('connection: a message with only fortify keeps the delve tree', () => {
+  const conn = createConnection({ WebSocket: class {}, location: { host: 'x' } });
+  conn._handle('game_init', { raidTrees: { delve: { allocated: ['a'] } } });
+  conn._handle('whatever', { raidTrees: { fortify: { allocated: ['f'] } } });
+  assert.deepEqual(conn.state.player.raidTrees.delve.allocated, ['a']);
+  assert.deepEqual(conn.state.player.raidTrees.fortify.allocated, ['f']);
+  conn._handle('whatever', { raidTrees: { other: 1 } });
+  assert.ok(!conn.state.player.raidTrees.other);
 });
 
 test('talentSig changes with raidTrees, levels and credits', () => {

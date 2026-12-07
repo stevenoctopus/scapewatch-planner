@@ -63,7 +63,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
           if (sg && (sg.moves.length || sg.innerMoves.length)) await step(() => 'Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' activity/node change(s)' : ''), async () => { await levers.apply(m); return 1; });
         }
         if (supplies) await step('Food/potion settings', () => supplies.apply(m));
-        if (talents) await step('Talents', () => talents.apply(m));
+        if (talents) await step(n => 'Talents (' + n + ' changes' + (talents.unconfirmed ? ', ' + talents.unconfirmed + ' not confirmed' : '') + ')', () => talents.apply(m));
         if (slayLane) await step('Task lane / Slay master', () => slayLane.apply(m));
         if (gear) await step('Combat setup', () => gear.apply(m));
         await replan(); // values may have moved with the new levels, loot and gear

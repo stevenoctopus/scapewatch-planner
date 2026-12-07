@@ -72,33 +72,45 @@ export function createTalentApp({ conn, cfg, levers, gear, status }) {
     return out;
   }
 
+  // Sends the planned refunds/allocations. The game's reply type is unknown, so a change that is not confirmed in
+  // raidTrees within talentConfirmMs is applied to our local copy and the run carries on; real trees replace it later.
   async function apply(m) {
     const a = advise(m);
+    api.unconfirmed = 0;
     if (!a) return 0;
-    let n = 0;
-    const ms = cfg.talentConfirmMs || 8000;
+    let n = 0, unconfirmed = 0;
+    const ms = cfg.talentConfirmMs || 3000;
     const has = (t, id) => { const tr = S.player && S.player.raidTrees && S.player.raidTrees[t]; return !!(tr && (tr.allocated || []).includes(id)); };
-    // send, then wait for the game to show the change in raidTrees; false (and a status) if it never does
+    const local = (t, id, want) => {
+      const rt = S.player.raidTrees = S.player.raidTrees || {};
+      const tr = rt[t] = { ...(rt[t] || {}) };
+      const cur = (tr.allocated || []).filter(x => x !== id);
+      tr.allocated = want ? cur.concat(id) : cur;
+      if (conn.notify) conn.notify();
+    };
     const step = async (t, id, type, msg, want) => {
       await pace(); status(msg + ' ' + t + ' talent ' + id + '…');
       conn.send(type, { tree: t, nodeId: id });
-      try { await conn.waitFor(() => has(t, id) === want, ms, 'The game did not confirm the ' + t + ' talent change (' + id + '); stopped applying.'); }
-      catch (e) { status(e.message, true); return false; }
-      n++; return true;
+      try { await conn.waitFor(() => has(t, id) === want, ms, 'timeout'); }
+      catch (e) { unconfirmed++; local(t, id, want); }
+      n++;
     };
     for (const t of ['delve', 'fortify']) {
       const r = a[t];
       if (!r) continue;
       for (const id of r.refunds) {
         if (a.credits - n * 3 < 3 + (cfg.rerollReserve || 0)) break;
-        if (!await step(t, id, 'refund_talent', 'Refunding', false)) { memo.key = null; return n; }
+        await step(t, id, 'refund_talent', 'Refunding', false);
       }
-      for (const id of r.allocations) if (!await step(t, id, 'allocate_talent', 'Allocating', true)) { memo.key = null; return n; }
+      for (const id of r.allocations) await step(t, id, 'allocate_talent', 'Allocating', true);
     }
     memo.key = null;
-    if (n) status('Talents updated (' + n + ' changes).');
+    api.unconfirmed = unconfirmed;
+    if (n) status('Talents updated (' + n + ' changes' + (unconfirmed ? ', ' + unconfirmed + ' not confirmed by the game yet' : '') + ').');
     return n;
   }
 
-  return { advise, apply };
+  const api = { advise, apply, unconfirmed: 0 };
+
+  return api;
 }
