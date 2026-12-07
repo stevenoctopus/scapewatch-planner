@@ -16,6 +16,10 @@ const num = (k, v) => (typeof v === 'number' && !Number.isFinite(v) ? String(v) 
 export const hash = x => createHash('sha256').update(JSON.stringify(x, num)).digest('hex').slice(0, 20);
 const lcg = seed => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x80000000; };
 
+// A fight's attacksPerKill, spiritChargesPerKill and potions (the potions in effect: combat potions' charges, spirit
+// potions) came after the golden: left out of the comparison (every number the parent had is still compared).
+const POTION_FIELDS = new Set(['attacksPerKill', 'spiritChargesPerKill', 'potions']);
+const noPotionFields = x => JSON.parse(JSON.stringify(x, (k, v) => (POTION_FIELDS.has(k) ? undefined : num(k, v))));
 /** combat.fight and fightOptions over a grid: [{ name, hash }], and one fight in full as a readable sample. */
 export function fightGrid(M) {
   const fx = R('./fixture-combat.json');
@@ -64,9 +68,9 @@ export function fightGrid(M) {
     res.push(combat.critSources(p));
     for (const s of ['surge', 'life', 'slay', 'spirit', 'fish', 'delve', 'fortify']) res.push(skilling.xpBonus(p, s));
     if (name === 'owned') sample = combat.fight(p, 'feeble_acid_slime', { loadoutId: 'magic_1', xpToggle: 'accuracy' });
-    out.push({ name, hash: hash(res) });
+    out.push({ name, hash: hash(noPotionFields(res)) });
   }
-  return { grid: out, sample: JSON.parse(JSON.stringify(sample, num)) };
+  return { grid: out, sample: noPotionFields(JSON.parse(JSON.stringify(sample, num))) };
 }
 
 const tool = (unlockSkill, extra = {}) => ({ unlockType: 'tool', unlockSkill, tier: 0, ...extra });
