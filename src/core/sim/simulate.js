@@ -285,6 +285,18 @@
 //  - questAt: { questId: hours }: with the log required, that quest is not started before then (the search times the
 //    quests by value; a quest not named runs as soon as it can). The time it comes free is an event.
 //
+// First split (Task LP; optionValue.js nowPrices): with opts.firstSplit the run stops at its first LP split (after the
+// quest segments due before it; never at a farm, a train or the backstop, which solve no whole-game LP) and returns
+// { ..., firstSplit: { t, finish, prices (allocate.js's duals of that split), shares, lp: { tracks, logRates, aux }
+// (the programme that was solved, as allocate got it: the candidates, their Λ rates, every pool and row, the queue's
+// and the chests' included), stock, rerollCredits, almsPerGold, queue: { typeOf, rowsPerHour, p, q, deadSkill, combat }
+// (the queue's draws; null without ctx.taskQueue), probes?, probeError? } }. opts.firstSplit.tracks(st, p, m, ctx) ->
+// { id: track } (optional) names extra tracks to price: the split's programme is then built once more with them next
+// to the candidates and no tier pruned, by the same code (plan), and recorded instead of solved (probes: the
+// programmes it built, each { tracks, need, logRates, aux }), so each extra track's column is exactly what the split
+// would have been given for it. Nothing is solved twice and the split's result is unchanged. A run with no LP split
+// returns as usual (no firstSplit).
+//
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
 //           unknown: string[], blocking: string[], excluded: string[], steps, gold, stock, poolsUsed }.
 // `steps` counts every event step (the auto-farm's included), bounded by opts.maxSteps (default 20,000). `gold` is the
@@ -300,7 +312,7 @@
 import { initState, toPlayer, totalLevel } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
-import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE } from './taskQueue.js';
+import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote } from './firsts.js';
@@ -364,7 +376,17 @@ const p0Credits = p => (p && typeof p.rerollCredits === 'number' ? p.rerollCredi
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
   // opts.allocate (tests only): stands in for allocate.js's allocate (the presolve's oracle test wraps it)
-  const allocBase = opts.allocate || allocateLP;
+  // opts.firstSplit (Task LP, "First split" above): every programme solved is kept by its result's prices object
+  // (calls), and while probing (probe: a list) nothing is solved: the programme is recorded and the split's own result
+  // is handed back
+  const lpLog = opts.firstSplit ? { calls: new WeakMap(), probe: null, canned: null } : null;
+  const allocLP = opts.allocate || allocateLP;
+  const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
+    if (lpLog.probe) { lpLog.probe.push({ tracks: tr, need, logRates: lr, aux }); return { ...lpLog.canned }; }
+    const r = allocLP(tr, need, warm, lr, aux, o);
+    if (r && r.prices) lpLog.calls.set(r.prices, { tracks: tr, need, logRates: lr, aux, raw: { ...r } });
+    return r;
+  };
   const st = initState(p, m);
   // The task queue (taskQueue.js; Steven, 7 Dec 2026: the queue is the game). With ctx.taskQueue (simContext: the Task
   // Weights levers, the slay master pool) every LP split is one the queue can play: allocate is wrapped in the cutting
@@ -939,6 +961,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const t = spec.typeOf[id];
       if (!(spec.p[t] > 0) && !(spec.q[t] > 0)) { if (use === tr) use = { ...tr }; delete use[id]; delete spec.typeOf[id]; }
     }
+    // probing (opts.firstSplit): the programme is recorded, not solved, so there is no split to cut: the queue's pools
+    // and per-hour rows with no cuts (the cuts are the queue's own rows, which price nothing for an offered task)
+    if (lpLog && lpLog.probe) return allocBase(use, need, warm, lr, mergeAux(aux, queueAux(use, { ...spec, untracked: { skill: 0, combat: 0 }, bound: new Set() }, [])), o);
     const r = allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
     if (r && r.production) {
       const prod = {};
@@ -1500,7 +1525,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // The trip tracks (Task 7h2) are added after this (no skill's tier): with r = 0 a pruned tier has no coefficient in
   // the queue rows, so the argument above holds with them (pruned == unpruned on every track with time, tested).
   function undominated(act, need, lr, spec, mat) {
-    if (opts.noPrune || (spec && spec.r > 0)) return act;
+    if (opts.noPrune || (lpLog && lpLog.probe) || (spec && spec.r > 0)) return act;
     const bySkill = new Map();
     for (const id in act) {
       const t = act[id];
@@ -1655,6 +1680,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let planKey = null, planGoals = -1, planQueue = '';
   // the last LP's programme (its candidates, log rows, chest and material rows), for valuing quest lamps (questLamps)
   let lpEval = null;
+  // the last LP split's result (opts.firstSplit reads its prices), and what that plan read of the split before it
+  let lpRes = null, lpBefore = null;
   // plan(pre): choose the split for the state now (pre: the rates, when the caller has them). plan(null, true) (Task
   // S1 d): the event was a level and nothing else, so the split is kept when the structure it was chosen for stands
   // (the same tracks, goals, queue classification, pools fed); every rate under it is recomputed at the new levels.
@@ -1749,7 +1776,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, why(a, n)); shares = {}; }
       else {
         shares = a.shares;
-        lpFinish = a.finish;
+        lpFinish = a.finish; lpRes = a; lpBefore = { shares: lastShares, prices: lastPrices };
         donateRate = split ? (a.production && a.production[DONATE_COL]) || 0 : null;
         if (!quest) lastPrices = a.poolPrices || null;
         if (a.taskQueue) { lpQueue = a.taskQueue; lpQueue.finish = a.finish; }
@@ -2327,6 +2354,26 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     timeline.push({ t: last, kind: 'thanks', detail });
   }
 
+  // opts.firstSplit ("First split" above): the run's result at its first LP split
+  function firstSplit() {
+    const real = lpLog.calls.get(lpRes.prices) || null;
+    const out = {
+      t: st.t, finish: lpRes.finish, prices: lpRes.prices, shares: lpRes.shares, lp: real && { tracks: real.tracks, logRates: real.logRates, aux: real.aux },
+      probes: null, stock: { ...st.stock }, rerollCredits: st.rerollCredits, almsPerGold: donating ? 1 + almsBonus : 0, queue: null,
+    };
+    if (QC) { const q = queueSpec(tracks); out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat] }; }
+    const extra = real && typeof opts.firstSplit.tracks === 'function' ? opts.firstSplit.tracks(st, p, m, rctx) : null;
+    if (extra) {
+      lpLog.probe = []; lpLog.canned = real.raw;
+      // as the split's own plan found them (the scroll trips' τ reads the last shares, the walk potions the last prices)
+      lastShares = lpBefore.shares; lastPrices = lpBefore.prices;
+      try { if (plan({ ...tracks, ...applyCaps(extra) })) out.probes = lpLog.probe; else out.probeError = blocking[blocking.length - 1] || 'the probe pass did not plan'; }
+      catch (e) { out.probeError = String((e && e.message) || e); }
+      lpLog.probe = null;
+    }
+    return { finishHours: null, partialFinishHours: null, timeline, unknown, blocking, excluded: [], steps, firstSplit: out };
+  }
+
   // --- start: donate the gold you hold when Alms is a goal ---
   // the gold the held gem weapons' scraps cost is kept back (SCRAP_RESERVE_NOTE): later income is donated as it comes
   const scrapReserve = Math.min(st.gold, scraps.reduce((a, x) => a + x.cost, 0));
@@ -2353,6 +2400,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const done = allMet(), left = done ? gateLeft() : null;
     if (done && !left.length && !quest) { finishHours = reached = st.t; break; }
     if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
+    if (lpLog && lpRes && lpRes.finish > 0) return firstSplit();
     if (heldLamps.length && goalDone.size !== heldAt) { heldAt = goalDone.size; pendingLamps.push(...heldLamps.splice(0)); }
     if (pendingLamps.length && lpEval) { heldAt = goalDone.size; questLamps(); if (dirty && !plan(null, false)) break; }
     if (done) {

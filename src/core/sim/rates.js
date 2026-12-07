@@ -297,7 +297,7 @@ function skillBases(m, pp, skill, ctx) {
 // share) at collector share `share`: the cached path keeps the kit while only the log count moves (Task S1).
 // A task's size (gameTaskSize): the game's mean size at total level `total` with the activity's quantity lever (the
 // figures are those of a task of that size; with walking, bank trips depend on it, so it is not a rescale).
-function skillBasesAt(m, k, share, skill, ctx, total = 0) {
+function skillBasesAt(m, k, share, skill, ctx, total = 0, sizeMult = 1) {
   const sd = ctx.ad && ctx.ad[skill];
   if (!sd) return { track: unknown(skill + ': no activity data') };
   const S = m.skilling, L = k.lv;
@@ -319,7 +319,7 @@ function skillBasesAt(m, k, share, skill, ctx, total = 0) {
   const F = firstsLogOf(m);
   const base = (t, a, alt) => {
     const req = a.level || 1;
-    const range = def ? gameTaskRange(skill, a.id, total, w) : null, qty = range ? range.mean : null;
+    const range = def ? gameTaskRange(skill, a.id, total, w) : null, qty = range ? range.mean * sizeMult : null; // sizeMult: taskProbes only
     const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
     const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
     if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return alt ? null : { tier: t, track: unknown(skill + ': no task figures for ' + a.id) };
@@ -1185,4 +1185,69 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     for (const n of notes) if (!u.includes(n)) u.push(n);
   }
   return sizedTracks(tracks, st, p, ctx);
+}
+
+// Probe tracks for pricing one task (Task LP; optionValue.js): the same activity or fight as a track of the split, but
+// one kind of task only, so that a rolled task's own figures can be read off the simulator's rate code:
+//  - every unlocked activity of every skilling skill (all of a tier's activities, as ctx.queueAll lists them) and every
+//    monster the Slay level allows (monsterTrack: its fight with the most kills per hour, as the fight tracks);
+//  - all tasks normal (lucky chance 0) or all lucky (chance 1), not the average: a rolled task is one or the other;
+//  - no walking (walk null): a rolled task's walk is its own node's (optionValue.js costs it with walking.js);
+//  - at the task size of the track (mult 1: the game's mean size; a fight: the default 40 kills) and at twice it (mult
+//    2). A probe's per-hour figures are A + ρ K: A what an hour of its actions gives (the size cancels: skilling.
+//    taskRatesKit's seconds, XP and actions are proportional to the quantity), K what completing one task gives (the
+//    per-task rolls, the reroll credit) and ρ its tasks per hour, ∝ 1 / size. The two sizes separate A and K exactly.
+// Each is tierTrack / scrapTrack / monsterTrack's own track with src.probe = { lucky, mult, size, chance (the lucky
+// chance the split's track of it carries), succ, range } and no stamp twin. Ids: probeId.
+// TIME_PROBE is an hour that does nothing (no XP, no drops, no task): its column is what the split's programme gives
+// every hour whatever it is spent on (the queue's daily-tool caps, the Thank You credits), so a task's walking hours,
+// which the probes leave out, can be given the same.
+export const probeId = (kind, a, b, lucky, mult, scrap) => 'probe:' + kind + ':' + a + ':' + b + ':' + (lucky ? 'l' : 'n') + mult + (scrap ? ':scrap' : '');
+export const PROBE_MULTS = Object.freeze([1, 2]);
+export const TIME_PROBE = 'probe:time';
+export function taskProbes(st, p, m, ctx = {}) {
+  const out = { [TIME_PROBE]: { known: true, hours: 1, xp: {}, luckXp: 0, gold: 0, drops: [], src: { kind: 'time' } } };
+  const pp = toPlayer(st, p, true), total = totalLevel(st, p), share = m.skilling.collector(pp);
+  const all = { ...ctx, queueAll: true };
+  for (const s of Object.keys(st.skills)) {
+    if (NOT_SKILLING.has(s) || !(ctx.ad && ctx.ad[s])) continue;
+    const kit = m.skilling.skillKit(pp, s);
+    const chance = luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, s, m.items);
+    for (const mult of PROBE_MULTS) {
+      const bases = skillBasesAt(m, kit, share, s, all, total, mult);
+      if (bases.track) break;
+      for (const b of bases) {
+        if (b.track || !b.qty) continue;
+        for (const lucky of [0, 1]) {
+          const t = tierTrack(s, ctx, [], b, lucky, null, false, false);
+          t.src.probe = { lucky: !!lucky, mult, size: b.qty, chance, succ: b.succ, range: b.range ? { min: b.range.min, max: b.range.max } : null };
+          // Barter with no measured stall has no real-gold track (skillTracksOf): its Scrap variant only
+          if (!(s === 'barter' && !b.stall)) out[probeId('skill', s, b.a.id, lucky, mult, false)] = t;
+          if (PROCESS_PAIRS[s] || s === 'barter') out[probeId('skill', s, b.a.id, lucky, mult, true)] = scrapTrack(t);
+        }
+      }
+    }
+  }
+  const cache = cacheFor(m, p, ctx.ad);
+  const get = (key, make) => { let v = cache.get(key); if (v === undefined) cache.set(key, v = make()); return v; };
+  let ppc = null;
+  const player = () => ppc || (ppc = toPlayer(st, p, true));
+  const parts = stateParts(st, p, m, idsOf(cache));
+  const board = fightBoard(m, p, st, get, parts, player), chance = slayLuck(m, get, parts, player)();
+  const slay = parts.lv.slay || 1;
+  for (const e of m.encounters || []) {
+    if (!e.taskId || !slayOk(e, slay)) continue;
+    const range = gameTaskRange('slay', e.taskId, total, taskWeightsOf(ctx));
+    for (const lucky of [0, 1]) {
+      const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky);
+      if (!t.known) continue;
+      for (const mult of PROBE_MULTS) {
+        // the per-task figures at `mult` times the default size, as sizedTrack scales them
+        const { stamp, ...src } = t.src;
+        void stamp;
+        out[probeId('fight', 'slay', e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
+      }
+    }
+  }
+  return out;
 }
