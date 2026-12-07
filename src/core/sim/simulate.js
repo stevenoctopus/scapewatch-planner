@@ -296,7 +296,8 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
-import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
+import { craftLog, openWay, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
+import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
@@ -389,10 +390,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   fortressCalNotes(m, ctx).forEach(info);
   // quests (quests.js): run from the game data, so their log sections are priced quest by quest when there is quest data
   const questsPriced = (m.quests || []).length > 0;
-  const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced) : [];
+  // the crafted first-action entries (Task FA part 2, craftLog.js) are priced when the recipe book is known
+  // (ctx.recipeBook: gameScript.recipeBookFrom's); crafts: the ones the account lacks, each { key, ways }
+  const craft = logRequired && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
+  const crafts = craft ? craft.priced.filter(c => !ownedEntry(st, c)).map(c => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
+  const craftKeys = new Set(crafts.map(c => c.key));
+  const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft) : [];
   excluded.forEach(block);
   // the priced log entries the account lacks: each must be owned before the run is done (ruling U)
-  const gate = logRequired ? pricedLogKeys(m, st, fortressPriced) : [];
+  const gate = logRequired ? [...pricedLogKeys(m, st, fortressPriced), ...craftKeys].sort() : [];
   let unreached = []; // the gated entries no known track dropped when everything else was done
   // gold is donated as it is earned (Alms XP = gold × (1 + Alms XP bonus)) when Alms is a goal, or when the log is
   // required (the Alms pets need Alms XP, and donated gold and Thank You claims are Alms's only XP); else it is kept
@@ -584,6 +590,77 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     push(kind, { key, logCount: st.logCount, luckXp });
     dirty = hard = true;
   }
+  // Crafts (Task FA part 2, craftLog.js): a craft is instant and made from the bank, so a missing crafted entry is made
+  // the moment a way of it is open (its gates met) and the bank holds its materials (settle, craftNow); it pays its
+  // XP as a lump (base XP: CRAFT_XP_BONUS_NOTE). The split makes the materials: a production column per open craft
+  // (plan, craftCols), and the stock reaching a craft's materials is an event.
+  const lvOf = s => (st.skills[s] && st.skills[s].level) || 1;
+  const trimOf = s => !!(capes[s] && capes[s].trim);
+  const openCraft = c => (got.has(c.key) ? null : openWay(c, lvOf, trimOf));
+  function craftNow() {
+    let made = false;
+    for (const c of crafts) {
+      const w = openCraft(c);
+      if (!w) continue;
+      let ok = true;
+      for (const pl in w.pools) if (!((st.stock[pl] || 0) >= w.pools[pl])) { ok = false; break; }
+      if (!ok) continue;
+      for (const pl in w.pools) st.stock[pl] -= w.pools[pl];
+      got.add(c.key);
+      st.ownRev++;
+      st.own[c.key] = 1;
+      gearKey(c.key); // a crafted piece is worn from now on (gear.js)
+      logEntry('own', c.key);
+      for (const s in w.xp) gainLump(s, w.xp[s]);
+      info(CRAFT_XP_BONUS_NOTE); info(SAVE_NOTE);
+      if (w.alms) info(BLUEPRINT_NOTE);
+      if (Object.keys(w.xp).some(s => s !== w.skill)) info(FINISH_XP_NOTE);
+      if (rec) { recInstant.add(c.key); tCertain = Math.max(tCertain, st.t); }
+      made = true;
+    }
+    return made;
+  }
+  // The split's craft columns for the open crafts among `left` whose every material pool is held or made by a known
+  // track of `act`: { need: { key: 1 }, covered: [keys], mat(m) → `m` (materialAux's, or null) with the columns and
+  // their pools' rows (the makers' made − used per hour, the stock now) added }, or null when there are none. A column
+  // is one craft: its materials drawn from the pools, its XP, and Λ 1 of its entry (allocate.js aux.cols).
+  function craftCols(act, left) {
+    if (!crafts.length) return null;
+    const want = new Set(left);
+    let cols = null;
+    const need = {}, covered = [], used = new Set();
+    const made = pl => { if (st.stock[pl] > 0) return true; for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.makes && t.src.makes[pl] > 0) return true; } return false; };
+    for (const c of crafts) {
+      if (!want.has(c.key)) continue;
+      const w = openCraft(c);
+      if (!w || !Object.keys(w.pools).every(made)) continue;
+      (cols || (cols = {}))['craft:' + c.key] = { xp: { ...w.xp }, log: { [c.key]: 1 }, uses: { ...w.pools } };
+      need[c.key] = 1;
+      covered.push(c.key);
+      for (const pl in w.pools) used.add(pl);
+    }
+    if (!cols) return null;
+    return {
+      need, covered,
+      mat: mat => {
+        const pools = { ...(mat ? mat.pools : {}) }, stock = { ...(mat ? mat.stock : {}) };
+        for (const pl of used) {
+          if (!pools[pl]) {
+            const row = {};
+            for (const id in act) {
+              const t = act[id];
+              if (!t.known || !t.src) continue;
+              const v = ((t.src.makes && t.src.makes[pl]) || 0) - ((t.src.uses && t.src.uses[pl]) || 0);
+              if (v) row[id] = v;
+            }
+            pools[pl] = row;
+          }
+          stock[pl] = st.stock[pl] > 0 ? st.stock[pl] : 0;
+        }
+        return { pools, stock, cols };
+      },
+    };
+  }
   // levels, capes, Alms Path rewards, max capes, goals; repeats while Luck XP from new entries moves things on
   function settle() {
     for (let again = true; again;) {
@@ -601,6 +678,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (!c.skill && v.xp >= SKILL_CAPE_XP) { c.skill = true; logEntry('cape', s + ':skillCape'); again = true; }
         if (!c.trim && v.xp >= (EXT.has(s) ? TRIM_EXT_XP : TRIM_XP)) { c.trim = true; logEntry('cape', s + ':trimmedCape'); again = true; }
       }
+      if (crafts.length && craftNow()) again = true;
       if (skills.length >= ALL_SKILLS) {
         if (!maxCape.skill && skills.every(s => capes[s].skill)) { maxCape.skill = true; logEntry('cape', 'maxCape'); again = true; }
         if (!maxCape.trim && skills.every(s => capes[s].trim)) { maxCape.trim = true; logEntry('cape', 'trimmedMaxCape'); again = true; }
@@ -990,7 +1068,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let last = null, lastQ = null, prev = null;
     const run = c => {
       const sig = sigOf(c);
-      const a = allocate(cand, need, bases.get(sig), rates, { cols: aux.cols, rows: queueRows(spec, c), ...(mat || {}) });
+      const a = allocate(cand, need, bases.get(sig), rates, { ...(mat || {}), cols: { ...aux.cols, ...(mat && mat.cols) }, rows: queueRows(spec, c) });
       if (a.basis) { if (bases.size > 64) bases.clear(); bases.set(sig, a.basis); }
       return a;
     };
@@ -1061,7 +1139,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         for (const id in spec.scrolls) if (spec.scrolls[id][t] > 0) pools[scrollPool(t)][id] = spec.scrolls[id][t];
         cols[chestCol(t)] = { ...aux.cols[chestCol(t)], uses: { [scrollPool(t)]: 1, [STEPS_POOL]: scrollSteps(t) } };
       }
-      relaxed = allocate(cand, need, bases.get('relaxed'), rates, mat ? { cols, pools: { ...pools, ...mat.pools }, stock: mat.stock } : { cols, pools });
+      relaxed = allocate(cand, need, bases.get('relaxed'), rates, mat ? { cols: { ...cols, ...mat.cols }, pools: { ...pools, ...mat.pools }, stock: mat.stock } : { cols, pools });
       if (relaxed.basis) bases.set('relaxed', relaxed.basis);
       return relaxed;
     };
@@ -1249,6 +1327,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (makes.size) {
       const live = new Set();
       for (const id of draws) if (!out || out[id]) { const pe = poolsOf.get(id); for (let q = 0; q < pe.length; q += 2) if (pe[q + 1] < 0) live.add(pe[q]); }
+      // a pool a craft column draws on (Task FA part 2) is a row too
+      if (mat.cols) for (const j in mat.cols) for (const pl in mat.cols[j].uses || {}) live.add(pl);
       pass(true, live);
     }
     return out || act;
@@ -1366,7 +1446,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // an infeasible requirement is a row no track or column supplies: dropping it leaves every track's nonzero rows,
       // and so the pruning, as they were
       // the material pools the candidates draw on, at the stock now (Task 7i)
-      const mat = materialAux(active);
+      const mat0 = materialAux(active);
+      // the crafts the split makes the materials for (Task FA part 2): their columns, rows and requirements
+      const cr = craftCols(active, left);
+      if (cr) { need.log = { ...(need.log || {}), ...cr.need }; splitKeys = new Set([...splitKeys, ...cr.covered]); }
+      const mat = cr ? cr.mat(mat0) : mat0;
       // the trip tracks (Task 7h2) join after the pruning (they are no skill's tier), when the chests serve something
       const cand0 = undominated(active, need, lr, aux ? spec : null, mat);
       const cand = aux && spec.trips ? withTrips(cand0, spec) : cand0;
@@ -1903,6 +1987,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // past that (a farm or a train on a fed track, or a split kept to its next event); the split is then re-solved
     // without the stock. A net draw within round-off of 0 (the LP's pool row binding at 0 stock) is not a draw.
     for (const pl in matRate) if (matRate[pl] < -1e-9 * (matUse[pl] || 0) && st.stock[pl] > 0) consider(st.stock[pl] / -matRate[pl], { stock: pl });
+    // the bank reaching an open craft's materials (Task FA part 2): it is made then (settle)
+    for (const c of crafts) {
+      const w = openCraft(c);
+      if (!w) continue;
+      let d = 0;
+      for (const pl in w.pools) {
+        const lack = w.pools[pl] - (st.stock[pl] || 0);
+        if (lack <= 0) continue;
+        if (!(matRate[pl] > 0)) { d = Infinity; break; }
+        d = Math.max(d, lack / matRate[pl]);
+      }
+      if (d < Infinity) consider(d, { craft: c.key, pools: w.pools });
+    }
     const dailyEvent = items.stamp || items.seal || items.writ;
     if (dailyEvent) consider(nextDay - st.t, { day: true });
     if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
@@ -1958,6 +2055,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
+    // a craft's materials reached: each pool within round-off of its need lands on it
+    if (hit.craft) for (const pl in hit.pools) { const q = hit.pools[pl]; if (st.stock[pl] < q && st.stock[pl] >= q * (1 - 1e-9)) st.stock[pl] = q; }
     for (const d of drops) {
       if (d.instant) {
         // certain once the track has time (dt is 0 while one is pending): owned now
@@ -2015,7 +2114,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (fk.has(k) && fortressNotes.length) continue;
       // a monster rare whose own fight is unknown (a Slay level too low, no safe fight) says why
       const mon = rareMonster.get(k), ft = mon ? fightTrack(st, p, m, rctx, mon) : null;
-      const n = 'log ' + k + ': no known track drops it' + (ft && !ft.known ? ' (' + ft.missing + ')' : '');
+      const cw = craftKeys.has(k) ? crafts.find(c => c.key === k) : null;
+      const n = cw ? 'log ' + k + ': craft ' + (openCraft(cw) ? 'its materials are never made' : 'needs ' + cw.ways.map(w => w.skill + ' ' + w.level + (w.trimmedCape ? ' and the trimmed cape' : '') + (w.alms ? ' and Alms ' + w.alms : '')).join(' or '))
+        : 'log ' + k + ': no known track drops it' + (ft && !ft.known ? ' (' + ft.missing + ')' : '');
       if (!excluded.includes(n)) excluded.push(n);
       block(n);
     }

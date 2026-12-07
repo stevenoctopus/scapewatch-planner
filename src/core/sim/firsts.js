@@ -109,3 +109,60 @@ export function firstsLog(m, keyOf) {
 
 /** The first-action entry a successful action of `activityId` in `skill` logs, or null. */
 export const firstOf = (L, skill, activityId) => (L.acts[skill] && L.acts[skill][activityId]) || null;
+
+// The Creating section (skilling_create), as the client builds it (Constants.skillingCreateGroups, build bb1d2538):
+// for Smith, Craft and Imbue, tiers 0..10 of each SKILLING_CREATE_KINDS kind (the first EQUIPMENT_RECIPES entry made
+// under that skill, of that item tier, whose id ends in '_<kind>' and has no gem word), the gem upgrades of the
+// SKILLING_CREATE_GEM_KINDS (from tier 11 − their count, one kind per tier: the tier-10 pieces '<gem word>_…_<kind>'),
+// then the Chaos and God rows (SKILLING_CREATE_ENDGAME, when the item and its recipe exist); and the Brew rows
+// (SKILLING_BREW_ROWS: '<family>_potion_t<tier>' and the extras). An item listed twice counts once (skillingEntries).
+export const SKILLING_CREATE_KINDS = Object.freeze({
+  smith: ['helmet', 'platebody', 'platelegs', 'gloves', 'belt', 'shield', 'whetstone', 'dagger', 'axe', 'mace'],
+  craft: ['coif', 'body', 'chaps', 'vambraces', 'belt', 'buckler', 'arrow', 'bow', 'crossbow'],
+  imbue: ['hat', 'robe_top', 'robe_bottom', 'gauntlets', 'sash', 'ward', 'missile', 'staff', 'wand'],
+});
+export const SKILLING_CREATE_GEM_KINDS = Object.freeze({ smith: ['dagger', 'axe', 'mace'], craft: ['bow', 'crossbow'], imbue: ['staff', 'wand'] });
+export const SKILLING_CREATE_GEM_WORDS = Object.freeze(['feeble', 'dire', 'savage', 'fell', 'ancient']);
+export const SKILLING_CREATE_ENDGAME = Object.freeze({
+  smith: { chaos: ['helm_of_the_depths', 'chaos_starfallen_platebody', 'chaos_starfallen_platelegs', 'phantom_gauntlets', 'nomad_wraps', null, 'chaos_whetstone', 'chaos_starfallen_dagger', 'chaos_starfallen_axe', 'chaos_starfallen_mace'],
+    god: ['helm_of_leviathan', 'god_starfallen_platebody', 'god_starfallen_platelegs', 'syndicate_gauntlets', 'strider_wraps', null, 'god_whetstone', 'god_starfallen_dagger', 'god_starfallen_axe', 'god_starfallen_mace'] },
+  craft: { chaos: ['helm_of_the_depths', 'chaos_voidcloth_body', 'chaos_voidcloth_chaps', 'phantom_gauntlets', 'nomad_wraps', null, null, 'chaos_bow', 'chaos_crossbow'],
+    god: ['helm_of_leviathan', 'god_voidcloth_body', 'god_voidcloth_chaps', 'syndicate_gauntlets', 'strider_wraps', null, null, 'god_bow', 'god_crossbow'] },
+  imbue: { chaos: ['helm_of_the_depths', 'chaos_divine_robe_top', 'chaos_divine_robe_bottom', 'phantom_gauntlets', 'nomad_wraps', null, null, 'chaos_divine_staff', 'chaos_divine_wand'],
+    god: ['helm_of_leviathan', 'god_divine_robe_top', 'god_divine_robe_bottom', 'syndicate_gauntlets', 'strider_wraps', null, null, 'god_divine_staff', 'god_divine_wand'] },
+});
+export const SKILLING_BREW_ROWS = Object.freeze([
+  { families: ['skirmish', 'hawk', 'mystic', 'shell'], tiers: [0, 1, 2, 3], extra: ['swift_potion', 'potion_of_discovery_t2'] },
+  { families: ['battle', 'eagle', 'arcane', 'barrier'], tiers: [4, 5, 6, 7], extra: ['fleet_potion', 'potion_of_discovery_t5'] },
+  { families: ['war', 'condor', 'cosmic', 'fortress'], tiers: [8, 9, 10], extra: ['haste_potion', 'potion_of_discovery_t8'] },
+]);
+
+/** The Creating section's item ids, in the client's order (equipment = the recipe book's EQUIPMENT_RECIPES). */
+export function createEntries(items, equipment) {
+  const gem = new RegExp('^(' + SKILLING_CREATE_GEM_WORDS.join('|') + ')_');
+  const find = (skill, tier, kind, word) => {
+    for (const id in equipment) {
+      const r = equipment[id], sk = r.skills || [r.skill];
+      if (!sk.includes(skill)) continue;
+      const it = items[id];
+      if (!it || it.tier !== tier || id.length < kind.length + 1 || id.slice(-(kind.length + 1)) !== '_' + kind) continue;
+      if (word ? id.indexOf(word + '_') === 0 : !gem.test(id)) return id;
+    }
+    return null;
+  };
+  const out = [], seen = new Set();
+  const add = id => { if (id && !seen.has(id)) { seen.add(id); out.push(id); } };
+  for (const skill of ['smith', 'craft', 'imbue']) {
+    const kinds = SKILLING_CREATE_KINDS[skill], gk = SKILLING_CREATE_GEM_KINDS[skill], from = SKILLING_MAX_TIER - gk.length + 1;
+    for (let t = 0; t <= SKILLING_MAX_TIER; t++) {
+      for (const k of kinds) add(find(skill, t, k, null));
+      if (t >= from) for (const w of SKILLING_CREATE_GEM_WORDS) add(find(skill, SKILLING_MAX_TIER, gk[t - from], w));
+    }
+    for (const row of ['chaos', 'god']) for (const id of SKILLING_CREATE_ENDGAME[skill][row]) if (id && items[id] && equipment[id]) add(id);
+  }
+  for (const row of SKILLING_BREW_ROWS) {
+    for (const f of row.families) for (const t of row.tiers) if (items[f + '_potion_t' + t]) add(f + '_potion_t' + t);
+    for (const x of row.extra) if (items[x]) add(x);
+  }
+  return out;
+}

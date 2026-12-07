@@ -11,6 +11,7 @@ import { dropRates, pricedLogKeys, parallelFamilies, unpricedLogSections, UNPRIC
 import { simulate } from '../src/core/sim/simulate.js';
 import { CREATE_TOTAL } from '../src/core/sim/firsts.js';
 import { realAccount, realDataMissing } from './real-account.js';
+import { join } from 'node:path';
 
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
@@ -127,4 +128,79 @@ test('real account: every task first is priced, and its missing ones arrive in a
   for (const s in F.acts) for (const id in F.acts[s]) assert.ok((ctx.ad[s].activities || []).some(a => a.id === id), s + ' ' + id);
   const keys = new Set(pricedLogKeys(m, st));
   for (const s in F.acts) for (const e of Object.values(F.acts[s])) assert.equal(keys.has(e.keys[0]), !(st.own[e.keys[0]] >= 0.5), e.id);
+});
+
+// --- Task FA part 2: crafted entries ---
+import { createEntries } from '../src/core/sim/firsts.js';
+import { craftLog } from '../src/core/sim/craftLog.js';
+import { logKeyOf } from '../src/core/sim/drops.js';
+import { recipeBookFrom } from '../src/core/gameScript.js';
+import { gunzipSync } from 'node:zlib';
+import { existsSync } from 'node:fs';
+import { GAME_DATA_DIR } from './real-account.js';
+
+const C = id => 'log:skilling_create:' + id;
+// Mine and Smith tier 0, copper gear and a gem upgrade, as the game data shapes them
+const sItems = {
+  copper_ore: { type: 'raw', skill: 'mine', tier: 0 }, copper_bar: { type: 'processed', skill: 'smith', tier: 0 },
+  copper_helmet: { type: 'equipment', tier: 0 }, copper_dagger: { type: 'equipment', tier: 0 }, copper_whetstone: { type: 'equipment', tier: 0 },
+  feeble_copper_dagger: { type: 'equipment', tier: 10 }, copper_platebody: { type: 'equipment', tier: 0 },
+};
+const sBook = {
+  equipment: {
+    copper_helmet: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 8 }], xpPerCraft: 16 },
+    copper_platebody: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 4000 }], xpPerCraft: 32 },
+    copper_dagger: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 10 }], xpPerCraft: 20 },
+    copper_whetstone: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 10 }], xpPerCraft: 0 },
+    feeble_copper_dagger: { skill: 'smith', materials: [{ itemId: 'copper_dagger', qty: 1 }, { itemId: 'feeble_gem', qty: 1 }], xpPerCraft: 0 },
+  },
+  finishing: [], whetstoneBp: { copper_whetstone: 1 }, blueprintAlms: [15, 35, 55, 70, 85],
+};
+const sAd = {
+  mine: { type: 'gathering', activities: [{ id: 'copper_ore', tier: 0, level: 1, successXP: 8 }] },
+  smith: { type: 'processing', activities: [{ id: 'copper_bar', tier: 0, level: 1, successXP: 9 }] },
+};
+const sModel = () => createModel({ nodes: [], paths: [], encounters: [], items: sItems, xpTable, activitiesData: sAd });
+
+test('createEntries: the client\'s Creating rows from the recipe book (kinds, gem upgrades at tier 10 only, brew rows)', () => {
+  const ids = createEntries(sItems, sBook.equipment);
+  // copper tier-0 pieces of the kinds (helmet, platebody, whetstone, dagger); the gem dagger is tier 10 and its word is feeble
+  assert.deepEqual(ids, ['copper_helmet', 'copper_platebody', 'copper_whetstone', 'copper_dagger', 'feeble_copper_dagger']);
+});
+
+test('craftLog: a way whose every material is a pool is priced; a gem upgrade is not', () => {
+  const m = sModel(), L = craftLog(m, sBook, { ad: sAd, measured: {} }, logKeyOf);
+  assert.deepEqual(L.priced.map(c => c.id), ['copper_helmet', 'copper_platebody', 'copper_whetstone', 'copper_dagger']);
+  assert.deepEqual(L.priced[0].ways[0], { skill: 'smith', pools: { 'made:smith:t0': 8 }, xp: { smith: 16 }, level: 1, trimmedCape: false, alms: 0, kind: 'equipment' });
+  assert.equal(L.priced[2].ways[0].alms, 15);
+  assert.deepEqual(L.unpriced.map(c => c.id), ['feeble_copper_dagger']);
+});
+
+test('simulate: a craft is made the moment its gates are met and the bank holds its materials, paying its XP', () => {
+  const m = sModel();
+  const recipes = { 'smith:copper_bar': { input: 'copper_ore', output: 'copper_bar' }, 'mine:copper_ore': { output: 'copper_ore' } };
+  const owned = { skilling_create: { copper_platebody: 1, copper_dagger: 1, feeble_copper_dagger: 1 }, skilling_gather: { copper_ore: 1, copper_bar: 1 } };
+  const base = { ...player({ mine: 1, smith: 1, alms: 1 }, owned), bank: [{ itemId: 'copper_bar', qty: 8 }] };
+  const ctx = { ad: sAd, levers: {}, measured: { recipes }, log: true, goals: {}, recipeBook: sBook };
+  const r = simulate(m, base, { detours: [], levers: [] }, ctx);
+  // the helmet at once from the bank (8 bars), with its 16 Smith XP; the whetstone waits for Alms 15
+  const h = r.timeline.find(x => x.kind === 'own' && x.detail.key === C('copper_helmet'));
+  assert.ok(h && h.t === 0, JSON.stringify(h));
+  assert.ok(r.blocking.some(b => b.startsWith('log ' + C('copper_whetstone') + ': craft needs smith 1 and Alms 15')), JSON.stringify(r.blocking));
+  // with no bars, the split makes them: owned when the stock reaches 8 (bars made = smith's successful actions)
+  const r2 = simulate(m, { ...base, bank: [], collections: { ...owned, skilling_create: { ...owned.skilling_create, copper_whetstone: 1 } } }, { detours: [], levers: [] }, ctx);
+  const h2 = r2.timeline.find(x => x.kind === 'own' && x.detail.key === C('copper_helmet'));
+  assert.ok(h2 && h2.t > 0, JSON.stringify(r2.blocking));
+  assert.equal(r2.partialFinishHours, h2.t, JSON.stringify(r2.blocking));
+  assert.ok(Math.abs(r2.stock['made:smith:t0']) < 1e-6, 'the bars made are the 8 used: ' + r2.stock['made:smith:t0']);
+});
+
+const GAME = join(GAME_DATA_DIR, 'game.js.gz');
+test('real game script: the Creating section is the catalog\'s 427 entries, and 362 crafts are priced', { skip: realDataMissing() || (existsSync(GAME) ? false : 'no game.js.gz') }, () => {
+  const { m, ctx } = realAccount();
+  const book = recipeBookFrom(gunzipSync(readFileSync(GAME)).toString('utf8'));
+  assert.equal(createEntries(m.items, book.equipment).length, CREATE_TOTAL);
+  const L = craftLog(m, book, ctx, logKeyOf);
+  assert.equal(L.priced.length + L.unpriced.length, CREATE_TOTAL + 17 + 3);
+  assert.equal(L.priced.length, 362);
 });

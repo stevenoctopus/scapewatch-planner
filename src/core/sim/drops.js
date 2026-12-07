@@ -92,22 +92,26 @@ export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsW
  * from the game data: quests.js) the quests and quest unlocks are priced quest by quest, and simulate names a quest
  * it can't do.
  */
-export function unpricedLogSections(m, st, fortressPriced = false, questsPriced = false) {
+export function unpricedLogSections(m, st, fortressPriced = false, questsPriced = false, craft = null) {
   const out = [];
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
     for (const k of ['fortress', 'chaos', 'quests']) if ((k !== 'fortress' || !fortressPriced) && (k !== 'quests' || !questsPriced)) out.push(UNPRICED[k]);
-    if (firstsUnpricedOpen(m, st)) out.push(UNPRICED.firsts);
+    if (firstsUnpricedOpen(m, st, craft)) out.push(UNPRICED.firsts);
   }
   return out;
 }
 
 /**
- * Whether the first-action entries the model doesn't price (firsts.js: the Creating section, the soups and Chaos/God
- * processed items, the first gold and jars) still hold one you lack: an unpriced one of the game data missing, or
- * fewer Creating entries owned than the section has (CREATE_TOTAL; its entries are built from the client's recipes,
- * which the model doesn't hold, so they are counted).
+ * Whether the first-action entries the model doesn't price still hold one you lack. With the crafted entries priced
+ * (`craft`: craftLog.craftLog's, from the recipe book), those it leaves unpriced and the first gold and jars; without
+ * the book, every crafted one (firsts.js: the Creating section, counted against CREATE_TOTAL since its entries are
+ * built from the recipes; the soups and Chaos/God processed items) and the gold and jars.
  */
-export function firstsUnpricedOpen(m, st) {
+export function firstsUnpricedOpen(m, st, craft = null) {
+  if (craft) {
+    const priced = new Set(craft.priced.map(c => c.id));
+    return craft.unpriced.some(e => !ownedEntry(st, e)) || firstsLogOf(m).unpriced.some(e => !priced.has(e.id) && !ownedEntry(st, e));
+  }
   if (firstsLogOf(m).unpriced.some(e => !ownedEntry(st, e))) return true;
   let made = 0;
   for (const k in st.own) if (k.startsWith('log:skilling_create:') && st.own[k] >= 0.5) made++;
@@ -277,6 +281,7 @@ export function poissonMedian(j) {
 }
 
 /** The own key of a log item: '<bucket>:<id>' for an unlock (endState.BUCKETS), else 'log:<source>:<id>'. */
+export const logKeyOf = (m, id, source) => keyOf(m, id, source);
 const keyOf = (m, id, source) => { const it = m.items && m.items[id], b = it && BUCKETS[it.unlockType]; return b ? b + ':' + id : 'log:' + source + ':' + id; };
 /** The first-action log entries (firsts.firstsLog) with this module's own keys. */
 export const firstsLogOf = m => firstsLog(m, keyOf);
