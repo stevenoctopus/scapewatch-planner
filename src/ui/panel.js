@@ -12,7 +12,9 @@ export function simPlanHtml(plan, st, m) {
   let h = '<div class="sec">Whole-game plan</div>';
   if (!plan) return h + '<div class="help">' + esc(st === 'searching' || st === 'done' ? 'Working out the whole-game plan…' : st) + '</div>';
   const day = d => d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const ago = plan.at ? Math.max(0, (Date.now() - plan.at.getTime()) / 3.6e6) : 0;
   const when = t => (t < 48 ? t.toFixed(1) + ' h' : (t / 24).toFixed(1) + ' d');
+  if (st && st !== 'searching' && st !== 'done') h += '<div class="help">' + esc(st) + '</div>';
   h += '<div class="help">';
   if (plan.finishAt) h += 'Finish: <b>' + esc(day(plan.finishAt)) + '</b> (' + esc(when(plan.finishHours)) + ' of 24/7 play)';
   else {
@@ -24,7 +26,7 @@ export function simPlanHtml(plan, st, m) {
   if (groups.length) h += '<br>What stands in the way:<br>' + groups.map(g => '<span title="' + esc(g.items.join('\n')) + '">• ' + esc(g.text) + '</span>').join('<br>');
   const info = plan.unknown.filter(u => !plan.blocking.includes(u));
   if (info.length) h += '<br><span title="' + esc(info.join('\n')) + '">Left out of the model (hover for the list): ' + info.length + ' item' + (info.length === 1 ? '' : 's') + '</span>';
-  if (plan.next.length) h += '<br>Next steps:<br>' + plan.next.map(e => esc('in ' + when(e.t) + ': ' + describeStep(e, m))).join('<br>');
+  if (plan.next.length) h += '<br>Next steps:<br>' + plan.next.map(e => esc((e.t - ago <= 0 ? 'now' : 'in ' + when(e.t - ago)) + ': ' + describeStep(e, m))).join('<br>');
   return h + '</div>';
 }
 

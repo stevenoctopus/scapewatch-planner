@@ -241,7 +241,10 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
     if (prev && cur) for (let i = prev.done; i < cur.done; i++) stepDone(cur.tier);
     if (cur) scrollSnap[id] = cur; else delete scrollSnap[id];
   }
-  const isDiscover = (type, d) => (type === 'action_result' && d.skill === 'discover')
+  // action_result carries no skill (the client reads only currentHP, spiritPoints, progress, success, itemId): the
+  // skill is the latest action_start's, else the current task's.
+  let actionSkill = null;
+  const isDiscover = (type, d) => (type === 'action_result' && (actionSkill || (S.currentTask && S.currentTask.skill)) === 'discover')
     || (type === 'action' && Array.isArray(d.results) && d.results.some(r => r && r.skill === 'discover'));
 
   // Barter panels: every new panel (a change of its rows' items, sides or prices; a trade only uses charges) with the
@@ -276,6 +279,7 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
       if (S.player && S.player.barterPanel) notePanel(S.player.barterPanel);
       return;
     }
+    if (type === 'action_start' && d.skill) actionSkill = d.skill;
     if (scrollSnap) {
       scrollClock();
       settleSteps();
@@ -292,7 +296,7 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
         for (const id of Object.keys(scrollSnap)) if (!d.scrolls[id]) delete scrollSnap[id];
       }
     }
-    if (type === 'barter_panel_update') notePanel(d.barterPanel || (d.slots ? d : null));
+    if (type === 'barter_panel_update' || type === 'barter_result') notePanel(d.barterPanel || (d.slots ? d : null));
   });
 
   const goldNow = () => {

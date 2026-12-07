@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createSimApp, simContext, groupBlocking, describeStep, trackName, accountSnapshot } from '../src/app/simApp.js';
 import { createAutoMode } from '../src/app/autoMode.js';
 import { simPlanHtml } from '../src/ui/panel.js';
+import { searchPlan } from '../src/core/sim/optimize.js';
 import { leverCost } from '../src/core/points.js';
 import { realisticAccount } from './realistic-account.js';
 
@@ -223,4 +224,55 @@ test('simPlanHtml: finish date, or "Not solvable yet" with the priced finish; bl
   assert.match(part, /still searching/);
   assert.doesNotMatch(part, /Left out of the model/);
   assert.doesNotMatch(part, /Infinity|NaN/);
+});
+
+test('a step that throws stops the search with a warning and a "Search stopped" status the panel shows', async () => {
+  const { app } = setup({ searchOpts: { maxCandidates: 4, seed: 1 } });
+  const realStep = searchPlan.step, realWarn = console.warn;
+  let warned = 0, calls = 0;
+  console.warn = () => { warned++; };
+  searchPlan.step = st => { if (++calls > 1) throw new Error('boom'); return realStep(st); };
+  try {
+    await app.solveNow();
+    await app.idle();
+    assert.ok(warned >= 1);
+    assert.equal(app.status(), 'Search stopped: boom');
+    assert.ok(app.getPlan());
+    assert.match(simPlanHtml(app.getPlan(), app.status()), /Search stopped: boom/);
+  } finally { searchPlan.step = realStep; console.warn = realWarn; app.stop(); }
+});
+
+test('duty cycle: no second step starts once the slice is past sliceMs, and the next slice waits as long as this one worked', async () => {
+  const { app } = setup({ sliceMs: 1, searchOpts: { maxCandidates: 4, seed: 1 } });
+  const realStep = searchPlan.step, realST = globalThis.setTimeout;
+  let steps = 0;
+  const delays = [];
+  searchPlan.step = st => { steps++; const t = Date.now(); while (Date.now() - t < 5); return realStep(st); };
+  globalThis.setTimeout = (f, ms, ...a) => { delays.push(ms); return realST(f, ms, ...a); };
+  try {
+    await app.solveNow();
+    const before = steps;
+    await sleep(60);
+    // each slice ran exactly one step (its 5 ms of work is past the 1 ms slice) and the next slice waited about that long
+    assert.ok(steps > before);
+    assert.ok(delays.some(d => d >= 4), 'a slice waits as long as it worked: ' + delays.join(','));
+  } finally { searchPlan.step = realStep; globalThis.setTimeout = realST; app.stop(); }
+});
+
+test('simPlanHtml: step times count from now (clamped at now); skipped timeline entries are left out of plan.next', async () => {
+  const plan = { tried: 1, unknown: [], blocking: [], at: new Date(Date.now() - 3 * 3.6e6), finishHours: 10, finishAt: new Date(2027, 0, 1),
+    next: [{ t: 2, kind: 'level', detail: { skill: 'vigor', level: 18 } }, { t: 5, kind: 'level', detail: { skill: 'fish', level: 9 } }] };
+  const html = simPlanHtml(plan, 'done');
+  assert.match(html, /now: Vigor reaches level 18/);
+  assert.match(html, /in 2\.0 h: Fish reaches level 9/);
+  const { app } = setup();
+  try {
+    await app.solveNow();
+    assert.ok(app.getPlan().next.every(e => !(e.detail && e.detail.skipped)));
+  } finally { app.stop(); }
+});
+
+test('groupBlocking: only the exact "drops it" phrase becomes plural', () => {
+  const g = groupBlocking(['log a:x: nothing gives it a home', 'log b:y: nothing gives it a home']);
+  assert.equal(g[0].text, '2 log entries: nothing gives it a home');
 });

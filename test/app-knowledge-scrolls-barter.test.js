@@ -18,7 +18,7 @@ function harness({ scrolls = {}, isEquipment } = {}) {
     if (type === 'game_init') conn.state.scrolls = d.scrolls || {};
     if (type === 'scroll_drop' || type === 'scroll_update') conn.state.scrolls[d.scrollId] = d.scrollData;
     if (type === 'scroll_complete') delete conn.state.scrolls[d.scrollId];
-    if (type === 'barter_panel_update') conn.state.player.barterPanel = d.barterPanel || d;
+    if (type === 'barter_panel_update' || type === 'barter_result') conn.state.player.barterPanel = d.barterPanel || d;
     for (const fn of ls) fn(type, d);
   };
   const advance = ms => {
@@ -40,7 +40,8 @@ test('scroll steps: travel completions per held-scroll hour, Discover completion
   h.advance(5000); h.send('state_update', {});
   // a step done by a Discover action (the action result arrives just after the scroll update)
   h.send('scroll_update', { scrollId: 'b', scrollData: scroll(5, 2, 3) });
-  h.advance(200); h.send('action_result', { skill: 'discover', success: true });
+  h.send('action_start', { skill: 'discover' });
+  h.advance(200); h.send('action_result', { success: true });
   h.advance(5000);
   // and one just after a Discover action
   h.send('action', { results: [{ skill: 'discover', success: true }] });
@@ -91,6 +92,28 @@ test('barter panels: each new panel recorded with its equipment rows, Barter lev
   assert.equal(ps[0].slots, 3);
   assert.deepEqual(ps[1].rows, []);
   assert.equal(ps[1].slots, 1);
+});
+
+test('scroll steps: an action_result after a non-Discover action_start is not a Discover action', () => {
+  const h = harness({ scrolls: { a: scroll(3, 0, 2) } });
+  h.send('action_start', { skill: 'discover' });
+  h.advance(100); h.send('action_start', { skill: 'fishing' });
+  h.advance(100); h.send('action_result', { success: true });
+  h.send('scroll_update', { scrollId: 'a', scrollData: scroll(3, 1, 2) });
+  h.advance(5000);
+  assert.deepEqual(h.k.data().scrolls.steps.map(x => x.via), ['travel']);
+});
+
+test('barter panels: a panel carried by barter_result is recorded once, de-duplicated against the last', () => {
+  const h = harness({ isEquipment: () => true });
+  const p = { slots: [{ unlocked: true, itemId: 'bronze_sword', price: 120, xpOnBuy: true }], remainingQty: 9 };
+  h.send('barter_panel_update', { barterPanel: p });
+  h.send('barter_result', { barterPanel: { ...p, remainingQty: 8 } }); // same panel after a trade
+  assert.equal(h.k.barterPanels().length, 1);
+  h.send('barter_result', { slots: [{ unlocked: true, itemId: 'iron_helm', price: 50 }], remainingQty: 1 });
+  assert.equal(h.k.barterPanels().length, 2);
+  h.send('barter_result', { gold: 1 }); // no panel
+  assert.equal(h.k.barterPanels().length, 2);
 });
 
 test('barter panels: with the item data not loaded yet, every row is kept, marked unknown', () => {

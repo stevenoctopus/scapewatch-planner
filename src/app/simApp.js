@@ -113,7 +113,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       partialFinishHours: r.partialFinishHours,
       finishAt: r.finishHours != null && Number.isFinite(r.finishHours) ? new Date(at + r.finishHours * 3600e3) : null,
       partialAt: r.partialFinishHours != null && Number.isFinite(r.partialFinishHours) ? new Date(at + r.partialFinishHours * 3600e3) : null,
-      next: (r.timeline || []).slice(0, 10),
+      next: (r.timeline || []).filter(e => !(e.detail && e.detail.skipped)).slice(0, 10),
       unknown: (r.unknown || []).slice(),
       blocking: (r.blocking || []).slice(),
       excluded: (r.excluded || []).slice(),
@@ -125,13 +125,17 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
   }
 
   function slice(my) {
-    if (!cur || cur.gen !== my) return;
+    if (my !== gen || !cur || cur.gen !== my) return;
     const st = cur.st, t = now();
     try {
       do searchPlan.step(st); while (!st.done && now() - t < sliceMs);
-    } catch (e) { st.done = true; cur.error = e; }
+    } catch (e) {
+      st.done = true; cur.error = e;
+      console.warn('Whole-game plan search stopped:', e);
+    }
     if (st.best !== cur.published || st.done) publish();
-    if (!st.done) setTimeout(() => slice(my), 0);
+    // duty cycle: rest as long as this slice worked, so the search takes at most about half of the worker
+    if (!st.done) setTimeout(() => slice(my), Math.max(0, now() - t));
   }
 
   async function start() {
@@ -168,7 +172,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
       const sig = ctxSig(simContext({ m, conn, knowledge, rewards }));
       if (!plan || sig !== lastSig) request();
-    }).catch(() => {});
+    }).catch(e => console.warn('Whole-game plan poll failed:', e));
   }
 
   const off = conn.onMessage(type => { if (TRIGGERS.has(type)) request(); });
@@ -186,7 +190,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     getPrices(keys) {
       if (!cur || !plan) return null;
       const key = JSON.stringify([cur.search, plan.policy, keys]);
-      if (priceMemo.key !== key) priceMemo = { key, val: prices(cur.m, cur.p, plan.policy, cur.ctx, keys) };
+      if (priceMemo.key !== key) priceMemo = { key, val: prices(cur.m, cur.p, plan.policy, cur.ctx, keys, cur.st.best && cur.st.best.result ? { base: cur.st.best.result } : undefined) };
       return priceMemo.val;
     },
     onChange(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
@@ -225,7 +229,7 @@ export function groupBlocking(list) {
     g.items.push(s);
   }
   for (const g of groups.values()) {
-    if (g.items.length > 1) g.text = g.items.length + ' log entries: ' + g.reason.replace(/\bdrops it\b/, 'drops them').replace(/\bit\b/, 'them');
+    if (g.items.length > 1) g.text = g.items.length + ' log entries: ' + g.reason.replace(/\bdrops it$/, 'drops them');
     delete g.reason;
   }
   return out;
