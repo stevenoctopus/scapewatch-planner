@@ -345,6 +345,7 @@ export function trackName(id, m) {
     return (r && r.name ? r.name : parts[1]) + ' raids';
   }
   if (id === 'fortify') return 'Fortress runs';
+  if (parts[0] === 'fortify') return 'Fortress runs with ' + cap1(String(parts[2] || '').replace(/_/g, ' ')) + (parts[1] === 'brew' ? 's brewed as you go' : 's');
   return cap1(String(id).replace(/_/g, ' '));
 }
 
@@ -352,6 +353,7 @@ export function trackName(id, m) {
 function poolName(pool) {
   const [kind, s, t] = String(pool).split(':');
   const tier = t ? ' tier ' + t.replace(/^t/, '') : '';
+  if (kind === 'potion' || kind === 'item') return cap1(s.replace(/_/g, ' ')) + 's';
   return kind === 'raw' ? cap1(s) + tier + ' raws' : kind === 'made' ? cap1(s) + tier + ' products' : String(pool);
 }
 

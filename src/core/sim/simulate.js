@@ -294,7 +294,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, isFortifyTrack, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { craftLog, openWay, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
@@ -313,7 +313,7 @@ const NOTE_ALMS_PATH = 'unmodelled: Alms Path reward effects (lamps, crystals, c
 
 const capCount = s => (EXT.has(s) ? 120 : 99);
 // whether track `id` trains skill s (known or not): a combat track the skills of its family and XP toggle
-const trainsSkill = (id, s) => isSkillTrackOf(id, s) || (id === 'fortify' && s === 'fortify')
+const trainsSkill = (id, s) => isSkillTrackOf(id, s) || (isFortifyTrack(id) && s === 'fortify') || (id.startsWith('fortify:brew:') && s === 'brew')
   || (id.startsWith('combat:') && (combatTrackSkills(id) || []).includes(s)) || (id.startsWith('delve:') && s === 'delve');
 
 /**

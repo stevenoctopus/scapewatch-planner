@@ -136,10 +136,36 @@ export const PRODUCT_NOTE = 'unmodelled: processed products are counted, not use
 export function materialStock(p, ctx) {
   const out = {};
   if (!p || !Array.isArray(p.bank)) return out;
-  const poolOf = poolOfItems(ctx);
+  const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
   for (const b of p.bank) {
     const pool = b && poolOf[b.itemId], q = b && (b.qty || b.count);
     if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
+  }
+  // the movement potion being drunk (and any queued): its charges left, as a share of a potion
+  const mv = p.activePotions && p.activePotions.movement;
+  for (const x of Array.isArray(mv) ? mv : []) {
+    const P = x && R.MOVEMENT_POTION_LOOKUP[x.potionId], y = x && x.yardsRemaining;
+    if (P && y > 0) out[potionPool(x.potionId)] = (out[potionPool(x.potionId)] || 0) + y / P.duration;
+  }
+  return out;
+}
+
+// Movement potions (R.MOVEMENT_POTION_LOOKUP, R.MOVEMENT_POTION_FINISH). Finished potions are pool 'potion:<id>' (bank
+// stock and the active potion's charges left only: the sim makes none ahead of use), Jars of Sweat 'item:jar_of_sweat'
+// (bank stock only: JAR_RATE_NOTE), and an (Unf) potion is its Brew tier's product pool (made:brew:t<k>, a tier with
+// that one activity: T3 Swift, T6 Fleet, T9 Haste, so the pool is that item alone).
+/** The pool of finished movement potion `id`: 'potion:<id>'. */
+export const potionPool = id => 'potion:' + id;
+export const JAR_POOL = 'item:jar_of_sweat';
+export const JAR_RATE_NOTE = 'unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): potions are brewed from the banked jars only';
+/** { itemId: pool } for the movement potions, Jars of Sweat and (Unf) movement potions (their Brew tier from ctx.ad). */
+function movementPoolsOf(ctx) {
+  const out = { jar_of_sweat: JAR_POOL };
+  const acts = (ctx && ctx.ad && ctx.ad.brew && ctx.ad.brew.activities) || [];
+  for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) {
+    out[id] = potionPool(id);
+    const a = acts.find(x => x.id === R.MOVEMENT_POTION_FINISH[id].unf);
+    if (a) out[a.id] = madePool('brew', a.tier || 0);
   }
   return out;
 }
@@ -632,10 +658,15 @@ const num = x => typeof x === 'number' && isFinite(x);
  */
 export const INVENTORY_SLOTS = 28, SATCHEL_SLOTS_PER = 4;
 export const CLONE_MOVE_MULT = 0.9;
-export function fortressCalFor(m, pp, cal, xpBonus) {
+export function fortressCalFor(m, pp, cal, xpBonus, potion) {
   const out = { ...cal, xpBonus };
   const you = m.valuation.moveSpeed(pp);
   out.steps = { you, clone: you * CLONE_MOVE_MULT };
+  if (potion) {
+    // a movement potion: you walk at totalMovementSpeed with its potionMult; clones don't get it (FORTRESS_POTION_CLONE_NOTE)
+    out.steps = { you: m.valuation.moveSpeed(pp, potion.mult), clone: you * CLONE_MOVE_MULT };
+    out.potion = { drainFromWave: potion.drainFromWave, clones: false };
+  } else delete out.potion;
   out.bag = INVENTORY_SLOTS + SATCHEL_SLOTS_PER * unlockCount(pp, 'satchels');
   return out;
 }
@@ -665,6 +696,52 @@ function fortifyTrack(m, pp, ctx, xpBonus) {
     rare: cal.rare || null,
   });
 }
+// Fortress runs with a movement potion (R.MOVEMENT_POTION_LOOKUP): your walking is faster for the whole run (a potion
+// is kept active: one is drunk when the last runs out) and uses one charge per step walked from the drain start on
+// (fortress.js run: potionCharges). Two tracks per potion, both the fortify track's run with the potion (the same
+// src, so the same Fortress drops):
+//  - 'fortify:potion:<id>': uses finished potions (potion:<id>: the bank's and the active one's charges left);
+//  - 'fortify:brew:<id>': finishes them as it goes (instant, Steven 7 Dec 2026): uses (Unf) potions (made:brew:t<k>)
+//    and Jars of Sweat (item:jar_of_sweat) one each per potion and pays the finish's Brew XP (base: whether XP bonuses
+//    apply to it is not known, crafting.js CRAFT_XP_BONUS_NOTE), at Brew level ≥ TIER_LEVELS[tier] only.
+// potions per hour = charges per run ÷ the potion's duration × runs per hour. The LP picks among them and the plain
+// run, so a potion is used only when what it costs to make (the Farm, Brew and Jar time behind the pools) is repaid.
+export const FORTRESS_POTION_DRAIN_NOTE = 'unproven: a movement potion drains from wave ' + R.GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE + ' of a Fortress run on (GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE, a server rule the client never reads)';
+export const FORTRESS_POTION_CLONE_NOTE = 'per Steven (not in the client): clones do not get your movement potion';
+export const FORTRESS_POTION_LEFTOVER_NOTE = 'unmodelled: movement potion charges left when a run ends drain on overworld walking; the model spends them on later runs';
+export const POTION_FINISH_XP_NOTE = 'unknown: whether XP bonuses apply to the Brew XP of finishing a potion (base XP counted)';
+export const potionTrackId = (id, brew) => 'fortify:' + (brew ? 'brew' : 'potion') + ':' + id;
+/** Whether track id is a Fortress run (the plain one or one with a movement potion). */
+export const isFortifyTrack = id => id === 'fortify' || id.startsWith('fortify:');
+function fortifyPotionTrack(m, pp, ctx, xpBonus, id, brew, unfPool) {
+  const P = R.MOVEMENT_POTION_LOOKUP[id], F = R.MOVEMENT_POTION_FINISH[id];
+  const drain = ctx.fortressPotion && ctx.fortressPotion.drainFromWave != null ? ctx.fortressPotion.drainFromWave : R.GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE;
+  const r = m.fortress.bestParty(pp, fortressCalFor(m, pp, ctx.fortressCal, xpBonus, { mult: P.speedMultiplier, drainFromWave: drain }), 'waves');
+  if (!r || !(r.seconds > 0) || !(r.xpPerHour > 0)) return unknown('fortify: the Fortress model found no run');
+  const runsPerHour = 3600 / r.seconds, potionsPerHour = r.potionCharges / P.duration * runsPerHour;
+  const xp = { fortify: r.xpPerHour };
+  if (brew) xp.brew = potionsPerHour * F.xp;
+  return known(xp, 0, 0, {
+    kind: 'fortress', runsPerHour, seconds: r.seconds, waves: r.waves, clears: r.clears.slice(),
+    deposits: r.deposits, rareShare: r.rareShare, banners: r.banners, ledgers: r.ledgers, role: r.role, clones: r.clones,
+    rare: ctx.fortressCal.rare || null, potion: id, potionsPerHour, potionCharges: r.potionCharges,
+    uses: brew ? { [unfPool]: potionsPerHour, [JAR_POOL]: potionsPerHour } : { [potionPool(id)]: potionsPerHour },
+  });
+}
+/**
+ * The potion tracks worth building at state st (their pools have stock, or for a brew track the (Unf) pool a Brew
+ * tier you can do makes): [{ id, potion, brew, unfPool }]. Brew needs level TIER_LEVELS[tier] to finish.
+ */
+function potionTracksAt(st, ctx, brewLevel) {
+  const out = [], stock = st.stock || {}, pools = movementPoolsOf(ctx);
+  for (const id of Object.keys(R.MOVEMENT_POTION_LOOKUP)) {
+    if (stock[potionPool(id)] > 0) out.push({ id: potionTrackId(id, false), potion: id, brew: false });
+    const F = R.MOVEMENT_POTION_FINISH[id], unfPool = pools[F.unf];
+    if (unfPool && brewLevel >= R.TIER_LEVELS[F.tier] && stock[JAR_POOL] > 0) out.push({ id: potionTrackId(id, true), potion: id, brew: true, unfPool });
+  }
+  return out;
+}
+
 // The cal's identity in cache keys (ctx is fixed for a run, but a lever phase makes a new ctx with the same cal).
 const calIds = new WeakMap();
 const calId = cal => { let i = calIds.get(cal); if (i === undefined) calIds.set(cal, i = calIds.n = (calIds.n || 0) + 1); return i; };
@@ -827,6 +904,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const optsOf = freshOptions(m, player()), slay = (player().skills.slay && player().skills.slay.level) || 1;
     Object.assign(tracks, combatTracks(luckChanceFor(player(), 0, true, 'slay', m.items), combatFights(m, slay, optsOf)), delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
+    if (fortressModelled(m, ctx)) for (const v of potionTracksAt(st, ctx, (player().skills.brew && player().skills.brew.level) || 1)) tracks[v.id] = fortifyPotionTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify'), v.potion, v.brew, v.unfPool);
   } else {
     const cache = cacheFor(m, p, ctx.ad);
     if (cache.size > MAX_ENTRIES) cache.clear();
@@ -873,6 +951,8 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       const roles = ROLE_SKILLS.map(s => lv[s] + '.' + cape[s] + '.' + own(s)).join(',');
       const fortKey = 'fortify|' + calId(ctx.fortressCal) + '|' + roles + '|' + cape.fortify + '.' + own('fortify') + '|' + baseCommon;
       tracks.fortify = get(fortKey, () => fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')));
+      const fp = ctx.fortressPotion && ctx.fortressPotion.drainFromWave != null ? ctx.fortressPotion.drainFromWave : '';
+      for (const v of potionTracksAt(st, ctx, lv.brew || 1)) tracks[v.id] = get(fortKey + '|' + v.id + '|' + fp + '|' + (v.brew ? v.unfPool : ''), () => fortifyPotionTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify'), v.potion, v.brew, v.unfPool));
     } else tracks.fortify = fortifyTrack(m, null, ctx, 0);
   }
   // an alternate activity track (Task FA) is there for its first-action entry only: gone once that is owned
@@ -881,6 +961,8 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const src = tracks[id].src;
     if (src && src.alt) { const e = firstOf(F, src.skill, src.activityId); if (!e || ownedEntry(st, e)) delete tracks[id]; }
   }
+  // movement potions in the Fortress: what the model takes as given there
+  for (const id in tracks) if (id.startsWith('fortify:')) { notes.push(FORTRESS_POTION_DRAIN_NOTE, FORTRESS_POTION_CLONE_NOTE, FORTRESS_POTION_LEFTOVER_NOTE, JAR_RATE_NOTE, POTION_FINISH_XP_NOTE); break; }
   // Quests pay fixed XP and items, but how long a quest takes isn't in the game data.
   tracks.quests = unknown('unmodelled: quests track');
   if (notes.length) {

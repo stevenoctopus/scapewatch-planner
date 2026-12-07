@@ -45,6 +45,13 @@ const RARE_BASE = 0.0002381, RARE_CAP_L = 64, RARE_MIN_SHARE = 0.05;
 export const ROLE_SKILLS = Object.freeze(Object.values(ROLES).flatMap(([g, pr]) => [g, pr]));
 export const FORTRESS = { ROLES, LEDGERS, BANNERS, BAND_START, BAND_KEYS, BAG, SPOT_STEPS, PROCESS_STEPS, BASE_STEPS, ACTION_DIV, RARE_BASE, RARE_CAP_L, RARE_MIN_SHARE };
 
+/**
+ * When a movement potion starts to drain in a run (seconds): when wave `fromWave` lands (wave w lands at 120 + 20 (w − 1)
+ * s), so 0 for a potion that drains from the start (fromWave 0 or none). The game's GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE
+ * is 6 (220 s); that it means this is unproven (rates.js FORTRESS_POTION_DRAIN_NOTE).
+ */
+export const potionDrainStart = fromWave => (fromWave >= 1 ? FIRST + (fromWave - 1) * EVERY : 0);
+
 const section = w => (w >= 1 ? Math.floor(w / 20) : 0);
 const XP_BASE = 1, XP_PER_WAVE = 0.36, XP_FAIL = 0.25;
 /** Average of max(1, wave showing) over [a, b] seconds of a run (actions spread evenly over a phase). */
@@ -153,6 +160,23 @@ export function createFortressModel({ skilling }) {
   }
 
   /**
+   * Movement potion charges a member's trip uses (one per step walked, R.MOVEMENT_POTION_LOOKUP) between run times
+   * `from` and `upto`, for a trip that left base at s0: its three walks (base → gather spot, gather spot → process
+   * spot, process spot → base) at the member's speed, each counted for the part of it inside [from, upto].
+   */
+  function walkedSteps(x, s0, from, upto) {
+    let n = 0;
+    const seg = (a, b, steps) => {
+      const lo = Math.max(s0 + a, from), hi = Math.min(s0 + b, upto);
+      if (hi > lo && b > a) n += steps * (hi - lo) / (b - a);
+    };
+    seg(0, x.g0, SPOT_STEPS);
+    seg(x.g0 + x.gT, x.p0, PROCESS_STEPS);
+    seg(x.p0 + x.pT, x.trip, SPOT_STEPS);
+    return n;
+  }
+
+  /**
    * A run. roles: your role (string) with clones in the other four, or { you, clones: [4 roles] }.
    * cal: { steps: { you, clone }, bag, rare: measured odds, xpBonus } from the lobby and your runs.
    * policy (optional): (snapshot) → your role for your next trip; called each time you deposit.
@@ -160,6 +184,11 @@ export function createFortressModel({ skilling }) {
    * → { waves, seconds, deposits (yours), team, reason, clears, banners, ledgers, rareShare, team members }
    */
   function run(p, roles, cal, policy, mk = (r, clone) => member(p, r, cal, clone)) {
+    // a movement potion (cal.potion, rates.js fortressCalFor: the speed is in cal.steps already): the charges your
+    // walking uses from its drain start on (and the clones' with cal.potion.clones)
+    const pot = cal && cal.potion, drainAt = pot ? potionDrainStart(pot.drainFromWave) : Infinity;
+    let charges = 0;
+    const drains = k => !!pot && (k === 0 || !!pot.clones);
     const you = typeof roles === 'string' ? roles : roles.you;
     const cloneRoles = typeof roles === 'string' ? Object.keys(ROLES).filter(r => r !== you) : roles.clones;
     const team = [mk(you, false), ...cloneRoles.map(r => mk(r, true))];
@@ -189,6 +218,7 @@ export function createFortressModel({ skilling }) {
         const x = team[i];
         st[x.stat] += x.points; all += x.points;
         if (x.stat === 'health') hp += x.points;
+        if (drains(i)) charges += walkedSteps(x, t - x.trip, drainAt, t);
         if (i === 0) {
           mine += x.points;
           xp += tripXp(x, t - x.trip, t);
@@ -218,11 +248,14 @@ export function createFortressModel({ skilling }) {
     const share = all > 0 ? mine / all : 0;
     // at the end: what you were carrying is paid, plus waves cleared²
     xp += tripXp(team[0], next[0] - team[0].trip, t) + cleared * cleared * bonus;
-    return {
+    if (pot) for (let k = 0; k < team.length; k++) if (drains(k)) charges += walkedSteps(team[k], next[k] - team[k].trip, drainAt, t);
+    const out = {
       xp, xpPerHour: xp / (t / 3600),
       role: you, waves: cleared, seconds: t, deposits: mine, team: all, rareShare: share, reason, clears, hp, stats: { ...st },
       banners: BANNERS.filter(b => cleared >= b).length, ledgers: LEDGERS.filter(l => mine >= l).length, members: team,
     };
+    if (pot) out.potionCharges = charges;
+    return out;
   }
 
   /**

@@ -74,6 +74,18 @@ export const R = {
   GAUNTLET_MILESTONE_MOVE_PER_TIER: 0.0025,
   SWIFT_BEACON_MOVE_PER_TIER: 0.005,
   QUEST_CAPE_MOVE_SPEED_PCT: 10,
+  // Movement potions (Constants.MOVEMENT_POTION_LOOKUP): speedMultiplier is added to the other move bonuses in
+  // totalMovementSpeed (its potionMult term); duration is the charges, one used per step walked (the client's
+  // getDisplayedMovementYards drains yardsRemaining by path.speed × seconds moving). One potion is active at a time
+  // (activePotions.movement[0]; the rest wait in a queue). Brewed at T3 / T6 / T9 from (Unf) Swift / Fleet / Haste
+  // Potion + Jar of Sweat (FINISHING_RECIPES).
+  MOVEMENT_POTION_LOOKUP: { swift_potion: { speedMultiplier: 0.15, duration: 5e3 }, fleet_potion: { speedMultiplier: 0.3, duration: 3e3 }, haste_potion: { speedMultiplier: 0.5, duration: 1500 } },
+  // In the client only as a constant, never read there (the server drains the potion in the Fortress and sends the
+  // charges). Its name says: no drain before wave 6. Unproven: sim/rates.js FORTRESS_POTION_DRAIN_NOTE.
+  GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE: 6,
+  // FINISHING_RECIPES' movement rows: 1 (Unf) potion + 1 Jar of Sweat → the potion, at Brew TIER_LEVELS[tier], paying
+  // xp Brew XP. Finishing is instant (Steven, 7 Dec 2026; the server does it, the client can't show it).
+  MOVEMENT_POTION_FINISH: { swift_potion: { unf: 'unf_swift_potion', raw: 'jar_of_sweat', tier: 3, xp: 46 }, fleet_potion: { unf: 'unf_fleet_potion', raw: 'jar_of_sweat', tier: 6, xp: 130 }, haste_potion: { unf: 'unf_haste_potion', raw: 'jar_of_sweat', tier: 9, xp: 369 } },
   GLOBE_OF_SKILLS: { globe_of_skills_t1: { moveSpeedPct: 5, autoProcessPct: 5, autoBankPct: 5, minHit: 1, maxHit: 0, critDamagePct: 5 }, globe_of_skills_t2: { moveSpeedPct: 10, autoProcessPct: 10, autoBankPct: 10, minHit: 0, maxHit: 1, critDamagePct: 10 } },
   GLOBE_AUTO_PROCESS_XP_SHARE: 0.5,
   COIN_PURSE_GOLD_BONUS_PER: 0.01,

@@ -161,6 +161,20 @@
 - Server messages: gauntlet_start, gauntlet_update (armyStats, players[].deposits, rareOdds[{tier,pct,active,capped}]), gauntlet_deposit, gauntlet_wave_start, gauntlet_wave_clear, gauntlet_ended (wavesSurvived, bestWave, timeMs, reason), raid_run_complete, chaos_run_complete.
 - No public wiki or data dump has these numbers (searched 6 Dec 2026); the client is the only source.
 
+### Movement potions (Fortress)
+
+- Constants.MOVEMENT_POTION_LOOKUP: Swift +15 % for 5,000 charges, Fleet +30 % for 3,000, Haste +50 % for 1,500. The
+  bonus is totalMovementSpeed's potionMult, added to the other move bonuses. One charge per step walked (the client
+  drains yardsRemaining by path.speed × seconds moving). One potion is active at a time; the rest wait in a queue.
+- Brewed in the Brew finishing panel: (Unf) Swift / Fleet / Haste + 1 Jar of Sweat, at Brew 30 / 60 / 90, paying 46 /
+  130 / 369 Brew XP. Finishing is instant (Steven). Jars of Sweat come only from Vigor actions, at a rate the client
+  doesn't hold (recorded: 14 in 194 actions).
+- Fortress: you walk at the potion's speed. Clones don't get it (Steven; the client can't show it).
+  GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE is 6, a server rule the client never reads: the sim takes it as "no drain before
+  wave 6 lands (220 s)", unproven.
+- The sim (sim/rates.js): 'fortify:potion:<id>' runs on banked potions, and 'fortify:brew:<id>' finishes them as it
+  goes from the (Unf) pool and banked jars. The LP weighs them against the plain run.
+
 ## Collector bonus and the finished account
 - Collector (collectionsCount / collectionsTotal), linear up to: +10% XP, +10% move speed, -1 s per action, +10% success, +10% double gather, +10% material save, plus crit. So every log entry is a small permanent upgrade; the planner values a new entry at the hours its share saves over the rest of the game (about 0.5 h each on 6 Dec 2026), plus its farm-later cost when it is a chance drop.
 - Finished account = every item with an unlockType owned, every pet and shiny, every cape and trim, both raid trees full (120 nodes, 120 points at level 120), collector full. Fortify tree totals: -1 s action time, +7% success, +18% double gather, +6.75% material save, +5% skilling XP, +13.25% global XP, +7% move. Delve tree: +15 effective levels, +14.5% crit chance, +33% crit damage, +5% attack speed, +10% combat/Slay/Delve/global XP.

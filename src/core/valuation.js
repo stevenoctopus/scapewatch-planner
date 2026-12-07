@@ -45,11 +45,14 @@ export function createValuation({ skilling, combat, encounters, xpTable, items, 
     return b;
   }
 
-  /** Movement speed in px/s, as the game works it out (totalMovementSpeed): the Vigor base × (1 + moveBonus). */
-  function moveSpeed(p) {
+  /**
+   * Movement speed in px/s, as the game works it out (totalMovementSpeed): the Vigor base × (1 + moveBonus + potionMult),
+   * potionMult the active movement potion's speedMultiplier (R.MOVEMENT_POTION_LOOKUP; 0 for none).
+   */
+  function moveSpeed(p, potionMult = 0) {
     const v = lvl(p, 'vigor');
     const base = 10 + (v + 1) * (0.1 + 0.0005 * v);
-    return base * (1 + moveBonus(p));
+    return base * (1 + moveBonus(p) + (potionMult || 0));
   }
 
   /** Best XP/hour you can currently get in each skill (skilling: best unlocked activity; combat: best safe fight). */
