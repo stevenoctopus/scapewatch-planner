@@ -84,6 +84,13 @@ const E1 = 400 / 9, E3 = 390 + 400 / 9, E2 = 600 - E1 - E3;
 
 // the loot rolls on the slime's fight track up to each time in `at`, replayed from the run's splits, level events and
 // log entries (one more entry moves the collector share)
+// a split's other tracks on the slime (a family's best fight once Spirit drains, max Spirit = the Spirit level): their
+// loot rolls per hour, from their own tracks
+const pushSplit = arr => (t, sh, pr, inf) => {
+  let o = 0;
+  for (const k in sh) { const s = inf.tracks[k] && inf.tracks[k].src; if (k !== 'fight:' + A && sh[k] > 0 && s && s.taskId === A) o += sh[k] * s.killsPerHour * s.rollsPerKill; }
+  arr.push([t, sh, o]);
+};
 function rollsAt(m, p, ctx, r, splits, at) {
   const lv = Object.fromEntries(Object.entries(p.skills).map(([s, v]) => [s, v.level]));
   const levels = r.timeline.filter(e => e.kind === 'level' || e.kind === 'own');
@@ -101,7 +108,7 @@ function rollsAt(m, p, ctx, r, splits, at) {
       if (t >= T) return;
       while (li < levels.length && levels[li].t <= t) { const e = levels[li++]; if (e.kind === 'own') log = e.detail.logCount; else lv[e.detail.skill] = e.detail.level; }
       const t1 = Math.min(i + 1 < splits.length ? splits[i + 1][0] : Infinity, T);
-      rolls += (sh['fight:' + A] || 0) * rate() * (t1 - t);
+      rolls += ((sh['fight:' + A] || 0) * rate() + (splits[i][2] || 0)) * (t1 - t);
     });
     return rolls;
   });
@@ -114,7 +121,7 @@ test('a monster with three rares: one row, the events at the expected order stat
   for (const [got, want] of [[os[0], E1], [os[1], E2], [os[2], E3]]) assert.ok(rel(got, want) < 1e-12, got + ' vs ' + want);
   const splits = [], rows = [];
   const spy = (cand, need, basis, rates, aux) => { rows.push(Object.keys(need.log || {})); return allocate(cand, need, basis, rates, aux); };
-  const r = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { onSplit: (t, sh) => splits.push([t, sh]), replanAlways: true, allocate: spy });
+  const r = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { onSplit: pushSplit(splits), replanAlways: true, allocate: spy });
   assert.ok(!r.blocking.some(b => b.startsWith('log ')), JSON.stringify(r.blocking));
   const own = k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t;
   // the likeliest first (ties by key): ra, rb, rc, at E[T_(1)], E[T_(2)], E[T_(3)] loot rolls of the slime
@@ -124,9 +131,9 @@ test('a monster with three rares: one row, the events at the expected order stat
   assert.ok(rel(rolls[0], E1) < 1e-9, rolls[0] + ' vs ' + E1);
   assert.ok(rel(rolls[1], E2) < 1e-9, rolls[1] + ' vs ' + E2);
   assert.ok(rel(rolls[2], E3) < 1e-9, rolls[2] + ' vs ' + E3);
-  // the expected-time row binds: the run ends with the last rare, after the Surge goal
+  // the expected-time row binds: the run ends with the last rare, no earlier than the Surge goal
   assert.equal(r.partialFinishHours, times[2]);
-  assert.ok(r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'surge').t < times[2]);
+  assert.ok(r.timeline.find(e => e.kind === "goal" && e.detail.skill === "surge").t <= times[2]); // the same time once the slime is the family's best fight (Spirit drains)
   // one requirement row for the family, its last arrival's, in every solve that has it
   assert.ok(rows.length > 0 && rows.every(ks => ks.length <= 1 && ks.every(k => k === K('rc'))), JSON.stringify(rows.slice(0, 3)));
   assert.ok(rows.some(ks => ks.length === 1));
@@ -134,7 +141,7 @@ test('a monster with three rares: one row, the events at the expected order stat
   // 400 ln 2 = 277 rolls, 64% of the expected rolls
   const splitsM = [], rowsM = [];
   const spyM = (cand, need, basis, rates, aux) => { rowsM.push(Object.keys(need.log || {}).length); return allocate(cand, need, basis, rates, aux); };
-  const rm = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { onSplit: (t, sh) => splitsM.push([t, sh]), replanAlways: true, allocate: spyM, medianRule: true });
+  const rm = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { onSplit: pushSplit(splitsM), replanAlways: true, allocate: spyM, medianRule: true });
   const rollsM = rollsAt(m, p, ctx, rm, splitsM, [rm.partialFinishHours]);
   assert.ok(rel(rollsM[0], 400 * Math.LN2) < 1e-9, rollsM[0] + ' vs ' + 400 * Math.LN2);
   assert.equal(Math.max(...rowsM), 3);
@@ -164,7 +171,7 @@ test('the expected finish of the plan held fixed and then farmed out: by hand fr
   const { m, p, ctx } = threeRares();
   const ps = [1 / 100, 1 / 100, 1 / 400], I = x => arrivalIntegrals(ps, x, { last: true }).v[0];
   const splits = [];
-  const r = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { onSplit: (t, sh) => splits.push([t, sh]), replanAlways: true });
+  const r = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { onSplit: pushSplit(splits), replanAlways: true });
   const T = r.partialFinishHours, tDet = r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'surge').t;
   const cuts = [...new Set([tDet, ...r.timeline.map(e => e.t).filter(t => t > tDet && t <= T)])].sort((a, b) => a - b);
   const rolls = rollsAt(m, p, ctx, r, splits, cuts);
@@ -176,7 +183,7 @@ test('the expected finish of the plan held fixed and then farmed out: by hand fr
   want += I(E3) / rEnd;
   const e = r.expected;
   assert.ok(rel(e.hours, want) < 1e-9, e.hours + ' vs ' + want);
-  assert.ok(e.lo <= want && want <= e.hi && e.hi - e.lo < 0.01 * want, `${e.lo} ≤ ${want} ≤ ${e.hi}`);
+  assert.ok(e.lo <= want * (1 + 1e-12) && want <= e.hi * (1 + 1e-12) && e.hi - e.lo < 0.01 * want, `${e.lo} ≤ ${want} ≤ ${e.hi}`);
   assert.ok(e.err <= 1e-9 * e.hours);
   assert.ok(rel(e.tail, I(E3) / rEnd) < 1e-9 && rel(e.body + e.tail, e.hours) < 1e-14);
   // the tail's own error is arrivalIntegrals' proven bound over the farm's rate

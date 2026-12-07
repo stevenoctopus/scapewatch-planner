@@ -298,10 +298,10 @@
 // blocks too).
 
 import { initState, toPlayer, totalLevel } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
 import { panelCatalog, panelOffers, panelTradeValue, panelOpen, poolAccess, notesCount, panelsPerHour, BARTER, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
-import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE } from './taskQueue.js';
+import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote } from './firsts.js';
@@ -978,7 +978,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const slay = lv.slay || 1;
     const encs = new Map((m.encounters || []).map(e => [e.taskId, e]));
     const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W, canFight: id => { const e = encs.get(id); return !!e && (e.slayRequired || 0) <= slay; } });
-    const typeOf = {}, rowsPerHour = {}, combat = new Set();
+    const typeOf = {}, rowsPerHour = {}, combat = new Set(), discovery = {};
     // the daily tools, once their quest unlocks are owned (taskQueue dailyCols): the Master's Writ writes any skilling
     // task at quantity lever LEVER_MAX (WRIT_NOTE), r = its size ÷ the track's own task size; the Bounty Seal doubles one
     const hasWrit = owns('mastersWrits:masters_writ'), seal = owns('bountySeals:bounty_seal');
@@ -996,10 +996,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         }
       }
       else if (src.kind === 'fight' && src.taskId && src.slayTasksPerHour > 0) { typeOf[id] = 'mob:' + src.taskId; rowsPerHour[id] = src.slayTasksPerHour; combat.add(id); if (src.stampOf) stampOf[id] = src.stampOf; }
+      if (typeOf[id] && src.discovery) discovery[id] = src.discovery.bonus;
     }
     return {
       typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
-      writ: hasWrit ? { ratio } : null, seal, stampOf,
+      writ: hasWrit ? { ratio } : null, seal, stampOf, discovery,
       creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
     };
   }
@@ -1021,7 +1022,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     if (r && r.taskQueue) {
       let earned = 0;
-      for (const id in r.shares) if (spec.typeOf[id] && !spec.combat.has(id)) earned += r.shares[id] * spec.rowsPerHour[id];
+      for (const id in r.shares) if (spec.typeOf[id]) earned += r.shares[id] * spec.rowsPerHour[id] * creditPerTask(spec, id);
       r.taskQueue.creditsEarnedPerHour = earned - (r.taskQueue.dailyCredits || 0);
       r.taskQueue.finish = r.finish; r.taskQueue.stock = spec.creditStock;
       for (const n of r.taskQueue.unknown) info(n);
@@ -1219,6 +1220,27 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     info(WALK_PRICE_NOTE);
     return out;
   }
+  // Potions of Discovery on tasks (rates.js discoveryTrack): next to each task track (skilling or slay, walk-potion
+  // variants included), its variant on each discoveryChoices option (the highest tier held; the highest Brew can
+  // finish from the bank's Barding Notes and Jars of Dirt), drinking a charge per task and earning DISCOVERY_TASK_BONUS
+  // more reroll credits (taskQueue creditPerTask) and task automater / telescope rolls (drops.js). The split picks
+  // the tracks that drink: the queue holds potions only while those tasks run. Main split only, like withWalkPotions.
+  function withDiscovery(act) {
+    if (opts.noDiscovery) return act;
+    const pp = toPlayer(st, p, true);
+    const opt = discoveryChoices(st, ctx, (pp.skills.brew && pp.skills.brew.level) || 1, makersOf(act));
+    if (!opt.length) return act;
+    const alms = (pp.skills.alms && pp.skills.alms.level) || 1, out = { ...act };
+    let any = false;
+    for (const id of Object.keys(act)) for (const o of opt) {
+      const v = discoveryTrack(act[id], o, alms);
+      if (v) { out[discoveryId(id, o)] = v; any = true; }
+    }
+    if (!any) return act;
+    info(DISCOVERY_SLAY_NOTE); info(DISCOVERY_CHEST_NOTE);
+    if (opt.some(o => o.brewed)) info(DISCOVERY_INPUT_NOTE);
+    return out;
+  }
   // the trip tracks: no XP, no drops, only hours (their rows are the queue's, scrolls.queueRows); with a movement potion
   // that pays (spec.potTrips) a second one per tier walks on it and draws on its pools (spec.tripUses per hour)
   const tripTracks = TIERS.map(t => ({ known: true, xp: {}, luckXp: 0, gold: 0, drops: [], src: { kind: 'trip', tier: t } }));
@@ -1241,7 +1263,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let out = null;
     for (const id of Object.keys(act)) {
       const t = act[id];
-      if (!t.known || !t.src || !t.src.stamp || t.src.stampOf || t.src.potionWalk) continue;
+      if (!t.known || !t.src || !t.src.stamp || t.src.stampOf || t.src.potionWalk || t.src.discovery) continue;
       let v = stampMemo.get(t);
       if (!v) {
         const raw = { ...t.src.stamp, src: { ...t.src.stamp.src, stampOf: id } };
@@ -1580,6 +1602,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const t = act[id];
       if (spec && (spec.scrolls[id] || spec.steps[id])) continue;
       if (t.src && t.src.stampOf) continue; // a stamp track is capped at a task a day: it dominates nothing
+      if (t.src && t.src.discovery) continue; // its extra reroll credits are not a row here: it is never pruned, dominates nothing
       if (t.known && t.src && t.src.kind === 'skill') { const g = bySkill.get(t.src.skill); if (g) g.push(id); else bySkill.set(t.src.skill, [id]); }
     }
     let multi = false;
@@ -1740,7 +1763,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
-    active = withWalkPotions(withFights(tracks, farm ? [...left, farm.target] : left));
+    active = withDiscovery(withWalkPotions(withFights(tracks, farm ? [...left, farm.target] : left)));
     const key = structKey(active), spec = chestSpec(active, st, true);
     if (quest) active = withQuestSeg(active);
     keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
@@ -1837,7 +1860,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       else {
         const sp = queueSpec(active);
         creditRate = 0;
-        for (const id in shares) if (sp.typeOf[id] && !sp.combat.has(id)) creditRate += shares[id] * sp.rowsPerHour[id];
+        for (const id in shares) if (sp.typeOf[id]) creditRate += shares[id] * sp.rowsPerHour[id] * creditPerTask(sp, id);
       }
       lpQueue = null;
     }

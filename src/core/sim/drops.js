@@ -22,7 +22,8 @@
 //    missing-only group of 2, at successful actions per hour ÷ almanacOneIn(line, tier); every task a track completes
 //    (skilling: src.tasksPerHour; slay: src.slayTasksPerHour) rolls each applicable automater kind's lowest missing
 //    variant at 1 / oneIn (a single entry; the next opens once it is owned) and, skilling only, the telescope of the
-//    task's tier at 1/100 and its shiny at 1/500.
+//    task's tier at 1/100 and its shiny at 1/500. A Potion of Discovery track (src.discovery) rolls 1 + bonus times per task
+//    ("+1 Task Automater and Telescope roll per task"; the shiny read as rolling on the extra roll too).
 //  - The Fortress (track src.kind 'fortress', the exact run model's best run, core/fortress.js): per band b, hits per
 //    hour = Σ over the run's cleared waves of rareChance(w, b, cal.rare) × runs per hour, when your share of the
 //    deposits is over 5% (RARE_MIN_SHARE); a hit gives one of the band's items you're missing. Banners (team reaches
@@ -504,15 +505,15 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     for (const id in shares) {
       const s = shares[id], t = tracks[id];
       if (!(s > 0) || !t || !t.known || !t.src) continue;
-      const src = t.src;
+      const src = t.src, rolls = 1 + ((src.discovery && src.discovery.bonus) || 0); // a Potion of Discovery: +1 roll per task
       if (src.kind === 'skill') {
-        if (src.tasksPerHour > 0) { tasks.skilling += s * src.tasksPerHour; byTier.set(src.tier, (byTier.get(src.tier) || 0) + s * src.tasksPerHour); }
+        if (src.tasksPerHour > 0) { tasks.skilling += s * src.tasksPerHour * rolls; byTier.set(src.tier, (byTier.get(src.tier) || 0) + s * src.tasksPerHour * rolls); }
         else if (src.tasksPerHour === null) sizeless = true;
         if (src.skill === 'barter') for (const a of T.almanacs) {
           const missing = a.entries.filter(e => !ownedEntry(st, e)).map(e => e.keys[0]);
           if (missing.length) addGroup('almanac_t' + a.line.tier, missing, s * src.successPerHour / almanacOneIn(a.line, src.tier));
         }
-      } else if (src.kind === 'fight' && src.slayTasksPerHour > 0) tasks.slay += s * src.slayTasksPerHour;
+      } else if (src.kind === 'fight' && src.slayTasksPerHour > 0) tasks.slay += s * src.slayTasksPerHour * rolls;
     }
     let rolled = false;
     for (const r of T.relics) {
