@@ -3,7 +3,7 @@
 // code under test (test/sim-speed-oracle.test.js), by the same functions below on whichever modules they are given:
 //  - fights: combat.fight / fightOptions over a grid of players, loadouts and options (hashed: bit for bit);
 //  - rates: trackRates and fightTracks over a seeded walk of simulation-like states on the stand-in account with
-//    mixed loadouts (hashed: bit for bit);
+//    mixed loadouts (hashed: bit for bit), and the skilling model's own functions at every 10th of them;
 //  - runs: a digest of whole simulate runs (finish, steps, and the time of every level, goal, cape and log entry) on
 //    the realistic fixture and the stand-in (compared to 1e-9 relative).
 // Not a test file itself.
@@ -137,6 +137,25 @@ export const WALK_STEPS = 400;
 export function ratesWalk(M) {
   const A = walkAccount(M), out = [];
   walk(M, A, WALK_STEPS, st => out.push(ratesHash(M, A, st, { nocache: true })));
+  return out;
+}
+
+/** The skilling model's own functions (every skilling skill, several level requirements) at every 10th walk state, hashed. */
+export function skillGrid(M) {
+  const A = walkAccount(M), S = A.m.skilling, out = [];
+  walk(M, A, WALK_STEPS, (st, i) => {
+    if (i % 10) return;
+    const p = M.toPlayer(st, A.p), res = [];
+    for (const s of SK) {
+      res.push(S.xpBonus(p, s), S.doubleOrSave(p, s));
+      for (const req of [1, 10, 40, 90]) {
+        const task = { skill: s, activityId: s + '0', quantity: 40, type: 'processing' }, o = { req, successXP: 37 };
+        res.push(S.durationFor(p, s, req), S.successChance(p, s, req), S.doubleOrSave(p, s, req), S.taskRates(p, task, o), S.taskRates(p, { ...task, lucky: true, progress: 7 }, o), S.taskRates(p, task, { ...o, haveInputs: 13 }),
+          S.activityRate(p, s, { level: req, successXP: 37 }));
+      }
+    }
+    out.push(hash(res));
+  });
   return out;
 }
 

@@ -52,48 +52,67 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
 
   function milestoneCount(p) { return countBucket(p, 'banners') + countBucket(p, 'ledgers'); }
 
-  function flatReduction(p) {
+  // A skill's "kit": everything the rate functions below read from player p for that skill, except the collector
+  // share (p.collectionsCount / collectionsTotal), which they take as an argument. durationFor, successChance,
+  // doubleOrSave and taskRates are the kit functions on a fresh kit at the player's own share, and every sum is made
+  // in the order it always was (the collector term sits in the middle of each), so the numbers are the same. The
+  // simulator keeps the kit while only the log count moves (sim/rates.js, Task S1).
+  function skillKit(p, skill) {
+    const lv = level(p, skill), pcs = petCapeSources(p, skill), tools = ownedTools(p, skill), ms = milestoneCount(p), t = talents(p);
     let haste = 0;
     for (const id of Object.keys((p.unlocks && p.unlocks.beacons) || {})) {
       if (p.unlocks.beacons[id] && id.indexOf('beacon_haste_') === 0) haste += (((itemsById[id] && itemsById[id].tier) || 0) + 1) * R.HASTE_BEACON_DURATION_PER_TIER;
     }
-    return countBucket(p, 'ledgers') * R.GAUNTLET_MILESTONE_DURATION_REDUCTION + haste
-      + collector(p) * R.COLLECTOR_MAX_ACTION_SEC + vigorActionReduction(level(p, 'vigor')) + (talents(p).actionTimeSec || 0);
+    const gather = R.GATHER_SKILLS.includes(skill), proc = R.PROCESS_SKILLS.includes(skill);
+    const src = pcs + tools.length + ms;
+    let xp = null;
+    return {
+      skill, lv, gather, proc,
+      durSources: Math.min(pcs, R.MAX_DURATION_REDUCTION_SOURCES),
+      toolRed: tools.reduce((s, it) => s + toolDurationReduction(it), 0),
+      // flat reduction = flatPre + share × COLLECTOR_MAX_ACTION_SEC + flatVigor + flatTalent
+      flatPre: countBucket(p, 'ledgers') * R.GAUNTLET_MILESTONE_DURATION_REDUCTION + haste,
+      flatVigor: vigorActionReduction(level(p, 'vigor')), flatTalent: t.actionTimeSec || 0,
+      // success sources = srcPre + share × COLLECTOR_MAX_SUCCESS_PCT + srcTalent
+      srcPre: src + countBucket(p, 'beacons', 'beacon_sure_'), srcTalent: t.successPct || 0,
+      // double gather / material save, before its cap and overflow = dblPre + share × COLLECTOR_MAX_…
+      dblPre: !gather && !proc ? 0 : gather
+        ? (src + countBucket(p, 'beacons', 'beacon_bounty_')) * R.DOUBLE_GATHER_PER_SOURCE + (t.doubleGatherPct || 0) / 100
+        : (src + countBucket(p, 'beacons', 'beacon_thrift_')) * R.MATERIAL_SAVE_PER_SOURCE + (t.saveMaterialPct || 0) / 100,
+      // the XP bonus without its collector term (xpBonusParts), worked out when first asked for
+      xpParts: () => xp || (xp = xpBonusParts(p, skill)),
+    };
   }
-
-  function successSources(p, skill) {
-    return petCapeSources(p, skill) + ownedTools(p, skill).length + milestoneCount(p) + countBucket(p, 'beacons', 'beacon_sure_')
-      + collector(p) * R.COLLECTOR_MAX_SUCCESS_PCT + (talents(p).successPct || 0);
+  const kitFlat = (k, share) => k.flatPre + share * R.COLLECTOR_MAX_ACTION_SEC + k.flatVigor + k.flatTalent;
+  const kitSources = (k, share) => k.srcPre + share * R.COLLECTOR_MAX_SUCCESS_PCT + k.srcTalent;
+  /** Seconds per action, from a kit at a collector share. */
+  function kitDuration(k, share, req) {
+    return actionDurationFinal(actionDuration(k.lv, req), k.durSources, k.toolRed, kitFlat(k, share) + successSpeedReduction(k.lv, req, kitSources(k, share)));
   }
+  /** Chance (0..1) an action succeeds, from a kit at a collector share. */
+  function kitSuccess(k, share, req) { return successRate(k.lv, req, kitSources(k, share)) / 100; }
+  /** Double-gather or material-save chance, from a kit at a collector share. */
+  function kitDoubleOrSave(k, share, req) {
+    if (!k.gather && !k.proc) return 0;
+    let v = k.gather
+      ? Math.min(R.MAX_DOUBLE_GATHER, k.dblPre + share * R.COLLECTOR_MAX_DOUBLE_GATHER)
+      : Math.min(R.MAX_MATERIAL_SAVE, k.dblPre + share * R.COLLECTOR_MAX_MATERIAL_SAVE);
+    if (v <= 0 || req == null) return v;
+    const excess = durationOverflowExcess(actionDuration(k.lv, req), k.durSources, k.toolRed, kitFlat(k, share) + successSpeedReduction(k.lv, req, kitSources(k, share)));
+    v += excess * (k.gather ? R.DURATION_OVERFLOW_DOUBLE_PER_SEC : R.DURATION_OVERFLOW_SAVE_PER_SEC);
+    return Math.min(k.gather ? R.MAX_DOUBLE_GATHER : R.MAX_MATERIAL_SAVE, v);
+  }
+  /** The XP bonus of the kit's skill at a collector share (xpBonus's number). */
+  const kitXpBonus = (k, share) => xpBonusFrom(k.xpParts(), share);
 
   /** Seconds per action. */
-  function durationFor(p, skill, req) {
-    const lv = level(p, skill);
-    const base = actionDuration(lv, req);
-    const src = Math.min(petCapeSources(p, skill), R.MAX_DURATION_REDUCTION_SOURCES);
-    const tool = ownedTools(p, skill).reduce((s, it) => s + toolDurationReduction(it), 0);
-    return actionDurationFinal(base, src, tool, flatReduction(p) + successSpeedReduction(lv, req, successSources(p, skill)));
-  }
+  function durationFor(p, skill, req) { return kitDuration(skillKit(p, skill), collector(p), req); }
 
   /** Chance (0..1) an action succeeds. */
-  function successChance(p, skill, req) { return successRate(level(p, skill), req, successSources(p, skill)) / 100; }
+  function successChance(p, skill, req) { return kitSuccess(skillKit(p, skill), collector(p), req); }
 
   /** Double-gather chance (gather skills) or material-save chance (process skills). */
-  function doubleOrSave(p, skill, req) {
-    const gather = R.GATHER_SKILLS.includes(skill), proc = R.PROCESS_SKILLS.includes(skill);
-    if (!gather && !proc) return 0;
-    const t = talents(p), col = collector(p);
-    const src = petCapeSources(p, skill) + ownedTools(p, skill).length + milestoneCount(p);
-    let v = gather
-      ? Math.min(R.MAX_DOUBLE_GATHER, (src + countBucket(p, 'beacons', 'beacon_bounty_')) * R.DOUBLE_GATHER_PER_SOURCE + (t.doubleGatherPct || 0) / 100 + col * R.COLLECTOR_MAX_DOUBLE_GATHER)
-      : Math.min(R.MAX_MATERIAL_SAVE, (src + countBucket(p, 'beacons', 'beacon_thrift_')) * R.MATERIAL_SAVE_PER_SOURCE + (t.saveMaterialPct || 0) / 100 + col * R.COLLECTOR_MAX_MATERIAL_SAVE);
-    if (v <= 0 || req == null) return v;
-    const lv = level(p, skill);
-    const excess = durationOverflowExcess(actionDuration(lv, req), Math.min(petCapeSources(p, skill), R.MAX_DURATION_REDUCTION_SOURCES),
-      ownedTools(p, skill).reduce((s, it) => s + toolDurationReduction(it), 0), flatReduction(p) + successSpeedReduction(lv, req, successSources(p, skill)));
-    v += excess * (gather ? R.DURATION_OVERFLOW_DOUBLE_PER_SEC : R.DURATION_OVERFLOW_SAVE_PER_SEC);
-    return Math.min(gather ? R.MAX_DOUBLE_GATHER : R.MAX_MATERIAL_SAVE, v);
-  }
+  function doubleOrSave(p, skill, req) { return kitDoubleOrSave(skillKit(p, skill), collector(p), req); }
 
   // XP bonus only changes with unlocks, pets, capes and a few levels, so it is cached per unlocks object.
   const medalItems = Object.entries(itemsById).filter(([, it]) => it && (it.unlockType === 'medallion' || it.unlockType === 'compass'));
@@ -182,13 +201,15 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
    * req / successXP (optional): the activity's level requirement and success XP when the caller has the activity
    * itself (the simulator: no node to look the level up on); default the node's level and activitiesData's XP.
    */
-  function taskRates(p, task, { haveInputs = Infinity, req: reqIn, successXP } = {}) {
+  function taskRates(p, task, opts) { return taskRatesKit(skillKit(p, task.skill), collector(p), xpBonus(p, task.skill), task, opts); }
+  /** taskRates from a kit (skillKit) at a collector share, with the skill's XP bonus `bonus` at that share. */
+  function taskRatesKit(k, share, bonus, task, { haveInputs = Infinity, req: reqIn, successXP } = {}) {
     const skill = task.skill;
     const req = reqIn != null ? reqIn : (levelRequired(task.nodeId, task.activityId) || 1);
-    const dur = durationFor(p, skill, req);
-    const succ = task.lucky ? 1 : successChance(p, skill, req);
-    const dbl = doubleOrSave(p, skill, req);
-    const gather = R.GATHER_SKILLS.includes(skill);
+    const dur = kitDuration(k, share, req);
+    const succ = task.lucky ? 1 : kitSuccess(k, share, req);
+    const dbl = kitDoubleOrSave(k, share, req);
+    const gather = k.gather;
     // Lucky task (Ruling V, pending the owner's confirmation): changelog v0.9.87 (Sep 14 2026) "Lucky tasks no longer
     // run at double speed. They still give 2x XP, 2x rewards and no failed actions". A lucky action never fails (succ
     // 1 above) and makes the progress of a successful normal action (gather 1 + double, process 1); 2x XP below. The
@@ -198,7 +219,7 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     const remaining = Math.max(0, (task.quantity || 0) - (task.progress || 0));
     const actions = progressPerAction > 0 ? remaining / progressPerAction : Infinity;
     const bxp = successXP != null ? successXP : baseXp(skill, task.activityId);
-    const mult = (1 + xpBonus(p, skill)) * (task.lucky ? R.LUCK_TASK_XP_MULT : 1);
+    const mult = (1 + bonus) * (task.lucky ? R.LUCK_TASK_XP_MULT : 1);
     let xpPerAction = bxp == null ? null : (succ * bxp + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
     // Processing without enough real input uses Scrap (half XP, scrap product).
     let scrapShare = 0;
@@ -223,5 +244,5 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
   }
 
-  return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, xpBonusParts, xpBonusFrom, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; }, getActivitiesData: () => activitiesData };
+  return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, xpBonusParts, xpBonusFrom, skillKit, kitDuration, kitSuccess, kitXpBonus, taskRatesKit, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; }, getActivitiesData: () => activitiesData };
 }

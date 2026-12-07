@@ -199,6 +199,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const st = initState(p, m);
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
   st.stock = materialStock(p, ctx);
+  // counts every change of the owned set (a key's ownership reaching 0.5: settle); rates.js keeps its key pieces by it
+  st.ownRev = 0;
   const tbl = (st.xpTable && st.xpTable.xpForLevel) || {};
   const goals = {};
   if (ctx.goals) Object.assign(goals, ctx.goals);
@@ -328,6 +330,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (got.has(key)) continue;
         if (lam[key] >= LN2 * (1 - EPS)) {
           got.add(key);
+          st.ownRev++;
           lam[key] = Math.max(lam[key], LN2);
           st.own[key] = 1 - Math.exp(-lam[key]);
           logEntry('own', key);
@@ -341,6 +344,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         g.lam = Math.max(g.lam, poissonMedian(g.n + 1));
         g.n++;
         got.add(key);
+        st.ownRev++;
         st.own[key] = poissonAtLeast(g.n, g.lam);
         logEntry('own', key);
         if (farm && farm.target === key) { farmEntry({ end: true }); farm = null; }

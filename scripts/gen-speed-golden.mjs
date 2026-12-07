@@ -7,7 +7,7 @@
 // oracle's job is done: regenerate from the commit before the next speed change, or retire the test.)
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { fightGrid, ratesWalk, runCases, digest } from '../test/speed-oracle-lib.js';
+import { fightGrid, ratesWalk, skillGrid, runCases, digest } from '../test/speed-oracle-lib.js';
 
 const ROOT = process.env.SROOT;
 if (!ROOT) throw new Error('set SROOT to a checkout of the commit before the speed pass');
@@ -18,7 +18,7 @@ const M = {
 };
 const { realisticAccount } = await imp('test/realistic-account.js');
 const only = process.argv[2] ? new RegExp(process.argv[2]) : null;
-const out = { from: process.argv[3] || '663cc9a', fights: fightGrid(M), rates: ratesWalk(M), runs: {} };
+const out = { from: process.argv[3] || '663cc9a', fights: fightGrid(M), rates: ratesWalk(M), skilling: skillGrid(M), runs: {} };
 for (const [name, mk] of Object.entries(runCases(M, realisticAccount))) {
   if (only && !only.test(name)) continue;
   const t0 = performance.now();

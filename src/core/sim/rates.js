@@ -166,15 +166,21 @@ export const isSkillTrackOf = (id, s) => id.startsWith('skill:') && id.startsWit
 // chance × success XP × (1 + XP bonus) per second of action; ties: the first in the data); activities without a tier
 // are tier 0.
 function skillBases(m, pp, skill, ctx) {
+  if (!(ctx.ad && ctx.ad[skill])) return { track: unknown(skill + ': no activity data') };
+  return skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx);
+}
+// skillBases from the skill's kit (skilling.skillKit: what the rate functions read from the player but the collector
+// share) at collector share `share`: the cached path keeps the kit while only the log count moves (Task S1).
+function skillBasesAt(m, k, share, skill, ctx) {
   const sd = ctx.ad && ctx.ad[skill];
   if (!sd) return { track: unknown(skill + ': no activity data') };
-  const L = (pp.skills[skill] && pp.skills[skill].level) || 1;
-  const bonus = m.skilling.xpBonus(pp, skill);
+  const S = m.skilling, L = k.lv;
+  const bonus = S.kitXpBonus(k, share);
   const byTier = new Map();
   for (const a of sd.activities || []) {
     const req = a.level || 1;
     if (req > L) continue;
-    const seconds = m.skilling.durationFor(pp, skill, req), succ = m.skilling.successChance(pp, skill, req);
+    const seconds = S.kitDuration(k, share, req), succ = S.kitSuccess(k, share, req);
     if (!(succ > 0)) continue;
     const xph = succ * a.successXP * (1 + bonus) * 3600 / seconds;
     if (!(xph > 0)) continue;
@@ -186,9 +192,9 @@ function skillBases(m, pp, skill, ctx) {
   for (const t of [...byTier.keys()].sort((x, y) => x - y)) {
     const a = byTier.get(t).a, req = a.level || 1;
     const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
-    const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
+    const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
     if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) { out.push({ tier: t, track: unknown(skill + ': no task figures for ' + a.id) }); continue; }
-    out.push({ tier: t, a, qty, succ: n.success, n, l });
+    out.push({ tier: t, a, qty, succ: n.success, n, l, lv: L });
   }
   return out;
 }
@@ -196,11 +202,14 @@ function skillBases(m, pp, skill, ctx) {
 // A skill's tier tracks, { [skillTrackId(skill, tier)]: track } in ascending tier order (or { 'skill:<s>': unknown }
 // when it has no tier). Each tier's track is the old best-activity track's formulas applied to that tier's activity.
 function skillTracks(m, pp, skill, ctx, notes, bases = skillBases(m, pp, skill, ctx)) {
+  return skillTracksOf(skill, ctx, notes, bases, bases.track ? 0 : luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items));
+}
+// skillTracks from the bases and the skill's lucky-task chance c.
+function skillTracksOf(skill, ctx, notes, bases, c) {
   if (bases.track) return { ['skill:' + skill]: bases.track };
-  const c = luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items);
   const out = {};
   for (const b of bases) {
-    const t = out[skillTrackId(skill, b.tier)] = b.track || tierTrack(pp, skill, ctx, notes, b, c);
+    const t = out[skillTrackId(skill, b.tier)] = b.track || tierTrack(skill, ctx, notes, b, c);
     if (!b.track && PROCESS_PAIRS[skill]) out[skillTrackId(skill, b.tier) + ':scrap'] = scrapTrack(t);
   }
   return out;
@@ -218,7 +227,7 @@ function scrapTrack(t) {
   return known(xp, t.luckXp / d, t.gold, { ...src, taskLuckXp: src.taskLuckXp == null ? null : src.taskLuckXp / d, scrap: true });
 }
 
-function tierTrack(pp, skill, ctx, notes, b, c) {
+function tierTrack(skill, ctx, notes, b, c) {
   const { tier, qty, succ, n, l } = b;
   const perH = 3600 / ((1 - c) * n.seconds + c * l.seconds); // tasks per hour, normal and lucky mixed
   const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
@@ -251,7 +260,7 @@ function tierTrack(pp, skill, ctx, notes, b, c) {
   if (skill === 'bard') src.scrollsPerHour = TIERS.map(j => successPerHour * scrollChance(tier, j));
   else if (skill === 'discover') {
     src.successActionsPerHour = successActionsPerHour;
-    src.stepsPerHour = src.successActionsPerHour * scrollStepChance((pp.skills.discover && pp.skills.discover.level) || 1);
+    src.stepsPerHour = src.successActionsPerHour * scrollStepChance(b.lv); // b.lv: the skill's own level, Discover's here
   }
   return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * l.xp * perH, gold, src);
 }
@@ -507,63 +516,72 @@ function fastLevel(xp, xpTable, skill) {
 /**
  * The pieces of the cache keys for state `st`: levels and cape tiers as toPlayer makes them (skills missing from the
  * state keep the base player's), owned keys (at >= 0.5, log entries left out: they count only through logCount) split
- * by owner, the collector share and the Alms×Luck perk tiers reached. Long pieces are interned to short ids (`ids`,
- * one map per cache), so the keys stay short.
+ * by owner (ownParts), the log count, the Alms×Luck perk tiers reached and the fight keys per style family. Long
+ * pieces are interned to short ids (`ids`, one map per cache), so the keys stay short.
  */
 function stateParts(st, p, m, ids) {
-  const id = str => { let i = ids.get(str); if (i === undefined) ids.set(str, i = ids.size); return i; };
   const lv = {}, cape = {};
   for (const s of Object.keys(p.skills || {})) lv[s] = (p.skills[s] && p.skills[s].level) || 1;
-  let capes = '';
   for (const s of Object.keys(st.skills)) {
     const v = st.skills[s];
     lv[s] = st.xpTable ? fastLevel(v.xp, st.xpTable, s) : v.level;
     cape[s] = capeTier(v.xp);
-    capes += s + cape[s] + ',';
   }
-  const all = [], shared = [], perList = {};
-  const items = m.items || NO_AD;
-  for (const k of Object.keys(st.own)) {
-    if (!(st.own[k] >= 0.5) || k.startsWith('log:')) continue;
-    all.push(k);
-    const o = ownerOf(k, items);
-    if (o === null) shared.push(k); else (perList[o] || (perList[o] = [])).push(k);
-  }
-  const per = {};
-  for (const o in perList) per[o] = id(perList[o].sort().join(','));
+  const { shared, per } = ownParts(st, m, ids);
   const luck = lv.luck || 1, alms = lv.alms || 1;
   let perk = '';
   R.ALMS_LUCK_PERK_XP_TIERS.forEach((t, i) => { if (luck >= t.level && alms >= t.level) perk += i + '.'; });
   // the fight keys (see the cache notes): what combat.fightSetup reads, per style family
-  let fcapes = '', fown = shared.length ? String(id(shared.sort().join(','))) : '', respawn = 0;
+  let fcapes = '', fown = String(shared), respawn = 0;
   for (const s of FIGHT_OWNERS) { fcapes += cape[s] === undefined ? '-' : cape[s]; fown += '.' + (per[s] === undefined ? '' : per[s]); }
   for (const l of RESPAWN_REDUCTION_ALMS) if (alms >= l) respawn++;
   const common = '|' + lv.vigor + ',' + lv.dodge + ',' + lv.defend + ',' + lv.life + '|' + respawn + '|' + perk + '|' + fcapes + '|' + fown;
   const fam = {};
   for (const F of FAMILIES) fam[F] = lv[FAMILY_SKILLS[F].accuracy] + ',' + lv[FAMILY_SKILLS[F].strength] + common;
-  return {
-    lv, cape, capes: id(capes), all: id(all.sort().join(',')), shared: id(shared.sort().join(',')), per,
-    log: st.logCount + '/' + st.logTotal, perk, fam,
-  };
+  return { lv, cape, shared, per, log: st.logCount + '/' + st.logTotal, perk, fam };
+}
+// The owned keys of a state (at >= 0.5, log entries left out) by owner, interned: { shared, per: { owner: id } }.
+// simulate.js counts every change of the owned set in st.ownRev (it adds a key as its ownership reaches 0.5, in
+// settle), so the pieces are kept per state and interned-id map while that count stands; a state without the count (a
+// test's, prices.js's) is read afresh each call.
+const ownMemo = new WeakMap();
+function ownParts(st, m, ids) {
+  const rev = st.ownRev;
+  let byIds = rev === undefined ? undefined : ownMemo.get(st);
+  let e = byIds && byIds.get(ids);
+  if (e && e.rev === rev && e.own === st.own) return e;
+  const id = str => { let i = ids.get(str); if (i === undefined) ids.set(str, i = ids.size); return i; };
+  const shared = [], perList = {};
+  const items = m.items || NO_AD;
+  for (const k of Object.keys(st.own)) {
+    if (!(st.own[k] >= 0.5) || k.startsWith('log:')) continue;
+    const o = ownerOf(k, items);
+    if (o === null) shared.push(k); else (perList[o] || (perList[o] = [])).push(k);
+  }
+  const per = {};
+  for (const o in perList) per[o] = id(perList[o].sort().join(','));
+  e = { rev, own: st.own, shared: id(shared.sort().join(',')), per };
+  if (rev !== undefined) { if (!byIds) ownMemo.set(st, byIds = new Map()); byIds.set(ids, e); }
+  return e;
 }
 // The interned-piece map of a cache, kept on the cache under a key no track key can take.
 const IDS = '\0ids';
 function idsOf(cache) { let ids = cache.get(IDS); if (!ids) cache.set(IDS, ids = new Map()); return ids; }
 
 /**
- * skilling.xpBonus(toPlayer(st, p), skill), cached under what xpBonusRaw reads that the state can change: the
- * Alms×Luck perk tiers (its only use of the Luck and Alms levels), the skill's cape tier, pets and tools of the skill
- * and of allSkills, every other owned unlock, and the collector share.
+ * skilling.xpBonus(toPlayer(st, p), skill): its parts (skilling.xpBonusParts) cached under what they read that the
+ * state can change (the Alms×Luck perk tiers, its only use of the Luck and Alms levels; the skill's cape tier; pets and
+ * tools of the skill and of allSkills; every other owned unlock), with the collector term added at the state's share.
  */
 export function xpBonusAt(st, p, m, skill) {
   const cache = cacheFor(m, p, null);
   if (cache.size > MAX_ENTRIES) cache.clear();
-  const { cape, shared, per, log, perk } = stateParts(st, p, m, idsOf(cache));
+  const { cape, shared, per, perk } = stateParts(st, p, m, idsOf(cache));
   const own = s => (per[s] === undefined ? '' : per[s]);
-  const key = 'xpBonus|' + skill + '|' + perk + '|' + cape[skill] + '|' + own(skill) + '|' + own('allSkills') + '|' + shared + '|' + log;
+  const key = 'xpParts|' + skill + '|' + perk + '|' + cape[skill] + '|' + own(skill) + '|' + own('allSkills') + '|' + shared;
   let v = cache.get(key);
-  if (v === undefined) cache.set(key, v = m.skilling.xpBonus(toPlayer(st, p), skill));
-  return v;
+  if (v === undefined) cache.set(key, v = m.skilling.xpBonusParts(toPlayer(st, p), skill));
+  return m.skilling.xpBonusFrom(v, st.logTotal > 0 ? Math.max(0, Math.min(1, (st.logCount || 0) / st.logTotal)) : 0);
 }
 
 // The Fortress. ctx.fortressCal is what app/raidRates.js fortressCal(m, p, knowledge) returns (lobby steps and bag,
@@ -792,14 +810,21 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const { lv, cape, shared, per, log, perk } = parts;
     const own = s => (per[s] === undefined ? '' : per[s]);
     const cp = ctxPart(ctx);
-    const baseCommon = [lv.vigor, perk, log, own('allSkills'), shared].join('|');
-    const luckCommon = [lv.luck, cape.luck, own('luck'), cp.luck].join('|');
+    // skilling: the kit under what it reads but the collector share, the lucky-task chance under what it reads, and
+    // the skill's tier tracks in one slot (they move with the log count)
+    const kitCommon = [lv.vigor, perk, own('allSkills'), shared].join('|');
+    const baseCommon = kitCommon + '|' + log;
+    const luckCommon = [lv.luck, cape.luck, own('luck'), cp.luck, own('allSkills'), shared].join('|');
+    const xpShare = st.logTotal > 0 ? Math.max(0, Math.min(1, (st.logCount || 0) / st.logTotal)) : 0; // skilling.collector
     for (const s of Object.keys(st.skills)) {
       if (NOT_SKILLING.has(s)) continue;
-      const baseKey = 'base:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + baseCommon;
-      const hit = get('skill|' + luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + '|' + baseKey, () => {
+      const kitKey = 'kit:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + kitCommon;
+      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + '|' + kitKey + '|' + xpShare, () => {
         const n = [];
-        return { tracks: skillTracks(m, player(), s, ctx, n, get(baseKey, () => skillBases(m, player(), s, ctx))), notes: n };
+        if (!(ctx.ad && ctx.ad[s])) return { tracks: skillTracksOf(s, ctx, n, { track: unknown(s + ': no activity data') }, 0), notes: n };
+        const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx);
+        const c = bases.track ? 0 : get('luckc|' + s + '|' + own(s) + '|' + luckCommon, () => luckChanceFor(player(), (ctx.levers && ctx.levers.luck) || 0, false, s, m.items));
+        return { tracks: skillTracksOf(s, ctx, n, bases, c), notes: n };
       });
       Object.assign(tracks, hit.tracks);
       for (const x of hit.notes) notes.push(x);

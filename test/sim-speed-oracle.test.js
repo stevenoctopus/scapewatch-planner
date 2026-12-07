@@ -8,7 +8,7 @@ import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
 import { trackRates, fightTracks } from '../src/core/sim/rates.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { realisticAccount } from './realistic-account.js';
-import { fightGrid, walkAccount, walk, ratesHash, WALK_STEPS, runCases, digest, digestDiff } from './speed-oracle-lib.js';
+import { fightGrid, skillGrid, walkAccount, walk, ratesHash, WALK_STEPS, runCases, digest, digestDiff } from './speed-oracle-lib.js';
 
 // Task S1 (Ruling AQ): the speed pass must not move any result beyond round-off. test/speed-golden.json holds what the
 // parent commit (663cc9a) gives (scripts/gen-speed-golden.mjs, test/speed-oracle-lib.js); the code under test must
@@ -27,6 +27,11 @@ test('speed oracle: track rates over a 400-state walk are the parent commit\'s, 
   assert.equal(golden.rates.length, WALK_STEPS);
   walk(M, A, WALK_STEPS, (st, i) => assert.equal(ratesHash(M, A, st), golden.rates[i], 'cached rates at walk step ' + i));
   walk(M, B, WALK_STEPS, (st, i) => assert.equal(ratesHash(M, B, st, { nocache: true }), golden.rates[i], 'uncached rates at walk step ' + i));
+});
+
+test('speed oracle: the skilling model\'s rate functions give the parent commit\'s numbers, bit for bit', () => {
+  assert.equal(golden.skilling.length, WALK_STEPS / 10);
+  assert.deepStrictEqual(skillGrid(M), golden.skilling);
 });
 
 // Whole runs, with the split re-solved at every event as the parent commit did (opts.replanAlways: step d of the speed
