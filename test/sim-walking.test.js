@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
+import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, retravelTrack, taskMixNodes, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
 import { trackRates, skillTrackId, gameTaskRange } from '../src/core/sim/rates.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { luckChanceFor } from '../src/core/rules.js';
@@ -217,4 +217,58 @@ test('simulate: skilling tracks get a variant on a held movement potion, the sto
   assert.ok([...ids].some(id => /^skill:fish:t\d+:walk:haste_potion$/.test(id)), [...ids].join(','));
   assert.ok((r.stock['potion:haste_potion'] || 0) < 40 - 1e-6, 'potions used');
   assert.ok(r.partialFinishHours < r0.partialFinishHours, r.partialFinishHours + ' vs ' + r0.partialFinishHours);
+});
+
+test('retravelTrack: a new walk to each task rescales the track by T / (T + Δ) and pays its own Vigor XP', () => {
+  const stamp = { known: true, xp: { fish: 3000 }, luckXp: 3000, gold: 0, drops: [], src: { kind: 'skill', skill: 'fish', tasksPerHour: 1.5, walk: { pxPerHour: 1500 * 1.5, share: 0.1, tripsPerTask: 0, travelPx: 1000, v: 10 } } };
+  const t = { known: true, xp: { fish: 1000, vigor: 50 }, luckXp: 10, gold: 0, drops: [],
+    src: { kind: 'skill', skill: 'fish', tasksPerHour: 1, successPerHour: 60, yieldPerHour: { jar_of_dirt: 2 }, scrollsPerHour: [1, 2], makes: { 'raw:fish:t0': 60 }, taskLuckXp: 7, stamp,
+      walk: { pxPerHour: 3000, share: 3000 / 10 / 3600, tripsPerTask: 1, travelPx: 1000, v: 10 } } };
+  // the walk to the task goes from 1,000 to 4,600 map units: +360 s on a 3,600 s task
+  const u = retravelTrack(t, 4600, 10), k = 3600 / 3960;
+  near(u.src.tasksPerHour, k, 1e-12); near(u.xp.fish, 1000 * k, 1e-12); near(u.src.successPerHour, 60 * k, 1e-12);
+  near(u.src.yieldPerHour.jar_of_dirt, 2 * k, 1e-12); near(u.src.scrollsPerHour[1], 2 * k, 1e-12); near(u.src.makes['raw:fish:t0'], 60 * k, 1e-12);
+  assert.equal(u.src.taskLuckXp, 7);
+  // walked per task: 3,000 − 1,000 + 4,600 = 6,600; its Vigor XP replaces the old walk's (50 − 3000/500 is the skill's own)
+  near(u.src.walk.pxPerHour, 6600 * k, 1e-12);
+  near(u.xp.vigor, (50 - 6) * k + 6600 * k / 500, 1e-12);
+  near(u.src.walk.share, (6600 / 10) / 3960, 1e-12);
+  assert.equal(u.src.walk.travelPx, 4600);
+  // the stamp's tasks walk the same
+  near(u.src.stamp.src.tasksPerHour, 1 / (1 / 1.5 + 360 / 3600), 1e-12);
+  // a fight with no walk gets one at the speed given
+  const f = { known: true, xp: { slay: 100 }, luckXp: 0, gold: 0, drops: [], src: { kind: 'fight', taskId: 'x', killsPerHour: 40, slayTasksPerHour: 1, rollsPerKill: 1 } };
+  const g = retravelTrack(f, 3600 * 5, 5);
+  near(g.src.slayTasksPerHour, 0.5, 1e-12); near(g.src.killsPerHour, 20, 1e-12); assert.equal(g.src.rollsPerKill, 1);
+  near(g.xp.vigor, 18000 * 0.5 / 500, 1e-12);
+});
+
+test('taskMixNodes: the previous task\'s node is a draw from the split\'s tasks, weighted by tasks per hour', () => {
+  const tr = { a: { known: true, src: { kind: 'skill', tasksPerHour: 2 } }, b: { known: true, src: { kind: 'fight', slayTasksPerHour: 1 } } };
+  const nodes = t => (t === tr.a ? [{ id: 'x', p: 0.5, bankPx: 1 }, { id: 'y', p: 0.5, bankPx: 2 }] : [{ id: 'y', p: 1, bankPx: 2 }]);
+  // shares 0.5 / 0.5: a does 1 task an hour of the split, b 0.5
+  const mix = taskMixNodes({ a: 0.5, b: 0.5 }, tr, nodes);
+  assert.deepEqual(mix.map(x => x.id), ['x', 'y']);
+  near(mix[0].p, 0.5 / 1.5, 1e-12); near(mix[1].p, 1 / 1.5, 1e-12);
+});
+
+test('simulate: after the first split every task walks from the last split\'s task mix', () => {
+  const { m, p, ctx, xpTable: xt } = realisticAccount({ map: true });
+  const c = { ...ctx, goals: { fish: xt.xpForLevel[35], cook: xt.xpForLevel[35] } };
+  const splits = [];
+  simulate(m, p, {}, c, { maxSteps: 6, onSplit: (t, sh, pr, info) => splits.push({ sh, tracks: info.tracks }) });
+  assert.ok(splits.length >= 2);
+  const nodesOf = t => (t.src.kind === 'skill' ? activityNodes(m, t.src.activityId, null) : []);
+  let checked = 0;
+  for (let i = 1; i < splits.length; i++) {
+    const prev = taskMixNodes(splits[i - 1].sh, splits[i - 1].tracks, nodesOf);
+    for (const id of Object.keys(splits[i].sh).filter(id => splits[i].sh[id] > 0 && splits[i].tracks[id].src.kind === 'skill')) {
+      const t = splits[i].tracks[id], ns = nodesOf(t);
+      let want = 0;
+      for (const b of ns) for (const a of prev) want += a.p * b.p * m.dist(a.id, b.id);
+      near(t.src.walk.travelPx, want, 1e-9, 'split ' + i + ' ' + id);
+      checked++;
+    }
+  }
+  assert.ok(checked >= 2, 'tracks checked: ' + checked);
 });

@@ -341,7 +341,7 @@ function init(m, p, ctx = {}, opts = {}) {
   const st = initState(p, m);
   state.ownedAtStart = new Set(Object.keys(st.own).filter(k => st.own[k] >= 0.5));
   state.chestKeys = chestKeySet(m);
-  const rctx = { ad: ctx.ad, levers: { ...(ctx.levers || {}) }, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers }; // rates.js writes notes on its ctx
+  const rctx = { ad: ctx.ad, levers: { ...(ctx.levers || {}) }, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk }; // rates.js writes notes on its ctx
   const tracks = trackRates(st, p, m, rctx);
   const keys = new Set();
   for (const id of Object.keys(tracks)) {

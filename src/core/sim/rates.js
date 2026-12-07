@@ -393,7 +393,7 @@ function tierWalk(skill, b, walk, scrap, notes) {
   if (kind === 'loot') notes.push(WALK_NOTES.loot);
   if (kind === 'gather' || kind === 'process') notes.push(WALK_NOTES.lucky, WALK_NOTES.sameNode);
   if (kind === 'process') notes.push(WALK_NOTES.save);
-  return { n: wn.travel + wn.bank, l: wl.travel + wl.bank, tripsN: wn.trips, tripsL: wl.trips };
+  return { n: wn.travel + wn.bank, l: wl.travel + wl.bank, tripsN: wn.trips, tripsL: wl.trips, travel: wn.travel };
 }
 
 // The Scrap variant of a real-input processing tier track t (Task 7i): skilling.taskRates with no input scales every
@@ -473,7 +473,9 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
     // src.walk: map units walked per hour and the share of the time spent walking (movement potions read it); the
     // walk pays Vigor XP (walking.walkVigorXp), added after the Scrap divisor (scrapTrack divides the skill's XP only)
     const px = ((1 - c) * w.n + c * w.l) * perH;
-    src.walk = { pxPerHour: px, share: walkSec * perH / 3600, tripsPerTask: (1 - c) * w.tripsN + c * w.tripsL };
+    // travelPx: the walk to the task (the same for a normal and a lucky one; simulate.js withTravel replaces it with the
+    // walk from the queue's previous task), v: the speed it was costed at
+    src.walk = { pxPerHour: px, share: walkSec * perH / 3600, tripsPerTask: (1 - c) * w.tripsN + c * w.tripsL, travelPx: w.travel, v: walk.v };
     if (px > 0) xp.vigor = (xp.vigor || 0) + walkVigorXp(px);
   }
   if (qty && stampable) src.stamp = tierTrack(skill, ctx, [], b, 1, walk, scrap, false);
