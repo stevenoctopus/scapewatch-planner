@@ -294,7 +294,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
@@ -1400,6 +1400,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return true;
   }
   let planKey = null, planGoals = -1, planQueue = '';
+  // the last LP's programme (its candidates, log rows, chest and material rows), for valuing quest lamps (questLamps)
+  let lpEval = null;
   // plan(pre): choose the split for the state now (pre: the rates, when the caller has them). plan(null, true) (Task
   // S1 d): the event was a level and nothing else, so the split is kept when the structure it was chosen for stands
   // (the same tracks, goals, queue classification, pools fed); every rate under it is recomputed at the new levels.
@@ -1465,6 +1467,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         return r;
       };
       let a = solve();
+      lpEval = { cand, lr, aux, spec, mat, log: need.log };
       // a stock too small for what only it can feed (allocate.js stockShort; every real-input tier has its Scrap twin,
       // so this is not expected here)
       const why = (r, name) => (r.stockShort ? [name + ': the stock of ' + r.stockShort.join(', ') + ' is too small and nothing makes more'] : explain(name));
@@ -1824,9 +1827,66 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // A quest's reward items: treasure chests are opened at once (their (t + 1) × 250 Discover XP, rolling as any XP, and
   // their loot's Λ: scrolls.chestYield per chest, the first chest of the tier an entry at Λ = 1 per chest); materials
-  // go to their pool's stock (rates.poolOfItems: the recorded recipes). Returns { chests, stock, left: the item ids
+  // go to their pool's stock (rates.poolOfItems: the recorded recipes; movement potions and Jars of Sweat their own
+  // pools, rates.potionPool / JAR_POOL). Returns { chests, stock, left: the item ids
   // not modelled }.
   let questPools = null;
+  // lamps received and not used yet (used after the next LP plan: questLamps); the quest being paid (for the timeline)
+  const pendingLamps = [], heldLamps = [];
+  let heldAt = -1; // goals met when the held lamps were last tried
+  let questNow = null;
+  // The XP a batch of lamps gives: a lamp xpMultiplier × the chosen skill's level (client: "N × skill level XP to chosen
+  // skill"), a massive lamp also allSkillBonus × level to every other skill (the client does not say whose level:
+  // the lower of that skill's and the chosen one's is taken, which is the smaller reading); a combat lamp xpFlat. Any
+  // skill but Luck takes a lamp, a combat lamp one of COMBAT_LAMP_SKILLS (client lamp picker).
+  function lampXp(L, s) {
+    const lv = k => (st.skills[k] ? st.skills[k].level : 1), out = {};
+    if (L.it.consumableType === 'combat_lamp') { out[s] = L.n * (L.it.xpFlat || 0); return out; }
+    out[s] = L.n * (L.it.xpMultiplier || 0) * lv(s);
+    if (L.it.allSkillBonus) for (const k in st.skills) if (k !== s) out[k] = L.n * L.it.allSkillBonus * Math.min(lv(k), lv(s));
+    return out;
+  }
+  // The LP's finish with the needs now less `dx` XP (the last LP's programme: lpEval). Warm bases and the queue
+  // classification are kept as they were, so this changes nothing the run does next.
+  function lpFinishLess(dx) {
+    const E = lpEval;
+    const need = { xp: {}, luck: 0, gold: 0 };
+    for (const s in goals) {
+      const left = goals[s] - st.skills[s].xp - Math.min(dx[s] || 0, XP_CAP - st.skills[s].xp);
+      if (s === 'luck') need.luck = left;
+      else if (s === 'alms') need.gold = left / (1 + almsBonus) - st.gold;
+      else need.xp[s] = left;
+    }
+    if (E.log) need.log = E.log;
+    const savedCls = lastCls, savedBases = new Map(bases);
+    let a;
+    try { a = E.aux ? queueSolve(E.cand, need, E.lr, E.aux, E.spec, E.mat) : allocate(E.cand, need, undefined, E.lr && E.lr.rates, E.mat || undefined); }
+    finally { lastCls = savedCls; bases.clear(); for (const [k, v] of savedBases) bases.set(k, v); }
+    return a && !a.error && !a.infeasible && a.finish != null ? a.finish : null;
+  }
+  // Use the lamps received: each batch on the skill whose XP shortens the LP's finish the most (ties: the first skill
+  // in sorted order); when none shortens it (the XP comes anyway with what the plan does for other needs) it is kept and
+  // tried again each time a goal is met. Lamp XP rolls nothing
+  // (Ruling K).
+  function questLamps() {
+    const COMBAT = ['strike', 'heft', 'sight', 'draw', 'focus', 'surge'];
+    while (pendingLamps.length) {
+      const L = pendingLamps.shift();
+      const cands = (L.it.consumableType === 'combat_lamp' ? COMBAT : Object.keys(st.skills).sort()).filter(s => s !== 'luck' && st.skills[s]);
+      const base = lpFinishLess({});
+      let best = null;
+      if (base != null) for (const s of cands) {
+        const f = lpFinishLess(lampXp(L, s));
+        if (f != null && f < base - 1e-9 && (!best || f < best.f)) best = { s, f };
+      }
+      if (!best) { heldLamps.push(L); push('lamp', { item: L.itemId, n: L.n, kept: true }); continue; }
+      const dx = lampXp(L, best.s), gained = {};
+      for (const k in dx) { const g = gainQuestXp(k, dx[k]); if (g > 0) gained[k] = g; }
+      push('lamp', { item: L.itemId, n: L.n, skill: best.s, xp: gained, hoursSaved: base - best.f });
+      dirty = hard = true;
+    }
+    settle();
+  }
   const questLeftItems = new Set(); // reward items not valued yet: one note at the end
   function questItems(list) {
     const out = { chests: null, stock: null, left: [] };
@@ -1852,8 +1912,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         }
         continue;
       }
+      const it = m.items && m.items[itemId];
+      if (it && (it.consumableType === 'lamp' || it.consumableType === 'combat_lamp') && n > 0) { pendingLamps.push({ itemId, n, it, quest: questNow }); continue; }
+      if (itemId === 'scrap_coins') { info(QUEST_NOTES.scrapCoins); continue; }
       if (!questPools) questPools = poolOfItems(ctx);
-      const pl = questPools[itemId];
+      // movement potions and Jars of Sweat have their own pools (the Fortress potion tracks draw on them)
+      const pl = R.MOVEMENT_POTION_LOOKUP[itemId] ? potionPool(itemId) : itemId === 'jar_of_sweat' ? JAR_POOL : questPools[itemId];
       if (pl && n > 0) { st.stock[pl] = (st.stock[pl] || 0) + n; (out.stock || (out.stock = {}))[pl] = ((out.stock && out.stock[pl]) || 0) + n; continue; }
       out.left.push(itemId);
     }
@@ -1865,6 +1929,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     delete QS.step[q.id];
     QS.done.add(q.id);
     questWhy.delete(q.id);
+    questNow = q.id;
     const rw = questRewards(q, st.skills.alms ? st.skills.alms.level : 0), xp = {};
     for (const s in rw.xp) { const g = gainQuestXp(s, rw.xp[s]); if (g > 0) xp[s] = g; }
     if (Object.keys(rw.xp).length) info(QUEST_NOTES.bonus);
@@ -1978,6 +2043,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const done = allMet(), left = done ? gateLeft() : null;
     if (done && !left.length && !quest) { finishHours = reached = st.t; break; }
     if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
+    if (heldLamps.length && goalDone.size !== heldAt) { heldAt = goalDone.size; pendingLamps.push(...heldLamps.splice(0)); }
+    if (pendingLamps.length && lpEval) { heldAt = goalDone.size; questLamps(); if (dirty && !plan(null, false)) break; }
     if (done) {
       // the split serves the entries a candidate track drops (Ruling AA); when it serves none of those left, the
       // backstop auto-farm takes the next one (a policy detour still running goes on first; the backstop picks again

@@ -55,6 +55,7 @@ export const NOTES = Object.freeze({
   bonus: um('quest reward XP gets the Alms quest bonus only (the owner, 7 Dec; decided by the server, not provable from the client)'),
   items: um('quest reward items (not valued yet)'),
   passing: um('quest steps done in passing by tasks at the step\'s node (the Quests lever routes tasks there); each quest is walked as its own trip, which costs at least as much'),
+  scrapCoins: um('scrap coins from quests have no value in the model: they are virtual Scrap (client VIRTUAL_SCRAP_IDS), which the model already treats as unlimited'),
   raidWalk: um('a quest\'s dungeon or Fortress step walks to the raid\'s node first (whether a raid is entered from anywhere is not in the game data)'),
 });
 
