@@ -17,6 +17,11 @@
 //    from Bard's scrolls and Discover's steps. Each chest opened gives (t + 1) × 250 Discover XP (rolling as any XP)
 //    and its loot (scrolls.chestYield): the first chest of its tier, its tier's four unlocks, the lowest missing
 //    extender / reducer its tier reaches, and hits of the two D-tool groups.
+//  - Almanacs, task automaters and telescopes (taskDrops.js, Task 7g): a Barter track rolls each almanac line, a
+//    missing-only group of 2, at successful actions per hour ÷ almanacOneIn(line, tier); every task a track completes
+//    (skilling: src.tasksPerHour; slay: src.slayTasksPerHour) rolls each applicable automater kind's lowest missing
+//    variant at 1 / oneIn (a single entry; the next opens once it is owned) and, skilling only, the telescope of the
+//    task's tier at 1/100 and its shiny at 1/500.
 //  - The Fortress (track src.kind 'fortress', the exact run model's best run, core/fortress.js): per band b, hits per
 //    hour = Σ over the run's cleared waves of rareChance(w, b, cal.rare) × runs per hour, when your share of the
 //    deposits is over 5% (RARE_MIN_SHARE); a hit gives one of the band's items you're missing. Banners (team reaches
@@ -37,6 +42,7 @@
 import { FORTRESS, rareChance } from '../fortress.js';
 import { BUCKETS } from '../endState.js';
 import { chestLog, chestKeys, chestYield, chestCompletionXP } from './scrolls.js';
+import { taskLog, almanacOneIn, TELESCOPE_ONE_IN_DROP_CHANCE, TELESCOPE_SHINY_ONE_IN } from './taskDrops.js';
 
 /** Hard XP cap per skill (docs/mechanics.md). */
 export const XP_CAP = 500e6;
@@ -48,8 +54,6 @@ export const XP_CAP = 500e6;
 export const UNPRICED = Object.freeze({
   fortress: 'fortress log: open the Fortress lobby once (the run model needs your walking speed and bag)',
   chaos: 'chaos dungeon drops: record the odds from a Chaos run',
-  almanacs: 'almanacs: add what triggers an almanac roll to the game rules',
-  relics: 'relics and telescopes: model task completions (they drop per finished task)',
   quests: 'quests and quest unlocks: record quest times (not in the game data)',
   firsts: 'first gather/process/create entries: model one action of every activity',
 });
@@ -62,6 +66,12 @@ export const SCROLL_LIMIT_NOTE = um('a Treasure Scroll dropped at the holding li
 export const SCROLL_LUCKY_NOTE = um('a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder\'s per-action side roll, which a lucky action doubles); the client does not say it doubles');
 export const CHEST_XP_NOTE = um('the XP bonus on chest-opening Discover XP (the client constant is used as is)');
 export const CHEST_FAMILY_NOTE = um('extender/reducer family stages add their medians (the median of their sum is a little later)');
+/** Notes for the task-completion choices the client is silent on (taskDrops.js), emitted when such an entry is rolled. */
+export const TASK_LUCKY_NOTE = um('a lucky task is one task completion: one task automater and telescope roll (its 2x rewards are not taken to double it); the client does not say');
+export const TASK_BONUS_ROLL_NOTE = um('the "+1 Task Automater and Telescope roll per task" item / potion bonus');
+export const RELIC_STAGE_NOTE = um('task automater stages (novice, adept, expert) add their medians (the median of their sum is a little later)');
+export const TELESCOPE_SHINY_NOTE = um('a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client');
+export const TASK_SIZE_NOTE = um('task automater and telescope rolls from tasks of a skill with no default task size (Discover)');
 export const SCROLL_NODE_NOTE = 'unmodelled: Treasure Scroll steps completed by passing their nodes while travelling (the server picks the nodes; chests would only come sooner)';
 /** Fortress log entries no run reaches yet are unpriced too, one note per requirement (fortressUnreached). */
 export const FORTRESS_NOTE = 'fortress: ';
@@ -76,7 +86,7 @@ export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsW
 export function unpricedLogSections(m, st, fortressPriced = false) {
   const out = [];
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
-    for (const k of ['fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
+    for (const k of ['fortress', 'chaos', 'quests', 'firsts']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
   }
   return out;
 }
@@ -93,6 +103,7 @@ export function unpricedLogSections(m, st, fortressPriced = false) {
  *    Chaos drops are an unpriced section, UNPRICED.chaos);
  *  - Thief's Gauntlets, 'log:plunder_gauntlets:thiefs_gauntlets_t<tier>' for every tier the game data has;
  *  - with fortressPriced, the Fortress entries (band rares, Banners, Ledgers; fortressLog), by their first own key.
+ *  - the Barter almanacs, the task automaters (relics) and the telescopes (taskDrops.taskLog, Task 7g);
  *  - the chest log (scrolls.chestLog, Task 7f): each tier's unlocks, the extender and reducer families, the D1 / D2
  *    tools, the first chest of each tier and the first Treasure Scroll of each tier, and Barding Notes;
  * Whether some track drops an entry is not checked here: that depends on the state (levels, gear), and simulate
@@ -112,6 +123,8 @@ export function pricedLogKeys(m, st, fortressPriced = false) {
     if (r.id === 'chaos' || r.id === 'gauntlet' || !(r.waves && r.waves.length)) continue;
     for (const d of (r.dropTable && r.dropTable.rare) || []) keys.add('log:raid_' + r.id + ':' + d.itemId);
   }
+  const T = taskLogOf(m);
+  for (const e of [...T.almanacs.flatMap(a => a.entries), ...T.relics.flatMap(r => r.stages), ...T.telescopes.flatMap(t => [t.normal, t.shiny])]) if (e && !ownedEntry(st, e)) keys.add(e.keys[0]);
   const L = chestLogOf(m);
   for (const e of [...L.unlocks.flat(), ...L.families.extender, ...L.families.reducer, ...L.d[1], ...L.d[2], ...L.chests, ...L.scrolls, L.notes]) if (e && !ownedEntry(st, e)) keys.add(e.keys[0]);
   if (fortressPriced) {
@@ -180,6 +193,8 @@ export function poissonMedian(j) {
 const keyOf = (m, id, source) => { const it = m.items && m.items[id], b = it && BUCKETS[it.unlockType]; return b ? b + ':' + id : 'log:' + source + ':' + id; };
 /** The chest and scroll log entries (scrolls.chestLog) with this module's own keys. */
 export const chestLogOf = m => chestLog(m, keyOf);
+/** The almanac, task automater and telescope log entries (taskDrops.taskLog) with this module's own keys. */
+export const taskLogOf = m => taskLog(m, keyOf);
 /** The own keys of the chest log entries: the split's chest production gives them, no single track drops them. */
 export const chestKeySet = m => chestKeys(m, keyOf);
 /**
@@ -315,6 +330,48 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       });
       for (const e of f.banners) if (src.waves >= e.wave && !ownedEntry(st, e)) instant.add(e.keys[0]);
       for (const e of f.ledgers) if (src.deposits >= e.points && !ownedEntry(st, e)) instant.add(e.keys[0]);
+    }
+  }
+  // Task 7g (taskDrops.js): tasks completed per hour roll the task automaters and telescopes; Barter's successful
+  // actions roll the almanac lines
+  const T = taskLogOf(m);
+  if (T.almanacs.length || T.relics.length || T.telescopes.length) {
+    const tasks = { skilling: 0, slay: 0 }, byTier = new Map();
+    let sizeless = false;
+    for (const id in shares) {
+      const s = shares[id], t = tracks[id];
+      if (!(s > 0) || !t || !t.known || !t.src) continue;
+      const src = t.src;
+      if (src.kind === 'skill') {
+        if (src.tasksPerHour > 0) { tasks.skilling += s * src.tasksPerHour; byTier.set(src.tier, (byTier.get(src.tier) || 0) + s * src.tasksPerHour); }
+        else if (src.tasksPerHour === null) sizeless = true;
+        if (src.skill === 'barter') for (const a of T.almanacs) {
+          const missing = a.entries.filter(e => !ownedEntry(st, e)).map(e => e.keys[0]);
+          if (missing.length) addGroup('almanac_t' + a.line.tier, missing, s * src.successPerHour / almanacOneIn(a.line, src.tier));
+        }
+      } else if (src.kind === 'fight' && src.slayTasksPerHour > 0) tasks.slay += s * src.slayTasksPerHour;
+    }
+    let rolled = false, staged = false;
+    for (const r of T.relics) {
+      const e = r.stages.find(x => !ownedEntry(st, x));
+      const n = r.on.reduce((a, k) => a + tasks[k], 0);
+      if (!e || !(n > 0)) continue;
+      add(e.keys[0], n / e.oneIn);
+      rolled = true;
+      if (r.stages.length > 1) staged = true;
+    }
+    let shiny = false;
+    for (const tel of T.telescopes) {
+      const n = byTier.get(tel.tier);
+      if (!(n > 0)) continue;
+      if (tel.normal && !ownedEntry(st, tel.normal)) { add(tel.normal.keys[0], n / TELESCOPE_ONE_IN_DROP_CHANCE); rolled = true; }
+      if (tel.shiny && !ownedEntry(st, tel.shiny)) { add(tel.shiny.keys[0], n / (TELESCOPE_ONE_IN_DROP_CHANCE * TELESCOPE_SHINY_ONE_IN)); rolled = shiny = true; }
+    }
+    if (rolled) {
+      note(TASK_LUCKY_NOTE); note(TASK_BONUS_ROLL_NOTE);
+      if (staged) note(RELIC_STAGE_NOTE);
+      if (shiny) note(TELESCOPE_SHINY_NOTE);
+      if (sizeless) note(TASK_SIZE_NOTE);
     }
   }
   // the chests' loot (scrolls.chestYield): Λ per chest × chests per hour

@@ -35,11 +35,13 @@
 //    rolls per kill are the same on a lucky slay task.
 // Drops are left to the drop model (drops.js `dropRates`), so `drops` is empty here. Known tracks carry a `src` with
 // what the drop model and the daily lucky stamp need:
-//  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, a lucky action counted twice), taskLuckXp }
+//  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, a lucky action counted twice), taskLuckXp,
+//    tasksPerHour (tasks completed per hour, normal and lucky mixed: 3600 / ((1−c) τ_n + c τ_l); null with no default
+//    task size) }
 //    plus, for Bard, scrollsPerHour [Treasure Scrolls of tier 0..10 per hour] and, for Discover, successActionsPerHour
 //    (a lucky action counted once) and stepsPerHour (scroll steps completed per hour; scrolls.js)
 //  - combat, fight: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times),
-//    taskLuckXp }
+//    slayTasksPerHour (kills per hour ÷ the slay task size 40), taskLuckXp }
 //  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
 //  - fortify: { kind: 'fortress', runsPerHour, seconds, waves, clears, deposits, rareShare, banners, ledgers, role,
 //    clones, rare } — the best party's run (fortress.js), rare = the recorded odds (cal.rare). See fortifyTrack.
@@ -98,7 +100,9 @@ function skillTrack(m, pp, skill, ctx, notes, b = skillBase(m, pp, skill, ctx)) 
     if (gpa > 0) gold = gpa / succ * successPerHour;
     else notes.push(key + ': record gold per action');
   }
-  const src = { kind: 'skill', skill, tier: best.activity.tier || 0, successPerHour, taskLuckXp: qty ? l.xp : null };
+  // tasks completed per hour (Task 7g: relics and telescopes roll per task), at the default size; null when the skill has
+  // no default size (a 1-action task is not the game's task)
+  const src = { kind: 'skill', skill, tier: best.activity.tier || 0, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null };
   // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a
   // lucky action twice: "2x rewards"); Discover completes a step at scrollStepChance(Discover level) per successful
   // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
@@ -166,6 +170,7 @@ function fightTrackOf(f, taskId, c) {
   const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
   return known(xp, luckXp, 0, {
     kind: 'fight', taskId, killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
+    slayTasksPerHour: f.killsPerHour / TASK_QTY.slay, // a lucky slay task takes the same kills
     taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
   });
 }

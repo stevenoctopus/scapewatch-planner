@@ -36,7 +36,8 @@
 //
 // Priced log entries gate the finish (ruling U): with the log required, every entry the drop model prices and the
 // account lacks (drops.pricedLogKeys: pets, shiny pets, lucky tools, monster and dungeon rares, Thief's Gauntlets, the
-// chest section and the first scroll of each tier, the Fortress entries when it is priced) must be owned (≥ 0.5) too. They are requirements of the time split next to the
+// chest section and the first scroll of each tier, the Barter almanacs, task automaters and telescopes (Task 7g,
+// taskDrops.js: rolled per successful Barter action / per completed task), the Fortress entries when it is priced) must be owned (≥ 0.5) too. They are requirements of the time split next to the
 // skill goals (Ruling AA, Task 7e; logNeeds): an entry's chance intensity Λ grows linearly with each track's hours, so
 // "owned at P ≥ 0.5" is the linear row Σ_i h_i · rate_i ≥ ln 2 − Λ(now) of the same LP (allocate.js), and a missing-
 // only group (a Fortress band) is one row, Λ_group ≥ poissonMedian(j_max) − Λ_group(now) for its last missing item.

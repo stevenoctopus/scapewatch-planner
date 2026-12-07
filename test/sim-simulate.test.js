@@ -284,7 +284,9 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
   assert.ok(r.partialFinishHours > plain.finishHours);
   assert.equal(r.partialFinishHours, Math.max(...owns));
   // (Task 7f: the chest section is priced, no longer among them)
-  for (const k of ['fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
+  // (Task 7g: almanacs, relics and telescopes are priced, no longer unpriced sections)
+  for (const k of ['fortress', 'chaos', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
+  assert.ok(UNPRICED.almanacs === undefined && UNPRICED.relics === undefined && !r.excluded.some(e => /almanac|relic/i.test(e)), JSON.stringify(r.excluded));
   assert.ok(!('chest' in UNPRICED) && !r.excluded.some(e => /chest/i.test(e)), JSON.stringify(r.excluded));
   // shiny skill lucky tools are priced (skill XP ÷ 5M): never an unpriced section
   assert.equal(UNPRICED.shinyTools, undefined);
