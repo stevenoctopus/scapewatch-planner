@@ -2,7 +2,7 @@
 // Both skills only level inside raids and both need 400M XP for their trimmed capes, so almost all of that XP is
 // earned late, at end-game speed: what matters for the plan is the end rate, and when each dungeon opens.
 
-import { FORTRESS } from '../core/fortress.js';
+import { FORTRESS, fitXp } from '../core/fortress.js';
 import { endPlayer } from '../core/endState.js';
 
 const ROLE_SKILLS = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
@@ -11,12 +11,12 @@ let memo = { key: null, val: null };
 /**
  * What the Fortress model takes from the game and your runs:
  *  steps: your and a clone's steps/sec (lobby), bag slots (lobby), rare: odds by waves into each band (live),
- *  xpPerSecond: Fortify XP per second of Fortress over your recorded runs (its formula isn't fitted yet).
+ *  xpBonus: your Fortify XP bonus; xpCheck: the XP formula re-fitted on your recorded bags (a ≈ 1, b ≈ 0.36).
  * measured: true once the lobby has been seen (the run model needs nothing else).
  */
 export function fortressCal(m, p, knowledge) {
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
-  const cal = { steps: null, bag: null, rare: null, xpPerSecond: 0, measured: false, runs: 0 };
+  const cal = { steps: null, bag: null, rare: null, xpBonus: 0, xpCheck: null, measured: false };
   if (!fk) return cal;
   if (fk.lobby && fk.lobby.you) {
     // a clone walks at 9 base steps to your 10, with the same move bonus
@@ -28,9 +28,9 @@ export function fortressCal(m, p, knowledge) {
     const rare = FORTRESS.BAND_KEYS.map(b => (fk.curve[b] ? fk.curve[b] : null));
     if (rare.some(x => x)) cal.rare = rare;
   }
-  let xp = 0, sec = 0;
-  for (const r of fk.runs || []) if (r.xp > 0 && r.sec > 0) { xp += r.xp; sec += r.sec; }
-  if (sec > 0) { cal.xpPerSecond = xp / sec; cal.runs = (fk.runs || []).filter(r => r.xp > 0).length; }
+  // Fortify XP bonus (pets, capes, trees…) on top of the per-action formula; the recorded bags re-check the formula
+  cal.xpBonus = m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(p, 'fortify') : 0;
+  cal.xpCheck = fitXp(fk.xp || []);
   if (fk.runs && fk.runs.length) cal.lastWaves = fk.runs[fk.runs.length - 1].waves;
   return cal;
 }
@@ -39,7 +39,7 @@ export function raidRates(m, p, knowledge) {
   const lv = s => (p.skills && p.skills[s] && p.skills[s].level) || 1;
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
   const key = JSON.stringify([ROLE_SKILLS.map(lv), ['life', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend', 'slay', 'delve', 'fortify'].map(s => Math.floor(lv(s) / 3)),
-    m.combatCurve && m.combatCurve.ready(), fk && fk.runs && fk.runs.length, fk && JSON.stringify(fk.lobby || null), fk && Object.keys(fk.curve || {}).map(b => Object.keys(fk.curve[b]).length).join(','), Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0)]);
+    m.combatCurve && m.combatCurve.ready(), fk && fk.runs && fk.runs.length, fk && JSON.stringify(fk.lobby || null), fk && Object.keys(fk.curve || {}).map(b => Object.keys(fk.curve[b]).length).join(','), fk && (fk.xp || []).length, Object.values(p.unlocks || {}).reduce((a, b) => a + Object.keys(b || {}).length, 0)]);
   if (memo.key === key) return memo.val;
   const out = { delveNow: 0, delveEnd: 0, delveEndRun: null, delveSteps: [], fortifyNow: 0, fortifyEnd: 0, fortNow: null, fortEnd: null, cal: null };
 
@@ -76,10 +76,8 @@ export function raidRates(m, p, knowledge) {
       const skills = { ...p.skills };
       for (const s of ROLE_SKILLS) skills[s] = { ...(skills[s] || {}), level: Math.max(lv(s), 99) };
       out.fortEnd = m.fortress.best({ ...endPlayer(m, p), skills: { ...endPlayer(m, p).skills, ...skills } }, cal);
-      // Fortify XP is paid per deposit and its formula isn't fitted yet (knowledge keeps every deposit's XP for that):
-      // the rate now is what your runs really paid; the end-game rate stays unknown rather than guessed.
-      if (cal.xpPerSecond > 0) out.fortifyNow = cal.xpPerSecond * 3600;
-      out.fortifyEnd = 0;
+      out.fortifyNow = out.fortNow.xp.xpPerHour || 0;
+      out.fortifyEnd = Math.max(out.fortifyNow, out.fortEnd.xp.xpPerHour || 0);
     } catch (e) { /* estimate only */ }
   }
   memo = { key, val: out };

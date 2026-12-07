@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFortressModel, waveHealth, waveDefense, armyHit, enemyHit, rareChance, depositValue } from '../src/core/fortress.js';
+import { createFortressModel, waveHealth, waveDefense, armyHit, enemyHit, rareChance, depositValue, fitXp, waveAt } from '../src/core/fortress.js';
 import { roleMessages, goalMet, snapshot } from '../src/app/fortressRunner.js';
 
 // The account measured on 7 Dec 2026: normal action ~9.71 s, farm 85.5% / brew 84.5% success, no double/save.
@@ -88,7 +88,8 @@ test('log runs use each band\'s own item count', () => {
   const r = { clears: Array.from({ length: 30 }, (_, i) => i + 1), banners: 1, rareShare: 0.2 };
   const one = F.logRuns(r, { rares: [0], banners: 0 }, null, [1]);
   const eleven = F.logRuns(r, { rares: [0], banners: 0 }, null, [11]);
-  assert.ok(eleven.perBand[0] > one.perBand[0] * 2);
+  // hits roll only among missing items: 11 missing = exactly 11 hits
+  assert.ok(Math.abs(eleven.perBand[0] - 11 * one.perBand[0]) < 1e-9);
   // 5% of the deposits or less: no rolls
   assert.equal(F.logRuns({ ...r, rareShare: 0.04 }, { rares: [0] }, null, [11]).perBand[0], Infinity);
 });
@@ -125,4 +126,17 @@ test('runner: a live update becomes a model snapshot', () => {
   assert.deepEqual(s.stack, [{ w: 6, hp: 100, lanes: { melee: 4, range: 3, magic: 2 } }]);
   assert.equal(s.youRole, 'farm');
   assert.ok(Math.abs(s.clones[0].nextDeposit - (118.6 + F.member(p, 'fish', cal, true).trip)) < 1e-9);
+});
+
+test('Fortify XP: per action (1 + 0.36·max(1, wave)), ¼ on a fail; the check fit recovers it', () => {
+  const truth = (b) => 1 * (b.s + 0.25 * b.f) + 0.36 * (b.sw + 0.25 * b.fw);
+  const bags = [1, 2, 5, 8, 11, 14, 3].map(w => { const b = { s: 50, f: 12, sw: 50 * w, fw: 12 * w }; return { bag: b, xp: truth(b) }; });
+  assert.equal(fitXp(bags.slice(0, 5)), null);
+  const f = fitXp(bags, [{ waves: 10, endXp: 100 }, { waves: 15, endXp: 225 }]);
+  assert.ok(Math.abs(f.a - 1) < 1e-6 && Math.abs(f.b - 0.36) < 1e-6 && Math.abs(f.c - 1) < 1e-6 && f.rmse < 1e-6);
+  // the recorded bags of 7 Dec: 68, 115, 217 XP
+  for (const [b, xp] of [[{ s: 42, f: 30, sw: 42, fw: 30 }, 68], [{ s: 48, f: 17, sw: 156, fw: 57 }, 115], [{ s: 46, f: 19, sw: 408, fw: 166 }, 217]]) assert.ok(Math.abs(truth(b) - xp) / xp < 0.03, xp + ' vs ' + truth(b));
+  assert.equal(waveAt(119), 0); assert.equal(waveAt(120), 1); assert.equal(waveAt(141), 2);
+  const r = F.run(p, 'farm', cal);
+  assert.ok(r.xp > r.waves * r.waves && r.xpPerHour > 0);
 });

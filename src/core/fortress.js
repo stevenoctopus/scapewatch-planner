@@ -23,8 +23,12 @@
 //    (`move.steps`): base 10 for you and 9 for a clone, × (1 + move bonus). Clones act at your speed.
 //  - Live rare odds per cleared wave = 0.0002381 × waves into the band (T1 matched waves 1–11). The game says the odds
 //    rise to a maximum and then stay; GAUNTLET_RARE_CAP_L = 64 puts that at 64 waves (1.52 %), to be confirmed by a
-//    deeper run. Recorded odds (knowledge) override the formula where they exist.
-//  - Only Fortify XP is paid, at each deposit; its formula is not fitted yet, so XP per hour comes from your runs.
+//    deeper run. Recorded odds (knowledge) override the formula where they exist. A hit rolls only among the band's
+//    items you are missing (from the player), so a band takes exactly one hit per missing item.
+//  - Fortify XP (only skill paid): every action of yours earns (1 + 0.36 × max(1, wave)), a quarter on a fail,
+//    wave = the wave number showing when it happens; it is paid when you deposit, what you carry is paid when the
+//    run ends, and the end also pays waves cleared². Checked on recorded bags (68 vs 67.3, 115 vs 113.5, 217 vs
+//    212.6) and a run's total (986 = three bags + 586 at the end). fitXp() re-checks it on your recorded bags.
 
 const ROLES = { fish: ['fish', 'cook', 'health'], mine: ['mine', 'smith', 'melee'], forage: ['forage', 'craft', 'range'], invoke: ['invoke', 'imbue', 'magic'], farm: ['farm', 'brew', 'defense'] };
 const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
@@ -38,6 +42,20 @@ const RARE_BASE = 0.0002381, RARE_CAP_L = 64, RARE_MIN_SHARE = 0.05;
 export const FORTRESS = { ROLES, LEDGERS, BANNERS, BAND_START, BAND_KEYS, BAG, SPOT_STEPS, PROCESS_STEPS, BASE_STEPS, ACTION_DIV, RARE_BASE, RARE_CAP_L };
 
 const section = w => (w >= 1 ? Math.floor(w / 20) : 0);
+const XP_BASE = 1, XP_PER_WAVE = 0.36, XP_FAIL = 0.25;
+/** Average of max(1, wave showing) over [a, b] seconds of a run (actions spread evenly over a phase). */
+function avgWaveW(a, b) {
+  if (!(b > a)) return Math.max(1, waveAt(a));
+  let sum = 0, x = a;
+  while (x < b) {
+    const w = waveAt(x), end = w === 0 ? FIRST : FIRST + w * EVERY;
+    const y = Math.min(b, end);
+    sum += Math.max(1, w) * (y - x); x = y;
+  }
+  return sum / (b - a);
+}
+/** The wave number the game shows at time t of a run (the last wave that has landed; 0 before the first). */
+export const waveAt = t => (t < FIRST ? 0 : Math.floor((t - FIRST) / EVERY) + 1);
 export function waveHealth(w) {
   const s = section(w);
   const sec = Math.pow(1.55, Math.min(5, s)) * Math.pow(1.06, Math.max(0, s - 5));
@@ -70,6 +88,28 @@ export function rareChance(w, band, measured) {
   return n * RARE_BASE;
 }
 
+/**
+ * Check of the XP formula on recorded bags: fits xp ≈ a·(S + ¼F) + b·(Σw' + ¼Σw' on fails), w' = max(1, wave), so
+ * a ≈ 1 and b ≈ 0.36 confirm it. S/F = your successful/failed actions for the bag. ends: [{ waves, endXp }] → c.
+ * → { a, b, c, n, rmse, mean } or null with fewer than 6 bags.
+ */
+export function fitXp(samples, ends) {
+  const xs = (samples || []).filter(x => x && x.bag && x.bag.s + x.bag.f > 0 && x.xp > 0);
+  if (xs.length < 6) return null;
+  let aa = 0, ab = 0, bb = 0, ay = 0, by = 0;
+  const rows = xs.map(x => [x.bag.s + 0.25 * x.bag.f, x.bag.sw + 0.25 * x.bag.fw, x.xp]);
+  for (const [A, B, y] of rows) { aa += A * A; ab += A * B; bb += B * B; ay += A * y; by += B * y; }
+  const det = aa * bb - ab * ab;
+  if (!(Math.abs(det) > 1e-9)) return null;
+  const a = (ay * bb - by * ab) / det, b = (by * aa - ay * ab) / det;
+  let se = 0, sy = 0;
+  for (const [A, B, y] of rows) { se += Math.pow(a * A + b * B - y, 2); sy += y; }
+  let c = null, w4 = 0, wy = 0;
+  for (const e of ends || []) if (e && e.waves > 0 && e.endXp > 0) { w4 += Math.pow(e.waves, 4); wy += e.endXp * e.waves * e.waves; }
+  if (w4 > 0) c = wy / w4;
+  return { a, b, c, n: rows.length, rmse: Math.sqrt(se / rows.length), mean: sy / rows.length };
+}
+
 export function createFortressModel({ skilling }) {
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || 1;
   const tierAt = L => TIER_LEVELS.reduce((t, lv, i) => (L >= lv ? i : t), 0);
@@ -94,14 +134,19 @@ export function createFortressModel({ skilling }) {
     const procActs = bag / (1 - sp * save);           // a saved success keeps its raw item for another try
     const made = procActs * sp;                         // processed items per bag
     const walk = (2 * SPOT_STEPS + PROCESS_STEPS) / stepsOf(cal, clone);
-    const trip = walk + gatherActs * dg + procActs * dp;
+    const steps = stepsOf(cal, clone);
+    const gT = gatherActs * dg, pT = procActs * dp;
+    const trip = walk + gT + pT;
     const points = made * depositValue(tier);
-    return { role, stat, tier, clone: !!clone, trip, walk, points, pps: points / trip, actions: gatherActs + procActs, firstAt: trip };
+    // where in the trip the actions happen (for XP by wave): mid-gather and mid-process, seconds after leaving base
+    const g0 = SPOT_STEPS / steps, p0 = g0 + gT + PROCESS_STEPS / steps;
+    const gW = gatherActs * (sg + XP_FAIL * (1 - sg)), pW = procActs * (sp + XP_FAIL * (1 - sp)); // XP weight per bag
+    return { role, stat, tier, clone: !!clone, trip, walk, points, pps: points / trip, actions: gatherActs + procActs, g0, gT, p0, pT, gW, pW };
   }
 
   /**
    * A run. roles: your role (string) with clones in the other four, or { you, clones: [4 roles] }.
-   * cal: { steps: { you, clone }, bag, rare: measured odds, xpPerSecond } from the lobby and your runs.
+   * cal: { steps: { you, clone }, bag, rare: measured odds, xpBonus } from the lobby and your runs.
    * policy (optional): (snapshot) → your role for your next trip; called each time you deposit.
    * → { waves, seconds, deposits (yours), team, reason, clears, banners, ledgers, rareShare, team members }
    */
@@ -111,7 +156,19 @@ export function createFortressModel({ skilling }) {
     const team = [member(p, you, cal, false), ...cloneRoles.map(r => member(p, r, cal, true))];
     const next = team.map(x => x.trip);                 // everyone starts at base: first deposit after one trip
     const st = { health: 10, melee: 10, range: 10, magic: 10, defense: 10 };
-    let hp = 10, t = 0, nextWave = FIRST, nextRound = Infinity, w = 0, cleared = 0, mine = 0, all = 0, reason = 'time';
+    let hp = 10, t = 0, nextWave = FIRST, nextRound = Infinity, w = 0, cleared = 0, mine = 0, all = 0, reason = 'time', xp = 0;
+    const bonus = 1 + (cal && cal.xpBonus ? cal.xpBonus : 0);
+    // XP of your actions from trip start s0 up to time `upto` (a whole trip when upto ≥ s0 + trip)
+    const tripXp = (x, s0, upto) => {
+      let v = 0;
+      const part = (from, len, wt) => {
+        const a = s0 + from, b = Math.min(s0 + from + len, upto);
+        if (b <= a || !(len > 0)) return;
+        v += wt * ((b - a) / len) * (XP_BASE + XP_PER_WAVE * avgWaveW(a, b));
+      };
+      part(x.g0, x.gT, x.gW); part(x.p0, x.pT, x.pW);
+      return v * bonus;
+    };
     const stack = [];
     const clears = [];
     const MAX_T = (cal && cal.maxSeconds) || 6 * 3600;
@@ -125,6 +182,7 @@ export function createFortressModel({ skilling }) {
         if (x.stat === 'health') hp += x.points;
         if (i === 0) {
           mine += x.points;
+          xp += tripXp(x, t - x.trip, t);
           if (policy) {
             const r = policy({ t, wave: w, stack: stack.map(s => ({ ...s })), stats: { ...st }, hp, team, next: [...next] });
             if (r && r !== x.role) team[0] = member(p, r, cal, false);
@@ -149,7 +207,10 @@ export function createFortressModel({ skilling }) {
       nextRound = stack.length ? t + ROUND : Infinity;
     }
     const share = all > 0 ? mine / all : 0;
+    // at the end: what you were carrying is paid, plus waves cleared²
+    xp += tripXp(team[0], next[0] - team[0].trip, t) + cleared * cleared * bonus;
     return {
+      xp, xpPerHour: xp / (t / 3600),
       role: you, waves: cleared, seconds: t, deposits: mine, team: all, rareShare: share, reason, clears, hp, stats: { ...st },
       banners: BANNERS.filter(b => cleared >= b).length, ledgers: LEDGERS.filter(l => mine >= l).length, members: team,
     };
@@ -157,7 +218,7 @@ export function createFortressModel({ skilling }) {
 
   /**
    * The best party: your role and the clones' roles (clones may share a role — at low levels three or four on
-   * health outlast one of each). by: 'waves' (depth: Fortify XP, Banners, rares) or 'deposits' (yours: Ledgers).
+   * health outlast one of each). by: 'waves' (Fortify XP per hour) or 'deposits' (yours, for Ledgers).
    */
   function bestParty(p, cal, by = 'waves') {
     const R = Object.keys(ROLES);
@@ -165,9 +226,10 @@ export function createFortressModel({ skilling }) {
     for (const you of R) {
       for (let a = 0; a < R.length; a++) for (let b = a; b < R.length; b++) for (let c = b; c < R.length; c++) for (let d = c; d < R.length; d++) {
         const x = run(p, { you, clones: [R[a], R[b], R[c], R[d]] }, cal);
+        // Fortify XP per hour: what the time is for (depth, rare odds and Banners rise with it)
         const better = !top || (by === 'deposits'
           ? x.deposits > top.deposits + 1e-9 || (Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves)
-          : x.waves > top.waves || (x.waves === top.waves && x.seconds > top.seconds + 1e-9));
+          : x.xpPerHour > top.xpPerHour + 1e-9);
         if (better) top = { ...x, clones: [R[a], R[b], R[c], R[d]] };
       }
     }
@@ -224,8 +286,8 @@ export function createFortressModel({ skilling }) {
   }
 
   /**
-   * Expected runs to finish the Fortress log from a run: each band's rares (a hit gives one of the band's items;
-   * an even pick is assumed until measured), Banners and Ledgers.
+   * Expected runs to finish the Fortress log from a run: each band's rares (a hit gives one of the band's items you
+   * are still missing, so every hit is new), Banners and Ledgers.
    * owned: { rares: [count owned per band], banners, ledgers }; bandSizes: [items per band] from the game data.
    */
   function logRuns(r, owned, measured, bandSizes) {
@@ -239,10 +301,9 @@ export function createFortressModel({ skilling }) {
       let perRun = 0;
       if (eligible) for (const w of r.clears) perRun += rareChance(w, b, measured);
       if (!(perRun > 0)) { out.blocked += need; out.perBand.push(Infinity); continue; }
-      let hits = 0;
-      for (let i = have; i < size; i++) hits += size / (size - i);
-      out.perBand.push(hits / perRun);
-      out.runs = Math.max(out.runs, hits / perRun);
+      // a hit only rolls among the items you're missing (Steven, 7 Dec), so each hit is a new one
+      out.perBand.push(need / perRun);
+      out.runs = Math.max(out.runs, need / perRun);
     }
     out.blocked += Math.max(0, BANNERS.length - Math.max(r.banners, (owned && owned.banners) || 0));
     return out;

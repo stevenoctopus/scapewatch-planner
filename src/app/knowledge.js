@@ -63,6 +63,7 @@ export function createKnowledge({ win, conn }) {
   if (!k.chaos) k.chaos = { runs: [], odds: {} };
   let fort = null;
   const BANDS = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'], BAND_START = [1, 21, 41, 61, 81, 101, 121];
+  const FORT_SKILLS = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
   const noteOdds = (store, list) => {
     for (const o of [].concat(list || [])) {
       if (!o || !o.tier || typeof o.pct !== 'number' || !o.active) continue;
@@ -91,7 +92,11 @@ export function createKnowledge({ win, conn }) {
         k.fortress.lobby = { ...(k.fortress.lobby || {}), ...Object.fromEntries(Object.entries(lb).filter(([, v]) => v != null)) }; dirty = true;
       }
     }
-    if (type === 'gauntlet_start') fort = { at: Date.now(), team: 0, wave: 0, xp0: fortXp(), xpAt: fortXp(), last: {}, trips: {} };
+    if (type === 'gauntlet_start') {
+      // the previous run's end payment can arrive just after this; take the baseline once it has
+      const f1 = fort = { at: Date.now(), team: 0, wave: 0, xp0: null, xpAt: null, last: {}, trips: {} };
+      win.setTimeout(() => { f1.xp0 = f1.xpAt = fortXp(); }, 5000);
+    }
     if (type === 'gauntlet_update') {
       if (!fort) fort = { at: Date.now(), team: 0, wave: 0, xp0: fortXp(), xpAt: fortXp(), last: {}, trips: {} };
       if (Array.isArray(d.players)) {
@@ -112,17 +117,26 @@ export function createKnowledge({ win, conn }) {
         fort.size = d.players.length;
       }
       if (typeof d.wavesSurvived === 'number') fort.wave = Math.max(fort.wave, d.wavesSurvived);
+      if (typeof d.waveNumber === 'number') fort.waveNow = d.waveNumber;
       if (typeof d.waveNumber === 'number' && d.waveNumber > 0) noteCurve(d.waveNumber, d.rareOdds);
       noteOdds(k.fortress.odds, d.rareOdds);
     }
-    // your deposits and the Fortify XP each one paid (read a moment later), to fit the XP formula
+    // your actions per bag (successes and fails, weighted by max(1, wave) when each happened), and the Fortify XP
+    // each deposit paid (read a moment later), to re-check the XP formula: xp = (S + ¼F) + 0.36·(Σw + ¼Σw on fails)
+    if (type === 'action_result' && fort && d && FORT_SKILLS.includes(d.skill)) {
+      const b = fort.bag || (fort.bag = { s: 0, f: 0, sw: 0, fw: 0 });
+      const w = Math.max(1, fort.waveNow || 0); // the game counts the waiting time before wave 1 as wave 1
+      if (d.success) { b.s++; b.sw += w; } else { b.f++; b.fw += w; }
+    }
     if (type === 'gauntlet_deposit' && fort && typeof d.amount === 'number') {
-      const wave = fort.wave, amount = d.amount, stat = d.stat;
+      const wave = fort.waveNow || 0, amount = d.amount, stat = d.stat, bag = fort.bag || null;
+      fort.bag = { s: 0, f: 0, sw: 0, fw: 0 };
+      const f0 = fort;
       win.setTimeout(() => {
-        const now = fortXp(), prev = fort && fort.xpAt != null ? fort.xpAt : null;
+        const now = fortXp(), prev = f0.xpAt;
         const xs = k.fortress.xp || (k.fortress.xp = []);
-        if (prev != null && now >= prev) { xs.push({ wave, amount, stat, xp: Math.round((now - prev) * 10) / 10 }); if (xs.length > 200) xs.shift(); dirty = true; }
-        if (fort) fort.xpAt = now;
+        if (prev != null && now >= prev) { xs.push({ wave, amount, stat, xp: Math.round((now - prev) * 10) / 10, bag }); if (xs.length > 300) xs.shift(); dirty = true; }
+        f0.xpAt = now;
       }, 2000);
     }
     if (type === 'gauntlet_wave_clear' && fort && typeof d.wavesSurvived === 'number') fort.wave = Math.max(fort.wave, d.wavesSurvived);
@@ -139,7 +153,14 @@ export function createKnowledge({ win, conn }) {
         k.fortress.runs.push(run);
         if (k.fortress.runs.length > 20) k.fortress.runs.shift();
         dirty = true;
-        if (xp0 != null) win.setTimeout(() => { run.xp = Math.max(0, fortXp() - xp0); dirty = true; }, 4000);
+        const f0 = f;
+        win.setTimeout(() => {
+          const now = fortXp();
+          if (xp0 != null) run.xp = Math.max(0, now - xp0);
+          // what came after your last deposit: the end-of-run payment (deepest wave² per the client's text)
+          if (f0.xpAt != null && now >= f0.xpAt) run.endXp = Math.round((now - f0.xpAt) * 10) / 10;
+          dirty = true;
+        }, 4000);
       }
       fort = null;
     }
