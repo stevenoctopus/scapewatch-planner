@@ -86,6 +86,45 @@ export const R = {
   // FINISHING_RECIPES' movement rows: 1 (Unf) potion + 1 Jar of Sweat → the potion, at Brew TIER_LEVELS[tier], paying
   // xp Brew XP. Finishing is instant (Steven, 7 Dec 2026; the server does it, the client can't show it).
   MOVEMENT_POTION_FINISH: { swift_potion: { unf: 'unf_swift_potion', raw: 'jar_of_sweat', tier: 3, xp: 46 }, fleet_potion: { unf: 'unf_fleet_potion', raw: 'jar_of_sweat', tier: 6, xp: 130 }, haste_potion: { unf: 'unf_haste_potion', raw: 'jar_of_sweat', tier: 9, xp: 369 } },
+  // Potion Efficiency (Alms perk, Constants.POTION_EFFICIENCY_TIERS; client _computePotionEfficiency): 1 + min(Σ bonus of
+  // the tiers whose Alms level is reached, MAX). Every potion tooltip shows its duration as ⌊base × that⌋ (movement
+  // "charges", combat "attacks", spirit "charges", discovery "tasks"); the server applies it when a potion is drunk
+  // (recorded: a queue of Skirmish T1 potions at 480 attacks = 4 × ⌊100 × 1.2⌋ at Alms 28).
+  POTION_EFFICIENCY_TIERS: [{ almsLevel: 20, bonus: 0.2 }, { almsLevel: 40, bonus: 0.2 }, { almsLevel: 65, bonus: 0.2 }, { almsLevel: 95, bonus: 0.2 }, { almsLevel: 105, bonus: 0.2 }, { almsLevel: 115, bonus: 0.2 }],
+  POTION_EFFICIENCY_MAX_BONUS: 1.2,
+  // Combat potions (Constants.COMBAT_POTION_BOOSTS): <family>_potion_t<tier> adds acc/str (dodge/defend for defensive)
+  // effective levels, 2 (tier + 1) each, to the style's two skills (EffectiveLevel.POTION_FOR_SKILL: melee strike/heft,
+  // ranged sight/draw, magic focus/surge, defensive dodge/defend). Families: T0–3 skirmish/hawk/mystic/shell, T4–7
+  // battle/eagle/arcane/barrier, T8–10 war/condor/cosmic/fortress. Only activePotions[style][0] counts; one style's
+  // potion stacks with another style's. Duration: combatPotionAttacks(tier) attacks (COMBAT_POTION_ATTACK_BANDS).
+  COMBAT_POTION_BOOSTS: (() => {
+    const fams = { melee: ['skirmish', 'battle', 'war'], ranged: ['hawk', 'eagle', 'condor'], magic: ['mystic', 'arcane', 'cosmic'], defensive: ['shell', 'barrier', 'fortress'] };
+    const o = {};
+    for (const style of Object.keys(fams)) for (let tier = 0; tier <= 10; tier++) {
+      const v = 2 * (tier + 1), fam = fams[style][tier <= 3 ? 0 : tier <= 7 ? 1 : 2];
+      o[fam + '_potion_t' + tier] = style === 'defensive' ? { tier, style, dodge: v, defend: v } : { tier, style, acc: v, str: v };
+    }
+    return o;
+  })(),
+  COMBAT_POTION_ATTACK_BANDS: [{ maxTier: 3, attacks: 100 }, { maxTier: 7, attacks: 50 }, { maxTier: 10, attacks: 25 }],
+  combatPotionAttacks(tier) {
+    for (const b of this.COMBAT_POTION_ATTACK_BANDS) if (tier <= b.maxTier) return b.attacks;
+    return this.COMBAT_POTION_ATTACK_BANDS[this.COMBAT_POTION_ATTACK_BANDS.length - 1].attacks;
+  },
+  // Spirit potions (Constants.SPIRIT_POTION_LOOKUP / _CHARGES / _AUTO_THRESHOLD, spiritPotionRestore): made directly by
+  // the Brew activities calm_potion (T2), serene_potion (T5), tranquil_potion (T8); 10 charges; a charge restores
+  // max(restoreFlat, ⌊maxSpirit × restoreMultiplier⌋) Spirit and is "used below 10% Spirit in combat" (tooltip).
+  SPIRIT_POTION_LOOKUP: { calm_potion: { tier: 2, restoreMultiplier: 0.1, restoreFlat: 5 }, serene_potion: { tier: 5, restoreMultiplier: 0.3, restoreFlat: 15 }, tranquil_potion: { tier: 8, restoreMultiplier: 0.5, restoreFlat: 25 } },
+  SPIRIT_POTION_CHARGES: { calm_potion: 10, serene_potion: 10, tranquil_potion: 10 },
+  SPIRIT_POTION_AUTO_THRESHOLD: 0.1,
+  spiritPotionRestore(mult, maxSpirit, flat) { return Math.max(flat || 1, Math.floor(maxSpirit * mult)); },
+  // Potions of Discovery (Constants.DISCOVERY_POTION_LOOKUP, DISCOVERY_TASK_BONUS; tooltip): for `charges` tasks, +1 to
+  // task-completion rewards ("+1 reroll credit, skill credit and bloodcoin per task", "+1 barter reroll credit on Barter
+  // tasks", "+1 Task Automater and Telescope roll per task") and +chestBonusRolls treasure chest rolls. Brewed from
+  // Barding Notes + Jar of Dirt at Brew TIER_LEVELS[tier] (FINISHING_RECIPES: 8/24/66 Brew XP, plus 4/12/33 Bard and
+  // 4/12/33 Discover XP).
+  DISCOVERY_POTION_LOOKUP: { potion_of_discovery_t2: { tier: 2, charges: 1, chestBonusRolls: 0 }, potion_of_discovery_t5: { tier: 5, charges: 2, chestBonusRolls: 1 }, potion_of_discovery_t8: { tier: 8, charges: 3, chestBonusRolls: 2 } },
+  DISCOVERY_TASK_BONUS: 1,
   GLOBE_OF_SKILLS: { globe_of_skills_t1: { moveSpeedPct: 5, autoProcessPct: 5, autoBankPct: 5, minHit: 1, maxHit: 0, critDamagePct: 5 }, globe_of_skills_t2: { moveSpeedPct: 10, autoProcessPct: 10, autoBankPct: 10, minHit: 0, maxHit: 1, critDamagePct: 10 } },
   GLOBE_AUTO_PROCESS_XP_SHARE: 0.5,
   COIN_PURSE_GOLD_BONUS_PER: 0.01,

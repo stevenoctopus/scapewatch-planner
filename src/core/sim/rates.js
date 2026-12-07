@@ -71,6 +71,7 @@ import { firstsLogOf, ownedEntry } from './drops.js';
 import { firstOf, SKILL_YIELDS } from './firsts.js';
 import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
 import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
+import { potionDuration, potionEfficiency, almsOf } from './potions.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -187,11 +188,12 @@ export function materialStock(p, ctx, items) {
     const pool = b && (poolOf[b.itemId] || (isFightMaterial(items, b.itemId) ? itemPool(b.itemId) : null)), q = b && (b.qty || b.count);
     if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
   }
-  // the movement potion being drunk (and any queued): its charges left, as a share of a potion
+  // the movement potion being drunk (and any queued): its charges left, as a share of a potion (one lasts
+  // potionDuration(id, Alms) charges: Potion Efficiency at the player's Alms level now)
   const mv = p.activePotions && p.activePotions.movement;
   for (const x of Array.isArray(mv) ? mv : []) {
     const P = x && R.MOVEMENT_POTION_LOOKUP[x.potionId], y = x && x.yardsRemaining;
-    if (P && y > 0) out[potionPool(x.potionId)] = (out[potionPool(x.potionId)] || 0) + y / P.duration;
+    if (P && y > 0) out[potionPool(x.potionId)] = (out[potionPool(x.potionId)] || 0) + y / potionDuration(x.potionId, almsOf(p));
   }
   return out;
 }
@@ -864,7 +866,7 @@ function fortifyPotionTrack(m, pp, ctx, xpBonus, id, brew, unfPool) {
   const drain = ctx.fortressPotion && ctx.fortressPotion.drainFromWave != null ? ctx.fortressPotion.drainFromWave : R.GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE;
   const r = m.fortress.bestParty(pp, fortressCalFor(m, pp, ctx.fortressCal, xpBonus, { mult: P.speedMultiplier, drainFromWave: drain }), 'waves');
   if (!r || !(r.seconds > 0) || !(r.xpPerHour > 0)) return unknown('fortify: the Fortress model found no run');
-  const runsPerHour = 3600 / r.seconds, potionsPerHour = r.potionCharges / P.duration * runsPerHour;
+  const runsPerHour = 3600 / r.seconds, potionsPerHour = r.potionCharges / potionDuration(id, almsOf(pp)) * runsPerHour;
   const xp = { fortify: r.xpPerHour };
   if (brew) xp.brew = potionsPerHour * F.xp;
   return known(xp, 0, 0, {
@@ -1105,7 +1107,8 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       const fortKey = 'fortify|' + calId(ctx.fortressCal) + '|' + roles + '|' + cape.fortify + '.' + own('fortify') + '|' + baseCommon;
       tracks.fortify = get(fortKey, () => fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')));
       const fp = ctx.fortressPotion && ctx.fortressPotion.drainFromWave != null ? ctx.fortressPotion.drainFromWave : '';
-      for (const v of potionTracksAt(st, ctx, lv.brew || 1)) tracks[v.id] = get(fortKey + '|' + v.id + '|' + fp + '|' + (v.brew ? v.unfPool : ''), () => fortifyPotionTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify'), v.potion, v.brew, v.unfPool));
+      // a potion run also reads the Alms level, through Potion Efficiency (potions per run)
+      for (const v of potionTracksAt(st, ctx, lv.brew || 1)) tracks[v.id] = get(fortKey + '|' + v.id + '|' + fp + '|' + (v.brew ? v.unfPool : '') + '|e' + potionEfficiency(lv.alms || 1), () => fortifyPotionTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify'), v.potion, v.brew, v.unfPool));
     } else tracks.fortify = fortifyTrack(m, null, ctx, 0);
   }
   // an alternate activity track (Task FA) is there for its first-action entry only: gone once that is owned

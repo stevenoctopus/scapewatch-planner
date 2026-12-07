@@ -1109,11 +1109,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return d / v / 3600;
   }
   // what movePotions needs for player pp at state `at`: its speed with a potion bonus, the stock, the last split's
-  // pool prices, its Brew level and where each (Unf) movement potion is pooled
+  // pool prices, its Brew and Alms levels (Potion Efficiency) and where each (Unf) movement potion is pooled
   function walkPotionEnv(pp, at = st) {
     const pools = movementPoolsOf(rctx), unfPool = {};
     for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) if (pools[R.MOVEMENT_POTION_FINISH[id].unf]) unfPool[id] = pools[R.MOVEMENT_POTION_FINISH[id].unf];
-    return { speed: b => m.valuation.moveSpeed(pp, b), stock: at.stock || st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, unfPool };
+    return { speed: b => m.valuation.moveSpeed(pp, b), stock: at.stock || st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, alms: (pp.skills.alms && pp.skills.alms.level) || 1, unfPool };
   }
   // Movement potions on task walks (walking.js walkPotionTrack): next to each skilling track that walks, its variant on
   // the potion option that pays at the last split's pool prices (movePotions.potionForRate: the same option for every
