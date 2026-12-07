@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, potionPool, potionPoolOf, materialStock, madePool, rawPool, fightPotionChoices } from '../src/core/sim/rates.js';
+import { trackRates, potionPool, potionPoolOf, materialStock, madePool, rawPool, fightPotionChoices, potionFightTrack } from '../src/core/sim/rates.js';
 import { potionDuration } from '../src/core/sim/potions.js';
 import { realisticAccount } from './realistic-account.js';
 
@@ -108,4 +108,19 @@ test('spirit potions: held in their Brew tier\'s product pool; a variant only wh
     assert.ok(rel(t.src.uses[madePool('brew', 2)], b.f.killsPerHour * b.f.spiritChargesPerKill / potionDuration('calm_potion', alms)) < 1e-12);
   }
   assert.ok(seen > 0, 'a spirit variant');
+});
+
+test('a defend potion runs down with the monster\'s attacks on you (Steven: "being attacked uses defend potion charges")', () => {
+  const { m, p } = account();
+  const pp = toPlayer(initState(p, m), p);
+  const b = bestMagic(m, pp, 'strength', { defensive: 'shell_potion_t2' });
+  // the monster's attacks per kill: time to kill ÷ its attack interval
+  assert.ok(b.f.mobAttacksPerKill > 0 && rel(b.f.mobAttacksPerKill, b.f.ttk / Math.max(0.5, b.f.mob.interval)) < 1e-12);
+  const pl = potionPool('shell_potion_t2'), set = { opts: { defensive: { potion: 'shell_potion_t2', brewed: false, per: { [pl]: 1 }, xp: {} } } };
+  const t = potionFightTrack(b.f, b.id, 0, m, set, 1);
+  assert.ok(rel(t.src.uses[pl], b.f.mobAttacksPerKill * b.f.killsPerHour / potionDuration('shell_potion_t2', 1)) < 1e-12);
+  // a style potion still runs down with your own attacks
+  const mset = { opts: { magic: { potion: 'mystic_potion_t2', brewed: false, per: { [potionPool('mystic_potion_t2')]: 1 }, xp: {} } } };
+  const tm = potionFightTrack(b.f, b.id, 0, m, mset, 1);
+  assert.ok(rel(tm.src.uses[potionPool('mystic_potion_t2')], b.f.attacksPerKill * b.f.killsPerHour / potionDuration('mystic_potion_t2', 1)) < 1e-12);
 });
