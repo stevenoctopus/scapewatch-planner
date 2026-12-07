@@ -27,8 +27,8 @@ the finish as the later of other training and Luck). About 20 settings fill in n
 
 ## Non-goals
 
-- Changing the route optimizer (`core/routeOptimizer.js`). It stays the tactical layer: picking options in the rows
-  and ordering them for the shortest walk.
+- Rewriting the route solver's search (`core/routeOptimizer.js`, exact up to 13 rows). Its **objective** changes
+  (see section 5), its search stays.
 - Modelling other players.
 - A UI redesign. The Plan tab gains a plan timeline and a "needs measuring" list, nothing more.
 
@@ -123,16 +123,25 @@ come from re-running the simulation with a little more of that thing, warm-start
 
 These prices replace `hoursLeft`-based values in `valuation.optionValue`, the guesses listed below, and the separate
 value formulas in `unlockValue.js`, `logCost.js`, `crafting.js`, `questManager.js`, `alms.js` and the points planner.
-The route optimizer and the paced apply code stay as they are.
+The paced apply code stays as it is.
 
-### 5. Live loop
+### 5. Queue picks: finish sooner, not shortest walk
+
+The queue's only aim is the earlier finish (Steven, 7 Dec 2026). A short walk counts only when it helps that. Each
+option in a row gets one score in hours: the value of what it gives at the plan's prices (XP, items, log rolls, quest
+and scroll steps, credits, Vigor XP from the walk), minus the time it takes, including walking at your real movement
+speed and the teleport charges it uses. The route solver keeps its exact search over picks and order but minimises
+that total. Walking is just one of the costs. The "Distance" pick mode goes away, and Value (driven by prices)
+becomes the only mode. Locks, pins and quest or scroll step order still apply.
+
+### 6. Live loop
 
 The worker re-plans when the account changes in a way that moves the plan: a level-up across an event, a new unlock
 or log entry, a drop, a measurement filling an unknown, or a game update. Between re-plans it holds the last prices.
 Each re-plan is warm-started from the last one and works in time slices, so the panel stays responsive. Overnight
 mode keeps doing what it does, using the new prices.
 
-### 6. Guesses to remove
+### 7. Guesses to remove
 
 | Today (settings or code) | Replaced by |
 |---|---|
@@ -146,7 +155,7 @@ mode keeps doing what it does, using the new prices.
 | talent effects "estimates" (talentApp) | the talent's real effect applied in the simulation |
 | `sellFactor` | items with no use in the plan are worth their sell price |
 
-### 7. Checking it
+### 8. Checking it
 
 - Unit tests for the step maths: a single-skill account must match `hoursToMax` exactly, and Luck must match the
   closed form when the chance is constant.
@@ -168,4 +177,5 @@ how slices are scheduled in the worker.
   random simulations.
 - Missing numbers stop the plan from pricing that part of the log and add a "measure this" step. Nothing falls back
   to a default.
-- The route optimizer and the paced, human-speed apply stay as they are.
+- The route solver keeps its search but scores options by hours to the finish. Distance mode is removed. The
+  paced, human-speed apply stays.
