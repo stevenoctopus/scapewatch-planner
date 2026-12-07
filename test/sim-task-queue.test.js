@@ -269,21 +269,30 @@ test('bounty seal: one doubled task a day, only on a task the queue offered (v �
   close(r2.taskQueue.seal.A * r2.finish, 0.05, 1e-6);
 });
 
-test('lucky stamp: one task a day made lucky, on a normal task the queue offered (s ≤ (1 − c) n)', () => {
-  // one track, always offered; Luck XP ℓ/h from its own lucky tasks (c = ℓ / (taskLuckXp ρ)), a stamp adds g Luck XP
-  const mk = rho => ({
-    tracks: { A: { known: true, hours: 1, xp: { x: 1 }, luckXp: 2, gold: 0, drops: [], src: { taskLuckXp: 100, stamp: { xp: { x: 50 }, luck: 100 } } } },
-    spec: { typeOf: { A: 'a' }, rowsPerHour: { A: rho }, p: { a: 1 }, q: {}, combat: new Set(), policies: rowPolicies({ maxS: 0, maxC: 0, slayLane: false }), creditStock: 0, thanksPerHour: 0, stamp: true },
+test('lucky stamp: a stamp track runs one lucky task a day, on a normal task the queue offered (s ≤ (1 − c) n)', () => {
+  // base track A (Luck ℓ = 2/h from its own lucky tasks, c = ℓ / (taskLuckXp ρ)) and its all-lucky stamp track S (Luck
+  // 100 per task, ρ_S tasks per hour, same type)
+  const mk = (rho, rhoS) => ({
+    tracks: {
+      A: { known: true, hours: 1, xp: { x: 1 }, luckXp: 2, gold: 0, drops: [], src: { taskLuckXp: 100 } },
+      'stamp:A': { known: true, hours: 1, xp: { x: 2 }, luckXp: 100 * rhoS, gold: 0, drops: [], src: { taskLuckXp: 100, stampOf: 'A' } },
+    },
+    spec: { typeOf: { A: 'a', 'stamp:A': 'a' }, rowsPerHour: { A: rho, 'stamp:A': rhoS }, p: { a: 1 }, q: {}, combat: new Set(), policies: rowPolicies({ maxS: 0, maxC: 0, slayLane: false }), creditStock: 0, thanksPerHour: 0, stampOf: { 'stamp:A': 'A' } },
   });
   const need = { xp: {}, luck: 1000 };
-  const a = mk(10);
-  const r0 = allocateQueued(allocate, a.tracks, need, undefined, undefined, undefined, undefined, { ...a.spec, stamp: false });
+  const a = mk(10, 12);
+  const r0 = allocateQueued(allocate, { A: a.tracks.A }, need, undefined, undefined, undefined, undefined, { ...a.spec, stampOf: {} });
   close(r0.finish, 500, 1e-9);
+  // T = h_A + h_S, ρ_S h_S = T/24 stamps: Luck 2 h_A + 100 ρ_S h_S = 1000
   const r1 = allocateQueued(allocate, a.tracks, need, undefined, undefined, undefined, undefined, a.spec);
-  close(r1.finish, 1000 / (2 + 100 / 24), 1e-6);
-  close(r1.taskQueue.stamp.A, 1 / 24, 1e-6);
-  // a slow track: fewer normal tasks than a stamp a day, so s = (1 − c) ρ per hour, c = 2 / (100 · 0.03)
-  const b = mk(0.03), c = 2 / (100 * 0.03);
+  const hS = r1.finish / 24 / 12, hA = r1.finish - hS;
+  close(2 * hA + 100 * 12 * hS, 1000, 1e-6);
+  close(r1.taskQueue.stamp.A, r1.finish / 24 / r1.finish, 1e-6);
+  // a slow base track: fewer normal tasks than a stamp a day, so ρ_S h_S = (1 − c)(ρ_A h_A + ρ_S h_S)
+  const b = mk(0.03, 0.04), c = 2 / (100 * 0.03);
   const r2 = allocateQueued(allocate, b.tracks, need, undefined, undefined, undefined, undefined, b.spec);
-  close(r2.finish, 1000 / (2 + (1 - c) * 0.03 * 100), 1e-6);
+  const sh = r2.shares;
+  const s = 0.04 * sh['stamp:A'], n = 0.03 * sh.A + s;
+  close(s, (1 - c) * n, 1e-6);
+  assert.ok(s <= r2.finish / 24 * 1 / r2.finish + 1e-9);
 });

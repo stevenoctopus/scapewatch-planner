@@ -89,7 +89,7 @@ export const WALK_NOTE = 'unmodelled: the walk to a task starts from another tas
 //  Lucky Stamp: make a queued task lucky ("2x xp, 2x rewards, no failed actions"; a slay task: "2x slay XP, 2x combat
 //    XP for your training focus, +Luck XP equal to both"); not on a task that is already lucky.
 export const WRIT_NOTE = "unmodelled: the Master's Writ task is written at quantity lever 5 (the most work per writ; a smaller lever would cost fewer credits per hour, worth well under a credit a day)";
-export const STAMP_NOTE = "unmodelled: a Lucky Stamp's gain is its task's XP and Luck XP only: the time a lucky task saves (no failed actions), its doubled rewards, materials and the pet/tool chances of its XP are left out (a lower bound)";
+export const STAMP_NOTE = "unmodelled: a stamped task runs at its track's all-lucky rates as a share of the split (one a day on average), and it is taken to be a normal task the queue offered on that track (the stamp lands on it as it is offered)";
 export const DAILY_TASK_NOTE = 'unmodelled: a sealed or written task counts as one task for per-task rolls and bank trips at the track\'s own size (its work is counted as task-equivalents)';
 export const LUCKY_PICK_NOTE = 'unmodelled: lucky options are not picked on purpose (rates carry the average lucky chance)';
 
@@ -446,7 +446,6 @@ export function queueAux(tracks, spec, cuts) {
   const daily = dailyCols(rowT, spec, tracks);
   for (const [j, d] of Object.entries(daily.cols)) {
     cols[j] = d.credits > 0 ? { uses: { 'q:credits': d.credits } } : {};
-    if (d.gain) { cols[j].xp = d.gain.xp; cols[j].luck = d.gain.luck; }
     if (d.n) rowCols[j] = d.n;
   }
   rows['q:rows'] = { tracks: { ...rowT }, cols: rowCols, eq: true };
@@ -459,26 +458,37 @@ export function queueAux(tracks, spec, cuts) {
     if (set.has(UNT_C)) cc['q:spillC'] = -1;
     rows['q:cut' + k] = { tracks: tr, cols: cc };
   });
-  // one writ and one seal per day of play: Σ u ≤ Σ h / 24
+  // one writ, one seal and one stamp per day of play: Σ u ≤ Σ h / 24 (a stamp track's tasks are the stamps: s = ρ_L h_L)
+  const day = 1 / QUEUE.DAILY_TOOL_HOURS;
   for (const [tool, list] of Object.entries(daily.byTool)) {
     if (!list.length) continue;
     const tr = {}, cc = {};
-    for (const id of ids) tr[id] = 1 / QUEUE.DAILY_TOOL_HOURS;
+    for (const id of ids) tr[id] = day;
     for (const j of list) cc[j] = -1;
     rows['q:' + tool + 'Cap'] = { tracks: tr, cols: cc };
   }
-  // a seal and a stamp each take a task the queue offered, not the same one, and a stamp a normal one:
-  // v_i + s_i ≤ n_i and s_i ≤ (1 − c_i) n_i (rows added lazily by allocateQueued, spec.bound)
+  const sids = Object.keys(daily.stamps);
+  if (sids.length) {
+    const tr = {};
+    for (const id of ids) tr[id] = day;
+    for (const sid of sids) tr[sid] = day - rowT[sid];
+    rows['q:stampCap'] = { tracks: tr, cols: {} };
+  }
+  // a seal and a stamp each take a task the queue offered, not the same one, and a stamp a normal one. With the stamp
+  // track L of base track i (its tasks are the stamped ones, s = ρ_L h_L, part of n_i): v_i + s_i ≤ n_i and
+  // s_i ≤ (1 − c_i) n_i (rows added lazily by allocateQueued, spec.bound)
+  const stampOfBase = {};
+  for (const sid of sids) stampOfBase[daily.stamps[sid]] = sid;
   for (const id of spec.bound || []) {
     if (!rowT[id]) continue;
-    const cc = {}, cl = {}, c = daily.chance[id] || 0;
+    const cc = {}, cl = {}, c = daily.chance[id] || 0, sid = stampOfBase[id];
     for (const [j, d] of Object.entries(daily.cols)) {
       if (d.track !== id) continue;
       cc[j] = d.n - (d.tool === 'writ' ? 0 : 1);
-      cl[j] = (1 - c) * d.n - (d.tool === 'stamp' ? 1 : 0);
+      cl[j] = (1 - c) * d.n;
     }
     rows['q:n:' + id] = { tracks: { [id]: rowT[id] }, cols: cc };
-    if (Object.values(daily.cols).some(d => d.track === id && d.tool === 'stamp')) rows['q:nl:' + id] = { tracks: { [id]: (1 - c) * rowT[id] }, cols: cl };
+    if (sid && rowT[sid]) rows['q:nl:' + id] = { tracks: { [id]: (1 - c) * rowT[id], [sid]: -c * rowT[sid] }, cols: cl };
   }
   return { cols, pools, stock: { 'q:credits': Math.max(0, spec.creditStock || 0) }, rows, rowT, daily };
 }
@@ -490,17 +500,20 @@ export function queueAux(tracks, spec, cuts) {
 // skilling task is one task for r_i task-equivalents, a sealed one is one for two, so they use (r_i − 1) and 1 of the
 // credits the pool counts per task-equivalent.
 function dailyCols(rowT, spec, tracks = {}) {
-  const cols = {}, byTool = { writ: [], seal: [], stamp: [] }, chance = {};
+  const cols = {}, byTool = { writ: [], seal: [] }, chance = {}, stamps = {};
   const ratio = spec.writ && spec.writ.ratio;
   for (const id of Object.keys(rowT)) {
-    // the Lucky Stamp: a normal offered task made lucky, gaining src.stamp (rates.js) per use; c_i, the track's lucky
-    // share of its tasks, is luckXp ÷ (taskLuckXp × tasks per hour) on every task track (rates.js tierTrack, fightTrackOf)
-    const src = tracks[id] && tracks[id].src;
-    if (spec.stamp && src && src.stamp && src.taskLuckXp > 0) {
-      chance[id] = Math.min(1, Math.max(0, (tracks[id].luckXp || 0) / (src.taskLuckXp * rowT[id])));
-      const j = 'q:stamp:' + id;
-      cols[j] = { track: id, tool: 'stamp', n: 0, credits: 0, gain: { xp: src.stamp.xp, luck: src.stamp.luck } };
-      byTool.stamp.push(j);
+    // the Lucky Stamp: a stamp track (spec.stampOf[id] = its base track; simulate withStamps, rates.js src.stamp: the
+    // base with every task lucky) runs the stamped tasks. c_i, the base's lucky share of its tasks, is luckXp ÷
+    // (taskLuckXp × tasks per hour) on every task track (rates.js tierTrack, fightTrackOf). One daily tool per task:
+    // no writ or seal on a stamp track's tasks.
+    const base = spec.stampOf && spec.stampOf[id];
+    if (base) {
+      const bt = tracks[base], bs = bt && bt.src;
+      if (!bs || !(rowT[base] > 0) || !(bs.taskLuckXp > 0)) continue;
+      chance[base] = Math.min(1, Math.max(0, (bt.luckXp || 0) / (bs.taskLuckXp * rowT[base])));
+      stamps[id] = base;
+      continue;
     }
     const skilling = !spec.combat.has(id), c = skilling ? QUEUE.CREDIT_PER_SKILL_TASK : QUEUE.CREDIT_PER_COMBAT_TASK;
     if (ratio && skilling && ratio[id] > 0) {
@@ -514,7 +527,7 @@ function dailyCols(rowT, spec, tracks = {}) {
       byTool.seal.push(j);
     }
   }
-  return { cols, byTool, chance };
+  return { cols, byTool, chance, stamps };
 }
 
 /** Merge two allocate aux objects (cols, pools, stock, rows). */
@@ -555,12 +568,14 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
       if (!(v > 0)) continue;
       nOf[d.track] = (nOf[d.track] || 0) + d.n * v;
       dailyCredits += d.credits * v;
-      if (d.tool === 'seal') { sealOf[d.track] = v; seal[d.track] = v; } else if (d.tool === 'stamp') { stampOf[d.track] = v; stamp[d.track] = v; } else writ[d.track] = v;
+      if (d.tool === 'seal') { sealOf[d.track] = v; seal[d.track] = v; } else writ[d.track] = v;
     }
+    for (const [sid, base] of Object.entries(qa.daily.stamps)) if (nOf[sid] > 0) { stampOf[base] = nOf[sid]; stamp[base] = nOf[sid]; }
     // a seal needs a queue row of its track to double (v_i ≤ n_i): add the bound where the split breaks it
     let bounded = false;
     for (const id of new Set([...Object.keys(sealOf), ...Object.keys(stampOf)])) {
-      const n = nOf[id] || 0, c = qa.daily.chance[id] || 0;
+      const sid = Object.keys(qa.daily.stamps).find(k => qa.daily.stamps[k] === id);
+      const n = (nOf[id] || 0) + (sid ? nOf[sid] || 0 : 0), c = qa.daily.chance[id] || 0;
       if (!spec.bound.has(id) && (n - (sealOf[id] || 0) - (stampOf[id] || 0) < -tol || (1 - c) * n - (stampOf[id] || 0) < -tol)) { spec.bound.add(id); bounded = true; }
     }
     for (const id in nOf) if (!spec.bound.has(id) && nOf[id] < -tol) { spec.bound.add(id); bounded = true; }
@@ -578,7 +593,7 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     let wsum = 0;
     const w = {};
     for (const pl of spec.policies) { const v = prod['q:pol:' + pl.id] || 0; if (v > 0) { w[pl.id] = v; wsum += v; } }
-    info = { cuts: cuts.length, rowsPerHour: rows, spill: { skill: sS, combat: sC }, rerollCreditsPerHour: spec.policies.reduce((s, pl) => s + (w[pl.id] || 0) * pl.cost, 0), w: {}, gap: 0, converged: false, writ, seal, stamp, dailyCredits, unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE, ...(qa.daily.byTool.writ.length ? [WRIT_NOTE] : []), ...(Object.keys(qa.daily.cols).length ? [DAILY_TASK_NOTE] : []), ...(qa.daily.byTool.stamp.length ? [STAMP_NOTE] : [])] };
+    info = { cuts: cuts.length, rowsPerHour: rows, spill: { skill: sS, combat: sC }, rerollCreditsPerHour: spec.policies.reduce((s, pl) => s + (w[pl.id] || 0) * pl.cost, 0), w: {}, gap: 0, converged: false, writ, seal, stamp, dailyCredits, unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE, ...(qa.daily.byTool.writ.length ? [WRIT_NOTE] : []), ...(Object.keys(qa.daily.cols).length ? [DAILY_TASK_NOTE] : []), ...(Object.keys(qa.daily.stamps).length ? [STAMP_NOTE] : [])] };
     if (!(rows > 0)) { info.converged = true; break; }
     for (const id in w) info.w[id] = w[id] / wsum;
     const xs = {};

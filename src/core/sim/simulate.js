@@ -229,8 +229,8 @@
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …'). With the task
-// queue (ctx.taskQueue, taskQueue.js): the split chooses all three (dailyCols), and the stamp lands on the track the
-// split chose, paying its skill XP over a normal task's and its Luck XP (rates.js src.stamp).
+// queue (ctx.taskQueue, taskQueue.js): the split chooses all three (dailyCols); the stamped tasks are a track of their
+// own ('stamp:<id>', withStamps: the base track with every task lucky), one task a day at most.
 //
 // Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3,
 // THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10; the app claims it as soon as it is ready, app/rewards.js):
@@ -903,24 +903,24 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the daily tools, once their quest unlocks are owned (taskQueue dailyCols): the Master's Writ writes any skilling
     // task at quantity lever LEVER_MAX (WRIT_NOTE), r = its size ÷ the track's own task size; the Bounty Seal doubles one
     const hasWrit = owns('mastersWrits:masters_writ'), seal = owns('bountySeals:bounty_seal');
-    // the Lucky Stamp: a column per task track (its gain, rates.js src.stamp), only while Luck XP counts (hasLuck)
-    const stamp = hasLuck && dailyItems().stamp;
+    const stampOf = {};
     const tot = totalLevel(st, p), ratio = {};
     for (const id in tracks) {
       const src = tracks[id] && tracks[id].known && tracks[id].src;
       if (!src) continue;
       if (src.kind === 'skill' && src.activityId && src.tasksPerHour > 0) {
         typeOf[id] = 'act:' + src.skill + ':' + src.activityId; rowsPerHour[id] = src.tasksPerHour;
-        if (hasWrit && src.taskSize > 0) {
+        if (src.stampOf) stampOf[id] = src.stampOf;
+        else if (hasWrit && src.taskSize > 0) {
           const big = gameTaskSize(src.skill, src.activityId, tot, { activities: { [src.skill]: { [src.activityId]: { quantity: QUEUE.LEVER_MAX } } } });
           if (big > 0) ratio[id] = big / src.taskSize;
         }
       }
-      else if (src.kind === 'fight' && src.taskId && src.slayTasksPerHour > 0) { typeOf[id] = 'mob:' + src.taskId; rowsPerHour[id] = src.slayTasksPerHour; combat.add(id); }
+      else if (src.kind === 'fight' && src.taskId && src.slayTasksPerHour > 0) { typeOf[id] = 'mob:' + src.taskId; rowsPerHour[id] = src.slayTasksPerHour; combat.add(id); if (src.stampOf) stampOf[id] = src.stampOf; }
     }
     return {
       typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
-      writ: hasWrit ? { ratio } : null, seal, stamp,
+      writ: hasWrit ? { ratio } : null, seal, stampOf,
       creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
     };
   }
@@ -1146,6 +1146,27 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const t of spec.tiers) { out[spec.trips[t]] = tripTracks[t]; if (spec.potTrips) out[spec.potTrips[t]] = potTripOf(spec, t); }
     return out;
   };
+
+  // The Lucky Stamp with the task queue (taskQueue dailyCols): for every task track, a stamp track 'stamp:<id>' that
+  // runs its tasks all lucky (rates.js src.stamp; src.stampOf = id). The split may give it time only for one stamped
+  // task a day, on a normal task the queue offered on the base track (taskQueue's stamp rows); it dominates nothing
+  // (undominated skips it) and only the main split and a kept split see it (farms, trains and the backstop don't).
+  const stampMemo = new WeakMap();
+  function withStamps(act) {
+    let out = null;
+    for (const id of Object.keys(act)) {
+      const t = act[id];
+      if (!t.known || !t.src || !t.src.stamp || t.src.stampOf || t.src.potionWalk) continue;
+      let v = stampMemo.get(t);
+      if (!v) {
+        const raw = { ...t.src.stamp, src: { ...t.src.stamp.src, stampOf: id } };
+        v = applyCaps({ s: raw }).s;
+        stampMemo.set(t, v);
+      }
+      (out || (out = { ...act }))['stamp:' + id] = v;
+    }
+    return out || act;
+  }
 
   // Treasure chests (Task 7h, Ruling AE; Task 7h2, Ruling AP; scrolls.js): which tracks make scrolls
   // (src.scrollsPerHour, by tier) and steps (src.stepsPerHour) among `act`: { tiers: [t made by some track], scrolls: {
@@ -1473,6 +1494,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const id in act) {
       const t = act[id];
       if (spec && (spec.scrolls[id] || spec.steps[id])) continue;
+      if (t.src && t.src.stampOf) continue; // a stamp track is capped at a task a day: it dominates nothing
       if (t.known && t.src && t.src.kind === 'skill') { const g = bySkill.get(t.src.skill); if (g) g.push(id); else bySkill.set(t.src.skill, [id]); }
     }
     let multi = false;
@@ -1626,6 +1648,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
     simulateStats[keep ? 'kept' : 'plans']++;
     if (!keep) { items = dailyItems(); infeasible.clear(); splitKeys = EMPTY; }
+    const stamped = !!(QC && dailyItems().stamp);
+    if (keep && stamped) active = withStamps(active);
     chestRate = {};
     let planned = null, converged = null, lpFinish = null;
     if (keep) shares = lastShares;
@@ -1644,6 +1668,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       shares = pick.shares || { [train.track]: 1 };
     }
     else {
+      if (stamped) active = withStamps(active);
       const need = { xp: {}, luck: 0, gold: 0 };
       for (const s in goals) {
         const left = goals[s] - st.skills[s].xp;
@@ -2191,24 +2216,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let nextDay = 24;
   function daily() {
     const it = dailyItems(), detail = {};
-    if (it.stamp && hasLuck) {
+    // with the task queue (QC) the split runs the stamped tasks itself (withStamps): nothing lands here
+    if (it.stamp && hasLuck && !QC) {
       const tr = tracks || rates();
       let best = null;
-      // with the task queue (QC), the stamp goes where the last split put it (taskQueue dailyCols: the stamp column with
-      // the most use), with its full gain (src.stamp: the task's XP over a normal one's, and the Luck XP)
-      const ls = QC && lastQueue && lastQueue.stamp;
-      if (ls) for (const id of Object.keys(ls).sort()) if (tr[id] && tr[id].known && tr[id].src && tr[id].src.stamp && (!best || ls[id] > ls[best])) best = id;
-      if (best) {
-        const g = tr[best].src.stamp, xp = {};
-        for (const sk in g.xp) if (g.xp[sk] > 0 && st.skills[sk]) xp[sk] = gainLump(sk, g.xp[sk]);
-        detail.luckyStamp = { track: best, xp, luckXp: gainLump('luck', g.luck) };
-        dirty = hard = true;
-      } else {
-        for (const id of Object.keys(tr).sort()) if (tr[id].known && fed(tr[id]) && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
-        const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
-        if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = hard = true; }
-        else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
-      }
+      for (const id of Object.keys(tr).sort()) if (tr[id].known && fed(tr[id]) && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
+      const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
+      if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = hard = true; }
+      else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
     }
     // with the task queue the seal and the writ save queue rows in the split (taskQueue dailyCols); they pay nothing here
     if (it.seal && !QC) info('unmodelled: bounty seal');

@@ -60,11 +60,13 @@ written task's size (lever 5) over the track's own task size. A writ row replace
 is not a queue row. A seal row is one, so v_i ≤ n_i (added as a row only where the split breaks it). A written or sealed
 skilling task pays 1 credit for its r_i or 2 task-equivalents, so the credit pool loses (r_i − 1) and 1 per use.
 
-The Lucky Stamp is a column per task track too (s_i per hour, one a day). It doesn't change the rows. It needs a normal
-offered task that no seal is on: s_i ≤ (1 − c_i) n_i and v_i + s_i ≤ n_i, where c_i is the track's lucky share. Each use
-gives the lucky task's XP over a normal task's, plus the lucky task's Luck XP (rates.js `src.stamp`). The run then pays
-that gain once a day on the track the split chose. The time a lucky task saves, its doubled rewards and materials are
-left out, so the stamp's value is a lower bound.
+The Lucky Stamp runs as a track of its own. For each task track i, the stamp track `stamp:<i>` is the same work with
+every task lucky (rates.js `src.stamp`: c = 1, so no failed actions, 2x XP, 2x rewards, and the game's own time for a
+lucky task, which is shorter when actions can fail). Its rates feed everything the split counts: XP, Luck XP, gold,
+materials, scrolls and log drops. Its tasks are the stamped ones, so s_i = ρ_L h_L. It is held to one a day
+(Σ s ≤ T / 24), and to a normal task the queue offered on track i that has no seal: v_i + s_i ≤ n_i and
+s_i ≤ (1 − c_i) n_i, where c_i is the base track's lucky share. It dominates nothing in the pruning, and farms, trains
+and the backstop don't see it.
 
 With the Fourth Option, each policy's coverage is 0.8 f_{A,B} + 0.2 f_{A',B'} (one more draw of the lane's kind). That is
 still a positive sum of terms of the same form, so the separation stays exact (the brute-force test covers it).
@@ -91,8 +93,8 @@ twice.
 
 - **Auditor's Docket** (+1 row) and **Surveyor's Mark** (insert bar): under "always present" with free reorder,
   rows are never the bottleneck, so both are worth about 0 in time.
-- **Lucky Stamp** (`luckyStamps:lucky_stamp`) is in the split: its value is the XP and Luck XP it adds where the split
-  puts it.
+- **Lucky Stamp** (`luckyStamps:lucky_stamp`) is in the split at its full value (time saved, XP, Luck XP and doubled
+  rewards). On the real account it goes to the rarest Bard tier.
 - **Master's Writ**, **Bounty Seal** and **Fourth Option** are in the model once owned (`mastersWrits:masters_writ`,
   `bountySeals:bounty_seal`, `fourthOptions:fourth_option`). They save queue rows on the scarcest tasks, so their value
   in hours is whatever the split gains with them. On the real account the LP spends both daily tools on the rarest
