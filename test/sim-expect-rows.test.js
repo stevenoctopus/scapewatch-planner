@@ -141,11 +141,25 @@ test('a monster with three rares: one row, the events at the expected order stat
   assert.ok(rm.partialFinishHours < r.partialFinishHours);
 });
 
-test('the expected finish of the plan held fixed: E[the last arrival] on the plan\'s exposure path, by hand from the splits', () => {
+// the slime's loot rolls per hour in the farm state: every level of the timeline, and none of the plan's chance
+// entries (the three rares are no unlocks; their three log entries are out of the collector count)
+function endRate(m, p, ctx, r) {
+  const lv = Object.fromEntries(Object.entries(p.skills).map(([s, v]) => [s, v.level]));
+  let log = p.collectionsCount || 0;
+  for (const e of r.timeline) { if (e.kind === 'level') lv[e.detail.skill] = e.detail.level; else if (e.kind === 'cape') log++; }
+  assert.equal(r.timeline.filter(e => e.kind === 'own').length, 3);
+  const q = { ...p, collectionsCount: log, skills: Object.fromEntries(Object.entries(lv).map(([s, l]) => [s, { level: l, xp: X(l) || 0 }])) };
+  const tr = fightTrack(initState(q, m), q, m, ctx, A, { nocache: true });
+  return tr.src.killsPerHour * tr.src.rollsPerKill;
+}
+
+test('the expected finish of the plan held fixed and then farmed out: by hand from the splits and the end state\'s rate', () => {
   // The plan: the slime's fight track all along (rates moving with the levels), the Surge goal met on the way and the
   // three rares' row at E[T_(3)] loot rolls at T. Held fixed, the last of the rares arrives by t with probability
-  // F(e(t)) = Π (1 − e^{−p_i e(t)}), e(t) the loot rolls by t; past T the plan goes on at its average rate, E3 / T.
-  // So E = tDet + ∫_tDet^T (1 − F(e(t))) dt + (T / E3) I(E3), I(x) = ∫_x^∞ (1 − F(λ)) dλ (arrivalIntegrals), and on a
+  // F(e(t)) = Π (1 − e^{−p_i e(t)}), e(t) the loot rolls by t; past T the family is farmed on its fight track at
+  // rEnd loot rolls per hour, the rate of the plan's last levels without the rares' own log entries (Task AR fix 1,
+  // item 4: no average of the plan, and no effect of the entries being waited for).
+  // So E = tDet + ∫_tDet^T (1 − F(e(t))) dt + I(E3) / rEnd, I(x) = ∫_x^∞ (1 − F(λ)) dλ (arrivalIntegrals), and on a
   // stretch of constant rate ∫ (1 − F(e(t))) dt = (I(e0) − I(e1)) / rate.
   const { m, p, ctx } = threeRares();
   const ps = [1 / 100, 1 / 100, 1 / 400], I = x => arrivalIntegrals(ps, x, { last: true }).v[0];
@@ -157,16 +171,21 @@ test('the expected finish of the plan held fixed: E[the last arrival] on the pla
   assert.ok(rel(rolls[rolls.length - 1], E3) < 1e-9);
   let want = tDet;
   for (let i = 1; i < cuts.length; i++) want += (I(rolls[i - 1]) - I(rolls[i])) * (cuts[i] - cuts[i - 1]) / (rolls[i] - rolls[i - 1]);
-  want += (T / E3) * I(E3);
+  const rEnd = endRate(m, p, ctx, r);
+  assert.ok(rEnd > E3 / T, 'the last levels roll faster than the plan did on average: ' + rEnd + ' vs ' + E3 / T);
+  want += I(E3) / rEnd;
   const e = r.expected;
   assert.ok(rel(e.hours, want) < 1e-9, e.hours + ' vs ' + want);
   assert.ok(e.lo <= want && want <= e.hi && e.hi - e.lo < 0.01 * want, `${e.lo} ≤ ${want} ≤ ${e.hi}`);
   assert.ok(e.err <= 1e-9 * e.hours);
+  assert.ok(rel(e.tail, I(E3) / rEnd) < 1e-9 && rel(e.body + e.tail, e.hours) < 1e-14);
+  // the tail's own error is arrivalIntegrals' proven bound over the farm's rate
+  assert.ok(e.tailErr > 0 && e.tailErr <= 1e-12 * e.tail && e.bodyErr + e.tailErr === e.err, e.tailErr + ' of ' + e.tail);
   assert.equal(e.rowHours, T);
   assert.ok(rel(e.certainHours, tDet) < 1e-12);
   assert.ok(rel(e.pAllByEnd, ps.reduce((a, q) => a * (1 - Math.exp(-q * E3)), 1)) < 1e-9);
   assert.deepEqual([e.entries, e.left, e.goalsOpen], [3, 0, 0]);
-  // the plan held fixed is slower than the row time here: it waits on the slowest rare at the plan's average rate
+  // slower than the row time: the plan does not move its hours when a rare lands early, and a late one is farmed after
   assert.ok(e.hours > T);
   // only unpriced log sections stand in the way: the partial finish has its expected value, the finish has none
   assert.equal(r.finishHours, null);

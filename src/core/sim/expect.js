@@ -169,36 +169,46 @@ export const expectedGroup = (j, p) => j / p;
 /** A staged family (each stage opens when the one before lands), chances ps per unit: Σ 1/p. */
 export const expectedStaged = ps => ps.reduce((a, p) => a + 1 / p, 0);
 
-// --- The expected finish of a fixed plan (Task AR, part 3) ---
+// --- The expected finish of a plan held fixed, then farmed out (Task AR part 3; fix 1, item 4) ---
 // A plan gives every chance entry a path of chance intensity over time, Λ_i(t): piecewise linear between the plan's
-// events, with jumps where XP lumps land. Holding the plan fixed (the same hours on the same tracks whatever lands),
-// entry i has arrived by t with probability F_i(t) = 1 − e^{−Λ_i(t)}, independently of the others given the paths
-// (members of one family share the exposure, not the rolls), and the time the last one arrives is expected at
-//   E[max_i τ_i] = ∫₀^∞ (1 − Π_i F_i(t)) dt.
+// events, with jumps where XP lumps land. The policy priced here is: keep the plan's hours to its end T whatever
+// lands when, then farm what is still missing, one unit after another, each at a rate the caller gives (`farm`).
+// While the plan is held, entry i has arrived by t with probability F_i(t) = 1 − e^{−Λ_i(t)}, independently of the
+// others given the paths (members of one family share the exposure, not the rolls). With τ the time everything has
+// arrived,
+//   E[τ] = E[min(τ, T)] + E[(τ − T)⁺] = ∫₀^T (1 − Π_i F_i(t)) dt + Σ_u E[exposure unit u still needs at T] / farm_u.
+// The first term is the body. The second is the tail: a sum of means, one per unit, by linearity (no independence is
+// used, and no rule for sharing time: the units are farmed in turn).
 // Units that are not single entries:
-//  - a family rolled in parallel on one source (`sets`): the source's path is the family's exposure λ(t), and each
-//    member with chance p per unit has F = 1 − e^{−p λ(t)};
-//  - a missing-only group needing n hits: F = P(Poisson(Λ_group(t)) ≥ n);
+//  - a family rolled in parallel on one source (`sets`): the source's path is the family's exposure λ(t), each member
+//    with chance p per unit has F = 1 − e^{−p λ(t)}, and at T it still needs ∫_{λ(T)}^∞ (1 − Π (1 − e^{−p_i x})) dx
+//    (arrivalIntegrals from λ(T); one member: e^{−p λ(T)} / p);
+//  - a missing-only group needing n hits: F = P(Poisson(Λ_group(t)) ≥ n), and at T it still needs
+//    Σ_{k<n} P(Poisson(Λ_group(T)) ≤ k) hits (the expected number of hits still to come);
 //  - a staged family (stage k opens when stage k − 1 lands): a pure-birth chain over the stages landed, stage k's
 //    chance per hour being the one it would have if open (the recorder is told every stage's Λ in every stretch):
-//    F = P(every stage landed by t), carried from stretch to stretch by uniformisation (birth);
+//    F = P(every stage landed by t), carried from stretch to stretch by uniformisation (birth). At T it still needs
+//    Σ_j P(j stages landed) × Σ_{k≥j} 1 / farm_k hours (each open stage is a fresh first hit);
 //  - requirements that are certain in the plan (XP goals, entries certain once a track has time) are met by tDet: the
 //    integrand is 1 before it.
-// Past the plan's end T the plan has no hours, so the paths are continued at each source's average rate over the plan,
-// Λ(t) = Λ(T) + (Λ(T) − once) · (t − T) / T (the plan run again and again, time-shared; `once` is the part of Λ marked
-// as not coming again): a rule of this module, stated wherever the number is reported. A source with nothing that
-// comes again, or never rolled, has no finite expectation (hours: Infinity).
-// Three numbers come back, and they are different things:
-//  - `hours`: Gauss-Legendre per stretch (the integrand is analytic inside one) and per doubling panel of the tail,
-//    until the integrand is under 1e-15, each cut so that no entry's Λ moves by more than 2 in a panel. `err` is the
-//    difference between the n-point and the 2n-point rule: an ESTIMATE of the quadrature error, not a proven bound;
-//  - `lo` and `hi`: a PROVEN bracket of the integral (round-off aside, which is not bounded here). The integrand only
-//    falls with t (every F only rises), so on every piece the lower and the upper sum hold it between them (`sub`
-//    pieces a panel). The stretches before the product is over 1e-17 count in full (`lo` takes 1e-17 of their length
-//    off). The tail cut off past s is at most the sum of the units' own expected waits past s (1 − Π F ≤ Σ (1 − F)),
-//    each in closed form: e^{−Λ}/rate for an entry, Σ_{k<n} P(Poisson(Λ) ≤ k)/rate for a group, Σ_j P(in stage j) ×
-//    Σ_{k≥j} 1/rate_k for a staged family; `hi` adds it. The bracket's width is about (the integrand's fall) × (panel
-//    / sub), far wider than `err`: it is what is proven, `hours` is the best value.
+// farm(i), for source i (a stage's own source for a staged family), is its exposure per hour while it is farmed, in
+// the source's own units; or { every, size }: the exposure comes only in lumps of `size` every `every` hours (the
+// Thank You claims), and then E[hours] ≤ every × (E[exposure needed] / size + P(not done at T)), since x more
+// exposure takes at most x / size + 1 lumps and the k-th lump is at most k × every away (an upper bound, not the
+// exact value). No farm for a unit that can still be missing at T: no finite value (hours: Infinity).
+// What comes back:
+//  - `body`: Gauss-Legendre per stretch (the integrand is analytic inside one), each stretch cut so that no entry's Λ
+//    moves by more than 2 in a panel. `bodyErr` is the difference between the n-point and the 2n-point rule: an
+//    ESTIMATE of its quadrature error, not a proven bound;
+//  - `tail`: the closed forms above; `tailErr` is arrivalIntegrals' PROVEN bound on its truncation and quadrature,
+//    over the farm rates (0 for single entries, groups and staged families, which are closed forms);
+//  - `hours` = body + tail; `err` = bodyErr + tailErr;
+//  - `lo` and `hi`: a PROVEN enclosure of the value (round-off aside, which is not bounded here; the staged
+//    families' states come from `birth`, whose series is cut under 1e-18 a term). The body's integrand only falls with
+//    t (every F only rises), so on every piece the lower and the upper sum hold it between them (`sub` pieces a
+//    panel); the stretches before the product is over 1e-17 count in full (`lo` takes 1e-17 of their length off).
+//    The tail adds ∓ tailErr. The enclosure's width is about (the integrand's fall) × (panel / sub), far wider than
+//    `err`: it is what is proven, `hours` is the best value.
 
 /**
  * A pure-birth chain: state k moves to k + 1 at rate r[k] (k < r.length). The distribution after time tau from pi.
@@ -258,7 +268,6 @@ export class ArrivalPaths {
     this.index = new Map(); // source key -> index
     this.cur = []; // Λ of each source now
     this.mark = []; // the stretch that last touched each source
-    this.once = []; // the part of each source's Λ that does not come again past the plan's end (add's `once`)
     this.chainOf = []; // source -> its chain, or −1
     this.chains = []; // { src: [stage sources], pi: [P(k stages landed)], hist: [{ rec, pi, rates }] }
     this.stamp = 1;
@@ -270,7 +279,7 @@ export class ArrivalPaths {
   /** The index of the source `key` (a single entry's own key, a group's key, a stage's key). */
   source(key) {
     let i = this.index.get(key);
-    if (i === undefined) { i = this.cur.length; this.index.set(key, i); this.cur.push(0); this.mark.push(0); this.once.push(0); this.chainOf.push(-1); }
+    if (i === undefined) { i = this.cur.length; this.index.set(key, i); this.cur.push(0); this.mark.push(0); this.chainOf.push(-1); }
     return i;
   }
   /** A staged family over the stage keys, in order. Returns its id. Register it before its stages are rolled. */
@@ -281,10 +290,9 @@ export class ArrivalPaths {
     this.chains.push({ src, pi, hist: [] });
     return id;
   }
-  /** Source i gains d of Λ in the open stretch (once: a gain the plan would not make again, left out of the tail). */
-  add(i, d, once = false) {
+  /** Source i gains d of Λ in the open stretch. */
+  add(i, d) {
     if (!(d > 0)) return;
-    if (once) this.once[i] += d;
     if (this.mark[i] !== this.stamp) {
       this.mark[i] = this.stamp;
       if (this.n === this.eIdx.length) {
@@ -315,14 +323,15 @@ export class ArrivalPaths {
     this.open = 0; this.stamp++;
   }
   /**
-   * E[the time the last of the units arrives] for the paths recorded up to the plan's end T: { hours, body (the part up
-   * to T), tail (past T), pAllByEnd: P(all arrived by T), err (the quadrature estimate), lo, hi (the proven bracket of
-   * the header) }. sets: [[source, [scales]]]: one entry per scale, arrived by exposure λ with chance 1 − e^{−scale λ}
-   * (a family rolled in parallel on that source); singles: [source] (scale 1); groups: [[source, hits needed]];
-   * chains: [chain id]; tDet: the time by which the plan's certain requirements are met (default 0); sub: the pieces
-   * a panel is cut in for the bracket (default 32). Leaves the recorder as it was.
+   * The expected finish of the plan held to its end T and then farmed out (the header): { hours, body (the part up to
+   * T), tail (past T), pAllByEnd: P(all arrived by T), err (bodyErr, an estimate, + tailErr, proven), bodyErr,
+   * tailErr, lo, hi (the proven enclosure of the header) }. sets: [[source, [scales]]]: one entry per scale, arrived
+   * by exposure λ with chance 1 − e^{−scale λ} (a family rolled in parallel on that source); singles: [source] (scale
+   * 1); groups: [[source, hits needed]]; chains: [chain id]; tDet: the time by which the plan's certain requirements
+   * are met (default 0); farm: source index -> its exposure per hour while farmed, or { every, size } (the header);
+   * sub: the pieces a panel is cut in for the enclosure (default 32). Leaves the recorder as it was.
    */
-  expected({ sets = [], singles = [], groups = [], chains = [], T, tDet = 0, sub = 32 }) {
+  expected({ sets = [], singles = [], groups = [], chains = [], T, tDet = 0, sub = 32, farm = () => 0 }) {
     const units = [], unitOf = new Int32Array(this.cur.length).fill(-1);
     const setOf = (i, sc) => {
       let k = unitOf[i];
@@ -335,8 +344,7 @@ export class ArrivalPaths {
     for (const [i, n] of groups) { unitOf[i] = units.length; units.push({ kind: 1, src: i, n }); }
     const chainUnit = new Map();
     for (const c of chains) { chainUnit.set(c, units.length); units.push({ kind: 2, chain: this.chains[c], at: this.chains[c].hist.length }); }
-    if (!units.length) { const h = Math.max(T, tDet); return { hours: h, body: h, tail: 0, pAllByEnd: 1, err: 0, lo: h, hi: h }; }
-    const NEVER = { hours: Infinity, body: T, tail: Infinity, pAllByEnd: 0, err: 0, lo: Infinity, hi: Infinity };
+    if (!units.length) { const h = Math.max(T, tDet); return { hours: h, body: h, tail: 0, pAllByEnd: 1, err: 0, bodyErr: 0, tailErr: 0, lo: h, hi: h }; }
     const cur = Float64Array.from(this.cur), pis = units.map(u => (u.kind === 2 ? u.chain.pi : null));
     const logFOf = (u, lam) => {
       if (u.kind === 1) return Math.log(poissonTail(u.n, lam));
@@ -345,10 +353,43 @@ export class ArrivalPaths {
       return L;
     };
     const logF = units.map((u, k) => (u.kind === 2 ? Math.log(pis[k][u.chain.src.length]) : logFOf(u, cur[u.src])));
-    if (logF.some(v => v === -Infinity) || !(T > 0)) return NEVER;
     let S = 0;
     for (const v of logF) S += v;
     const pAllByEnd = Math.exp(S);
+
+    // the tail: what each unit still needs at T, in its own exposure, over its farm rate (the header)
+    let tail = 0, tailErr = 0;
+    units.forEach((u, k) => {
+      if (logF[k] === 0) return; // arrived by T for certain (to the last bit)
+      if (u.kind === 2) {
+        const K = u.chain.src.length;
+        let wait = 0;
+        for (let j = K - 1; j >= 0; j--) {
+          const r = farm(u.chain.src[j]);
+          wait += r > 0 ? 1 / r : Infinity;
+          if (pis[k][j] > 0) tail += pis[k][j] * wait;
+        }
+        return;
+      }
+      let need, e = 0;
+      if (u.kind === 1) {
+        const L = cur[u.src];
+        let term = Math.exp(-L), cum = 0;
+        need = 0;
+        for (let i = 0; i < u.n; i++) { cum += term; need += cum; term *= L / (i + 1); }
+      } else if (u.sc.length === 1) need = Math.exp(-u.sc[0] * cur[u.src]) / u.sc[0];
+      else { const a = arrivalIntegrals(u.sc, cur[u.src], { last: true }); need = a.v[0]; e = a.err; }
+      const r = farm(u.src);
+      if (r > 0) { tail += need / r; tailErr += e / r; }
+      else if (r && r.every > 0 && r.size > 0) { tail += r.every * (need / r.size - Math.expm1(logF[k])); tailErr += r.every * e / r.size; }
+      else tail = Infinity;
+    });
+    if (!(tail < Infinity)) return { hours: Infinity, body: T, tail: Infinity, pAllByEnd, err: 0, bodyErr: 0, tailErr: 0, lo: Infinity, hi: Infinity };
+    // a unit the plan never rolled: nothing has arrived before T for certain, and the body is T
+    if (logF.some(v => v === -Infinity) || !(T > 0)) {
+      const b = Math.max(T, 0);
+      return { hours: b + tail, body: b, tail, pAllByEnd: 0, err: tailErr, bodyErr: 0, tailErr, lo: b + tail - tailErr, hi: b + tail + tailErr };
+    }
     // how many panels a unit asks of a stretch that takes its exposure from a to b: none of its entries' Λ moves by
     // more than 2 in a panel while that entry still matters (its Λ under 40; a group's under 40 + hits)
     const panels = (u, a, b) => {
@@ -372,48 +413,6 @@ export class ArrivalPaths {
       for (let q = 1; q < m; q++) inner += f(lo + q * d);
       out[2] += d * (inner + f(hi)); out[3] += d * (inner + f(lo));
     };
-
-    // the tail: s = t / T over [1, 2], [2, 4], …; every source goes on at its average rate over the plan, the
-    // exposure marked `once` (lumps that do not come again) left out
-    const base = i => (cur[i] - this.once[i] > 0 ? cur[i] - this.once[i] : 0);
-    const tailRates = units.map(u => (u.kind === 2 ? u.chain.src.map(i => base(i) / T) : null));
-    for (let k = 0; k < units.length; k++) {
-      const u = units[k];
-      if (logF[k] === 0) continue;
-      if (u.kind === 2 ? tailRates[k].some((r, j) => !(r > 0) && pis[k].slice(0, j + 1).some(v => v > 0)) : !(base(u.src) > 0)) return NEVER;
-    }
-    const lamAt = (u, s) => cur[u.src] + base(u.src) * (s - 1);
-    const tailSum = tailRates.map(r => (r ? r.reduce((x, y) => x + y, 0) : 0));
-    const prodAt = s => {
-      let L = 0;
-      units.forEach((u, k) => { L += u.kind === 2 ? Math.log(birth(pis[k], tailRates[k], (s - 1) * T)[u.chain.src.length]) : logFOf(u, lamAt(u, s)); });
-      return L;
-    };
-    const tail = [0, 0, 0, 0];
-    let a = 1;
-    for (; a < 1e12; a *= 2) {
-      if (-Math.expm1(prodAt(a)) < 1e-15) break;
-      let d = 1;
-      units.forEach((u, k) => { d = Math.max(d, u.kind === 2 ? panels({ kind: 1, n: u.chain.src.length }, tailSum[k] * (a - 1) * T, tailSum[k] * (2 * a - 1) * T) : panels(u, lamAt(u, a), lamAt(u, 2 * a))); });
-      quad(sv => T * -Math.expm1(prodAt(sv)), a, 2 * a, Math.ceil(d), 16, tail);
-    }
-    // what is left past a: at most the sum of the units' own expected waits past it, each exact
-    let rest = 0;
-    units.forEach((u, k) => {
-      if (u.kind === 0) { const b = base(u.src); if (b > 0) for (const x of u.sc) rest += Math.exp(-x * lamAt(u, a)) / (x * b); }
-      else if (u.kind === 1) {
-        const b = base(u.src), L = lamAt(u, a);
-        if (!(b > 0)) return;
-        let term = Math.exp(-L), cum = 0, sum = 0;
-        for (let i = 0; i < u.n; i++) { cum += term; sum += cum; term *= L / (i + 1); }
-        rest += sum / b;
-      } else {
-        const pi = birth(pis[k], tailRates[k], (a - 1) * T), K = u.chain.src.length;
-        let wait = 0;
-        for (let j = K - 1; j >= 0; j--) { if (tailRates[k][j] > 0) wait += 1 / tailRates[k][j]; else if (pi[j] > 0) wait = Infinity; rest += pi[j] > 0 ? pi[j] * wait / T : 0; }
-      }
-    });
-    tail[3] += T * rest;
 
     // the body, backwards from T: the product only falls, and once it is under 1e-17 the rest counts in full
     const body = [0, 0, 0, 0], DEAD = Math.log(1e-17);
@@ -467,10 +466,7 @@ export class ArrivalPaths {
     }
     let deadCut = 0;
     if (dead) { for (let q = 0; q < 4; q++) body[q] += tHi; if (tHi > tDet) deadCut = 1e-17 * (tHi - tDet); } else flat(0, tHi);
-    const hours = body[1] + tail[1];
-    return {
-      hours, body: body[1], tail: tail[1], pAllByEnd, err: Math.abs(body[1] - body[0]) + Math.abs(tail[1] - tail[0]),
-      lo: body[2] - deadCut + tail[2], hi: body[3] + tail[3],
-    };
+    const bodyErr = Math.abs(body[1] - body[0]);
+    return { hours: body[1] + tail, body: body[1], tail, pAllByEnd, err: bodyErr + tailErr, bodyErr, tailErr, lo: body[2] - deadCut + tail - tailErr, hi: body[3] + tail + tailErr };
   }
 }

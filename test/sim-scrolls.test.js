@@ -87,6 +87,11 @@ test('a missing coin_purse_t0: the finish is the hand-solved queue LP, chests ar
   const C = 100;
   const r0 = simulate(mC, p, { detours: [], levers: [] }, { ...ctxTop, goals: {}, log: true });
   near(r0.partialFinishHours, C / sig + 11 * C / del, 'finish, no goal');
+  // the plan held and then farmed out (Task AR fix 1, item 4): one entry at a constant chest rate, and the farm of a
+  // chest entry is its tier's best split for chests alone, which is this plan's split. So the expected finish is the
+  // entry's true mean, C chests at C / T an hour: the row time.
+  near(r0.expected.hours, r0.partialFinishHours, 'the purse farmed on its tier\'s chest split');
+  near(r0.expected.tail, Math.exp(-1) * r0.partialFinishHours, 'missing at T with chance 1/e, then a full wait');
   // with a Discover goal (Discover XP from every chest opened) the split is the LP's with the queue's chests
   const G = 3 * (C / del) * xD;
   const splits = [];

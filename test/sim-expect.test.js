@@ -174,33 +174,37 @@ test('the row time is below the optimum when a chance entry shares its hours wit
   near(two.finish, 20 + 50, 1e-9); // E[G/x + τ] = G/x + 1/r: the policy "each until it lands" costs exactly this
 });
 
-// --- the expected finish of a fixed plan (ArrivalPaths): E[max over the entries' arrival times] = ∫ (1 − Π F_i(t)) dt
-// on the plan's exposure paths, continued past the plan's end at each entry's average rate over the plan.
+// --- the expected finish of a plan held fixed and then farmed out (ArrivalPaths; Task AR fix 1, item 4):
+// E = ∫₀^T (1 − Π F_i(t)) dt on the plan's exposure paths + Σ over the units of (the exposure it still needs at T) /
+// (its farm rate): the missing units are farmed one after another past the plan's end.
 import { ArrivalPaths } from '../src/core/sim/expect.js';
 
-test('ArrivalPaths: one entry at a constant rate is expected at 1/r, whatever the plan length', () => {
+test('ArrivalPaths: one entry at a constant rate, farmed on at that rate, is expected at 1/r whatever the plan length', () => {
   for (const T of [1, 10, 250]) {
     const P = new ArrivalPaths(), i = P.source('a'), r = 1 / 10;
     P.add(i, r * T); P.close(0, T);
-    const e = P.expected({ singles: [i], T });
+    const e = P.expected({ singles: [i], T, farm: () => r });
     near(e.hours, 10, 1e-10);
     near(e.pAllByEnd, 1 - Math.exp(-r * T), 1e-12);
+    near(e.tail, Math.exp(-r * T) / r, 1e-12);
     assert.ok(e.err <= 1e-9 * e.hours, 'estimate ' + e.err);
+    assert.equal(e.tailErr, 0);
+    // farmed at another rate f past T: the part still missing waits 1/f, not 1/r
+    near(P.expected({ singles: [i], T, farm: () => 4 * r }).hours, (1 - Math.exp(-r * T)) / r + Math.exp(-r * T) / (4 * r), 1e-10);
   }
 });
 
-test('ArrivalPaths: n entries each at Λ = 1 when the plan ends at T: T × H_n (the maximum of n exponentials of mean T)', () => {
+test('ArrivalPaths: the tail is a sum of means (each missing entry farmed in turn), not a time-shared maximum', () => {
   const P = new ArrivalPaths(), T = 40, ids = ['a', 'b', 'c', 'd', 'e'].map(k => P.source(k));
   // rolled in different stretches of the plan: a and b all along, c in the first half, d and e in the second
   P.add(ids[0], 0.5); P.add(ids[1], 0.5); P.add(ids[2], 1); P.close(0, 20);
   P.add(ids[0], 0.5); P.add(ids[1], 0.5); P.add(ids[3], 1); P.add(ids[4], 1); P.close(20, 40);
-  const e = P.expected({ singles: ids, T });
-  // by T: P(all) = (1 − 1/e)^5. Past T every entry runs at 1/T, so the tail is T ∫₁^∞ (1 − (1 − e^{−s})^5) ds.
+  const f = [0.05, 0.1, 0.2, 0.25, 0.5];
+  const e = P.expected({ singles: ids, T, farm: i => f[ids.indexOf(i)] });
+  // by T: P(all) = (1 − 1/e)^5. Each is missing at T with chance 1/e and then waits 1/f_i on its own farm.
   near(e.pAllByEnd, Math.pow(1 - Math.exp(-1), 5), 1e-12);
   const q = Math.exp(-1);
-  let tail = 0; // ∫₁^∞ Σ_k (−1)^(k+1) C(5,k) e^{−ks} ds
-  [5, 10, 10, 5, 1].forEach((c, k) => { tail += (k % 2 ? -1 : 1) * c * Math.pow(q, k + 1) / (k + 1); });
-  near(e.tail, T * tail, 1e-10);
+  near(e.tail, q * f.reduce((a, x) => a + 1 / x, 0), 1e-12);
   // the body by hand: ∫₀^20 1 dt (d and e not rolled yet) + ∫_20^40 (1 − (1 − e^{−t/40})² (1 − e^{−1}) (1 − e^{−(t−20)/20})²) dt
   const { x, w } = gaussLegendre(40);
   let body = 20;
@@ -208,92 +212,143 @@ test('ArrivalPaths: n entries each at Λ = 1 when the plan ends at T: T × H_n (
   near(e.body, body, 1e-10);
   near(e.hours, e.body + e.tail, 1e-14);
   assert.ok(e.hours > T && e.err <= 1e-9 * e.hours);
-  // all five at constant rates over the whole plan: exactly T × H_5
+  // all five at 1/T an hour over the whole plan and farmed at 1/T: the body is T ∫₀^1 (1 − (1 − e^{−s})^5) ds, the
+  // tail 5 T / e. Time-shared at 1/T each (the rule before fix 1) it was T × H_5 = 91.3 h; in turn it is 114.6 h:
+  // five farms one after another are slower than five at once, and this is a policy a player can follow.
   const Q = new ArrivalPaths(), js = [0, 1, 2, 3, 4].map(k => Q.source('k' + k));
   for (const j of js) Q.add(j, 1);
   Q.close(0, T);
-  near(Q.expected({ singles: js, T }).hours, T * (1 + 1 / 2 + 1 / 3 + 1 / 4 + 1 / 5), 1e-10);
+  let b5 = 0;
+  [5, 10, 10, 5, 1].forEach((c, k) => { b5 += (k % 2 ? -1 : 1) * c * (1 - Math.pow(q, k + 1)) / (k + 1); });
+  const all = Q.expected({ singles: js, T, farm: () => 1 / T });
+  near(all.body, T * b5, 1e-10);
+  near(all.hours, T * b5 + 5 * T * q, 1e-10);
 });
 
 test('ArrivalPaths: a group needing N hits at a constant rate is expected at N/r; a jump (an XP lump) counts at its time', () => {
   const P = new ArrivalPaths(), g = P.source('group:x');
   P.add(g, 3); P.close(0, 60);
-  near(P.expected({ groups: [[g, 3]], T: 60 }).hours, 60, 1e-10); // Gamma(3, 1/20): mean 60
-  // one entry: Λ = 0.2 t on [0, 5], a lump of 1 at t = 5, then 0.2 t again to T = 10 (Λ(T) = 3, 0.3 per hour after)
+  near(P.expected({ groups: [[g, 3]], T: 60, farm: () => 1 / 20 }).hours, 60, 1e-10); // Gamma(3, 1/20): mean 60
+  // at T it still needs Σ_{k<3} P(Poisson(3) ≤ k) hits
+  const p3 = Math.exp(-3);
+  near(P.expected({ groups: [[g, 3]], T: 60, farm: () => 1 }).tail, p3 * (1 + (1 + 3) + (1 + 3 + 4.5)), 1e-12);
+  // one entry: Λ = 0.2 t on [0, 5], a lump of 1 at t = 5, then 0.2 t again to T = 10 (Λ(T) = 3), farmed at 0.3 after
   const Q = new ArrivalPaths(), i = Q.source('a');
   Q.add(i, 1); Q.close(0, 5);
   Q.add(i, 1); Q.close(5, 5);
   Q.add(i, 1); Q.close(5, 10);
   const want = (1 - Math.exp(-1)) / 0.2 + Math.exp(-2) * (1 - Math.exp(-1)) / 0.2 + Math.exp(-3) / 0.3;
-  near(Q.expected({ singles: [i], T: 10 }).hours, want, 1e-10);
+  near(Q.expected({ singles: [i], T: 10, farm: () => 0.3 }).hours, want, 1e-10);
 });
 
 test('ArrivalPaths: a staged family is the sum of its stages; nothing counts before the last certain requirement', () => {
-  // two stages at constant chances per hour 1/4 and 1/12 (the second as if open all along): mean 4 + 12
+  // two stages at constant chances per hour 1/4 and 1/12 (the second as if open all along), farmed at the same: 4 + 12
   const P = new ArrivalPaths(), c = P.chain(['s1', 's2']), s1 = P.source('s1'), s2 = P.source('s2');
   P.add(s1, 16 / 4); P.add(s2, 16 / 12); P.close(0, 16);
-  const e = P.expected({ chains: [c], T: 16 });
+  const fr = i => (i === s1 ? 1 / 4 : 1 / 12);
+  const e = P.expected({ chains: [c], T: 16, farm: fr });
   near(e.hours, 16, 1e-9);
   // P(both by 16) for rates a = 1/4, b = 1/12: 1 − (b e^{−aT} − a e^{−bT}) / (b − a)
   near(e.pAllByEnd, 1 - (Math.exp(-4) / 12 - Math.exp(-16 / 12) / 4) / (1 / 12 - 1 / 4), 1e-10);
+  // the tail by hand: P(no stage by T) × (4 + 12) + P(one stage by T) × 12
+  const p0 = Math.exp(-4), p2 = e.pAllByEnd;
+  near(e.tail, p0 * 16 + (1 - p0 - p2) * 12, 1e-9);
+  // a later stage with no farm, and a chance of being in or before it at T: no finite value
+  assert.equal(P.expected({ chains: [c], T: 16, farm: i => (i === s1 ? 1 / 4 : 0) }).hours, Infinity);
   // one entry at 1/10 per hour next to a goal met at 25 h for certain: E[max(25, X)] = 25 + 10 e^{−2.5}
   const Q = new ArrivalPaths(), i = Q.source('a');
   Q.add(i, 3); Q.close(0, 30);
-  near(Q.expected({ singles: [i], T: 30, tDet: 25 }).hours, 25 + 10 * Math.exp(-2.5), 1e-10);
+  near(Q.expected({ singles: [i], T: 30, tDet: 25, farm: () => 1 / 10 }).hours, 25 + 10 * Math.exp(-2.5), 1e-10);
   // nothing to wait for: the plan's end
   assert.equal(new ArrivalPaths().expected({ T: 12, tDet: 12 }).hours, 12);
-  // an entry the plan never rolled: no finite expectation
+  // an entry the plan never rolled: the whole plan, then its whole wait on the farm; with no farm, no finite value
   const Z = new ArrivalPaths(), z = Z.source('z');
+  near(Z.expected({ singles: [z], T: 5, farm: () => 0.5 }).hours, 5 + 2, 1e-12);
+  assert.equal(Z.expected({ singles: [z], T: 5, farm: () => 0.5 }).pAllByEnd, 0);
   assert.equal(Z.expected({ singles: [z], T: 5 }).hours, Infinity);
 });
 
-test('ArrivalPaths against Monte Carlo: piecewise rates, a group, a staged family and a certain requirement together', () => {
-  // the plan: [0, 10] and [10, 30]; rates per hour by stretch
+test('ArrivalPaths against Monte Carlo: piecewise rates, a group, a staged family and a certain requirement, then the farms in turn', () => {
+  // the plan: [0, 10] and [10, 30]; rates per hour by stretch; past T each unit still missing is farmed at F
   const R = { a: [0.30, 0.02], b: [0, 0.10], g: [0.25, 0.05], s1: [0.2, 0.05], s2: [0, 0.15] }, T = 30, tDet = 12;
+  const F = { a: 0.07, b: 0.2, g: 0.11, s1: 0.3, s2: 0.04 };
   const P = new ArrivalPaths(), c = P.chain(['s1', 's2']);
   const id = Object.fromEntries(Object.keys(R).map(k => [k, P.source(k)]));
+  const name = Object.fromEntries(Object.entries(id).map(([k, i]) => [i, k]));
   for (const k in R) P.add(id[k], R[k][0] * 10);
   P.close(0, 10);
   for (const k in R) P.add(id[k], R[k][1] * 20);
   P.close(10, 30);
-  const e = P.expected({ singles: [id.a, id.b], groups: [[id.g, 2]], chains: [c], T, tDet });
+  const e = P.expected({ singles: [id.a, id.b], groups: [[id.g, 2]], chains: [c], T, tDet, farm: i => F[name[i]] });
   assert.ok(e.err <= 1e-9 * e.hours);
-  // the same process, sampled: cumulative intensity Λ_k(t), linear past T at Λ_k(T)/T; an arrival is the time Λ_k reaches
-  // an Exp(1) draw (from `from` on, for a stage that opens when the one before lands)
-  const cum = k => t => (t <= 10 ? R[k][0] * t : t <= 30 ? R[k][0] * 10 + R[k][1] * (t - 10) : (R[k][0] * 10 + R[k][1] * 20) * t / 30);
-  const inv = (k, target) => { // the t at which Λ_k(t) = target
+  assert.ok(e.lo <= e.hours && e.hours <= e.hi);
+  // the same process, sampled: cumulative intensity Λ_k(t) up to T; an arrival is the time Λ_k reaches its draw (for a
+  // stage, from when the one before landed). What Λ_k(T) leaves of a draw is farmed after T, one unit after another.
+  const cum = k => t => (t <= 10 ? R[k][0] * t : R[k][0] * 10 + R[k][1] * (Math.min(t, 30) - 10));
+  const inv = (k, target) => { // the t ≤ T at which Λ_k(t) = target, or null
     const L = cum(k), l10 = L(10), l30 = L(30);
     if (target <= l10 && R[k][0] > 0) return target / R[k][0];
-    if (target <= l30) return 10 + (target - l10) / R[k][1];
-    return target * 30 / l30;
+    return target <= l30 ? 10 + (target - l10) / R[k][1] : null;
   };
   const u = rng(21), draw = () => -Math.log(1 - u());
   const m = mc(400000, () => {
-    const ta = inv('a', draw()), tb = inv('b', draw()), tg = inv('g', draw() + draw());
-    const t1 = inv('s1', draw()), t2 = inv('s2', cum('s2')(t1) + draw());
-    return Math.max(tDet, ta, tb, tg, t2);
+    let last = tDet, farm = 0;
+    for (const [k, x] of [['a', draw()], ['b', draw()], ['g', draw() + draw()]]) {
+      const t = inv(k, x);
+      if (t === null) farm += (x - cum(k)(T)) / F[k]; else last = Math.max(last, t);
+    }
+    const x1 = draw(), t1 = inv('s1', x1), x2 = draw();
+    if (t1 === null) farm += (x1 - cum('s1')(T)) / F.s1 + x2 / F.s2;
+    else {
+      const t2 = inv('s2', cum('s2')(t1) + x2);
+      if (t2 === null) farm += (cum('s2')(t1) + x2 - cum('s2')(T)) / F.s2; else last = Math.max(last, t2);
+    }
+    return farm > 0 ? T + farm : last;
   });
   within(m, e.hours);
 });
 
-test('ArrivalPaths: a family on one source (sets) is the expected maximum on its exposure path', () => {
+test('ArrivalPaths: a family on one source (sets) is the expected maximum on its exposure path, and its tail is arrivalIntegrals from the exposure at T', () => {
   // exposure 3 units an hour for 50 h; two entries with chances a and b per unit: E[max] = (1/a + 1/b − 1/(a + b)) / 3
   const a = 1 / 40, b = 1 / 200, P = new ArrivalPaths(), i = P.source('kill:x');
   P.add(i, 150); P.close(0, 50);
-  const e = P.expected({ sets: [[i, [a, b]]], T: 50 });
+  const e = P.expected({ sets: [[i, [a, b]]], T: 50, farm: () => 3 });
   near(e.hours, (1 / a + 1 / b - 1 / (a + b)) / 3, 1e-10);
   near(e.pAllByEnd, (1 - Math.exp(-150 * a)) * (1 - Math.exp(-150 * b)), 1e-12);
   // the same family as the code's own E[max]
   near(e.hours, expectedMax([a, b]) / 3, 1e-10);
+  // the tail in closed form: ∫_150^∞ (e^{−ax} + e^{−bx} − e^{−(a+b)x}) dx over the farm's 7 units an hour, with the
+  // integral's proven error over the same rate
+  const e7 = P.expected({ sets: [[i, [a, b]]], T: 50, farm: () => 7 });
+  const I = Math.exp(-150 * a) / a + Math.exp(-150 * b) / b - Math.exp(-150 * (a + b)) / (a + b);
+  near(e7.tail, I / 7, 1e-12);
+  near(e7.tailErr, arrivalIntegrals([a, b], 150, { last: true }).err / 7, 1e-12);
+  assert.ok(e7.tailErr > 0 && e7.tailErr < 1e-12 * e7.tail);
+  near(e7.body, e.body, 1e-14);
 });
 
-test('ArrivalPaths: the proven bracket holds the exact value, and is narrow', () => {
-  // five entries at Λ = 1 by T = 40: T × H_5
-  const Q = new ArrivalPaths(), js = [0, 1, 2, 3, 4].map(k => Q.source('k' + k)), T = 40, exact = T * (1 + 1 / 2 + 1 / 3 + 1 / 4 + 1 / 5);
+test('ArrivalPaths: exposure that comes only in lumps (the Thank You claims) is bounded from above by whole lumps', () => {
+  // one entry at Λ = 1 by T = 10; past T, 0.25 of Λ every 12 h. E[lumps still needed] ≤ E[Λ needed] / 0.25 + P(missing)
+  const P = new ArrivalPaths(), i = P.source('a');
+  P.add(i, 1); P.close(0, 10);
+  const e = P.expected({ singles: [i], T: 10, farm: () => ({ every: 12, size: 0.25 }) });
+  const q = Math.exp(-1);
+  near(e.tail, 12 * (q / 0.25 + q), 1e-12);
+  // the exact value, with the first claim a full 12 h away: 12 × q / (1 − e^{−0.25}) (a geometric number of claims)
+  const exact = 12 * q / (1 - Math.exp(-0.25));
+  assert.ok(e.tail >= exact && e.tail < 1.13 * exact, e.tail + ' vs ' + exact);
+});
+
+test('ArrivalPaths: the proven enclosure holds the exact value, and is narrow', () => {
+  // five entries at Λ = 1 by T = 40, farmed at 1/T each: T (∫₀^1 (1 − (1 − e^{−s})^5) ds + 5/e)
+  const Q = new ArrivalPaths(), js = [0, 1, 2, 3, 4].map(k => Q.source('k' + k)), T = 40, q = Math.exp(-1);
+  let b5 = 0;
+  [5, 10, 10, 5, 1].forEach((c, k) => { b5 += (k % 2 ? -1 : 1) * c * (1 - Math.pow(q, k + 1)) / (k + 1); });
+  const exact = T * (b5 + 5 * q);
   for (const j of js) Q.add(j, 1);
   Q.close(0, T);
   for (const sub of [8, 32, 256]) {
-    const e = Q.expected({ singles: js, T, sub });
+    const e = Q.expected({ singles: js, T, sub, farm: () => 1 / T });
     assert.ok(e.lo <= exact && exact <= e.hi, `sub ${sub}: ${e.lo} ≤ ${exact} ≤ ${e.hi}`);
     assert.ok(e.lo <= e.hours && e.hours <= e.hi);
     assert.ok(e.hi - e.lo <= 3 * T / sub, 'width ' + (e.hi - e.lo)); // a falling integrand: at most (panel / sub) × its fall
@@ -301,27 +356,9 @@ test('ArrivalPaths: the proven bracket holds the exact value, and is narrow', ()
   // a group, a staged family and a certain requirement
   const P = new ArrivalPaths(), c = P.chain(['s1', 's2']), s1 = P.source('s1'), s2 = P.source('s2'), g = P.source('g');
   P.add(s1, 4); P.add(s2, 16 / 12); P.add(g, 2); P.close(0, 16);
-  const one = P.expected({ chains: [c], T: 16 });
+  const fr = i => (i === s1 ? 1 / 4 : i === s2 ? 1 / 12 : 1 / 8);
+  const one = P.expected({ chains: [c], T: 16, farm: fr });
   assert.ok(one.lo <= 16 && 16 <= one.hi && one.hi - one.lo < 0.5, `${one.lo} ≤ 16 ≤ ${one.hi}`);
-  const all = P.expected({ chains: [c], groups: [[g, 2]], T: 16, tDet: 9 });
+  const all = P.expected({ chains: [c], groups: [[g, 2]], T: 16, tDet: 9, farm: fr });
   assert.ok(all.lo <= all.hours && all.hours <= all.hi && all.hours > one.hours);
-});
-
-test('ArrivalPaths: exposure marked once does not come again past the plan\'s end', () => {
-  // a lump of Λ = 1 at t = 0 that does not recur, then 0.1 an hour to T = 10: past T the entry goes on at 0.1 an hour
-  const P = new ArrivalPaths(), i = P.source('a');
-  P.add(i, 1, true); P.close(0, 0);
-  P.add(i, 1); P.close(0, 10);
-  const e = P.expected({ singles: [i], T: 10 });
-  near(e.hours, 10 * Math.exp(-1), 1e-10); // ∫₀^∞ e^{−1 − 0.1 t} dt
-  assert.ok(e.lo <= 10 * Math.exp(-1) && 10 * Math.exp(-1) <= e.hi);
-  // counted as recurring, the tail would run at 0.2 an hour
-  const Q = new ArrivalPaths(), j = Q.source('a');
-  Q.add(j, 1); Q.close(0, 0);
-  Q.add(j, 1); Q.close(0, 10);
-  near(Q.expected({ singles: [j], T: 10 }).hours, Math.exp(-1) * (1 - Math.exp(-1)) / 0.1 + Math.exp(-2) / 0.2, 1e-10);
-  // an entry only a lump that does not recur rolled: no finite expectation
-  const Z = new ArrivalPaths(), z = Z.source('z');
-  Z.add(z, 1, true); Z.close(0, 0);
-  assert.equal(Z.expected({ singles: [z], T: 5 }).hours, Infinity);
 });

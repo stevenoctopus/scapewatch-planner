@@ -308,9 +308,11 @@ test('joint split: a goal and a pet share the time at the LP optimum, earlier th
 test('the expected finish of that plan held fixed: E[max(goal, the pet\'s arrival)] in time on its XP path (hand value)', () => {
   // The same run: Brew to X(5) + 11.065M XP, its pet rolled by every XP of it at 1 / 10M. Held fixed, the pet has
   // arrived by t with probability 1 − e^{−x(t)/10M}, x(t) the Brew XP gained, and the goal (G) is certain at tDet.
-  // E = tDet + ∫_tDet^T e^{−x(t)/10M} dt + e^{−x(T)/10M} × 10M / (x(T) / T): past T the plan goes on at its average
-  // XP rate. x(t) is linear between the run's events (levels, the pet's event, the end), where a stretch from x0 to
-  // x1 XP in Δt hours gives 10M (e^{−x0/10M} − e^{−x1/10M}) Δt / (x1 − x0).
+  // E = tDet + ∫_tDet^T e^{−x(t)/10M} dt + e^{−x(T)/10M} × 10M / xEnd: past T the pet is farmed on the fastest Brew
+  // track that needs no raws, at xEnd Brew XP an hour: the plan's last level WITHOUT the pet and its log entry (Task
+  // AR fix 1, item 4: a farm is not priced with the effect of the entry it waits for). x(t) is linear between the
+  // run's events (levels, the pet's event, the end), where a stretch from x0 to x1 XP in Δt hours gives
+  // 10M (e^{−x0/10M} − e^{−x1/10M}) Δt / (x1 − x0).
   const p = player({ brew: { xp: X(5) } }, ['pet:brew']);
   const G = 5e6, need = G + PET * Math.exp(-G / PET);
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(5) + G }, log: true });
@@ -331,7 +333,10 @@ test('the expected finish of that plan held fixed: E[max(goal, the pet\'s arriva
     if (tDet === null && x1 >= G) tDet = t0 + (G - x0) * per;
     if (x1 > from) want += PET * (Math.exp(-from / PET) - Math.exp(-x1 / PET)) * per;
   }
-  want += tDet + Math.exp(-need / PET) * PET * T / need;
+  const pEnd = { ...p, skills: { brew: { xp: X(5) + need } } };
+  const trEnd = trackRates(initState(pEnd, m), pEnd, m, ctx0);
+  const xEnd = Math.max(...Object.values(trEnd).filter(t => t.known && !(t.src && t.src.uses)).map(t => t.xp.brew || 0));
+  want += tDet + Math.exp(-need / PET) * PET / xEnd;
   const e = r.expected;
   assert.ok(rel(e.certainHours, tDet) < 1e-9, e.certainHours + ' vs ' + tDet);
   assert.ok(rel(e.hours, want) < 1e-9, e.hours + ' vs ' + want);

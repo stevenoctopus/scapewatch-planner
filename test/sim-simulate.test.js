@@ -377,8 +377,13 @@ test('Ruling AT: a skill at the 500M cap still rolls its pet, from track XP and 
   assert.ok(!r.blocking.some(b => /no known track drops it|cap/.test(b)), JSON.stringify(r.blocking));
   // the XP total stays at the cap
   assert.ok(!r.timeline.some(e => e.kind === 'level'));
-  // the plan held fixed: the same single entry on a constant rate, so the expected finish is the row time
+  // the plan held fixed, then farmed out: one entry at a constant rate to T = 10M / x, missing at T with chance 1/e
+  // and then farmed at the same rate (the farm is priced without the pet it waits for and without its log entry), so
+  // the expected finish is the entry's true mean, 10M / x: the row time. With the end state's own rate (the pet
+  // owned, one more log entry) the number would come out UNDER that true mean, which no policy can reach.
   assert.ok(rel(r.expected.hours, 1e7 / t.xp.brew) < 1e-9, String(r.expected.hours));
+  const pe = { ...p, pets: { ...pets, brew: o }, collectionsCount: p.collectionsCount + 1 };
+  assert.ok(trackRates(initState(pe, m), pe, m, ctx0)['skill:brew:t10:scrap'].xp.brew > t.xp.brew, 'the pet and its log entry speed Brew up');
   assert.ok(!('neverProbability' in r.expected));
   // a lump past the cap rolls in full: 9M gold donated at t = 0 with Alms at the cap is 9M+ Alms XP of exposure, past
   // the 8.33M at which the first of the Alms pet and its shiny is expected; the XP total does not move
