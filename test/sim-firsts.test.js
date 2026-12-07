@@ -154,6 +154,7 @@ test('real account: every task first is priced, and its missing ones arrive in a
 
 // --- Task FA part 2: crafted entries ---
 import { createEntries } from '../src/core/sim/firsts.js';
+import { scrapGemsOf } from '../src/core/sim/craftLog.js';
 import { craftLog } from '../src/core/sim/craftLog.js';
 import { logKeyOf } from '../src/core/sim/drops.js';
 import { recipeBookFrom } from '../src/core/gameScript.js';
@@ -243,6 +244,25 @@ test('simulate: a gear upgrade draws the piece it upgrades (piece pool), made by
   // logged but not held: the upgrade has no piece (re-crafting a logged piece is not modelled)
   const r3 = simulate(m, { ...worn, equipmentLoadouts: {} }, { detours: [], levers: [] }, ctx);
   assert.ok(!r3.timeline.some(x => x.kind === 'own' && x.detail.key === C('feeble_copper_dagger')));
+});
+
+test('simulate: a held gem weapon is scrapped for its gems only when an upgrade needs them, paying the scrap\'s gold', () => {
+  const items = { ...sItems, feeble_gem: { type: 'gem', tier: 0 }, copper_mace: { type: 'equipment', tier: 0 }, feeble_copper_mace: { type: 'equipment', tier: 0, gemTier: 1 } };
+  const m = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: sAd });
+  const book = { ...sBook, equipment: { ...sBook.equipment, feeble_copper_mace: { skill: 'smith', materials: [{ itemId: 'copper_mace', qty: 1 }, { itemId: 'feeble_gem', qty: 1 }], xpPerCraft: 0 } } };
+  assert.deepEqual(scrapGemsOf(book, items, 'feeble_copper_mace'), { gems: { feeble_gem: 1 }, cost: 100 });
+  const recipes = { 'smith:copper_bar': { input: 'copper_ore', output: 'copper_bar' }, 'mine:copper_ore': { output: 'copper_ore' } };
+  const ctx = { ad: sAd, levers: {}, measured: { recipes }, log: true, goals: {}, recipeBook: book };
+  const owned = { skilling_create: { copper_platebody: 1, copper_whetstone: 1, copper_helmet: 1, copper_dagger: 1 }, skilling_gather: { copper_ore: 1, copper_bar: 1 } };
+  const base = { ...player({ mine: 1, smith: 99, alms: 1 }, owned), bank: [{ itemId: 'copper_dagger', qty: 1 }, { itemId: 'feeble_copper_mace', qty: 1 }], gold: 150 };
+  const r = simulate(m, base, { detours: [], levers: [] }, ctx);
+  const sc = r.timeline.filter(x => x.kind === 'scrap');
+  assert.equal(sc.length, 1);
+  assert.deepEqual(sc[0].detail, { id: 'feeble_copper_mace', gems: { 'item:feeble_gem': 1 }, gold: 100, for: C('feeble_copper_dagger') });
+  assert.equal(r.timeline.find(x => x.kind === 'own' && x.detail.key === C('feeble_copper_dagger')).t, 0);
+  // too little gold for the scrap: not made from it
+  const r2 = simulate(m, { ...base, gold: 50 }, { detours: [], levers: [] }, ctx);
+  assert.ok(!r2.timeline.some(x => x.kind === 'scrap'));
 });
 
 const GAME = join(GAME_DATA_DIR, 'game.js.gz');

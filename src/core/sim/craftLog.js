@@ -56,7 +56,8 @@ export function craftLog(m, book, ctx, keyOf) {
   const poolOf = { ...craftPools(ctx, items).poolOf, jar_of_sweat: JAR_POOL };
   // gems are fight materials (rates.js fightItemsOf: monsters' loot and rare drops), pool 'item:<id>', when some slay
   // task drops them (the God gem comes only from the Chaos Dungeon, whose odds are unknown)
-  for (const id in items) if (isFightMaterial(items, id) && !poolOf[id] && fightMaterialSources(m, id).length) poolOf[id] = itemPool(id);
+  // or that scrapping a held weapon returns (SCRAP_GEM_IDS)
+  for (const id in items) if (isFightMaterial(items, id) && !poolOf[id] && (fightMaterialSources(m, id).length || SCRAP_GEM_IDS.includes(id))) poolOf[id] = itemPool(id);
   const F = firstsLog(m, keyOf);
   const list = [];
   for (const id of createEntries(items, (book && book.equipment) || {})) list.push({ id, section: 'skilling_create' });
@@ -122,10 +123,10 @@ export function openWay(c, lv, trim) {
   return null;
 }
 
-export const PIECE_HELD_NOTE = 'inferred: a gear piece named in any equipment loadout is held once (loadouts point at your pieces; the export does not say whether they share one)';
+export const PIECE_HELD_NOTE = 'inferred: a gear piece is held as its bank quantity, or once when only a loadout names it (as gear.js ownedEquipment)';
 /**
- * The held count of each piece pool the priced crafts draw on or make, { 'piece:<id>': n }: the bank's quantity, plus 1
- * when a loadout (p.equipmentLoadouts) names the piece (PIECE_HELD_NOTE).
+ * The held count of each piece pool the priced crafts draw on or make, { 'piece:<id>': n }: the bank's quantity, or 1
+ * when only a loadout (p.equipmentLoadouts) names the piece (PIECE_HELD_NOTE).
  */
 export function pieceStock(L, p) {
   const out = {}, ids = new Set();
@@ -136,8 +137,63 @@ export function pieceStock(L, p) {
   for (const id of ids) {
     let q = 0;
     for (const b of (p && Array.isArray(p.bank) ? p.bank : [])) if (b && b.itemId === id) q += b.qty || b.count || 0;
-    if (worn.has(id)) q += 1;
+    if (worn.has(id) && !(q > 0)) q = 1; // a worn item shows in the bank (gear.js ownedEquipment)
     out[piecePool(id)] = q;
   }
+  return out;
+}
+
+// Scrapping for gems (client _showScrapGemsConfirm, scrap_gems): a weapon whose recipe uses gems can be scrapped; it is
+// destroyed and the gems of its upgrade chain come back to the bank (the recipe's gems, then its base's while the base
+// has a gemTier, at most 16 steps), for SCRAP_GEM_COST_BY_TIER[gemTier] gold (the item's gemTier, else its highest
+// gem's tier + 1). Steven (2026-12-07): scrap a weapon only to upgrade something better. Here a held gem weapon is
+// scrapped only when a craft needs its gems (the crafts priced are the Creating section's top-tier upgrades), and
+// never one that a priced upgrade uses as its piece.
+export const SCRAP_GEM_IDS = ['feeble_gem', 'dire_gem', 'savage_gem', 'fell_gem', 'ancient_gem'];
+export const SCRAP_GEM_COST_BY_TIER = [0, 100, 250, 500, 1e3, 5e3];
+export const SCRAP_RESERVE_NOTE = 'inferred: the gold to scrap every held gem weapon is kept back from the first donation (at most the gold held), so an upgrade can scrap one later; its Alms XP is not paid for it';
+export const SCRAP_GEAR_NOTE = 'unmodelled: a scrapped weapon still counts as worn gear for the fights after it (gear.js)';
+/** The gems scrapping `id` returns, { gemId: qty }, and its gold cost: { gems, cost }, or null when it has no gems. */
+export function scrapGemsOf(book, items, id) {
+  const eq = (book && book.equipment) || {}, n = {};
+  let l = id;
+  for (let o = 0; o++ < 16;) {
+    const c = eq[l];
+    if (!c) break;
+    let u = null;
+    for (const x of c.materials || []) if (SCRAP_GEM_IDS.includes(x.itemId)) n[x.itemId] = (n[x.itemId] || 0) + x.qty; else u = x.itemId;
+    if (!u) break;
+    const it = items[u];
+    if (!it || !it.gemTier) break;
+    l = u;
+  }
+  if (!Object.keys(n).length) return null;
+  let f = (items[id] && items[id].gemTier) || 0;
+  if (!f) for (let v = SCRAP_GEM_IDS.length - 1; v >= 0; v--) if ((n[SCRAP_GEM_IDS[v]] || 0) > 0) { f = v + 1; break; }
+  return { gems: n, cost: SCRAP_GEM_COST_BY_TIER[f] || 0 };
+}
+/**
+ * The held weapons that can be scrapped for gems, one entry per unit: [{ id, gems: { 'item:<gem>': qty }, cost }], the
+ * cheapest first (then by id): the bank's quantity, or one for a weapon only a loadout names (PIECE_HELD_NOTE), less the pieces a
+ * priced craft draws on (L's piece pools).
+ */
+export function scrapStock(L, p, book, items) {
+  const pieces = new Set();
+  for (const c of (L && L.priced) || []) for (const w of c.ways) for (const pl in w.pools) if (pl.startsWith('piece:')) pieces.add(pl.slice(6));
+  const held = {};
+  for (const b of (p && Array.isArray(p.bank) ? p.bank : [])) if (b && b.itemId) held[b.itemId] = (held[b.itemId] || 0) + (b.qty || b.count || 0);
+  const worn = new Set();
+  for (const lo of Object.values((p && p.equipmentLoadouts) || {})) for (const v of Object.values(lo || {})) if (typeof v === 'string') worn.add(v);
+  for (const id of worn) if (!(held[id] > 0)) held[id] = 1; // a worn item shows in the bank (gear.js ownedEquipment)
+  const out = [];
+  for (const id of Object.keys(held).sort()) {
+    if (pieces.has(id) || !(held[id] > 0)) continue;
+    const s = scrapGemsOf(book, items, id);
+    if (!s) continue;
+    const gems = {};
+    for (const g in s.gems) gems[itemPool(g)] = s.gems[g];
+    for (let i = 0; i < held[id]; i++) out.push({ id, gems, cost: s.cost });
+  }
+  out.sort((a, b) => a.cost - b.cost || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return out;
 }

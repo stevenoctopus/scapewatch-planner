@@ -299,7 +299,7 @@ import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus } from './taskQueue.js';
-import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
+import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote } from './firsts.js';
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
@@ -420,6 +420,27 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const craftKeys = new Set(crafts.map(c => c.key));
   // gear pieces an upgrade draws on (craftLog.piecePool): the ones held now
   if (craft) { const ps = pieceStock(craft, p0); if (Object.keys(ps).length) { Object.assign(st.stock, ps); info(PIECE_HELD_NOTE); } }
+  // held gem weapons that can be scrapped for their gems (craftLog.scrapStock): used only when a craft needs the gems
+  const scraps = craft && crafts.length ? scrapStock(craft, p0, ctx.recipeBook, m.items) : [];
+  const scrapHas = pl => { let q = 0; for (const x of scraps) q += x.gems[pl] || 0; return q; };
+  const avail = pl => (st.stock[pl] || 0) + (scraps.length ? scrapHas(pl) : 0);
+  // the scraps that bring way w's materials up to its needs within the gold held (cheapest first), or null
+  function scrapPlan(w) {
+    const plan = [], extra = {};
+    let gold = 0;
+    for (const pl in w.pools) {
+      let lack = w.pools[pl] - (st.stock[pl] || 0) - (extra[pl] || 0);
+      for (const x of scraps) {
+        if (!(lack > 1e-9)) break;
+        if (!(x.gems[pl] > 0) || plan.includes(x)) continue;
+        plan.push(x); gold += x.cost;
+        for (const g in x.gems) extra[g] = (extra[g] || 0) + x.gems[g];
+        lack -= x.gems[pl];
+      }
+      if (lack > 1e-9) return null;
+    }
+    return gold <= st.gold ? plan : null;
+  }
   // the first gold / Jar of Sweat / Jar of Dirt, priced at their measured chance per action (firsts.skillYieldRates)
   const skillYields = (ctx.measured && ctx.measured.skillYields) || null;
   const yieldKeys = [];
@@ -645,6 +666,20 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!w) continue;
       let ok = true;
       for (const pl in w.pools) if (!((st.stock[pl] || 0) >= w.pools[pl])) { ok = false; break; }
+      if (!ok && scraps.length) {
+        // scrap held gem weapons for the gems it lacks (Steven: only to upgrade something better), paying their gold
+        const plan = scrapPlan(w);
+        if (plan) {
+          for (const x of plan) {
+            scraps.splice(scraps.indexOf(x), 1);
+            for (const g in x.gems) st.stock[g] = (st.stock[g] || 0) + x.gems[g];
+            st.gold -= x.cost;
+            push('scrap', { id: x.id, gems: x.gems, gold: x.cost, for: c.key });
+          }
+          info(SCRAP_GEAR_NOTE);
+          ok = true;
+        }
+      }
       if (!ok) continue;
       for (const pl in w.pools) st.stock[pl] -= w.pools[pl];
       for (const pl in w.makes || {}) st.stock[pl] = (st.stock[pl] || 0) + w.makes[pl]; // the piece an upgrade draws on
@@ -671,7 +706,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const want = new Set(left);
     let cols = null;
     const need = {}, covered = [], used = new Set();
-    const made = pl => { if (st.stock[pl] > 0) return true; for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.makes && t.src.makes[pl] > 0) return true; } return false; };
+    const made = pl => { if (avail(pl) > 0) return true; for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.makes && t.src.makes[pl] > 0) return true; } return false; };
     for (const c of crafts) {
       if (!want.has(c.key)) continue;
       const w = openCraft(c);
@@ -697,7 +732,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
             }
             pools[pl] = row;
           }
-          stock[pl] = st.stock[pl] > 0 ? st.stock[pl] : 0;
+          stock[pl] = Math.max(0, avail(pl)); // the bank's, and the gems held weapons scrap to
         }
         return { pools, stock, cols };
       },
@@ -2204,10 +2239,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // --- start: donate the gold you hold when Alms is a goal ---
-  if (donating && st.gold > 0) {
-    const b = m.skilling.xpBonus(toPlayer(st, p), 'alms');
-    push('donate', { gold: st.gold, xp: gainLump('alms', st.gold * (1 + b)) });
-    st.gold = 0;
+  // the gold the held gem weapons' scraps cost is kept back (SCRAP_RESERVE_NOTE): later income is donated as it comes
+  const scrapReserve = Math.min(st.gold, scraps.reduce((a, x) => a + x.cost, 0));
+  if (scrapReserve > 0) info(SCRAP_RESERVE_NOTE);
+  if (donating && st.gold - scrapReserve > 0) {
+    const b = m.skilling.xpBonus(toPlayer(st, p), 'alms'), g = st.gold - scrapReserve;
+    push('donate', { gold: g, xp: gainLump('alms', g * (1 + b)) });
+    st.gold = scrapReserve;
   }
   {
     const it = dailyItems();
@@ -2301,12 +2339,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!w) continue;
       let d = 0;
       for (const pl in w.pools) {
-        const lack = w.pools[pl] - (st.stock[pl] || 0);
+        const lack = w.pools[pl] - avail(pl);
         if (lack <= 0) continue;
         if (!(matRate[pl] > 0)) { d = Infinity; break; }
         d = Math.max(d, lack / matRate[pl]);
       }
-      if (d < Infinity) consider(d, { craft: c.key, pools: w.pools });
+      // d 0: the materials are there (with scraps) but the craft was not made (the scraps' gold is short): no event
+      if (d > 0 && d < Infinity) consider(d, { craft: c.key, pools: w.pools });
     }
     const dailyEvent = items.stamp || items.seal || items.writ;
     if (dailyEvent) consider(nextDay - st.t, { day: true });
