@@ -202,11 +202,15 @@ const size = pol => pol.detours.length + pol.levers.length;
 // changes nothing is dropped)
 const improves = (c, cur) => better(c.result, cur.result) || (tie(c.result, cur.result) && size(c.policy) < size(cur.policy));
 
+// The search scores a plan by its row time (finishOf) and never reads simulate's expected finish, so its runs skip
+// the recording and the integral (review AR M1). A result of the search has expected: null; simulate the chosen
+// policy to get it.
+const NO_EXPECTED = { expected: false };
 function evaluate(state, policy) {
   const key = keyOf(policy);
   const hit = state.cache.get(key);
   if (hit) return { policy, result: hit, key, cached: true };
-  const result = simulate(state.m, state.p, policy, state.ctx);
+  const result = simulate(state.m, state.p, policy, state.ctx, NO_EXPECTED);
   state.tried++;
   state.cache.set(key, slim(result));
   return { policy, result, key, cached: false };
@@ -215,7 +219,7 @@ function evaluate(state, policy) {
 const full = (state, c) => {
   if (!c.cached) return c;
   state.tried++; // a re-simulation is work too
-  return { ...c, result: simulate(state.m, state.p, c.policy, state.ctx), cached: false };
+  return { ...c, result: simulate(state.m, state.p, c.policy, state.ctx, NO_EXPECTED), cached: false };
 };
 
 // Shared-pool skill levers run LEVER_MIN..LEVER_MAX (points.js); PROCESSING_LEVER_MIN only limits activity-weight

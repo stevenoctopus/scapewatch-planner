@@ -213,3 +213,18 @@ test('train moves: level steps, swaps and drops are proposed', () => {
   assert.ok(q.includes('vigor@30@0 fish@30@5'), 'swap');
   assert.ok(q.includes('vigor@30@5') && q.includes('fish@30@0'), 'drop');
 });
+
+// Review AR M1 (Task AR fix 1, item 6): the search compares plans by the row time and never reads the expected finish
+// (simulate's `expected`: recorded paths and an integral per run), so its simulations are run without it.
+test('the search runs its simulations without the expected finish it never reads; the plan and its timeline are the same', () => {
+  const logCtx = { ...ctx, log: true };
+  const r = searchPlan(m, p, logCtx, { seed: 7, budgetMs: 300, start }); // (the best plan so far: the budget is short)
+  assert.ok(r.tried > 1);
+  assert.equal(r.result.expected, null);
+  assert.equal(r.result.expectedFinishHours, null);
+  // simulate the chosen plan for it: the same run, with the expected finish
+  const full = simulate(m, p, r.policy, logCtx);
+  assert.ok(full.expected && full.expected.entries > 0, 'a chance entry is gated here');
+  assert.deepEqual(full.timeline, r.result.timeline);
+  assert.deepEqual([full.finishHours, full.partialFinishHours, full.blocking], [r.result.finishHours, r.result.partialFinishHours, r.result.blocking]);
+});

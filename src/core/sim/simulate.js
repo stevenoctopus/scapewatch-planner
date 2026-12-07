@@ -381,6 +381,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const lam = {};
   for (const [k, v] of Object.entries(st.own)) if (v < 1) lam[k] = -Math.log(1 - v);
   const got = new Set(Object.keys(st.own).filter(k => st.own[k] >= 0.5)); // ownership events already taken
+  // (Review AR M3. initState writes ownership as 1 or nothing (state.js), so here every key of st.own is owned, lam
+  // starts empty and no entry starts part-way. The one row per family below rests on that: every missing member's Λ
+  // starts at 0, in proportion. A state seeded with a fractional own on one member of a family would break the
+  // proportion; simulate never builds one, and nothing here supports it.)
   // The Λ at which each entry's ownership event falls (Ruling AR, the header): 1 for an entry alone on its exposure;
   // for the k-th likeliest of a family rolled in parallel, p_k × E[T_(k)] (thr). famOf: key -> its family { id, keys:
   // the members missing at the start in arrival order, last: the last of them, fold: its row is its skill's XP row }.

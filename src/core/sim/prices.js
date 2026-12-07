@@ -58,7 +58,7 @@ export function prices(m, p, policy, ctx, keys, opts) {
 
 export function priceReport(m, p, policy = {}, ctx = {}, keys = [], opts = {}) {
   const scale = opts.scale != null ? opts.scale : 1;
-  const base = opts.base || simulate(m, p, policy, ctx);
+  const base = opts.base || simulate(m, p, policy, ctx, { expected: false }); // only its finish and blocking are read
   const measure = base.finishHours != null ? 'finishHours' : base.partialFinishHours != null ? 'partialFinishHours' : null;
   const T0 = measure ? base[measure] : null;
   const out = { prices: {}, measure, partial: measure === 'partialFinishHours', baseHours: T0, deltas: {}, reasons: {}, blocking: base.blocking, excluded: base.excluded };
