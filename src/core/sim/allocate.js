@@ -21,6 +21,9 @@
 //                               h ≥ 0, c ≥ 0.
 // A chest of tier t is one column: it draws 1 Treasure Scroll of tier t (pool 'scroll:t<t>', made by Bard) and
 // scrollSteps(t) steps (pool 'steps', made by Discover), and gives its loot's Λ and its Discover XP (scrolls.js).
+// The flow is a relaxation of the scroll queue, not its long-run expected value: it chooses which tiers Discover's steps go
+// to, while the client lands a step on a random held scroll (optimistic when steps are scarce, pessimistic when scrolls
+// are scarce; docs/mechanics.md).
 // G, U, S ≥ 0. A column is used only when every pool it draws on has a known supplying track (otherwise it is 0 and is
 // dropped); a requirement is supplied when a track or a usable column gives it some. `production` in the result is
 // c_j per hour of the split (c_j / T): chests of tier t per hour.

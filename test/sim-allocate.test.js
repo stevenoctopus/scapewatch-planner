@@ -222,20 +222,27 @@ test('scale: 40 tracks × 32 requirements is feasible', () => {
   checkFeasible(tracks, need, r);
   near(Object.values(r.shares).reduce((s, v) => s + v, 0), 1);
 });
-test('benchmark: 3000 warm calls on 40×30 with slowly falling needs take < 300 ms', () => {
+test('benchmark: 3000 warm calls on 40×30 with slowly falling needs take < 300 ms (median of 3 runs)', () => {
   const { tracks, need, skills } = bigInstance();
   for (let i = 0; i < 50; i++) allocate(tracks, need); // JIT warm-up
-  let basis, last;
-  const cur = { xp: { ...need.xp }, luck: need.luck, gold: need.gold };
-  const t0 = performance.now();
-  for (let i = 0; i < 3000; i++) {
-    for (const s of skills) cur.xp[s] *= 0.999;
-    cur.luck *= 0.999; cur.gold *= 0.9995;
-    last = allocate(tracks, cur, basis);
-    basis = last.basis;
+  // One run flaked at 302 ms on a loaded machine: the median of 3 runs ignores one slow outlier while a real regression
+  // (every run slower) still fails the same bound.
+  let last, cur;
+  const runs = [];
+  for (let r = 0; r < 3; r++) {
+    let basis;
+    cur = { xp: { ...need.xp }, luck: need.luck, gold: need.gold };
+    const t0 = performance.now();
+    for (let i = 0; i < 3000; i++) {
+      for (const s of skills) cur.xp[s] *= 0.999;
+      cur.luck *= 0.999; cur.gold *= 0.9995;
+      last = allocate(tracks, cur, basis);
+      basis = last.basis;
+    }
+    runs.push(performance.now() - t0);
   }
-  const ms = performance.now() - t0;
-  console.log('# benchmark: 3000 warm calls ' + ms.toFixed(1) + ' ms (' + (ms / 3).toFixed(1) + ' µs/call)');
+  const ms = runs.sort((x, y) => x - y)[1];
+  console.log('# benchmark: 3000 warm calls, median of 3 ' + ms.toFixed(1) + ' ms (' + (ms / 3).toFixed(1) + ' µs/call)');
   assert.ok(ms < 300, 'took ' + ms.toFixed(1) + ' ms');
   const cold = allocate(tracks, cur);
   near(last.finish, cold.finish);

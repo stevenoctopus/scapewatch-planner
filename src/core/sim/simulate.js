@@ -54,7 +54,9 @@
 // (toward the Discover goal, and rolling its pets) and its loot's Λ (the chest log: unlocks, the extender / reducer
 // family's lowest missing tier, the D-tool groups, the first chest of each tier). The chests the split makes are part of
 // its drop rates (dropRates opts.chests) and of Discover's XP rate between events; a farm or train detour makes none.
-// It is an expected-value flow model of the scroll queue (docs/mechanics.md).
+// It is a relaxation of the scroll queue, not its expected value: the LP chooses which tiers Discover's steps go to, while the client lands a step on "a random step on one of your treasure scrolls";
+// optimistic when steps are scarce
+// (Bard at high tiers keeps every tier's held stock full, so only a share of the steps reaches a wanted tier: up to ~11× fewer for a single tier), pessimistic when scrolls are scarce (the lex-min split makes only the chests the requirements need). (docs/mechanics.md).
 // The auto-farm is now only the backstop for entries the split can't serve, once the skill goals are met and the
 // split serves none of the entries left: those certain at once (Banners and Ledgers, instant: no time) and those only
 // the Thank You claims roll (the Alms pets with no gold donated: waited for on the first known track). It takes them
@@ -114,7 +116,7 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf } from './drops.js';
+import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 
@@ -413,7 +415,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (!anySteps) return { aux: null, lr };
     pools[STEPS_POOL] = steps;
     const xpOn = goals.discover != null && !!st.skills.discover && !capped.has('discover');
-    const want = new Set(left), L = chestLogOf(m), own = e => e.keys.some(k => st.own[k] >= 0.5);
+    const want = new Set(left), L = chestLogOf(m), own = e => ownedEntry(st, e);
     const cols = {};
     let out = lr, any = false;
     const put = (key, need, k) => { if (!out) out = { need: {}, rates: {}, covered: new Set() }; out.need[key] = need; k.forEach(x => out.covered.add(x)); };

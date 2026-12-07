@@ -80,11 +80,10 @@ export function endGoals(m, p, ctx, rr, knowledge) {
   }
   rows.push({ label: 'Pets and shiny pets still missing at the XP goal', hours: petH, note: missing + ' shiny pets to go; each has about a 1 in ' + Math.round(Math.exp(1e8 / 5e7)) + ' chance of not showing by 100M XP' });
 
-  // Treasure chest drops and the D1/D2 chest tools are not counted: chests come only from completed Treasure Scrolls
-  // (game client: "Jar of Dirt from Discover actions; a chest when you complete a Treasure Scroll"), not one per
-  // Discover action, and Treasure Scrolls are not modelled yet (Ruling Y; the sourced constants are kept in
-  // src/core/sim/drops.js). Unknown, like the other open rows: hours null.
-  rows.push({ label: 'Treasure chest drops and D1/D2 tools', hours: null, note: 'not counted yet: chests come from completed Treasure Scrolls, which the planner does not model yet' });
+  // Treasure chest drops and the D1/D2 chest tools are not counted here: chests come from Treasure Scrolls (Bard drops,
+  // Discover steps), a joint production over two skills that this per-row estimate has no time split for. The simulator
+  // prices them (src/core/sim/scrolls.js rates and its LP's chest columns; docs/mechanics.md). Unknown: hours null.
+  rows.push({ label: 'Treasure chest drops and D1/D2 tools', hours: null, note: 'not counted here: chests come from Treasure Scrolls (Bard drops, Discover steps); the simulator prices them (scroll model)' });
 
   // Thief's Gauntlets: successful Plunder actions at each tier (1 in 500 at T0, 1 in 1,000 × tier)
   const tbl = (m.xpTable && m.xpTable.xpForLevel) || {};

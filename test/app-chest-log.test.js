@@ -4,9 +4,9 @@ import { createLogCost } from '../src/app/logCost.js';
 import { endGoals } from '../src/app/collectionLog.js';
 import { realisticAccount } from './realistic-account.js';
 
-// Ruling Y: chests come only from completed Treasure Scrolls (game client: "Jar of Dirt from Discover actions; a chest
-// when you complete a Treasure Scroll"), so the app no longer costs chest drops or the D1/D2 chest tools as Discover
-// progress (one chest per Discover action). Until Treasure Scrolls are modelled they are unknown.
+// Chests come from Treasure Scrolls (Bard drops, Discover steps; game client), a joint two-skill production. The app's
+// per-entry cost has no time split for that, so it keeps them unpriced (flat bonus only) and points at the simulator's
+// scroll model (src/core/sim/scrolls.js), which prices them.
 
 test('logCost: chest drops and D1/D2 chest tools have no farming cost (flat new-entry bonus only)', () => {
   const R = realisticAccount();
@@ -27,6 +27,6 @@ test('endGoals: the chest row is not counted (hours null) and adds nothing to th
   const row = rows.find(r => r.label === 'Treasure chest drops and D1/D2 tools');
   assert.ok(row, 'chest row present');
   assert.equal(row.hours, null);
-  assert.match(row.note, /Treasure Scrolls/);
+  assert.match(row.note, /Treasure Scrolls.*simulator prices them/);
   assert.equal(hours, rows.reduce((a, r) => a + (r.hours || 0), 0));
 });

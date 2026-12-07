@@ -38,7 +38,11 @@
 //    successful actions per hour × scrollStepChance(Discover level);
 //  - chests of tier j are an LP production column c_j ≥ 0: c_j ≤ the scrolls of tier j made, Σ_j scrollSteps(j) c_j ≤
 //    the steps made. The real process is a queue (a step lands on a random step of a random held scroll, at most
-//    1 + n scrolls are held per tier); the flow model is its long-run expected value, as Λ is for drops. A drop at the
+//    1 + n scrolls are held per tier); the flow model is a relaxation of it, not its expected value: the LP chooses which tiers Discover's steps go to, while
+//    the client lands a step on "a random step on one of your treasure scrolls". It is optimistic when steps are scarce
+//    (Bard at high tiers keeps every tier's held stock full, so only a share of the steps reaches a wanted tier: up to
+//    ~11× fewer for a single tier) and pessimistic when scrolls are scarce (the lex-min split makes only the chests the
+//    requirements need). A drop at the
 //    holding limit is lost (the client does not say what happens to it; that is the conservative reading); in the
 //    flow model a lost drop is a scroll the LP does not turn into a chest, so the limit changes no rate.
 //  - unmodelled (no client data: which node each step targets is the server's): steps completed by passing a node

@@ -98,6 +98,11 @@ test('a missing coin_purse_t0: the finish is the hand-solved LP (Discover XP fro
   const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'coinPurses:coin_purse_t0');
   near(own.t, hB + hD);
   assert.ok(r.unknown.some(u => /^unmodelled: Treasure Scroll steps/.test(u)), JSON.stringify(r.unknown));
+  // the client-silent choices are noted once each, only because chests are made (no extender/reducer here)
+  for (const re of [/random held scroll.*optimistic when steps are scarce/, /holding limit.*lost/, /lucky Discover action rolls.*once.*Plunder/, /XP bonus on chest/])
+    assert.equal(r.unknown.filter(u => u.startsWith('unmodelled:') && re.test(u)).length, 1, String(re));
+  assert.ok(!r.unknown.some(u => /family stages/.test(u)));
+  assert.ok(!r0.unknown.some(u => /family stages/.test(u)) && r0.unknown.some(u => /random held scroll/.test(u)));
   // with no Discover track (no activity data) no chest can be made: the purse blocks with its reason
   const r2 = simulate(mC, p, { detours: [], levers: [] }, { ...ctxBD, ad: { bard: adBD.bard }, goals: {}, log: true });
   assert.equal(r2.finishHours, null);
@@ -127,6 +132,10 @@ test('chest loot per chest: own tier unlocks at rolls/(100+50t), the lowest miss
   const rate = (chests, key) => { const d = dropRates(st, p, mC, {}, {}, { chests }).find(x => x.key === key); return d ? d.perHour : 0; };
   // a T0 chest (1 roll): its unlocks at 1/100, its first-chest entry, reducer_t1 at 1/300, but not extender_t2
   near(rate({ 0: 1 }, 'coinPurses:coin_purse_t0'), 1 / 100);
+  const nts = []; dropRates(st, p, mC, {}, {}, { chests: { 4: 1 }, notes: nts });
+  assert.ok(nts.some(u => /family stages/.test(u)), 'a chest serving an extender/reducer notes the stage medians');
+  const nts0 = []; dropRates(st, p, mC, {}, {}, { chests: { 1: 1 }, notes: nts0 });
+  assert.ok(!nts0.some(u => /family stages/.test(u)), 'odd tier: no family');
   near(rate({ 0: 1 }, 'log:chest_t0:enchanted_compass_t0'), 1 / 100);
   near(rate({ 0: 1 }, 'log:skilling_gather:treasure_chest_t0'), 1);
   near(rate({ 0: 1 }, 'log:chest_t0:reducer_t1'), 1 / 300);

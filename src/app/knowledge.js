@@ -4,22 +4,25 @@
 //  - gold income per hour of play (for valuing gold as Alms XP)
 //  - food and ammo used per kill
 
+import { bardGoldChance } from '../core/sim/scrolls.js';
+
 const KEY = 'swPlanner.knowledge.v1';
 
 // Gold comes from Plunder and Bard actions (and monster drops / quests), not from finishing tasks.
 // Plunder, from the game's changelog (v0.7.7 ×5, then v0.7.12 halved): common gold per successful action
 // Tier 0 (Highwaymen) 2.5–12.5, Tier 10 (Syndicate Bosses) 77.5–212.5; rare jackpots 250 (T0) to 4,000 (T10).
 // Tiers in between are interpolated geometrically. Jackpot chance isn't published (estimate 1 in 200).
-// Bard rolls gold 195 of 297 times; its amounts aren't published, so the Plunder table is used for those rolls.
+// Bard rolls gold 195 times in 297 + one per scroll tier 0..min(10, tier + 1) (client; scrolls.js bardGoldChance); its amounts aren't published, so the Plunder table is used for those rolls.
 // All of this is scaled to the gold you actually receive once measured.
 export const PLUNDER_GOLD = { t0: 7.5, t10: 145, jackpotT0: 250, jackpotT10: 4000, jackpotOneIn: 200 };
 const geo = (a, b, t) => a * Math.pow(b / a, Math.max(0, Math.min(10, t)) / 10);
 export function goldPerSuccess(skill, tier = 0) {
   if (skill !== 'plunder' && skill !== 'bard') return 0;
   const g = geo(PLUNDER_GOLD.t0, PLUNDER_GOLD.t10, tier) + geo(PLUNDER_GOLD.jackpotT0, PLUNDER_GOLD.jackpotT10, tier) / PLUNDER_GOLD.jackpotOneIn;
-  return skill === 'bard' ? g * 195 / 297 : g;
+  return skill === 'bard' ? g * bardGoldChance(tier) : g;
 }
-export const GOLD_PER_ACTION_EST = { plunder: 1, bard: 195 / 297 };
+// which skills pay gold (the values are only flags; the share per tier is bardGoldChance in goldPerSuccess)
+export const GOLD_PER_ACTION_EST = { plunder: 1, bard: 1 };
 export function estimateTaskGold(t) {
   if (!t || !GOLD_PER_ACTION_EST[t.skill]) return 0;
   return (t.quantity || 0) * goldPerSuccess(t.skill, t.tier || 0) * (t.lucky ? 2 : 1);

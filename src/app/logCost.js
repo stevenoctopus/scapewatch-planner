@@ -37,10 +37,10 @@ export function createLogCost(m, p, { ad, base = 1, raidRates = null } = {}) {
       const r = act('plunder', t);
       return r ? (t === 0 ? 500 : 1000 * t) * r.secPerProgress / 3600 : 0;
     }
-    // Chest drops (chest_t<t>) and the D1/D2 chest tools (chest_d1, chest_d2) have no known farming cost: chests come
-    // only from completed Treasure Scrolls (game client: "Jar of Dirt from Discover actions; a chest when you complete
-    // a Treasure Scroll"), not one per Discover action, and Treasure Scrolls are not modelled yet (Ruling Y; the
-    // sourced constants are kept in src/core/sim/drops.js). Unknown, like any other unpriced source: 0, flat bonus only.
+    // Chest drops (chest_t<t>) and the D1/D2 chest tools (chest_d1, chest_d2) stay unpriced here: chests come from
+    // Treasure Scrolls (Bard drops, Discover steps), so their cost is a joint Bard + Discover production with a split of
+    // time over both skills (and their pools), which an entry-by-entry cost with a single activity can't express. The
+    // simulator prices them (src/core/sim/scrolls.js rates, the chest columns of its LP; docs/mechanics.md). Flat bonus only.
     if (/^chest_(t\d+|d1|d2)$/.test(source)) return 0;
     const mt = /^raid_(feeble|dire|savage|fell|ancient)$/.exec(source);
     if (mt && m.raids) {

@@ -55,6 +55,13 @@ export const UNPRICED = Object.freeze({
 });
 const UNPRICED_SET = new Set(Object.values(UNPRICED));
 /** Informational: what the chest model leaves out (scrolls.js). */
+const um = x => 'unmodelled: ' + x;
+/** Notes for the choices the client is silent on, emitted when the split makes chests (dropRates). */
+export const SCROLL_QUEUE_NOTE = um('Discover steps land on a random held scroll; the split chooses the tier mix (optimistic when steps are scarce, pessimistic when scrolls are scarce)');
+export const SCROLL_LIMIT_NOTE = um('a Treasure Scroll dropped at the holding limit (1 + Discover tools per tier) is lost; the client does not say');
+export const SCROLL_LUCKY_NOTE = um('a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder\'s per-action side roll, which a lucky action doubles); the client does not say it doubles');
+export const CHEST_XP_NOTE = um('the XP bonus on chest-opening Discover XP (the client constant is used as is)');
+export const CHEST_FAMILY_NOTE = um('extender/reducer family stages add their medians (the median of their sum is a little later)');
 export const SCROLL_NODE_NOTE = 'unmodelled: Treasure Scroll steps completed by passing their nodes while travelling (the server picks the nodes; chests would only come sooner)';
 /** Fortress log entries no run reaches yet are unpriced too, one note per requirement (fortressUnreached). */
 export const FORTRESS_NOTE = 'fortress: ';
@@ -199,7 +206,7 @@ export function fortressLog(m) {
   fortressMemo.set(items, f = { bands, banners, ledgers });
   return f;
 }
-const ownedEntry = (st, e) => e.keys.some(k => st.own[k] >= 0.5);
+export const ownedEntry = (st, e) => e.keys.some(k => st.own[k] >= 0.5);
 // your rare rolls count only above this share of the team's deposits (as fortress.logRuns reads it)
 const rareEligible = r => r.rareShare == null || r.rareShare > FORTRESS.RARE_MIN_SHARE;
 /** Band b's rare hits per run of `r` (a fortress track's src; r.rare = the recorded odds, cal.rare). */
@@ -313,16 +320,19 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
   // the chests' loot (scrolls.chestYield): Λ per chest × chests per hour
   if (chests) {
     const L = chestLogOf(m), own = e => ownedEntry(st, e);
-    let any = false;
+    let any = false, fam = false;
     for (const t in chests) {
       const c = chests[t];
       if (!(c > 0)) continue;
       any = true;
       const y = chestYield(L, +t, own);
-      for (const e of y.singles) add(e.key, c * e.perUnit);
+      for (const e of y.singles) { add(e.key, c * e.perUnit); if (/(^|[:_])(extender|reducer)_/.test(e.key)) fam = true; }
       for (const g of y.groups) addGroup(g.key.slice('group:'.length), g.keys, c * g.perUnit);
     }
-    if (any) note(SCROLL_NODE_NOTE);
+    if (any) {
+      note(SCROLL_NODE_NOTE); note(SCROLL_QUEUE_NOTE); note(SCROLL_LIMIT_NOTE); note(SCROLL_LUCKY_NOTE); note(CHEST_XP_NOTE);
+      if (fam) note(CHEST_FAMILY_NOTE);
+    }
   }
   const out = [];
   for (const [key, perHour] of acc) out.push({ key, perHour, log: true });
