@@ -327,8 +327,9 @@ export const logRequiredOf = ctx => (ctx.log != null ? !!ctx.log : !ctx.goals);
 /** Does simulate donate gold (and allow `train alms`)? When Alms is a goal or the log is required (Task 7d). */
 export const donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(ctx);
 
-/** Counters for benchmarks (never read by the simulator): splits chosen (plans) and splits kept at a level (kept). */
-export const simulateStats = { plans: 0, kept: 0 };
+/** Counters for benchmarks (never read by the simulator): splits chosen (plans), splits kept at a level (kept) and
+ * log-only ownership events whose owned-set structure was carried over (carried). */
+export const simulateStats = { plans: 0, kept: 0, carried: 0 };
 
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
@@ -487,6 +488,24 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const ownedPrefix = pre => Object.keys(st.own).some(k => k.startsWith(pre) && st.own[k] >= 0.5);
   // (ownership moves only in settle, which counts it: st.ownRev)
   let itemsAt = -1, itemsNow = null;
+  // A log-only ownership event (Task AR fix 1, item 5; review AR I5): a monster's or a dungeon's rare that is not its
+  // family's last arrival. Its key is 'log:…' (no unlock, no daily item), its family keeps its one row (the last
+  // arrival's, still missing), and its monster still has a rare missing. So what is read off the owned set alone is
+  // the same after it, and is carried over the count instead of being read again (carryOwned): the daily items owned
+  // (dailyItems) and the monsters whose fights are candidates (withFights' ids for the entries left). Everything
+  // that reads a rate is worked out again: the tracks, the fights, the row rates, the pruning, the chest queue and
+  // the LP (the collector share is in every rate, so none of that is the same). opts.noCarry (tests) reads both again.
+  let leftIds = null, leftIdsAt = -1;
+  const logOnly = key => {
+    if (opts.noCarry || !key.startsWith('log:')) return false;
+    const f = famOf.get(key);
+    return !!f && f.last !== key && !got.has(f.last) && (f.id.startsWith('kill:') || f.id.startsWith('raid:'));
+  };
+  const carryOwned = () => {
+    if (itemsAt === st.ownRev - 1) itemsAt = st.ownRev;
+    if (leftIdsAt === st.ownRev - 1) leftIdsAt = st.ownRev;
+    simulateStats.carried++;
+  };
   const dailyItems = () => {
     if (itemsAt !== st.ownRev) { itemsAt = st.ownRev; itemsNow = { stamp: ownedPrefix('luckyStamps:'), seal: ownedPrefix('bountySeals:'), writ: ownedPrefix('mastersWrits:') }; }
     return itemsNow;
@@ -554,6 +573,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (lam[key] >= need * (1 - EPS)) {
           got.add(key);
           st.ownRev++;
+          if (logOnly(key)) carryOwned();
           lam[key] = Math.max(lam[key], need);
           st.own[key] = 1;
           ownLogged -= st.logCount;
@@ -657,6 +677,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function withFights(tr, keys) {
     let ids;
     if (fightIds && fightIds.keys === keys) ids = fightIds.ids;
+    // the entries left (gateLeft's list): their monsters as of the last count, carried over log-only events
+    else if (keys === leftNow && leftIdsAt === st.ownRev) ids = leftIds;
     else {
       const seen = new Set();
       ids = [];
@@ -665,6 +687,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (id && !seen.has(id)) { seen.add(id); ids.push(id); }
       }
       fightIds = { keys, ids };
+      if (keys === leftNow) { leftIds = ids; leftIdsAt = st.ownRev; }
     }
     if (!ids.length) return tr;
     let out = null, ft = null;
@@ -787,7 +810,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (px == null) px = tripExtraPx(m, work(Object.keys(act).sort()));
       if (px == null) return null;
     }
-    const v = m.valuation && m.valuation.moveSpeed(toPlayer(at, p));
+    // (the state's own player shares its owned pieces by the ownership count, state.js: read-only here)
+    const v = m.valuation && m.valuation.moveSpeed(toPlayer(at, p, at === st));
     return v > 0 ? Math.max(px, 1) / v / 3600 : null;
   }
   // the trip tracks: no XP, no drops, only hours (their rows are the queue's, scrolls.queueRows)

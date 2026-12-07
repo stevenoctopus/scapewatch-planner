@@ -5,6 +5,7 @@ import * as M from '../src/core/model.js';
 import { simulate, simulateStats } from '../src/core/sim/simulate.js';
 import { realisticAccount } from './realistic-account.js';
 import { runCases, digest } from './speed-oracle-lib.js';
+import { standInAccount } from './standin-account.js';
 
 // Task S1 d (Ruling AQ): the split is chosen again only when the structure it was chosen for changes (a track opening
 // or closing, a combat track's monster changing, a goal, a cap, a log entry, a pool running out, a policy step, the
@@ -83,4 +84,21 @@ test('opts.replanAlways plans at every event, and the default plans only on stru
   const da = digest(a.r), db = digest(b.r);
   assert.deepEqual(Object.keys(db.goal).sort(), Object.keys(da.goal).sort());
   assert.ok(Math.abs(db.lastT - da.lastT) <= 0.01 * da.lastT, db.lastT + ' vs ' + da.lastT);
+});
+
+// Task AR fix 1, item 5 (review AR I5): a log-only ownership event is a monster's or a dungeon's rare that is not its
+// family's last arrival. It is no unlock and its family keeps its one row, so what depends on the owned set alone is
+// carried over to the re-plan (the daily items owned, the monsters whose fights are candidates, the player the trip
+// cost reads). Every rate and the split's LP are worked out again. The run is the same bit for bit.
+test('a log-only ownership event carries the owned-set structure over: the same run, bit for bit', () => {
+  const mk = () => { const A = standInAccount({ monsters: 10 }); return [A.m, A.p, {}, { ...A.ctx }]; };
+  const c0 = simulateStats.carried;
+  const a = simulate(...mk(), { maxSteps: 700 });
+  const carried = simulateStats.carried - c0;
+  const b = simulate(...mk(), { maxSteps: 700, noCarry: true });
+  assert.equal(simulateStats.carried - c0, carried, 'noCarry carries nothing');
+  const owns = a.timeline.filter(e => e.kind === 'own').length;
+  assert.ok(carried >= 10 && carried < owns, carried + ' of ' + owns + ' ownership events carried');
+  assert.deepStrictEqual(a.timeline, b.timeline);
+  assert.deepStrictEqual([a.finishHours, a.partialFinishHours, a.steps, a.expected, a.blocking, a.unknown], [b.finishHours, b.partialFinishHours, b.steps, b.expected, b.blocking, b.unknown]);
 });

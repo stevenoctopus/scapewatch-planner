@@ -316,6 +316,19 @@ export function fortressUnreached(m, st, t) {
   return out;
 }
 
+// an encounter's rares with a chance, each with its own key, built once per encounter object and task id (dropRates
+// is called per track per plan, and the keys are the same strings every time)
+const rareMemo = new WeakMap();
+function rareRows(enc, taskId) {
+  let e = rareMemo.get(enc);
+  if (!e || e.taskId !== taskId || e.src !== enc.rareDrops) {
+    const rows = [];
+    for (const d of enc.rareDrops || []) if (d.oneInChance > 0) rows.push({ key: 'log:' + taskId + ':' + d.itemId, oneIn: d.oneInChance });
+    rareMemo.set(enc, e = { taskId, src: enc.rareDrops, rows });
+  }
+  return e.rows;
+}
+
 /**
  * dropRates(st, p, m, shares, tracks, opts) -> [{ key, perHour, log }, plus { key: 'group:<id>', group: true, keys,
  * perHour, log } for missing-only groups and { key, perHour: Infinity, instant: true, log } for entries certain at once]
@@ -374,9 +387,7 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     if (!src) continue;
     if (src.kind === 'fight') {
       const enc = (encs && encs[src.taskId]) || (m.encounters || []).find(e => e.taskId === src.taskId);
-      for (const d of (enc && enc.rareDrops) || []) {
-        if (d.oneInChance > 0) add('log:' + src.taskId + ':' + d.itemId, s * src.killsPerHour * src.rollsPerKill / d.oneInChance);
-      }
+      if (enc) for (const d of rareRows(enc, src.taskId)) add(d.key, s * src.killsPerHour * src.rollsPerKill / d.oneIn);
     } else if (src.kind === 'raid') {
       if (src.raidId === 'chaos' || src.raidId === 'gauntlet') { note(UNPRICED.chaos); continue; }
       for (const r of src.rares || []) add('log:raid_' + src.raidId + ':' + r.itemId, s * src.runsPerHour * r.p);
