@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { scrollQueue, scrollSteps, TIERS, chestCompletionXP } from '../src/core/sim/scrolls.js';
+import { scrollQueue, scrollSteps, TIERS, chestCompletionXP, queueKey } from '../src/core/sim/scrolls.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { createModel } from '../src/core/model.js';
 import { simulate } from '../src/core/sim/simulate.js';
@@ -239,4 +239,91 @@ test('realistic account with the chest items: every split\'s planned chests equa
   assert.ok(maxErr <= 1e-9, 'planned == queue: ' + maxErr);
   assert.equal(converged, planned, converged + ' of ' + planned + ' splits converged');
   }
+});
+
+// --- Task 7h fix 1 ---
+test('queueKey: the classification, and with travel λ to 9 significant digits (round-off is the same key)', () => {
+  const spec = { tiers: [0, 1, 4], r: 0 }, full = new Set([4]);
+  assert.equal(queueKey(spec, { full, lambda: 2 }), 'LLF');
+  assert.equal(queueKey(spec, { full, lambda: 2 }), queueKey(spec, { full, lambda: 3 }), 'r = 0: λ is not in the key');
+  assert.equal(queueKey(spec, { full, lambda: 2, validity: true }), 'LLFv');
+  const tr = { ...spec, r: 0.5 }, l = 1.2345678912345;
+  assert.equal(queueKey(tr, { full, lambda: l }), queueKey(tr, { full, lambda: l * (1 + 3e-14) }), 'round-off');
+  assert.notEqual(queueKey(tr, { full, lambda: l }), queueKey(tr, { full, lambda: l * (1 + 1e-6) }));
+  assert.notEqual(queueKey(tr, { full, lambda: l }), queueKey(tr, { full: new Set([1, 4]), lambda: l }));
+  assert.equal(queueKey(tr, { full, lambda: Infinity }), 'LLF:Infinity');
+});
+
+test('one Bard track: the cuts are enumerated and the global optimum is found where the 7h iteration stopped at a kink', () => {
+  // Bard T0 makes tiers 0 and 1 (1 step each, one θ group), Discover T3 makes steps; the only goal is Discover XP.
+  // Task 7h started from "every tier full", where every Discover step must land on a held scroll, so Bard had to keep
+  // up: 94% Bard, 320 h. That split is consistent (C = A exactly), and the queue reads it as λ = ∞, so the local
+  // search did not see the cut next to it. Hand optimum: Discover alone, G / x_D. A Bard hour adds at most its scrolls'
+  // chest XP (σ (250 + 500) per hour, with Discover hours to finish them, which pay x_D anyway), far below x_D.
+  const ad = { bard: one('bard', 0, 1), discover: one('discover', 3, 30) };
+  const ctx = { ad, levers: {}, measured: { goldPerAction: {} } };
+  const mC = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: ad });
+  const p = playerBD();
+  const tr0 = trackRates(initState(p, mC), p, mC, ctx);
+  const bard = tr0['skill:bard:t0'], disc = tr0['skill:discover:t3'];
+  const sig = bard.src.scrollsPerHour[0], del = disc.src.stepsPerHour, xD = disc.xp.discover;
+  assert.ok(750 * sig < xD, 'a Bard hour is worth less than a Discover hour');
+  const G = 1e6;
+  // the hand optimum against every split on a grid: the queue's Discover XP per hour at Bard share u
+  let bestGrid = Infinity;
+  for (let k = 0; k <= 1000; k++) {
+    const u = k / 1000, a = TIERS.map(t => u * bard.src.scrollsPerHour[t]);
+    const q = scrollQueue({ a, D: (1 - u) * del, r: 0, B: 1 });
+    const xp = (1 - u) * xD + q.c.reduce((x, c, t) => x + c * chestCompletionXP(t), 0);
+    bestGrid = Math.min(bestGrid, G / xp);
+  }
+  near(bestGrid, G / xD, 'the grid optimum is Discover alone');
+  for (const o of [{}, { queueLocal: true }]) {
+    const splits = [];
+    const r = simulate(mC, p, pol, { ...ctx, goals: { discover: X(99) + G } }, { ...o, onSplit: (t, sh, pr, info) => splits.push({ sh, info }) });
+    near(splits[0].info.finish, G / xD, JSON.stringify(o) + ' LP finish');
+    near(r.finishHours, G / xD, JSON.stringify(o) + ' finish');
+    assert.equal(splits[0].sh['skill:discover:t3'], 1);
+    assert.equal(splits[0].info.converged, true);
+  }
+});
+
+test('one Bard track with travel: the enumeration is never worse than the local search, and its splits are the queue\'s', () => {
+  const items = { coin_purse_t1: { unlockType: 'coin_purse' }, looters_sack_t2: { unlockType: 'looters_sack' } };
+  const ad = { bard: one('bard', 1, 10), discover: { type: 'gathering', activities: [1, 2].map(t => ({ id: 'discover' + t, tier: t, level: 10 * t, successXP: Math.round(10 * Math.pow(2, t / 2)) })) } };
+  const mC = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+  const p = playerBD();
+  for (const rr of [0.01, 0.3]) {
+    for (const goals of [{ bard: X(99) + 1e7 }, { discover: X(99) + 1e6 }, {}]) {
+      const ctx = { ad, levers: {}, measured: { goldPerAction: {}, scrollSteps: { 0: { travelPerHeldHour: rr, discoverSteps: 0, n: 1, heldHours: 10 } } }, goals, log: true };
+      const first = o => {
+        let f = null;
+        simulate(mC, p, pol, ctx, { ...o, maxSteps: 1, onSplit: (t, sh, pr, info) => {
+          if (f) return;
+          f = info;
+          const a = TIERS.map(() => 0);
+          let D = 0;
+          for (const id in sh) { const src = info.queue.tracks[id].src; if (src.scrollsPerHour) src.scrollsPerHour.forEach((v, j) => { a[j] += sh[id] * v; }); if (src.stepsPerHour) D += sh[id] * src.stepsPerHour; }
+          const q = scrollQueue({ a, D, r: rr, B: 1 });
+          for (const tt of TIERS) near(pr['t' + String(tt).padStart(2, '0')] || 0, q.c[tt], 'production', 1e-9);
+        } });
+        return f;
+      };
+      const g = first({}), l = first({ queueLocal: true }), tag = rr + ' ' + JSON.stringify(goals);
+      assert.equal(g.converged, true, tag);
+      assert.ok(g.finish <= l.finish * (1 + 1e-12), tag + ': ' + g.finish + ' vs local ' + l.finish);
+    }
+  }
+});
+
+test('with travel measured, pruning changes nothing (realistic account with the chest items, first 400 events)', () => {
+  // with r > 0 every track pays −r B |F| per hour into the steps row, so the 7g2 argument gives the same finish but
+  // not the same canonical split: pruning is off there, and pruned == unpruned bit for bit
+  const R = realisticAccount({ extraItems: chestCatalogItems() });
+  const goals = Object.fromEntries(SK.map(s => [s, X(99)]));
+  const ctx = { ...R.ctx, goals: { ...goals, luck: X(99) }, log: true, measured: { ...R.ctx.measured, scrollSteps: { 3: { travelPerHeldHour: 0.5, discoverSteps: 0, n: 5, heldHours: 10 } } } };
+  const run = o => { const sp = []; const r = simulate(R.m, R.p, pol, ctx, { maxSteps: 400, onSplit: (t, sh, pr) => sp.push([t, sh, pr]), ...o }); return { r, sp }; };
+  const a = run({}), b = run({ noPrune: true });
+  assert.deepStrictEqual(a.r, b.r);
+  assert.deepStrictEqual(a.sp, b.sp);
 });

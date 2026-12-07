@@ -49,7 +49,8 @@
 //    not tracked).
 //  - the split's LP (allocate.js) has a chest column per tier made, held to the queue's chests for the split it
 //    returns by linear rows for a classification of the tiers (full or arrival-limited, queueRows; simulate.js
-//    queueSolve iterates the classification and searches the neighbouring ones), so it cannot send steps to a tier.
+//    queueSolve enumerates every classification when one Bard track makes the scrolls, else iterates the
+//    classification and searches the neighbouring ones), so it cannot send steps to a tier.
 //  - travel not measured (no knowledge.scrollSteps): r = 0, and an unmodelled note says chests come sooner in the game.
 //  - a chest's loot is Λ per chest: an unlock of its tier rolls/(100 + 50t) each; the D tools are two missing-only
 //    groups (drops.js: a hit gives one you don't own; the lantern, at half weight, arrives last in the group's order);
@@ -258,4 +259,17 @@ export function queueRows(spec, cls) {
   rows.S = { tracks: tr, cols, eq: F.length > 0 };
   if (cls.validity && F.length) for (const t of L) rows['V' + chestCol(t)] = { tracks: A(t, -scrollSteps(t)), cols: { [chestCol(f)]: scrollSteps(f) } };
   return rows;
+}
+
+/**
+ * The key of a classification (queueRows' cls) for simulate.js's cycle check: the tiers full ('F') or not ('L') in
+ * spec.tiers' order, 'v' with the validity rows, and with travel (spec.r > 0) λ to 9 significant digits. The map from
+ * a classification to the next is deterministic but for round-off (warm and cold bases differ in the last bits), so a
+ * cycle comes back to the same λ only to round-off; λ rounded makes it the same key.
+ */
+export function queueKey(spec, cls) {
+  const k = spec.tiers.map(t => (cls.full.has(t) ? 'F' : 'L')).join('') + (cls.validity ? 'v' : '');
+  if (!(spec.r > 0)) return k;
+  const l = cls.lambda;
+  return k + ':' + (Number.isFinite(l) ? Number(l.toPrecision(9)) : String(l));
 }
