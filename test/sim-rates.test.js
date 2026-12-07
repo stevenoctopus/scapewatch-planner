@@ -30,10 +30,14 @@ test('skilling track uses rateAt and the lucky formula', () => {
   assert.equal(t.gold, 0);
   assert.deepEqual(t.drops, []);
 });
-test('fortify without a measured run is unknown, not a number', () => {
-  assert.deepEqual(trackRates(st, p, m, { ...ctx, measured: {} }).fortify, { known: false, missing: 'fortify: record one Fortress run' });
+// Task 7a: the fortify track now comes from the Fortress run model (ctx.fortressCal); with no lobby seen it names that.
+test('fortify without a measured Fortress lobby is unknown, not a number', () => {
+  assert.deepEqual(trackRates(st, p, m, { ...ctx, measured: {} }).fortify, { known: false, missing: 'fortify: open the Fortress lobby once' });
+  const unseen = { steps: null, bag: null, rare: null, xpBonus: 0, measured: false };
+  assert.deepEqual(trackRates(st, p, m, { ...ctx, measured: {}, fortressCal: unseen }).fortify, { known: false, missing: 'fortify: open the Fortress lobby once' });
 });
-test('fortify with a measured run uses the measured XP per hour', () => {
+// ctx.measured.fortify is kept as a test-only override (synthetic models with no Fortress run to make)
+test('fortify with the test-only measured.fortify override uses that XP per hour', () => {
   const t = trackRates(st, p, m, ctx).fortify;
   assert.equal(t.known, true);
   assert.deepEqual(t.xp, { fortify: 5000 });
@@ -186,7 +190,7 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
     lantern_t1: tool('all_skills', { tier: 1 }), lucky_charm_t1: tool('luck'), lucky_charm_t2: tool('fish'), // charms count by name for every skill
     enchanted_lantern_lucky: tool('all_skills', { lucky: true }),
     strike_sword_t1: tool('strike', { tier: 1 }), heft_ctool: tool('heft', { ctool: true }), life_tool_t0: tool('life'),
-    slay_tool_t0: tool('slay'), delve_tool_t0: tool('delve'), spirit_tool_t0: tool('spirit'), dodge_tool_t2: tool('dodge', { tier: 2 }),
+    slay_tool_t0: tool('slay'), delve_tool_t0: tool('delve'), fortify_tool_t0: tool('fortify'), mine_pick_t2: tool('mine', { tier: 2 }), farm_hoe_t1: tool('farm', { tier: 1 }), spirit_tool_t0: tool('spirit'), dodge_tool_t2: tool('dodge', { tier: 2 }),
     medallion_t2: { unlockType: 'medallion', tier: 2 }, compass_a: { unlockType: 'compass' },
     banner_t1: { tier: 1 }, ledger_t2: { tier: 2 }, beacon_haste_t1: { tier: 1 }, beacon_swift_t0: { tier: 0 },
     glyph_t1: { tier: 1 }, tablet_t0: { tier: 0 },
@@ -209,9 +213,18 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
     'relics:expert_lucky_protractor', 'ancientShards:ancient_shard_1', 'ancientShards:ancient_slate', 'chaosShards:chaos_shard_2',
     'spices:spice_a', 'hotsauces:hot_a', 'corruptions:idol_a', 'conduits:conduit_a', 'globes:globe_of_skills_t1', 'questCape:quest_cape',
     'feathers:f1', 'coinPurses:c1', 'log:monster:x', 'log:raid_feeble:x',
-    ...['fish', 'cook', 'vigor', 'plunder', 'luck', 'allSkills', 'strike', 'heft', 'spirit', 'life', 'slay', 'delve', 'dodge', 'alms'].flatMap(s => ['pet:' + s, 'shiny:' + s]),
+    ...['fish', 'cook', 'mine', 'farm', 'fortify', 'vigor', 'plunder', 'luck', 'allSkills', 'strike', 'heft', 'spirit', 'life', 'slay', 'delve', 'dodge', 'alms'].flatMap(s => ['pet:' + s, 'shiny:' + s]),
   ];
-  const ctxs = [ctx, { ...ctx, levers: { luck: 0 } }, { ...ctx, levers: { luck: 5, fish: 2 } }, { ...ctx, measured: { ...ctx.measured, goldPerAction: Object.fromEntries(['plunder', 'bard'].flatMap(s => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => [s + ':' + t, 7 + t]))) } }];
+  // the Fortress run model (Task 7a): two cals (a run cap keeps the uncached side fast; both sides read the same cal)
+  const calA = { steps: { you: 10, clone: 9 }, bag: 28, rare: null, xpBonus: 0, measured: true, maxSeconds: 300 };
+  const calB = { steps: { you: 10.5, clone: 9.5 }, bag: 32, rare: [{ 3: 0.01 }, null, null, null, null, null, null], xpBonus: 0, measured: true, maxSeconds: 300 };
+  const fctx = { ...ctx, measured: { goldPerAction: ctx.measured.goldPerAction }, fortressCal: calA };
+  // the skills whose levels fortress.bestParty or the Fortify XP bonus read (and Fortify itself, to show it isn't)
+  const FORT_READS = new Set(['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew', 'vigor', 'luck', 'alms', 'fortify']);
+  // one walk ctx in six is the Fortress one, its cal alternating (each check there re-runs the uncached model, ~10 ms)
+  let calFlip = false;
+  const fortCtx = () => (calFlip = !calFlip) ? fctx : { ...fctx, fortressCal: calB, levers: { luck: 5 } };
+  const ctxs = [ctx, 'fortress', { ...ctx, levers: { luck: 0 } }, { ...ctx, levers: { luck: 5, fish: 2 } }, { ...ctx, measured: { ...ctx.measured, goldPerAction: Object.fromEntries(['plunder', 'bard'].flatMap(s => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => [s + ':' + t, 7 + t]))) } }];
   const skills = Object.keys(p.skills);
   const lvXp = l => xpTable.xpForLevel[l];
   let seed = 12345;
@@ -226,7 +239,7 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
     assert.deepStrictEqual(got, want, 'tracks at step ' + i);
     assert.deepStrictEqual(a.unknownGold, b.unknownGold, 'gold notes at step ' + i);
     const pp = toPlayer(st, p);
-    for (const s of ['alms', 'fish', 'surge', 'slay']) assert.equal(xpBonusAt(st, p, m, s), m.skilling.xpBonus(pp, s), s + ' XP bonus at step ' + i);
+    for (const s of ['alms', 'fish', 'surge', 'slay', 'fortify']) assert.equal(xpBonusAt(st, p, m, s), m.skilling.xpBonus(pp, s), s + ' XP bonus at step ' + i);
   };
   const change = () => {
     const r = rnd();
@@ -242,33 +255,36 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   };
   // from the starting levels, each skill alone through level gates and capes (one XP under each cape threshold, then
   // the threshold, so the cape changes on its own where it can)
-  const sweepSkills = tag => {
+  const sweepSkills = (tag, fort) => {
     st.skills = { ...initState(p, m).skills };
     for (const s of skills) {
       const v = st.skills[s];
       const steps = [lvXp(levelFor(v.xp, xpTable) + 1), lvXp(25), lvXp(50), lvXp(99), 50e6 - 1, 50e6, 100e6 - 1, 100e6, lvXp(120), 400e6 - 1, 400e6];
-      for (const xp of steps.filter(x => x > v.xp).sort((x, y) => x - y)) { st.skills[s] = { xp, level: v.level }; check(ctx, tag + ' ' + s + ' ' + xp); }
-      st.skills[s] = v; check(ctx, tag + ' ' + s + '<');
+      // the Fortress ctx where the skill feeds the fortify track (each check there re-runs the uncached Fortress model)
+      const c = fort && FORT_READS.has(s) ? fctx : ctx;
+      for (const xp of steps.filter(x => x > v.xp).sort((x, y) => x - y)) { st.skills[s] = { xp, level: v.level }; check(c, tag + ' ' + s + ' ' + xp); }
+      st.skills[s] = v; check(c, tag + ' ' + s + '<');
     }
     // gates that need two levels (the Alms×Luck XP perk; the dungeon's Slay and Delve requirements): one at 120, the
     // other through the gate
     const perkLv = [24, 25, 49, 50, 75, 100, 119, 120], raidLv = [11, 12, 13, 14, 15, 16];
     for (const [a, b, ls] of [['alms', 'luck', perkLv], ['luck', 'alms', perkLv], ['delve', 'slay', raidLv], ['slay', 'delve', raidLv]]) {
-      const va = st.skills[a], vb = st.skills[b];
-      st.skills[a] = { xp: lvXp(120), level: va.level }; check(ctx, tag + ' ' + a + ' 120');
-      for (const L of ls) { st.skills[b] = { xp: lvXp(L), level: vb.level }; check(ctx, tag + ' ' + b + ' ' + L); }
+      const va = st.skills[a], vb = st.skills[b], c = fort && ls === perkLv ? fctx : ctx;
+      st.skills[a] = { xp: lvXp(120), level: va.level }; check(c, tag + ' ' + a + ' 120');
+      for (const L of ls) { st.skills[b] = { xp: lvXp(L), level: vb.level }; check(c, tag + ' ' + b + ' ' + L); }
       st.skills[a] = va; st.skills[b] = vb;
     }
   };
-  sweepSkills('start');
+  sweepSkills('start', true);
   const snap = () => ({ skills: { ...st.skills }, own: { ...st.own }, logCount: st.logCount });
+  const pickCtx = () => { const c = pick(ctxs); return c === 'fortress' ? fortCtx() : c; };
   for (let i = 0; i < 1000; i++) {
     change();
-    const c = pick(ctxs);
+    const c = pickCtx();
     check(c, i);
     if (rnd() < 0.2) { // fork: one more change, check it, then go back and check the earlier state again (cache reuse)
       const s0 = snap();
-      change(); check(pick(ctxs), i + '+');
+      change(); check(pickCtx(), i + '+');
       Object.assign(st, { skills: s0.skills, own: s0.own, logCount: s0.logCount });
       check(c, i + '<');
     }
@@ -276,9 +292,9 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   // sweep: every owned key on and off, and every skill up a level and to a cape, one change at a time
   for (const k of ownPool) {
     const was = st.own[k];
-    st.own[k] = was >= 0.5 ? 0 : 1; check(ctx, k);
-    st.own[k] = was; check(ctx, k + '<');
+    st.own[k] = was >= 0.5 ? 0 : 1; check(fctx, k);
+    st.own[k] = was; check(fctx, k + '<');
   }
-  sweepSkills('after the walk');
+  sweepSkills('after the walk', false); // the Fortress ctx in the first sweep only: each check there takes ~10 ms
   m.combat.setKillFactor(1);
 });

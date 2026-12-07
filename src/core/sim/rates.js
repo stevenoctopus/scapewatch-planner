@@ -15,6 +15,8 @@
 //  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, lucky tasks counted twice), taskLuckXp }
 //  - combat: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times), taskLuckXp }
 //  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
+//  - fortify: { kind: 'fortress', runsPerHour, seconds, waves, clears, deposits, rareShare, banners, ledgers, role,
+//    clones, rare } — the best party's run (fortress.js), rare = the recorded odds (cal.rare). See fortifyTrack.
 // taskLuckXp is the Luck XP of one lucky task of the default size (gather 60, process 40, slay 40 kills;
 // docs/mechanics.md), or null when the skill has no default size in the rules.
 
@@ -22,6 +24,7 @@ import { toPlayer, levelFor } from './state.js';
 import { luckChanceFor, R } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
+import { FORTRESS } from '../fortress.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -158,7 +161,16 @@ function freshFights(m) {
 //  - combat tracks: the fights key plus the Luck level (luckChanceFor for slay; the rest of its inputs are in the key).
 //  - delve (raids.run → bestFight / fight on the raid's mobs): the fights key without the Slay gate, plus the Slay and
 //    Delve levels (availability).
-//  - fortify and quests read only ctx and are built each call.
+//  - fortify (fortifyTrack → fortress.bestParty → run / member → skilling.durationFor / successChance / doubleOrSave
+//    for the ten role skills, at the tier both skills of a role reach): per role skill its level, cape tier and owned
+//    pets and tools (as the skill base key); Vigor (flatReduction), the Alms×Luck perk tiers, the collector share,
+//    allSkills pets and tools and every other owned unlock (baseCommon: beacons, Banners and Ledgers feed duration,
+//    success and double/save); the Fortify XP bonus (skilling.xpBonus(pp, 'fortify'): Fortify's cape tier, pets and
+//    tools, plus pieces already in the key); the cal's identity (steps, bag, rare odds; a cal is fixed for a run). The
+//    Fortify level is not in the key: nothing on this path reads it (member reads the role skills' levels; the XP per
+//    action is 1 + 0.36 × wave, whatever the level). With the measured.fortify override or no measured cal the track
+//    reads only ctx and is built each call.
+//  - quests reads nothing and is built each call.
 const caches = new WeakMap();
 const NO_AD = {};
 const capeTier = xp => (xp >= 400e6 ? 3 : xp >= 100e6 ? 2 : xp >= 50e6 ? 1 : 0);
@@ -279,11 +291,43 @@ export function xpBonusAt(st, p, m, skill) {
   return v;
 }
 
-const fortifyTrack = ctx => { const fm = ctx.measured && ctx.measured.fortify; return fm && fm.xpPerHour > 0 ? known({ fortify: fm.xpPerHour }) : unknown('fortify: record one Fortress run'); };
+// The Fortress. ctx.fortressCal is what app/raidRates.js fortressCal(m, p, knowledge) returns (lobby steps and bag,
+// recorded rare odds, XP bonus; `measured` once the lobby has been seen); the worker passes it in, so core/sim needs
+// nothing from app/. ctx.measured.fortify.xpPerHour is a test-only override (synthetic models with no Fortress run to
+// make): when given it is the track's XP rate, with no run behind it, so the Fortress log stays unpriced.
+export const FORTIFY_MISSING = 'fortify: open the Fortress lobby once';
+const fortifyOverride = ctx => { const fm = ctx.measured && ctx.measured.fortify; return fm && fm.xpPerHour > 0 ? fm.xpPerHour : 0; };
+/** Whether the fortify track comes from the Fortress run model (and the Fortress log is priced entry by entry). */
+export const fortressModelled = (m, ctx) => !fortifyOverride(ctx || {}) && !!(ctx && ctx.fortressCal && ctx.fortressCal.measured && m.fortress);
+// The ten role skills (fortress.js ROLES: a gather and a process skill per role); clones use your levels.
+const ROLE_SKILLS = [...new Set(Object.values(FORTRESS.ROLES).flatMap(([g, pr]) => [g, pr]))];
+/**
+ * The fortify track: the best party's run for player pp (fortress.bestParty(pp, cal, 'waves'), which is
+ * fortress.best(pp, cal).xp) with the cal's XP bonus being pp's own Fortify XP bonus (fortressCal reads
+ * skilling.xpBonus(p, 'fortify') for the player it is given). Only Fortify XP is paid; raids roll no lucky tasks and
+ * pay no gold. src keeps the run for drops.js. xpBonus is skilling.xpBonus(pp, 'fortify').
+ */
+function fortifyTrack(m, pp, ctx, xpBonus) {
+  const over = fortifyOverride(ctx);
+  if (over) return known({ fortify: over });
+  if (!fortressModelled(m, ctx)) return unknown(FORTIFY_MISSING);
+  const cal = ctx.fortressCal;
+  const r = m.fortress.bestParty(pp, { ...cal, xpBonus }, 'waves');
+  if (!r || !(r.seconds > 0) || !(r.xpPerHour > 0)) return unknown('fortify: the Fortress model found no run');
+  return known({ fortify: r.xpPerHour }, 0, 0, {
+    kind: 'fortress', runsPerHour: 3600 / r.seconds, seconds: r.seconds, waves: r.waves, clears: r.clears.slice(),
+    deposits: r.deposits, rareShare: r.rareShare, banners: r.banners, ledgers: r.ledgers, role: r.role, clones: r.clones,
+    rare: cal.rare || null,
+  });
+}
+// The cal's identity in cache keys (ctx is fixed for a run, but a lever phase makes a new ctx with the same cal).
+const calIds = new WeakMap();
+const calId = cal => { let i = calIds.get(cal); if (i === undefined) calIds.set(cal, i = calIds.n = (calIds.n || 0) + 1); return i; };
 
 /**
  * Rates for every track at state `st`. `p` is the base player (gear, bank, loadouts); `st` supplies levels and
- * ownership. ctx = { ad, levers: { luck }, measured: { goldPerAction: {'skill:tier': n}, fortify?: { xpPerHour } } }.
+ * ownership. ctx = { ad, levers: { luck }, fortressCal?, measured: { goldPerAction: {'skill:tier': n}, fortify?: { xpPerHour } } }
+ * (measured.fortify: test-only override, see fortifyTrack).
  * Gold skills with no measured gold per action add a note to ctx.unknownGold. Tracks are shared between calls:
  * treat them as read-only. opts.nocache (tests) works every track out afresh and leaves the cache alone.
  */
@@ -295,6 +339,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) tracks['skill:' + s] = skillTrack(m, player(), s, ctx, notes);
     const fightOf = freshFights(m);
     Object.assign(tracks, combatTracks(m, player(), ctx, combatFights(m, player(), fightOf)), delveTracks(m, player(), raidModelWith(m, fightOf)));
+    tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
   } else {
     const cache = cacheFor(m, p, ctx.ad);
     if (cache.size > MAX_ENTRIES) cache.clear();
@@ -324,8 +369,12 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const fightOf = (pl, id) => get('fight|' + id + '|' + fightKey, () => m.combat.bestFight(pl, id, () => 1));
     Object.assign(tracks, get('combat|' + lv.luck + '|' + fightsKey, () => combatTracks(m, player(), ctx, get(fightsKey, () => combatFights(m, player(), fightOf)))));
     Object.assign(tracks, get('delve|' + slay + '|' + lv.delve + '|' + fightKey, () => delveTracks(m, player(), raidModelWith(m, fightOf))));
+    if (fortressModelled(m, ctx)) {
+      const roles = ROLE_SKILLS.map(s => lv[s] + '.' + cape[s] + '.' + own(s)).join(',');
+      const fortKey = 'fortify|' + calId(ctx.fortressCal) + '|' + roles + '|' + cape.fortify + '.' + own('fortify') + '|' + baseCommon;
+      tracks.fortify = get(fortKey, () => fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')));
+    } else tracks.fortify = fortifyTrack(m, null, ctx, 0);
   }
-  tracks.fortify = fortifyTrack(ctx);
   // Quests pay fixed XP and items, but how long a quest takes isn't in the game data.
   tracks.quests = unknown('unmodelled: quests track');
   if (notes.length) {

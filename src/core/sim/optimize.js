@@ -40,7 +40,10 @@
 //  - delve: the raids' delveLevelRequired (raids.js availability);
 //  - a skill with activity data: its activities' unlock levels (valuation.bestActivityAt switches activity there; the
 //    activity's XP sets the track's Luck XP and gold too);
-//  - anything else (fortify, whose rate is a measurement): only its last level.
+//  - the ten Fortress role skills (fortress.js ROLES), when the Fortress run model is on (rates.js fortressModelled):
+//    every level (fortress.member reads each through skilling.durationFor / successChance / doubleOrSave, so every
+//    level moves the best run and the fortify track); otherwise their activities' unlock levels as above;
+//  - anything else (fortify: no other track reads its level): only its last level.
 //
 // searchPlan(m, p, ctx, { seed, budgetMs, start, restarts, batch, maxCandidates })
 //   -> { policy, result, tried, done, ms, perSecond }
@@ -53,7 +56,8 @@ import { simulate } from './simulate.js';
 import { initState, levelFor } from './state.js';
 import { R as RULES } from '../rules.js';
 import { COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
-import { trackRates } from './rates.js';
+import { trackRates, fortressModelled } from './rates.js';
+import { FORTRESS } from '../fortress.js';
 import { dropRates } from './drops.js';
 import { leverCost, LEVER_MIN, LEVER_MAX } from '../points.js';
 
@@ -63,6 +67,7 @@ const JUMPS = [1, 8, 64];
 const NOT_FARMABLE = 'log:alms_rewards:'; // Alms Path rewards come from levels, not drops
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
 const levelCap = s => (EXT.has(s) ? 120 : 99);
+const ROLE_SKILLS = new Set(Object.values(FORTRESS.ROLES).flatMap(([g, pr]) => [g, pr]));
 const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
 
 /**
@@ -74,6 +79,7 @@ export function trainLevels(m, st, ctx = {}, goals) {
   const xpTable = (m && m.xpTable) || null;
   const slayGates = [...(m.encounters || []).map(e => e.slayRequired || 1), ...((m.raids && m.raids.list) || []).map(r => r.slayLevelRequired || 1)];
   const delveGates = ((m.raids && m.raids.list) || []).map(r => r.delveLevelRequired || 1);
+  const fort = fortressModelled(m, ctx);
   for (const s of Object.keys(st.skills).sort()) {
     const cur = st.skills[s].level, cap = levelCap(s);
     let last = cap;
@@ -84,7 +90,7 @@ export function trainLevels(m, st, ctx = {}, goals) {
     }
     if (st.skills[s].xp >= 500e6 || (g != null && st.skills[s].xp >= g)) continue;
     let lv;
-    if (s === 'vigor' || s === 'luck' || (COMBAT_SKILLS.includes(s) && s !== 'spirit')) lv = range(1, cap);
+    if (s === 'vigor' || s === 'luck' || (COMBAT_SKILLS.includes(s) && s !== 'spirit') || (fort && ROLE_SKILLS.has(s))) lv = range(1, cap);
     else if (s === 'alms') lv = [...RULES.ALMS_LUCK_PERK_XP_TIERS.map(t => t.level), ...RESPAWN_REDUCTION_ALMS];
     else if (s === 'slay') lv = slayGates;
     else if (s === 'delve') lv = delveGates;
@@ -280,12 +286,13 @@ function init(m, p, ctx = {}, opts = {}) {
   // farm candidates: missing own keys some known track drops at the starting state
   const st = initState(p, m);
   state.ownedAtStart = new Set(Object.keys(st.own).filter(k => st.own[k] >= 0.5));
-  const rctx = { ad: ctx.ad, levers: { ...(ctx.levers || {}) }, measured: ctx.measured }; // rates.js writes notes on its ctx
+  const rctx = { ad: ctx.ad, levers: { ...(ctx.levers || {}) }, measured: ctx.measured, fortressCal: ctx.fortressCal }; // rates.js writes notes on its ctx
   const tracks = trackRates(st, p, m, rctx);
   const keys = new Set();
   for (const id of Object.keys(tracks)) {
     if (!tracks[id].known) continue;
-    for (const d of dropRates(st, p, m, { [id]: 1 }, tracks)) if (d.perHour > 0) keys.add(d.key);
+    // a missing-only group (D tools, a Fortress band) offers each of its items
+    for (const d of dropRates(st, p, m, { [id]: 1 }, tracks)) if (d.perHour > 0) for (const k of d.group ? d.keys : [d.key]) keys.add(k);
   }
   state.farmKeys = [...keys].sort();
   // train candidates: every skill on the account (and every goal skill), at the levels where it changes other tracks

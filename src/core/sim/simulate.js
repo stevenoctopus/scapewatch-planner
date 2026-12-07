@@ -7,7 +7,9 @@
 //  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills), its goal
 //    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, but its lucky tasks
 //    still pay Luck XP; a goal above 500M is a blocking error);
-//  - an item's ownership reaching 0.5 (Λ = ln 2);
+//  - an item's ownership reaching 0.5 (Λ = ln 2); for a missing-only group (D tools, a Fortress band: a hit gives an
+//    item you lack, drops.js) its next item's, at Λ_group = poissonMedian(j) for the j-th item it gives; an entry that
+//    is certain once its track has time (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
 //  - a daily reset (every 24 h) while a daily item is owned;
 //  - a lever phase or a detour coming due (policy).
 // A new log entry (pet, tool, rare, cape, Alms Path reward) adds 1 to the collector count and 10 × Luck level Luck XP
@@ -19,7 +21,10 @@
 // earned (XP = gold × (1 + Alms XP bonus), as valuation.hoursToMax counts it).
 //
 // The collection log (ruling J): with the default goals (or ctx.log true) every log entry is required, so each log
-// section the model can't price (drops.js unpricedLogSections) is blocking and named in `excluded`.
+// section the model can't price (drops.js unpricedLogSections) is blocking and named in `excluded`. With the Fortress
+// run model on (ctx.fortressCal measured; rates.js fortressModelled) the Fortress is priced entry by entry, and the
+// entries the best run at the final state still can't reach are named (drops.js fortressUnreached) and block the same
+// way; a deeper run later in the game prices them.
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
@@ -45,9 +50,9 @@
 // anything else blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, xpBonusAt } from './rates.js';
+import { trackRates, xpBonusAt, fortressModelled } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, XP_CAP, isUnpriced, unpricedLogSections } from './drops.js';
+import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached } from './drops.js';
 import { collectionLuckXp } from '../rules.js';
 import { COMBAT_SKILLS } from '../combat.js';
 
@@ -87,13 +92,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // the collection log: every entry is required with the default goals; sections the model can't price block
   const logRequired = ctx.log != null ? !!ctx.log : !ctx.goals;
-  const excluded = logRequired ? unpricedLogSections(m, st) : [];
+  const fortressPriced = fortressModelled(m, ctx);
+  const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced) : [];
   excluded.forEach(block);
 
   // Λ of everything not owned for certain
   const lam = {};
   for (const [k, v] of Object.entries(st.own)) if (v < 1) lam[k] = -Math.log(1 - v);
   const got = new Set(Object.keys(st.own).filter(k => st.own[k] >= 0.5)); // ownership events already taken
+  // missing-only groups (drops.js): Λ = group hits so far, n = items the group has given, keys = its missing items
+  // in arrival order as of the last split. The (n + 1)-th is owned once Λ reaches poissonMedian(n + 1).
+  const groups = {};
+  const groupOf = d => groups[d.key] || (groups[d.key] = { lam: 0, n: 0, keys: d.keys });
+  const nextOf = g => g.keys.find(k => !got.has(k)); // the item the next crossing gives (its own is raised on the way)
 
   // capes and max capes already held (from the account, or XP already past the threshold)
   const capes = {};
@@ -107,7 +118,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // lever phases: one rates ctx per phase, so rates.js memoises by identity
   const baseLevers = ctx.levers || {};
-  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured });
+  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal });
   const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map(ph => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;
@@ -165,6 +176,17 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           if (farm && farm.target === key) { push('detour', { id: farm.id, kind: 'farm', target: key, end: true }); farm = null; }
           again = true;
         }
+      }
+      for (const gid in groups) {
+        const g = groups[gid], key = nextOf(g);
+        if (!key || !(g.lam >= poissonMedian(g.n + 1) * (1 - EPS))) continue;
+        g.lam = Math.max(g.lam, poissonMedian(g.n + 1));
+        g.n++;
+        got.add(key);
+        st.own[key] = poissonAtLeast(g.n, g.lam);
+        logEntry('own', key);
+        if (farm && farm.target === key) { push('detour', { id: farm.id, kind: 'farm', target: key, end: true }); farm = null; }
+        again = true;
       }
     }
     for (const s in goals) {
@@ -271,6 +293,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (almsXpRate > 0) { xpRate.alms = (xpRate.alms || 0) + almsXpRate; info(NOTE_LUMPS); }
     // donated gold is an XP lump: it rolls no pet or tool (ruling K)
     drops = dropRates(st, p, m, shares, tracks, { notes: dropNotes });
+    for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);
     dirty = false;
@@ -283,7 +306,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let best = null, bestRate = 0;
     for (const id of Object.keys(tr).sort()) {
       if (!tr[id].known) continue;
-      const hit = dropRates(st, p, m, { [id]: 1 }, tr).find(x => x.key === target);
+      const hit = dropRates(st, p, m, { [id]: 1 }, tr).find(x => x.key === target || (x.group && x.keys.includes(target)));
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
     return best;
@@ -390,7 +413,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       T = Math.min(T, XP_CAP);
       if (T > v.xp) consider((T - v.xp) / r, { s, T });
     }
-    for (const d of drops) if (d.perHour > 0 && !(st.own[d.key] >= 0.5)) consider((LN2 - (lam[d.key] || 0)) / d.perHour, { key: d.key });
+    for (const d of drops) {
+      if (!(d.perHour > 0)) continue;
+      if (d.instant) consider(0, { key: d.key });
+      else if (d.group) { const g = groupOf(d); if (nextOf(g)) consider((poissonMedian(g.n + 1) - g.lam) / d.perHour, { key: d.key }); }
+      else if (!(st.own[d.key] >= 0.5)) consider((LN2 - (lam[d.key] || 0)) / d.perHour, { key: d.key });
+    }
     const dailyEvent = items.stamp || items.seal || items.writ;
     if (dailyEvent) consider(nextDay - st.t, { day: true });
     if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
@@ -410,6 +438,18 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (hit.s) st.skills[hit.s].xp = Math.max(st.skills[hit.s].xp, hit.T);
     if (goals.alms == null) st.gold += goldRate * dt;
     for (const d of drops) {
+      if (d.instant) {
+        // certain once the track has time (dt is 0 while one is pending): owned now
+        if (!(st.own[d.key] >= 0.5)) { lam[d.key] = Math.max(lam[d.key] || 0, LN2); st.own[d.key] = 1 - Math.exp(-lam[d.key]); }
+        continue;
+      }
+      if (d.group) {
+        const g = groupOf(d), key = nextOf(g);
+        g.lam += d.perHour * dt;
+        if (hit.key === d.key) g.lam = Math.max(g.lam, poissonMedian(g.n + 1));
+        if (key) st.own[key] = poissonAtLeast(g.n + 1, g.lam);
+        continue;
+      }
       if (st.own[d.key] >= 0.5) continue;
       lam[d.key] = (lam[d.key] || 0) + d.perHour * dt;
       if (hit.key === d.key) lam[d.key] = Math.max(lam[d.key], LN2);
@@ -420,6 +460,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     settle();
   }
 
+  // the Fortress log, priced entry by entry: what the best run at the final state still can't reach is unpriced
+  if (logRequired && fortressPriced) {
+    for (const n of fortressUnreached(m, st, rates().fortify)) { if (!excluded.includes(n)) excluded.push(n); block(n); }
+  }
   // goals still open for a reason the model can't price
   if (finishHours === null) for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);
   if (blocking.length) finishHours = null;

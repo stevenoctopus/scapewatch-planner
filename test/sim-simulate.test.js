@@ -56,8 +56,9 @@ test('unknown fortify rate gives finishHours null and names it', () => {
   const r = simulate(m, p, { detours: [], levers: [] }, { ...ctx, measured: {} });
   assert.equal(r.finishHours, null);
   assert.ok(r.unknown.some(u => u.startsWith('fortify')), JSON.stringify(r.unknown));
-  assert.ok(r.unknown.includes('fortify: record one Fortress run'));
-  assert.ok(r.blocking.includes('fortify: record one Fortress run'), JSON.stringify(r.blocking));
+  // Task 7a: the fortify track comes from the Fortress run model, which needs the lobby seen once
+  assert.ok(r.unknown.includes('fortify: open the Fortress lobby once'));
+  assert.ok(r.blocking.includes('fortify: open the Fortress lobby once'), JSON.stringify(r.blocking));
   assert.equal(r.partialFinishHours, null);
   // with the run measured, the same goals finish
   const r2 = simulate(m, p, empty, ctx);

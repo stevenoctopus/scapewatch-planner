@@ -11,9 +11,23 @@
 //  - Plunder: Thief's Gauntlets of the task's tier, 1 in 500 (T0) or 1 in 1,000 × tier per successful action.
 //  - Discover chests (one per successful action, ceil((tier + 1) / 2) loot rolls each): D1 / D2 tools at
 //    1 in (300 − 20 × tier) / (1,500 − 100 × tier) per roll, a hit giving a random D tool you don't own.
+//  - The Fortress (track src.kind 'fortress', the exact run model's best run, core/fortress.js): per band b, hits per
+//    hour = Σ over the run's cleared waves of rareChance(w, b, cal.rare) × runs per hour, when your share of the
+//    deposits is over 5% (RARE_MIN_SHARE); a hit gives one of the band's items you're missing. Banners (team reaches
+//    wave 20…140) and Ledgers (you deposit 800…85,000 in one run) are certain once a run reaches them: owned as soon
+//    as the Fortress gets time at a state whose best run does. Entries no run reaches are named by fortressUnreached.
+//
+// Missing-only groups (D1 tools, D2 tools, each Fortress band): a hit gives one of the group's items you don't own, so
+// with Λ group hits so far the j-th missing item is owned with probability P(Poisson(Λ) ≥ j), and owned (≥ 0.5) once
+// Λ reaches the median of Gamma(j, 1) (poissonMedian; j = 1 gives ln 2, as for a single item). The items arrive in id
+// order: which one a hit gives is uniform among the missing ones, and the 0.5 model needs some order. A group is one
+// entry { key: 'group:<id>', group: true, keys: [missing own keys, in order], perHour: hits per hour } (simulate.js).
 // Only XP from training actions rolls (ruling K): XP lumps (log-entry Luck XP, the lucky stamp, donated gold) don't.
 // Past the 500M XP cap a skill gains nothing, so its XP rolls nothing, but its lucky tasks still pay Luck XP
 // (ruling L). Log sections the model can't price are listed by unpricedLogSections (ruling J).
+
+import { FORTRESS, rareChance } from '../fortress.js';
+import { BUCKETS } from '../endState.js';
 
 /** Hard XP cap per skill (docs/mechanics.md). */
 export const XP_CAP = 500e6;
@@ -24,7 +38,7 @@ export const XP_CAP = 500e6;
  */
 export const UNPRICED = Object.freeze({
   chest: 'chest drops: add the chest loot table (items per chest tier) to the game data',
-  fortress: 'fortress rares: record the rare odds from a Fortress run',
+  fortress: 'fortress log: open the Fortress lobby once (the run model needs your walking speed and bag)',
   chaos: 'chaos dungeon drops: record the odds from a Chaos run',
   shinyTools: 'shiny skill lucky tools: record their drop rate (not in docs/mechanics.md)',
   almanacs: 'almanacs: add what triggers an almanac roll to the game rules',
@@ -33,19 +47,23 @@ export const UNPRICED = Object.freeze({
   firsts: 'first gather/process/create entries: model one action of every activity',
 });
 const UNPRICED_SET = new Set(Object.values(UNPRICED));
-export const isUnpriced = note => UNPRICED_SET.has(note);
+/** Fortress log entries no run reaches yet are unpriced too, one note per requirement (fortressUnreached). */
+export const FORTRESS_NOTE = 'fortress: ';
+export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsWith(FORTRESS_NOTE);
 
 /**
  * The unpriced log sections that still hold entries you lack. Shiny skill lucky tools are checked item by item; the
- * other sections can't be told apart in the model, so they count as open while the log is incomplete.
+ * other sections can't be told apart in the model, so they count as open while the log is incomplete. With
+ * fortressPriced (the Fortress run model is on: rates.js fortressModelled) the Fortress is priced entry by entry
+ * instead, and what no run reaches is reported by fortressUnreached.
  */
-export function unpricedLogSections(m, st) {
+export function unpricedLogSections(m, st, fortressPriced = false) {
   const out = [];
   const shiny = Object.entries(m.items || {}).some(([id, it]) => it && it.unlockType === 'tool' && it.lucky && it.shiny
     && it.unlockSkill !== 'all_skills' && !(st.own['tools:' + id] >= 0.5));
   if (shiny) out.push(UNPRICED.shinyTools);
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
-    for (const k of ['chest', 'fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) out.push(UNPRICED[k]);
+    for (const k of ['chest', 'fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
   }
   return out;
 }
@@ -79,8 +97,92 @@ export function xpChanceKeys(m, skills) {
 
 const D_ONE_IN = { 1: t => 300 - 20 * t, 2: t => 1500 - 100 * t };
 
+/** P(Poisson(lam) ≥ j): the chance that j or more hits have landed. j = 1 gives 1 − e^{−lam}. */
+export function poissonAtLeast(j, lam) {
+  if (j <= 0) return 1;
+  if (!(lam > 0)) return 0;
+  let term = Math.exp(-lam), below = term;
+  for (let i = 1; i < j; i++) { term *= lam / i; below += term; }
+  return Math.max(0, 1 - below);
+}
+const medianMemo = [0, Math.LN2];
 /**
- * dropRates(st, p, m, shares, tracks, opts) -> [{ key, perHour, log }]
+ * The Λ at which P(Poisson(Λ) ≥ j) = 1/2 (the median of Gamma(j, 1)): the j-th missing item of a group is owned
+ * (≥ 0.5) from there. It lies in [j − 1, j] (a Poisson with a whole mean has that mean as its median); bisection to
+ * the last bit. j = 1 is ln 2.
+ */
+export function poissonMedian(j) {
+  if (medianMemo[j] !== undefined) return medianMemo[j];
+  let lo = j - 1, hi = j;
+  for (let i = 0; i < 200 && hi - lo > 0; i++) {
+    const mid = (lo + hi) / 2;
+    if (mid <= lo || mid >= hi) break;
+    if (poissonAtLeast(j, mid) >= 0.5) hi = mid; else lo = mid;
+  }
+  return (medianMemo[j] = hi);
+}
+
+/** The own key of a log item: '<bucket>:<id>' for an unlock (endState.BUCKETS), else 'log:<source>:<id>'. */
+const keyOf = (m, id, source) => { const it = m.items && m.items[id], b = it && BUCKETS[it.unlockType]; return b ? b + ':' + id : 'log:' + source + ':' + id; };
+/**
+ * The Fortress log from the game data: { bands: [[{ id, keys }] by id] per band, banners: [{ id, keys, wave }],
+ * ledgers: [{ id, keys, points }] }. keys[0] is the entry's own key; an entry recorded in the collection
+ * ('log:raid_gauntlet:<id>') counts as owned too. Banners and Ledgers count only when the game data has the item.
+ */
+const fortressMemo = new WeakMap();
+export function fortressLog(m) {
+  const items = m.items || {};
+  let f = fortressMemo.get(items);
+  if (f) return f;
+  const entry = id => ({ id, keys: [...new Set([keyOf(m, id, 'raid_gauntlet'), 'log:raid_gauntlet:' + id])] });
+  const bands = FORTRESS.BAND_KEYS.map(() => []);
+  for (const id of Object.keys(items).sort()) {
+    const b = items[id] && items[id].gauntletRareTier ? FORTRESS.BAND_KEYS.indexOf(items[id].gauntletRareTier) : -1;
+    if (b >= 0) bands[b].push(entry(id));
+  }
+  const banners = [], ledgers = [];
+  FORTRESS.BAND_KEYS.forEach((k, i) => {
+    if (items['gauntlet_banner_' + k]) banners.push({ ...entry('gauntlet_banner_' + k), wave: FORTRESS.BANNERS[i] });
+    if (items['gauntlet_ledger_' + k]) ledgers.push({ ...entry('gauntlet_ledger_' + k), points: FORTRESS.LEDGERS[i] });
+  });
+  fortressMemo.set(items, f = { bands, banners, ledgers });
+  return f;
+}
+const ownedEntry = (st, e) => e.keys.some(k => st.own[k] >= 0.5);
+// your rare rolls count only above this share of the team's deposits (as fortress.logRuns reads it)
+const rareEligible = r => r.rareShare == null || r.rareShare > FORTRESS.RARE_MIN_SHARE;
+/** Band b's rare hits per run of `r` (a fortress track's src; r.rare = the recorded odds, cal.rare). */
+export function bandHitsPerRun(r, b) {
+  if (!rareEligible(r)) return 0;
+  let v = 0;
+  for (const w of r.clears) v += rareChance(w, b, r.rare);
+  return v;
+}
+
+/**
+ * The Fortress log entries you lack that the run of fortress track `t` can't reach, one note per requirement:
+ * 'fortress: band c needs wave 101', 'fortress: banner t5 needs wave 100', 'fortress: ledger t5 needs 31750 deposited
+ * by you in one run', 'fortress: rares need over 5% of the team's deposits'. A track with no run (unknown, or no
+ * Fortress src) reaches nothing: everything you lack is named.
+ */
+export function fortressUnreached(m, st, t) {
+  const r = t && t.known && t.src && t.src.kind === 'fortress' ? t.src : null;
+  const f = fortressLog(m), out = [];
+  const add = n => { if (!out.includes(n)) out.push(n); };
+  f.bands.forEach((band, b) => {
+    if (!band.some(e => !ownedEntry(st, e))) return;
+    if (r && bandHitsPerRun(r, b) > 0) return;
+    if (r && !rareEligible(r)) add(FORTRESS_NOTE + "rares need over 5% of the team's deposits");
+    else add(FORTRESS_NOTE + 'band ' + FORTRESS.BAND_KEYS[b] + ' needs wave ' + FORTRESS.BAND_START[b]);
+  });
+  for (const e of f.banners) if (!ownedEntry(st, e) && !(r && r.waves >= e.wave)) add(FORTRESS_NOTE + 'banner ' + e.id.slice('gauntlet_banner_'.length) + ' needs wave ' + e.wave);
+  for (const e of f.ledgers) if (!ownedEntry(st, e) && !(r && r.deposits >= e.points)) add(FORTRESS_NOTE + 'ledger ' + e.id.slice('gauntlet_ledger_'.length) + ' needs ' + e.points + ' deposited by you in one run');
+  return out;
+}
+
+/**
+ * dropRates(st, p, m, shares, tracks, opts) -> [{ key, perHour, log }, plus { key: 'group:<id>', group: true, keys,
+ * perHour, log } for missing-only groups and { key, perHour: Infinity, instant: true, log } for entries certain at once]
  * Expected drops per hour of everything not yet owned (own < 0.5) under the time split `shares`. `log` marks a
  * collection-log entry. Only skills in st.skills and under the 500M cap count, as in simulate. opts.notes: an array
  * that collects what the model can't price (deduplicated).
@@ -89,8 +191,14 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
   const notes = opts.notes || [];
   const note = s => { if (!notes.includes(s)) notes.push(s); };
   const owned = k => st.own[k] >= 0.5;
-  const acc = new Map();
+  const acc = new Map(), groups = new Map(), instant = new Set();
   const add = (key, v) => { if (v > 0 && !owned(key)) acc.set(key, (acc.get(key) || 0) + v); };
+  // a missing-only group: `keys` are its missing items in arrival order, v its hits per hour
+  const addGroup = (id, keys, v) => {
+    if (!(v > 0) || !keys.length) return;
+    const g = groups.get(id);
+    if (g) g.perHour += v; else groups.set(id, { key: 'group:' + id, group: true, keys, perHour: v, log: true });
+  };
 
   // XP per hour by skill under this split (Luck from lucky tasks included), skills under the cap only.
   const live = k => st.skills[k] && st.skills[k].xp < XP_CAP;
@@ -112,7 +220,8 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     const s = shares[id], t = tracks[id];
     if (!(s > 0) || !t || !t.known) continue;
     const src = t.src;
-    if (id === 'fortify') note(UNPRICED.fortress);
+    // fortify with no run behind it (ctx.measured.fortify, a test-only override): the Fortress log stays unpriced
+    if (id === 'fortify' && !(src && src.kind === 'fortress')) note(UNPRICED.fortress);
     if (!src) continue;
     if (src.kind === 'fight') {
       const enc = (encs && encs[src.taskId]) || (m.encounters || []).find(e => e.taskId === src.taskId);
@@ -128,13 +237,25 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     } else if (src.kind === 'skill' && src.skill === 'discover') {
       const rolls = s * src.successPerHour * Math.ceil((src.tier + 1) / 2);
       for (const d of [1, 2]) {
-        const free = Object.keys(m.items || {}).filter(k => { const it = m.items[k]; return it && it.unlockType === 'tool' && it.dtool && (it.dtool === 2 ? 2 : 1) === d && !owned('tools:' + k); });
-        for (const k of free) add('tools:' + k, rolls / D_ONE_IN[d](src.tier) / free.length);
+        // a hit gives a D tool you don't own: one missing-only group per kind
+        const free = Object.keys(m.items || {}).sort().filter(k => { const it = m.items[k]; return it && it.unlockType === 'tool' && it.dtool && (it.dtool === 2 ? 2 : 1) === d && !owned('tools:' + k); });
+        addGroup('dtool' + d, free.map(k => 'tools:' + k), rolls / D_ONE_IN[d](src.tier));
       }
       note(UNPRICED.chest);
+    } else if (src.kind === 'fortress') {
+      const f = fortressLog(m), runs = s * src.runsPerHour;
+      f.bands.forEach((band, b) => {
+        const missing = band.filter(e => !ownedEntry(st, e)).map(e => e.keys[0]);
+        if (missing.length) addGroup('fortress:' + FORTRESS.BAND_KEYS[b], missing, runs * bandHitsPerRun(src, b));
+      });
+      for (const e of f.banners) if (src.waves >= e.wave && !ownedEntry(st, e)) instant.add(e.keys[0]);
+      for (const e of f.ledgers) if (src.deposits >= e.points && !ownedEntry(st, e)) instant.add(e.keys[0]);
     }
   }
   const out = [];
   for (const [key, perHour] of acc) out.push({ key, perHour, log: true });
+  for (const g of groups.values()) out.push(g);
+  // certain once the Fortress gets time (Banners, Ledgers): owned at once
+  for (const key of instant) out.push({ key, perHour: Infinity, instant: true, log: true });
   return out;
 }
