@@ -8,7 +8,7 @@ import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, fortressModelled, FORTRESS_STEPS_NOTE, FORTRESS_BAG_NOTE } from '../src/core/sim/rates.js';
 import { trainLevels } from '../src/core/sim/optimize.js';
-import { dropRates, UNPRICED, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, unpricedLogSections } from '../src/core/sim/drops.js';
+import { dropRates, UNPRICED, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, unpricedLogSections, fortressKeys } from '../src/core/sim/drops.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { rareChance, TIER_LEVELS } from '../src/core/fortress.js';
@@ -281,4 +281,24 @@ test('a band the run reaches only later (role skills levelling) is priced inside
   assert.ok(reach > 0, 'the run reaches wave 21 only after some levels');
   assert.ok(own[0].t > reach, own[0].t + ' vs ' + reach);
   assert.ok(r.finishHours > 0);
+});
+
+// Task 7d (7c review): with the Fortress priced, its entries are gated by their first own key (drops.fortressKeys);
+// the ones the auto-farm can't reach at the end are named once, by their requirement (drops.fortressUnreached on the
+// same final state's fortify track), not again as 'log <key>: no known track drops it' (simulate.js skips those keys
+// when fortressUnreached named anything: the two read the same run, so an entry with no drop rate there is exactly
+// one fortressUnreached names).
+test('the Fortress priced: its entries gate by their first own key, and unreached ones are named by their requirement only', () => {
+  const p = player(10, { unlocks: { spices: { spice_a_t1: true } } });
+  const st = initState(p, m);
+  const fk = fortressKeys(m);
+  const priced = pricedLogKeys(m, st, true), unpriced = pricedLogKeys(m, st, false);
+  assert.deepEqual(priced.filter(k => fk.has(k)), [...fk].filter(k => k !== 'spices:spice_a_t1').sort());
+  assert.ok(!unpriced.some(k => fk.has(k)));
+  const r = simulate(m, p, {}, { ...ctxF, goals: { fortify: X(2) }, log: true });
+  const notes = r.blocking.filter(b => b.startsWith('fortress: '));
+  assert.ok(notes.length > 0, JSON.stringify(r.blocking));
+  assert.ok(!r.blocking.some(b => /^log (spices|banners|ledgers):/.test(b)), JSON.stringify(r.blocking));
+  for (const n of notes) assert.ok(r.excluded.includes(n));
+  assert.ok(r.partialFinishHours > 0);
 });

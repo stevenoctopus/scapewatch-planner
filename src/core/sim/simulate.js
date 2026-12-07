@@ -723,7 +723,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // gated entries no known track drops once everything else is done: unpriced at the final state, so they block and
   // are excluded like the unpriced sections (partialFinishHours is the finish of the rest). A Fortress entry is named
-  // by its requirement above (fortressUnreached), or here when that names nothing.
+  // by its requirement above (fortressUnreached), or here when that names nothing. Coupling with
+  // drops.fortressUnreached: both read the fortify track at this same final state (the auto-farm gave up here), and
+  // an entry dropRates gives no rate on that run (a band with no hits per run, a Banner or Ledger the run doesn't
+  // reach) is exactly one fortressUnreached names; so once it names anything, every unreached Fortress key is skipped
+  // (pinned in sim-fortress.test.js). A change to either rule must keep the two in step.
   if (unreached.length) {
     const fk = fortressPriced ? fortressKeys(m) : new Set();
     for (const k of unreached) {

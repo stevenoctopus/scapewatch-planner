@@ -128,6 +128,35 @@ test('two entries left: farmed in expected-time order, re-evaluated when the fir
   }
 });
 
+// Task 7d: three entries whose order flips while farming. At T: Fish's pet (A) first, then Brew's (B, a slow low-level
+// track), then Fish's shiny (C, 5× the Fish XP of A). Farming A levels Fish and builds C's Λ (A's Fish XP ÷ 50M), so
+// when A crosses C is nearer than B: the auto-farm re-evaluates there and takes C before B.
+test('three entries: the order is re-evaluated at each crossing, so levels gained while farming can flip it', () => {
+  const fishXp = X(60), brewXp = X(20), gain = 1e4;
+  const p = player({ brew: { xp: brewXp }, fish: { xp: fishXp } }, ['pet:fish', 'shiny:fish', 'pet:brew']);
+  const goals = { brew: brewXp + gain };
+  const T = simulate(m, p, empty, { ...ctx0, goals }).finishHours;
+  const r = simulate(m, p, empty, { ...ctx0, goals, log: true });
+  // the order at T: A < B < C
+  const atT = { ...p, skills: { brew: { xp: goals.brew }, fish: { xp: fishXp } } };
+  const tr = trackRates(initState(atT, m), atT, m, ctx0);
+  const h0 = { A: LN2 * 1e7 / tr['skill:fish'].xp.fish, B: (LN2 - gain / 1e7) * 1e7 / tr['skill:brew'].xp.brew, C: LN2 * 5e7 / tr['skill:fish'].xp.fish };
+  assert.ok(h0.A < h0.B && h0.B < h0.C, JSON.stringify(h0));
+  // the order when A crosses (ln 2 × 10M more Fish XP, A owned and counted): C < B
+  const at1 = { ...player(atT.skills, ['shiny:fish', 'pet:brew']), collectionsCount: p.collectionsCount + 1 };
+  at1.skills = { ...atT.skills, fish: { xp: fishXp + LN2 * 1e7 } };
+  const tr1 = trackRates(initState(at1, m), at1, m, ctx0);
+  const h1 = { B: (LN2 - gain / 1e7) * 1e7 / tr1['skill:brew'].xp.brew, C: (LN2 - LN2 / 5) * 5e7 / tr1['skill:fish'].xp.fish };
+  assert.ok(h1.C < h1.B, JSON.stringify(h1));
+  const starts = autoStarts(r);
+  assert.deepEqual(starts.map(e => e.detail.target), ['pet:fish', 'shiny:fish', 'pet:brew']);
+  assert.equal(starts[0].t, T);
+  assert.equal(starts[1].t, ownAt(r, 'pet:fish'));
+  assert.equal(starts[2].t, ownAt(r, 'shiny:fish'));
+  assert.equal(r.partialFinishHours, ownAt(r, 'pet:brew'));
+  assert.ok(rel(ownAt(r, 'pet:fish'), T + hoursFor(atT, 'fish', LN2 * 1e7)) < 1e-9);
+});
+
 test('a policy farm detour in progress wins over the auto-farm, which resumes after it', () => {
   const { T, r: auto } = twoEntries(X(5), 5e6); // auto order: pet:brew, then pet:fish
   const at = T + 1;
