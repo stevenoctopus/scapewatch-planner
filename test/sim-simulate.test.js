@@ -180,11 +180,11 @@ test('dropRates counts XP only in skills on the account and under the 500M cap',
     b: { known: true, xp: { fish: 3000, cook: 500 }, luckXp: 60, src: { kind: 'skill', skill: 'fish' } },
   };
   const d = Object.fromEntries(dropRates(st, p, m, { a: 0.5, b: 0.5 }, tracks).map(x => [x.key, x.perHour]));
-  // brew is capped: no brew XP, no Luck XP from its lucky tasks; cook is not on the account
+  // brew is capped: no brew XP, but its lucky tasks still pay Luck XP; cook is not on the account
   assert.equal(d['pet:brew'], undefined);
   assert.equal(d['pet:cook'], undefined);
-  assert.ok(rel(d['pet:luck'], 30 / 1e7) < 1e-12);
-  assert.ok(rel(d['pet:allSkills'], (1500 + 30) / 1e8) < 1e-12);
+  assert.ok(rel(d['pet:luck'], 40 / 1e7) < 1e-12);
+  assert.ok(rel(d['pet:allSkills'], (1500 + 40) / 1e8) < 1e-12);
 });
 
 test('smoke: the fixture account simulates fast', () => {
@@ -294,11 +294,24 @@ test('ruling L: 500M cap per skill', () => {
   const cap = r1.timeline.find(e => e.kind === 'cap');
   assert.deepEqual(cap.detail, { skill: 'brew' });
   assert.ok(rel(cap.t, tCap) < 1e-9 && rel(r1.finishHours, tCap) < 1e-9, cap.t + ' vs ' + tCap);
-  assert.ok(r1.unknown.includes('unmodelled: Luck XP from lucky tasks of a capped skill'));
+  assert.ok(!r1.unknown.some(u => u.includes('capped skill')), JSON.stringify(r1.unknown));
   // farming the brew pet: Λ grows until the cap, then no track drops it any more
   const r2 = simulate(m, near, { detours: [{ id: 'd', kind: 'farm', target: 'pet:brew', at: 0 }], levers: [] }, { ...ctx0, goals: { luck: X(99) + 1 + 1e6 } });
   assert.ok(r2.blocking.includes('farm pet:brew: no known track drops it any more'), JSON.stringify(r2.blocking));
   const end = r2.timeline.find(e => e.kind === 'detour' && e.detail.end);
   assert.ok(rel(end.t, tCap) < 1e-9, end.t + ' vs ' + tCap);
   assert.ok(!r2.timeline.some(e => e.kind === 'own' && e.detail.key === 'pet:brew'));
+});
+
+test('ruling L: a capped skill keeps paying Luck XP from its lucky tasks', () => {
+  const p = player({ brew: { xp: 500e6 }, luck: { xp: X(50) } });
+  const t = trackRates(initState(p, m), p, m, ctx0)['skill:brew'];
+  assert.ok(t.luckXp > 0);
+  const need = 2 * t.luckXp;
+  const r = simulate(m, p, empty, { ...ctx0, goals: { luck: X(50) + need } });
+  assert.ok(rel(r.finishHours, need / t.luckXp) < 1e-9, r.finishHours + ' vs ' + need / t.luckXp);
+  // Luck itself at the cap stops Luck XP
+  const pl = player({ brew: { xp: 500e6 }, luck: { xp: 500e6 } });
+  const r2 = simulate(m, pl, empty, { ...ctx0, goals: { brew: 500e6 } });
+  assert.equal(r2.finishHours, 0);
 });

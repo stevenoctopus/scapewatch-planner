@@ -12,7 +12,7 @@
 //  - Discover chests (one per successful action, ceil((tier + 1) / 2) loot rolls each): D1 / D2 tools at
 //    1 in (300 − 20 × tier) / (1,500 − 100 × tier) per roll, a hit giving a random D tool you don't own.
 // Only XP from training actions rolls (ruling K): XP lumps (log-entry Luck XP, the lucky stamp, donated gold) don't.
-// Past the 500M XP cap a skill gains nothing, so its XP rolls nothing, and its lucky tasks are taken to pay no Luck XP
+// Past the 500M XP cap a skill gains nothing, so its XP rolls nothing, but its lucky tasks still pay Luck XP
 // (ruling L). Log sections the model can't price are listed by unpricedLogSections (ruling J).
 
 /** Hard XP cap per skill (docs/mechanics.md). */
@@ -94,15 +94,13 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
 
   // XP per hour by skill under this split (Luck from lucky tasks included), skills under the cap only.
   const live = k => st.skills[k] && st.skills[k].xp < XP_CAP;
-  const capped = k => st.skills[k] && st.skills[k].xp >= XP_CAP;
   const xp = {};
   let total = 0;
   for (const id in shares) {
     const s = shares[id], t = tracks[id];
     if (!(s > 0) || !t || !t.known) continue;
     for (const k in t.xp) { const v = s * t.xp[k]; if (v > 0 && live(k)) { xp[k] = (xp[k] || 0) + v; total += v; } }
-    const ts = taskSkill(t);
-    if (t.luckXp > 0 && live('luck') && !(ts && capped(ts))) { xp.luck = (xp.luck || 0) + s * t.luckXp; total += s * t.luckXp; }
+    if (t.luckXp > 0 && live('luck')) { xp.luck = (xp.luck || 0) + s * t.luckXp; total += s * t.luckXp; }
   }
 
   const keys = xpChanceKeys(m, Object.keys(st.skills));

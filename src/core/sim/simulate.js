@@ -5,8 +5,8 @@
 // Each step: rates for every track (rates.js, only when something changed), the time split that minimises the latest
 // finish (allocate.js, warm-started), drop rates under that split (drops.js), then advance to the earliest event:
 //  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills), its goal
-//    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, and its lucky tasks
-//    are taken to pay no Luck XP, 'unmodelled: …'; a goal above 500M is a blocking error);
+//    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, but its lucky tasks
+//    still pay Luck XP; a goal above 500M is a blocking error);
 //  - an item's ownership reaching 0.5 (Λ = ln 2);
 //  - a daily reset (every 24 h) while a daily item is owned;
 //  - a lever phase or a detour coming due (policy).
@@ -39,7 +39,7 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, taskSkill } from './drops.js';
+import { dropRates, XP_CAP, isUnpriced, unpricedLogSections } from './drops.js';
 import { collectionLuckXp } from '../rules.js';
 import { COMBAT_SKILLS } from '../combat.js';
 
@@ -50,7 +50,6 @@ const LN2 = Math.LN2;
 const EPS = 1e-9;
 const FIGHT_SKILLS = new Set([...COMBAT_SKILLS, 'slay']);
 const NOTE_LUMPS = 'unmodelled: pet/tool rolls from XP lumps';
-const NOTE_CAPPED_LUCK = 'unmodelled: Luck XP from lucky tasks of a capped skill';
 const NOTE_ALMS_PATH = 'unmodelled: Alms Path reward effects (lamps, crystals, chests)';
 
 const capCount = s => (EXT.has(s) ? 120 : 99);
@@ -77,7 +76,6 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   for (const s in goals) if (goals[s] > XP_CAP) { block('error: goal above the 500M cap for ' + s); goals[s] = XP_CAP; }
   const capped = new Set(skills.filter(s => st.skills[s].xp >= XP_CAP));
   for (const s of capped) st.skills[s].xp = XP_CAP;
-  if (capped.size) info(NOTE_CAPPED_LUCK);
 
   // the collection log: every entry is required with the default goals; sections the model can't price block
   const logRequired = ctx.log != null ? !!ctx.log : !ctx.goals;
@@ -140,7 +138,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           dirty = true;
           if (s === 'alms' && v.level % 5 === 0 && !almsClaimed.has('lv' + v.level)) { almsClaimed.add('lv' + v.level); info(NOTE_ALMS_PATH); logEntry('own', 'log:alms_rewards:lv' + v.level); again = true; }
         }
-        if (!capped.has(s) && v.xp >= XP_CAP * (1 - 1e-12)) { v.xp = XP_CAP; capped.add(s); info(NOTE_CAPPED_LUCK); push('cap', { skill: s }); dirty = true; }
+        if (!capped.has(s) && v.xp >= XP_CAP * (1 - 1e-12)) { v.xp = XP_CAP; capped.add(s); push('cap', { skill: s }); dirty = true; }
         const c = capes[s];
         if (!c.skill && v.xp >= SKILL_CAPE_XP) { c.skill = true; logEntry('cape', s + ':skillCape'); again = true; }
         if (!c.trim && v.xp >= (EXT.has(s) ? TRIM_EXT_XP : TRIM_XP)) { c.trim = true; logEntry('cape', s + ':trimmedCape'); again = true; }
@@ -186,7 +184,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return out;
   }
 
-  // tracks as the capped skills leave them: no XP in a capped skill, no Luck XP from a capped skill's lucky tasks
+  // tracks as the capped skills leave them: no XP in a capped skill, its lucky tasks still pay Luck XP
   const capMemo = new WeakMap();
   function applyCaps(raw) {
     if (!capped.size) return raw;
@@ -198,8 +196,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (e && e.sig === sig) { out[id] = e.t; continue; }
       const xp = {};
       for (const k in t.xp) if (!capped.has(k)) xp[k] = t.xp[k];
-      const ts = taskSkill(t);
-      const d = { ...t, xp, luckXp: capped.has('luck') || (ts && capped.has(ts)) ? 0 : t.luckXp };
+      const d = { ...t, xp, luckXp: capped.has('luck') ? 0 : t.luckXp };
       capMemo.set(t, { sig, t: d });
       out[id] = d;
     }
@@ -352,7 +349,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
     if (dt === Infinity) {
       for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);
-      if (!blocking.length) block('stuck: no track makes progress on ' + Object.keys(goals).filter(s => !goalDone.has(s)).join(', '));
+      if (blocking.every(b => excluded.includes(b))) block('stuck: no track makes progress on ' + Object.keys(goals).filter(s => !goalDone.has(s)).join(', '));
       break;
     }
 
