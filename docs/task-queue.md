@@ -26,6 +26,7 @@ appear in the run's `unknown` notes.
 | Fourth option | each new row has a 20% chance of a 4th option | `FOURTH_OPTION_CHANCE` |
 | Master's Writ | once a day, swap a queued task for any skilling task you pick ("any activity you have the level for, at any place you have discovered"), at the quantity lever you pick (up to `LEVER_MAX` 5) | client `DAILY_TOOLS`, writ panel, changelog |
 | Bounty Seal | once a day, double a queued task: "twice the quantity: 2x XP and 2x rewards" (slay: "twice the kills") | client `_toolEffect`, changelog |
+| Lucky Stamp | once a day, make a queued task lucky: "2x xp, 2x rewards, no failed actions" (slay: "2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both"); not on a task that is already lucky | client `_luckyLine`, `_canStamp` |
 | Daily tools | one of each per 24 h (new at 00:00 UTC); one daily tool per task | `LUCKY_STAMP_DAY_MS`, "One daily tool per task." |
 | Task size | base = 60 / 40 / 40 (gather / process / slay) + floor(total level / 100) × 6 / 6 / 3; adjusted = max(10, base + 10 × quantity lever); rolled in [round(b/2), round(1.5b)] | `DEFAULT_*_QUANTITY`, `QUANTITY_BONUS_*`, `QUANTITY_MILESTONE_INTERVAL`; all 30 options in the export fit |
 
@@ -59,6 +60,12 @@ written task's size (lever 5) over the track's own task size. A writ row replace
 is not a queue row. A seal row is one, so v_i ≤ n_i (added as a row only where the split breaks it). A written or sealed
 skilling task pays 1 credit for its r_i or 2 task-equivalents, so the credit pool loses (r_i − 1) and 1 per use.
 
+The Lucky Stamp is a column per task track too (s_i per hour, one a day). It doesn't change the rows. It needs a normal
+offered task that no seal is on: s_i ≤ (1 − c_i) n_i and v_i + s_i ≤ n_i, where c_i is the track's lucky share. Each use
+gives the lucky task's XP over a normal task's, plus the lucky task's Luck XP (rates.js `src.stamp`). The run then pays
+that gain once a day on the track the split chose. The time a lucky task saves, its doubled rewards and materials are
+left out, so the stamp's value is a lower bound.
+
 With the Fourth Option, each policy's coverage is 0.8 f_{A,B} + 0.2 f_{A',B'} (one more draw of the lane's kind). That is
 still a positive sum of terms of the same form, so the separation stays exact (the brute-force test covers it).
 
@@ -84,6 +91,8 @@ twice.
 
 - **Auditor's Docket** (+1 row) and **Surveyor's Mark** (insert bar): under "always present" with free reorder,
   rows are never the bottleneck, so both are worth about 0 in time.
+- **Lucky Stamp** (`luckyStamps:lucky_stamp`) is in the split: its value is the XP and Luck XP it adds where the split
+  puts it.
 - **Master's Writ**, **Bounty Seal** and **Fourth Option** are in the model once owned (`mastersWrits:masters_writ`,
   `bountySeals:bounty_seal`, `fourthOptions:fourth_option`). They save queue rows on the scarcest tasks, so their value
   in hours is whatever the split gains with them. On the real account the LP spends both daily tools on the rarest

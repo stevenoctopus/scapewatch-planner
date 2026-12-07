@@ -130,14 +130,22 @@ export function walk(M, A, steps, visit) {
 export function ratesHash(M, A, st, opts) {
   const ctx = { ...A.ctx, unknownGold: undefined };
   const tr = parentShape(M.trackRates(st, A.p, A.m, ctx, opts));
-  const ft = M.fightTracks(st, A.p, A.m, ctx, A.encounters.map(e => e.taskId), opts);
+  const ft = noStamp(M.fightTracks(st, A.p, A.m, ctx, A.encounters.map(e => e.taskId), opts));
   return hash([Object.keys(tr), tr, ft, ctx.unknownGold]);
 }
 // The tracks as the parent commit shaped them: Task FA (first-action log entries) added src.successActionsPerHour to
 // every skilling track (the parent had it on Discover's only) and alternate activity tracks (src.alt; the stand-in's
 // items have no first-action entries, so it has none). Every other field is compared as it was.
-function parentShape(tr) {
+// src.stamp (the Lucky Stamp's per-task gain, taskQueue dailyCols) came after the golden: left out of the hash
+function noStamp(tr) {
   const out = {};
+  for (const [id, t] of Object.entries(tr)) {
+    if (t && t.src && 'stamp' in t.src) { const { stamp, ...src } = t.src; void stamp; out[id] = { ...t, src }; } else out[id] = t;
+  }
+  return out;
+}
+function parentShape(tr0) {
+  const out = {}, tr = noStamp(tr0);
   for (const [id, t] of Object.entries(tr)) {
     if (t.src && t.src.alt) continue;
     if (t.src && t.src.kind === 'skill' && t.src.skill !== 'discover' && 'successActionsPerHour' in t.src) {

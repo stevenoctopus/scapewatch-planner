@@ -228,7 +228,9 @@
 // propose the encounters' Slay requirements (optimize.trainLevels), and the split then finds the fight.
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
-// hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
+// hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …'). With the task
+// queue (ctx.taskQueue, taskQueue.js): the split chooses all three (dailyCols), and the stamp lands on the track the
+// split chose, paying its skill XP over a normal task's and its Luck XP (rates.js src.stamp).
 //
 // Thank You reward (client constants THANKS_REWARD_COOLDOWN_MS 720*60*1e3, THANKS_REWARD_ALMS_XP 1e3,
 // THANKS_REWARD_GOLD 1e3, THANKS_REWARD_REROLL_CREDITS 10; the app claims it as soon as it is ready, app/rewards.js):
@@ -901,6 +903,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the daily tools, once their quest unlocks are owned (taskQueue dailyCols): the Master's Writ writes any skilling
     // task at quantity lever LEVER_MAX (WRIT_NOTE), r = its size ÷ the track's own task size; the Bounty Seal doubles one
     const hasWrit = owns('mastersWrits:masters_writ'), seal = owns('bountySeals:bounty_seal');
+    // the Lucky Stamp: a column per task track (its gain, rates.js src.stamp), only while Luck XP counts (hasLuck)
+    const stamp = hasLuck && dailyItems().stamp;
     const tot = totalLevel(st, p), ratio = {};
     for (const id in tracks) {
       const src = tracks[id] && tracks[id].known && tracks[id].src;
@@ -916,7 +920,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     return {
       typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
-      writ: hasWrit ? { ratio } : null, seal,
+      writ: hasWrit ? { ratio } : null, seal, stamp,
       creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
     };
   }
@@ -2190,13 +2194,25 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (it.stamp && hasLuck) {
       const tr = tracks || rates();
       let best = null;
-      for (const id of Object.keys(tr).sort()) if (tr[id].known && fed(tr[id]) && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
-      const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
-      if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = hard = true; }
-      else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
+      // with the task queue (QC), the stamp goes where the last split put it (taskQueue dailyCols: the stamp column with
+      // the most use), with its full gain (src.stamp: the task's XP over a normal one's, and the Luck XP)
+      const ls = QC && lastQueue && lastQueue.stamp;
+      if (ls) for (const id of Object.keys(ls).sort()) if (tr[id] && tr[id].known && tr[id].src && tr[id].src.stamp && (!best || ls[id] > ls[best])) best = id;
+      if (best) {
+        const g = tr[best].src.stamp, xp = {};
+        for (const sk in g.xp) if (g.xp[sk] > 0 && st.skills[sk]) xp[sk] = gainLump(sk, g.xp[sk]);
+        detail.luckyStamp = { track: best, xp, luckXp: gainLump('luck', g.luck) };
+        dirty = hard = true;
+      } else {
+        for (const id of Object.keys(tr).sort()) if (tr[id].known && fed(tr[id]) && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
+        const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
+        if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = hard = true; }
+        else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
+      }
     }
-    if (it.seal) info('unmodelled: bounty seal');
-    if (it.writ) info("unmodelled: master's writ");
+    // with the task queue the seal and the writ save queue rows in the split (taskQueue dailyCols); they pay nothing here
+    if (it.seal && !QC) info('unmodelled: bounty seal');
+    if (it.writ && !QC) info("unmodelled: master's writ");
     st.daily = { luckyStamp: it.stamp, bountySeal: it.seal, mastersWrit: it.writ };
     push('daily', detail);
   }

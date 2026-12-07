@@ -14,7 +14,7 @@
 // same LP. Track ids without a logRates entry supply none.
 //
 // Production columns (Task 7f; rows Task 7h; material pools Task 7i): the fifth argument `aux` = { cols: { colId: { xp:
-// {skill: XP per unit}, log: {key: Λ per unit}, uses: {pool: units drawn per unit} } }, pools: { pool: { trackId: units
+// {skill: XP per unit}, luck: Luck XP per unit (the Lucky Stamp, taskQueue.js), log: {key: Λ per unit}, uses: {pool: units drawn per unit} } }, pools: { pool: { trackId: units
 // per hour, made − used (a track that consumes the pool has a negative entry) } }, stock: { pool: units held }, rows: {
 // rowId: { tracks: { trackId: coef }, cols: { colId: coef }, eq?: true } } } (every part optional) adds a variable c_j ≥
 // 0 per column (units made in the stretch, primal cost 0), a balance row per pool, and a general linear row per aux.rows
@@ -809,6 +809,7 @@ function auxColumns(aux, ids, col, logCol, c) {
   for (let j = 0; j < a; j++) {
     const cj = auxCols[cols[j]];
     if (cj.xp) for (const s in cj.xp) { const k = col.get(s); if (k !== undefined) G[j * c + k] = rate(cj.xp[s]); }
+    if (cj.luck) G[j * c + c - 2] = rate(cj.luck); // the luck candidate is always second to last (candidates)
     if (cj.log) for (const key in cj.log) { const k = logCol.get(key); if (k !== undefined) G[j * c + k] = rate(cj.log[key]); }
   }
   for (let p = 0; p < P; p++) {

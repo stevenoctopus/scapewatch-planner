@@ -130,6 +130,7 @@ function sizedTrack(t, total, weights) {
   if (!out) {
     const s2 = { ...src, taskSize: size };
     for (const f of fields) if (typeof src[f] === 'number') s2[f] = f === 'taskLuckXp' ? src[f] * size / def : src[f] * def / size;
+    if (src.stamp) { const k = size / def, sx = {}; for (const s in src.stamp.xp) sx[s] = src.stamp.xp[s] * k; s2.stamp = { xp: sx, luck: src.stamp.luck * k }; }
     out = { ...t, src: s2 };
     byT.set(size, out);
   }
@@ -369,7 +370,8 @@ function scrapTrack(t) {
   for (const k in t.xp) xp[k] = k === t.src.skill ? t.xp[k] / d : t.xp[k]; // the walk's Vigor XP is not halved
   const { uses, makes, inputDefault, ...src } = t.src;
   void uses; void makes; void inputDefault;
-  return known(xp, t.luckXp / d, t.gold, { ...src, taskLuckXp: src.taskLuckXp == null ? null : src.taskLuckXp / d, scrap: true });
+  const stamp = src.stamp ? { xp: { [src.skill]: src.stamp.xp[src.skill] / d }, luck: src.stamp.luck / d } : src.stamp;
+  return known(xp, t.luckXp / d, t.gold, { ...src, taskLuckXp: src.taskLuckXp == null ? null : src.taskLuckXp / d, ...(stamp ? { stamp } : {}), scrap: true });
 }
 
 function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false) {
@@ -392,6 +394,9 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false) {
   // no default size (a 1-action task is not the game's task)
   const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
   src.successActionsPerHour = successActionsPerHour;
+  // the Lucky Stamp (taskQueue dailyCols): a normal task of this tier made lucky gains the lucky task's XP over the
+  // normal one's, and Luck gets the lucky task's XP (STAMP_NOTE: its time saved, rewards and materials are not counted)
+  if (qty) src.stamp = { xp: { [skill]: l.xp - n.xp }, luck: l.xp };
   // the first gold / Jar of Sweat / Jar of Dirt (firsts.js SKILL_YIELDS): actions per hour that give one, at the measured
   // chance (ctx.measured.skillYields, firsts.skillYieldRates): per successful and failed action apart where recorded,
   // else per action (a lucky action counted once)
@@ -494,6 +499,9 @@ function fightTrackOf(f, taskId, c, m) {
     kind: 'fight', taskId, killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
     slayTasksPerHour: f.killsPerHour / TASK_QTY.slay, // a lucky slay task takes the same kills
     taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
+    // the Lucky Stamp on a slay task ("2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both"):
+    // one more task's Slay and focus XP, and the lucky task's Luck XP (scaled with the task size by sizedTrack)
+    stamp: { xp: focus === 'slay' ? { slay: TASK_QTY.slay * 2 * (f.xpPerKill.slay || 0) } : { slay: TASK_QTY.slay * (f.xpPerKill.slay || 0), [focus]: TASK_QTY.slay * (f.xpPerKill[focus] || 0) }, luck: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) },
     ...fightItemsOf(m, taskId, f.killsPerHour * (1 + 2 * (f.corrupt || 0))),
   });
 }
