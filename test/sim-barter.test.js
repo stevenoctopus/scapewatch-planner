@@ -166,3 +166,37 @@ test('the gold split: Alms and Barter share the gold earned; never slower than d
 test('notes name what is unproven', () => {
   for (const k of ['luckyCost', 'stallLog', 'panel', 'panelGear', 'luckyCredit', 'charm', 'scrapAlmanac']) assert.equal(typeof NOTES[k], 'string', k);
 });
+
+test('panel odds (equal chances, Steven): catalog by category, offers by pool access, exact expected price, selling DP', async () => {
+  const B = await import('../src/core/sim/barter.js');
+  const items = {
+    raw_shrimp: { type: 'raw', skill: 'fish', tier: 0, value: 3 }, raw_perch: { type: 'raw', skill: 'fish', tier: 1, value: 5 },
+    copper_bar: { type: 'processed', skill: 'smith', tier: 0, value: 5 },
+    copper_helmet: { type: 'equipment', tier: 0 }, feeble_copper_helmet: { type: 'equipment', tier: 0, gemTier: 1 },
+    linen_coif: { type: 'equipment', tier: 1 }, gold: { type: 'currency', tier: 0, value: 1 },
+  };
+  const book = { equipment: { copper_helmet: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 8 }] }, feeble_copper_helmet: { skill: 'smith', materials: [] }, linen_coif: { skill: 'craft', materials: [{ itemId: 'linen_thread', qty: 8 }] } } };
+  assert.equal(B.panelCategory('raw_perch', items, book), 'raw_fish');
+  assert.equal(B.panelCategory('feeble_copper_helmet', items, book), null); // gem pieces left out
+  assert.equal(B.panelCategory('gold', items, book), null);
+  // Steven's recorded copper helmet: sell 20 at 67% → base 29.6–31.6; 0.75 × 8 bars × 5 = 30
+  assert.equal(B.equipValue('copper_helmet', items, book), 30);
+  assert.equal(B.equipValue('linen_coif', items, book), null); // linen_thread has no value here
+  const cat = B.panelCatalog(items, book);
+  assert.deepEqual(cat.raw_fish.map(e => e.id), ['raw_perch', 'raw_shrimp']);
+  const of = B.panelOffers(cat, { raw_fish: 0, bars: 0, smith_equip: 0, craft_equip: 1 });
+  assert.deepEqual(of.resource.map(e => e.id), ['raw_shrimp', 'copper_bar']);
+  assert.deepEqual(of.equipment.map(e => e.id), ['copper_helmet', 'linen_coif']);
+  // exact E[floor(b m)]: b = 5 on [0.5, 1.1]: floor 2 on [.5,.6), 3 on [.6,.8), 4 on [.8,1), 5 on [1,1.1]
+  near(B.expectedPrice(5, 0.5, 1.1), (2 * 0.1 + 3 * 0.2 + 4 * 0.2 + 5 * 0.1) / 0.6);
+  near(B.expectedPrice(1, 0.5, 1.1), 1); // never under 1
+  // Barter 20: one resource row and one equipment row, 100 charges. Spare 100 shrimp: the resource row sells them with
+  // chance ½ × ½ (sell side, shrimp of 2 items); nothing else spare.
+  const v = B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 100 } });
+  near(v.pFinish, 0.25); near(v.xp, 0.25 * 200); near(v.sold.raw_shrimp, 25); near(v.gold, 25 * B.expectedPrice(3, 0.5, 1.1));
+  // 60 shrimp and 60 bars spare: the resource row sells one of them, never 100 units: no finish
+  assert.equal(B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 60, copper_bar: 60 } }).pFinish, 0);
+  // add 50 helmets: finish when the resource row sells 60 and the equipment row sells the helmets (¼ × ¼ for each pair)
+  const w = B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 60, copper_bar: 60, copper_helmet: 50 } });
+  near(w.pFinish, 2 * 0.25 * 0.25);
+});

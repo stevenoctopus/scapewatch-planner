@@ -107,6 +107,111 @@ export function creditsPerHour(rates, penny) {
 export const panelsPerHour = (rates, penny) => creditsPerHour(rates, penny) / BARTER.REROLL_COST;
 
 // ---------------------------------------------------------------------------------------------------------------
+// The panel's odds (Steven, 7 Dec 2026: one player's rolls will never make a proper sample, so take every item equally
+// likely). Which items a row rolls, its side and its modifier are server-side; the client names the pool categories
+// and their tiers (POOLS, poolAccess). Read here: a resource row rolls one item, equally likely among every resource
+// item of the categories at tiers 0..poolAccess (the tooltip's "T0–T1"); an equipment row likewise among the
+// equipment; a side is buy or sell with equal chance; the modifier is uniform in its range; the rows of a panel are
+// independent. Category membership is read from items.json (type and skill) and the recipe book (an equipment
+// piece's crafting skill); gem-upgraded pieces are left out (Steven's recorded rows are all base pieces).
+export const UNIFORM_NOTE = "assumed (Steven, 7 Dec 2026): a Barter panel row's item is equally likely among all items of its type at the tiers its category offers, its side buy or sell with equal chance, its price modifier uniform in the range, rows independent (rolled by the server; one player's panels can't test it)";
+export const EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 × its recipe materials' value (it fits Steven's 4 recorded equipment rows; the server sends it: check it on panels recorded with baseValue)";
+export const EQUIP_VALUE_SHARE = 0.75;
+const RES_CATS = Object.freeze({ raw_fish: ['raw', 'fish'], cooked_fish: ['processed', 'cook'], raw_ore: ['raw', 'mine'], bars: ['processed', 'smith'], raw_forage: ['raw', 'forage'], craft_mats: ['processed', 'craft'], raw_essences: ['raw', 'invoke'], imbued_mats: ['processed', 'imbue'], raw_herbs: ['raw', 'farm'] });
+const EQUIP_CATS = Object.freeze({ smith: 'smith_equip', craft: 'craft_equip', imbue: 'imbue_equip' });
+/** The pool category of item id (POOLS ids), or null. book = gameScript.recipeBookFrom's. */
+export function panelCategory(id, items, book) {
+  const it = items && items[id];
+  if (!it || typeof it.tier !== 'number') return null;
+  for (const c in RES_CATS) if (it.type === RES_CATS[c][0] && it.skill === RES_CATS[c][1]) return c;
+  if (it.type === 'equipment' && !it.gemTier) { const r = book && book.equipment && book.equipment[id]; return (r && EQUIP_CATS[r.skill]) || null; }
+  if (it.type === 'potion') return 'potions';
+  return null;
+}
+/** An equipment piece's inferred base value (EQUIP_VALUE_NOTE), or null when a material has no value. */
+export function equipValue(id, items, book) {
+  const r = book && book.equipment && book.equipment[id];
+  if (!r || !r.materials || !r.materials.length) return null;
+  let v = 0;
+  for (const mt of r.materials) { const x = items[mt.itemId] && items[mt.itemId].value; if (typeof x !== 'number') return null; v += x * mt.qty; }
+  return v * EQUIP_VALUE_SHARE;
+}
+/** Every panel item by category: { category: [{ id, tier, value }] } (value: items.json, equipValue, or null). */
+export function panelCatalog(items, book) {
+  const out = {};
+  for (const c of POOLS) out[c.id] = [];
+  for (const id of Object.keys(items || {}).sort()) {
+    const c = panelCategory(id, items, book);
+    if (!c) continue;
+    const it = items[id];
+    const value = typeof it.value === 'number' ? it.value : it.type === 'equipment' ? equipValue(id, items, book) : null;
+    out[c].push({ id, tier: it.tier, value });
+  }
+  return out;
+}
+/** The items a row of each type can roll at pool access `access` (poolAccess): { resource: [entry], equipment: [entry] }. */
+export function panelOffers(catalog, access) {
+  const out = { resource: [], equipment: [] };
+  for (const c of POOLS) for (const e of catalog[c.id] || []) if (e.tier <= (access[c.id] || 0)) out[c.type].push({ ...e, category: c.id });
+  return out;
+}
+/** E[max(1, ⌊base × m⌋)] for m uniform on [lo, hi]: a row's expected price (exact). */
+export function expectedPrice(base, lo, hi) {
+  if (!(base > 0)) return 1;
+  if (!(hi > lo)) return Math.max(1, Math.floor(base * lo));
+  let s = 0;
+  for (let k = Math.floor(base * lo); k <= Math.floor(base * hi); k++) {
+    const a = Math.max(lo, k / base), b = Math.min(hi, (k + 1) / base);
+    if (b > a) s += Math.max(1, k) * (b - a);
+  }
+  return s / (hi - lo);
+}
+/**
+ * One panel under the selling policy: sell rows offering an item you can spare are used in slot order until the
+ * panel's charges are spent; the panel pays its XP when they all are. spare: { itemId: units } (bank less 1, less what
+ * the plan still needs); an item rolled on several rows of the panel has its units split evenly among them (so no
+ * unit is counted twice). Exact expectation over the rows (independent, UNIFORM_NOTE) by dynamic programming on the
+ * charges left. Returns { pFinish, xp, gold, sold: { itemId: units } } per panel.
+ */
+export function panelSellValue({ L, notes = 0, offers, spare, values = null }) {
+  const C = panelCharges(L), rows = panelRows(L), [lo, hi] = priceRange('sell', notes);
+  const types = BARTER.SLOT_TYPES, order = rows.slots;
+  const nType = { resource: rows.resource, equipment: rows.equipment };
+  // per row: the sellable outcomes { p, id, units, price }
+  const outcomes = order.map(i => {
+    const list = offers[types[i]] || [], n = list.length, out = [];
+    if (!n) return out;
+    for (const e of list) {
+      const u = Math.floor((spare[e.id] || 0) / Math.max(1, nType[types[i]]));
+      const v = values && values[e.id] != null ? values[e.id] : e.value;
+      if (u > 0 && v > 0) out.push({ p: 0.5 / n, id: e.id, units: u, price: expectedPrice(v, lo, hi) });
+    }
+    return out;
+  });
+  // dist[c] = probability that c charges are left after the rows so far
+  let dist = new Map([[C, 1]]);
+  let gold = 0;
+  const sold = {};
+  for (const outs of outcomes) {
+    const next = new Map();
+    const add = (c, p) => next.set(c, (next.get(c) || 0) + p);
+    for (const [c, p] of dist) {
+      let rest = 1;
+      for (const o of outs) {
+        const q = c > 0 ? Math.min(c, o.units) : 0;
+        add(c - q, p * o.p);
+        rest -= o.p;
+        if (q > 0) { gold += p * o.p * q * o.price; sold[o.id] = (sold[o.id] || 0) + p * o.p * q; }
+      }
+      add(c, p * rest);
+    }
+    dist = next;
+  }
+  const pFinish = dist.get(0) || 0;
+  return { pFinish, xp: pFinish * panelXp(L, notes), gold, sold, charges: C };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Measurements.
 
 const Z95 = 1.959963984540054;
