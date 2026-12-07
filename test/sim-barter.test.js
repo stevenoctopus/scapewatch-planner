@@ -159,6 +159,10 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
   const base = trackRates(initState(p(big), m), toPlayer(initState(p(big), m), p(big)), m, ctx())['skill:barter:t0'], withP = seen['skill:barter:t0'];
   near(withP.panels, withP.src.tasksPerHour * 2 / 10);
   assert.ok(withP.xp.barter > base.xp.barter);
+  // credits banked while a panel at the goal's last level is worth more, then rolled together (Steven: credits are limited)
+  const burst = b.r.timeline.filter(e => e.kind === 'barterPanels');
+  assert.ok(burst.length && burst[0].detail.panels >= 1 && burst[0].detail.xp > 0, JSON.stringify(burst));
+  assert.ok(b.r.unknown.some(n => n.startsWith('Barter reroll credits are banked')));
   // below Barter 10 there are none
   const d = run(p(big), ctx({ goals: { barter: X(9) } }));
   assert.equal(d.r.barterPanels, undefined);

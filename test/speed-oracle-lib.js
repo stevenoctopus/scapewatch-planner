@@ -18,7 +18,7 @@ const lcg = seed => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; ret
 
 // A fight's attacksPerKill, spiritChargesPerKill and potions (the potions in effect: combat potions' charges, spirit
 // potions) came after the golden: left out of the comparison (every number the parent had is still compared).
-const POTION_FIELDS = new Set(['attacksPerKill', 'spiritChargesPerKill', 'potions']);
+const POTION_FIELDS = new Set(['attacksPerKill', 'mobAttacksPerKill', 'spiritChargesPerKill', 'potions']);
 const noPotionFields = x => JSON.parse(JSON.stringify(x, (k, v) => (POTION_FIELDS.has(k) ? undefined : num(k, v))));
 /** combat.fight and fightOptions over a grid: [{ name, hash }], and one fight in full as a readable sample. */
 export function fightGrid(M) {

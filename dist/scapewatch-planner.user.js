@@ -1818,7 +1818,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const safe = noBurst && sustainable;
       const risk = !noBurst ? "burst" : !sustainable ? "damage" : !fed ? "food" : null;
       const attacksPerKill = isFinite(ttk) ? ttk / Math.max(0.5, pSwing.interval) : Infinity;
-      return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk, attacksPerKill, spiritChargesPerKill };
+      const mobAttacksPerKill = isFinite(ttk) ? ttk / Math.max(0.5, mSwing.interval) : Infinity;
+      return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk, attacksPerKill, mobAttacksPerKill, spiritChargesPerKill };
     }
     function fightOut(pc, mc, core, xpToggle, xpShare) {
       const sm = pc.sm, mob = mc.mob;
@@ -1861,6 +1862,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         hasAmmo: pc.hasAmmo,
         corrupt: pc.corrupt,
         attacksPerKill: core.attacksPerKill,
+        mobAttacksPerKill: core.mobAttacksPerKill,
         spiritChargesPerKill: core.spiritChargesPerKill,
         potions: pc.inEffect
       };
@@ -6190,7 +6192,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/potions.js
-  var POTION_ATTACK_NOTE = \`unknown: which attacks use a combat potion's charges (server-side; read as the player's own attacks, as the tooltip "attacks duration" says)\`;
+  var POTION_ATTACK_NOTE = "unknown: whether a monster's missed attack spends a defend potion charge (Steven: being attacked spends them; read as every attack) and that style potions count only your own attacks of their style (Steven; server-side)";
   var SPIRIT_POTION_NOTE = "unknown: exactly when a spirit potion charge fires (server-side; tooltip: below 10% Spirit in combat)";
   var POTION_EFFICIENCY_NOTE = "unmodelled: Potion Efficiency counted at the Alms level when the potion is used (the server applies it when one is drunk)";
   function potionEfficiency(alms) {
@@ -6307,7 +6309,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   var panelsPerHour = (rates, penny) => creditsPerHour(rates, penny) / BARTER.REROLL_COST;
   var UNIFORM_NOTE = "assumed (Steven, 7 Dec 2026): a Barter panel row's item is equally likely among all items of its type at the tiers its category offers, its side buy or sell with equal chance, its price modifier uniform in the range, rows independent (rolled by the server; one player's panels can't test it)";
-  var EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 \\xD7 its recipe materials' value (it fits Steven's 4 recorded equipment rows; the server sends it: check it on panels recorded with baseValue)";
+  var EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 \\xD7 its recipe materials' value (fits Steven's 4 recorded rows; his recorded copper axe row's baseValue is 75 = 0.75 \\xD7 20 copper bars \\xD7 5)";
   var EQUIP_VALUE_SHARE = 0.75;
   var RES_CATS = Object.freeze({ raw_fish: ["raw", "fish"], cooked_fish: ["processed", "cook"], raw_ore: ["raw", "mine"], bars: ["processed", "smith"], raw_forage: ["raw", "forage"], craft_mats: ["processed", "craft"], raw_essences: ["raw", "invoke"], imbued_mats: ["processed", "imbue"], raw_herbs: ["raw", "farm"] });
   var EQUIP_CATS = Object.freeze({ smith: "smith_equip", craft: "craft_equip", imbue: "imbue_equip" });
@@ -6350,10 +6352,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const c of POOLS) for (const e of catalog[c.id] || []) if (e.tier <= (access[c.id] || 0)) out[c.type].push({ ...e, category: c.id });
     return out;
   }
-  var PANEL_SAMPLES = 1e3;
+  var PANEL_SAMPLES = 4e3;
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
-  var GEAR_BUY_NOTE = "assumed: a gear piece that would sit on a Pareto front of your owned gear (gear.js) is worth its gold at a panel (bought when offered, worn at once); its time value is not priced";
+  var BANK_NOTE = "Barter reroll credits are banked while a panel rolled at the last level before the Barter goal is worth more than one rolled now (panel XP grows with the level; Steven: credits are limited), then rolled together once the banked panels' XP covers what Barter still needs (priced at that level, the state and prices of the time it is decided)";
+  var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
+  var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\xB1" + hw.toFixed(1) + " (95%)";
   function rng(seed) {
     let a = seed >>> 0;
@@ -6414,8 +6418,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           segs.push({ v: ip - pr * goldP, k: "want:" + e.id, row, id: e.id, side, price: pr });
           caps["want:" + e.id] = want;
         }
-        if (gear.has(e.id)) {
-          segs.push({ v: 1e12, k: "gear:" + e.id, row, id: e.id, side, price: pr });
+        const gw = gear instanceof Set ? gear.has(e.id) ? 1e12 : null : gear[e.id];
+        if (gw > 0) {
+          segs.push({ v: gw - pr * goldP, k: "gear:" + e.id, row, id: e.id, side, price: pr });
           caps["gear:" + e.id] = 1;
         }
         segs.push({ v: -pr * goldP, k: "fill:" + row, row, id: e.id, side, price: pr });
@@ -6428,7 +6433,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       });
       return { ...bestTrades(segs, caps, C2, B), segs };
     };
-    const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, xp2: 0 };
+    const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, worth: 0 };
     for (let n = 0; n < samples; n++) {
       const drawn = rows.slots.map((i) => {
         const list = offers[types[i]] || [];
@@ -6464,6 +6469,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       if (best.finish) acc.fin++;
+      acc.worth += Math.min(best.worth, 1e9);
       best.segs.forEach((sg, i) => {
         const q = best.take[i];
         if (!(q > 0)) return;
@@ -6479,7 +6485,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const N = samples, per = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v / N]));
     const pFinish = acc.fin / N;
-    return { pFinish, xp: pFinish * XP, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C2 };
+    return { pFinish, xp: pFinish * XP, worth: acc.worth / N, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C2 };
   }
   var notesCount = (own) => Object.keys(own || {}).filter((k) => k.startsWith("notes:") && own[k] >= 0.5).length;
   var Z95 = 1.959963984540054;
@@ -7020,7 +7026,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const uses = {}, xp = { ...t.xp };
     for (const q in set.opts) {
       const o = set.opts[q], d = potionDuration(o.potion, alms);
-      const per = q === "spirit" ? f.spiritChargesPerKill : f.attacksPerKill;
+      const per = q === "spirit" ? f.spiritChargesPerKill : q === "defensive" ? f.mobAttacksPerKill : f.attacksPerKill;
       const n = per > 0 && isFinite(per) && d > 0 ? per * f.killsPerHour / d : 0;
       if (!(n > 0)) return null;
       for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
@@ -11405,6 +11411,34 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     };
   }
 
+  // src/core/sim/credits.js
+  var SKILL_CREDITS = Object.freeze({
+    STARTING_TOTAL: 200,
+    STARTING_INDIVIDUAL: 10,
+    PER_LEVEL_UP: 1,
+    PER_TASK: 1
+  });
+  function sharedCost(levers) {
+    let c = 0;
+    for (const k in levers || {}) c += leverCost(levers[k] || 0);
+    return c;
+  }
+  function skillCost(weights, skill) {
+    let c = 0;
+    const a = weights && weights.activities && weights.activities[skill] || {};
+    for (const id in a) c += innerCost(a[id] && a[id].weight || 0) + innerCost(a[id] && a[id].quantity || 0);
+    const n = weights && weights.nodes && weights.nodes[skill] || {};
+    for (const id in n) c += innerCost(n[id] || 0);
+    return c;
+  }
+  function skillEarned(cs) {
+    if (!cs || !cs.individualSkillCredits) return null;
+    const out = {};
+    const skills = /* @__PURE__ */ new Set([...Object.keys(cs.individualSkillCredits), ...Object.keys(cs.weights && cs.weights.activities || {})]);
+    for (const s of skills) out[s] = skillCost(cs.weights, s) + (cs.individualSkillCredits[s] || 0);
+    return out;
+  }
+
   // src/core/sim/allocate.js
   var MAX_PIVOTS = 1e4;
   var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0 };
@@ -13371,6 +13405,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map((ph) => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
     let rctx = mkCtx({ ...baseLevers });
     let phaseIdx = 0;
+    const sharedBase = Number.isFinite(ctx.leverBudget) ? ctx.leverBudget : null;
+    const levelSum = () => {
+      let n = 0;
+      for (const k in st.skills) n += st.skills[k].level;
+      return n;
+    };
+    const levelSum0 = levelSum();
+    const sharedPool = () => sharedBase + (levelSum() - levelSum0) * SKILL_CREDITS.PER_LEVEL_UP;
+    st.skillCredits = { ...ctx.skillCredits || {} };
+    let skillTaskRate = {}, phaseWait = false;
     const detours = (policy.detours || []).slice().sort((a, b) => a.at - b.at);
     let detourIdx = 0, farm = null, train = null;
     const QS = questStateOf(m, p);
@@ -13670,15 +13714,64 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return gearWant;
     }
+    let gearWorthKey = null, gearWorthVal = {};
+    function gearWorth(offers) {
+      const want = wearable(offers);
+      const fights = [];
+      for (const id in lastShares || {}) {
+        const t = active && active[id];
+        if (lastShares[id] > 0 && t && t.src && t.src.kind === "fight" && t.src.taskId) fights.push(id);
+      }
+      const key = gearWantKey + "|" + fights.sort().join(",");
+      if (key === gearWorthKey) return gearWorthVal;
+      gearWorthKey = key;
+      gearWorthVal = {};
+      if (!want.size || !fights.length || !lpEval) return gearWorthVal;
+      const base = lpFinishWith(null);
+      if (base == null) return gearWorthVal;
+      for (const g of want) {
+        const pG = gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player;
+        const pp = toPlayer(st, pG), tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx) : {};
+        const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId)) : {};
+        const repl = {};
+        for (const id of fights) {
+          const t = id.startsWith("fight:") ? ft[active[id].src.taskId] : tr[id];
+          if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
+        }
+        const f = lpFinishWith(repl);
+        if (f != null && f < base - 1e-9) gearWorthVal[g] = base - f;
+      }
+      return gearWorthVal;
+    }
     function panelsOf(t) {
       if (!t || !t.known || !t.src) return 0;
       const penny = (st.own[PENNY_KEY] || 0) >= 0.5, b = t.src.skill === "barter" && t.src.tasksPerHour > 0 ? t.src.tasksPerHour : 0;
       return panelsPerHour({ barterTasks: b, discoveryBarterTasks: t.src.discovery ? b : 0, slayTasks: t.src.slayTasksPerHour > 0 ? t.src.slayTasksPerHour : 0 }, penny);
     }
-    let panelNow = null;
-    function panelPer() {
+    let panelNow = null, panelSig = null, panelSigV = null;
+    st.barterCredits = Math.max(0, +(p0.barterRerollCredits || 0) || 0);
+    function burstPanels(v) {
+      const n = Math.floor(st.barterCredits / 10 + 1e-9);
+      if (!(n > 0)) return;
+      st.barterCredits -= n * 10;
+      const xp = n * v.xp, gold = n * v.gold;
+      const gained = gainLump("barter", xp);
+      if (barterGold) {
+        st.gold = Math.max(0, (st.gold || 0) + gold);
+        syncGold();
+      } else if (!donating) st.gold = Math.max(0, (st.gold || 0) + gold);
+      else if (gold > 0) gainLump("alms", gold * (1 + almsBonus));
+      if (panelNow) for (const pl in panelNow.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * panelNow.pools[pl]);
+      panelTot.panels += n;
+      panelTot.xp += gained;
+      panelTot.gold += gold;
+      push("barterPanels", { panels: n, xp: gained, gold });
+      dirty = hard = true;
+    }
+    function panelPer(Lat) {
       const sk = st.skills.barter;
       if (!panelCat || !sk || !panelOpen(sk.level)) return null;
+      const L = Lat || sk.level;
       const charm = (st.own[CHARM_KEY] || 0) >= 0.5;
       const P = lastLp && lastLp.prices, fin = lastLp && lastLp.finish > 0 ? lastLp.finish : 0;
       const craftNeed = {};
@@ -13701,10 +13794,25 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const goldP = !P ? 0 : P.pool && P.pool[GOLD_POOL] > 0 ? P.pool[GOLD_POOL] : donating ? Math.max(P.gold || 0, P.xp && P.xp.alms ? P.xp.alms * (1 + almsBonus) : 0) : 0;
       const notes = notesCount(st.own), talent = m.skilling.talents(p).barterPanelXp || 0;
-      const gear = gearOn ? wearable(offers.equipment) : /* @__PURE__ */ new Set();
+      const gear = gearOn ? gearWorth(offers.equipment) : {};
       const xpP = !capped.has("barter") && P && P.xp ? P.xp.barter || 0 : 0;
-      const opt = { L: sk.level, notes, xpN: notes + talent, offers, info: items2, gear, goldP, xpP, charm };
-      let v = panelOptimal(opt);
+      const opt = { L, notes, xpN: notes + talent, offers, info: items2, gear, goldP, xpP, charm };
+      const r6 = (x) => typeof x === "number" ? +x.toPrecision(6) : x;
+      const sig = JSON.stringify([
+        opt.L,
+        notes,
+        opt.xpN,
+        charm,
+        r6(goldP),
+        r6(xpP),
+        offers.resource.length,
+        offers.equipment.length,
+        Object.keys(items2).sort().map((id) => [id, Math.floor(items2[id].held), Math.floor(items2[id].need), r6(items2[id].price)]),
+        Object.keys(gear).sort().map((id) => [id, r6(gear[id])])
+      ]);
+      let v = panelSig === sig ? panelSigV : panelOptimal(opt);
+      panelSig = sig;
+      panelSigV = v;
       const goldHeld = barterGold ? st.stock[GOLD_POOL] || 0 : st.gold || 0;
       let earns = false;
       for (const id in tracks || {}) {
@@ -13719,15 +13827,40 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       info(NOTES2.panelSplit);
       info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
       if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
-      if (gear.size) info(GEAR_BUY_NOTE);
+      if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
       const pools = {};
       for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id];
       for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
       return { v, pools };
     }
+    let panelBank = null;
     function withPanels(tr) {
       panelNow = panelPer();
+      panelBank = null;
       if (!panelNow) return tr;
+      const sk = st.skills.barter, g = goals.barter;
+      if (g != null && !goalDone.has("barter") && st.xpTable) {
+        const Lb = Math.max(sk.level, levelFor(g, st.xpTable) - 1);
+        if (Lb > sk.level) {
+          const late = panelPer(Lb);
+          if (late && late.v.worth > panelNow.v.worth + 1e-12) {
+            panelBank = { v: late.v, Lb };
+            info(BANK_NOTE);
+          }
+        }
+      }
+      info(PAYOUT_LEVEL_NOTE);
+      if (!panelBank && st.barterCredits >= 10) burstPanels(panelNow.v);
+      if (panelBank) {
+        let out2 = null;
+        for (const id in tr) {
+          const t = tr[id], k = panelsOf(t);
+          if (!(k > 0) || !(panelBank.v.xp > 0)) continue;
+          const bank = k * panelBank.v.xp;
+          (out2 || (out2 = { ...tr }))[id] = { ...t, xp: { ...t.xp, barter: (t.xp && t.xp.barter || 0) + bank }, panels: k, panelBankXp: bank };
+        }
+        return out2 || tr;
+      }
       const { v, pools } = panelNow, gb = barterGold;
       let out = null;
       for (const id in tr) {
@@ -13758,6 +13891,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (shares2[id] > 0 && t && t.panels > 0) panels += shares2[id] * t.panels;
       }
       if (!(panels > 0)) return null;
+      if (panelBank) return { bank: true, panels, xp: 0, gold: 0, pools: {}, gear: {}, credits: panels * 10 };
       const { v } = panelNow, pools = {}, gear = {};
       for (const pl in panelNow.pools) pools[pl] = panels * panelNow.pools[pl];
       for (const id in v.gear) if (v.gear[id] > 0) gear[id] = panels * v.gear[id];
@@ -14814,6 +14948,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       goldRate = 0;
       matRate = {};
       matUse = {};
+      skillTaskRate = {};
       let usesRaw = false, usesBrew = false, failDefault = false;
       const recipes = ctx.measured && ctx.measured.recipes;
       const tripOf = {};
@@ -14838,11 +14973,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           matUse[pl] = (matUse[pl] || 0) + s * t.src.drain[pl];
         }
         for (const k in t.xp) if (st.skills[k]) xpRate[k] = (xpRate[k] || 0) + s * t.xp[k];
+        if (t.src) {
+          const pool = t.src.kind === "skill" && t.src.tasksPerHour > 0 ? t.src.skill : t.src.kind === "fight" && t.src.slayTasksPerHour > 0 ? "slay" : null;
+          if (pool) skillTaskRate[pool] = (skillTaskRate[pool] || 0) + s * (pool === "slay" ? t.src.slayTasksPerHour : t.src.tasksPerHour) * (SKILL_CREDITS.PER_TASK + (t.src.discovery && t.src.discovery.bonus || 0));
+        }
         if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
         goldRate += s * (t.gold || 0);
       }
       panelRate = null;
       panelRate = panelValue(shares, active);
+      if (panelBank) for (const id in shares) {
+        const t = active[id];
+        if (shares[id] > 0 && t && t.panelBankXp > 0 && xpRate.barter) xpRate.barter = Math.max(0, xpRate.barter - shares[id] * t.panelBankXp);
+      }
       donGold = !donating ? 0 : donateRate === null ? goldRate : donateRate;
       goldPooled = barterGold && (matUse[GOLD_POOL] > 0 || donating && donateRate !== null);
       if (goldPooled) matRate[GOLD_POOL] = (matRate[GOLD_POOL] || 0) + goldRate - donGold;
@@ -15034,6 +15177,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     function applyDue() {
       while (phaseIdx < phases.length && phases[phaseIdx].at <= st.t + EPS) {
+        if (sharedBase !== null && sharedCost({ ...baseLevers, ...phases[phaseIdx].levers }) > sharedPool() + 1e-9) {
+          if (!phaseWait) push("leversWait", { levers: phases[phaseIdx].levers, cost: sharedCost({ ...baseLevers, ...phases[phaseIdx].levers }), credits: sharedPool() });
+          phaseWait = true;
+          break;
+        }
+        phaseWait = false;
         rctx = phases[phaseIdx].ctx;
         push("levers", { levers: phases[phaseIdx].levers });
         phaseIdx++;
@@ -15227,7 +15376,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     function lpFinishLess(dx) {
-      const E = lpEval;
+      return lpFinishWith(null, dx);
+    }
+    function lpFinishWith(repl, dx = {}) {
+      const E0 = lpEval;
+      if (!E0) return null;
+      let E = E0;
+      if (repl) {
+        const cand = { ...E0.cand };
+        let n = 0;
+        for (const id in repl) if (cand[id]) {
+          cand[id] = repl[id];
+          n++;
+        }
+        if (!n) return null;
+        E = { ...E0, cand };
+      }
       const need = { xp: {}, luck: 0, gold: 0 };
       for (const s in goals) {
         const left = goals[s] - st.skills[s].xp - Math.min(dx[s] || 0, XP_CAP - st.skills[s].xp);
@@ -15241,7 +15405,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const savedCls = lastCls, savedBases = new Map(bases);
       let a;
       try {
-        a = E.aux ? queueSolve(E.cand, need, E.lr, E.aux, E.spec, E.mat) : allocate2(E.cand, need, void 0, E.lr && E.lr.rates, E.mat || void 0);
+        for (let k = 0; k < 4; k++) {
+          a = E.aux ? queueSolve(E.cand, need, E.lr, E.aux, E.spec, E.mat) : allocate2(E.cand, need, void 0, E.lr && E.lr.rates, E.mat || void 0);
+          if (!a || !a.infeasible || !a.infeasible.length || a.stockShort && a.stockShort.length) break;
+          for (const n of a.infeasible) {
+            if (n === "gold") need.gold = 0;
+            else if (n === "luck") need.luck = 0;
+            else {
+              delete need.xp[n];
+              if (need.log) {
+                need.log = { ...need.log };
+                delete need.log[n];
+              }
+            }
+          }
+        }
       } finally {
         lastCls = savedCls;
         bases.clear();
@@ -15577,6 +15755,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       for (const pl in matRate) if (matRate[pl] < -1e-9 * (matUse[pl] || 0) && st.stock[pl] > 0) consider(st.stock[pl] / -matRate[pl], { stock: pl });
+      if (panelRate && panelRate.bank && panelBank) {
+        const per = panelBank.v.xp / 10, rem = goals.barter - st.skills.barter.xp - st.barterCredits * per, gain = (xpRate.barter || 0) + panelRate.credits * per;
+        if (rem <= 0) consider(0, { burst: true });
+        else if (gain > 0) consider(rem / gain, { burst: true });
+      }
       if (panelRate) {
         for (const id in panelRate.gear) if (!gearGot[id]) consider(Math.max(0, (ONE - (gearHaz[id] || 0)) / panelRate.gear[id]), { gearBuy: id });
       }
@@ -15601,7 +15784,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const dailyEvent = items.stamp || items.seal || items.writ;
       if (dailyEvent) consider(nextDay - st.t, { day: true });
-      if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
+      if (phaseIdx < phases.length && !phaseWait) consider(phases[phaseIdx].at - st.t, { policy: true });
       if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
       if (quest) consider(quest.end - st.t, { quest: true });
       else if (questAuto) {
@@ -15624,6 +15807,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const t0 = st.t;
       st.t = t1;
       if (QC) st.rerollCredits = Math.max(0, st.rerollCredits + creditRate * dt);
+      for (const k in skillTaskRate) st.skillCredits[k] = (st.skillCredits[k] || 0) + skillTaskRate[k] * dt;
       for (const s of skills) {
         if (xpRate[s] > 0) {
           const x0 = st.skills[s].xp, x1 = Math.min(XP_CAP, x0 + xpRate[s] * dt);
@@ -15644,6 +15828,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (!donating && !goldPooled) st.gold += goldRate * dt;
       if (panelRate) for (const id in panelRate.gear) gearHaz[id] = (gearHaz[id] || 0) + panelRate.gear[id] * dt;
+      if (panelRate && panelRate.bank) st.barterCredits += panelRate.credits * dt;
       if (panelRate) {
         panelTot.panels += panelRate.panels * dt;
         panelTot.xp += (capped.has("barter") ? 0 : panelRate.xp) * dt;
@@ -15660,6 +15845,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         dirty = hard = true;
       }
       if (hit.panel) dirty = true;
+      if (hit.burst && panelBank) {
+        burstPanels(panelBank.v);
+        panelBank = null;
+      }
       if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) {
         gearGot[hit.gearBuy] = 1;
         p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
@@ -15855,7 +16044,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, bodyErr: 0, tailErr: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0 };
     const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
     const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
-    return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown: unknown2, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), ...panelTot.panels > 0 ? { barterPanels: panelTot } : {}, ...QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {} };
+    return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown: unknown2, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), credits: { shared: sharedBase !== null ? sharedPool() : null, skills: st.skillCredits }, ...panelTot.panels > 0 ? { barterPanels: panelTot } : {}, ...QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {} };
   }
 
   // src/core/sim/optimize.js
@@ -16660,6 +16849,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (recipeBook) ctx.recipeBook = recipeBook;
     if (cs && cs.weights && cs.slayData) ctx.taskQueue = { weights: cs.weights, slayData: cs.slayData || null, master: conn.state.player && conn.state.player.queueMaster || "tier1" };
     if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
+    const sk = skillEarned(cs);
+    if (sk) ctx.skillCredits = sk;
     const k = knowledge && knowledge.data ? knowledge.data() : null;
     ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };
     const sy = skillYieldRates(k && k.yields);
@@ -16698,7 +16889,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
     }).filter((x) => x[1] != null || x[2] != null);
     const stalls = Object.fromEntries(Object.entries(me.barterStalls || {}).map(([k, v]) => [k, sig2(v.items)]));
-    return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
+    return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, ctx.skillCredits || null, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
   }
   var bucket2 = (v) => v >= 1 ? Math.floor(Math.log2(v)) : null;
   function bankSig(ctx, p) {
@@ -19503,7 +19694,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const safe = noBurst && sustainable;
       const risk = !noBurst ? "burst" : !sustainable ? "damage" : !fed ? "food" : null;
       const attacksPerKill = isFinite(ttk) ? ttk / Math.max(0.5, pSwing.interval) : Infinity;
-      return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk, attacksPerKill, spiritChargesPerKill };
+      const mobAttacksPerKill = isFinite(ttk) ? ttk / Math.max(0.5, mSwing.interval) : Infinity;
+      return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk, attacksPerKill, mobAttacksPerKill, spiritChargesPerKill };
     }
     function fightOut(pc, mc, core, xpToggle, xpShare) {
       const sm = pc.sm, mob = mc.mob;
@@ -19546,6 +19738,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         hasAmmo: pc.hasAmmo,
         corrupt: pc.corrupt,
         attacksPerKill: core.attacksPerKill,
+        mobAttacksPerKill: core.mobAttacksPerKill,
         spiritChargesPerKill: core.spiritChargesPerKill,
         potions: pc.inEffect
       };
@@ -22608,7 +22801,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/potions.js
-  var POTION_ATTACK_NOTE = \\\`unknown: which attacks use a combat potion's charges (server-side; read as the player's own attacks, as the tooltip "attacks duration" says)\\\`;
+  var POTION_ATTACK_NOTE = "unknown: whether a monster's missed attack spends a defend potion charge (Steven: being attacked spends them; read as every attack) and that style potions count only your own attacks of their style (Steven; server-side)";
   var SPIRIT_POTION_NOTE = "unknown: exactly when a spirit potion charge fires (server-side; tooltip: below 10% Spirit in combat)";
   var POTION_EFFICIENCY_NOTE = "unmodelled: Potion Efficiency counted at the Alms level when the potion is used (the server applies it when one is drunk)";
   function potionEfficiency(alms) {
@@ -22725,7 +22918,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   var panelsPerHour = (rates, penny) => creditsPerHour(rates, penny) / BARTER.REROLL_COST;
   var UNIFORM_NOTE = "assumed (Steven, 7 Dec 2026): a Barter panel row's item is equally likely among all items of its type at the tiers its category offers, its side buy or sell with equal chance, its price modifier uniform in the range, rows independent (rolled by the server; one player's panels can't test it)";
-  var EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 \\\\xD7 its recipe materials' value (it fits Steven's 4 recorded equipment rows; the server sends it: check it on panels recorded with baseValue)";
+  var EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 \\\\xD7 its recipe materials' value (fits Steven's 4 recorded rows; his recorded copper axe row's baseValue is 75 = 0.75 \\\\xD7 20 copper bars \\\\xD7 5)";
   var EQUIP_VALUE_SHARE = 0.75;
   var RES_CATS = Object.freeze({ raw_fish: ["raw", "fish"], cooked_fish: ["processed", "cook"], raw_ore: ["raw", "mine"], bars: ["processed", "smith"], raw_forage: ["raw", "forage"], craft_mats: ["processed", "craft"], raw_essences: ["raw", "invoke"], imbued_mats: ["processed", "imbue"], raw_herbs: ["raw", "farm"] });
   var EQUIP_CATS = Object.freeze({ smith: "smith_equip", craft: "craft_equip", imbue: "imbue_equip" });
@@ -22768,10 +22961,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const c of POOLS) for (const e of catalog[c.id] || []) if (e.tier <= (access[c.id] || 0)) out[c.type].push({ ...e, category: c.id });
     return out;
   }
-  var PANEL_SAMPLES = 1e3;
+  var PANEL_SAMPLES = 4e3;
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
-  var GEAR_BUY_NOTE = "assumed: a gear piece that would sit on a Pareto front of your owned gear (gear.js) is worth its gold at a panel (bought when offered, worn at once); its time value is not priced";
+  var BANK_NOTE = "Barter reroll credits are banked while a panel rolled at the last level before the Barter goal is worth more than one rolled now (panel XP grows with the level; Steven: credits are limited), then rolled together once the banked panels' XP covers what Barter still needs (priced at that level, the state and prices of the time it is decided)";
+  var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
+  var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\\\xB1" + hw.toFixed(1) + " (95%)";
   function rng(seed) {
     let a = seed >>> 0;
@@ -22832,8 +23027,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           segs.push({ v: ip - pr * goldP, k: "want:" + e.id, row, id: e.id, side, price: pr });
           caps["want:" + e.id] = want;
         }
-        if (gear.has(e.id)) {
-          segs.push({ v: 1e12, k: "gear:" + e.id, row, id: e.id, side, price: pr });
+        const gw = gear instanceof Set ? gear.has(e.id) ? 1e12 : null : gear[e.id];
+        if (gw > 0) {
+          segs.push({ v: gw - pr * goldP, k: "gear:" + e.id, row, id: e.id, side, price: pr });
           caps["gear:" + e.id] = 1;
         }
         segs.push({ v: -pr * goldP, k: "fill:" + row, row, id: e.id, side, price: pr });
@@ -22846,7 +23042,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       });
       return { ...bestTrades(segs, caps, C2, B), segs };
     };
-    const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, xp2: 0 };
+    const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, worth: 0 };
     for (let n = 0; n < samples; n++) {
       const drawn = rows.slots.map((i) => {
         const list = offers[types[i]] || [];
@@ -22882,6 +23078,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       if (best.finish) acc.fin++;
+      acc.worth += Math.min(best.worth, 1e9);
       best.segs.forEach((sg, i) => {
         const q = best.take[i];
         if (!(q > 0)) return;
@@ -22897,7 +23094,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const N = samples, per = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v / N]));
     const pFinish = acc.fin / N;
-    return { pFinish, xp: pFinish * XP, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C2 };
+    return { pFinish, xp: pFinish * XP, worth: acc.worth / N, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C2 };
   }
   var notesCount = (own) => Object.keys(own || {}).filter((k) => k.startsWith("notes:") && own[k] >= 0.5).length;
   var Z95 = 1.959963984540054;
@@ -23410,7 +23607,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const uses = {}, xp = { ...t.xp };
     for (const q in set.opts) {
       const o = set.opts[q], d = potionDuration(o.potion, alms);
-      const per = q === "spirit" ? f.spiritChargesPerKill : f.attacksPerKill;
+      const per = q === "spirit" ? f.spiritChargesPerKill : q === "defensive" ? f.mobAttacksPerKill : f.attacksPerKill;
       const n = per > 0 && isFinite(per) && d > 0 ? per * f.killsPerHour / d : 0;
       if (!(n > 0)) return null;
       for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
@@ -25651,6 +25848,25 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return opts;
   }
 
+  // src/core/points.js
+  var LEVER_MIN = -5;
+  var LEVER_MAX = 5;
+  var leverCost = (p) => 25 * (Math.pow(2, Math.abs(p)) - 1);
+  var LUCKY_LUCK = R.LUCK_TASK_XP_MULT;
+
+  // src/core/sim/credits.js
+  var SKILL_CREDITS = Object.freeze({
+    STARTING_TOTAL: 200,
+    STARTING_INDIVIDUAL: 10,
+    PER_LEVEL_UP: 1,
+    PER_TASK: 1
+  });
+  function sharedCost(levers) {
+    let c = 0;
+    for (const k in levers || {}) c += leverCost(levers[k] || 0);
+    return c;
+  }
+
   // src/core/sim/gear.js
   var SLOTS2 = ["head", "cape", "neck", "ammo", "mainhand", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"];
   var FAMILY_OF_STR = { meleeStrength: "melee", rangeStrength: "range", magicStrength: "magic" };
@@ -26014,6 +26230,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map((ph) => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
     let rctx = mkCtx({ ...baseLevers });
     let phaseIdx = 0;
+    const sharedBase = Number.isFinite(ctx.leverBudget) ? ctx.leverBudget : null;
+    const levelSum = () => {
+      let n = 0;
+      for (const k in st.skills) n += st.skills[k].level;
+      return n;
+    };
+    const levelSum0 = levelSum();
+    const sharedPool = () => sharedBase + (levelSum() - levelSum0) * SKILL_CREDITS.PER_LEVEL_UP;
+    st.skillCredits = { ...ctx.skillCredits || {} };
+    let skillTaskRate = {}, phaseWait = false;
     const detours = (policy.detours || []).slice().sort((a, b) => a.at - b.at);
     let detourIdx = 0, farm = null, train = null;
     const QS = questStateOf(m, p);
@@ -26313,15 +26539,64 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return gearWant;
     }
+    let gearWorthKey = null, gearWorthVal = {};
+    function gearWorth(offers) {
+      const want = wearable(offers);
+      const fights = [];
+      for (const id in lastShares || {}) {
+        const t = active && active[id];
+        if (lastShares[id] > 0 && t && t.src && t.src.kind === "fight" && t.src.taskId) fights.push(id);
+      }
+      const key = gearWantKey + "|" + fights.sort().join(",");
+      if (key === gearWorthKey) return gearWorthVal;
+      gearWorthKey = key;
+      gearWorthVal = {};
+      if (!want.size || !fights.length || !lpEval) return gearWorthVal;
+      const base = lpFinishWith(null);
+      if (base == null) return gearWorthVal;
+      for (const g of want) {
+        const pG = gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player;
+        const pp = toPlayer(st, pG), tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx) : {};
+        const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId)) : {};
+        const repl = {};
+        for (const id of fights) {
+          const t = id.startsWith("fight:") ? ft[active[id].src.taskId] : tr[id];
+          if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
+        }
+        const f = lpFinishWith(repl);
+        if (f != null && f < base - 1e-9) gearWorthVal[g] = base - f;
+      }
+      return gearWorthVal;
+    }
     function panelsOf(t) {
       if (!t || !t.known || !t.src) return 0;
       const penny = (st.own[PENNY_KEY] || 0) >= 0.5, b = t.src.skill === "barter" && t.src.tasksPerHour > 0 ? t.src.tasksPerHour : 0;
       return panelsPerHour({ barterTasks: b, discoveryBarterTasks: t.src.discovery ? b : 0, slayTasks: t.src.slayTasksPerHour > 0 ? t.src.slayTasksPerHour : 0 }, penny);
     }
-    let panelNow = null;
-    function panelPer() {
+    let panelNow = null, panelSig = null, panelSigV = null;
+    st.barterCredits = Math.max(0, +(p0.barterRerollCredits || 0) || 0);
+    function burstPanels(v) {
+      const n = Math.floor(st.barterCredits / 10 + 1e-9);
+      if (!(n > 0)) return;
+      st.barterCredits -= n * 10;
+      const xp = n * v.xp, gold = n * v.gold;
+      const gained = gainLump("barter", xp);
+      if (barterGold) {
+        st.gold = Math.max(0, (st.gold || 0) + gold);
+        syncGold();
+      } else if (!donating) st.gold = Math.max(0, (st.gold || 0) + gold);
+      else if (gold > 0) gainLump("alms", gold * (1 + almsBonus));
+      if (panelNow) for (const pl in panelNow.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * panelNow.pools[pl]);
+      panelTot.panels += n;
+      panelTot.xp += gained;
+      panelTot.gold += gold;
+      push("barterPanels", { panels: n, xp: gained, gold });
+      dirty = hard = true;
+    }
+    function panelPer(Lat) {
       const sk = st.skills.barter;
       if (!panelCat || !sk || !panelOpen(sk.level)) return null;
+      const L = Lat || sk.level;
       const charm = (st.own[CHARM_KEY] || 0) >= 0.5;
       const P = lastLp && lastLp.prices, fin = lastLp && lastLp.finish > 0 ? lastLp.finish : 0;
       const craftNeed = {};
@@ -26344,10 +26619,25 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const goldP = !P ? 0 : P.pool && P.pool[GOLD_POOL] > 0 ? P.pool[GOLD_POOL] : donating ? Math.max(P.gold || 0, P.xp && P.xp.alms ? P.xp.alms * (1 + almsBonus) : 0) : 0;
       const notes = notesCount(st.own), talent = m.skilling.talents(p).barterPanelXp || 0;
-      const gear = gearOn ? wearable(offers.equipment) : /* @__PURE__ */ new Set();
+      const gear = gearOn ? gearWorth(offers.equipment) : {};
       const xpP = !capped.has("barter") && P && P.xp ? P.xp.barter || 0 : 0;
-      const opt = { L: sk.level, notes, xpN: notes + talent, offers, info: items2, gear, goldP, xpP, charm };
-      let v = panelOptimal(opt);
+      const opt = { L, notes, xpN: notes + talent, offers, info: items2, gear, goldP, xpP, charm };
+      const r6 = (x) => typeof x === "number" ? +x.toPrecision(6) : x;
+      const sig = JSON.stringify([
+        opt.L,
+        notes,
+        opt.xpN,
+        charm,
+        r6(goldP),
+        r6(xpP),
+        offers.resource.length,
+        offers.equipment.length,
+        Object.keys(items2).sort().map((id) => [id, Math.floor(items2[id].held), Math.floor(items2[id].need), r6(items2[id].price)]),
+        Object.keys(gear).sort().map((id) => [id, r6(gear[id])])
+      ]);
+      let v = panelSig === sig ? panelSigV : panelOptimal(opt);
+      panelSig = sig;
+      panelSigV = v;
       const goldHeld = barterGold ? st.stock[GOLD_POOL] || 0 : st.gold || 0;
       let earns = false;
       for (const id in tracks || {}) {
@@ -26362,15 +26652,40 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       info(NOTES2.panelSplit);
       info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
       if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
-      if (gear.size) info(GEAR_BUY_NOTE);
+      if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
       const pools = {};
       for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id];
       for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
       return { v, pools };
     }
+    let panelBank = null;
     function withPanels(tr) {
       panelNow = panelPer();
+      panelBank = null;
       if (!panelNow) return tr;
+      const sk = st.skills.barter, g = goals.barter;
+      if (g != null && !goalDone.has("barter") && st.xpTable) {
+        const Lb = Math.max(sk.level, levelFor(g, st.xpTable) - 1);
+        if (Lb > sk.level) {
+          const late = panelPer(Lb);
+          if (late && late.v.worth > panelNow.v.worth + 1e-12) {
+            panelBank = { v: late.v, Lb };
+            info(BANK_NOTE);
+          }
+        }
+      }
+      info(PAYOUT_LEVEL_NOTE);
+      if (!panelBank && st.barterCredits >= 10) burstPanels(panelNow.v);
+      if (panelBank) {
+        let out2 = null;
+        for (const id in tr) {
+          const t = tr[id], k = panelsOf(t);
+          if (!(k > 0) || !(panelBank.v.xp > 0)) continue;
+          const bank = k * panelBank.v.xp;
+          (out2 || (out2 = { ...tr }))[id] = { ...t, xp: { ...t.xp, barter: (t.xp && t.xp.barter || 0) + bank }, panels: k, panelBankXp: bank };
+        }
+        return out2 || tr;
+      }
       const { v, pools } = panelNow, gb = barterGold;
       let out = null;
       for (const id in tr) {
@@ -26401,6 +26716,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (shares2[id] > 0 && t && t.panels > 0) panels += shares2[id] * t.panels;
       }
       if (!(panels > 0)) return null;
+      if (panelBank) return { bank: true, panels, xp: 0, gold: 0, pools: {}, gear: {}, credits: panels * 10 };
       const { v } = panelNow, pools = {}, gear = {};
       for (const pl in panelNow.pools) pools[pl] = panels * panelNow.pools[pl];
       for (const id in v.gear) if (v.gear[id] > 0) gear[id] = panels * v.gear[id];
@@ -27457,6 +27773,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       goldRate = 0;
       matRate = {};
       matUse = {};
+      skillTaskRate = {};
       let usesRaw = false, usesBrew = false, failDefault = false;
       const recipes = ctx.measured && ctx.measured.recipes;
       const tripOf = {};
@@ -27481,11 +27798,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           matUse[pl] = (matUse[pl] || 0) + s * t.src.drain[pl];
         }
         for (const k in t.xp) if (st.skills[k]) xpRate[k] = (xpRate[k] || 0) + s * t.xp[k];
+        if (t.src) {
+          const pool = t.src.kind === "skill" && t.src.tasksPerHour > 0 ? t.src.skill : t.src.kind === "fight" && t.src.slayTasksPerHour > 0 ? "slay" : null;
+          if (pool) skillTaskRate[pool] = (skillTaskRate[pool] || 0) + s * (pool === "slay" ? t.src.slayTasksPerHour : t.src.tasksPerHour) * (SKILL_CREDITS.PER_TASK + (t.src.discovery && t.src.discovery.bonus || 0));
+        }
         if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
         goldRate += s * (t.gold || 0);
       }
       panelRate = null;
       panelRate = panelValue(shares, active);
+      if (panelBank) for (const id in shares) {
+        const t = active[id];
+        if (shares[id] > 0 && t && t.panelBankXp > 0 && xpRate.barter) xpRate.barter = Math.max(0, xpRate.barter - shares[id] * t.panelBankXp);
+      }
       donGold = !donating ? 0 : donateRate === null ? goldRate : donateRate;
       goldPooled = barterGold && (matUse[GOLD_POOL] > 0 || donating && donateRate !== null);
       if (goldPooled) matRate[GOLD_POOL] = (matRate[GOLD_POOL] || 0) + goldRate - donGold;
@@ -27677,6 +28002,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     function applyDue() {
       while (phaseIdx < phases.length && phases[phaseIdx].at <= st.t + EPS) {
+        if (sharedBase !== null && sharedCost({ ...baseLevers, ...phases[phaseIdx].levers }) > sharedPool() + 1e-9) {
+          if (!phaseWait) push("leversWait", { levers: phases[phaseIdx].levers, cost: sharedCost({ ...baseLevers, ...phases[phaseIdx].levers }), credits: sharedPool() });
+          phaseWait = true;
+          break;
+        }
+        phaseWait = false;
         rctx = phases[phaseIdx].ctx;
         push("levers", { levers: phases[phaseIdx].levers });
         phaseIdx++;
@@ -27870,7 +28201,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     function lpFinishLess(dx) {
-      const E = lpEval;
+      return lpFinishWith(null, dx);
+    }
+    function lpFinishWith(repl, dx = {}) {
+      const E0 = lpEval;
+      if (!E0) return null;
+      let E = E0;
+      if (repl) {
+        const cand = { ...E0.cand };
+        let n = 0;
+        for (const id in repl) if (cand[id]) {
+          cand[id] = repl[id];
+          n++;
+        }
+        if (!n) return null;
+        E = { ...E0, cand };
+      }
       const need = { xp: {}, luck: 0, gold: 0 };
       for (const s in goals) {
         const left = goals[s] - st.skills[s].xp - Math.min(dx[s] || 0, XP_CAP - st.skills[s].xp);
@@ -27884,7 +28230,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const savedCls = lastCls, savedBases = new Map(bases);
       let a;
       try {
-        a = E.aux ? queueSolve(E.cand, need, E.lr, E.aux, E.spec, E.mat) : allocate2(E.cand, need, void 0, E.lr && E.lr.rates, E.mat || void 0);
+        for (let k = 0; k < 4; k++) {
+          a = E.aux ? queueSolve(E.cand, need, E.lr, E.aux, E.spec, E.mat) : allocate2(E.cand, need, void 0, E.lr && E.lr.rates, E.mat || void 0);
+          if (!a || !a.infeasible || !a.infeasible.length || a.stockShort && a.stockShort.length) break;
+          for (const n of a.infeasible) {
+            if (n === "gold") need.gold = 0;
+            else if (n === "luck") need.luck = 0;
+            else {
+              delete need.xp[n];
+              if (need.log) {
+                need.log = { ...need.log };
+                delete need.log[n];
+              }
+            }
+          }
+        }
       } finally {
         lastCls = savedCls;
         bases.clear();
@@ -28220,6 +28580,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       for (const pl in matRate) if (matRate[pl] < -1e-9 * (matUse[pl] || 0) && st.stock[pl] > 0) consider(st.stock[pl] / -matRate[pl], { stock: pl });
+      if (panelRate && panelRate.bank && panelBank) {
+        const per = panelBank.v.xp / 10, rem = goals.barter - st.skills.barter.xp - st.barterCredits * per, gain = (xpRate.barter || 0) + panelRate.credits * per;
+        if (rem <= 0) consider(0, { burst: true });
+        else if (gain > 0) consider(rem / gain, { burst: true });
+      }
       if (panelRate) {
         for (const id in panelRate.gear) if (!gearGot[id]) consider(Math.max(0, (ONE - (gearHaz[id] || 0)) / panelRate.gear[id]), { gearBuy: id });
       }
@@ -28244,7 +28609,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const dailyEvent = items.stamp || items.seal || items.writ;
       if (dailyEvent) consider(nextDay - st.t, { day: true });
-      if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
+      if (phaseIdx < phases.length && !phaseWait) consider(phases[phaseIdx].at - st.t, { policy: true });
       if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
       if (quest) consider(quest.end - st.t, { quest: true });
       else if (questAuto) {
@@ -28267,6 +28632,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const t0 = st.t;
       st.t = t1;
       if (QC) st.rerollCredits = Math.max(0, st.rerollCredits + creditRate * dt);
+      for (const k in skillTaskRate) st.skillCredits[k] = (st.skillCredits[k] || 0) + skillTaskRate[k] * dt;
       for (const s of skills) {
         if (xpRate[s] > 0) {
           const x0 = st.skills[s].xp, x1 = Math.min(XP_CAP, x0 + xpRate[s] * dt);
@@ -28287,6 +28653,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (!donating && !goldPooled) st.gold += goldRate * dt;
       if (panelRate) for (const id in panelRate.gear) gearHaz[id] = (gearHaz[id] || 0) + panelRate.gear[id] * dt;
+      if (panelRate && panelRate.bank) st.barterCredits += panelRate.credits * dt;
       if (panelRate) {
         panelTot.panels += panelRate.panels * dt;
         panelTot.xp += (capped.has("barter") ? 0 : panelRate.xp) * dt;
@@ -28303,6 +28670,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         dirty = hard = true;
       }
       if (hit.panel) dirty = true;
+      if (hit.burst && panelBank) {
+        burstPanels(panelBank.v);
+        panelBank = null;
+      }
       if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) {
         gearGot[hit.gearBuy] = 1;
         p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
@@ -28498,14 +28869,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, bodyErr: 0, tailErr: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0 };
     const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
     const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
-    return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown: unknown2, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), ...panelTot.panels > 0 ? { barterPanels: panelTot } : {}, ...QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {} };
+    return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown: unknown2, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), credits: { shared: sharedBase !== null ? sharedPool() : null, skills: st.skillCredits }, ...panelTot.panels > 0 ? { barterPanels: panelTot } : {}, ...QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {} };
   }
-
-  // src/core/points.js
-  var LEVER_MIN = -5;
-  var LEVER_MAX = 5;
-  var leverCost = (p) => 25 * (Math.pow(2, Math.abs(p)) - 1);
-  var LUCKY_LUCK = R.LUCK_TASK_XP_MULT;
 
   // src/core/sim/optimize.js
   var SIM_LEVERS = Object.freeze(["luck"]);

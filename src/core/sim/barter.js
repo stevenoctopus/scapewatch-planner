@@ -119,7 +119,7 @@ export const panelsPerHour = (rates, penny) => creditsPerHour(rates, penny) / BA
 // independent. Category membership is read from items.json (type and skill) and the recipe book (an equipment
 // piece's crafting skill); gem-upgraded pieces are left out (Steven's recorded rows are all base pieces).
 export const UNIFORM_NOTE = "assumed (Steven, 7 Dec 2026): a Barter panel row's item is equally likely among all items of its type at the tiers its category offers, its side buy or sell with equal chance, its price modifier uniform in the range, rows independent (rolled by the server; one player's panels can't test it)";
-export const EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 × its recipe materials' value (it fits Steven's 4 recorded equipment rows; the server sends it: check it on panels recorded with baseValue)";
+export const EQUIP_VALUE_NOTE = "inferred: an equipment row's base value is 0.75 × its recipe materials' value (fits Steven's 4 recorded rows; his recorded copper axe row's baseValue is 75 = 0.75 × 20 copper bars × 5)";
 export const EQUIP_VALUE_SHARE = 0.75;
 const RES_CATS = Object.freeze({ raw_fish: ['raw', 'fish'], cooked_fish: ['processed', 'cook'], raw_ore: ['raw', 'mine'], bars: ['processed', 'smith'], raw_forage: ['raw', 'forage'], craft_mats: ['processed', 'craft'], raw_essences: ['raw', 'invoke'], imbued_mats: ['processed', 'imbue'], raw_herbs: ['raw', 'farm'] });
 const EQUIP_CATS = Object.freeze({ smith: 'smith_equip', craft: 'craft_equip', imbue: 'imbue_equip' });
@@ -240,8 +240,10 @@ export function panelTradeValue({ L, notes = 0, offers, spare = {}, want = {}, v
 // modifier uniform on the new side: midpoint rule, FLIP_POINTS points), then the realized price is traded. The
 // expectation over panels is a Monte Carlo average over PANEL_SAMPLES panels drawn as UNIFORM_NOTE says, from a fixed
 // seed (the same panels every call, so it is reproducible and smooth in its inputs); its 95% half-width is reported.
-export const PANEL_SAMPLES = 1000, FLIP_POINTS = 3, PANEL_SEED = 0x5eed;
-export const GEAR_BUY_NOTE = 'assumed: a gear piece that would sit on a Pareto front of your owned gear (gear.js) is worth its gold at a panel (bought when offered, worn at once); its time value is not priced';
+export const PANEL_SAMPLES = 4000, FLIP_POINTS = 3, PANEL_SEED = 0x5eed;
+export const BANK_NOTE = 'Barter reroll credits are banked while a panel rolled at the last level before the Barter goal is worth more than one rolled now (panel XP grows with the level; Steven: credits are limited), then rolled together once the banked panels\' XP covers what Barter still needs (priced at that level, the state and prices of the time it is decided)';
+export const PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
+export const GEAR_BUY_NOTE = 'a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound';
 export const PANEL_MC_NOTE = (n, hw) => 'estimated: Barter panel outcomes are a Monte Carlo average over ' + n + ' panels drawn by the equal-chance odds (fixed seed); panel XP per panel ±' + hw.toFixed(1) + ' (95%)';
 /** A seeded uniform generator on [0, 1) (mulberry32). */
 export function rng(seed) {
@@ -275,8 +277,8 @@ export function bestTrades(segs, caps, C, B) {
 }
 /**
  * The optimal panel's expectation. info: { itemId: { held, need, price } } (bank units, units the plan still needs,
- * hours per unit); gear: Set of pieces worth wearing (not held); goldP, xpP: hours per gold and per XP; notes: Trader's
- * Notes (margins), xpN: notes + the barterPanelXp talent (XP). Returns per panel { pFinish, xp, gold, sold, bought,
+ * hours per unit); gear: { piece: hours its wearing saves } (or a Set: worth any price) for pieces not held; goldP, xpP: hours per gold and per XP; notes: Trader's
+ * Notes (margins), xpN: notes + the barterPanelXp talent (XP). Returns per panel { pFinish, xp, worth (hours), gold, sold, bought,
  * gear: { id: chance bought }, xpHalfWidth, samples }.
  */
 export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gear = new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
@@ -294,7 +296,8 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
     } else {
       const want = Math.max(0, Math.floor(nd - h));
       if (want > 0 && ip > 0) { segs.push({ v: ip - pr * goldP, k: 'want:' + e.id, row, id: e.id, side, price: pr }); caps['want:' + e.id] = want; }
-      if (gear.has(e.id)) { segs.push({ v: 1e12, k: 'gear:' + e.id, row, id: e.id, side, price: pr }); caps['gear:' + e.id] = 1; }
+      const gw = gear instanceof Set ? (gear.has(e.id) ? 1e12 : null) : gear[e.id];
+      if (gw > 0) { segs.push({ v: gw - pr * goldP, k: 'gear:' + e.id, row, id: e.id, side, price: pr }); caps['gear:' + e.id] = 1; }
       segs.push({ v: -pr * goldP, k: 'fill:' + row, row, id: e.id, side, price: pr });
     }
   };
@@ -303,7 +306,7 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
     drawn.forEach((d, i) => { if (d) segsOf(i, d.e, d.side, d.price, segs, caps); });
     return { ...bestTrades(segs, caps, C, B), segs };
   };
-  const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, xp2: 0 };
+  const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, worth: 0 };
   for (let n = 0; n < samples; n++) {
     const drawn = rows.slots.map(i => {
       const list = offers[types[i]] || [];
@@ -327,6 +330,7 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
       if (pick >= 0) { const d = drawn[pick], side = d.side === 'buy' ? 'sell' : 'buy'; const alt = drawn.slice(); alt[pick] = { e: d.e, side, price: price(d.e, side, u) }; best = solve(alt); }
     }
     if (best.finish) acc.fin++;
+    acc.worth += Math.min(best.worth, 1e9); // (a gear piece worth any price counts as 1e9 hours)
     best.segs.forEach((sg, i) => {
       const q = best.take[i];
       if (!(q > 0)) return;
@@ -336,7 +340,7 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
   }
   const N = samples, per = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v / N]));
   const pFinish = acc.fin / N;
-  return { pFinish, xp: pFinish * XP, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C };
+  return { pFinish, xp: pFinish * XP, worth: acc.worth / N, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C };
 }
 
 /** panelTradeValue selling only (no wants, no charm). */

@@ -434,7 +434,10 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const risk = !noBurst ? 'burst' : !sustainable ? 'damage' : !fed ? 'food' : null;
     // your attacks per kill (a combat potion's charges are attacks: rules.js COMBAT_POTION_BOOSTS)
     const attacksPerKill = isFinite(ttk) ? ttk / Math.max(0.5, pSwing.interval) : Infinity;
-    return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk, attacksPerKill, spiritChargesPerKill };
+    // the monster's attacks on you per kill, hits and misses (a defend potion's charges: Steven, 7 Dec 2026, "being
+    // attacked uses defend potion charges"; DEFEND_DRAIN_NOTE)
+    const mobAttacksPerKill = isFinite(ttk) ? ttk / Math.max(0.5, mSwing.interval) : Infinity;
+    return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk, attacksPerKill, mobAttacksPerKill, spiritChargesPerKill };
   }
 
   // The fight's result with XP toggle `xpToggle`; xpShare is the collector share as the XP bonus counts it
@@ -457,7 +460,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       killsPerHour: core.killsPerHour,
       xpPerKill, dmgPerKill: core.dmgPerKill, foodPerKill: core.foodPerKill, totalFood: pc.totalFood, totalHeal: pc.totalHeal, maxKills: core.maxKills,
       safe: core.safe, fed: core.fed, risk: core.risk, hasAmmo: pc.hasAmmo, corrupt: pc.corrupt,
-      attacksPerKill: core.attacksPerKill, spiritChargesPerKill: core.spiritChargesPerKill, potions: pc.inEffect,
+      attacksPerKill: core.attacksPerKill, mobAttacksPerKill: core.mobAttacksPerKill, spiritChargesPerKill: core.spiritChargesPerKill, potions: pc.inEffect,
     };
   }
   const usesPotions = p => !(p.combatPotionUse && p.combatPotionUse.combat === false);

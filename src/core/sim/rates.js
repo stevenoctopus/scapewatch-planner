@@ -635,8 +635,8 @@ export function fightMaterialSources(m, id) {
 // get potion variants 'combat:<fam>:<toggle>:pot:<sig>': the best safe fight of the family with those potions in
 // effect (combat.js opts.potions; it may be another monster than the plain track's, as a defensive potion can make one
 // safe), drawing on the potions' pools at
-//  - a combat potion (the family's style queue, or defensive): your attacks per hour (attacksPerKill × kills per
-//    hour) ÷ potionDuration(id, Alms) potions per hour (POTION_ATTACK_NOTE);
+//  - the family's style potion: your attacks per hour (attacksPerKill × kills per hour) ÷ potionDuration(id, Alms)
+//    potions per hour; a defend potion: the monster's attacks on you (mobAttacksPerKill) instead (POTION_ATTACK_NOTE);
 //  - a spirit potion: spiritChargesPerKill × kills per hour ÷ potionDuration(id, Alms).
 // A potion is either banked (its pool, potionPoolOf) or finished as it goes (instant: Steven) from its recipe's
 // ingredients' pools (FINISHING_RECIPES: (Unf) potion + raw + processed item), paying the finish's XP. The split's LP
@@ -701,12 +701,12 @@ function potionSets(fam, choices) {
  * A fight track with potions: fightTrackOf's, plus the potions' draw on their pools and their finishes' XP per hour;
  * null when one of the potions is never used (Spirit doesn't run short: the set without it is the same fight).
  */
-function potionFightTrack(f, taskId, c, m, set, alms) {
+export function potionFightTrack(f, taskId, c, m, set, alms) {
   const t = fightTrackOf(f, taskId, c, m);
   const uses = {}, xp = { ...t.xp };
   for (const q in set.opts) {
     const o = set.opts[q], d = potionDuration(o.potion, alms);
-    const per = q === 'spirit' ? f.spiritChargesPerKill : f.attacksPerKill;
+    const per = q === 'spirit' ? f.spiritChargesPerKill : q === 'defensive' ? f.mobAttacksPerKill : f.attacksPerKill;
     const n = per > 0 && isFinite(per) && d > 0 ? per * f.killsPerHour / d : 0;
     if (!(n > 0)) return null;
     for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
