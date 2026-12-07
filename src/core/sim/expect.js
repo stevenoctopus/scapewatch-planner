@@ -273,8 +273,6 @@ export class ArrivalPaths {
     if (i === undefined) { i = this.cur.length; this.index.set(key, i); this.cur.push(0); this.mark.push(0); this.once.push(0); this.chainOf.push(-1); }
     return i;
   }
-  /** The key of source i. */
-  keyOf(i) { for (const [k, v] of this.index) if (v === i) return k; return undefined; }
   /** A staged family over the stage keys, in order. Returns its id. Register it before its stages are rolled. */
   chain(keys) {
     const src = keys.map(k => this.source(k)), id = this.chains.length, pi = new Array(keys.length + 1).fill(0);

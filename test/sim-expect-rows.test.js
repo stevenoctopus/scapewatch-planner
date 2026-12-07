@@ -165,7 +165,7 @@ test('the expected finish of the plan held fixed: E[the last arrival] on the pla
   assert.equal(e.rowHours, T);
   assert.ok(rel(e.certainHours, tDet) < 1e-12);
   assert.ok(rel(e.pAllByEnd, ps.reduce((a, q) => a * (1 - Math.exp(-q * E3)), 1)) < 1e-9);
-  assert.deepEqual([e.entries, e.left, e.goalsOpen, e.neverProbability], [3, 0, 0, 0]);
+  assert.deepEqual([e.entries, e.left, e.goalsOpen], [3, 0, 0]);
   // the plan held fixed is slower than the row time here: it waits on the slowest rare at the plan's average rate
   assert.ok(e.hours > T);
   // only unpriced log sections stand in the way: the partial finish has its expected value, the finish has none

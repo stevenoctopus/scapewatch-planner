@@ -338,6 +338,6 @@ test('the expected finish of that plan held fixed: E[max(goal, the pet\'s arriva
   assert.ok(e.lo <= want && want <= e.hi);
   assert.ok(rel(e.pAllByEnd, 1 - Math.exp(-need / PET)) < 1e-9);
   assert.equal(r.expectedPartialFinishHours, e.hours);
-  // Brew's pet can still be missing at the 500M cap, where Brew XP rolls nothing more: e^{−(500M − X(5)) / 10M}
-  assert.ok(rel(e.neverProbability, Math.exp(-(5e8 - X(5)) / PET)) < 1e-6, String(e.neverProbability));
+  // Ruling AT: XP past the 500M cap still rolls, so no entry can be missed for good and no such chance is reported
+  assert.ok(!('neverProbability' in e));
 });

@@ -5,8 +5,9 @@
 // Each step: rates for every track (rates.js, only when something changed), the time split that minimises the latest
 // finish (allocate.js, warm-started), drop rates under that split (drops.js), then advance to the earliest event:
 //  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills), its goal
-//    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, but its lucky tasks
-//    still pay Luck XP; a goal above 500M is a blocking error);
+//    or the 500M hard cap (there the skill's XP total stops and feeds no goal; its lucky tasks still pay Luck XP,
+//    and the XP of each action still rolls its pets and lucky tools, Ruling AT: the owner, 7 Dec 2026, "you always
+//    gain xp", the cap stops the total only; a goal above 500M is a blocking error);
 //  - a chance entry's ownership event, at its expected arrival (Ruling AR, Task AR; "Chance entries" below): Λ = 1
 //    for an entry alone on its exposure (for a key the Thank You claims roll, with their jumps: crossAt); for the
 //    k-th likeliest of a family rolled in parallel, the family's k-th expected order statistic; for a missing-only
@@ -64,8 +65,10 @@
 //    does depends on it (below).
 //  - An XP family next to its skill's XP goal G: one requirement, E[max(G, last arrival)] = G + ∫_G^∞ (1 − Π (1 −
 //    e^{−p_i x})) dx XP, which replaces the goal (goals[s]; trueGoals keeps the goal as asked; the goal's timeline
-//    entry says withEntries). Not folded: 'xp:any' (its exposure is the XP of every skill, no one row), a skill with
-//    no goal or at the cap, and a value past the 500M cap (the family keeps its own row).
+//    entry says withEntries). A value past the 500M cap cannot be a goal on the XP total: the goal stays as asked
+//    and the family's own row asks the same exposure, p_last × E[max(G, last arrival)], its last member's event
+//    standing for "both are done" (Ruling AT: the rolls go on past the cap, so the row can be met). Not folded:
+//    'xp:any' (its exposure is the XP of every skill, no one row) and a skill with no goal or with its goal met.
 // What an ownership event does, at that expected time: the entry counts in the log (the collector share logCount /
 // logTotal moves every rate that reads it, and 10 × Luck level Luck XP lands); an unlock's effect is on (a pet, a
 // tool, a telescope: the rates read st.own); a staged family's next stage opens (dropRates rolls the lowest stage not
@@ -360,6 +363,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           const R = expectedMaxWithGoal(ps, G);
           if (!(R.err <= 1e-9 * R.value)) info('bound: the expected XP of ' + s + ' with its entries is known to ' + (R.err / R.value).toExponential(1) + ' relative only');
           if (x0 + R.value <= XP_CAP) { goals[s] = x0 + R.value; fam.fold = true; }
+          // past the cap the XP total cannot carry it, but the XP of each action still rolls (Ruling AT): the
+          // family's own row asks the same exposure, its last arrival's event standing for "both are done"
+          else thr.set(fam.last, ps[ps.length - 1] * R.value);
         }
       }
     }
@@ -380,10 +386,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // same chance). certain: when each XP goal as asked was met, and tCertain: when the last entry certain at once was
   // owned.
   const rec = !median && gate.length && opts.expected !== false ? new ArrivalPaths() : null;
-  const recX = {}, recStart = {}, recSkip = new Set(), recSib = new Map(), recChains = [], recGroups = new Map(), recLumps = [], certain = {}, recInstant = new Set();
+  const recX = {}, recSkip = new Set(), recSib = new Map(), recChains = [], recGroups = new Map(), recLumps = [], certain = {}, recInstant = new Set();
   let recAny = -1, tCertain = 0;
   if (rec) {
-    for (const s of skills) { recX[s] = rec.source('xp:' + s); recStart[s] = st.skills[s].xp; if (trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = 0; }
+    for (const s of skills) { recX[s] = rec.source('xp:' + s); if (trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = 0; }
     recAny = rec.source('xp:any');
     const x = xpChanceKeys(m, skills);
     for (const s in x.bySkill) for (const e of x.bySkill[s]) recSkip.add(e.key);
@@ -455,15 +461,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // the lumps of an advance are rolled after its track drops (simulate's advance), so the drops don't see them as owned
   let pendRoll = null;
-  // an XP lump: XP up to the cap, rolled. Returns the XP gained.
+  // an XP lump: the XP total gains up to the cap, and the whole lump rolls (Ruling AT). Returns the XP the total gained.
   // (once: a lump that would not come again were the plan run again: expect.js ArrivalPaths, the expected finish)
   function gainLump(s, x, once = false) {
     if (!(x > 0) || !st.skills[s]) return 0;
-    const g = Math.min(x, XP_CAP - st.skills[s].xp);
-    if (!(g > 0)) return 0;
-    st.skills[s].xp += g;
-    if (rec) { recLumps.push(s, g, once); if (certain[s] === undefined && trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = st.t; }
-    if (pendRoll) pendRoll[s] = (pendRoll[s] || 0) + g; else roll(s, g);
+    // the XP total stops at the cap; the whole lump rolls (Ruling AT)
+    const g = Math.max(0, Math.min(x, XP_CAP - st.skills[s].xp));
+    if (g > 0) st.skills[s].xp += g;
+    if (rec) { recLumps.push(s, x, once); if (certain[s] === undefined && trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = st.t; }
+    if (pendRoll) pendRoll[s] = (pendRoll[s] || 0) + x; else roll(s, x);
     return g;
   }
   function logEntry(kind, key) {
@@ -552,7 +558,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the gated entries the last split had as requirements (logNeeds; a group's items all count)
   const EMPTY = new Set();
   let splitKeys = EMPTY;
-  let xpRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
+  // xpRate: XP per hour toward each skill's total (none at the cap); rollRate: the XP per hour its actions pay, which
+  // is what rolls (Ruling AT: the same number under the cap, and it goes on past it)
+  let xpRate = {}, rollRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
   // material units per hour under the split, net (made − used) and used, by pool (Task 7i)
   let matRate = {}, matUse = {};
   // the pools any split of the run drew on (a real-input track with time): the result's poolsUsed (simApp's restart
@@ -571,7 +579,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return out;
   }
 
-  // tracks as the capped skills leave them: no XP in a capped skill, its lucky tasks still pay Luck XP
+  // tracks as the capped skills leave them: no XP toward a capped skill's total, its lucky tasks still pay Luck XP.
+  // The XP its actions pay still rolls (Ruling AT): rollXp / rollLuck keep it for dropRates.
   const capMemo = new WeakMap();
   function applyCaps(raw) {
     if (!capped.size) return raw;
@@ -583,7 +592,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (e && e.sig === sig) { out[id] = e.t; continue; }
       const xp = {};
       for (const k in t.xp) if (!capped.has(k)) xp[k] = t.xp[k];
-      const d = { ...t, xp, luckXp: capped.has('luck') ? 0 : t.luckXp };
+      const d = { ...t, xp, luckXp: capped.has('luck') ? 0 : t.luckXp, rollXp: t.xp, rollLuck: t.luckXp };
       capMemo.set(t, { sig, t: d });
       out[id] = d;
     }
@@ -660,7 +669,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function logNeeds(act, left) {
     if (!left.length) return null;
     const want = new Set(left), need = {}, rates = {}, covered = new Set();
-    const opt = { almsPerGold: donating && !capped.has('alms') ? 1 + almsBonus : 0 };
+    const opt = { almsPerGold: donating ? 1 + almsBonus : 0 };
     let any = false;
     for (const id of Object.keys(act).sort()) {
       if (!act[id].known) continue;
@@ -1301,7 +1310,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
     if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
     // donated gold is Alms XP, and rolls as any (Ruling X)
-    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: almsXpRate > 0 ? 1 + almsBonus : 0, chests: chestRate });
+    // (the gold still rolls with Alms at the cap, Ruling AT; rollRate: the XP per hour the actions pay, by skill)
+    rollRate = {};
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: donating && goldRate > 0 ? 1 + almsBonus : 0, chests: chestRate, xp: rollRate });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);
@@ -1391,9 +1402,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return id ? { id } : null;
   }
   // Alms XP per gold earned at this state (dropRates' almsPerGold): donated gold, while Alms is under the cap
-  const almsPerGold = () => (donating && !capped.has('alms') ? 1 + xpBonusAt(st, p, m, 'alms') : 0);
-  // the Alms XP of one Thank You claim at this state (0 when Alms can't move), and whether the claims roll key k
-  const claimNow = () => (st.skills.alms && !capped.has('alms') ? claimXp(donating ? xpBonusAt(st, p, m, 'alms') : 0) : 0);
+  // (at the cap too: the XP still rolls, Ruling AT)
+  const almsPerGold = () => (donating ? 1 + xpBonusAt(st, p, m, 'alms') : 0);
+  // the Alms XP of one Thank You claim at this state (0 with no Alms skill), and whether the claims roll key k
+  const claimNow = () => (st.skills.alms ? claimXp(donating ? xpBonusAt(st, p, m, 'alms') : 0) : 0);
   const claimRolled = k => almsDiv.has(k) && claimNow() > 0;
   // XP per hour in `skill` that track t gives (Alms: its gold, donated)
   const skillRate = (t, skill) => (skill === 'luck' ? (hasLuck ? t.luckXp : 0) : skill === 'alms' ? t.gold : t.xp && t.xp[skill]) || 0;
@@ -1593,9 +1605,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const consider = (d, h) => { if (d < dt) { dt = Math.max(0, d); hit = h; } };
     const nextT = {}; // each moving skill's next XP threshold
     // Alms XP per Thank You claim in this stretch (no claim in it moves an Alms level, so the bonus is the stretch's)
-    const almsMoves = !!st.skills.alms && !capped.has('alms');
+    // (almsMoves: the Alms total can still move; at the cap the claims' XP still rolls, Ruling AT)
+    const almsMoves = !!st.skills.alms && !capped.has('alms'), almsRolls = !!st.skills.alms;
     const bNow = almsDonating() ? xpBonusAt(st, p, m, 'alms') : 0;
-    const perClaim = !eachClaim && almsMoves ? claimXp(bNow) : 0;
+    const perClaim = !eachClaim && almsRolls ? claimXp(bNow) : 0;
     let claimsOnly = null; // Alms moved by claims alone: an event only if something else moves or Alms is all that's left
     for (const s of skills) {
       const r = xpRate[s] > 0 ? xpRate[s] : 0, L = s === 'alms' ? perClaim : 0;
@@ -1650,7 +1663,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // (then it is all that still moves; with another goal stuck the finish is null)
     const almsAlone = goals.alms != null && almsMoves && Object.keys(goals).every(s => s === 'alms' ? !goalDone.has(s) : goalDone.has(s));
     // a farm waiting on the claims (a key only they roll): they are what moves
-    const waiting = !!farm && almsMoves && almsDiv.has(farm.target);
+    const waiting = !!farm && almsRolls && almsDiv.has(farm.target);
     if (claimsOnly && (dt < Infinity || almsAlone || waiting)) consider(claimsOnly.d, claimsOnly.h);
     if (claimKey && (dt < Infinity || almsAlone || waiting)) consider(claimKey.d, claimKey.h);
     // the reference: every claim its own event
@@ -1669,13 +1682,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (rec) recFlush();
     const t0 = st.t;
     st.t = t1;
-    for (const s of skills) if (xpRate[s] > 0) {
-      const x0 = st.skills[s].xp, x1 = Math.min(XP_CAP, x0 + xpRate[s] * dt);
-      st.skills[s].xp = x1;
-      if (rec) {
-        rec.add(recX[s], x1 - x0); rec.add(recAny, x1 - x0);
-        if (certain[s] === undefined && trueGoals[s] != null && x1 >= trueGoals[s] * (1 - 1e-12)) certain[s] = Math.min(t1, t0 + Math.max(0, trueGoals[s] - x0) / xpRate[s]);
+    for (const s of skills) {
+      if (xpRate[s] > 0) {
+        const x0 = st.skills[s].xp, x1 = Math.min(XP_CAP, x0 + xpRate[s] * dt);
+        st.skills[s].xp = x1;
+        if (rec && certain[s] === undefined && trueGoals[s] != null && x1 >= trueGoals[s] * (1 - 1e-12)) certain[s] = Math.min(t1, t0 + Math.max(0, trueGoals[s] - x0) / xpRate[s]);
       }
+      // the exposure of the XP-rolled entries is the XP the actions pay, at the cap too (Ruling AT)
+      if (rec && rollRate[s] > 0) { rec.add(recX[s], rollRate[s] * dt); rec.add(recAny, rollRate[s] * dt); }
     }
     // the claims due by t1 (their Alms XP is in the hit when they cross a threshold); their rolls wait for the drops
     pendRoll = {};
@@ -1790,18 +1804,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let tDet = Math.min(T, tCertain);
     for (const s in trueGoals) if (certain[s] !== undefined) tDet = Math.max(tDet, Math.min(T, certain[s]));
     const e = rec.expected({ sets, singles, groups: [...hits].map(([gk, n]) => [recGroups.get(gk).src, n]), chains, T, tDet });
-    // the chance that some XP-rolled entry has still not dropped when its skill is at the 500M cap, where its XP
-    // rolls nothing more (all skills at it, for the all-skills entries): whatever the plan, that entry is never had
-    let logAll = 0;
-    const room = s => Math.max(0, XP_CAP - recStart[s]);
-    const roomAny = skills.reduce((a, s) => a + room(s), 0);
-    for (const k of gate) {
-      const x = xdiv.get(k);
-      if (x) logAll += Math.log1p(-Math.exp(-(x[0] === recAny ? roomAny : room(rec.keyOf(x[0]).slice(3))) / x[1]));
-    }
     const goalsOpen = Object.keys(trueGoals).filter(s => certain[s] === undefined).length;
-    expected = { rowHours: T, hours: e.hours, lo: e.lo, hi: e.hi, err: e.err, body: e.body, tail: e.tail, pAllByEnd: e.pAllByEnd, certainHours: tDet, entries, left, goalsOpen, neverProbability: Math.max(0, -Math.expm1(logAll)) };
-  } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0, neverProbability: 0 };
+    expected = { rowHours: T, hours: e.hours, lo: e.lo, hi: e.hi, err: e.err, body: e.body, tail: e.tail, pAllByEnd: e.pAllByEnd, certainHours: tDet, entries, left, goalsOpen };
+  } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0 };
   const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
   const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
   return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort() };

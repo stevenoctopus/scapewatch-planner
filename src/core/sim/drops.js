@@ -38,8 +38,10 @@
 // Every XP gain rolls (Ruling X, narrowing ruling K to lamps and quest rewards, which the simulator doesn't model):
 // training actions here; the Alms XP of donated gold here through opts.almsPerGold; XP lumps (Thank You Alms XP,
 // log-entry Luck XP, the lucky stamp) in simulate.js.
-// Past the 500M XP cap a skill gains nothing, so its XP rolls nothing, but its lucky tasks still pay Luck XP
-// (ruling L). Log sections the model can't price are listed by unpricedLogSections (ruling J).
+// At the 500M XP cap a skill's XP total stops (ruling L; its lucky tasks still pay Luck XP), but each action still
+// pays its XP as far as the rolls go: pets and lucky tools keep rolling on it (Ruling AT, the owner, 7 Dec 2026:
+// "you always gain xp"; XP_HARD_CAP is a cap on the total only). Log sections the model can't price are listed by
+// unpricedLogSections (ruling J).
 
 import { FORTRESS, rareChance } from '../fortress.js';
 import { raidRareChance } from '../raids.js';
@@ -318,7 +320,9 @@ export function fortressUnreached(m, st, t) {
  * dropRates(st, p, m, shares, tracks, opts) -> [{ key, perHour, log }, plus { key: 'group:<id>', group: true, keys,
  * perHour, log } for missing-only groups and { key, perHour: Infinity, instant: true, log } for entries certain at once]
  * Expected drops per hour of everything not yet owned (own < 0.5) under the time split `shares`. `log` marks a
- * collection-log entry. Only skills in st.skills and under the 500M cap count, as in simulate. opts.notes: an array
+ * collection-log entry. Only skills in st.skills count, as in simulate; a skill at the 500M cap still rolls (Ruling
+ * AT): a track whose XP simulate has taken out of the totals carries it as rollXp / rollLuck. opts.xp: an object that
+ * receives the XP per hour that rolls, by skill (simulate's exposure of the XP-rolled entries). opts.notes: an array
  * that collects what the model can't price (deduplicated). opts.almsPerGold: Alms XP per gold earned when the gold is
  * donated (0 or absent: kept, no Alms XP). opts.chests: { [tier]: treasure chests opened per hour } (the queue's at
  * the split, simulate.js), whose Discover XP and loot count too.
@@ -336,18 +340,19 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     if (g) g.perHour += v; else groups.set(id, { key: 'group:' + id, group: true, keys, perHour: v, log: true });
   };
 
-  // XP per hour by skill under this split (Luck from lucky tasks included), skills under the cap only.
+  // XP per hour by skill under this split (Luck from lucky tasks included): what the actions pay, at the cap too.
   // The gold the tracks earn is Alms XP at opts.almsPerGold per gold when it is donated (simulate.js: 1 + the Alms XP
   // bonus), and rolls as any Alms XP (Ruling X).
-  const live = k => st.skills[k] && st.skills[k].xp < XP_CAP;
+  const live = k => !!st.skills[k];
   const apg = opts.almsPerGold > 0 ? opts.almsPerGold : 0;
-  const xp = {};
+  const xp = opts.xp || {};
   let total = 0;
   for (const id in shares) {
     const s = shares[id], t = tracks[id];
     if (!(s > 0) || !t || !t.known) continue;
-    for (const k in t.xp) { const v = s * t.xp[k]; if (v > 0 && live(k)) { xp[k] = (xp[k] || 0) + v; total += v; } }
-    if (t.luckXp > 0 && live('luck')) { xp.luck = (xp.luck || 0) + s * t.luckXp; total += s * t.luckXp; }
+    const tx = t.rollXp || t.xp, tl = t.rollLuck != null ? t.rollLuck : t.luckXp;
+    for (const k in tx) { const v = s * tx[k]; if (v > 0 && live(k)) { xp[k] = (xp[k] || 0) + v; total += v; } }
+    if (tl > 0 && live('luck')) { xp.luck = (xp.luck || 0) + s * tl; total += s * tl; }
     if (apg && t.gold > 0 && live('alms')) { const v = s * t.gold * apg; xp.alms = (xp.alms || 0) + v; total += v; }
   }
 

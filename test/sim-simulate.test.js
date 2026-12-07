@@ -198,7 +198,7 @@ test('dropRates: monster rares per kill, dungeon rares per run, Fortress rares u
   assert.ok(notes.includes(UNPRICED.fortress), JSON.stringify(notes));
 });
 
-test('dropRates counts XP only in skills on the account and under the 500M cap', () => {
+test('dropRates counts XP only in skills on the account; a skill at the 500M cap still rolls (Ruling AT)', () => {
   const p = player({ brew: { xp: 500e6 }, fish: { xp: X(40) }, luck: { xp: X(10) } });
   const st = initState(p, m);
   const tracks = {
@@ -206,11 +206,12 @@ test('dropRates counts XP only in skills on the account and under the 500M cap',
     b: { known: true, xp: { fish: 3000, cook: 500 }, luckXp: 60, src: { kind: 'skill', skill: 'fish' } },
   };
   const d = Object.fromEntries(dropRates(st, p, m, { a: 0.5, b: 0.5 }, tracks).map(x => [x.key, x.perHour]));
-  // brew is capped: no brew XP, but its lucky tasks still pay Luck XP; cook is not on the account
-  assert.equal(d['pet:brew'], undefined);
+  // brew is at the cap: its XP total stands still, but each action's XP still rolls its pets and the all-skills
+  // ones (Ruling AT, the owner: "you always gain xp"); cook is not on the account
+  assert.ok(rel(d['pet:brew'], 500 / 1e7) < 1e-12);
   assert.equal(d['pet:cook'], undefined);
   assert.ok(rel(d['pet:luck'], 40 / 1e7) < 1e-12);
-  assert.ok(rel(d['pet:allSkills'], (1500 + 40) / 1e8) < 1e-12);
+  assert.ok(rel(d['pet:allSkills'], (500 + 1500 + 40) / 1e8) < 1e-12);
 });
 
 test('smoke: the fixture account simulates fast', () => {
@@ -290,12 +291,15 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
   assert.ok(r.partialFinishHours > plain.finishHours);
   assert.ok(r.partialFinishHours >= Math.max(...owns));
   // Task AR: the all-skills pets roll in parallel on all XP; both are expected after 100M + 500M − 1/(1/100M + 1/500M)
-  // = 516.7M XP, more than the one skill here can give under its 500M cap. So the shiny one is unreachable (the
-  // median rule had it at ln 2 × 500M = 347M), named and excluded; the rest is done when Brew hits the cap trying.
+  // = 516.7M XP, more than the one skill here has room for under its 500M cap. Ruling AT: XP past the cap still
+  // rolls, so the shiny one comes after the cap, at 516.7M XP of actions (before the ruling it was unreachable, named
+  // and excluded), and that is the partial finish.
   const noShiny = 'log shiny:allSkills: no known track drops it';
-  assert.ok(r.excluded.includes(noShiny), JSON.stringify(r.excluded));
-  assert.ok(!r.timeline.some(e => e.kind === 'own' && e.detail.key === 'shiny:allSkills'));
-  assert.equal(r.partialFinishHours, r.timeline.find(e => e.kind === 'cap' && e.detail.skill === 'brew').t);
+  assert.ok(!r.excluded.includes(noShiny), JSON.stringify(r.excluded));
+  const tCapBrew = r.timeline.find(e => e.kind === 'cap' && e.detail.skill === 'brew').t;
+  const tShiny = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'shiny:allSkills').t;
+  assert.ok(tShiny > tCapBrew);
+  assert.equal(r.partialFinishHours, tShiny);
   // (Task 7f: the chest section is priced, no longer among them)
   // (Task 7g: almanacs, relics and telescopes are priced, no longer unpriced sections)
   for (const k of ['fortress', 'chaos', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
@@ -336,7 +340,7 @@ test('ruling L: 500M cap per skill', () => {
   assert.equal(r.partialFinishHours, null);
   assert.ok(r.blocking.includes('error: goal above the 500M cap for brew'), JSON.stringify(r.blocking));
 
-  // near the cap: a cap event when it is reached, then the skill rolls nothing
+  // near the cap: a cap event when it is reached; the XP total stops there
   const near = player({ brew: { xp: 500e6 - 1e5 }, luck: { xp: X(99) + 1 } });
   const t = trackRates(initState(near, m), near, m, ctx0)['skill:brew:t10:scrap'];
   const tCap = 1e5 / t.xp.brew;
@@ -345,12 +349,61 @@ test('ruling L: 500M cap per skill', () => {
   assert.deepEqual(cap.detail, { skill: 'brew' });
   assert.ok(rel(cap.t, tCap) < 1e-9 && rel(r1.finishHours, tCap) < 1e-9, cap.t + ' vs ' + tCap);
   assert.ok(!r1.unknown.some(u => u.includes('capped skill')), JSON.stringify(r1.unknown));
-  // farming the brew pet: Λ grows until the cap, then no track drops it any more
+  // farming the brew pet (Ruling AT): past the cap each action's XP still rolls it, so the farm goes on through the
+  // cap and ends when the first of the pet (÷ 10M) and its shiny (÷ 50M) is expected, after 8.33M XP of actions at
+  // the track's rate (the level stands still at 120 from the start: one rate)
   const r2 = simulate(m, near, { detours: [{ id: 'd', kind: 'farm', target: 'pet:brew', at: 0 }], levers: [] }, { ...ctx0, goals: { luck: X(99) + 1 + 1e6 } });
-  assert.ok(r2.blocking.includes('farm pet:brew: no known track drops it any more'), JSON.stringify(r2.blocking));
+  assert.ok(!r2.blocking.some(b => /no known track drops it/.test(b)), JSON.stringify(r2.blocking));
+  const cap2 = r2.timeline.find(e => e.kind === 'cap' && e.detail.skill === 'brew');
+  assert.ok(rel(cap2.t, tCap) < 1e-9, cap2.t + ' vs ' + tCap);
+  const own2 = r2.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:brew');
+  const first = 1 / (1 / 1e7 + 1 / 5e7);
+  assert.ok(own2 && rel(own2.t, first / t.xp.brew) < 1e-9, (own2 && own2.t) + ' vs ' + first / t.xp.brew);
   const end = r2.timeline.find(e => e.kind === 'detour' && e.detail.end);
-  assert.ok(rel(end.t, tCap) < 1e-9, end.t + ' vs ' + tCap);
-  assert.ok(!r2.timeline.some(e => e.kind === 'own' && e.detail.key === 'pet:brew'));
+  assert.equal(end.t, own2.t);
+});
+
+test('Ruling AT: a skill at the 500M cap still rolls its pet, from track XP and from XP lumps', () => {
+  // Brew at the cap, its pet missing (the shiny owned), the log required: the pet is expected after 10M XP of Brew
+  // actions at the track's rate. Before the ruling XP past the cap rolled nothing and the entry blocked.
+  const o = { normal: 1, shiny: 1 };
+  const pets = { brew: { normal: 0, shiny: 1 }, allSkills: o, luck: o, alms: o };
+  const p = { ...base, pets, skills: { brew: { xp: 500e6 }, luck: { xp: 500e6 } } };
+  const t = trackRates(initState(p, m), p, m, ctx0)['skill:brew:t10:scrap'];
+  const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 500e6 }, log: true });
+  const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:brew');
+  assert.ok(own && rel(own.t, 1e7 / t.xp.brew) < 1e-9, (own && own.t) + ' vs ' + 1e7 / t.xp.brew);
+  assert.ok(rel(r.partialFinishHours, 1e7 / t.xp.brew) < 1e-9);
+  assert.ok(!r.blocking.some(b => /no known track drops it|cap/.test(b)), JSON.stringify(r.blocking));
+  // the XP total stays at the cap
+  assert.ok(!r.timeline.some(e => e.kind === 'level'));
+  // the plan held fixed: the same single entry on a constant rate, so the expected finish is the row time
+  assert.ok(rel(r.expected.hours, 1e7 / t.xp.brew) < 1e-9, String(r.expected.hours));
+  assert.ok(!('neverProbability' in r.expected));
+  // a lump past the cap rolls in full: 9M gold donated at t = 0 with Alms at the cap is 9M+ Alms XP of exposure, past
+  // the 8.33M at which the first of the Alms pet and its shiny is expected; the XP total does not move
+  const pa = { ...base, pets: { ...pets, brew: o, alms: { normal: 0, shiny: 0 } }, skills: { alms: { xp: 500e6 }, brew: { xp: X(5) } }, gold: 9e6 };
+  const ra = simulate(m, pa, empty, { ...ctx0, goals: { alms: 500e6 } });
+  const don = ra.timeline.find(e => e.kind === 'donate');
+  assert.equal(don.detail.xp, 0);
+  const ownA = ra.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:alms');
+  assert.ok(ownA && ownA.t === 0, 'the pet from the donation past the cap');
+});
+
+test('Ruling AT: an XP family whose E[max(goal, arrival)] lies past the cap is still one exact requirement', () => {
+  // Brew 20M under the cap with the goal at the cap, its pet missing: E[max(G, arrival)] = G + 10M e^{−G/10M} =
+  // 21.35M XP of actions, more than the 20M of room. The goal is met at the cap; the pet's event is at 21.35M XP of
+  // exposure (not at 10M: the two share the hours, and the requirement is both). Level 120 throughout: one rate.
+  const o = { normal: 1, shiny: 1 };
+  const p = { ...base, pets: { brew: { normal: 0, shiny: 1 }, allSkills: o, luck: o, alms: o }, skills: { brew: { xp: 480e6 }, luck: { xp: 500e6 } } };
+  const t = trackRates(initState(p, m), p, m, ctx0)['skill:brew:t10:scrap'];
+  const G = 20e6, need = G + 1e7 * Math.exp(-G / 1e7);
+  const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 500e6 }, log: true });
+  const goal = r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'brew');
+  assert.ok(rel(goal.t, G / t.xp.brew) < 1e-9);
+  const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:brew');
+  assert.ok(own && rel(own.t, need / t.xp.brew) < 1e-9, (own && own.t) + ' vs ' + need / t.xp.brew);
+  assert.ok(rel(r.partialFinishHours, need / t.xp.brew) < 1e-9);
 });
 
 test('ruling L: a capped skill keeps paying Luck XP from its lucky tasks', () => {
