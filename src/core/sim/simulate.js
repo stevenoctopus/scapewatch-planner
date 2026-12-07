@@ -37,7 +37,7 @@
 // anything else blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates } from './rates.js';
+import { trackRates, xpBonusAt } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections } from './drops.js';
 import { collectionLuckXp } from '../rules.js';
@@ -170,7 +170,6 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // --- rates and split ---
   let dirty = true, tracks = null, shares = {}, basis, drops = [];
   let xpRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
-  const almsMemo = new WeakMap();
   const dropNotes = [];
   const infeasible = new Map(); // requirement -> reasons, as of the last split
   const allGoldNotes = () => [...new Set([rctx, ...phases.map(ph => ph.ctx)].flatMap(c => c.unknownGold || []))];
@@ -205,15 +204,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const rates = () => applyCaps(trackRates(st, p, m, rctx));
 
   function plan() {
-    const raw = trackRates(st, p, m, rctx);
-    tracks = applyCaps(raw);
+    tracks = applyCaps(trackRates(st, p, m, rctx));
     for (const t of Object.values(tracks)) if (!t.known && String(t.missing).startsWith('unmodelled:')) info(t.missing);
-    if (goals.alms != null) {
-      // tracks from one rates-cache entry share their objects, so the bonus is worked out once per rates state
-      const k = raw.quests;
-      if (!almsMemo.has(k)) almsMemo.set(k, m.skilling.xpBonus(toPlayer(st, p), 'alms'));
-      almsBonus = almsMemo.get(k);
-    }
+    if (goals.alms != null) almsBonus = xpBonusAt(st, p, m, 'alms');
     items = dailyItems();
     infeasible.clear();
     if (farm) {

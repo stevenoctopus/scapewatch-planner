@@ -37,14 +37,23 @@ const known = (xp, luckXp = 0, gold = 0, src) => (src ? { known: true, hours: 1,
 // Default task sizes (docs/mechanics.md "Task rolls"): gather 60, process 40, slay 40 kills.
 const TASK_QTY = { gather: 60, process: 40, slay: 40 };
 
-function skillTrack(m, pp, skill, ctx, notes) {
+// The part of a skilling track that doesn't depend on the lucky-task chance: { best, base, succ, ar }, or { track }
+// when the skill has no rate.
+function skillBase(m, pp, skill, ctx) {
   const sd = ctx.ad && ctx.ad[skill];
-  if (!sd) return unknown(skill + ': no activity data');
+  if (!sd) return { track: unknown(skill + ': no activity data') };
   const L = (pp.skills[skill] && pp.skills[skill].level) || 1;
   // rateAt(pp, skill, L) is exactly this best activity's xpPerHour; one call instead of working it out twice
   const best = m.valuation.bestActivityAt(pp, skill, L, ctx.ad);
   const base = best ? best.xpPerHour : 0;
-  if (!(base > 0) || !best) return unknown(skill + ': no activity unlocked at level ' + L);
+  if (!(base > 0) || !best) return { track: unknown(skill + ': no activity unlocked at level ' + L) };
+  const req = best.activity.level || 1;
+  return { best, base, succ: m.skilling.successChance(pp, skill, req), ar: m.skilling.activityRate(pp, skill, best.activity) };
+}
+
+function skillTrack(m, pp, skill, ctx, notes, b = skillBase(m, pp, skill, ctx)) {
+  if (b.track) return b.track;
+  const { best, base, succ, ar } = b;
   const k = lucky(luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items));
   let gold = 0;
   if (GOLD_SKILLS.has(skill)) {
@@ -53,9 +62,6 @@ function skillTrack(m, pp, skill, ctx, notes) {
     if (gpa > 0) gold = gpa * 3600 / best.seconds * k.main;
     else notes.push(key + ': record gold per action');
   }
-  const req = best.activity.level || 1;
-  const succ = m.skilling.successChance(pp, skill, req);
-  const ar = m.skilling.activityRate(pp, skill, best.activity);
   const qty = R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : R.PROCESS_SKILLS.includes(skill) ? TASK_QTY.process : null;
   return known({ [skill]: base * k.main }, base * k.luck, gold, {
     kind: 'skill', skill, tier: best.activity.tier || 0,
@@ -64,18 +70,27 @@ function skillTrack(m, pp, skill, ctx, notes) {
   });
 }
 
+// Monsters your Slay level allows.
+const slayOk = (e, slay) => e.isSlay !== false && (e.slayRequired || 1) <= slay;
+
 /** Best safe fight per style family over the monsters your Slay level allows (score = total XP per hour). */
-function combatTracks(m, pp, ctx) {
+function combatFights(m, pp, fightOf) {
   const slay = (pp.skills.slay && pp.skills.slay.level) || 1;
   const best = {}, bestId = {};
   for (const e of m.encounters || []) {
-    if (e.isSlay === false || (e.slayRequired || 1) > slay) continue;
-    // a weight function makes bestFight skip its 5-second cache, which would hand back fights for an earlier state
-    const f = m.combat.bestFight(pp, e.taskId, () => 1);
+    if (!slayOk(e, slay)) continue;
+    // fightOf passes a weight function, which makes bestFight skip its 5-second cache (it would hand back fights for
+    // an earlier state)
+    const f = fightOf(pp, e.taskId);
     if (!f || !(f.killsPerHour > 0)) continue;
     const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
     if (fam && (!best[fam] || f.score > best[fam].score)) { best[fam] = f; bestId[fam] = e.taskId; }
   }
+  return { best, bestId };
+}
+
+/** Combat tracks from the best fights, with lucky slay tasks (the slay luck chance). */
+function combatTracks(m, pp, ctx, { best, bestId } = combatFights(m, pp, freshFights(m))) {
   const c = luckChanceFor(pp, 0, true, 'slay', m.items);
   const out = {};
   for (const fam of FAMILIES) {
@@ -107,73 +122,215 @@ function delveTracks(m, pp, raidModel) {
 
 // The raid model's fights go through combat.bestFight's 5-second cache, which keys on the player only every 5 s; in
 // a simulation that runs thousands of states a second it would return fights for an older state. This copy of the
-// raid model (same data, same rules) asks for fresh fights, memoised for one player object at a time.
-const raidModels = new WeakMap();
-function freshRaidModel(m) {
+// raid model (same data, same rules) gets its fights from `fightOf` instead (fresh ones, or the rates cache's).
+function raidModelWith(m, fightOf) {
   if (!m.raids || !m.combat || !(m.raids.list && m.raids.list.length)) return null;
-  if (raidModels.has(m)) return raidModels.get(m);
-  let memoP = null, memo = new Map();
   const combat = Object.create(m.combat);
-  combat.bestFight = (p, id) => {
-    if (p !== memoP) { memoP = p; memo = new Map(); }
+  combat.bestFight = fightOf;
+  return createRaidModel({ raids: { raids: m.raids.list }, combat, mobTypes: m.mobTypes || {} });
+}
+// Fresh fights, memoised for one player object.
+function freshFights(m) {
+  const memo = new Map();
+  return (p, id) => {
     if (!memo.has(id)) memo.set(id, m.combat.bestFight(p, id, () => 1));
     return memo.get(id);
   };
-  const rm = createRaidModel({ raids: { raids: m.raids.list }, combat, mobTypes: m.mobTypes || {} });
-  raidModels.set(m, rm);
-  return rm;
 }
 
-// Cache: the same rates repeat across thousands of steps. Rates depend on skill levels, capes (from XP), what is
-// owned (log entries only through the collector share, i.e. logCount), the base player, the activity data, the
-// levers and the measurements.
+// Cache, per track: the same rates repeat across thousands of steps, and most events (a level in one skill, a pet)
+// change only a few tracks. Each track is cached under a key of the state it reads, worked out from the code it calls;
+// anything not provably unread is in the key. Expensive parts that don't depend on the lucky-task chance (best
+// activity, best fights) have their own entries, so a Luck level only redoes the cheap luck arithmetic. The cache is
+// per (model, base player, activity data): the base player's gear, bank, potions, raid trees, relic toggles and its
+// skills, pets, capes and unlocks missing from the state are fixed within one. Keys (see stateParts for the pieces):
+//  - skill base (skillBase → valuation.bestActivityAt, skilling.durationFor / successChance / doubleOrSave / xpBonus /
+//    activityRate): levels of the skill and of Vigor (flatReduction); the Alms×Luck XP perk tiers reached (xpBonus;
+//    the only place skilling reads the Luck and Alms levels); the skill's cape tier; owned pets and tools of the skill
+//    and of allSkills; every other owned unlock (ownerOf); the collector share (logCount / logTotal).
+//  - skill track (skillTrack): the base key plus the Luck level, Luck cape tier, Luck pets and tools (luckChanceFor:
+//    luckUnlockCount), the Luck lever and, for gold skills, the measured gold per action.
+//  - fights (combatFights → combat.bestFight / fight, skilling.xpBonus of the XP-paying skills): levels of every combat
+//    skill but Spirit (fight never reads the Spirit level), Vigor and Alms (respawn); the Alms×Luck perk tiers; the
+//    monsters your Slay level allows; every cape tier; every owned unlock except log entries; the collector share;
+//    combat's kill factor. combatFights reads no ctx. Each monster's best fight is an entry of its own under the
+//    fights key without the Slay gate (bestFight never reads the Slay level), shared by the combat and delve tracks.
+//  - combat tracks: the fights key plus the Luck level (luckChanceFor for slay; the rest of its inputs are in the key).
+//  - delve (raids.run → bestFight / fight on the raid's mobs): the fights key without the Slay gate, plus the Slay and
+//    Delve levels (availability).
+//  - fortify and quests read only ctx and are built each call.
 const caches = new WeakMap();
 const NO_AD = {};
-const capeTier = (s, xp) => (xp >= 400e6 ? 3 : xp >= 100e6 ? 2 : xp >= 50e6 ? 1 : 0);
-const ctxKeys = new WeakMap();
-function ctxKey(ctx) {
-  let k = ctxKeys.get(ctx);
-  if (k === undefined) ctxKeys.set(ctx, k = JSON.stringify([ctx.levers || null, ctx.measured || null]));
-  return k;
-}
-function stateKey(st, ctx) {
-  const lv = Object.keys(st.skills).sort().map(s => s + ':' + (st.xpTable ? levelFor(st.skills[s].xp, st.xpTable) : st.skills[s].level) + ':' + capeTier(s, st.skills[s].xp)).join(',');
-  const own = Object.keys(st.own).filter(k => !k.startsWith('log:') && st.own[k] >= 0.5).sort().join(',');
-  return lv + '|' + own + '|' + st.logCount + '/' + st.logTotal + '|' + ctxKey(ctx);
-}
+const capeTier = xp => (xp >= 400e6 ? 3 : xp >= 100e6 ? 2 : xp >= 50e6 ? 1 : 0);
+const MAX_ENTRIES = 100000;
+const FIGHT_LEVELS = COMBAT_SKILLS.filter(s => s !== 'spirit').concat(['vigor', 'alms']);
+// Charms and lanterns count toward the lucky chance of every skill by name (rules.luckUnlockCount).
+const LUCK_TOOL = /^(lucky_charm|enchanted_lantern)/;
 function cacheFor(m, p, ad) {
   let byP = caches.get(m); if (!byP) caches.set(m, byP = new WeakMap());
   let byAd = byP.get(p); if (!byAd) byP.set(p, byAd = new WeakMap());
   let c = byAd.get(ad || NO_AD); if (!c) byAd.set(ad || NO_AD, c = new Map());
   return c;
 }
+// The one skill an owned key belongs to, when only that skill's tracks read it: a pet or shiny pet, or a tool tied to
+// one skill (skilling.ownedTools / rules.luckyToolBonus read tools of the track's own skill or 'all_skills'). Anything
+// else (all-skills tools, charms, lanterns, keys of unknown items) belongs to every track.
+const ownerMemo = new WeakMap();
+function ownerOf(key, items) {
+  let mp = ownerMemo.get(items); if (!mp) ownerMemo.set(items, mp = new Map());
+  let o = mp.get(key);
+  if (o !== undefined) return o;
+  o = null;
+  const i = key.indexOf(':'), kind = key.slice(0, i), rest = key.slice(i + 1);
+  if (kind === 'pet' || kind === 'shiny') o = rest;
+  else if (kind === 'tools' && !LUCK_TOOL.test(rest)) {
+    const it = items[rest];
+    if (it && it.unlockType === 'tool' && it.unlockSkill && it.unlockSkill !== 'all_skills') o = it.unlockSkill;
+  }
+  mp.set(key, o);
+  return o;
+}
+// What skillTrack reads from ctx: the Luck lever and the measured gold per action (memoised per ctx, which is fixed).
+const ctxParts = new WeakMap();
+function ctxPart(ctx) {
+  let c = ctxParts.get(ctx);
+  if (!c) {
+    const g = ctx.measured && ctx.measured.goldPerAction;
+    ctxParts.set(ctx, c = {
+      luck: String((ctx.levers && ctx.levers.luck) || 0),
+      gold: JSON.stringify(g || null, (k, v) => (typeof v === 'number' ? 'n' + String(v) : v)),
+    });
+  }
+  return c;
+}
+
+// levelFor(xp, xpTable) is L exactly when xp >= every xpForLevel[2..L] and (L = 120, or xpForLevel[L + 1] is missing,
+// or xp < xpForLevel[L + 1]). Those bounds per L, and the last level seen per skill as a first guess.
+const MAX_LEVEL = 120;
+const levelMemo = new WeakMap();
+function fastLevel(xp, xpTable, skill) {
+  let lm = levelMemo.get(xpTable);
+  if (!lm) {
+    const t = xpTable.xpForLevel || {};
+    const lo = [-Infinity, -Infinity], hi = [];
+    for (let L = 2; L <= MAX_LEVEL; L++) lo[L] = t[L] === undefined ? NaN : Math.max(lo[L - 1], t[L]);
+    for (let L = 1; L <= MAX_LEVEL; L++) hi[L] = L < MAX_LEVEL && t[L + 1] !== undefined ? t[L + 1] : Infinity;
+    levelMemo.set(xpTable, lm = { lo, hi, last: new Map() });
+  }
+  const L = lm.last.get(skill);
+  if (L !== undefined && xp >= lm.lo[L] && xp < lm.hi[L]) return L;
+  const l = levelFor(xp, xpTable);
+  lm.last.set(skill, l);
+  return l;
+}
+
+/**
+ * The pieces of the cache keys for state `st`: levels and cape tiers as toPlayer makes them (skills missing from the
+ * state keep the base player's), owned keys (at >= 0.5, log entries left out: they count only through logCount) split
+ * by owner, the collector share and the Alms×Luck perk tiers reached. Long pieces are interned to short ids (`ids`,
+ * one map per cache), so the keys stay short.
+ */
+function stateParts(st, p, m, ids) {
+  const id = str => { let i = ids.get(str); if (i === undefined) ids.set(str, i = ids.size); return i; };
+  const lv = {}, cape = {};
+  for (const s of Object.keys(p.skills || {})) lv[s] = (p.skills[s] && p.skills[s].level) || 1;
+  let capes = '';
+  for (const s of Object.keys(st.skills)) {
+    const v = st.skills[s];
+    lv[s] = st.xpTable ? fastLevel(v.xp, st.xpTable, s) : v.level;
+    cape[s] = capeTier(v.xp);
+    capes += s + cape[s] + ',';
+  }
+  const all = [], shared = [], perList = {};
+  const items = m.items || NO_AD;
+  for (const k of Object.keys(st.own)) {
+    if (!(st.own[k] >= 0.5) || k.startsWith('log:')) continue;
+    all.push(k);
+    const o = ownerOf(k, items);
+    if (o === null) shared.push(k); else (perList[o] || (perList[o] = [])).push(k);
+  }
+  const per = {};
+  for (const o in perList) per[o] = id(perList[o].sort().join(','));
+  const luck = lv.luck || 1, alms = lv.alms || 1;
+  let perk = '';
+  R.ALMS_LUCK_PERK_XP_TIERS.forEach((t, i) => { if (luck >= t.level && alms >= t.level) perk += i + '.'; });
+  return {
+    lv, cape, capes: id(capes), all: id(all.sort().join(',')), shared: id(shared.sort().join(',')), per,
+    log: st.logCount + '/' + st.logTotal, perk,
+  };
+}
+// The interned-piece map of a cache, kept on the cache under a key no track key can take.
+const IDS = '\0ids';
+function idsOf(cache) { let ids = cache.get(IDS); if (!ids) cache.set(IDS, ids = new Map()); return ids; }
+
+/**
+ * skilling.xpBonus(toPlayer(st, p), skill), cached under what xpBonusRaw reads that the state can change: the
+ * Alms×Luck perk tiers (its only use of the Luck and Alms levels), the skill's cape tier, pets and tools of the skill
+ * and of allSkills, every other owned unlock, and the collector share.
+ */
+export function xpBonusAt(st, p, m, skill) {
+  const cache = cacheFor(m, p, null);
+  if (cache.size > MAX_ENTRIES) cache.clear();
+  const { cape, shared, per, log, perk } = stateParts(st, p, m, idsOf(cache));
+  const own = s => (per[s] === undefined ? '' : per[s]);
+  const key = 'xpBonus|' + skill + '|' + perk + '|' + cape[skill] + '|' + own(skill) + '|' + own('allSkills') + '|' + shared + '|' + log;
+  let v = cache.get(key);
+  if (v === undefined) cache.set(key, v = m.skilling.xpBonus(toPlayer(st, p), skill));
+  return v;
+}
+
+const fortifyTrack = ctx => { const fm = ctx.measured && ctx.measured.fortify; return fm && fm.xpPerHour > 0 ? known({ fortify: fm.xpPerHour }) : unknown('fortify: record one Fortress run'); };
 
 /**
  * Rates for every track at state `st`. `p` is the base player (gear, bank, loadouts); `st` supplies levels and
  * ownership. ctx = { ad, levers: { luck }, measured: { goldPerAction: {'skill:tier': n}, fortify?: { xpPerHour } } }.
  * Gold skills with no measured gold per action add a note to ctx.unknownGold. Tracks are shared between calls:
- * treat them as read-only.
+ * treat them as read-only. opts.nocache (tests) works every track out afresh and leaves the cache alone.
  */
-export function trackRates(st, p, m, ctx = {}) {
-  const cache = cacheFor(m, p, ctx.ad);
-  const key = stateKey(st, ctx);
-  let hit = cache.get(key);
-  if (!hit) {
-    const pp = toPlayer(st, p);
-    const notes = [];
-    const tracks = {};
-    for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) tracks['skill:' + s] = skillTrack(m, pp, s, ctx, notes);
-    Object.assign(tracks, combatTracks(m, pp, ctx), delveTracks(m, pp, freshRaidModel(m)));
-    const fm = ctx.measured && ctx.measured.fortify;
-    tracks.fortify = fm && fm.xpPerHour > 0 ? known({ fortify: fm.xpPerHour }) : unknown('fortify: record one Fortress run');
-    // Quests pay fixed XP and items, but how long a quest takes isn't in the game data.
-    tracks.quests = unknown('unmodelled: quests track');
-    if (cache.size > 5000) cache.clear();
-    cache.set(key, hit = { tracks, notes });
+export function trackRates(st, p, m, ctx = {}, opts) {
+  let pp = null;
+  const player = () => pp || (pp = toPlayer(st, p));
+  const tracks = {}, notes = [];
+  if (opts && opts.nocache) {
+    for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) tracks['skill:' + s] = skillTrack(m, player(), s, ctx, notes);
+    const fightOf = freshFights(m);
+    Object.assign(tracks, combatTracks(m, player(), ctx, combatFights(m, player(), fightOf)), delveTracks(m, player(), raidModelWith(m, fightOf)));
+  } else {
+    const cache = cacheFor(m, p, ctx.ad);
+    if (cache.size > MAX_ENTRIES) cache.clear();
+    const get = (key, make) => { let v = cache.get(key); if (v === undefined) cache.set(key, v = make()); return v; };
+    const { lv, cape, capes, all, shared, per, log, perk } = stateParts(st, p, m, idsOf(cache));
+    const own = s => (per[s] === undefined ? '' : per[s]);
+    const cp = ctxPart(ctx);
+    const baseCommon = [lv.vigor, perk, log, own('allSkills'), shared].join('|');
+    const luckCommon = [lv.luck, cape.luck, own('luck'), cp.luck].join('|');
+    for (const s of Object.keys(st.skills)) {
+      if (NOT_SKILLING.has(s)) continue;
+      const baseKey = 'base:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + baseCommon;
+      const hit = get('skill|' + luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + baseKey, () => {
+        const n = [];
+        return { track: skillTrack(m, player(), s, ctx, n, get(baseKey, () => skillBase(m, player(), s, ctx))), notes: n };
+      });
+      tracks['skill:' + s] = hit.track;
+      for (const x of hit.notes) notes.push(x);
+    }
+    const kf = m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1;
+    const fightKey = FIGHT_LEVELS.map(s => lv[s]).join(',') + '|' + perk + '|' + capes + '|' + all + '|' + log + '|' + kf;
+    const slay = lv.slay || 1;
+    let gate = 0;
+    for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
+    const fightsKey = 'fights|' + gate + '|' + fightKey;
+    // one best fight per monster and fight key, shared by the combat and delve tracks
+    const fightOf = (pl, id) => get('fight|' + id + '|' + fightKey, () => m.combat.bestFight(pl, id, () => 1));
+    Object.assign(tracks, get('combat|' + lv.luck + '|' + fightsKey, () => combatTracks(m, player(), ctx, get(fightsKey, () => combatFights(m, player(), fightOf)))));
+    Object.assign(tracks, get('delve|' + slay + '|' + lv.delve + '|' + fightKey, () => delveTracks(m, player(), raidModelWith(m, fightOf))));
   }
-  if (hit.notes.length) {
+  tracks.fortify = fortifyTrack(ctx);
+  // Quests pay fixed XP and items, but how long a quest takes isn't in the game data.
+  tracks.quests = unknown('unmodelled: quests track');
+  if (notes.length) {
     const u = ctx.unknownGold || (ctx.unknownGold = []);
-    for (const n of hit.notes) if (!u.includes(n)) u.push(n);
+    for (const n of notes) if (!u.includes(n)) u.push(n);
   }
-  return { ...hit.tracks };
+  return tracks;
 }

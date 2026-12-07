@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
-import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates } from '../src/core/sim/rates.js';
+import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
+import { trackRates, xpBonusAt } from '../src/core/sim/rates.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { STYLE_MAP } from '../src/core/combat.js';
 
@@ -171,4 +171,114 @@ test('a stronger state right after a weaker one gets fresh fights (no 5-second f
   near(w['delve:feeble'].xp.delve, runW.delveXp * 3600 / runW.seconds);
   assert.ok(w['delve:feeble'].xp.delve < s['delve:feeble'].xp.delve);
   assert.ok(s['delve:feeble'] && s['delve:feeble'].known);
+});
+
+// Task 5b: per-track cache. Every track at every state of a seeded random walk must deep-equal (same numbers, same
+// key order, same gold notes) a fresh computation with no cache.
+import { realisticAccount, SK } from './realistic-account.js';
+
+test('per-track cache: a 1,000-state random walk and a one-change sweep match the uncached rates exactly', () => {
+  const tool = (unlockSkill, extra = {}) => ({ unlockType: 'tool', unlockSkill, tier: 0, ...extra });
+  const extraItems = {
+    fish_rod_t0: tool('fish'), fish_rod_t3: tool('fish', { tier: 3 }), fish_lucky: tool('fish', { lucky: true }),
+    cook_pan_t1: tool('cook', { tier: 1 }), cook_lucky: tool('cook', { lucky: true }), vigor_boots_t2: tool('vigor', { tier: 2 }),
+    plunder_lucky: tool('plunder', { lucky: true, shiny: true }), mine_ctool: tool('mine', { ctool: true }),
+    lantern_t1: tool('all_skills', { tier: 1 }), lucky_charm_t1: tool('luck'), lucky_charm_t2: tool('fish'), // charms count by name for every skill
+    enchanted_lantern_lucky: tool('all_skills', { lucky: true }),
+    strike_sword_t1: tool('strike', { tier: 1 }), heft_ctool: tool('heft', { ctool: true }), life_tool_t0: tool('life'),
+    slay_tool_t0: tool('slay'), delve_tool_t0: tool('delve'), spirit_tool_t0: tool('spirit'), dodge_tool_t2: tool('dodge', { tier: 2 }),
+    medallion_t2: { unlockType: 'medallion', tier: 2 }, compass_a: { unlockType: 'compass' },
+    banner_t1: { tier: 1 }, ledger_t2: { tier: 2 }, beacon_haste_t1: { tier: 1 }, beacon_swift_t0: { tier: 0 },
+    glyph_t1: { tier: 1 }, tablet_t0: { tier: 0 },
+    test_club: { slot: 'mainhand', crushAttack: 12, meleeStrength: 10, attackSpeed: 3, attackStyle: 'crush' },
+    test_bow: { slot: 'mainhand', rangeAttack: 12, rangeStrength: 8, attackSpeed: 3, attackStyle: 'range' }, test_arrow: { slot: 'ammo', ammoType: 'arrow', rangeStrength: 1 },
+  };
+  const { m, p: p0, ctx, xpTable } = realisticAccount({ extraItems });
+  // melee and range loadouts too, so every style's levels feed a fight
+  const { ammo, mainhand, ...armour } = p0.equipmentLoadouts.magic_1;
+  const p = { ...p0, equipmentLoadouts: { ...p0.equipmentLoadouts, melee_1: { ...armour, mainhand: 'test_club' }, range_1: { ...armour, mainhand: 'test_bow', ammo: 'test_arrow' } }, bank: [...p0.bank, { itemId: 'test_arrow', qty: 50000 }] };
+  // level gates, so the Slay and Delve levels change which fights and runs there are
+  m.encounters[1].slayRequired = 25;
+  m.raids.list[0].delveLevelRequired = 15;
+  m.raids.list[0].slayLevelRequired = 12;
+  const ownPool = [
+    ...Object.keys(extraItems).filter(k => extraItems[k].unlockType === 'tool').map(k => 'tools:' + k),
+    'tools:unknown_tool', 'medallions:medallion_t2', 'compasses:compass_a', 'banners:banner_t1', 'ledgers:ledger_t2',
+    'beacons:beacon_haste_t1', 'beacons:beacon_sure_t0', 'beacons:beacon_bounty_t0', 'beacons:beacon_thrift_t0', 'beacons:beacon_swift_t0',
+    'glyphs:glyph_t1', 'tablets:tablet_t0', 'relics:telescope_t0', 'relics:shiny_telescope_t3', 'relics:novice_lucky_protractor',
+    'relics:expert_lucky_protractor', 'ancientShards:ancient_shard_1', 'ancientShards:ancient_slate', 'chaosShards:chaos_shard_2',
+    'spices:spice_a', 'hotsauces:hot_a', 'corruptions:idol_a', 'conduits:conduit_a', 'globes:globe_of_skills_t1', 'questCape:quest_cape',
+    'feathers:f1', 'coinPurses:c1', 'log:monster:x', 'log:raid_feeble:x',
+    ...['fish', 'cook', 'vigor', 'plunder', 'luck', 'allSkills', 'strike', 'heft', 'spirit', 'life', 'slay', 'delve', 'dodge', 'alms'].flatMap(s => ['pet:' + s, 'shiny:' + s]),
+  ];
+  const ctxs = [ctx, { ...ctx, levers: { luck: 0 } }, { ...ctx, levers: { luck: 5, fish: 2 } }, { ...ctx, measured: { ...ctx.measured, goldPerAction: Object.fromEntries(['plunder', 'bard'].flatMap(s => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => [s + ':' + t, 7 + t]))) } }];
+  const skills = Object.keys(p.skills);
+  const lvXp = l => xpTable.xpForLevel[l];
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x80000000; };
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const st = initState(p, m);
+  st.logTotal = 400; st.logCount = 10;
+  const check = (c, i) => {
+    const a = { ...c, unknownGold: undefined }, b = { ...c, unknownGold: undefined };
+    const got = trackRates(st, p, m, a), want = trackRates(st, p, m, b, { nocache: true });
+    assert.deepEqual(Object.keys(got), Object.keys(want), 'track order at step ' + i);
+    assert.deepStrictEqual(got, want, 'tracks at step ' + i);
+    assert.deepStrictEqual(a.unknownGold, b.unknownGold, 'gold notes at step ' + i);
+    const pp = toPlayer(st, p);
+    for (const s of ['alms', 'fish', 'surge', 'slay']) assert.equal(xpBonusAt(st, p, m, s), m.skilling.xpBonus(pp, s), s + ' XP bonus at step ' + i);
+  };
+  const change = () => {
+    const r = rnd();
+    if (r < 0.55) { // a skill gains XP: a level or a few, sometimes a cape threshold
+      const s = r < 0.2 ? pick(['luck', 'vigor', 'alms', 'slay', 'delve', 'strike', 'life', 'dodge', 'defend']) : pick(skills);
+      const v = st.skills[s];
+      const L = levelFor(v.xp, xpTable);
+      const xp = rnd() < 0.08 ? pick([50e6, 100e6, 400e6, 500e6]) : (lvXp(Math.min(120, L + 1 + Math.floor(rnd() * (rnd() < 0.3 ? 20 : 3)))) || v.xp) + Math.floor(rnd() * 100);
+      st.skills[s] = { xp: Math.max(v.xp, xp), level: v.level };
+    } else if (r < 0.8) { const k = pick(ownPool); st.own[k] = st.own[k] >= 0.5 ? (rnd() < 0.5 ? 0.3 : 0) : pick([0.5, 1, 0.7]); }
+    else if (r < 0.95) st.logCount = Math.min(st.logTotal, st.logCount + 1 + Math.floor(rnd() * 5));
+    else m.combat.setKillFactor(pick([1, 1.1, 0.9]));
+  };
+  // from the starting levels, each skill alone through level gates and capes (one XP under each cape threshold, then
+  // the threshold, so the cape changes on its own where it can)
+  const sweepSkills = tag => {
+    st.skills = { ...initState(p, m).skills };
+    for (const s of skills) {
+      const v = st.skills[s];
+      const steps = [lvXp(levelFor(v.xp, xpTable) + 1), lvXp(25), lvXp(50), lvXp(99), 50e6 - 1, 50e6, 100e6 - 1, 100e6, lvXp(120), 400e6 - 1, 400e6];
+      for (const xp of steps.filter(x => x > v.xp).sort((x, y) => x - y)) { st.skills[s] = { xp, level: v.level }; check(ctx, tag + ' ' + s + ' ' + xp); }
+      st.skills[s] = v; check(ctx, tag + ' ' + s + '<');
+    }
+    // gates that need two levels (the Alms×Luck XP perk; the dungeon's Slay and Delve requirements): one at 120, the
+    // other through the gate
+    const perkLv = [24, 25, 49, 50, 75, 100, 119, 120], raidLv = [11, 12, 13, 14, 15, 16];
+    for (const [a, b, ls] of [['alms', 'luck', perkLv], ['luck', 'alms', perkLv], ['delve', 'slay', raidLv], ['slay', 'delve', raidLv]]) {
+      const va = st.skills[a], vb = st.skills[b];
+      st.skills[a] = { xp: lvXp(120), level: va.level }; check(ctx, tag + ' ' + a + ' 120');
+      for (const L of ls) { st.skills[b] = { xp: lvXp(L), level: vb.level }; check(ctx, tag + ' ' + b + ' ' + L); }
+      st.skills[a] = va; st.skills[b] = vb;
+    }
+  };
+  sweepSkills('start');
+  const snap = () => ({ skills: { ...st.skills }, own: { ...st.own }, logCount: st.logCount });
+  for (let i = 0; i < 1000; i++) {
+    change();
+    const c = pick(ctxs);
+    check(c, i);
+    if (rnd() < 0.2) { // fork: one more change, check it, then go back and check the earlier state again (cache reuse)
+      const s0 = snap();
+      change(); check(pick(ctxs), i + '+');
+      Object.assign(st, { skills: s0.skills, own: s0.own, logCount: s0.logCount });
+      check(c, i + '<');
+    }
+  }
+  // sweep: every owned key on and off, and every skill up a level and to a cape, one change at a time
+  for (const k of ownPool) {
+    const was = st.own[k];
+    st.own[k] = was >= 0.5 ? 0 : 1; check(ctx, k);
+    st.own[k] = was; check(ctx, k + '<');
+  }
+  sweepSkills('after the walk');
+  m.combat.setKillFactor(1);
 });
