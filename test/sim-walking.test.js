@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, retravelTrack, taskMixNodes, taskWalkPx, batchOrderTravel, pairTravel, nodeTour, encounterNodes, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
+import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, retravelTrack, taskMixNodes, taskWalkPx, batchOrderTravel, pairTravel, nodeTour, firingTier, encounterNodes, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
 import { trackRates, skillTrackId, gameTaskRange, materialStock } from '../src/core/sim/rates.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { luckChanceFor } from '../src/core/rules.js';
@@ -335,4 +335,15 @@ test('stock: crystals in the bank and active charges go to their tier\'s charge 
   const s = materialStock({ bank: [{ itemId: 'stable_crystal', qty: 3 }], activePotions: { teleport: [{ tier: 2, chargesRemaining: 44 }, { tier: 1, chargesRemaining: 75 }] } }, {}, items);
   assert.equal(s['teleport:t2'], 59);
   assert.equal(s['teleport:t1'], 75);
+});
+
+test('firingTier: the lowest held tier whose threshold the walk passes fires', () => {
+  const all = new Set([1, 2, 3]);
+  assert.equal(firingTier(9000, all), 0);
+  assert.equal(firingTier(11000, all), 3);
+  assert.equal(firingTier(13000, all), 2);
+  assert.equal(firingTier(16000, all), 1);
+  assert.equal(firingTier(16000, new Set([2, 3])), 2);
+  assert.equal(firingTier(13000, new Set([1])), 0);
+  assert.equal(firingTier(11000, new Set([1, 2])), 0);
 });

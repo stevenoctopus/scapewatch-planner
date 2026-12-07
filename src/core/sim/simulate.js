@@ -312,7 +312,7 @@ import { questStateOf, questMissing, questSegments, questRewards, questKey, unlo
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
 import { sharedCost, SKILL_CREDITS, SKILL_POOL_NOTE } from './credits.js';
-import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, QUEUE_ORDER_NOTE, WALK_NOTES } from './walking.js';
+import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, TELEPORT_TIER_NOTE, QUEUE_ORDER_NOTE, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
@@ -1351,19 +1351,18 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // The queue's rows are walked in batches in a tour order of the map (walking.batchOrderTravel: exact for that
   // policy, an upper bound on the best reordering): the walk into each node from the last split's task mix, with the
-  // batch size (≤ the queue's rows) and direction chosen for the least time a task. Teleport crystals: the client
-  // (getTeleportPlan) fires the head charge stack on every task walk past its tier's threshold, with no off switch;
-  // the thresholds fall as the tier rises (15,000 / 12,000 / 10,000), so with the highest tier held first a walk too
-  // short for it is too short for every lower one: while charges are held every walk is priced on the highest tier
-  // held (a T1 random bank can be farther than walking: it still fires). The charges are a forced drain (src.drain,
-  // not src.uses: no choice for the LP); the stretch ends when the pool runs out (the stock event).
+  // batch size (≤ the queue's rows) and direction chosen for the least time a task. Teleport crystals fire on every
+  // task walk past a threshold, with no off switch (client getTeleportPlan); with several tiers held the lowest tier
+  // whose threshold the walk passes fires (walking.firingTier: Steven and the recorded walks). Each tier's charges are
+  // a forced drain (src.drain, not src.uses: no choice for the LP); the stretch ends when a pool runs out (the stock
+  // event), and the next plan walks on the tiers left.
   const tourMemo = new Map();
   function withTravel(act) {
     if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
     const prev = taskMixNodes(lastShares, lastActive, trackNodes);
     if (!prev.length) return act;
     const v = m.valuation.moveSpeed(toPlayer(st, p, true));
-    const tier = [3, 2, 1].find(k => st.stock[teleportPool(k)] > 0) || 0;
+    const held = new Set([1, 2, 3].filter(k => st.stock[teleportPool(k)] > 0));
     const nodesOf = {}, all = new Set(prev.map(x => x.id));
     for (const id of Object.keys(act)) {
       const t = act[id];
@@ -1378,7 +1377,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let tour = tourMemo.get(key);
     if (!tour) { tour = nodeTour(m, ids); if (tourMemo.size > 64) tourMemo.clear(); tourMemo.set(key, tour); }
     const rows = queueRowCount(totalLevel(st, p), (st.own[unlockKey(m, 'auditors_docket')] || 0) >= 0.5);
-    const ord = batchOrderTravel(m, prev, rows, pairTravel(m, tier), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+    const ord = batchOrderTravel(m, prev, rows, pairTravel(m, held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+    // each tier's charges under the chosen order (the same policy, counting the walks that tier fires on)
+    const byTier = [...held].map(k => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), px => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
     let out = null;
     for (const id of Object.keys(nodesOf)) {
       const t = act[id], ns = nodesOf[id];
@@ -1387,9 +1388,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const u = retravelTrack(t, px, v, ch * TELEPORT_DELAY_SEC);
       if (!u) continue;
       if (ch > 0) {
-        u.src.drain = { ...(u.src.drain || {}), [teleportPool(tier)]: ch * tasksPerHourOf(u) };
-        u.src.teleport = { tier, chargesPerTask: ch };
-        info(TELEPORT_DELAY_NOTE); if (tier === 1) info(TELEPORT_RANDOM_BANK_NOTE);
+        const drain = { ...(u.src.drain || {}) }, per = {};
+        for (const [k, o] of byTier) {
+          let c = 0;
+          for (const n of ns) { const e = o.at.get(n.id); if (e) c += n.p * e[0]; }
+          if (c > 0) { drain[teleportPool(k)] = (drain[teleportPool(k)] || 0) + c * tasksPerHourOf(u); per[k] = c; if (k === 1) info(TELEPORT_RANDOM_BANK_NOTE); }
+        }
+        u.src.drain = drain;
+        u.src.teleport = { chargesPerTask: per };
+        info(TELEPORT_DELAY_NOTE); if (held.size > 1) info(TELEPORT_TIER_NOTE);
       }
       u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
       (out || (out = { ...act }))[id] = u;
