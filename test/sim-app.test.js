@@ -349,3 +349,67 @@ test('manual mode (v0.45.4): nothing starts on its own; solveNow starts, cancel 
     assert.equal(app.getPlan(), before); // not armed after cancel: no restart
   } finally { app.stop(); }
 });
+
+// An in-process stand-in for app/simEngine.js + worker/simWorker.js: the same messages, run on setTimeout.
+function fakeEngine(m) {
+  let id = 0, run = null;
+  const eng = {
+    started: 0, cancels: 0,
+    start(job, onUpdate) {
+      const my = ++id; eng.started++;
+      const j = structuredClone({ p: job.p, ctx: job.ctx, opts: job.opts }); // what postMessage would do
+      setTimeout(() => {
+        if (my !== id) return;
+        const st = searchPlan.init(m, j.p, j.ctx, j.opts);
+        run = { st, ctx: j.ctx };
+        let sent = null;
+        const send = () => { onUpdate({ best: st.best !== sent ? { policy: st.best.policy, result: st.best.result } : null, tried: st.tried, done: st.done }); sent = st.best; };
+        send();
+        const loop = () => { if (my !== id) return; searchPlan.step(st); if (st.best !== sent || st.done) send(); if (!st.done) setTimeout(loop, 0); };
+        if (!st.done) setTimeout(loop, 0);
+      }, 0);
+    },
+    cancel() { id++; eng.cancels++; },
+    prices: (policy, keys) => Promise.resolve(Object.fromEntries(keys.map(k => [k, 1]))),
+    stop() { id++; },
+  };
+  return eng;
+}
+
+test('engine: the search runs in the engine (its own worker); plans, restarts, prices and cancel go through it', async () => {
+  const R0 = realisticAccount();
+  const eng = fakeEngine(R0.m);
+  const { conn, app } = setup({ engine: eng, debounceMs: 10, searchOpts: { maxCandidates: 3, seed: 1 } });
+  try {
+    assert.equal(app.getPlan(), null);
+    await app.solveNow();
+    assert.equal(eng.started, 1);
+    assert.ok(app.getPlan());
+    assert.ok(app.getPlan().next.length > 0);
+    await app.idle();
+    assert.equal(app.status(), 'done');
+    // prices: null until the engine answers, then onChange fires and they are there
+    let changed = 0;
+    app.onChange(() => changed++);
+    assert.equal(app.getPrices(['xp:luck']), null);
+    await sleep(10);
+    assert.ok(changed >= 1);
+    assert.deepEqual(app.getPrices(['xp:luck']), { 'xp:luck': 1 });
+    // automatic (not manual): a level-up restarts it from the last best policy
+    conn.emit('level_up'); await sleep(40);
+    assert.equal(eng.started, 2);
+    app.cancel();
+    assert.ok(eng.cancels >= 1);
+    assert.equal(app.status(), 'stopped');
+  } finally { app.stop(); }
+});
+
+test('engine: a fatal error (the worker could not load the game data) shows as the status', async () => {
+  const eng = { start(job, on) { setTimeout(() => on({ fatal: 'Could not load /shared/data/items.json (500)', tried: 0, done: true }), 0); }, cancel() {}, stop() {}, prices: () => Promise.reject(new Error('x')) };
+  const { app } = setup({ engine: eng });
+  try {
+    await app.solveNow();
+    assert.match(app.status(), /Whole-game plan failed: Could not load/);
+    assert.match(simPlanHtml(app.getPlan(), app.status()), /Could not load/);
+  } finally { app.stop(); }
+});

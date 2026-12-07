@@ -21,12 +21,13 @@ import { createTalentApp } from '../app/talentApp.js';
 import { createAlms } from '../app/alms.js';
 import { createFortressRunner } from '../app/fortressRunner.js';
 import { createSimApp } from '../app/simApp.js';
+import { createSimEngine } from '../app/simEngine.js';
 import { exportData } from '../app/exportData.js';
 import { createPanel } from '../ui/panel.js';
 import { openStore } from '../app/store.js';
 import { createTelemetry } from '../app/telemetry.js';
 
-/* global __VERSION__ */
+/* global __VERSION__, __SIM_WORKER_CODE__ */
 const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
 
 export function startWorker(win, ui) {
@@ -79,8 +80,15 @@ export function startWorker(win, ui) {
   const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
   // The whole-game plan (core/sim): searched in short slices here; restarts on level-ups, unlocks, log entries and new
   // measurements (app/simApp.js). It starts once the game data and the model are in.
-  // v0.45.4: only when asked (Plan tab button); a realistic simulation blocks this worker for seconds at a time.
-  const sim = createSimApp({ conn, getModel, knowledge, rewards, manual: true });
+  // A realistic simulation blocks its thread for seconds, so the search runs in its own worker (worker/simWorker.js)
+  // and restarts on its own there. Where a worker can't start one, it runs here only when asked (Plan tab button).
+  let engine = null;
+  try {
+    if (typeof Worker !== 'undefined' && typeof __SIM_WORKER_CODE__ !== 'undefined' && win.location && win.location.origin) {
+      engine = createSimEngine(new Worker(URL.createObjectURL(new Blob([__SIM_WORKER_CODE__], { type: 'text/javascript' }))), win.location.origin);
+    }
+  } catch (e) { console.warn('Whole-game plan worker could not start; the search runs here when asked:', e); engine = null; }
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: !engine });
   sim.onChange(() => panel && panel.scheduleRender());
   panel = createPanel({
     ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel: () => model, version: VERSION,

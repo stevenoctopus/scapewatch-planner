@@ -22,6 +22,16 @@ const header = [
   '',
 ].join('\n');
 
+const simWorkerBuild = await build({
+  entryPoints: ['src/worker/simWorker.js'],
+  bundle: true,
+  format: 'iife',
+  target: 'es2020',
+  write: false,
+  legalComments: 'none',
+});
+const simWorkerCode = simWorkerBuild.outputFiles[0].text;
+
 const workerBuild = await build({
   entryPoints: ['src/worker/entry.js'],
   bundle: true,
@@ -29,7 +39,7 @@ const workerBuild = await build({
   target: 'es2020',
   write: false,
   legalComments: 'none',
-  define: { __VERSION__: JSON.stringify(pkg.version) },
+  define: { __VERSION__: JSON.stringify(pkg.version), __SIM_WORKER_CODE__: JSON.stringify(simWorkerCode) },
 });
 const workerCode = workerBuild.outputFiles[0].text;
 

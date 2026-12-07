@@ -132,7 +132,7 @@ export function accountSnapshot(player) {
 }
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false }) {
+export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, engine = null }) {
   // manual (v0.45.4 hotfix): nothing starts on its own; solveNow() starts a search and later game events / polls
   // restart it only while `armed` (from solveNow until stop or the search finishing). A realistic simulation blocks
   // its thread for seconds, so an always-on search starved everything else in the worker.
@@ -192,6 +192,8 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       lastSig = ctxSig(ctx); lastBank = bankSig(ctx, p);
       waiting = null;
       const t0 = Date.now();
+      const opts = { ...searchOpts, ...(startPolicy ? { start: startPolicy } : {}) };
+      if (engine) return await startRemote(my, m, p, ctx, opts, t0);
       const st = searchPlan.init(m, accountSnapshot(p), ctx, { ...searchOpts, ...(startPolicy ? { start: startPolicy } : {}) });
       cur = { gen: my, st, m, p: null, ctx, t0, search: ++searches, published: null };
       cur.p = st.p;
@@ -200,6 +202,26 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     } catch (e) {
       waiting = 'Whole-game plan failed: ' + (e && e.message ? e.message : e);
     } finally { starting--; }
+  }
+
+  // engine (v0.46.x): the search runs in its own worker (worker/simWorker.js via app/simEngine.js) and this side only
+  // keeps its last state: { best: { policy, result }, tried, done }. Resolves on the first plan, as start() does.
+  function startRemote(my, m, p, ctx, opts, t0) {
+    const st = { best: null, tried: 0, done: false };
+    const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
+    cur = { gen: my, st, m, p: null, ctx, t0, search: ++searches, published: null, remote: true };
+    return new Promise(res => {
+      engine.start({ p: accountSnapshot(p), ctx, opts, modelState }, u => {
+        if (my !== gen) return res();
+        if (u.fatal) { waiting = 'Whole-game plan failed: ' + u.fatal; st.done = true; return res(); }
+        if (u.best) st.best = u.best;
+        st.tried = u.tried; st.done = !!u.done;
+        if (u.error) { cur.error = new Error(u.error); console.warn('Whole-game plan search stopped:', u.error); }
+        if (st.best && (u.best || st.done)) publish();
+        if (st.done && manual) armed = false;
+        res();
+      });
+    });
   }
 
   function request() {
@@ -234,6 +256,18 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     getPrices(keys) {
       if (!cur || !plan) return null;
       const key = JSON.stringify([cur.search, plan.policy, keys]);
+      if (cur.remote) {
+        // asked of the search worker; null until it answers, then onChange fires
+        if (priceMemo.key !== key && priceMemo.asked !== key) {
+          priceMemo.asked = key;
+          engine.prices(plan.policy, keys).then(val => {
+            if (priceMemo.asked !== key) return;
+            priceMemo = { key, val };
+            for (const fn of listeners) { try { fn(plan); } catch (e) { /* a listener's problem */ } }
+          }).catch(e => console.warn('Whole-game prices failed:', e));
+        }
+        return priceMemo.key === key ? priceMemo.val : null;
+      }
       if (priceMemo.key !== key) priceMemo = { key, val: prices(cur.m, cur.p, plan.policy, cur.ctx, keys, cur.st.best && cur.st.best.result ? { base: cur.st.best.result } : undefined) };
       return priceMemo.val;
     },
@@ -243,6 +277,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     /** Stop the running search (manual mode: until the next solveNow); the last plan stays. */
     cancel() {
       gen++;
+      if (engine) engine.cancel();
       if (manual) armed = false;
       if (debounce) { clearTimeout(debounce); debounce = null; }
       if (cur && !cur.st.done) { cur.st.done = true; cur.stopped = true; }
@@ -260,6 +295,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (pollTimer) clearInterval(pollTimer);
       if (typeof off === 'function') off();
       if (cur) cur.st.done = true;
+      if (engine) engine.stop();
     },
   };
 }

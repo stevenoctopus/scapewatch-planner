@@ -1,0 +1,71 @@
+// The whole-game plan search's own worker (started by the planner worker, app/simEngine.js is its other side). It
+// loads its own copy of the game data, then runs searchPlan one candidate at a time, yielding between candidates so
+// a new search or a cancel is picked up; every new best plan, and the end, is sent back.
+import { loadModel } from '../core/model.js';
+import { searchPlan } from '../core/sim/optimize.js';
+import { prices } from '../core/sim/prices.js';
+
+let origin = null, modelP = null, gen = 0, run = null;
+const post = x => self.postMessage(x);
+const msgOf = e => String((e && e.message) || e);
+
+function getModel() {
+  if (!modelP) {
+    const fetchJson = u => fetch(new URL(u, origin).href, { credentials: 'same-origin' }).then(r => {
+      if (!r.ok) throw new Error('Could not load ' + u + ' (' + r.status + ')');
+      return r.json();
+    });
+    modelP = loadModel(fetchJson).catch(e => { modelP = null; throw e; });
+  }
+  return modelP;
+}
+
+// what the planner worker has learned into its own model since loading (the simulator reads these)
+function syncModel(m, ctx, ms) {
+  if (ctx && ctx.ad) m.skilling.setActivitiesData(ctx.ad);
+  if (ms && ms.killFactor && m.combat.setKillFactor) m.combat.setKillFactor(ms.killFactor);
+}
+
+async function start(d) {
+  const my = ++gen;
+  run = null;
+  try {
+    const m = await getModel();
+    if (my !== gen) return;
+    syncModel(m, d.ctx, d.modelState);
+    const st = searchPlan.init(m, d.p, d.ctx, d.opts || {});
+    run = { m, ctx: d.ctx, st };
+    let sent = null;
+    const send = error => {
+      post({ t: 'update', id: d.id, best: st.best !== sent ? { policy: st.best.policy, result: st.best.result } : null, tried: st.tried, done: st.done, error });
+      sent = st.best;
+    };
+    send();
+    const loop = () => {
+      if (my !== gen) return;
+      try { searchPlan.step(st); }
+      catch (e) { st.done = true; send(msgOf(e)); return; }
+      if (st.best !== sent || st.done) send();
+      if (!st.done) setTimeout(loop, 0);
+    };
+    if (!st.done) setTimeout(loop, 0);
+  } catch (e) {
+    if (my === gen) post({ t: 'update', id: d.id, fatal: msgOf(e), tried: 0, done: true });
+  }
+}
+
+self.onmessage = e => {
+  const d = e.data || {};
+  if (d.t === 'init') { origin = d.origin; return; }
+  if (d.t === 'cancel') { gen++; return; }
+  if (d.t === 'start') { start(d); return; }
+  if (d.t === 'prices') {
+    try {
+      if (!run) throw new Error('no search yet');
+      const best = run.st.best;
+      const same = best && JSON.stringify(best.policy) === JSON.stringify(d.policy);
+      const val = prices(run.m, run.st.p, d.policy, run.ctx, d.keys, same && best.result ? { base: best.result } : undefined);
+      post({ t: 'prices', pid: d.pid, val });
+    } catch (er) { post({ t: 'prices', pid: d.pid, error: msgOf(er) }); }
+  }
+};
