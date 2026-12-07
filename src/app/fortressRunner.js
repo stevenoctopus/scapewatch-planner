@@ -28,25 +28,18 @@ export function goalMet(goal, p, runsDone) {
 }
 
 /**
- * Roles for a run: you in `you`, the clones in the other four. members: the lobby's members.
- * → list of messages to send ([type, data]) to get there.
+ * Roles for a run: you in `you`, the clones in `clones` (four roles, repeats allowed; default: the other four).
+ * members: the lobby's members. → messages to send ([type, data]), moving as few clones as possible.
  */
-export function roleMessages(members, you) {
+export function roleMessages(members, you, clones) {
   const out = [];
   const me = members.find(x => x && typeof x.playerId === 'number');
   if (me && me.role !== you) out.push(['raid_set_role', { role: you }]);
-  const free = ROLES.filter(r => r !== you);
-  const clones = members.filter(x => x && String(x.playerId).indexOf('clone:') === 0);
-  // keep clones that already hold a free role, move the others into what's left
-  const keep = new Set();
-  for (const c of clones) if (free.includes(c.role) && !keep.has(c.role)) keep.add(c.role);
-  const left = free.filter(r => !keep.has(r));
-  const seen = new Set();
-  for (const c of clones) {
-    if (free.includes(c.role) && !seen.has(c.role)) { seen.add(c.role); continue; }
-    const r = left.shift();
-    if (r) out.push(['raid_set_clone_role', { slotId: c.playerId, role: r }]);
-  }
+  const want = (clones || ROLES.filter(r => r !== you)).slice();
+  const cl = members.filter(x => x && String(x.playerId).indexOf('clone:') === 0);
+  const wrong = [];
+  for (const c of cl) { const i = want.indexOf(c.role); if (i >= 0) want.splice(i, 1); else wrong.push(c); }
+  for (const c of wrong) { const r = want.shift(); if (r) out.push(['raid_set_clone_role', { slotId: c.playerId, role: r }]); }
   return out;
 }
 
@@ -154,12 +147,13 @@ export function createFortressRunner({ win, conn, cfg, knowledge, getModel, stat
     const cal = fortressCal(m, S.player, knowledge);
     const b = cal.measured ? m.fortress.best(S.player, cal) : null;
     const isLedger = goal && goal.kind === 'item' && /^gauntlet_ledger_/.test(goal.itemId || '');
-    const you = b ? (isLedger ? b.deposits.role : b.xp.role) : 'farm';
-    for (const [type, data] of roleMessages(lobby.members, you)) {
+    const party = b ? (isLedger ? b.deposits : b.xp) : null;
+    const you = party ? party.role : 'farm';
+    for (const [type, data] of roleMessages(lobby.members, you, party ? party.clones : null)) {
       send(type, data);
       await new Promise(res => win.setTimeout(res, 400));
     }
-    note('Party set: you on ' + you + ', clones on the other four');
+    note('Party set: you on ' + you + ', clones on ' + (party ? party.clones.join(', ') : 'the other four') + (party ? ' (model: about wave ' + party.waves + ')' : ''));
     send('raid_start');
     await wait(() => lobby && lobby.status === 'in-raid', 8000, 'The game did not start the run (every member needs a role).');
   }

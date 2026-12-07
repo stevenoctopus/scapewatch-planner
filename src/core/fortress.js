@@ -154,15 +154,28 @@ export function createFortressModel({ skilling }) {
     };
   }
 
-  /** Your best fixed role for depth (Fortify XP grows with depth) and the one that deposits the most (Ledgers). */
-  function best(p, cal) {
-    let top = null, dep = null;
-    for (const r of Object.keys(ROLES)) {
-      const x = run(p, r, cal);
-      if (!top || x.waves > top.waves || (x.waves === top.waves && x.seconds > top.seconds)) top = x;
-      if (!dep || x.deposits > dep.deposits) dep = x;
+  /**
+   * The best party: your role and the clones' roles (clones may share a role — at low levels three or four on
+   * health outlast one of each). by: 'waves' (depth: Fortify XP, Banners, rares) or 'deposits' (yours: Ledgers).
+   */
+  function bestParty(p, cal, by = 'waves') {
+    const R = Object.keys(ROLES);
+    let top = null;
+    for (const you of R) {
+      for (let a = 0; a < R.length; a++) for (let b = a; b < R.length; b++) for (let c = b; c < R.length; c++) for (let d = c; d < R.length; d++) {
+        const x = run(p, { you, clones: [R[a], R[b], R[c], R[d]] }, cal);
+        const better = !top || (by === 'deposits'
+          ? x.deposits > top.deposits + 1e-9 || (Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves)
+          : x.waves > top.waves || (x.waves === top.waves && x.seconds > top.seconds + 1e-9));
+        if (better) top = { ...x, clones: [R[a], R[b], R[c], R[d]] };
+      }
     }
-    return { xp: top, deposits: dep };
+    return top;
+  }
+
+  /** The best party for depth (Fortify XP grows with depth) and the one where you deposit the most (Ledgers). */
+  function best(p, cal) {
+    return { xp: bestParty(p, cal, 'waves'), deposits: bestParty(p, cal, 'deposits') };
   }
 
   /**
@@ -234,5 +247,5 @@ export function createFortressModel({ skilling }) {
     return out;
   }
 
-  return { run, runFrom, best, bestNextRole, member, logRuns };
+  return { run, runFrom, best, bestParty, bestNextRole, member, logRuns };
 }

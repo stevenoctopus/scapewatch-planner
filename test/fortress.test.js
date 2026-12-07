@@ -60,6 +60,9 @@ test('the run reaches about the depth the live runs did (wave 11, wiped)', () =>
   assert.ok(r.seconds > 280 && r.seconds < 380, 'seconds ' + r.seconds);
   const b = F.best(p, cal);
   assert.ok(b.xp.waves >= r.waves);
+  // at these levels the army dies of health: a party heavy on Fish/Cook goes deeper than one of each
+  assert.ok(b.xp.waves > r.waves, 'best party ' + b.xp.role + '|' + b.xp.clones + ' wave ' + b.xp.waves);
+  assert.ok([b.xp.role, ...b.xp.clones].filter(x => x === 'fish').length >= 2);
 });
 
 test('switching role from a live snapshot never does worse than staying', () => {
@@ -86,6 +89,12 @@ test('runner: role messages put you in a role and the clones in the other four',
   const after = { 'clone:1:1': 'invoke', 'clone:1:2': 'fish', 'clone:1:3': 'fish', 'clone:1:4': 'forage' };
   for (const [t, d] of msgs) if (t === 'raid_set_clone_role') after[d.slotId] = d.role;
   assert.deepEqual(Object.values(after).sort(), ['farm', 'forage', 'invoke', 'mine']);
+});
+
+test('runner: role messages can double clones up', () => {
+  const members = [{ playerId: 1, role: 'farm' }, { playerId: 'clone:1:1', role: 'invoke' }, { playerId: 'clone:1:2', role: 'fish' }, { playerId: 'clone:1:3', role: 'mine' }, { playerId: 'clone:1:4', role: 'forage' }];
+  const msgs = roleMessages(members, 'fish', ['fish', 'fish', 'forage', 'mine']);
+  assert.deepEqual(msgs, [['raid_set_role', { role: 'fish' }], ['raid_set_clone_role', { slotId: 'clone:1:1', role: 'fish' }]]);
 });
 
 test('runner: goals', () => {
