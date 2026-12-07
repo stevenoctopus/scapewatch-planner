@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { gatherTrips, processTrips, activityNodes, expectedTravel, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
+import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
 import { trackRates, skillTrackId } from '../src/core/sim/rates.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { realisticAccount } from './realistic-account.js';
+import { createModel } from '../src/core/model.js';
+const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
 import { realAccount, realDataMissing, EXPORT_FILE } from './real-account.js';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
@@ -151,4 +153,31 @@ test('recorded actions: bank-trip gaps are 2 × bank distance ÷ speed, every 28
   assert.ok(trips >= 40 && checked >= 15, 'trips ' + trips + ', checked between two: ' + checked);
   assert.ok(ok >= 0.9 * checked, ok + ' of ' + checked + ' bagfuls: ' + odd.join(', '));
   for (const x of odd) assert.ok(Number(x.split(' ').pop()) < 28, 'more than a bagful: ' + x);
+});
+
+test('teleports: a trip past the tier threshold lands at a random bank, the nearest bank or the destination', () => {
+  // three banks on a line at 0, 13,000 and 20,000; a node 200 above each
+  const X = [0, 13000, 20000];
+  const nodes = X.flatMap((x, i) => [
+    { id: 'b' + i, type: 'bank', position: { x, y: 0 }, activities: [] },
+    { id: 'n' + i, type: 'activity', position: { x, y: 200 }, activities: ['a'], nearestBankId: 'b' + i, nearestBankDistance: 200, nearestBankPath: [{ x, y: 200 }, { x, y: 0 }] },
+  ]);
+  const bankPaths = { 'b0:b1': [{ x: 0, y: 0 }, { x: 13000, y: 0 }], 'b0:b2': [{ x: 0, y: 0 }, { x: 20000, y: 0 }], 'b1:b2': [{ x: 13000, y: 0 }, { x: 20000, y: 0 }] };
+  const m = createModel({ nodes, paths: { bankPaths }, encounters: [], items: {}, xpTable });
+  const one = id => [{ id, p: 1, bankPx: 200 }];
+  assert.equal(m.dist('n0', 'n1'), 13400);
+  assert.deepEqual(expectedTravelTeleport(m, one('n0'), one('n1'), 1), { px: 13400, charges: 0, teleports: 0 }); // under 15,000: walk
+  assert.deepEqual(expectedTravelTeleport(m, one('n0'), one('n1'), 2), { px: 200, charges: 1, teleports: 1 }); // to n1's bank
+  assert.deepEqual(expectedTravelTeleport(m, one('n0'), one('n1'), 3), { px: 0, charges: 1, teleports: 1 });
+  // T1 past 15,000: a random bank, uniform (noted), then the walk from it
+  const t1 = expectedTravelTeleport(m, one('n0'), one('n2'), 1);
+  near(t1.px, (m.dist('b0', 'n2') + m.dist('b1', 'n2') + m.dist('b2', 'n2')) / 3, 1e-12, 'T1: mean over banks');
+  assert.equal(t1.charges, 1);
+  // a node distribution: only the far pairs spend charges
+  const both = [{ id: 'n1', p: 0.5, bankPx: 200 }, { id: 'n2', p: 0.5, bankPx: 200 }];
+  const t3 = expectedTravelTeleport(m, one('n0'), both, 3);
+  near(t3.charges, 1, 1e-12);
+  const t2 = expectedTravelTeleport(m, both, both, 2); // n1↔n2: 7,400, walked both ways
+  near(t2.px, 0.5 * 7400, 1e-12);
+  assert.equal(t2.charges, 0);
 });

@@ -174,3 +174,38 @@ export function taskWalkPx(t) {
 
 /** Vigor XP of a walk of px map units (1 per VIGOR_XP_PER_PIXELS). */
 export const walkVigorXp = px => (px > 0 ? px / VIGOR_XP_PER_PIXELS : 0);
+
+// Teleport crystals (items.json consumableType 'teleport', 5 charges each; client tooltip and R constants): with a
+// charge of tier k active, a walk to the next task longer than TELEPORT_TIER_THRESHOLDS[k] (15,000 / 12,000 / 10,000
+// map units, "the distance shown beside each task in your queue": geo.dist) spends one charge, highest tier first,
+// and lands you at a random bank (T1), the destination's nearest bank (T2) or the destination (T3); you walk the rest.
+// Recorded (export of 7 Dec): two T2-shaped teleports took the walk from the nearest bank plus 5.5 and 6.3 s; what
+// the server spends on a teleport is not in the client (its animation is ~2.8 s: TELEPORT_IDLE_CYCLES), so the delay
+// is a parameter (TELEPORT_DELAY_NOTE). Which bank T1 picks is not in the client: uniform over every bank is taken.
+export const TELEPORT_THRESHOLD = Object.freeze({ 1: 15000, 2: 12000, 3: 10000 });
+export const TELEPORT_DELAY_NOTE = 'unmodelled: the time a teleport takes on the server (recorded twice: 5.5 and 6.3 s more than the walk from the landing bank)';
+export const TELEPORT_RANDOM_BANK_NOTE = 'unmodelled: a T1 crystal\'s random bank is taken to be uniform over every bank';
+const bankMeans = new WeakMap();
+function meanFromBanks(m, to) {
+  let c = bankMeans.get(m.nodesById);
+  if (!c) bankMeans.set(m.nodesById, c = { banks: Object.keys(m.nodesById).filter(id => m.nodesById[id].type === 'bank').sort(), by: new Map() });
+  let v = c.by.get(to);
+  if (v === undefined) { v = 0; for (const b of c.banks) v += m.dist(b, to); v = c.banks.length ? v / c.banks.length : 0; c.by.set(to, v); }
+  return v;
+}
+/**
+ * The expected walk from a node drawn from `from` to one drawn from `to` with a tier-`tier` charge active:
+ * { px: map units walked, charges: charges spent per trip, teleports: the same (one charge a teleport) }.
+ */
+export function expectedTravelTeleport(m, from, to, tier) {
+  const thr = TELEPORT_THRESHOLD[tier];
+  let px = 0, charges = 0;
+  for (const a of from) for (const b of to) {
+    if (a.id === b.id) continue;
+    const d = m.dist(a.id, b.id), w = a.p * b.p;
+    if (!thr || d <= thr) { px += w * d; continue; }
+    charges += w;
+    px += w * (tier === 3 ? 0 : tier === 2 ? b.bankPx : meanFromBanks(m, b.id));
+  }
+  return { px, charges, teleports: charges };
+}
