@@ -154,7 +154,7 @@
 
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
-import { allocate } from './allocate.js';
+import { allocate as allocateLP } from './allocate.js';
 import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
@@ -196,6 +196,8 @@ export const donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(c
 
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
+  // opts.allocate (tests only): stands in for allocate.js's allocate (the presolve's oracle test wraps it)
+  const allocate = opts.allocate || allocateLP;
   const st = initState(p, m);
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
   st.stock = materialStock(p, ctx);

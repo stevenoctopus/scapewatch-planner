@@ -87,6 +87,19 @@
 // result's `basis` as the third argument. The basis object is opaque and is reused in place (its buffers are
 // overwritten), and it is ignored, with a cold start, when it does not fit the call.
 //
+// Hinted cold start (Task S1, Ruling AQ): in a simulation almost every cold start is the previous programme with its
+// rates moved a little (a collection-log entry raises the collector share, which is in every rate) or with a row or a
+// track more or less; keeping a crossed requirement's row at need 0 would keep the keys but not the coefficients, so
+// the tableau can't be carried over either way. What does carry over is which columns were basic: the basis keeps the
+// keys of the last optimum's basic columns (`hint`), and a cold start brings those in first, while any of them still
+// prices out, before it goes back to Dantzig's rule. Every pivot is an ordinary one (an entering column with a
+// positive reduced cost, the lexicographic ratio test), so the solve ends on the same perturbed optimum, the unique
+// canonical split, whatever the hint: it changes the number of pivots, never the answer.
+//
+// Presolve (Task S1): before the solve, a requirement only one track supplies becomes a lower bound on that track's
+// hours, and requirements whose rows are multiples of one another become one row (see presolve below). Both are
+// exact; allocate(…, { noPresolve: true }) (sixth argument, tests) solves the full programme.
+//
 // Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
 // so a skill reaching its goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and
 // cannot change the optimum (its coefficients are ≥ 0). A pool's right-hand side −stock is kept as it is (its
@@ -101,7 +114,7 @@
 
 const MAX_PIVOTS = 10000;
 /** Counters for benchmarks (never read by the solver): solves, cold starts and pivots since the last reset. */
-export const allocateStats = { solves: 0, cold: 0, pivots: 0 };
+export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0 };
 const REFRESH_PIVOTS = 2000; // a reused tableau is rebuilt after this many pivots, to shed round-off
 
 class Basis {
@@ -115,6 +128,7 @@ class Basis {
     this.basic = new Int32Array(n);
     this.rc = new Float64Array(this.W);
     this.pivots = 0;
+    this.hint = null; // keys of the columns basic at the last optimum (solveLP)
   }
 }
 
@@ -150,7 +164,7 @@ function candidates(need, out) {
 
 function fail(error) { return { shares: {}, finish: null, error }; }
 
-export function allocate(tracks, need, warm, logRates, aux) {
+export function allocate(tracks, need, warm, logRates, aux, opts) {
   const ids = liveTracks(Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known).sort(), aux);
   const cand = [];
   const bad = candidates(need, cand);
@@ -192,14 +206,111 @@ export function allocate(tracks, need, warm, logRates, aux) {
   }
   if (infeasible.length) return { shares: {}, finish: null, infeasible };
   if (!anyNeed) return { shares: {}, finish: 0, production: {} };
+  const lp = { ids, n, a, c, raw, X, reqs, best, from, mReq: reqs.length };
+  // Presolved first (exact: see presolve). When the presolved programme has no optimum (an unbounded dual: some
+  // requirement can't be met) the full one is solved instead, so the answer (which requirements, which pools) is the
+  // one it always was.
+  if (!(opts && opts.noPresolve)) {
+    const pre = presolve(lp);
+    if (pre) {
+      const r = solveLP(lp, warm, pre);
+      if (r.finish !== null) return r;
+    }
+  }
+  return solveLP(lp, warm, null);
+}
+
+// Presolve (Task S1, Ruling AQ): two reductions of the requirement rows, both exact, so the split, the finish and the
+// production are the full programme's (to round-off; tested against it as the oracle).
+//  - A requirement only one track supplies (one nonzero among the tracks, none among the production columns) is a
+//    lower bound on that track's hours: rate · h_i ≥ need ⟺ h_i ≥ need / rate. The track's bound L_i is the largest of
+//    them (a need ≤ 0 gives none). With h_i = L_i + h'_i, h' ≥ 0, every other row keeps its coefficients and its
+//    right-hand side loses what the bound hours already give: need_k − Σ_i L_i rate_i[k] for a requirement (≤ 0: met
+//    by the bounds alone, and then it holds for every h' ≥ 0 as before), and −stock_p − Σ_i L_i S_i[p] for a pool or
+//    row (of either sign: the bound hours of a track that draws on a pool must be fed by the others). The objective
+//    is Σ L + Σ h'. The map h ↔ h' shifts the feasible set, so the optimal face and its lexicographic maximum
+//    (the canonical split) are the same.
+//  - Requirements whose coefficients are multiples of one another over every track and column (a pet's or tool's Λ is
+//    its skill's XP ÷ a constant; a monster's rares are its kills ÷ their odds) are one row: Σ a_i h_i ≥ need_k / c_k
+//    for each k, so the largest right-hand side is the row and the rest follow from it. Scaled by its best rate each
+//    such row has the same coefficients, and the merged row's (scaled) need is the largest of theirs. "The same" is to
+//    PARALLEL_TOL relative on every entry: a rate divided by a constant and scaled back differs from the rate in its
+//    last bits, which is the round-off the rates carry anyway. The first row of a class (in the requirement order)
+//    gives the merged row its coefficients and its key.
+// Returns { L (n), cols: [{ k: index in reqs, obj, members: [keys] }], stock (P, adjusted) }, or null when there is
+// nothing to reduce.
+const PARALLEL_TOL = 1e-13;
+function presolve({ n, a, c, raw, X, reqs, best, from, mReq }) {
+  const L = new Float64Array(n), single = new Uint8Array(mReq), first = new Int32Array(mReq), last = new Int32Array(mReq), nnz = new Int32Array(mReq);
+  let anyL = false, removed = 0;
+  for (let k = 0; k < mReq; k++) {
+    const col = from[k];
+    let cnt = 0, f = -1, l = -1;
+    for (let i = 0; i < n; i++) if (raw[i * c + col] > 0) { cnt++; if (f < 0) f = i; l = i; }
+    let cols = 0;
+    for (let j = 0; j < a; j++) if (X.G[j * c + col] > 0) { cols++; if (f < 0) f = n + j; l = n + j; }
+    first[k] = f; last[k] = l; nnz[k] = cnt + cols;
+    if (cnt === 1 && !cols) {
+      single[k] = 1; removed++;
+      if (reqs[k].need > 0) { const b = reqs[k].need / raw[f * c + col]; if (b > L[f]) { L[f] = b; anyL = true; } }
+    }
+  }
+  // what the bound hours already give
+  const P = X.pools.length, stock = X.stock.slice();
+  const given = new Float64Array(mReq);
+  if (anyL) for (let i = 0; i < n; i++) {
+    const h = L[i];
+    if (!(h > 0)) continue;
+    for (let k = 0; k < mReq; k++) if (!single[k]) { const v = raw[i * c + from[k]]; if (v > 0) given[k] += h * v; }
+    for (let p = 0; p < P; p++) { const v = X.S[i * P + p]; if (v) stock[p] += h * v; }
+  }
+  // the classes of rows with the same scaled coefficients
+  const cols = [], buckets = new Map();
+  const same = (k, r) => {
+    const ck = from[k], cr = from[r], bk = best[k], br = best[r];
+    for (let i = first[k]; i <= last[k]; i++) {
+      const x = i < n ? raw[i * c + ck] / bk : X.G[(i - n) * c + ck] / bk, y = i < n ? raw[i * c + cr] / br : X.G[(i - n) * c + cr] / br;
+      if (x !== y && !(Math.abs(x - y) <= PARALLEL_TOL * Math.max(x, y))) return false;
+    }
+    return true;
+  };
+  for (let k = 0; k < mReq; k++) {
+    if (single[k]) continue;
+    const left = reqs[k].need - given[k], o = left > 0 ? left / best[k] : 0;
+    const sig = first[k] * 1048576 + last[k] * 1024 + (nnz[k] & 1023);
+    let list = buckets.get(sig), hit = null;
+    if (!list) buckets.set(sig, list = []);
+    for (const e of list) if (same(k, e.k)) { hit = e; break; }
+    if (hit) { removed++; hit.members.push(reqs[k].key); if (o > hit.obj) hit.obj = o; }
+    else { const e = { k, obj: o, members: [reqs[k].key] }; list.push(e); cols.push(e); }
+  }
+  if (!removed) return null;
+  allocateStats.presolved += removed;
+  return { L, cols, stock };
+}
+
+// The programme `lp` (allocate's rates, requirements and production columns), presolved by `pre` or in full (pre
+// null), solved from the warm basis when it fits.
+function solveLP(lp, warm, pre) {
+  const { ids, n, a, c, raw, X, from } = lp;
+  const P = X.pools.length;
+  // the requirement columns of this solve: the presolved classes, or every supplied requirement
+  let reqs, best, src, objReq, members = null;
+  if (pre) {
+    reqs = pre.cols.map(e => lp.reqs[e.k]); best = pre.cols.map(e => lp.best[e.k]); src = pre.cols.map(e => from[e.k]); objReq = pre.cols.map(e => e.obj);
+    members = pre.cols.map(e => e.members);
+  } else {
+    reqs = lp.reqs.slice(); best = lp.best.slice(); src = from; objReq = reqs.map((r, k) => (r.need > 0 ? r.need / best[k] : 0));
+  }
+  const L = pre ? pre.L : null, stock = pre ? pre.stock : X.stock;
   const mReq = reqs.length;
   // the pools are dual columns after the requirements, objective 0, scaled by their best supply
-  for (let p = 0; p < P; p++) { reqs.push({ name: X.pools[p], key: 'p:' + X.pools[p], kind: 'pool', need: -X.stock[p] }); best.push(X.bestS[p]); }
+  for (let p = 0; p < P; p++) { reqs.push({ name: X.pools[p], key: 'p:' + X.pools[p], kind: 'pool', need: -stock[p] }); best.push(X.bestS[p]); }
   const m = reqs.length, N = n + a, W = m + N;
   // the dual objective per column (scaled): a requirement's need (≤ 0 counts as 0: its row then holds for every h ≥ 0),
   // a row's right-hand side as it is (−stock on a material pool, 0 otherwise)
   const obj = new Float64Array(m);
-  for (let k = 0; k < m; k++) obj[k] = reqs[k].kind === 'pool' ? (reqs[k].need ? reqs[k].need / best[k] : 0) : reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+  for (let k = 0; k < m; k++) obj[k] = k < mReq ? objReq[k] : reqs[k].need ? reqs[k].need / best[k] : 0;
 
   // Scaled dual rows: y_k = z_k / best[k], so every track entry is in [0, 1] and the objective is in hours. Rows are
   // the tracks, then the aux columns (right-hand side 0: their primal cost is 0); pool entries are a track's supply
@@ -207,12 +318,12 @@ export function allocate(tracks, need, warm, logRates, aux) {
   if (scratchA.length < N * m) scratchA = new Float64Array(2 * N * m);
   const A = scratchA;
   for (let i = 0; i < n; i++) {
-    for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + from[k]] / best[k];
+    for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + src[k]] / best[k];
     for (let p = 0; p < P; p++) A[i * m + mReq + p] = X.S[i * P + p] / best[mReq + p];
   }
   for (let j = 0; j < a; j++) {
     const r = (n + j) * m;
-    for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + from[k]] / best[k];
+    for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + src[k]] / best[k];
     for (let p = 0; p < P; p++) A[r + mReq + p] = X.U[j * P + p] / best[mReq + p];
   }
 
@@ -226,8 +337,19 @@ export function allocate(tracks, need, warm, logRates, aux) {
     for (let q = 0; q < N * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
   }
   allocateStats.solves++;
+  // The columns that were basic at the warm basis's optimum, by key, when that basis can't be reused as it is (a
+  // rate moved, or a track or requirement came or went): the cold start below brings those in first.
+  let hint = null;
   if (!hot) {
     allocateStats.cold++;
+    if (S && S.hint && S.hint.size) {
+      hint = [];
+      for (let k = 0; k < m; k++) {
+        if (k < mReq && members) { for (const key of members[k]) if (S.hint.has(key)) { hint.push(k); break; } }
+        else if (S.hint.has(reqs[k].key)) hint.push(k);
+      }
+      if (hint.length) allocateStats.hinted++; else hint = null;
+    }
     if (!S || S.n !== N || S.m !== m) S = new Basis(N, m);
     S.tracks = n;
     for (let i = 0; i < n; i++) S.ids[i] = ids[i];
@@ -266,9 +388,16 @@ export function allocate(tracks, need, warm, logRates, aux) {
   const tied = [];
   for (let it = 0; ; it++) {
     if (it > MAX_PIVOTS) return fail('simplex did not converge in ' + MAX_PIVOTS + ' pivots');
-    // Entering column: Dantzig (largest reduced cost); the lexicographic ratio test alone prevents cycling.
+    // Entering column: Dantzig (largest reduced cost); the lexicographic ratio test alone prevents cycling. While
+    // hinted columns still price out, the largest of those first (any column with a positive reduced cost is a valid
+    // entering column, so this is still the simplex method, on a path that starts toward the last optimum).
     let e = -1;
-    { let bv = eps; for (let j = 0; j < W; j++) if (rc[j] > bv) { bv = rc[j]; e = j; } }
+    if (hint) {
+      let bv = eps;
+      for (let q = 0; q < hint.length; q++) { const j = hint[q]; if (rc[j] > bv) { bv = rc[j]; e = j; } }
+      if (e < 0) hint = null;
+    }
+    if (e < 0) { let bv = eps; for (let j = 0; j < W; j++) if (rc[j] > bv) { bv = rc[j]; e = j; } }
     if (e < 0) break;
     // Ratio test on rhs; among the tied rows, lexicographically on the perturbation columns (slack 0, 1, …).
     let minRatio = Infinity;
@@ -304,12 +433,22 @@ export function allocate(tracks, need, warm, logRates, aux) {
   const h0 = shadowPrices(S, obj, N, m);
   if (!h0) return fail('singular basis (numerical trouble)');
   const x = canonical(h0, S.A, obj, N, m);
+  // with the presolve's bound hours back on their tracks
+  if (L) for (let i = 0; i < n; i++) x[i] += L[i];
   let finish = 0;
   for (let i = 0; i < n; i++) finish += x[i];
   if (!(finish > 0) || !Number.isFinite(finish)) return fail('no positive finish (numerical trouble)');
   const shares = {}, production = {};
   for (let i = 0; i < n; i++) shares[ids[i]] = x[i] / finish;
   for (let j = 0; j < a; j++) production[X.cols[j]] = x[n + j] / finish;
+  // the optimum's basic columns by key (every key of a merged class), for the next solve's hint
+  const hs = S.hint || (S.hint = new Set());
+  hs.clear();
+  for (let i = 0; i < N; i++) {
+    const b = basic[i];
+    if (b >= m) continue;
+    if (b < mReq && members) for (const key of members[b]) hs.add(key); else hs.add(reqs[b].key);
+  }
   return { shares, finish, production, basis: S };
 }
 
