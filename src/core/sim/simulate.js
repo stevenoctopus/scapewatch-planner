@@ -41,8 +41,10 @@
 // skill goals (Ruling AA, Task 7e; logNeeds): an entry's chance intensity Λ grows linearly with each track's hours, so
 // "owned at P ≥ 0.5" is the linear row Σ_i h_i · rate_i ≥ ln 2 − Λ(now) of the same LP (allocate.js), and a missing-
 // only group (a Fortress band) is one row, Λ_group ≥ poissonMedian(j_max) − Λ_group(now) for its last missing item.
-// The split's candidates are the known tracks plus the fight track of every monster that drops a gated rare still
-// missing ('fight:<taskId>', rates.fightTracks, Ruling Z: the most kills per hour over its loadouts and toggles), so
+// The split's candidates are the known tracks (a skilling skill's every tier it can do, 'skill:<s>:t<tier>', Ruling AC,
+// Task 7g2: a lower tier serves its tier-matched entries and, with faster actions, the per-task ones; tiers strictly
+// dominated in every row of the LP are left out, undominated) plus the fight track of every monster that drops a gated
+// rare still missing ('fight:<taskId>', rates.fightTracks, Ruling Z: the most kills per hour over its loadouts and toggles), so
 // the goals and the log are served jointly from t = 0, and the finish is the split's last requirement met (each an
 // event: a goal or a 0.5 crossing). Lumps are not anticipated: the split sees the Λ the Thank You claims, log-entry
 // Luck XP and lucky stamps have rolled so far, as it sees their XP (the Alms need is goal − XP now, the claims lower
@@ -92,7 +94,8 @@
 // it is made (production: chests per hour by column id, scrolls.chestCol).
 //
 // Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
-//  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned.
+//  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned (re-chosen
+//    when the rates change: a higher skilling tier unlocked is a new track, a timeline entry with its id).
 //  - train: from `at`, all time goes to the known track with the most XP per hour in skill `target` (Luck: Luck XP;
 //    Alms: gold, which is donated as XP when Alms is a goal; ties by track id), re-chosen whenever the rates change,
 //    until that skill reaches `level` (at most its level cap), meets its goal or hits the 500M cap. Then the split is
@@ -115,7 +118,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL } from './scrolls.js';
@@ -130,7 +133,7 @@ const NOTE_ALMS_PATH = 'unmodelled: Alms Path reward effects (lamps, crystals, c
 
 const capCount = s => (EXT.has(s) ? 120 : 99);
 // whether track `id` trains skill s (known or not): a combat track the skills of its family and XP toggle
-const trainsSkill = (id, s) => id === 'skill:' + s || (id === 'fortify' && s === 'fortify')
+const trainsSkill = (id, s) => isSkillTrackOf(id, s) || (id === 'fortify' && s === 'fortify')
   || (id.startsWith('combat:') && (combatTrackSkills(id) || []).includes(s)) || (id.startsWith('delve:') && s === 'delve');
 
 /** Is the collection log required? Explicit `ctx.log` wins; else it is required with the default goals only. */
@@ -360,6 +363,32 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return out;
   }
 
+  // dropRates with all of the time on track `id` of `tr` (what logNeeds, farmTrack and autoPick weigh), at almsPerGold
+  // apg, memoised per track object (track objects are the rates cache's, and applyCaps keeps one object per capped
+  // set). It reads only that track, the capped skills (live), apg and which entries are owned (st.own ≥ 0.5). Every key
+  // that gets to 0.5 is added to `got` by the settle that follows, before any plan, and ownership only grows; and a
+  // list depends on the ownership only of keys in it (an entry is listed while unowned and its rate is > 0; a stage
+  // opens, or a group's missing list shrinks, only when one of its listed keys is owned). So a list stays valid while
+  // the capped set and apg are the same and none of its keys has been owned since (checked when got has grown).
+  // opts.noDropMemo (tests) recomputes every call.
+  const soloMemo = new WeakMap();
+  function soloDrops(id, tr, apg) {
+    const t = tr[id];
+    if (opts.noDropMemo) return dropRates(st, p, m, { [id]: 1 }, tr, { almsPerGold: apg });
+    const e = soloMemo.get(t);
+    if (e && e.capped === capped.size && e.apg === apg && e.id === id) {
+      if (e.got === got.size) return e.d;
+      let stale = false;
+      for (const d of e.d) {
+        if (d.group ? d.keys.some(k => got.has(k)) : got.has(d.key)) { stale = true; break; }
+      }
+      if (!stale) { e.got = got.size; return e.d; }
+    }
+    const d = dropRates(st, p, m, { [id]: 1 }, tr, { almsPerGold: apg });
+    soloMemo.set(t, { got: got.size, capped: capped.size, apg, id, d });
+    return d;
+  }
+
   // the gated entries still missing
   const gateLeft = () => (gate.length ? gate.filter(k => !got.has(k)) : gate);
   // The split's log requirements (Ruling AA) for the entries `left` over the tracks `act`: { need: { key: Λ still
@@ -378,7 +407,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const id of Object.keys(act).sort()) {
       if (!act[id].known) continue;
       let row = null;
-      for (const d of dropRates(st, p, m, { [id]: 1 }, act, opt)) {
+      for (const d of soloDrops(id, act, opt.almsPerGold)) {
         if (!(d.perHour > 0) || d.instant) continue;
         if (d.group) {
           const miss = d.keys.filter(k => want.has(k));
@@ -438,6 +467,64 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return { aux: any ? { cols, pools } : null, lr: out };
   }
 
+  // The split's candidates less the skilling tier tracks (Ruling AC) that are strictly dominated by another tier of the
+  // same skill in every row of this LP (Task 7g2; exact). A row is a requirement still needed (need > 0: a goal skill's
+  // XP, Luck XP, gold, a log entry's Λ) or a supply pool of the chest columns (allocate.js: Σ h S − Σ c U ≥ 0, binding
+  // whatever its need); a requirement already met is satisfied by every h ≥ 0, so it cannot bind. Tier A is dropped when
+  // some tier B of its skill has B_r > A_r in every row r where A_r > 0 (so B_r ≥ A_r everywhere, strictly wherever
+  // B_r > 0). Then every optimal split gives A no hours: in a feasible split, A's h_A hours can be replaced by
+  // h_A · max_r (A_r / B_r) < h_A hours of B, which meets every row as well and costs less. So the optimal face (and
+  // the canonical lex-max point on it, allocate.js) is the same without A, and so are the finish and the shares; only
+  // the round-off of a different final basis can differ. A dominated by B and B by C drops both (C stays: strict
+  // dominance has no cycles but between tracks that give nothing, which get no hours either way).
+  function undominated(act, need, lr, aux) {
+    if (opts.noPrune) return act;
+    const bySkill = new Map();
+    for (const id in act) {
+      const t = act[id];
+      if (t.known && t.src && t.src.kind === 'skill') { const g = bySkill.get(t.src.skill); if (g) g.push(id); else bySkill.set(t.src.skill, [id]); }
+    }
+    let multi = false;
+    for (const ids of bySkill.values()) if (ids.length > 1) { multi = true; break; }
+    if (!multi) return act;
+    const logNeed = lr ? lr.need : {}, logRates = lr ? lr.rates : {}, pools = aux ? aux.pools : {};
+    // a track's nonzero rows: kinds (0 XP, 1 Luck, 2 gold, 3 log entry, 4 pool), keys and values
+    const rowsOf = id => {
+      const t = act[id], kind = [], key = [], val = [];
+      const put = (k, name, x) => { if (x > 0) { kind.push(k); key.push(name); val.push(x); } };
+      for (const k in t.xp) if (need.xp[k] > 0) put(0, k, t.xp[k]);
+      if (need.luck > 0) put(1, null, t.luckXp);
+      if (need.gold > 0) put(2, null, t.gold);
+      const lrow = logRates[id];
+      if (lrow) for (const k in lrow) if (logNeed[k] > 0) put(3, k, lrow[k]);
+      for (const q in pools) put(4, q, pools[q][id]);
+      return { kind, key, val };
+    };
+    const valueOf = (id, kind, key) => {
+      const v = kind === 0 ? act[id].xp[key] : kind === 1 ? act[id].luckXp : kind === 2 ? act[id].gold : kind === 3 ? (logRates[id] && logRates[id][key]) : pools[key][id];
+      return v > 0 ? v : 0;
+    };
+    let out = null;
+    for (const ids of bySkill.values()) {
+      if (ids.length < 2) continue;
+      const rows = ids.map(rowsOf);
+      // try the tiers with the most of the first row first (usually the top tier dominates the rest)
+      const order = ids.map((_, j) => j).sort((x, y) => (rows[y].val[0] || 0) - (rows[x].val[0] || 0));
+      for (let i = 0; i < ids.length; i++) {
+        const A = rows[i], n = A.kind.length;
+        let dom = false;
+        for (const j of order) {
+          if (j === i) continue;
+          let all = true;
+          for (let r = 0; r < n; r++) if (!(valueOf(ids[j], A.kind[r], A.key[r]) > A.val[r])) { all = false; break; }
+          if (all) { dom = true; break; }
+        }
+        if (dom) { if (!out) out = { ...act }; delete out[ids[i]]; }
+      }
+    }
+    return out || act;
+  }
+
   // pre: the tracks at this state, when the caller has them already (autoPick, the same step)
   function plan(pre) {
     tracks = pre || rates();
@@ -476,13 +563,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // and the chests the split can make from Bard's scrolls and Discover's steps (Task 7f)
       const { aux, lr } = chestAux(active, left, logNeeds(active, left));
       if (lr) { need.log = lr.need; splitKeys = lr.covered; }
-      let a = allocate(active, need, basis, lr && lr.rates, aux);
+      // an infeasible requirement is a row no track or column supplies: dropping it leaves every track's nonzero rows,
+      // and so the pruning, as they were
+      const cand = undominated(active, need, lr, aux);
+      let a = allocate(cand, need, basis, lr && lr.rates, aux);
       if (a.infeasible) {
         for (const name of a.infeasible) {
           infeasible.set(name, explain(name));
           if (name === 'luck') need.luck = 0; else if (name === 'gold') need.gold = 0; else delete need.xp[name];
         }
-        a = allocate(active, need, basis, lr && lr.rates, aux);
+        a = allocate(cand, need, basis, lr && lr.rates, aux);
       }
       if (a.error) { block('error: ' + a.error); return false; }
       if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, explain(n)); shares = {}; }
@@ -525,7 +615,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const opt = { almsPerGold: almsPerGold() };
     for (const id of Object.keys(tr).sort()) {
       if (!tr[id].known) continue;
-      const hit = dropRates(st, p, m, { [id]: 1 }, tr, opt).find(x => x.key === target || (x.group && x.keys.includes(target)));
+      const hit = soloDrops(id, tr, opt.almsPerGold).find(x => x.key === target || (x.group && x.keys.includes(target)));
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
     if (best) return { id: best, wait: false };
@@ -576,7 +666,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const opt = { almsPerGold: almsPerGold() };
     for (const id of Object.keys(tr).sort()) {
       if (!tr[id].known) continue;
-      for (const d of dropRates(st, p, m, { [id]: 1 }, tr, opt)) {
+      for (const d of soloDrops(id, tr, opt.almsPerGold)) {
         if (!(d.perHour > 0)) continue;
         if (d.instant) offer(d.key, id, Infinity, 0);
         else if (d.group) {

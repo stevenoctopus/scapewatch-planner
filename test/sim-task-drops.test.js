@@ -46,14 +46,14 @@ test('client formulas: almanac odds per line and tier, relic variants, telescope
   assert.equal(TELESCOPE_TIERS, 11); assert.equal(TELESCOPE_ONE_IN_DROP_CHANCE, 100); assert.equal(TELESCOPE_SHINY_ONE_IN, 5);
 });
 
-test('rates: skill tracks carry tasks per hour (normal and lucky mixed), fights slay tasks = kills/h ÷ 40, Discover none', () => {
+test('rates: skill tracks carry tasks per hour (normal and lucky mixed), fights slay tasks = kills/h ÷ 40, Discover too (size 40)', () => {
   const m = model({});
   for (const lv of [10, 55, 99]) {
     const p = player(lv);
     const st = initState(p, m), pp = toPlayer(st, p), tr = trackRates(st, p, m, ctx0);
     for (const s of ['fish', 'barter']) {
-      const src = tr['skill:' + s].src;
       const best = m.valuation.bestActivityAt(pp, s, pp.skills[s].level, ad);
+      const src = tr['skill:' + s + ':t' + best.activity.tier].src;
       const qty = s === 'fish' ? 60 : 40, task = { skill: s, activityId: best.activity.id, quantity: qty }, opt = { req: best.activity.level, successXP: best.activity.successXP };
       const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
       const c = luckChanceFor(pp, 0, false, s, m.items);
@@ -61,8 +61,9 @@ test('rates: skill tracks carry tasks per hour (normal and lucky mixed), fights 
     }
   }
   const pD = { ...player(), skills: { ...player().skills, discover: { xp: X(50) } } };
-  const tD = trackRates(initState(pD, m), pD, m, ctx0)['skill:discover'];
-  assert.equal(tD.src.tasksPerHour, null, 'Discover has no default task size in the rules');
+  // Task 7g2: Discover is a 'processing' skill (skills.json), so its tasks have the default process size 40
+  const tD = trackRates(initState(pD, m), pD, m, ctx0)['skill:discover:t5'];
+  assert.ok(tD.src.tasksPerHour > 0, 'Discover tasks: size 40');
   const R = realisticAccount();
   const f = fightTrack(initState(R.p, R.m), R.p, R.m, R.ctx, 'feeble_acid_slime');
   assert.ok(f.known && f.src.killsPerHour > 0);
@@ -75,29 +76,29 @@ test('rates: skill tracks carry tasks per hour (normal and lucky mixed), fights 
 test('almanacs: a line is a missing-only group of 2 rolled per successful Barter action at 1/(base − perTier·tier)', () => {
   const m = model(allItems());
   const p = player(99), st = initState(p, m), tr = trackRates(st, p, m, ctx0);
-  const b = tr['skill:barter'].src;
+  const b = tr['skill:barter:t10'].src;
   assert.equal(b.tier, 10);
-  const d = dropRates(st, p, m, { 'skill:barter': 1 }, tr);
+  const d = dropRates(st, p, m, { 'skill:barter:t10': 1 }, tr);
   const g1 = d.find(x => x.key === 'group:almanac_t1'), g2 = d.find(x => x.key === 'group:almanac_t2');
   assert.ok(g1.group && g1.log);
   // successful actions per hour (a lucky action counted twice: 2x rewards) ÷ 1000 at tier 10
   near(g1.perHour, b.successPerHour / 1000); near(g2.perHour, b.successPerHour / 5000);
   assert.deepEqual(g1.keys, ['almanacs:farmers_almanac_t1', 'almanacs:brewers_almanac_t1']);
   // half the time: half the rate; Fish rolls none
-  near(dropRates(st, p, m, { 'skill:barter': 0.5 }, tr).find(x => x.key === 'group:almanac_t1').perHour, b.successPerHour / 2000);
-  assert.ok(!dropRates(st, p, m, { 'skill:fish': 1 }, tr).some(x => /almanac/.test(x.key)));
+  near(dropRates(st, p, m, { 'skill:barter:t10': 0.5 }, tr).find(x => x.key === 'group:almanac_t1').perHour, b.successPerHour / 2000);
+  assert.ok(!dropRates(st, p, m, { 'skill:fish:t10': 1 }, tr).some(x => /almanac/.test(x.key)));
   // tier-matched: Barter at level 30 (tier 3) rolls line 1 at 1/3100
   const p3 = player(30), st3 = initState(p3, m), tr3 = trackRates(st3, p3, m, ctx0);
-  assert.equal(tr3['skill:barter'].src.tier, 3);
-  near(dropRates(st3, p3, m, { 'skill:barter': 1 }, tr3).find(x => x.key === 'group:almanac_t1').perHour, tr3['skill:barter'].src.successPerHour / 3100);
+  assert.equal(tr3['skill:barter:t3'].src.tier, 3);
+  near(dropRates(st3, p3, m, { 'skill:barter:t3': 1 }, tr3).find(x => x.key === 'group:almanac_t1').perHour, tr3['skill:barter:t3'].src.successPerHour / 3100);
   // one owned (by its collection-log entry): the group holds the other one only
   const pO = player(99, { collections: { barter_almanacs: { farmers_almanac_t1: true } } }), stO = initState(pO, m);
-  assert.deepEqual(dropRates(stO, pO, m, { 'skill:barter': 1 }, trackRates(stO, pO, m, ctx0)).find(x => x.key === 'group:almanac_t1').keys, ['almanacs:brewers_almanac_t1']);
+  assert.deepEqual(dropRates(stO, pO, m, { 'skill:barter:t10': 1 }, trackRates(stO, pO, m, ctx0)).find(x => x.key === 'group:almanac_t1').keys, ['almanacs:brewers_almanac_t1']);
   // the group's median for 2: only Barter, no goal, the T1 line alone: the items land at poissonMedian(1) and (2)
   const mA = model({ farmers_almanac_t1: almanacItem('farm'), brewers_almanac_t1: almanacItem('brew') });
   const pA = { ...player(99), skills: { barter: { xp: X(99) } } };
   const trA = trackRates(initState(pA, mA), pA, mA, ctx0);
-  const rate = trA['skill:barter'].src.successPerHour / 1000;
+  const rate = trA['skill:barter:t10'].src.successPerHour / 1000;
   const r = simulate(mA, pA, empty, { ...ctx0, goals: {}, log: true });
   const at = k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t;
   near(at('almanacs:farmers_almanac_t1'), Math.LN2 / rate);
@@ -109,8 +110,8 @@ test('relics: per completed task each kind rolls its next unowned variant; adept
   const m = model(allItems());
   const R = realisticAccount({ extraItems: allItems() });
   const p = player(99), st = initState(p, m), tr = trackRates(st, p, m, ctx0);
-  const tasks = tr['skill:fish'].src.tasksPerHour;
-  const d = dropRates(st, p, m, { 'skill:fish': 1 }, tr);
+  const tasks = tr['skill:fish:t10'].src.tasksPerHour;
+  const d = dropRates(st, p, m, { 'skill:fish:t10': 1 }, tr);
   const rate = k => { const x = d.find(e => e.key === k); return x ? x.perHour : 0; };
   // skilling task kinds: novice at 1/100 per task; no adept or expert yet; no slay-only kind
   for (const k of ['lucky_protractor', 'questing_sextant', 'skill_chronometer', 'altimeter', 'bulk_loupe', 'material_caliper']) {
@@ -120,8 +121,8 @@ test('relics: per completed task each kind rolls its next unowned variant; adept
   assert.equal(rate('relics:novice_slay_chronometer'), 0);
   // novice owned: adept at 1/500; novice and adept owned: expert at 1/1000
   const p1 = player(99, { unlocks: { relics: { novice_altimeter: true, novice_bulk_loupe: true, adept_bulk_loupe: true } } });
-  const st1 = initState(p1, m), tr1 = trackRates(st1, p1, m, ctx0), t1 = tr1['skill:fish'].src.tasksPerHour;
-  const d1 = dropRates(st1, p1, m, { 'skill:fish': 1 }, tr1), r1 = k => { const x = d1.find(e => e.key === k); return x ? x.perHour : 0; };
+  const st1 = initState(p1, m), tr1 = trackRates(st1, p1, m, ctx0), t1 = tr1['skill:fish:t10'].src.tasksPerHour;
+  const d1 = dropRates(st1, p1, m, { 'skill:fish:t10': 1 }, tr1), r1 = k => { const x = d1.find(e => e.key === k); return x ? x.perHour : 0; };
   near(r1('relics:adept_altimeter'), t1 / 500); assert.equal(r1('relics:expert_altimeter'), 0); assert.equal(r1('relics:novice_altimeter'), 0);
   near(r1('relics:expert_bulk_loupe'), t1 / 1000); assert.equal(r1('relics:adept_bulk_loupe'), 0);
   // slay tasks (a fight track): the slay kinds only, at slay tasks per hour
@@ -134,7 +135,11 @@ test('relics: per completed task each kind rolls its next unowned variant; adept
   // in the simulation: adept's Λ starts at novice's crossing, so it lands 500 ln 2 tasks later (rates constant here)
   const mS = model({ novice_skill_chronometer: relicItem('novice', 'skill_chronometer'), adept_skill_chronometer: relicItem('adept', 'skill_chronometer') });
   const pS = { ...player(99), skills: { fish: { xp: X(99) } } };
-  const tS = trackRates(initState(pS, mS), pS, mS, ctx0)['skill:fish'].src.tasksPerHour;
+  // only the chronometer rows: the split takes Fish's tier with the most tasks per hour (Task 7g2: not the top tier,
+  // whose actions are slower)
+  const trS = trackRates(initState(pS, mS), pS, mS, ctx0);
+  const tS = Math.max(...Object.keys(trS).filter(id => id.startsWith('skill:fish:')).map(id => trS[id].src.tasksPerHour));
+  assert.ok(tS > trS['skill:fish:t10'].src.tasksPerHour, 'a lower tier completes more tasks per hour');
   assert.deepEqual(pricedLogKeys(mS, initState(pS, mS)), ['relics:adept_skill_chronometer', 'relics:novice_skill_chronometer']);
   const r = simulate(mS, pS, empty, { ...ctx0, goals: {}, log: true });
   const at = k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t;
@@ -150,16 +155,17 @@ test('telescopes: matching-tier skilling tasks only, 1/100 and shiny 1/500', () 
   const m = model(allItems());
   for (const lv of [30, 99]) {
     const p = player(lv), st = initState(p, m), tr = trackRates(st, p, m, ctx0);
-    const src = tr['skill:fish'].src, t = src.tier;
-    const d = dropRates(st, p, m, { 'skill:fish': 1, 'skill:barter': 1 }, tr);
+    const t = lv === 30 ? 3 : 10, src = tr['skill:fish:t' + t].src;
+    assert.equal(src.tier, t);
+    const d = dropRates(st, p, m, { ['skill:fish:t' + t]: 1, ['skill:barter:t' + t]: 1 }, tr);
     const rate = k => { const x = d.find(e => e.key === k); return x ? x.perHour : 0; };
-    const both = src.tasksPerHour + tr['skill:barter'].src.tasksPerHour;
+    const both = src.tasksPerHour + tr['skill:barter:t' + t].src.tasksPerHour;
     near(rate('relics:telescope_t' + t), both / 100, 'lv ' + lv); near(rate('relics:shiny_telescope_t' + t), both / 500, 'lv ' + lv);
     for (let j = 0; j < 11; j++) if (j !== t) { assert.equal(rate('relics:telescope_t' + j), 0); assert.equal(rate('relics:shiny_telescope_t' + j), 0); }
   }
   // the shiny note only when a telescope is rolled
   const p = player(99), st = initState(p, m), notes = [];
-  dropRates(st, p, m, { 'skill:fish': 1 }, trackRates(st, p, m, ctx0), { notes });
+  dropRates(st, p, m, { 'skill:fish:t10': 1 }, trackRates(st, p, m, ctx0), { notes });
   assert.equal(notes.filter(u => /shiny telescope/.test(u)).length, 1);
 });
 
@@ -192,10 +198,14 @@ function lp2(rows) {
 test('hand-solved LP: Fish goal, the almanac T1 line on Barter and the skill chronometer stages on both, finish to 1e-9', () => {
   const items = { farmers_almanac_t1: almanacItem('farm'), brewers_almanac_t1: almanacItem('brew'),
     novice_skill_chronometer: relicItem('novice', 'skill_chronometer'), adept_skill_chronometer: relicItem('adept', 'skill_chronometer') };
-  const m = model(items), p = player(99), st = initState(p, m);
-  const tr = trackRates(st, p, m, ctx0);
-  const xF = tr['skill:fish'].xp.fish, tF = tr['skill:fish'].src.tasksPerHour, tB = tr['skill:barter'].src.tasksPerHour;
-  const aB = tr['skill:barter'].src.successPerHour / 1000;
+  // one tier each (the top one): the hand LP is about the almanac group and the stage rows; with every tier the
+  // chronometer rows would also take Fish's and Barter's faster low tiers (Task 7g2; sim-tier-tracks.test.js)
+  const adTop = { fish: { type: 'gathering', activities: ad.fish.activities.slice(-1) }, barter: { type: 'processing', activities: ad.barter.activities.slice(-1) } };
+  const ctxT = { ...ctx0, ad: adTop };
+  const m = model(items, adTop), p = player(99), st = initState(p, m);
+  const tr = trackRates(st, p, m, ctxT);
+  const xF = tr['skill:fish:t10'].xp.fish, tF = tr['skill:fish:t10'].src.tasksPerHour, tB = tr['skill:barter:t10'].src.tasksPerHour;
+  const aB = tr['skill:barter:t10'].src.successPerHour / 1000;
   const G = 3 * xF;
   // rows: Fish XP, the almanac group (its last item at poissonMedian(2)), the open chronometer stage (novice, then adept)
   const row = (a, need) => ({ a, need, orig: need });
@@ -216,7 +226,7 @@ test('hand-solved LP: Fish goal, the almanac T1 line on Barter and the skill chr
     }
   }
   assert.ok(adept && !Object.keys(rows).length);
-  const r = simulate(m, p, empty, { ...ctx0, goals: { fish: X(99) + G }, log: true });
+  const r = simulate(m, p, empty, { ...ctxT, goals: { fish: X(99) + G }, log: true });
   near(r.partialFinishHours, t, 'finish');
   // the hand LP is not trivial: the first stage needs more than the goal and the group leave over (Barter's extra hours)
   const h0 = lp2([{ a: [xF, 0], b: G }, { a: [0, aB], b: poissonMedian(2) }, { a: [tF / 100, tB / 100], b: Math.LN2 }]);
@@ -225,11 +235,11 @@ test('hand-solved LP: Fish goal, the almanac T1 line on Barter and the skill chr
 
 test('passives: a telescope or protractor the simulation gains feeds the rates through the existing code (cached rates too)', () => {
   const m = model(allItems()), p = player(99);
-  const st = initState(p, m), base = trackRates(st, p, m, ctx0)['skill:fish'];
+  const st = initState(p, m), base = trackRates(st, p, m, ctx0)['skill:fish:t10'];
   const st2 = initState(p, m); st2.own['relics:telescope_t10'] = 1 - Math.exp(-Math.LN2);
-  const tel = trackRates(st2, p, m, ctx0)['skill:fish'];
+  const tel = trackRates(st2, p, m, ctx0)['skill:fish:t10'];
   assert.ok(tel.xp.fish > base.xp.fish * (1 + 1e-6), 'telescope: +0.25% XP');
   assert.ok(tel.luckXp > base.luckXp, 'telescope: +0.05% lucky chance');
   const st3 = initState(p, m); st3.own['relics:novice_lucky_protractor'] = 0.5;
-  assert.ok(trackRates(st3, p, m, ctx0)['skill:fish'].luckXp > base.luckXp, 'protractor: +0.1% lucky chance');
+  assert.ok(trackRates(st3, p, m, ctx0)['skill:fish:t10'].luckXp > base.luckXp, 'protractor: +0.1% lucky chance');
 });

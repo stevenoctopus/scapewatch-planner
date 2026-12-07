@@ -81,14 +81,16 @@ test('raid time is exclusive with tasks: the fortify share and the task shares a
   const p = player(10);
   const st = initState(p, mA);
   const tracks = trackRates(st, p, mA, { ...ctxF, ad });
-  assert.ok(tracks.fortify.known && tracks['skill:fish'].known);
+  // Fish's best tier at level 10 (Task 7g2: one track per tier; the split puts the Fish hours on the fastest)
+  const fish = ['skill:fish:t0', 'skill:fish:t1'].sort((x, y) => tracks[y].xp.fish - tracks[x].xp.fish)[0];
+  assert.ok(tracks.fortify.known && tracks[fish].known);
   const a = allocate(tracks, { xp: { fish: 1e5, fortify: 1e5 }, luck: 0, gold: 0 });
-  assert.ok(a.shares.fortify > 0 && a.shares['skill:fish'] > 0, JSON.stringify(a.shares));
+  assert.ok(a.shares.fortify > 0 && a.shares[fish] > 0, JSON.stringify(a.shares));
   const sum = Object.values(a.shares).reduce((x, y) => x + y, 0);
   assert.ok(Math.abs(sum - 1) < 1e-9, 'shares add up to ' + sum);
   // both finish together at the LP's finish: an hour of the Fortress is an hour with no task
   assert.ok(rel(1e5 / (a.shares.fortify * tracks.fortify.xp.fortify), a.finish) < 1e-9);
-  assert.ok(rel(1e5 / (a.shares['skill:fish'] * tracks['skill:fish'].xp.fish), a.finish) < 1e-9);
+  assert.ok(rel(1e5 / (a.shares[fish] * tracks[fish].xp.fish), a.finish) < 1e-9);
 });
 
 test('poissonMedian: P(Poisson(Λ_j) ≥ j) = 1/2, and j = 1 is ln 2', () => {
@@ -188,7 +190,8 @@ test('D tools are chest loot: priced, rolled by chests only, never by a Discover
   const st = initState(p, mD);
   const tr = trackRates(st, p, mD, { ad, levers: {}, measured: {} });
   const notes = [];
-  const d = dropRates(st, p, mD, { 'skill:discover': 1 }, tr, { notes });
+  assert.ok(tr['skill:discover:t2'].known);
+  const d = dropRates(st, p, mD, { 'skill:discover:t2': 1 }, tr, { notes });
   assert.ok(!d.some(x => x.group || x.key.startsWith('tools:d')), JSON.stringify(d.map(x => x.key)));
   assert.deepEqual(notes, []);
   assert.equal(UNPRICED.chest, undefined);
@@ -332,7 +335,7 @@ test('a band with 3 missing items is one split requirement, Λ_group ≥ poisson
   const pA = { ...p, pets: { ...p.pets, fish: { normal: 1, shiny: 1 } } };
   const trA = trackRates(initState(pA, mA), pA, mA, { ...ctxF, ad });
   const HA = trA.fortify.src.clears.reduce((a, w) => a + rareChance(w, 0, null), 0) * 3600 / trA.fortify.src.seconds;
-  const G = 2e5, hF = poissonMedian(3) / HA, hX = G / trA['skill:fish'].xp.fish;
+  const G = 2e5, hF = poissonMedian(3) / HA, hX = G / Math.max(trA['skill:fish:t0'].xp.fish, trA['skill:fish:t1'].xp.fish);
   const splits = [];
   simulate(mA, pA, {}, { ...ctxF, ad, goals: { fortify: X(2), fish: X(10) + G }, log: true }, { onSplit: (t0, sh) => splits.push(sh) });
   assert.ok(rel(splits[0].fortify, hF / (hF + hX)) < 1e-9, JSON.stringify(splits[0]) + ' vs ' + hF / (hF + hX));

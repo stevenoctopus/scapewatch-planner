@@ -46,8 +46,8 @@
 //    <family>:<toggle>'), fight and delve tracks); Spirit: none (fight never reads it);
 //  - slay: the distinct slayRequired of the encounters (rates.js slayOk) and the raids' slayLevelRequired;
 //  - delve: the raids' delveLevelRequired (raids.js availability);
-//  - a skill with activity data: its activities' unlock levels (valuation.bestActivityAt switches activity there; the
-//    activity's XP sets the track's Luck XP and gold too);
+//  - a skill with activity data: its activities' unlock levels (a new tier track opens there, rates.js Ruling AC: its
+//    XP, Luck XP, gold and tier-matched drops);
 //  - the ten Fortress role skills (fortress.js ROLE_SKILLS), when the Fortress run model is on (rates.js
 //    fortressModelled): their activities' unlock levels as above, plus the role tier levels (fortress.js TIER_LEVELS:
 //    a role's tier, and so its deposit per item, steps up there), plus the levels where the best party (your role and

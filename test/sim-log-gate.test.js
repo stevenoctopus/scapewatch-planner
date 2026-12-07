@@ -39,7 +39,9 @@ function hoursFor(p, s, need) {
   let xp = p.skills[s].xp, h = 0, left = need;
   while (left > 1e-9) {
     const q = { ...p, skills: { ...p.skills, [s]: { xp } } };
-    const r = trackRates(initState(q, m), q, m, ctx0)['skill:' + s].xp[s];
+    // the skill's best tier track (Task 7g2: one track per tier; the split takes the most XP per hour here)
+    const tr = trackRates(initState(q, m), q, m, ctx0);
+    const r = Math.max(...Object.keys(tr).filter(id => id.startsWith('skill:' + s + ':')).map(id => tr[id].xp[s]));
     const next = X(levelFor(xp, xpTable) + 1);
     const step = next != null ? Math.min(left, next - xp) : left;
     h += step / r; left -= step; xp += step;
@@ -109,9 +111,12 @@ test('a policy farm detour takes all the time; the split serves the rest after i
   const at = 1;
   const pol = { detours: [{ id: 'f', kind: 'farm', target: 'pet:fish', at }], levers: [] };
   const r = simulate(m, p, pol, { ...ctx0, goals: { brew: X(5) + 5e6 }, log: true });
-  const ds = r.timeline.filter(e => e.kind === 'detour').map(e => [e.t, e.detail.id, e.detail.end ? (e.detail.replaced ? 'replaced' : 'end') : 'start']);
+  const de = r.timeline.filter(e => e.kind === 'detour');
+  const ds = de.map(e => [e.t, e.detail.id, e.detail.end ? (e.detail.replaced ? 'replaced' : 'end') : 'start']);
   const tFish = ownAt(r, 'pet:fish'), tBrew = ownAt(r, 'pet:brew');
-  assert.deepEqual(ds, [[at, 'f', 'start'], [tFish, 'f', 'end']]);
+  // (Task 7g2: in between, the farm moves to Fish's higher tier tracks as levels unlock them, one entry each)
+  assert.deepEqual([ds[0], ds[ds.length - 1]], [[at, 'f', 'start'], [tFish, 'f', 'end']]);
+  assert.ok(de.slice(0, -1).every(e => /^skill:fish:t\d+$/.test(e.detail.track) && !e.detail.end), JSON.stringify(ds));
   assert.ok(tBrew > tFish);
   assert.equal(r.partialFinishHours, tBrew);
 });
@@ -242,7 +247,7 @@ test('joint split: a goal and a pet share the time at the LP optimum, earlier th
   const p = player({ brew: { xp: X(99) }, fish: { xp: X(99) }, luck: { xp: X(120) } }, ['pet:fish']);
   const G = 1e6;
   const tr = trackRates(initState(p, mJ), p, mJ, ctxJ);
-  const LA = tr['skill:brew'].luckXp, LB = tr['skill:fish'].luckXp, fB = tr['skill:fish'].xp.fish;
+  const LA = tr['skill:brew:t10'].luckXp, LB = tr['skill:fish:t10'].luckXp, fB = tr['skill:fish:t10'].xp.fish;
   assert.ok(LA > LB, LA + ' vs ' + LB);
   const hB = LN2 * 1e7 / fB, hA = (G - LB * hB) / LA;
   assert.ok(hA > 0);
@@ -252,7 +257,7 @@ test('joint split: a goal and a pet share the time at the LP optimum, earlier th
   assert.ok(r.partialFinishHours < G / LA + hB - 1);
   // the split did it from t = 0, at the LP's shares: no auto-farm, and the pet and the goal land together
   assert.equal(splits[0][0], 0);
-  assert.ok(rel(splits[0][1]['skill:fish'], hB / (hA + hB)) < 1e-9 && rel(splits[0][1]['skill:brew'], hA / (hA + hB)) < 1e-9, JSON.stringify(splits[0]));
+  assert.ok(rel(splits[0][1]['skill:fish:t10'], hB / (hA + hB)) < 1e-9 && rel(splits[0][1]['skill:brew:t10'], hA / (hA + hB)) < 1e-9, JSON.stringify(splits[0]));
   assert.equal(autoStarts(r).length, 0);
   assert.ok(rel(ownAt(r, 'pet:fish'), hA + hB) < 1e-9);
 });

@@ -71,7 +71,7 @@ export const TASK_LUCKY_NOTE = um('a lucky task is one task completion: one task
 export const TASK_BONUS_ROLL_NOTE = um('the "+1 Task Automater and Telescope roll per task" item / potion bonus');
 export const RELIC_STAGE_NOTE = um('task automater stages (novice, adept, expert) add their medians (the median of their sum is a little later)');
 export const TELESCOPE_SHINY_NOTE = um('a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client');
-export const TASK_SIZE_NOTE = um('task automater and telescope rolls from tasks of a skill with no default task size (Discover)');
+export const TASK_SIZE_NOTE = um('task automater and telescope rolls from tasks of a skill with no default task size');
 export const SCROLL_NODE_NOTE = 'unmodelled: Treasure Scroll steps completed by passing their nodes while travelling (the server picks the nodes; chests would only come sooner)';
 /** Fortress log entries no run reaches yet are unpriced too, one note per requirement (fortressUnreached). */
 export const FORTRESS_NOTE = 'fortress: ';
@@ -150,9 +150,12 @@ const TOOL = 1e6, TOOL_SHINY = 5e6, LANTERN = 1e7, LANTERN_SHINY = 5e7;
 const xpKeyMemo = new WeakMap();
 export function xpChanceKeys(m, skills) {
   let byM = xpKeyMemo.get(m); if (!byM) xpKeyMemo.set(m, byM = new Map());
+  // the last skill list asked for, compared name by name (simulate asks with the same list thousands of times)
+  const last = byM.last;
+  if (last && last.skills.length === skills.length && last.skills.every((s, i) => s === skills[i])) return last.out;
   const sig = skills.join(',');
   let out = byM.get(sig);
-  if (out) return out;
+  if (out) { byM.last = { skills: skills.slice(), out }; return out; }
   const bySkill = {}, any = [{ key: 'pet:allSkills', div: ALL_PET }, { key: 'shiny:allSkills', div: ALL_SHINY }];
   for (const s of skills) bySkill[s] = [{ key: 'pet:' + s, div: LOG_PETS }, { key: 'shiny:' + s, div: SHINY_PETS }];
   for (const [id, it] of Object.entries(m.items || {})) {
@@ -160,7 +163,9 @@ export function xpChanceKeys(m, skills) {
     if (it.unlockSkill === 'all_skills') any.push({ key: 'tools:' + id, div: it.shiny ? LANTERN_SHINY : LANTERN });
     else if (bySkill[it.unlockSkill]) bySkill[it.unlockSkill].push({ key: 'tools:' + id, div: it.shiny ? TOOL_SHINY : TOOL });
   }
-  byM.set(sig, out = { bySkill, any });
+  // list: bySkill's entries in its key order (an array is quicker to walk than the object's keys)
+  byM.set(sig, out = { bySkill, any, list: Object.entries(bySkill) });
+  byM.last = { skills: skills.slice(), out };
   return out;
 }
 
@@ -295,7 +300,7 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
   if (chests && live('discover')) for (const t in chests) { const v = chests[t] * chestCompletionXP(+t); if (v > 0) { xp.discover = (xp.discover || 0) + v; total += v; } }
 
   const keys = xpChanceKeys(m, Object.keys(st.skills));
-  for (const s in keys.bySkill) if (xp[s] > 0) for (const e of keys.bySkill[s]) add(e.key, xp[s] / e.div);
+  for (const [s, es] of keys.list) if (xp[s] > 0) for (const e of es) add(e.key, xp[s] / e.div);
   if (total > 0) for (const e of keys.any) add(e.key, total / e.div);
 
   const encs = m.combat && m.combat.encById;

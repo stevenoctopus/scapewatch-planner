@@ -61,7 +61,7 @@ test('luck binds: finish equals luck need ÷ luck rate when the other skills fin
   const need = 10000;
   assert.ok(X(51) - X(50) > need);
   const st = initState(p, m);
-  const t = trackRates(st, p, m, ctx0)['skill:brew'];
+  const t = trackRates(st, p, m, ctx0)['skill:brew:t10'];
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 50e6 + 5 + 1000, luck: X(50) + need } });
   assert.ok(1000 / t.xp.brew < need / t.luckXp, 'brew finishes first');
   assert.ok(rel(r.finishHours, need / t.luckXp) < 1e-9, r.finishHours + ' vs ' + need / t.luckXp);
@@ -120,10 +120,10 @@ test('a lucky stamp adds one lucky task of Luck XP each day; seal and writ are r
   const p = { ...player(skills), unlocks: { luckyStamps: { lucky_stamp: true }, bountySeals: { bounty_seal: true }, mastersWrits: { masters_writ: true } } };
   const r = simulate(m, p, empty, { ...ctx0, goals });
   const st = initState(p, m);
-  const t = trackRates(st, p, m, ctx0)['skill:brew'];
+  const t = trackRates(st, p, m, ctx0)['skill:brew:t10'];
   assert.ok(t.src.taskLuckXp > 0);
   const day1 = r.timeline.find(e => e.kind === 'daily');
-  assert.equal(day1.detail.luckyStamp.track, 'skill:brew');
+  assert.equal(day1.detail.luckyStamp.track, 'skill:brew:t10');
   assert.ok(rel(day1.detail.luckyStamp.luckXp, t.src.taskLuckXp) < 1e-12);
   assert.ok(r.finishHours < plain.finishHours);
   assert.ok(r.unknown.includes('unmodelled: bounty seal'));
@@ -135,7 +135,7 @@ test('a pet arrives when its chance reaches one half, and its log entry pays Luc
   // Luck sits early in level 99 so its chance (and the brew rate) stays constant until the pet lands
   const p = player({ brew: { xp: 50e6 + 5 }, luck: { xp: X(99) + 1 } });
   const st = initState(p, m);
-  const t = trackRates(st, p, m, ctx0)['skill:brew'];
+  const t = trackRates(st, p, m, ctx0)['skill:brew:t10'];
   // only brew trains: pet chance per hour = brew XP per hour ÷ 10M
   const tPet = Math.LN2 * 1e7 / t.xp.brew;
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 50e6 + 5 + t.xp.brew * tPet * 1.5 } });
@@ -231,12 +231,12 @@ test('a farm detour puts all time on the track that drops the target until it is
   const p = player({ brew: { xp: 50e6 + 5 }, fish: { xp: 50e6 + 5 }, luck: { xp: X(99) + 1 } });
   const st = initState(p, m);
   const tr = trackRates(st, p, m, ctx0);
-  const tPet = Math.LN2 * 1e7 / tr['skill:brew'].xp.brew;
+  const tPet = Math.LN2 * 1e7 / tr['skill:brew:t10'].xp.brew;
   const goals = { fish: 50e6 + 5 + 1000 };
   const plain = simulate(m, p, empty, { ...ctx0, goals });
   const r = simulate(m, p, { detours: [{ id: 'd1', kind: 'farm', target: 'pet:brew', at: 0 }], levers: [] }, { ...ctx0, goals });
   const start = r.timeline.find(e => e.kind === 'detour' && !e.detail.end);
-  assert.equal(start.detail.track, 'skill:brew');
+  assert.equal(start.detail.track, 'skill:brew:t10');
   const pet = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:brew');
   assert.ok(rel(pet.t, tPet) < 1e-9, pet.t + ' vs ' + tPet);
   assert.ok(r.timeline.some(e => e.kind === 'detour' && e.detail.end && e.t === pet.t));
@@ -324,7 +324,7 @@ test('ruling L: 500M cap per skill', () => {
 
   // near the cap: a cap event when it is reached, then the skill rolls nothing
   const near = player({ brew: { xp: 500e6 - 1e5 }, luck: { xp: X(99) + 1 } });
-  const t = trackRates(initState(near, m), near, m, ctx0)['skill:brew'];
+  const t = trackRates(initState(near, m), near, m, ctx0)['skill:brew:t10'];
   const tCap = 1e5 / t.xp.brew;
   const r1 = simulate(m, near, empty, { ...ctx0, goals: { brew: 500e6 } });
   const cap = r1.timeline.find(e => e.kind === 'cap');
@@ -341,7 +341,7 @@ test('ruling L: 500M cap per skill', () => {
 
 test('ruling L: a capped skill keeps paying Luck XP from its lucky tasks', () => {
   const p = player({ brew: { xp: 500e6 }, luck: { xp: X(50) } });
-  const t = trackRates(initState(p, m), p, m, ctx0)['skill:brew'];
+  const t = trackRates(initState(p, m), p, m, ctx0)['skill:brew:t10'];
   assert.ok(t.luckXp > 0);
   const need = 2 * t.luckXp;
   const r = simulate(m, p, empty, { ...ctx0, goals: { luck: X(50) + need } });
@@ -363,7 +363,8 @@ const pV = player({ fish: { xp: X(1) }, vigor: { xp: X(1) } });
 function rateAt(s, f, v) {
   const pp = player({ fish: { xp: X(f), level: f }, vigor: { xp: X(v), level: v } });
   const c = luckChanceFor(pp, 0, false, s, mV.items);
-  return luckyMix(mV, pp, s, mV.valuation.bestActivityAt(pp, s, s === 'fish' ? f : v, adV), c);
+  // the train takes the tier track with the most XP per hour (Task 7g2): the largest lucky-mixed rate over the tiers
+  return Math.max(...adV[s].activities.filter(a => a.level <= (s === 'fish' ? f : v)).map(a => luckyMix(mV, pp, s, { activity: a }, c)));
 }
 // Vigor 1 → L on its own, then Fish 1 → F at Vigor L: a sum over levels
 function vigorFirst(L, F) {
@@ -383,14 +384,17 @@ test('a train detour: all time on the skill until the level, then the LP; finish
   const want = vigorFirst(60, 60);
   assert.ok(rel(r.finishHours, want.t) < 1e-9, r.finishHours + ' vs ' + want.t);
   const ds = r.timeline.filter(e => e.kind === 'detour');
-  assert.deepEqual(ds.map(e => e.detail), [
-    { id: 'v', kind: 'train', target: 'vigor', level: 60, track: 'skill:vigor' },
-    { id: 'v', kind: 'train', target: 'vigor', level: 60, end: true },
-  ]);
+  // Task 7g2: the train runs on Vigor's best tier track, switching tier (a timeline entry each) as levels unlock them
+  const last = ds[ds.length - 1];
+  assert.deepEqual(ds[0].detail, { id: 'v', kind: 'train', target: 'vigor', level: 60, track: 'skill:vigor:t0' });
+  assert.deepEqual(last.detail, { id: 'v', kind: 'train', target: 'vigor', level: 60, end: true });
+  const tiers = ds.slice(0, -1).map(e => e.detail.track);
+  assert.ok(tiers.every(id => /^skill:vigor:t\d+$/.test(id)) && tiers.length > 1, JSON.stringify(tiers));
+  assert.deepEqual(tiers.map(id => +id.split(':t')[1]), tiers.map(id => +id.split(':t')[1]).sort((a, b) => a - b), 'tiers rise');
   assert.equal(ds[0].t, 0);
-  assert.ok(rel(ds[1].t, want.tv) < 1e-9, ds[1].t + ' vs ' + want.tv);
+  assert.ok(rel(last.t, want.tv) < 1e-9, last.t + ' vs ' + want.tv);
   // no Fish XP while Vigor trains
-  assert.ok(!r.timeline.some(e => e.kind === 'level' && e.detail.skill === 'fish' && e.t < ds[1].t));
+  assert.ok(!r.timeline.some(e => e.kind === 'level' && e.detail.skill === 'fish' && e.t < last.t));
   // rushing Vigor first beats the LP's parallel split (which ignores Vigor's future speed-up)
   assert.ok(r.finishHours < plain.finishHours - 0.5, r.finishHours + ' vs ' + plain.finishHours);
 });
@@ -439,7 +443,9 @@ test('a detour coming due ends the running one (replaced)', () => {
   const r = simulate(mV, pV, pol, ctxV);
   const ds = r.timeline.filter(e => e.kind === 'detour').map(e => ({ t: e.t, ...e.detail }));
   assert.deepEqual(ds.slice(0, 3).map(d => [d.id, d.t, !!d.end, !!d.replaced]), [['a', 0, false, false], ['a', 1, true, true], ['b', 1, false, false]]);
-  assert.ok(ds[3].id === 'b' && ds[3].end);
+  // (Task 7g2: between them, the train's switches to a higher tier track)
+  assert.ok(ds.slice(3).every(d => d.id === 'b' && (d.end || /^skill:fish:t\d+$/.test(d.track))), JSON.stringify(ds));
+  assert.ok(ds[ds.length - 1].id === 'b' && ds[ds.length - 1].end);
   assert.deepEqual(r.blocking, []);
 });
 

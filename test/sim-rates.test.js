@@ -31,7 +31,7 @@ const mixLucky = (pp, skill, best, c, qty) => {
     succ: 3600 * ((1 - c) * n.success * n.actions + c * 2 * l.actions) / den };
 };
 test('skilling track: normal and lucky tasks from skilling.taskRates, mixed by the lucky chance', () => {
-  const t = trackRates(st, p, m, ctx)['skill:brew'];
+  const t = trackRates(st, p, m, ctx)['skill:brew:t0'];
   const best = m.valuation.bestActivityAt(p, 'brew', p.skills.brew.level, ctx.ad);
   const c = luckChanceFor(p, ctx.levers.luck || 0, false, 'brew', m.items);
   assert.ok(best && c > 0);
@@ -51,7 +51,7 @@ test('skilling track: normal and lucky tasks from skilling.taskRates, mixed by t
   near(t.src.taskLuckXp, 40 * 2 * best.activity.successXP * (1 + m.skilling.xpBonus(p, 'brew')));
   near(k.l.xpPerAction, 2 * best.activity.successXP * (1 + m.skilling.xpBonus(p, 'brew')));
   // the uncached path agrees
-  assert.deepStrictEqual(trackRates(st, p, m, ctx, { nocache: true })['skill:brew'], t);
+  assert.deepStrictEqual(trackRates(st, p, m, ctx, { nocache: true })['skill:brew:t0'], t);
 });
 test('skilling track: with success < 1 a lucky task saves the fails too, unlike the old half-time formula', () => {
   // brew at its own level for the best activity: success well under 1
@@ -63,7 +63,7 @@ test('skilling track: with success < 1 a lucky task saves the fails too, unlike 
   const s = m.skilling.successChance(ppl, 'brew', bl.activity.level || 1);
   assert.ok(s < 1, 'success ' + s);
   const c = luckChanceFor(ppl, ctx.levers.luck || 0, false, 'brew', m.items);
-  const t = trackRates(sl, pl, m, ctx)['skill:brew'];
+  const t = trackRates(sl, pl, m, ctx)['skill:brew:t0'];
   const k = mixLucky(ppl, 'brew', bl, c, 40);
   near(t.xp.brew, k.xp);
   near(t.luckXp, k.luck);
@@ -106,7 +106,7 @@ const stG = initState(pG, mG);
 
 test('gold per hour comes only from a measured gold per action', () => {
   const g = { ad: adG, levers: {}, measured: { goldPerAction: { 'plunder:2': 12 } } };
-  const t = trackRates(stG, toPlayer(stG, pG), mG, g)['skill:plunder'];
+  const t = trackRates(stG, toPlayer(stG, pG), mG, g)['skill:plunder:t2'];
   const pp = toPlayer(stG, pG);
   const c = luckChanceFor(pp, 0, false, 'plunder', mG.items);
   // gold per successful action = gold per action ÷ success; a lucky action pays twice and never fails
@@ -122,7 +122,7 @@ test('gold per hour comes only from a measured gold per action', () => {
 });
 test('a gold skill with no measurement gives gold 0 and is listed in ctx.unknownGold', () => {
   const g = { ad: adG, levers: {}, measured: {} };
-  const t = trackRates(stG, toPlayer(stG, pG), mG, g)['skill:plunder'];
+  const t = trackRates(stG, toPlayer(stG, pG), mG, g)['skill:plunder:t2'];
   assert.equal(t.known, true);
   assert.equal(t.gold, 0);
   assert.deepEqual(g.unknownGold, ['plunder:2: record gold per action']);
@@ -210,10 +210,10 @@ test('below the Slay requirement there is no delve track', () => {
   assert.equal(trackRates(s, pLow, mC, ctxC)['delve:feeble'], undefined);
 });
 test('repeat calls with the same state return the same rates (cache) and a level change is seen', () => {
-  const a = trackRates(st, p, m, ctx)['skill:brew'];
-  assert.equal(trackRates(st, p, m, ctx)['skill:brew'], a);
+  const a = trackRates(st, p, m, ctx)['skill:brew:t0'];
+  assert.equal(trackRates(st, p, m, ctx)['skill:brew:t0'], a);
   const st2 = { ...st, skills: { ...st.skills, brew: { xp: 500e3, level: 50 } } };
-  const b = trackRates(st2, toPlayer(st2, fx.player), m, ctx)['skill:brew'];
+  const b = trackRates(st2, toPlayer(st2, fx.player), m, ctx)['skill:brew:t0'];
   assert.notEqual(b.xp.brew, a.xp.brew);
 });
 test('a stronger state right after a weaker one gets fresh fights (no 5-second fight cache)', () => {
@@ -286,7 +286,9 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   // one walk ctx in six is the Fortress one, its cal alternating (each check there re-runs the uncached model, ~10 ms)
   let calFlip = false;
   const fortCtx = () => (calFlip = !calFlip) ? fctx : { ...fctx, fortressCal: calB, levers: { luck: 5 } };
-  const ctxs = [ctx, 'fortress', { ...ctx, levers: { luck: 0 } }, { ...ctx, levers: { luck: 5, fish: 2 } }, { ...ctx, measured: { ...ctx.measured, goldPerAction: Object.fromEntries(['plunder', 'bard'].flatMap(s => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => [s + ':' + t, 7 + t]))) } }];
+  const ctxs = [ctx, 'fortress', { ...ctx, levers: { luck: 0 } }, { ...ctx, levers: { luck: 5, fish: 2 } }, { ...ctx, measured: { ...ctx.measured, goldPerAction: Object.fromEntries(['plunder', 'bard'].flatMap(s => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => [s + ':' + t, 7 + t]))) } },
+    // Task 7g2: gold measured for some tiers only (each tier track reads its own tier's figure)
+    { ...ctx, measured: { ...ctx.measured, goldPerAction: { 'plunder:0': 3, 'plunder:4': 9, 'bard:1': 2, 'bard:7': 5 } } }];
   const skills = Object.keys(p.skills);
   const lvXp = l => xpTable.xpForLevel[l];
   let seed = 12345;
@@ -294,12 +296,19 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   const pick = a => a[Math.floor(rnd() * a.length)];
   const st = initState(p, m);
   st.logTotal = 400; st.logCount = 10;
+  let tierTracks = 0;
   const check = (c, i) => {
     const a = { ...c, unknownGold: undefined }, b = { ...c, unknownGold: undefined };
     const got = trackRates(st, p, m, a), want = trackRates(st, p, m, b, { nocache: true });
     assert.deepEqual(Object.keys(got), Object.keys(want), 'track order at step ' + i);
     assert.deepStrictEqual(got, want, 'tracks at step ' + i);
     assert.deepStrictEqual(a.unknownGold, b.unknownGold, 'gold notes at step ' + i);
+    // the per-tier skilling tracks (Task 7g2, Ruling AC): one per unlocked tier of every skilling skill
+    for (const s of SK) {
+      const ids = Object.keys(got).filter(id => id.startsWith('skill:' + s + ':'));
+      tierTracks = Math.max(tierTracks, ids.length);
+      assert.ok(ids.length >= 1 && !('skill:' + s in got), s + ' tier tracks at step ' + i);
+    }
     // the on-demand fight tracks (Task 7d), one per monster
     for (const e of m.encounters) assert.deepStrictEqual(fightTrack(st, p, m, a, e.taskId), fightTrack(st, p, m, b, e.taskId, { nocache: true }), 'fight:' + e.taskId + ' at step ' + i);
     // and batched (fightTracks, as simulate's withFights): the same tracks, one stateParts for all
@@ -364,4 +373,5 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   }
   sweepSkills('after the walk', false); // the Fortress ctx in the first sweep only: each check there takes ~10 ms
   m.combat.setKillFactor(1);
+  assert.equal(tierTracks, 11, 'some skill reached all 11 tiers in the walk');
 });

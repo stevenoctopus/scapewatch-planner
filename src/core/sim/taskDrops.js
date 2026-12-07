@@ -22,7 +22,8 @@
 //    shiny_telescope_t<n> at 1/500 per matching-tier skilling task.
 //
 // Tasks completed per hour come from the tracks (rates.js): a skilling track's src.tasksPerHour (normal and lucky
-// tasks mixed at the default size; null for a skill with no default size in the rules) at its activity tier, and a
+// tasks mixed at the default size, Discover's 40 included since Task 7g2; null for a skill with no default size) at its
+// activity tier (one track per tier, Ruling AC, so every tier the account can do rolls its own telescopes), and a
 // fight track's src.slayTasksPerHour = kills per hour ÷ the slay task size (40). Raids and the Fortress complete no
 // tasks (raids stop the queue).
 //

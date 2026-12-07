@@ -3,8 +3,14 @@
 //
 // Track = { known: true, hours: 1, xp: {[skill]: perHour}, luckXp, gold, drops: [{key, perHour}] }
 //       | { known: false, missing }
-// Ids: 'skill:<s>' (rollable skilling skills), 'combat:<melee|range|magic>:<accuracy|strength>', 'delve:<raid>',
-// 'fortify', 'quests'; on demand (fightTrack), 'fight:<taskId>' for one monster.
+// Ids: 'skill:<s>:t<tier>' (rollable skilling skills, one per activity tier the account can do now: Ruling AC, Task
+// 7g2; 'skill:<s>' only for an unknown track when the skill has no tier at all), 'combat:<melee|range|magic>:<accuracy|
+// strength>', 'delve:<raid>', 'fortify', 'quests'; on demand (fightTrack), 'fight:<taskId>' for one monster.
+//
+// Skilling tiers (Ruling AC): in the game a task can be of any activity your level allows, so each tier is a track of
+// its own (skillBases), with that tier's activity's figures below and its tier-matched drops (drops.js: telescopes,
+// almanacs, Thief's Gauntlets, Bard's scroll tiers 0..min(10, tier + 1), Discover's steps at its successful actions).
+// The split picks among them; the best tier is one of them (no separate best-activity track).
 //
 // Combat (combat.js fight): a fight pays XP to the chosen skill of the style family's XP toggle (accuracy: strike /
 // sight / focus; strength: heft / draw / surge), plus Life, plus the secondary (accuracy: Dodge; strength: Defend),
@@ -14,9 +20,9 @@
 //
 // Lucky tasks (docs/mechanics.md, valuation.optionValue; tips.json: "Every rolled task has a small chance to be Lucky:
 // 2x XP, 2x rewards, and no failed actions. XP from a Lucky task also grants Luck XP."), with chance c:
-//  - skilling: the game's own task figures, skilling.taskRates, for a normal and a lucky task of the best activity at
-//    the default size (gather 60, process 40; 1 for a skill with no default: every figure is linear in the size, so
-//    the rates don't depend on it). A lucky action never fails, makes the progress of a successful normal action
+//  - skilling: the game's own task figures, skilling.taskRates, for a normal and a lucky task of the tier's activity at
+//    the default size (gather 60, process 40, Discover 40: taskSize; 1 for a skill with no default: every figure is
+//    linear in the size, so the rates don't depend on it). A lucky action never fails, makes the progress of a successful normal action
 //    (Ruling V, changelog v0.9.87: "Lucky tasks no longer run at double speed") and pays 2× XP and 2× rewards. Luck
 //    gets the lucky task's full (doubled) XP (changelog v0.8.7: each action floats "both the skill XP and the mirrored
 //    Luck XP"). With τ_n, X_n, A_n (seconds, XP, actions of a normal task), τ_l, X_l, A_l (a lucky one) and success
@@ -24,7 +30,8 @@
 //      skill XP/h = ((1−c) X_n + c X_l) / ((1−c) τ_n + c τ_l)       (× 3600 s/h, as every rate below)
 //      Luck XP/h  = c X_l / ((1−c) τ_n + c τ_l)                      (optionValue: xp.luck = r.xp of the lucky task)
 //      successful actions/h = ((1−c) s A_n + c · 2 A_l) / ((1−c) τ_n + c τ_l)   (a lucky action's rewards count twice)
-//      gold/h = gold per successful action (measured gold per action ÷ s: a failed action pays none) × that.
+//      gold/h = gold per successful action (measured gold per action of the tier, '<skill>:<tier>', ÷ s: a failed
+//      action pays none) × that; an unmeasured tier pays 0 and adds '<skill>:<tier>: record gold per action'.
 //    A normal task's XP includes the fails' XP (max(1, ⌊XP/10⌋) each), as taskRates counts it.
 //  - slay (combat): c is the slay chance (3% cap, no lever). As optionValue counts it (Ruling F), a lucky slay task takes
 //    the same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck both doubled amounts
@@ -46,8 +53,8 @@
 //  - fortify: { kind: 'fortress', runsPerHour, seconds, waves, clears, deposits, rareShare, banners, ledgers, role,
 //    clones, rare } — the best party's run (fortress.js), rare = the recorded odds (cal.rare). See fortifyTrack.
 // taskLuckXp is the Luck XP of one lucky task of the default size (gather 60, process 40, slay 40 kills;
-// docs/mechanics.md): its full doubled XP (skilling: X_l; slay: 2 × 40 × (Slay + trained XP per kill)), or null when
-// the skill has no default size in the rules.
+// docs/mechanics.md; Discover 40): its full doubled XP (skilling: X_l; slay: 2 × 40 × (Slay + trained XP per kill)),
+// or null when the skill has no default size.
 
 import { toPlayer, levelFor } from './state.js';
 import { luckChanceFor, R, unlockCount } from '../rules.js';
@@ -69,44 +76,82 @@ const known = (xp, luckXp = 0, gold = 0, src) => (src ? { known: true, hours: 1,
 // Default task sizes (docs/mechanics.md "Task rolls"): gather 60, process 40, slay 40 kills.
 const TASK_QTY = { gather: 60, process: 40, slay: 40 };
 
-// The part of a skilling track that doesn't depend on the lucky-task chance: { best, base, succ, ar }, or { track }
-// when the skill has no rate.
-function skillBase(m, pp, skill, ctx) {
+// The default task size of a skilling skill (docs/mechanics.md "Task rolls"): gather 60, process 40, or null when the
+// rules give it none. Discover is a 'processing' skill in the game's skills.json, so its tasks have the client's
+// DEFAULT_PROCESS_QUANTITY, 40 (Task 7g2); it is not in R.PROCESS_SKILLS, which also drives the material-save chance
+// (skilling.doubleOrSave), so only its task size is taken from the category here.
+const PROCESS_CATEGORY = new Set([...R.PROCESS_SKILLS, 'discover']);
+export const taskSize = skill => (R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : PROCESS_CATEGORY.has(skill) ? TASK_QTY.process : null);
+
+/** The track id of skill s at activity tier t (Ruling AC): 'skill:<s>:t<t>'. */
+export const skillTrackId = (s, t) => 'skill:' + s + ':t' + t;
+/** Whether track `id` is a skilling track of skill s: a tier track, or the 'skill:<s>' a skill with no tier track gets. */
+export const isSkillTrackOf = (id, s) => id.startsWith('skill:') && id.startsWith(s, 6) && (id.length === 6 + s.length || id.charCodeAt(6 + s.length) === 58); // 58 ':'
+
+// The parts of a skill's tier tracks that don't depend on the lucky-task chance (Ruling AC, Task 7g2): one per activity
+// tier the account can do now (unlocked at its level, success chance > 0), in ascending tier order:
+// [{ tier, a, qty, succ, n, l }] (n, l: skilling.taskRates of a normal and a lucky task of activity a at the default
+// size), or { track } when the skill has no tier at all (one unknown track 'skill:<s>'). A tier whose task figures
+// don't come out (no XP, no finite time) is { tier, track: unknown }. Within a tier the activity is the one
+// valuation.bestActivityAt's rule picks among that tier's activities: the most XP per hour at your level (success
+// chance × success XP × (1 + XP bonus) per second of action; ties: the first in the data); activities without a tier
+// are tier 0.
+function skillBases(m, pp, skill, ctx) {
   const sd = ctx.ad && ctx.ad[skill];
   if (!sd) return { track: unknown(skill + ': no activity data') };
   const L = (pp.skills[skill] && pp.skills[skill].level) || 1;
-  // rateAt(pp, skill, L) is exactly this best activity's xpPerHour; one call instead of working it out twice
-  const best = m.valuation.bestActivityAt(pp, skill, L, ctx.ad);
-  const base = best ? best.xpPerHour : 0;
-  if (!(base > 0) || !best) return { track: unknown(skill + ': no activity unlocked at level ' + L) };
-  const a = best.activity, req = a.level || 1;
-  const qty = R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : R.PROCESS_SKILLS.includes(skill) ? TASK_QTY.process : null;
-  const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
-  const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
-  if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return { track: unknown(skill + ': no task figures for ' + a.id) };
-  return { best, qty, succ: n.success, n, l };
+  const bonus = m.skilling.xpBonus(pp, skill);
+  const byTier = new Map();
+  for (const a of sd.activities || []) {
+    const req = a.level || 1;
+    if (req > L) continue;
+    const seconds = m.skilling.durationFor(pp, skill, req), succ = m.skilling.successChance(pp, skill, req);
+    if (!(succ > 0)) continue;
+    const xph = succ * a.successXP * (1 + bonus) * 3600 / seconds;
+    if (!(xph > 0)) continue;
+    const t = a.tier || 0, b = byTier.get(t);
+    if (!b || xph > b.xph) byTier.set(t, { a, xph });
+  }
+  if (!byTier.size) return { track: unknown(skill + ': no activity unlocked at level ' + L) };
+  const qty = taskSize(skill), out = [];
+  for (const t of [...byTier.keys()].sort((x, y) => x - y)) {
+    const a = byTier.get(t).a, req = a.level || 1;
+    const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
+    const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
+    if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) out.push({ tier: t, track: unknown(skill + ': no task figures for ' + a.id) });
+    else out.push({ tier: t, a, qty, succ: n.success, n, l });
+  }
+  return out;
 }
 
-function skillTrack(m, pp, skill, ctx, notes, b = skillBase(m, pp, skill, ctx)) {
-  if (b.track) return b.track;
-  const { best, qty, succ, n, l } = b;
+// A skill's tier tracks, { [skillTrackId(skill, tier)]: track } in ascending tier order (or { 'skill:<s>': unknown }
+// when it has no tier). Each tier's track is the old best-activity track's formulas applied to that tier's activity.
+function skillTracks(m, pp, skill, ctx, notes, bases = skillBases(m, pp, skill, ctx)) {
+  if (bases.track) return { ['skill:' + skill]: bases.track };
   const c = luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items);
+  const out = {};
+  for (const b of bases) out[skillTrackId(skill, b.tier)] = b.track || tierTrack(pp, skill, ctx, notes, b, c);
+  return out;
+}
+
+function tierTrack(pp, skill, ctx, notes, b, c) {
+  const { tier, qty, succ, n, l } = b;
   const perH = 3600 / ((1 - c) * n.seconds + c * l.seconds); // tasks per hour, normal and lucky mixed
   const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
   let gold = 0;
   if (GOLD_SKILLS.has(skill)) {
-    const key = skill + ':' + (best.activity.tier || 0);
+    const key = skill + ':' + tier;
     const gpa = ctx.measured && ctx.measured.goldPerAction && ctx.measured.goldPerAction[key];
     if (gpa > 0) gold = gpa / succ * successPerHour;
     else notes.push(key + ': record gold per action');
   }
   // tasks completed per hour (Task 7g: relics and telescopes roll per task), at the default size; null when the skill has
   // no default size (a 1-action task is not the game's task)
-  const src = { kind: 'skill', skill, tier: best.activity.tier || 0, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null };
+  const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null };
   // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a
   // lucky action twice: "2x rewards"); Discover completes a step at scrollStepChance(Discover level) per successful
   // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
-  if (skill === 'bard') src.scrollsPerHour = TIERS.map(j => successPerHour * scrollChance(src.tier, j));
+  if (skill === 'bard') src.scrollsPerHour = TIERS.map(j => successPerHour * scrollChance(tier, j));
   else if (skill === 'discover') {
     src.successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH;
     src.stepsPerHour = src.successActionsPerHour * scrollStepChance((pp.skills.discover && pp.skills.discover.level) || 1);
@@ -242,11 +287,11 @@ function freshOptions(m) {
 // activity, best fights) have their own entries, so a Luck level only redoes the cheap luck arithmetic. The cache is
 // per (model, base player, activity data): the base player's gear, bank, potions, raid trees, relic toggles and its
 // skills, pets, capes and unlocks missing from the state are fixed within one. Keys (see stateParts for the pieces):
-//  - skill base (skillBase → valuation.bestActivityAt, skilling.durationFor / successChance / doubleOrSave / xpBonus /
-//    taskRates, normal and lucky): levels of the skill and of Vigor (flatReduction); the Alms×Luck XP perk tiers reached (xpBonus;
+//  - skill base (skillBases: every tier's bases, the activities your level allows → skilling.durationFor /
+//    successChance / doubleOrSave / xpBonus / taskRates, normal and lucky): levels of the skill and of Vigor (flatReduction); the Alms×Luck XP perk tiers reached (xpBonus;
 //    the only place skilling reads the Luck and Alms levels); the skill's cape tier; owned pets and tools of the skill
 //    and of allSkills; every other owned unlock (ownerOf); the collector share (logCount / logTotal).
-//  - skill track (skillTrack): the base key plus the Luck level, Luck cape tier, Luck pets and tools (luckChanceFor:
+//  - skill tracks (skillTracks, all tiers of the skill in one entry): the base key plus the Luck level, Luck cape tier, Luck pets and tools (luckChanceFor:
 //    luckUnlockCount), the Luck lever and, for gold skills, the measured gold per action.
 //  - fights (combatFights → combat.bestFight / fight, skilling.xpBonus of the XP-paying skills): levels of every combat
 //    skill but Spirit (fight never reads the Spirit level), Vigor and Alms (respawn); the Alms×Luck perk tiers; the
@@ -303,7 +348,7 @@ function ownerOf(key, items) {
   mp.set(key, o);
   return o;
 }
-// What skillTrack reads from ctx: the Luck lever and the measured gold per action (memoised per ctx, which is fixed).
+// What skillTracks reads from ctx: the Luck lever and the measured gold per action (memoised per ctx, which is fixed).
 const ctxParts = new WeakMap();
 function ctxPart(ctx) {
   let c = ctxParts.get(ctx);
@@ -507,7 +552,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
   const player = () => pp || (pp = toPlayer(st, p));
   const tracks = {}, notes = [];
   if (opts && opts.nocache) {
-    for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) tracks['skill:' + s] = skillTrack(m, player(), s, ctx, notes);
+    for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
     const optsOf = freshOptions(m);
     Object.assign(tracks, combatTracks(m, player(), ctx, combatFights(m, player(), optsOf)), delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(pl, id)))));
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
@@ -525,9 +570,9 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       const baseKey = 'base:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + baseCommon;
       const hit = get('skill|' + luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + baseKey, () => {
         const n = [];
-        return { track: skillTrack(m, player(), s, ctx, n, get(baseKey, () => skillBase(m, player(), s, ctx))), notes: n };
+        return { tracks: skillTracks(m, player(), s, ctx, n, get(baseKey, () => skillBases(m, player(), s, ctx))), notes: n };
       });
-      tracks['skill:' + s] = hit.track;
+      Object.assign(tracks, hit.tracks);
       for (const x of hit.notes) notes.push(x);
     }
     const { fightKey, optsOf, fightOf } = fightParts(m, cache, get, lv, capes, all, log, perk);
