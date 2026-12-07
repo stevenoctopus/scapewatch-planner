@@ -6,6 +6,8 @@
 //         without, applied to your remaining combat hours), crafting XP, and a new collection-log item;
 //  uses:  its materials at their value (gems are worth the combat XP you'd get from using them instead).
 
+import { grabObject } from '../core/gameScript.js';
+
 export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -13,18 +15,6 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
   let recipes = null, loading = null, memo = { key: null, val: null }, goalMemo = { key: null, val: [] };
 
   let finishing = null;
-  function grabObject(text, key) {
-    let i = text.indexOf(key + ':{'), open = '{', close = '}';
-    if (i < 0) { i = text.indexOf(key + ':['); open = '['; close = ']'; }
-    if (i < 0) return null;
-    let j = i + key.length + 1, d = 0;
-    for (; j < text.length; j++) { const c = text[j]; if (c === open) d++; else if (c === close) { d--; if (d === 0) { j++; break; } } }
-    const src = text.slice(i + key.length + 1, j);
-    if (!/^[\s\w{}[\]:,."'\-+!]*$/.test(src)) return null; // plain data only (no calls / functions)
-    if (/\b(function|=>|new|this|window|document)\b/.test(src)) return null;
-    return (new Function('return ' + src))();
-  }
-
   function load() {
     if (recipes || loading) return loading;
     loading = (async () => {

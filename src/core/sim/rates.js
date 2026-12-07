@@ -131,10 +131,24 @@ export const PRODUCT_NOTE = 'unmodelled: processed products are counted, not use
  * to its raw pool). 'scrap_loot' is Scrap, never a raw. The bank is p.bank ([{ itemId, qty }], or count for qty).
  */
 export function materialStock(p, ctx) {
-  const recipes = ctx && ctx.measured && ctx.measured.recipes, ad = (ctx && ctx.ad) || {};
   const out = {};
-  if (!recipes || !p || !Array.isArray(p.bank)) return out;
+  if (!p || !Array.isArray(p.bank)) return out;
+  const poolOf = poolOfItems(ctx);
+  for (const b of p.bank) {
+    const pool = b && poolOf[b.itemId], q = b && (b.qty || b.count);
+    if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
+  }
+  return out;
+}
+
+/**
+ * Which material pool each item recorded as the input or output of an activity of a paired skill belongs to,
+ * { itemId: pool } (materialStock's reading of ctx.measured.recipes; crafting.js maps recipe materials with it).
+ */
+export function poolOfItems(ctx) {
+  const recipes = ctx && ctx.measured && ctx.measured.recipes, ad = (ctx && ctx.ad) || {};
   const poolOf = {};
+  if (!recipes) return poolOf;
   for (const key of Object.keys(recipes).sort()) {
     const r = recipes[key], i = key.indexOf(':'), skill = key.slice(0, i), act = key.slice(i + 1);
     const a = r && ad[skill] && (ad[skill].activities || []).find(x => x.id === act);
@@ -145,11 +159,7 @@ export function materialStock(p, ctx) {
       if (r.output) poolOf[r.output] = madePool(skill, t);
     } else if (GATHER_PAIRS[skill] && r.output) poolOf[r.output] = rawPool(skill, t);
   }
-  for (const b of p.bank) {
-    const pool = b && poolOf[b.itemId], q = b && (b.qty || b.count);
-    if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
-  }
-  return out;
+  return poolOf;
 }
 
 /** The track id of skill s at activity tier t (Ruling AC): 'skill:<s>:t<t>'. */

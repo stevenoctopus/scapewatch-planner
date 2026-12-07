@@ -8,6 +8,7 @@ export const R = {
   EXTENDED_MAX_LEVEL: 120,
   EXTENDED_LEVEL_SKILLS: ['slay', 'delve', 'fortify', 'luck', 'alms'],
   TIER_LEVELS: [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 99, 99],
+  BLUEPRINT_ALMS_REQUIREMENTS: [15, 35, 55, 70, 85],
 
   SUCCESS_BASE: 70,
   SUCCESS_PER_LEVEL_OVER: 1,
