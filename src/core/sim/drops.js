@@ -72,7 +72,10 @@ export const TASK_BONUS_ROLL_NOTE = um('the "+1 Task Automater and Telescope rol
 export const RELIC_STAGE_NOTE = um('task automater stages (novice, adept, expert) add their medians (the median of their sum is a little later)');
 export const TELESCOPE_SHINY_NOTE = um('a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client');
 export const TASK_SIZE_NOTE = um('task automater and telescope rolls from tasks of a skill with no default task size');
-export const SCROLL_NODE_NOTE = 'unmodelled: scroll steps completed by travel not measured yet (chests come sooner in the game)';
+/** Task 7h2 (Ruling AP): r_pass = 0 (emitted when the split makes chests), and directed trips with no map to cost them
+ * (simulate.js, when a track makes scrolls and τ is unknown). */
+export const SCROLL_PASS_NOTE = um('scroll steps completed in passing by ordinary travel (r_pass = 0: chests come a bit sooner in the game)');
+export const SCROLL_TRIP_NOTE = um('directed scroll trips (no map node where the tracks work to cost them: no trips)');
 /** Fortress log entries no run reaches yet are unpriced too, one note per requirement (fortressUnreached). */
 export const FORTRESS_NOTE = 'fortress: ';
 export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsWith(FORTRESS_NOTE);
@@ -265,8 +268,7 @@ export function fortressUnreached(m, st, t) {
  * collection-log entry. Only skills in st.skills and under the 500M cap count, as in simulate. opts.notes: an array
  * that collects what the model can't price (deduplicated). opts.almsPerGold: Alms XP per gold earned when the gold is
  * donated (0 or absent: kept, no Alms XP). opts.chests: { [tier]: treasure chests opened per hour } (the queue's at
- * the split, simulate.js), whose Discover XP and loot count too; opts.travelMeasured: travel's scroll steps are measured
- * (otherwise a note says they are not).
+ * the split, simulate.js), whose Discover XP and loot count too.
  */
 export function dropRates(st, p, m, shares, tracks, opts = {}) {
   const notes = opts.notes || [];
@@ -393,8 +395,7 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       for (const g of y.groups) addGroup(g.key.slice('group:'.length), g.keys, c * g.perUnit);
     }
     if (any) {
-      if (!opts.travelMeasured) note(SCROLL_NODE_NOTE);
-      note(SCROLL_QUEUE_NOTE); note(SCROLL_LIMIT_NOTE); note(SCROLL_LUCKY_NOTE); note(CHEST_XP_NOTE);
+      note(SCROLL_PASS_NOTE); note(SCROLL_QUEUE_NOTE); note(SCROLL_LIMIT_NOTE); note(SCROLL_LUCKY_NOTE); note(CHEST_XP_NOTE);
       if (fam) note(CHEST_FAMILY_NOTE);
     }
   }

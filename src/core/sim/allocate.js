@@ -34,7 +34,9 @@
 // Treasure chests (simulate.js, scrolls.js) use cols and rows: a chest of tier t is one column giving its loot's Λ and
 // its Discover XP, and the rows (scrolls.queueRows) hold the columns to the Treasure Scroll queue's chests for the
 // split (Task 7h, Ruling AE: the LP cannot send Discover's steps to a tier; the game lands them on a random held
-// scroll). The pools carry the material flow (Task 7i: raws made by gathering and used by processing, stock the bank's;
+// scroll). Directed scroll trips (Task 7h2, Ruling AP) are tracks ('trip:t<k>') with no rate of their own and a
+// coefficient in those rows only: hours of the split like any track's (they count toward the finish and sort after the
+// skill ids in the canonical tie-break), so nothing here changes for them. The pools carry the material flow (Task 7i: raws made by gathering and used by processing, stock the bank's;
 // simulate.js materialAux) next to them, and simulate's last-resort chest relaxation.
 // G, U ≥ 0. A column is used only when every pool it draws on has stock or a live supplying track (otherwise it is 0 and
 // is dropped); a column in aux.rows only is always used. A requirement is supplied when a track or a usable column gives

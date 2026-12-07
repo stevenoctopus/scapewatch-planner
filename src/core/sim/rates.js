@@ -49,7 +49,8 @@
 //    plus, for Bard, scrollsPerHour [Treasure Scrolls of tier 0..10 per hour] and, for Discover, successActionsPerHour
 //    (a lucky action counted once) and stepsPerHour (scroll steps completed per hour; scrolls.js); and the material
 //    flow (Task 7i, PROCESS_PAIRS): uses { pool: units per hour } on a real-input processing tier, makes { pool: units
-//    per hour } on it and on a paired gathering tier, scrap: true on a Scrap variant
+//    per hour } on it and on a paired gathering tier, scrap: true on a Scrap variant; activityId: the tier's activity
+//    (the recipe note; the nodes it works at, simulate.js's scroll trips)
 //  - combat, fight: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times),
 //    slayTasksPerHour (kills per hour ÷ the slay task size 40), taskLuckXp }
 //  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
@@ -231,7 +232,7 @@ function tierTrack(pp, skill, ctx, notes, b, c) {
   }
   // tasks completed per hour (Task 7g: relics and telescopes roll per task), at the default size; null when the skill has
   // no default size (a 1-action task is not the game's task)
-  const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null };
+  const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, activityId: b.a.id };
   // material flow (Task 7i; see PROCESS_PAIRS)
   if (PROCESS_PAIRS[skill]) {
     // inputs per action (Ruling AL): measured per class once it has MIN_INPUT_ACTIONS actions, else 1 − save (a failed
@@ -242,7 +243,6 @@ function tierTrack(pp, skill, ctx, notes, b, c) {
     const dflt = 1 - n.doubleOrSave;
     src.uses = { [rawPool(PROCESS_PAIRS[skill], tier)]: successActionsPerHour * (okS ? mu.perSuccess : dflt) + failActionsPerHour * (okF ? mu.perFail : dflt) };
     src.makes = { [madePool(skill, tier)]: successPerHour };
-    src.activityId = b.a.id;
     src.inputDefault = !(okS && okF);
   } else if (GATHER_PAIRS[skill]) src.makes = { [rawPool(skill, tier)]: successPerHour * (1 + n.doubleOrSave) };
   // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a

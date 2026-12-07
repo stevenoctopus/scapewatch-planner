@@ -54,13 +54,19 @@
 // feasible set nor the optimum, so it is the same split).
 // Treasure chests (Task 7f; Task 7h, Ruling AE: the Treasure Scroll queue; scrolls.js): a chest of tier t comes from a
 // tier-t Treasure Scroll (made by the Bard tracks) once its ceil((t + 1) / 2) steps are done (by the Discover tracks'
-// steps, landing on a random held scroll, and by travel), pays (t + 1) × 250 Discover XP (toward the Discover goal, and
-// rolling its pets) and its loot's Λ (the chest log: unlocks, the extender / reducer family's lowest missing tier, the
-// D-tool groups, the first chest of each tier). The chests of every split, the LP's, a farm's or a train's, are
-// scrollQueue's at it (from the split's scrolls and steps per hour, the measured travel rate r and B = 1 + the
-// Discover tools owned): they are part of its drop rates (dropRates opts.chests) and of Discover's XP rate between
-// events. The LP has a column per tier made, held to those chests by linear rows (queueSolve): it can't send the steps
-// to the tier it wants. Travel not measured: r = 0 and an unmodelled note (chests come sooner in the game).
+// steps, landing on a random held scroll, and by directed trips to its targets, Task 7h2, Ruling AP), pays (t + 1) ×
+// 250 Discover XP (toward the Discover goal, and rolling its pets) and its loot's Λ (the chest log: unlocks, the
+// extender / reducer family's lowest missing tier, the D-tool groups, the first chest of each tier). The chests of
+// every split, the LP's, a farm's or a train's, are scrollQueue's at it (from the split's scrolls, Discover steps and
+// directed steps per hour, r_pass = 0 and B = 1 + the Discover tools owned): they are part of its drop rates
+// (dropRates opts.chests) and of Discover's XP rate between events. The LP has a column per tier made, held to those
+// chests by linear rows (queueSolve): it can't send Discover's steps to the tier it wants. It has a trip track per
+// tier made too ('trip:t<k>', scrolls.tripId), τ hours a step (tripTau: the map's expected extra travel over the
+// player's move speed), which are hours of the split giving nothing but directed steps to that tier: a trip's time is
+// in the shares and the finish like any track's. No map to cost the trips: no trip track, and an unmodelled note.
+// Ordinary travel passing a target (r_pass) is not computed: 0, and an unmodelled note (chests come a bit sooner in
+// the game). ctx.scrollTrip (tests and benchmarks): { hours: τ } or { px: extra map units a step } in place of the map,
+// { pass: r_pass }.
 // Material flow (Task 7i, Ruling AF; rates.js PROCESS_PAIRS): a processing tier on real input uses its tier's raws and
 // makes its product; its Scrap variant pays half XP and uses nothing; a gathering tier makes the raws. The bank's raws
 // and products by pool (rates.materialStock, from p.bank through ctx.measured.recipes) are st.stock. The LP gets a row
@@ -109,7 +115,8 @@
 // the closed form is checked against. opts.onSplit(t, shares, production, info) (tests only) is called with every split
 // as it is made (production: the chests per hour it makes, scrollQueue's, by column id, scrolls.chestCol; info:
 // { planned: the LP's own chest columns per hour or null, converged: whether they are the queue's (queueSolve),
-// queue: { tracks, B, r } or null when no chest can be made, finish: the LP's finish in hours from now, or null when
+// queue: { tracks, B, r, tau } or null when no chest can be made (tau: hours per directed step, null with no trips;
+// the trip tracks are not in tracks, their shares are 'trip:t<k>'), finish: the LP's finish in hours from now, or null when
 // the split is not the LP's }). opts.queueLocal (tests only) turns off queueSolve's enumeration of the cuts (the local
 // search alone).
 //
@@ -148,8 +155,8 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
-import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, travelRate } from './scrolls.js';
+import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
+import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
@@ -362,11 +369,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // warm bases by LP shape: '' without chest rows, else the queue classification's signature (queueSolve)
   const bases = new Map();
   let chestRate = {}; // treasure chests of tier t opened per hour under the split (the queue's at it; Task 7h)
-  // Treasure Scroll steps by travel per held scroll per hour (scrolls.travelRate; 0 and noted when unmeasured), and the
-  // last split's tier classification (queueSolve starts from it)
-  const travelM = travelRate(ctx.measured && ctx.measured.scrollSteps);
-  const travelMeasured = travelM != null, travel = travelM || 0;
-  let lastCls = null;
+  // Treasure Scroll steps (Task 7h2, Ruling AP): r_pass, the steps per held scroll per hour that ordinary travel
+  // completes in passing, is 0 (not computed from the map: an unmodelled note; ctx.scrollTrip.pass sets it, tests
+  // only), and directed trips cost τ hours per step (tripTau). The last split's tier classification (queueSolve starts
+  // from it) and shares (the work nodes of the next τ).
+  const sTrip = ctx.scrollTrip || {};
+  const travel = sTrip.pass > 0 ? sTrip.pass : 0;
+  let lastCls = null, lastShares = null;
   // the gated entries the last split had as requirements (logNeeds; a group's items all count)
   const EMPTY = new Set();
   let splitKeys = EMPTY;
@@ -485,10 +494,61 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return any ? { need, rates, covered } : null;
   }
 
-  // Treasure chests (Task 7h, Ruling AE; scrolls.js): which tracks make scrolls (src.scrollsPerHour, by tier) and
-  // steps (src.stepsPerHour) among `act`: { tiers: [t made by some track], scrolls: { id: [a_t] }, steps: { id: d },
-  // tracks: [every known id], r, B }, or null when no chest can be made (no scroll, or no step: no Discover track and
-  // no travel). B = 1 + the Discover tools owned; r = the measured travel rate (scrolls.travelRate, 0 unmeasured).
+  // Directed scroll trips (Task 7h2, Ruling AP): τ, the expected hours of one directed step, or null when it can't be
+  // costed (no map node where the tracks work, and no ctx.scrollTrip). τ = scrolls.tripExtraPx(work nodes) / move speed:
+  //  - the work nodes are where the last split's tracks with time work (a skilling tier: every node with its activity,
+  //    nodes.json `activities`; a fight: its encounter's node): the split that τ prices is not known before the LP, so
+  //    the last one stands in. With none (the first plan, or none of them on the map): the player's node now
+  //    (p.currentNodeId, the plan's main work node), else where any of `act`'s known tracks work;
+  //  - the move speed is the simulated player's now (valuation.moveSpeed of toPlayer: Vigor, telescopes, compasses, the
+  //    collector share…), so τ follows the run's unlocks;
+  //  - ctx.scrollTrip.px fixes the extra distance (a benchmark's synthetic map) and ctx.scrollTrip.hours τ itself.
+  // A map where the extra distance comes out 0 is floored at 1 map unit (a trip is never free).
+  const nodeIndex = new WeakMap();
+  function nodesOf(t) {
+    if (!t || !t.known || !t.src || !m.nodesById) return null;
+    let ix = nodeIndex.get(m.nodesById);
+    if (!ix) {
+      ix = { act: new Map(), enc: new Map() };
+      for (const id of Object.keys(m.nodesById).sort()) for (const a of m.nodesById[id].activities || []) {
+        const k = typeof a === 'string' ? a : a && a.activityId;
+        if (k) { const l = ix.act.get(k); if (l) l.push(id); else ix.act.set(k, [id]); }
+      }
+      for (const e of m.encounters || []) if (e.nodeId && !ix.enc.has(e.taskId)) ix.enc.set(e.taskId, [e.nodeId]);
+      nodeIndex.set(m.nodesById, ix);
+    }
+    if (t.src.kind === 'skill') return t.src.activityId ? ix.act.get(t.src.activityId) || null : null;
+    if (t.src.kind === 'fight') return ix.enc.get(t.src.taskId) || null;
+    return null;
+  }
+  function tripTau(act) {
+    if (sTrip.hours > 0) return sTrip.hours;
+    let px = sTrip.px > 0 ? sTrip.px : null;
+    if (px == null) {
+      const work = ids => { const out = []; for (const id of ids) { const n = nodesOf(act[id]); if (n) out.push(...n); } return out; };
+      const prev = lastShares ? Object.keys(lastShares).filter(id => lastShares[id] > 0 && act[id]).sort() : [];
+      px = tripExtraPx(m, work(prev));
+      if (px == null && p.currentNodeId) px = tripExtraPx(m, [p.currentNodeId]);
+      if (px == null) px = tripExtraPx(m, work(Object.keys(act).sort()));
+      if (px == null) return null;
+    }
+    const v = m.valuation && m.valuation.moveSpeed(toPlayer(st, p));
+    return v > 0 ? Math.max(px, 1) / v / 3600 : null;
+  }
+  // the trip tracks: no XP, no drops, only hours (their rows are the queue's, scrolls.queueRows)
+  const tripTracks = TIERS.map(t => ({ known: true, xp: {}, luckXp: 0, gold: 0, drops: [], src: { kind: 'trip', tier: t } }));
+  const withTrips = (cand, spec) => {
+    const out = { ...cand };
+    for (const t of spec.tiers) out[spec.trips[t]] = tripTracks[t];
+    return out;
+  };
+
+  // Treasure chests (Task 7h, Ruling AE; Task 7h2, Ruling AP; scrolls.js): which tracks make scrolls
+  // (src.scrollsPerHour, by tier) and steps (src.stepsPerHour) among `act`: { tiers: [t made by some track], scrolls: {
+  // id: [a_t] }, steps: { id: d }, tracks: [every known id], r, B, trips: { t: trip track id } or null, tau }, or null
+  // when no chest can be made (no scroll, or no step: no Discover track, no passive rate and no trip cost). B = 1 + the
+  // Discover tools owned; r = r_pass (0 in the model); a trip track per tier made when τ is known (tripTau; otherwise
+  // an unmodelled note).
   function chestSpec(act) {
     const scrolls = {}, steps = {}, made = new Set(), ids = [];
     let anySteps = travel > 0;
@@ -503,15 +563,21 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         t.src.scrollsPerHour.forEach((v, j) => { if (v > 0) made.add(j); });
       }
     }
-    if (!made.size || !anySteps) return null;
+    if (!made.size) return null;
+    const tau = tripTau(act);
+    if (!(tau > 0)) info(SCROLL_TRIP_NOTE);
+    if (!anySteps && !(tau > 0)) return null;
     const L = chestLogOf(m);
     let B = 1;
     for (const e of [...L.d[1], ...L.d[2]]) if (ownedEntry(st, e)) B++;
-    return { tiers: [...made].sort((x, y) => x - y), scrolls, steps, tracks: ids, r: travel, B };
+    const tiers = [...made].sort((x, y) => x - y);
+    let trips = null;
+    if (tau > 0) { trips = {}; for (const t of tiers) trips[t] = tripId(t); }
+    return { tiers, scrolls, steps, tracks: ids, r: travel, B, trips, tau: tau > 0 ? tau : null };
   }
-  // scrollQueue at the split `sh` over spec's tracks
+  // scrollQueue at the split `sh` over spec's tracks (x: the trip tracks' directed steps per hour)
   function queueAt(spec, sh) {
-    const a = TIERS.map(() => 0);
+    const a = TIERS.map(() => 0), x = TIERS.map(() => 0);
     let D = 0;
     for (const id in sh) {
       if (!(sh[id] > 0)) continue;
@@ -519,7 +585,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (sc) sc.forEach((v, j) => { if (v > 0) a[j] += sh[id] * v; });
       if (spec.steps[id]) D += sh[id] * spec.steps[id];
     }
-    return { a, D, q: scrollQueue({ a, D, r: spec.r, B: spec.B }) };
+    if (spec.trips) for (const t of spec.tiers) { const v = sh[spec.trips[t]]; if (v > 0) x[t] = v / spec.tau; }
+    return { a, D, x, q: scrollQueue({ a, D, r: spec.r, B: spec.B, x }) };
   }
   // The split's chest columns (allocate.js `aux` cols; the rows come from the queue, queueSolve): one per scroll tier
   // made, each giving chestCompletionXP(t) Discover XP (while Discover is a goal under the cap) and its loot's Λ for the
@@ -551,32 +618,38 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return { aux: any ? { cols } : null, lr: out };
   }
 
-  // The split with the chests the queue gives for it (Task 7h). The LP can't direct steps: for a classification of the
-  // tiers (full or arrival-limited, cls) scrolls.queueRows makes its chest columns those of the queue, linearly. The
-  // queue makes the split problem non-convex (a union of one LP per classification), so which classification holds the
-  // optimum has to be searched:
+  // The split with the chests the queue gives for it (Task 7h; trips, Task 7h2). The LP can't direct Discover's steps:
+  // for a classification of the tiers (full or arrival-limited, cls) scrolls.queueRows makes its chest columns those of
+  // the queue, linearly (the trip tracks' directed steps X_t enter the rows as a tier's work left, W_t = s_t A_t − X_t).
+  // The queue makes the split problem non-convex (a union of one LP per classification), so which classification
+  // holds the optimum has to be searched:
   //  - One Bard track among the candidates (the classifications are few): every cut is solved and the best consistent
   //    split is kept (Task 7h fix 1). Bard is then the only source of scrolls, a_t = h_Bard σ_t, so the order of
-  //    θ_t = s_t a_t is σ's, whatever the split, and the queue's full set at any split is a cut of it: the tiers in
-  //    groups of equal s_t σ_t, the top c groups full (|groups| + 1 ≤ 12 cuts). Each cut is solved with the rows that
-  //    keep it (validity: the not-full tiers stay under the full ones' throughput), whose feasible splits are exactly
-  //    the cut's region with the queue's chests (r = 0). Every split lies in some cut's region, so with r = 0 the best
-  //    of them is the global optimum. With travel (r > 0) the arrival-limited tiers' travel is linearised at λ, and a
-  //    cut's split is the fixed point of that linearisation (solveCut), not the optimum over its region: the best of
-  //    those and of the local search below is kept, a consistent split but not a proven global optimum.
+  //    θ_t = s_t a_t is σ's, whatever the split, and with no trips the queue's full set at any split is a cut of it: the
+  //    tiers in groups of equal s_t σ_t, the top c groups full (|groups| + 1 ≤ 12 cuts). Each cut is solved with the
+  //    rows that keep it (validity: the not-full tiers stay under the full ones' throughput), whose feasible splits are
+  //    exactly the cut's region with the queue's chests (r = 0). Every split lies in some cut's region, so with r = 0
+  //    and no trips the best of them is the global optimum. With passive steps (r > 0) the arrival-limited tiers' passive
+  //    steps are linearised at μ, and a cut's split is the fixed point of that linearisation (solveCut), not the optimum
+  //    over its region. With trips the full set is ordered by the work left, w_t = s_t a_t − x_t, which the trips move
+  //    (a tier the trips serve can drop below one they don't), so a full set need not be a cut of σ's order. In both
+  //    cases the best of the cuts and of the local search below is kept: a consistent split, not a proven global
+  //    optimum. (On the hand cases, trips against Discover with Bard T0, it is the optimum of a grid over every split.)
   //  - Otherwise (several Bard tracks: the θ order moves with the split, up to 2^11 classifications), the local search:
-  //    solve, read the classification (and λ) off scrollQueue at the split returned, and solve again with it, until
+  //    solve, read the classification (and μ) off scrollQueue at the split returned, and solve again with it, until
   //    the planned chests are the queue's at that split (to 1e-9 of the largest scroll rate): the split is then
   //    consistent (the queue's answer is unique, and a split's chests meet the rows of its own classification only as
   //    the queue's). Starts from the last plan's classification (the first: every tier full). Then descend: from a
-  //    split on a boundary between cuts, the neighbouring cuts are tried while one shortens the finish. A local
-  //    optimum over the cuts, not a proven global one.
-  //    A classification seen before with no match (a cycle: the optimum sits on a kink between them; with travel, the
-  //    same λ to 9 significant digits, scrolls.queueKey) or QUEUE_ITERS solves without one: the last split's
+  //    split on a boundary between cuts of the w_t order (= θ_t without trips), the neighbouring cuts are tried while
+  //    one shortens the finish. A local optimum over the cuts, not a proven global one.
+  //    A classification seen before with no match (a cycle: the optimum sits on a kink between them; with r > 0, the
+  //    same μ to 9 significant digits, scrolls.queueKey) or QUEUE_ITERS solves without one: the last split's
   //    classification is solved once more with its validity rows, which is consistent when it solves (r = 0; with
-  //    travel, to the linearisation of λ). Failing that, the last split is kept with the queue's chests
+  //    r > 0, to the linearisation of μ). Failing that, the last split is kept with the queue's chests
   //    (converged: false).
-  // Each classification keeps its own warm basis.
+  // Each classification keeps its own warm basis. The trip tracks are tracks of the LP like any other (cost 1 per hour,
+  // sorted after the skill and combat ids, so in a tie the spare hours go to the others: allocate.js's canonical
+  // split), and the Task 7f relaxation (relax) counts their steps in its steps pool.
   const QUEUE_ITERS = 12;
   function queueSolve(cand, need, lr, aux, spec, mat) {
     const rates = lr && lr.rates;
@@ -609,15 +682,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const fullSig = f => spec.tiers.map(t => (f.has(t) ? 'F' : 'L')).join('');
     const descend = (res, from) => {
       for (let step = 0; step < 2 * TIERS.length; step++) {
-        const { a: sc, D, q } = queueAt(spec, res.shares);
-        const made = spec.tiers.filter(t => sc[t] > 0), th = t => scrollSteps(t) * sc[t];
+        const { a: sc, D, x, q } = queueAt(spec, res.shares);
+        // θ_t = w_t = (s_t a_t − x_t)⁺, the tier's work left to the passive steps (scrollQueue)
+        const made = spec.tiers.filter(t => sc[t] > 0), th = t => Math.max(0, scrollSteps(t) * sc[t] - x[t]);
         made.sort((x, y) => th(x) - th(y));
         const groups = [];
         for (const t of made) {
           const g = groups[groups.length - 1];
           if (g && th(t) - th(g[0]) <= 1e-9 * th(t)) g.push(t); else groups.push([t]);
         }
-        // λ = ∞ with the steps just enough (D = Σ s_t a_t, r = 0): every λ ≥ max θ / B solves the queue there, so the
+        // λ = ∞ with the steps just enough (D = Σ w_t, r = 0): every λ ≥ max θ / B solves the queue there, so the
         // split also sits on the top group's boundary (Bλ = its θ)
         const S = made.reduce((x, t) => x + th(t), 0);
         let Bl = spec.B * q.lambda;
@@ -641,14 +715,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       lastCls = { tiers: spec.tiers.join(','), ...next(res.queue) };
       return res;
     };
-    // the Task 7f relaxation (the LP may send steps to any tier; travel at its most, every tier full): a split to
-    // start from when a classification has none (its rows can't all be met: e.g. with travel, full tiers that would
+    // the Task 7f relaxation (the LP may send steps to any tier; passive steps at their most, every tier full): a split to
+    // start from when a classification has none (its rows can't all be met: e.g. with r > 0, full tiers that would
     // need more scrolls than Bard makes), and the last resort
     let relaxed = null;
     const relax = () => {
       if (relaxed) return relaxed;
       const pools = { [STEPS_POOL]: { ...spec.steps } };
       if (spec.r > 0) for (const id of spec.tracks) pools[STEPS_POOL][id] = (pools[STEPS_POOL][id] || 0) + spec.r * spec.B * spec.tiers.length;
+      if (spec.trips) for (const t of spec.tiers) pools[STEPS_POOL][spec.trips[t]] = 1 / spec.tau;
       const cols = {};
       for (const t of spec.tiers) {
         pools[scrollPool(t)] = {};
@@ -660,8 +735,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       return relaxed;
     };
     const give = (res, q) => { lastCls = { tiers: spec.tiers.join(','), ...next(q) }; return { ...res, queue: q, converged: false }; };
-    // One classification solved with the rows that keep it (validity), as a consistent split or null. With travel the
-    // arrival-limited tiers' travel is linearised at λ: λ is iterated (a secant step on Λ(λ) − λ, Λ the queue's λ at
+    // One classification solved with the rows that keep it (validity), as a consistent split or null. With r > 0 the
+    // arrival-limited tiers' passive steps are linearised at λ (μ): λ is iterated (a secant step on Λ(λ) − λ, Λ the queue's λ at
     // the split returned) until the split is the queue's, at most QUEUE_ITERS solves.
     const solveCut = full => {
       let lam = Infinity, pv = null;
@@ -700,7 +775,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (ok) return descend({ ...a, queue: q, converged: true }, fullSig(cls.full));
         seen.add(queueKey(spec, cls));
         const nx = next(q);
-        // with travel, the same classification again: λ is a fixed point λ = Λ(λ₀) of the linearisation, which
+        // with r > 0, the same classification again: λ is a fixed point λ = Λ(λ₀) of the linearisation, which
         // converges only linearly; a secant step on Λ(λ) − λ (from the last two solves) speeds it up
         if (spec.r > 0 && prev && fullSig(nx.full) === fullSig(cls.full) && prev.sig === fullSig(cls.full)) {
           const g1 = q.lambda - cls.lambda, g0 = prev.out - prev.in;
@@ -710,7 +785,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         prev = { sig: fullSig(cls.full), in: cls.lambda, out: q.lambda };
         last = a; lastQ = q;
         cls = nx;
-        // a cycle: a classification (and, with travel, λ to 9 significant digits: scrolls.queueKey) seen before
+        // a cycle: a classification (and, with r > 0, λ to 9 significant digits: scrolls.queueKey) seen before
         if (seen.has(queueKey(spec, cls))) break;
       }
       if (last) {
@@ -741,7 +816,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (b.infeasible) return b; // a requirement nothing supplies (the same for every cut): the caller drops it
         if (!cut || b.finish < cut.finish * (1 - 1e-12)) cut = b;
       }
-      if (cut && !(spec.r > 0)) { lastCls = { tiers: spec.tiers.join(','), ...next(cut.queue) }; return cut; }
+      if (cut && !(spec.r > 0) && !spec.trips) { lastCls = { tiers: spec.tiers.join(','), ...next(cut.queue) }; return cut; }
     }
     const res = iterate();
     if (cut && (res.error || res.infeasible || !res.converged || cut.finish < res.finish * (1 - 1e-12))) {
@@ -767,10 +842,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // So a Scrap tier can drop a real-input tier (and a lower Scrap tier), never the other way round.
   // The chest queue's rows (Task 7h, `spec` when the LP has them; scrolls.queueRows) are equalities with signed
   // coefficients, where more scrolls or steps is not better (a scroll made must be finished or fill a slot), so the
-  // tracks that make scrolls or steps (Bard and Discover tiers) are never pruned there. With travel (r > 0) every track
+  // tracks that make scrolls or steps (Bard and Discover tiers) are never pruned there. With passive steps (r > 0) every track
   // has the same coefficient −r B |F| per hour in the steps row: A's hours can then be replaced only by as many hours
-  // of B (fewer would take travel steps, and so chests, away), which keeps the finish but not the argument above, so
+  // of B (fewer would take passive steps, and so chests, away), which keeps the finish but not the argument above, so
   // the canonical split could differ in a tie. Nothing is pruned then (Task 7h fix 1): exact by construction.
+  // The trip tracks (Task 7h2) are added after this (no skill's tier): with r = 0 a pruned tier has no coefficient in
+  // the queue rows, so the argument above holds with them (pruned == unpruned on every track with time, tested).
   function undominated(act, need, lr, spec, mat) {
     if (opts.noPrune || (spec && spec.r > 0)) return act;
     const bySkill = new Map();
@@ -915,7 +992,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // and so the pruning, as they were
       // the material pools the candidates draw on, at the stock now (Task 7i)
       const mat = materialAux(active);
-      const cand = undominated(active, need, lr, aux ? spec : null, mat);
+      // the trip tracks (Task 7h2) join after the pruning (they are no skill's tier), when the chests serve something
+      const cand0 = undominated(active, need, lr, aux ? spec : null, mat);
+      const cand = aux && spec.trips ? withTrips(cand0, spec) : cand0;
       const solve = () => {
         if (aux) return queueSolve(cand, need, lr, aux, spec, mat);
         const r = allocate(cand, need, bases.get(''), lr && lr.rates, mat || undefined);
@@ -941,6 +1020,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (a.queue) { planned = a.production; converged = a.converged; }
       }
     }
+    lastShares = shares;
     // the chests this split makes: the queue's at it (Task 7h), whatever made the split (the LP, a farm or a train)
     if (spec) {
       const { q } = queueAt(spec, shares);
@@ -973,11 +1053,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // chests opened pay Discover XP (scrolls.chestCompletionXP), while Discover is under the cap
     if (st.skills.discover && !capped.has('discover')) for (const t in chestRate) xpRate.discover = (xpRate.discover || 0) + chestRate[t] * chestCompletionXP(+t);
     if (opts.onSplit) opts.onSplit(st.t, shares, Object.fromEntries(Object.entries(chestRate).map(([t, v]) => [chestCol(+t), v])),
-      { planned, converged, queue: spec ? { tracks: active, B: spec.B, r: spec.r } : null, finish: lpFinish });
+      { planned, converged, queue: spec ? { tracks: active, B: spec.B, r: spec.r, tau: spec.tau } : null, finish: lpFinish });
     almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
     if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
     // donated gold is Alms XP, and rolls as any (Ruling X)
-    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: almsXpRate > 0 ? 1 + almsBonus : 0, chests: chestRate, travelMeasured: travelMeasured });
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: almsXpRate > 0 ? 1 + almsBonus : 0, chests: chestRate });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);

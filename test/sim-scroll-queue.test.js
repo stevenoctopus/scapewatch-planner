@@ -135,19 +135,20 @@ test('hand LP: Bard T0 makes T0 and T1 scrolls alike, so a T0 coin purse costs t
   near(r.partialFinishHours, C / sig + 2 * C / del, 'finish');
   near(splits[0].pr.t00, C / (C / sig + 2 * C / del)); near(splits[0].pr.t01, splits[0].pr.t00);
   assert.equal(splits[0].info.converged, true);
-  assert.ok(r.unknown.includes('unmodelled: scroll steps completed by travel not measured yet (chests come sooner in the game)'), JSON.stringify(r.unknown));
+  assert.ok(r.unknown.includes('unmodelled: scroll steps completed in passing by ordinary travel (r_pass = 0: chests come a bit sooner in the game)'), JSON.stringify(r.unknown));
   assert.ok(r.unknown.some(u => /holding limit.*lost/.test(u)));
   assert.ok(r.unknown.some(u => /^unmodelled: Discover steps land uniformly on held scrolls/.test(u)), JSON.stringify(r.unknown));
 });
 
-test('travel only (r measured, no Discover): B = 1 + D tools owned; chests = min(a, B r / s); accrual matches', () => {
+test('passive steps only (r_pass set, no Discover, no trips): B = 1 + D tools owned; chests = min(a, B r / s); the measured travel is not read', () => {
+  // Task 7h2 (Ruling AP): r is r_pass, 0 in the model; ctx.scrollTrip.pass (tests only) sets it. ctx.measured.scrollSteps
+  // (knowledge.scrollSteps) is a check in the app only: it no longer feeds r.
   const ad = { bard: one('bard', 0, 1) };
   const items = { coin_purse_t0: { unlockType: 'coin_purse' }, enchanted_pickaxe_d1: { unlockType: 'tool', unlockSkill: 'mine', dtool: 1 } };
   const mC = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
-  // r: the held-hours-weighted mean travel rate over the tiers with held hours (tier 2's 0 h is left out)
-  const scrollSteps_ = { 0: { travelPerHeldHour: 0.001, discoverSteps: 0, n: 1, heldHours: 10 }, 1: { travelPerHeldHour: 0.003, discoverSteps: 0, n: 9, heldHours: 30 }, 2: { travelPerHeldHour: null, discoverSteps: 0, n: 0, heldHours: 0 } };
-  const ctx = { ad, levers: {}, measured: { goldPerAction: {}, scrollSteps: scrollSteps_ } };
-  const rr = (0.001 * 10 + 0.003 * 30) / 40;
+  const scrollSteps_ = { 0: { travelPerHeldHour: 0.5, discoverSteps: 0, n: 1, heldHours: 10 } };
+  const rr = 0.0025;
+  const ctx = { ad, levers: {}, measured: { goldPerAction: {}, scrollSteps: scrollSteps_ }, scrollTrip: { pass: rr } };
   const p = playerBD({ skills: { bard: { xp: X(99) } }, pets: { bard: owned, allSkills: owned }, collections: { chest_d1: { enchanted_pickaxe_d1: true } } });
   const sig = trackRates(initState(p, mC), p, mC, ctx)['skill:bard:t0'].src.scrollsPerHour[0];
   const B = 2;
@@ -157,8 +158,12 @@ test('travel only (r measured, no Discover): B = 1 + D tools owned; chests = min
   near(splits[0].sh['skill:bard:t0'], 1);
   near(splits[0].pr.t00, B * rr); near(splits[0].pr.t01, B * rr);
   assert.equal(splits[0].info.queue.B, B); near(splits[0].info.queue.r, rr);
+  assert.equal(splits[0].info.queue.tau, null, 'no map: no trips');
   near(r.partialFinishHours, 100 * Math.LN2 / (B * rr), 'the purse at Λ = chests/100 = ln 2');
-  assert.ok(!r.unknown.some(u => /travel not measured/.test(u)), 'travel is measured');
+  // without ctx.scrollTrip the measured travel changes nothing: no step at all, the purse is unreachable
+  const r0 = simulate(mC, p, pol, { ...ctx, scrollTrip: undefined, goals: {}, log: true });
+  assert.equal(r0.finishHours, null);
+  assert.ok(r0.blocking.some(u => /coin_purse_t0: no known track drops it/.test(u)), JSON.stringify(r0.blocking));
 });
 
 test('accrual: Discover XP from chests is the queue\'s chests at the split run', () => {
@@ -195,27 +200,33 @@ function chestCatalogItems() {
   return items;
 }
 
-test('realistic account with the chest items: every split\'s planned chests equal scrollQueue at that split (travel unmeasured, and measured)', () => {
+test('realistic account with the chest items: every split\'s planned chests equal scrollQueue at that split (no trips; passive steps; directed trips)', () => {
   const R = realisticAccount({ extraItems: chestCatalogItems() });
   const goals = Object.fromEntries(SK.map(s => [s, X(99)]));
   const base = { ...R.ctx, goals: { ...goals, luck: X(99) }, log: true };
-  const travel = { ...base, measured: { ...base.measured, scrollSteps: { 3: { travelPerHeldHour: 0.5, discoverSteps: 0, n: 5, heldHours: 10 } } } };
-  for (const ctx of [base, travel]) {
-  let n = 0, planned = 0, converged = 0, maxErr = 0;
+  const travel = { ...base, scrollTrip: { pass: 0.5 } };
+  // Task 7h2: directed trips at 1,000 map units of extra travel per step (the fixture has no map: nodes []; at 5,000
+  // no split takes a trip, Discover's steps are cheaper)
+  const trips = { ...base, scrollTrip: { px: 1000 } };
+  for (const ctx of [base, travel, trips]) {
+  let n = 0, planned = 0, converged = 0, maxErr = 0, tripHours = 0;
   // the travel run goes to the end: the D tools it finds raise B to 6, where travel alone outpaces Bard's scrolls
-  const r = simulate(R.m, { ...R.p }, pol, ctx, { maxSteps: ctx === travel ? 20000 : 400, onSplit: (t, sh, pr, info) => {
+  const r = simulate(R.m, { ...R.p }, pol, ctx, { maxSteps: ctx === base ? 400 : 20000, onSplit: (t, sh, pr, info) => {
     n++;
     if (!info || !info.queue) return;
-    const { tracks, B, r: rr } = info.queue;
-    const a = TIERS.map(() => 0);
+    const { tracks, B, r: rr, tau } = info.queue;
+    const a = TIERS.map(() => 0), x = TIERS.map(() => 0);
     let D = 0;
     for (const id in sh) {
+      if (!(sh[id] > 0)) continue;
+      const m = /^trip:t(\d+)$/.exec(id);
+      if (m) { x[+m[1]] += sh[id] / tau; tripHours++; continue; }
       const src = tracks[id] && tracks[id].src;
-      if (!src || !(sh[id] > 0)) continue;
+      if (!src) continue;
       if (src.scrollsPerHour) src.scrollsPerHour.forEach((v, j) => { a[j] += sh[id] * v; });
       if (src.stepsPerHour) D += sh[id] * src.stepsPerHour;
     }
-    const q = scrollQueue({ a, D, r: rr, B });
+    const q = scrollQueue({ a, D, r: rr, B, x });
     const scale = Math.max(1e-300, ...a);
     for (const tt of TIERS) {
       const col = 't' + String(tt).padStart(2, '0');
@@ -238,6 +249,7 @@ test('realistic account with the chest items: every split\'s planned chests equa
   assert.ok(planned > 0, 'the LP planned chests');
   assert.ok(maxErr <= 1e-9, 'planned == queue: ' + maxErr);
   assert.equal(converged, planned, converged + ' of ' + planned + ' splits converged');
+  assert.equal(tripHours > 0, ctx === trips, 'trips are taken only when they are costed');
   }
 });
 
@@ -288,40 +300,48 @@ test('one Bard track: the cuts are enumerated and the global optimum is found wh
   }
 });
 
-test('one Bard track with travel: the enumeration is never worse than the local search, and its splits are the queue\'s', () => {
+test('one Bard track with passive steps or directed trips: the enumeration is never worse than the local search, and its splits are the queue\'s', () => {
   const items = { coin_purse_t1: { unlockType: 'coin_purse' }, looters_sack_t2: { unlockType: 'looters_sack' } };
   const ad = { bard: one('bard', 1, 10), discover: { type: 'gathering', activities: [1, 2].map(t => ({ id: 'discover' + t, tier: t, level: 10 * t, successXP: Math.round(10 * Math.pow(2, t / 2)) })) } };
   const mC = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
   const p = playerBD();
-  for (const rr of [0.01, 0.3]) {
+  // r_pass 0.01 and 0.3; directed trips (Task 7h2) at τ = 0.02, 0.2 and 2 hours a step
+  for (const trip of [{ pass: 0.01 }, { pass: 0.3 }, { hours: 0.02 }, { hours: 0.2 }, { hours: 2 }]) {
+    const rr = trip.pass || 0;
     for (const goals of [{ bard: X(99) + 1e7 }, { discover: X(99) + 1e6 }, {}]) {
-      const ctx = { ad, levers: {}, measured: { goldPerAction: {}, scrollSteps: { 0: { travelPerHeldHour: rr, discoverSteps: 0, n: 1, heldHours: 10 } } }, goals, log: true };
+      const ctx = { ad, levers: {}, measured: { goldPerAction: {} }, scrollTrip: trip, goals, log: true };
       const first = o => {
         let f = null;
         simulate(mC, p, pol, ctx, { ...o, maxSteps: 1, onSplit: (t, sh, pr, info) => {
           if (f) return;
           f = info;
-          const a = TIERS.map(() => 0);
+          const a = TIERS.map(() => 0), x = TIERS.map(() => 0);
           let D = 0;
-          for (const id in sh) { const src = info.queue.tracks[id].src; if (src.scrollsPerHour) src.scrollsPerHour.forEach((v, j) => { a[j] += sh[id] * v; }); if (src.stepsPerHour) D += sh[id] * src.stepsPerHour; }
-          const q = scrollQueue({ a, D, r: rr, B: 1 });
+          for (const id in sh) {
+            const mt = /^trip:t(\d+)$/.exec(id);
+            if (mt) { x[+mt[1]] += sh[id] / info.queue.tau; continue; }
+            const src = info.queue.tracks[id].src;
+            if (src.scrollsPerHour) src.scrollsPerHour.forEach((v, j) => { a[j] += sh[id] * v; });
+            if (src.stepsPerHour) D += sh[id] * src.stepsPerHour;
+          }
+          const q = scrollQueue({ a, D, r: rr, B: 1, x });
           for (const tt of TIERS) near(pr['t' + String(tt).padStart(2, '0')] || 0, q.c[tt], 'production', 1e-9);
         } });
         return f;
       };
-      const g = first({}), l = first({ queueLocal: true }), tag = rr + ' ' + JSON.stringify(goals);
+      const g = first({}), l = first({ queueLocal: true }), tag = JSON.stringify(trip) + ' ' + JSON.stringify(goals);
       assert.equal(g.converged, true, tag);
       assert.ok(g.finish <= l.finish * (1 + 1e-12), tag + ': ' + g.finish + ' vs local ' + l.finish);
     }
   }
 });
 
-test('with travel measured, pruning changes nothing (realistic account with the chest items, first 400 events)', () => {
+test('with passive steps (r_pass > 0), pruning changes nothing (realistic account with the chest items, first 400 events)', () => {
   // with r > 0 every track pays −r B |F| per hour into the steps row, so the 7g2 argument gives the same finish but
   // not the same canonical split: pruning is off there, and pruned == unpruned bit for bit
   const R = realisticAccount({ extraItems: chestCatalogItems() });
   const goals = Object.fromEntries(SK.map(s => [s, X(99)]));
-  const ctx = { ...R.ctx, goals: { ...goals, luck: X(99) }, log: true, measured: { ...R.ctx.measured, scrollSteps: { 3: { travelPerHeldHour: 0.5, discoverSteps: 0, n: 5, heldHours: 10 } } } };
+  const ctx = { ...R.ctx, goals: { ...goals, luck: X(99) }, log: true, scrollTrip: { pass: 0.5 } };
   const run = o => { const sp = []; const r = simulate(R.m, R.p, pol, ctx, { maxSteps: 400, onSplit: (t, sh, pr) => sp.push([t, sh, pr]), ...o }); return { r, sp }; };
   const a = run({}), b = run({ noPrune: true });
   assert.deepStrictEqual(a.r, b.r);

@@ -36,22 +36,28 @@
 // The model (simulate.js, allocate.js; expected values, the same expectation-level treatment as Λ):
 //  - a Bard track makes scrolls of tier j at successful actions per hour × P(tier j); a Discover track makes steps at
 //    successful actions per hour × scrollStepChance(Discover level);
-//  - the chests of each tier are the Treasure Scroll queue's (Task 7h, Ruling AE; scrollQueue below), not a choice:
-//    Discover "can complete a random step on one of your treasure scrolls", travel completes steps on the held
-//    scrolls ("when you pass near the target location"; the owner confirms steps complete by going to locations),
+//  - a scroll step's target is a location, uniform over all the world's nodes (the owner, 7 Dec: you complete it by
+//    going there, like a quest step; the client completes it when you pass within SCROLL_PROXIMITY_RADIUS = 20 of its
+//    node while travelling). So steps come three ways: Discover "can complete a random step on one of your treasure
+//    scrolls" (uniform over the held scrolls, Ruling AE), ordinary travel passing a target (r_pass per held scroll per
+//    hour: 0 in the model, an unmodelled note; the measured knowledge.scrollSteps is a check in the app, not read), and
+//    directed trips to the targets (Task 7h2, Ruling AP): a choice of the split, τ hours per step (tripExtraPx / move
+//    speed, simulate.js tripTau), aimed at one tier's scrolls;
+//  - the chests of each tier are the Treasure Scroll queue's (Task 7h, Ruling AE; Task 7h2; scrollQueue below):
 //    scrolls can't be discarded, and at most B = 1 + n are held per tier (n = Discover tools owned). So every held
-//    scroll gets steps at λ = r + D/H (D: Discover's steps per hour, r: travel steps per held scroll per hour, measured,
-//    travelRate; H: scrolls held), a tier finishes c_t = min(a_t, Bλ/s_t) chests per hour, and a scroll dropped while B
-//    of its tier are held is lost (the client does not say what happens to it; that is the conservative reading: the
-//    excess a_t − c_t). Discover is taken to land uniformly on the held scrolls (the client's "a random step on one of
-//    your treasure scrolls" could also mean uniform over the steps left; the client bundle could not be read to settle
-//    it: an unmodelled note). An expectation-level fluid fixed point (stationary: the scrolls held at the start are
-//    not tracked).
-//  - the split's LP (allocate.js) has a chest column per tier made, held to the queue's chests for the split it
+//    tier-t scroll gets steps at λ_t = r_pass + D/H + x_t/h_t (D: Discover's steps per hour, H: scrolls held, x_t:
+//    directed steps per hour into tier t, h_t: tier-t scrolls held), a tier finishes c_t = min(a_t, (Bμ + x_t)/s_t)
+//    chests per hour (μ = r_pass + D/H), and a scroll dropped while B of its tier are held is lost (the client does not
+//    say what happens to it; that is the conservative reading: the excess a_t − c_t). Discover is taken to land
+//    uniformly on the held scrolls (the client's "a random step on one of your treasure scrolls" could also mean
+//    uniform over the steps left; the client bundle could not be read to settle it: an unmodelled note). An
+//    expectation-level fluid fixed point (stationary: the scrolls held at the start are not tracked).
+//  - the split's LP (allocate.js) has a chest column per tier made and a trip track per tier made ('trip:t<k>': τ hours
+//    of the split per directed step, no XP, no drops), the chest columns held to the queue's chests for the split it
 //    returns by linear rows for a classification of the tiers (full or arrival-limited, queueRows; simulate.js
-//    queueSolve enumerates every classification when one Bard track makes the scrolls, else iterates the
-//    classification and searches the neighbouring ones), so it cannot send steps to a tier.
-//  - travel not measured (no knowledge.scrollSteps): r = 0, and an unmodelled note says chests come sooner in the game.
+//    queueSolve), so it can't send Discover's steps to a tier, only its trips.
+//  - no map to cost the trips (no node where the tracks work, as in the test fixtures, and no ctx.scrollTrip): no trip
+//    tracks, and an unmodelled note.
 //  - a chest's loot is Λ per chest: an unlock of its tier rolls/(100 + 50t) each; the D tools are two missing-only
 //    groups (drops.js: a hit gives one you don't own; the lantern, at half weight, arrives last in the group's order);
 //    the extender and reducer families are sequential (lowest unowned tier first): only the family's lowest missing
@@ -160,44 +166,52 @@ export function chestYield(L, t, owned) {
 }
 
 /**
- * The Treasure Scroll queue (Task 7h, Ruling AE): the long-run chests of each tier per hour for scrolls made at a[t] per
- * hour (Bard), Discover steps at D per hour, travel steps at r per held scroll per hour and at most B scrolls held per
- * tier. An expectation-level fluid fixed point, the same treatment as Λ.
+ * The Treasure Scroll queue (Task 7h, Ruling AE; directed steps, Task 7h2, Ruling AP): the long-run chests of each tier
+ * per hour for scrolls made at a[t] per hour (Bard), Discover steps at D per hour, passive steps at r per held scroll
+ * per hour (r_pass: ordinary travel passing a target; 0 in the model, simulate.js), directed steps at x[t] per hour into
+ * tier t (trips to its scrolls' targets) and at most B scrolls held per tier. An expectation-level fluid fixed point,
+ * the same treatment as Λ.
  *
- * Every held scroll gets steps at λ = r + D/H (H = scrolls held over all tiers: Discover lands uniformly on the held
- * scrolls). A tier-t scroll needs s_t = scrollSteps(t) steps, so with B held its tier finishes at most Bλ/s_t chests
- * per hour: c_t = min(a_t, Bλ/s_t), and it holds h_t = c_t s_t / λ scrolls (Little's law; = B when full, a_t > Bλ/s_t).
- * λ solves λ = r + D/H(λ), H(λ) = Σ_t min(a_t s_t / λ, B). (λ − r) H(λ) is increasing in λ > r, −D at λ = r and
- * Σ a s − D at ∞, so there is one root when D < Σ_t a_t s_t; on each interval between the thresholds θ_t = a_t s_t / B
- * the full set F = { θ_t > λ } is fixed and the root is the positive one of
- *   B|F| λ² + (A_L − r B|F| − D) λ − r A_L = 0   (A_L = Σ over the other tiers of a_t s_t).
- * D ≥ Σ a s: every scroll is finished as it comes, nothing is held (λ = ∞, c = a, h = 0). No step at all (D = r = 0):
- * λ = 0, every tier made is full, no chest.
- * Returns { lambda, c: [per tier], h: [per tier], full: [bool per tier] } (arrays over TIERS).
+ * A held tier-t scroll gets steps at λ_t = μ + x_t/h_t: μ = r + D/H is the same for every held scroll (H = scrolls held
+ * over all tiers: Discover lands uniformly on them), and the directed steps go to tier t only (useless when it has no
+ * arrivals). A scroll needs s_t = scrollSteps(t) steps, so tier t takes w_t = (a_t s_t − x_t)⁺ steps per hour from μ
+ * (directed steps beyond a_t s_t are wasted: nothing is held to take them). With B held it gets at most Bμ of them:
+ *   full (w_t > Bμ): h_t = B, c_t = (Bμ + x_t)/s_t (a full tier gains x_t/s_t chests from its directed steps);
+ *   arrival-limited: c_t = a_t, h_t = w_t/μ (Little's law; directed steps complete its scrolls one for one, freeing
+ *   slots, so μ rises for the others);
+ * that is c_t = min(a_t, (Bμ + x_t)/s_t). μ solves μ = r + D/H(μ), H(μ) = Σ_t min(w_t/μ, B): the 7h queue with a_t s_t
+ * replaced by w_t. (μ − r) H(μ) is increasing in μ > r, −D at μ = r and Σ w − D at ∞, so there is one root when
+ * D < Σ_t w_t; on each interval between the thresholds θ_t = w_t / B the full set F = { θ_t > μ } is fixed and the root
+ * is the positive one of
+ *   B|F| μ² + (W_L − r B |F| − D) μ − r W_L = 0   (W_L = Σ over the other tiers of w_t).
+ * D ≥ Σ w: every scroll is finished as it comes (μ = ∞, c = a, h = 0). No passive step (D = r = 0): μ = 0, every tier
+ * with work left sits full and finishes x_t/s_t.
+ * Returns { lambda: μ, c: [per tier], h: [per tier], full: [bool per tier] } (arrays over TIERS).
  */
-export function scrollQueue({ a, D = 0, r = 0, B = 1 }) {
+export function scrollQueue({ a, D = 0, r = 0, B = 1, x = null }) {
   const n = TIERS.length, c = new Array(n).fill(0), h = new Array(n).fill(0), full = new Array(n).fill(false);
   const at = t => (a && a[t] > 0 && a[t] < Infinity ? a[t] : 0);
+  const xt = t => (x && x[t] > 0 && x[t] < Infinity ? x[t] : 0);
   D = D > 0 ? D : 0; r = r > 0 ? r : 0;
   let S = 0;
-  const made = [];
-  for (const t of TIERS) if (at(t) > 0) { made.push(t); S += at(t) * scrollSteps(t); }
+  const made = [], w = new Array(n).fill(0);
+  for (const t of TIERS) if (at(t) > 0) { made.push(t); w[t] = Math.max(0, at(t) * scrollSteps(t) - xt(t)); S += w[t]; }
   if (!made.length) return { lambda: D > 0 ? Infinity : r, c, h, full };
   if (D >= S) { for (const t of made) c[t] = at(t); return { lambda: Infinity, c, h, full }; }
   let lambda;
   if (D === 0 && r === 0) lambda = 0;
   else {
     // thresholds ascending; the root lies below the first θ where (θ − r) H(θ) ≥ D
-    const th = made.map(t => at(t) * scrollSteps(t) / B).sort((x, y) => x - y);
-    const g = l => { let H = 0; for (const t of made) H += Math.min(at(t) * scrollSteps(t) / l, B); return (l - r) * H - D; };
+    const th = made.map(t => w[t] / B).filter(v => v > 0).sort((p, q) => p - q);
+    const g = l => { let H = 0; for (const t of made) H += Math.min(w[t] / l, B); return (l - r) * H - D; };
     let hi = Infinity, lo = r;
-    for (const x of th) { if (x <= r) continue; if (g(x) >= 0) { hi = x; break; } lo = x; }
+    for (const v of th) { if (v <= r) continue; if (g(v) >= 0) { hi = v; break; } lo = v; }
     // on (lo, hi): full = θ_t ≥ hi
-    let nF = 0, AL = 0;
-    for (const t of made) { const s = at(t) * scrollSteps(t); if (s / B >= hi) nF++; else AL += s; }
-    if (nF === 0) lambda = r * AL / (AL - D);
+    let nF = 0, WL = 0;
+    for (const t of made) { if (w[t] / B >= hi) nF++; else WL += w[t]; }
+    if (nF === 0) lambda = r * WL / (WL - D);
     else {
-      const qa = B * nF, qb = AL - r * B * nF - D, qc = -r * AL;
+      const qa = B * nF, qb = WL - r * B * nF - D, qc = -r * WL;
       const disc = Math.sqrt(qb * qb - 4 * qa * qc);
       lambda = qb <= 0 ? (-qb + disc) / (2 * qa) : (-2 * qc) / (qb + disc);
     }
@@ -206,58 +220,107 @@ export function scrollQueue({ a, D = 0, r = 0, B = 1 }) {
   }
   for (const t of made) {
     const s = scrollSteps(t);
-    if (at(t) * s > B * lambda) { full[t] = true; h[t] = B; c[t] = B * lambda / s; }
-    else { c[t] = at(t); h[t] = at(t) * s / lambda; }
+    if (w[t] > B * lambda) { full[t] = true; h[t] = B; c[t] = Math.min(at(t), (B * lambda + xt(t)) / s); }
+    else { c[t] = at(t); h[t] = lambda > 0 ? w[t] / lambda : 0; }
   }
   return { lambda, c, h, full };
 }
 
-/** r: travel step completions per held scroll per hour from knowledge.scrollSteps() ({ tier: { travelPerHeldHour,
- * heldHours } }): the held-hours-weighted mean over the tiers with held hours (one rate for every tier: the server picks
- * each step's node, nothing ties it to the tier). null when nothing is measured. */
-export function travelRate(measured) {
-  let w = 0, s = 0;
-  for (const k in measured || {}) {
-    const e = measured[k];
-    if (!e || !(e.heldHours > 0) || !(e.travelPerHeldHour >= 0)) continue;
-    w += e.heldHours; s += e.heldHours * e.travelPerHeldHour;
-  }
-  return w > 0 ? s / w : null;
+/** The client's SCROLL_PROXIMITY_RADIUS: a step completes when you pass within this many map units of its target. */
+export const SCROLL_PROXIMITY_RADIUS = 20;
+/** The split's track id of the directed trips to tier t's scrolls (simulate.js; Task 7h2). */
+export const tripId = t => 'trip:t' + t;
+
+/**
+ * The expected extra travel (map units) of one directed scroll step (Task 7h2, Ruling AP): you leave work node a, go to
+ * the step's target g and on to work node b, instead of a → b:
+ *   E[(d(a, g) − R)⁺ + (d(g, b) − R)⁺ − d(a, b)],   R = SCROLL_PROXIMITY_RADIUS,
+ * crediting the radius at both ends of the trip (at most the leg: a target within R of a is done on leaving). g is
+ * uniform over every node of the model (the server picks targets at random over all locations); a and b are uniform,
+ * independently, over `workIds` (simulate.js: the nodes where the split's tracks work), so the expectation splits into
+ * E_a[mean_g (d(a, g) − R)⁺] + E_b[mean_g (d(g, b) − R)⁺] − E_{a,b}[d(a, b)], each an exact finite mean. d is the
+ * model's walking distance (geo.dist, the game's path: node → bank → bank path → bank → node; teleport charges are
+ * not credited). Clamped at 0. The per-node means are cached per model, the result per model and node set, so a set
+ * seen before costs one lookup. null when no work node is on the map (or the map has no nodes).
+ */
+const tripMemo = new WeakMap();
+export function tripExtraPx(m, workIds) {
+  const byId = m && m.nodesById;
+  if (!byId || typeof m.dist !== 'function') return null;
+  const W = [...new Set(workIds || [])].filter(id => byId[id]).sort();
+  if (!W.length) return null;
+  let M = tripMemo.get(byId);
+  if (!M) tripMemo.set(byId, M = { all: Object.keys(byId).sort(), from: new Map(), to: new Map(), sets: new Map() });
+  const key = W.join('\0');
+  const hit = M.sets.get(key);
+  if (hit !== undefined) return hit;
+  const R = SCROLL_PROXIMITY_RADIUS, N = M.all.length;
+  const legMean = (memo, id, out) => {
+    let v = memo.get(id);
+    if (v !== undefined) return v;
+    let s = 0;
+    for (const g of M.all) s += Math.max(0, (out ? m.dist(id, g) : m.dist(g, id)) - R);
+    memo.set(id, v = s / N);
+    return v;
+  };
+  let go = 0, back = 0, ab = 0;
+  for (const a of W) { go += legMean(M.from, a, true); back += legMean(M.to, a, false); }
+  for (const a of W) for (const b of W) ab += m.dist(a, b);
+  const v = Math.max(0, (go + back) / W.length - ab / (W.length * W.length));
+  M.sets.set(key, v);
+  return v;
 }
 
 /**
  * The LP rows (allocate.js aux.rows) that make a split's chest columns follow the queue for one classification of the
- * tiers (Task 7h). spec: { tiers: [t], scrolls: { trackId: [a_t per hour] }, steps: { trackId: steps per hour },
- * tracks: [every candidate id], r, B }; cls: { full: Set of tiers, lambda: λ to linearise the travel term at,
- * validity: bool }. Over a stretch of T = Σ h hours, A_t = Σ_i h_i a_it scrolls and D = Σ_i h_i d_i steps are made:
- *  - a tier not full finishes every scroll made: C_t = A_t;
- *  - the full tiers get equal steps: s_t C_t = s_f C_f (f: the first full tier), and C_t ≤ A_t;
- *  - steps are conserved: Σ_F s_t C_t + (1 − r/λ) Σ_L s_t A_t = D + r B |F| T (the travel on the arrival-limited
- *    tiers, r h_t T = r s_t A_t / λ, is linearised at cls.lambda; exact when r = 0); with no full tier,
- *    D ≥ (1 − r/λ) Σ s_t A_t (every scroll can be finished; steps beyond that land on nothing);
- *  - cls.validity also asks the split to keep the classification: s_t A_t ≤ s_f C_f for the tiers not full.
+ * tiers (Task 7h; directed trips, Task 7h2). spec: { tiers: [t], scrolls: { trackId: [a_t per hour] }, steps: {
+ * trackId: steps per hour }, tracks: [every candidate id], r, B, trips: { t: trip track id } or null, tau: hours per
+ * directed step }; cls: { full: Set of tiers, lambda: μ to linearise the passive term at, validity: bool }. Over a
+ * stretch of T = Σ h hours, A_t = Σ_i h_i a_it scrolls, D = Σ_i h_i d_i Discover steps and X_t = h_trip(t) / τ directed
+ * steps to tier t are made; W_t = s_t A_t − X_t is the tier's work left to μ (scrollQueue's w_t):
+ *  - a tier not full finishes every scroll made: C_t = A_t, and its directed steps don't exceed its work: W_t ≥ 0
+ *    (beyond it they would be wasted, which never pays);
+ *  - the full tiers get equal passive steps: s_t C_t − X_t = s_f C_f − X_f (f: the first full tier; = B μ T), ≥ 0, and
+ *    C_t ≤ A_t;
+ *  - steps are conserved: Σ_F (s_t C_t − X_t) + (1 − r/μ) Σ_L W_t = D + r B |F| T (the passive steps on the
+ *    arrival-limited tiers, r h_t T = r W_t / μ, are linearised at cls.lambda; exact when r = 0); with no full tier,
+ *    D ≥ (1 − r/μ) Σ_L W_t (every scroll can be finished; steps beyond that land on nothing);
+ *  - cls.validity also asks the split to keep the classification: W_t ≤ s_f C_f − X_f for the tiers not full.
+ * Every row is linear in the hours and the chest columns, so the trip columns are tracks like any other.
  */
 export function queueRows(spec, cls) {
   const { tiers, scrolls, steps, tracks, r, B } = spec;
+  const trips = spec.trips || null, kx = trips ? 1 / spec.tau : 0;
   const F = tiers.filter(t => cls.full.has(t)), L = tiers.filter(t => !cls.full.has(t));
   const rho = r > 0 && cls.lambda > 0 && cls.lambda < Infinity ? 1 - r / cls.lambda : 1;
   const rows = {};
   const A = (t, k) => { const o = {}; for (const id in scrolls) { const v = scrolls[id][t]; if (v > 0) o[id] = (o[id] || 0) + k * v; } return o; };
-  for (const t of L) rows['L' + chestCol(t)] = { tracks: A(t, -1), cols: { [chestCol(t)]: 1 }, eq: true };
+  // X_t's coefficient k on the trip track of tier t, added to the row's tracks o
+  const Xt = (o, t, k) => { if (trips && trips[t]) o[trips[t]] = (o[trips[t]] || 0) + k * kx; return o; };
+  for (const t of L) {
+    rows['L' + chestCol(t)] = { tracks: A(t, -1), cols: { [chestCol(t)]: 1 }, eq: true };
+    if (trips && trips[t]) rows['W' + chestCol(t)] = { tracks: Xt(A(t, scrollSteps(t)), t, -1), cols: {} };
+  }
   for (const t of F) rows['F' + chestCol(t)] = { tracks: A(t, 1), cols: { [chestCol(t)]: -1 } };
   const f = F[0];
-  for (const t of F.slice(1)) rows['K' + chestCol(t)] = { tracks: {}, cols: { [chestCol(t)]: scrollSteps(t), [chestCol(f)]: -scrollSteps(f) }, eq: true };
-  // conservation: Σ_F s C + Σ_i h_i (ρ Σ_L s a_it − d_i − r B |F|) = 0, or with no full tier Σ_i h_i (d_i − ρ Σ_L s a_it) ≥ 0
+  for (const t of F.slice(1)) rows['K' + chestCol(t)] = { tracks: Xt(Xt({}, t, -1), f, 1), cols: { [chestCol(t)]: scrollSteps(t), [chestCol(f)]: -scrollSteps(f) }, eq: true };
+  if (F.length && trips && F.some(t => trips[t])) rows['P' + chestCol(f)] = { tracks: Xt({}, f, -1), cols: { [chestCol(f)]: scrollSteps(f) } };
+  // conservation: Σ_F (s C − X) + Σ_i h_i (ρ Σ_L s a_it − d_i − r B |F|) − ρ Σ_L X = 0, or with no full tier
+  // Σ_i h_i (d_i − ρ Σ_L s a_it) + ρ Σ_L X ≥ 0
   const tr = {};
   const put = (id, v) => { if (v) tr[id] = (tr[id] || 0) + v; };
   const sign = F.length ? 1 : -1;
-  for (const t of L) for (const id in scrolls) { const v = scrolls[id][t]; if (v > 0) put(id, sign * rho * scrollSteps(t) * v); }
+  for (const t of L) {
+    for (const id in scrolls) { const v = scrolls[id][t]; if (v > 0) put(id, sign * rho * scrollSteps(t) * v); }
+    if (trips && trips[t]) put(trips[t], -sign * rho * kx);
+  }
+  for (const t of F) if (trips && trips[t]) put(trips[t], -kx);
   for (const id in steps) put(id, -sign * steps[id]);
   if (F.length && r > 0) for (const id of tracks) put(id, -r * B * F.length);
   const cols = {};
   for (const t of F) cols[chestCol(t)] = scrollSteps(t);
   rows.S = { tracks: tr, cols, eq: F.length > 0 };
-  if (cls.validity && F.length) for (const t of L) rows['V' + chestCol(t)] = { tracks: A(t, -scrollSteps(t)), cols: { [chestCol(f)]: scrollSteps(f) } };
+  if (cls.validity && F.length) for (const t of L) rows['V' + chestCol(t)] = { tracks: Xt(Xt(A(t, -scrollSteps(t)), t, 1), f, -1), cols: { [chestCol(f)]: scrollSteps(f) } };
   return rows;
 }
 

@@ -108,7 +108,7 @@ test('a missing coin_purse_t0: the finish is the hand-solved queue LP, chests ar
     assert.ok(steps <= (s.sh['skill:discover:t10'] || 0) * del * (1 + 1e-12) + 1e-15);
   }
   assert.ok(r.timeline.some(e => e.kind === 'own' && e.detail.key === 'coinPurses:coin_purse_t0'));
-  assert.ok(r.unknown.some(u => /^unmodelled: scroll steps completed by travel not measured yet/.test(u)), JSON.stringify(r.unknown));
+  assert.ok(r.unknown.some(u => /^unmodelled: scroll steps completed in passing by ordinary travel/.test(u)), JSON.stringify(r.unknown));
   // the client-silent choices are noted once each, only because chests are made (no extender/reducer here)
   for (const re of [/Discover steps land uniformly on held scrolls/, /holding limit.*lost/, /lucky Discover action rolls.*once.*Plunder/, /XP bonus on chest/])
     assert.equal(r.unknown.filter(u => u.startsWith('unmodelled:') && re.test(u)).length, 1, String(re));
