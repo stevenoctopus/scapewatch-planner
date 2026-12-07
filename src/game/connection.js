@@ -42,6 +42,9 @@ export function createConnection(win) {
 
   function handle(type, d) {
     d = d || {};
+    // Any reply carrying the talent trees (allocate/refund answers, whatever their type) keeps our copy current.
+    const treesSeen = !!(d.raidTrees && typeof d.raidTrees === 'object');
+    if (treesSeen) state.player.raidTrees = d.raidTrees;
     switch (type) {
       case 'game_init':
         state.currentTask = d.currentTask || null; state.taskQueue = d.taskQueue || null; state.slayTask = d.slayTask || null;
@@ -129,7 +132,7 @@ export function createConnection(win) {
           (c[d.taskId] || (c[d.taskId] = {}))[d.slotKey] = true;
         }
         break;
-      default: return;
+      default: if (!treesSeen) return;
     }
     emit(type);
   }

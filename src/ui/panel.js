@@ -1,4 +1,5 @@
 import { collectionLogStatus } from '../app/collectionLog.js';
+import { talentSig } from '../app/talentSig.js';
 // The planner panel's contents. Runs in the background worker: it builds the HTML and handles the clicks; the page
 // side (ui/shell.js) only shows it, so the game never waits on the planner's maths.
 
@@ -81,8 +82,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   const BANK_LAZY = { craft: 1, xpcraft: 1, reserve: 1, goals: 1, xpfin: 1, potions: 1 };
   function lazy(name, fn, maxAgeMs = 30000) {
     const c = lazyCache[name] || (lazyCache[name] = { val: undefined, at: 0, queued: false, sig: null });
-    const sig = BANK_LAZY[name] ? bankSig() : null;
-    if (!c.queued && (Date.now() - c.at > maxAgeMs || (sig !== null && sig !== c.sig && Date.now() - c.at > 10000))) {
+    const sig = BANK_LAZY[name] ? bankSig() : name === 'talents' ? talentSig(S) : null;
+    if (!c.queued && (Date.now() - c.at > maxAgeMs || (sig !== null && sig !== c.sig && (name === 'talents' || Date.now() - c.at > 10000)))) {
       c.queued = true; c.sig = sig;
       lazyQueue.push(() => { try { c.val = fn(); } catch (e) { c.val = null; } c.at = Date.now(); c.queued = false; });
       if (!lazyBusy) runLazy();

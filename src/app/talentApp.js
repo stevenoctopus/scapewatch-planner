@@ -76,14 +76,24 @@ export function createTalentApp({ conn, cfg, levers, gear, status }) {
     const a = advise(m);
     if (!a) return 0;
     let n = 0;
+    const ms = cfg.talentConfirmMs || 8000;
+    const has = (t, id) => { const tr = S.player && S.player.raidTrees && S.player.raidTrees[t]; return !!(tr && (tr.allocated || []).includes(id)); };
+    // send, then wait for the game to show the change in raidTrees; false (and a status) if it never does
+    const step = async (t, id, type, msg, want) => {
+      await pace(); status(msg + ' ' + t + ' talent ' + id + '…');
+      conn.send(type, { tree: t, nodeId: id });
+      try { await conn.waitFor(() => has(t, id) === want, ms, 'The game did not confirm the ' + t + ' talent change (' + id + '); stopped applying.'); }
+      catch (e) { status(e.message, true); return false; }
+      n++; return true;
+    };
     for (const t of ['delve', 'fortify']) {
       const r = a[t];
       if (!r) continue;
       for (const id of r.refunds) {
         if (a.credits - n * 3 < 3 + (cfg.rerollReserve || 0)) break;
-        await pace(); status('Refunding ' + t + ' talent ' + id + '…'); conn.send('refund_talent', { tree: t, nodeId: id }); n++;
+        if (!await step(t, id, 'refund_talent', 'Refunding', false)) { memo.key = null; return n; }
       }
-      for (const id of r.allocations) { await pace(); status('Allocating ' + t + ' talent ' + id + '…'); conn.send('allocate_talent', { tree: t, nodeId: id }); n++; }
+      for (const id of r.allocations) if (!await step(t, id, 'allocate_talent', 'Allocating', true)) { memo.key = null; return n; }
     }
     memo.key = null;
     if (n) status('Talents updated (' + n + ' changes).');
