@@ -243,6 +243,7 @@ export function allocate(tracks, need, warm, logRates, aux, opts) {
 // Returns { L (n), cols: [{ k: index in reqs, obj, members: [keys] }], stock (P, adjusted) }, or null when there is
 // nothing to reduce.
 const PARALLEL_TOL = 1e-13;
+const DUST = 1e-15; // of the largest track's hours: below what a solve resolves (solveLP)
 function presolve({ n, a, c, raw, X, reqs, best, from, mReq }) {
   const L = new Float64Array(n), single = new Uint8Array(mReq), first = new Int32Array(mReq), last = new Int32Array(mReq), nnz = new Int32Array(mReq);
   let anyL = false, removed = 0;
@@ -445,6 +446,12 @@ function solveLP(lp, warm, pre) {
     const F = fullSystem(lp);
     x = canonical(h0, F.A, F.obj, N, F.m);
   }
+  // Hours below the solve's own round-off are none (Task S1): when the canonical read falls back to the basis
+  // solution, a track at 0 can come out at 1e-20 h, and such a track drawing on an empty pool would overdraw it by
+  // that much (simulate.js stockAfter reports any draw with nothing behind it).
+  let hmax = 0;
+  for (let i = 0; i < n; i++) if (x[i] > hmax) hmax = x[i];
+  for (let i = 0; i < n; i++) if (x[i] < DUST * hmax) x[i] = 0;
   let finish = 0;
   for (let i = 0; i < n; i++) finish += x[i];
   if (!(finish > 0) || !Number.isFinite(finish)) return fail('no positive finish (numerical trouble)');
