@@ -240,8 +240,8 @@ export function panelTradeValue({ L, notes = 0, offers, spare = {}, want = {}, v
 // modifier uniform on the new side: midpoint rule, FLIP_POINTS points), then the realized price is traded. The
 // expectation over panels is a Monte Carlo average over PANEL_SAMPLES panels drawn as UNIFORM_NOTE says, from a fixed
 // seed (the same panels every call, so it is reproducible and smooth in its inputs); its 95% half-width is reported.
-export const PANEL_SAMPLES = 1000, FLIP_POINTS = 3, PANEL_SEED = 0x5eed;
-export const GEAR_BUY_NOTE = 'assumed: a gear piece that would sit on a Pareto front of your owned gear (gear.js) is worth its gold at a panel (bought when offered, worn at once); its time value is not priced';
+export const PANEL_SAMPLES = 4000, FLIP_POINTS = 3, PANEL_SEED = 0x5eed;
+export const GEAR_BUY_NOTE = 'a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound';
 export const PANEL_MC_NOTE = (n, hw) => 'estimated: Barter panel outcomes are a Monte Carlo average over ' + n + ' panels drawn by the equal-chance odds (fixed seed); panel XP per panel ±' + hw.toFixed(1) + ' (95%)';
 /** A seeded uniform generator on [0, 1) (mulberry32). */
 export function rng(seed) {
@@ -275,7 +275,7 @@ export function bestTrades(segs, caps, C, B) {
 }
 /**
  * The optimal panel's expectation. info: { itemId: { held, need, price } } (bank units, units the plan still needs,
- * hours per unit); gear: Set of pieces worth wearing (not held); goldP, xpP: hours per gold and per XP; notes: Trader's
+ * hours per unit); gear: { piece: hours its wearing saves } (or a Set: worth any price) for pieces not held; goldP, xpP: hours per gold and per XP; notes: Trader's
  * Notes (margins), xpN: notes + the barterPanelXp talent (XP). Returns per panel { pFinish, xp, gold, sold, bought,
  * gear: { id: chance bought }, xpHalfWidth, samples }.
  */
@@ -294,7 +294,8 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
     } else {
       const want = Math.max(0, Math.floor(nd - h));
       if (want > 0 && ip > 0) { segs.push({ v: ip - pr * goldP, k: 'want:' + e.id, row, id: e.id, side, price: pr }); caps['want:' + e.id] = want; }
-      if (gear.has(e.id)) { segs.push({ v: 1e12, k: 'gear:' + e.id, row, id: e.id, side, price: pr }); caps['gear:' + e.id] = 1; }
+      const gw = gear instanceof Set ? (gear.has(e.id) ? 1e12 : null) : gear[e.id];
+      if (gw > 0) { segs.push({ v: gw - pr * goldP, k: 'gear:' + e.id, row, id: e.id, side, price: pr }); caps['gear:' + e.id] = 1; }
       segs.push({ v: -pr * goldP, k: 'fill:' + row, row, id: e.id, side, price: pr });
     }
   };

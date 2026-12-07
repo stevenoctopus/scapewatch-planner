@@ -875,6 +875,35 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     return gearWant;
   }
+  // The hours each offered piece would save the split (GEAR_BUY_NOTE): for each piece on a Pareto front of the owned
+  // gear (wearable), the last split's programme solved again with the fights it runs re-rated wearing it.
+  let gearWorthKey = null, gearWorthVal = {};
+  function gearWorth(offers) {
+    const want = wearable(offers);
+    const fights = [];
+    for (const id in lastShares || {}) { const t = active && active[id]; if (lastShares[id] > 0 && t && t.src && t.src.kind === 'fight' && t.src.taskId) fights.push(id); }
+    // (kept while the owned gear, the offers and the fights the split runs stay the same)
+    const key = gearWantKey + '|' + fights.sort().join(',');
+    if (key === gearWorthKey) return gearWorthVal;
+    gearWorthKey = key; gearWorthVal = {};
+    if (!want.size || !fights.length || !lpEval) return gearWorthVal;
+    const base = lpFinishWith(null);
+    if (base == null) return gearWorthVal;
+    for (const g of want) {
+      const pG = gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player;
+      // the fights re-rated wearing it: the combat training tracks (trackRates) and the monster tracks (fightTracks)
+      const pp = toPlayer(st, pG), tr = fights.some(id => !id.startsWith('fight:')) ? trackRates(st, pp, m, rctx) : {};
+      const mon = fights.filter(id => id.startsWith('fight:')), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map(id => active[id].src.taskId)) : {};
+      const repl = {};
+      for (const id of fights) {
+        const t = id.startsWith('fight:') ? ft[active[id].src.taskId] : tr[id];
+        if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
+      }
+      const f = lpFinishWith(repl);
+      if (f != null && f < base - 1e-9) gearWorthVal[g] = base - f;
+    }
+    return gearWorthVal;
+  }
   // Panels a track's hour rolls (its reroll credits / 10): Barter tasks 2 each (+1 on a Potion of Discovery), slay
   // tasks +1 each with Barter's Penny.
   function panelsOf(t) {
@@ -883,7 +912,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return panelsPerHour({ barterTasks: b, discoveryBarterTasks: t.src.discovery ? b : 0, slayTasks: t.src.slayTasksPerHour > 0 ? t.src.slayTasksPerHour : 0 }, penny);
   }
   // What one panel is worth now (panelOptimal at the state and the last split's prices), or null below Barter 10
-  let panelNow = null;
+  let panelNow = null, panelSig = null, panelSigV = null;
   function panelPer() {
     const sk = st.skills.barter;
     if (!panelCat || !sk || !panelOpen(sk.level)) return null;
@@ -903,10 +932,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const e of offers.equipment) { const pl = 'piece:' + e.id; if (st.stock[pl] > 0 || craftNeed[pl] > 0) add(e.id, pl); }
     const goldP = !P ? 0 : P.pool && P.pool[GOLD_POOL] > 0 ? P.pool[GOLD_POOL] : donating ? Math.max(P.gold || 0, (P.xp && P.xp.alms ? P.xp.alms * (1 + almsBonus) : 0)) : 0;
     const notes = notesCount(st.own), talent = (m.skilling.talents(p).barterPanelXp || 0);
-    const gear = gearOn ? wearable(offers.equipment) : new Set();
+    const gear = gearOn ? gearWorth(offers.equipment) : {};
     const xpP = !capped.has('barter') && P && P.xp ? P.xp.barter || 0 : 0;
     const opt = { L: sk.level, notes, xpN: notes + talent, offers, info: items, gear, goldP, xpP, charm };
-    let v = panelOptimal(opt);
+    // the same inputs (to 6 digits) give the same panel: kept from the last call
+    const r6 = x => (typeof x === 'number' ? +x.toPrecision(6) : x);
+    const sig = JSON.stringify([opt.L, notes, opt.xpN, charm, r6(goldP), r6(xpP), offers.resource.length, offers.equipment.length,
+      Object.keys(items).sort().map(id => [id, Math.floor(items[id].held), Math.floor(items[id].need), r6(items[id].price)]), Object.keys(gear).sort().map(id => [id, r6(gear[id])])]);
+    let v = panelSig === sig ? panelSigV : panelOptimal(opt);
+    panelSig = sig; panelSigV = v;
     // buys are paid from the gold held or earned: with no gold pool and none held, the panel only sells (the split
     // can't pay a buy from donated gold it doesn't see)
     const goldHeld = barterGold ? (st.stock[GOLD_POOL] || 0) : st.gold || 0;
@@ -915,7 +949,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
     info(UNIFORM_NOTE); info(BARTER_NOTES.panelSplit); info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
     if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
-    if (gear.size) info(GEAR_BUY_NOTE);
+    if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
     const pools = {};
     for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id];
     for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
@@ -2346,8 +2380,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // The LP's finish with the needs now less `dx` XP (the last LP's programme: lpEval). Warm bases and the queue
   // classification are kept as they were, so this changes nothing the run does next.
-  function lpFinishLess(dx) {
-    const E = lpEval;
+  function lpFinishLess(dx) { return lpFinishWith(null, dx); }
+  // the same with candidate tracks replaced by `repl` ({ id: track }, those in the programme)
+  function lpFinishWith(repl, dx = {}) {
+    const E0 = lpEval;
+    if (!E0) return null;
+    let E = E0;
+    if (repl) { const cand = { ...E0.cand }; let n = 0; for (const id in repl) if (cand[id]) { cand[id] = repl[id]; n++; } if (!n) return null; E = { ...E0, cand }; }
     const need = { xp: {}, luck: 0, gold: 0 };
     for (const s in goals) {
       const left = goals[s] - st.skills[s].xp - Math.min(dx[s] || 0, XP_CAP - st.skills[s].xp);
@@ -2358,7 +2397,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (E.log) need.log = E.log;
     const savedCls = lastCls, savedBases = new Map(bases);
     let a;
-    try { a = E.aux ? queueSolve(E.cand, need, E.lr, E.aux, E.spec, E.mat) : allocate(E.cand, need, undefined, E.lr && E.lr.rates, E.mat || undefined); }
+    try {
+      // a requirement no candidate supplies is dropped, as the plan drops it (its row stays infeasible either way)
+      for (let k = 0; k < 4; k++) {
+        a = E.aux ? queueSolve(E.cand, need, E.lr, E.aux, E.spec, E.mat) : allocate(E.cand, need, undefined, E.lr && E.lr.rates, E.mat || undefined);
+        if (!a || !a.infeasible || !a.infeasible.length || (a.stockShort && a.stockShort.length)) break;
+        for (const n of a.infeasible) { if (n === 'gold') need.gold = 0; else if (n === 'luck') need.luck = 0; else { delete need.xp[n]; if (need.log) { need.log = { ...need.log }; delete need.log[n]; } } }
+      }
+    }
     finally { lastCls = savedCls; bases.clear(); for (const [k, v] of savedBases) bases.set(k, v); }
     return a && !a.error && !a.infeasible && a.finish != null ? a.finish : null;
   }
