@@ -196,11 +196,14 @@ test('simulate: a craft is made the moment its gates are met and the bank holds 
 });
 
 const GAME = join(GAME_DATA_DIR, 'game.js.gz');
-test('real game script: the Creating section is the catalog\'s 427 entries, and 362 crafts are priced', { skip: realDataMissing() || (existsSync(GAME) ? false : 'no game.js.gz') }, () => {
+test('real game script: the Creating section is the catalog\'s 427 entries, and 365 crafts are priced (the movement potions from the jar pool)', { skip: realDataMissing() || (existsSync(GAME) ? false : 'no game.js.gz') }, () => {
   const { m, ctx } = realAccount();
   const book = recipeBookFrom(gunzipSync(readFileSync(GAME)).toString('utf8'));
   assert.equal(createEntries(m.items, book.equipment).length, CREATE_TOTAL);
   const L = craftLog(m, book, ctx, logKeyOf);
   assert.equal(L.priced.length + L.unpriced.length, CREATE_TOTAL + 17 + 3);
-  assert.equal(L.priced.length, 362);
+  assert.equal(L.priced.length, 365);
+  const swift = L.priced.find(c => c.id === 'swift_potion');
+  assert.deepEqual(swift && swift.ways[0].pools, { 'made:brew:t3': 1, 'item:jar_of_sweat': 1 });
+  assert.deepEqual(swift.ways[0].xp, { brew: 46 });
 });

@@ -10,8 +10,8 @@
 // Priced here: the items with a way (crafting.craftWays) whose every material is a material pool (crafting.craftPools:
 // raws 'raw:<gathering skill>:t<k>', products 'made:<processing skill>:t<k>'). The rest stay in the unpriced
 // first-action section (drops.UNPRICED.firsts): gem upgrades (gems are monster drops the model does not price), the
-// Chaos and God pieces (Chaos Dungeon parts, gold, chests, gauntlets), the movement and discovery potions (Jars of
-// Sweat and Dirt, Barding Notes), the Chaos/God processed items (gold and Chaos/God raws).
+// Chaos and God pieces (Chaos Dungeon parts, gold, chests, gauntlets), the discovery potions (Jars of Dirt, Barding
+// Notes), the Chaos/God processed items (gold and Chaos/God raws).
 // Gates (crafting.craftWays, the client's crafting panel): the crafting skill's level, the trimmed cape where the recipe
 // or the God tier asks it, and for whetstones blueprints 1..b and Alms at BLUEPRINT_ALMS_REQUIREMENTS[b − 1]. The Alms
 // Path gives whetstone_blueprint_i at Alms BLUEPRINT_ALMS_REQUIREMENTS[i − 1] (the client's _almsPathCache: kind
@@ -23,6 +23,7 @@
 
 import { craftWays, craftPools, CRAFT_XP_BONUS_NOTE } from './crafting.js';
 import { createEntries, firstsLog } from './firsts.js';
+import { JAR_POOL } from './rates.js';
 
 export const BLUEPRINT_NOTE = 'inferred: the Alms Path gives whetstone_blueprint_i at its Alms level (client _almsPathCache), so a whetstone needs only that Alms level';
 export const FINISH_XP_NOTE = 'inferred: a finishing recipe\'s cookXP / bardXP / discoverXP is XP to Cook / Bard / Discover on each finish';
@@ -47,7 +48,9 @@ export function craftLog(m, book, ctx, keyOf) {
   const ck = ctx || NO_CTX;
   let L = byCtx.get(ck);
   if (L) return L;
-  const { poolOf } = craftPools(ctx, items);
+  // Jars of Sweat are their own pool (rates.js JAR_POOL: bank stock, and the fights that drop them), so the movement
+  // potions (unf + jar, the unf its Brew tier's product pool) are priced too.
+  const poolOf = { ...craftPools(ctx, items).poolOf, jar_of_sweat: JAR_POOL };
   const F = firstsLog(m, keyOf);
   const list = [];
   for (const id of createEntries(items, (book && book.equipment) || {})) list.push({ id, section: 'skilling_create' });
