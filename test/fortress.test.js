@@ -88,7 +88,8 @@ test('log runs use each band\'s own item count', () => {
   const r = { clears: Array.from({ length: 30 }, (_, i) => i + 1), banners: 1, rareShare: 0.2 };
   const one = F.logRuns(r, { rares: [0], banners: 0 }, null, [1]);
   const eleven = F.logRuns(r, { rares: [0], banners: 0 }, null, [11]);
-  assert.ok(eleven.perBand[0] > one.perBand[0] * 2);
+  // hits roll only among missing items: 11 missing = exactly 11 hits
+  assert.ok(Math.abs(eleven.perBand[0] - 11 * one.perBand[0]) < 1e-9);
   // 5% of the deposits or less: no rolls
   assert.equal(F.logRuns({ ...r, rareShare: 0.04 }, { rares: [0] }, null, [11]).perBand[0], Infinity);
 });

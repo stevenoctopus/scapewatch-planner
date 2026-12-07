@@ -23,7 +23,8 @@
 //    (`move.steps`): base 10 for you and 9 for a clone, × (1 + move bonus). Clones act at your speed.
 //  - Live rare odds per cleared wave = 0.0002381 × waves into the band (T1 matched waves 1–11). The game says the odds
 //    rise to a maximum and then stay; GAUNTLET_RARE_CAP_L = 64 puts that at 64 waves (1.52 %), to be confirmed by a
-//    deeper run. Recorded odds (knowledge) override the formula where they exist.
+//    deeper run. Recorded odds (knowledge) override the formula where they exist. A hit rolls only among the band's
+//    items you are missing (from the player), so a band takes exactly one hit per missing item.
 //  - Only Fortify XP is paid, at each deposit, plus an end payment. fitXp() fits it from your recorded bags; until
 //    it has, run() gives no XP (null) rather than a guess.
 
@@ -261,8 +262,8 @@ export function createFortressModel({ skilling }) {
   }
 
   /**
-   * Expected runs to finish the Fortress log from a run: each band's rares (a hit gives one of the band's items;
-   * an even pick is assumed until measured), Banners and Ledgers.
+   * Expected runs to finish the Fortress log from a run: each band's rares (a hit gives one of the band's items you
+   * are still missing, so every hit is new), Banners and Ledgers.
    * owned: { rares: [count owned per band], banners, ledgers }; bandSizes: [items per band] from the game data.
    */
   function logRuns(r, owned, measured, bandSizes) {
@@ -276,10 +277,9 @@ export function createFortressModel({ skilling }) {
       let perRun = 0;
       if (eligible) for (const w of r.clears) perRun += rareChance(w, b, measured);
       if (!(perRun > 0)) { out.blocked += need; out.perBand.push(Infinity); continue; }
-      let hits = 0;
-      for (let i = have; i < size; i++) hits += size / (size - i);
-      out.perBand.push(hits / perRun);
-      out.runs = Math.max(out.runs, hits / perRun);
+      // a hit only rolls among the items you're missing (Steven, 7 Dec), so each hit is a new one
+      out.perBand.push(need / perRun);
+      out.runs = Math.max(out.runs, need / perRun);
     }
     out.blocked += Math.max(0, BANNERS.length - Math.max(r.banners, (owned && owned.banners) || 0));
     return out;

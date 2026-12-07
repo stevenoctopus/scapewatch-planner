@@ -135,7 +135,7 @@ export function endGoals(m, p, ctx, rr, knowledge) {
     rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: extraRuns * r.seconds / 3600,
       note: 'from the game\'s rules and your lobby (walking speed, bag). End-game run (you + 4 clones, role skills 99): about wave ' + r.waves + ' in ' + Math.round(r.seconds / 60) + ' min; ' + Math.round(isFinite(lr.runs) ? lr.runs : 0) + ' runs for the rares vs ' + Math.round(fortifyRuns) + ' runs for Fortify 120'
         + (lr.blocked || ledgersOut ? '; ' + (lr.blocked + ledgersOut) + ' entries are past that depth and need a stronger army (more action-speed and success sources, or real teammates)' : '')
-        + '; rare odds: 0.0238% × waves into the band up to 64 waves' + (rr.cal && rr.cal.rare ? ' (checked against the odds your runs showed)' : '') + ', a band hit split evenly over its items until measured'
+        + '; rare odds: 0.0238% × waves into the band up to 64 waves' + (rr.cal && rr.cal.rare ? ' (checked against the odds your runs showed)' : '') + ', a band hit rolls only among the items you are missing'
         + (rr.fortifyEnd > 0 ? '' : '; the Fortify XP formula is not fitted yet, so the runs Fortify 120 needs anyway are not offset') });
   } else rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: null, note: 'not counted yet: the planner needs your walking speed and bag size from the Fortress lobby (open the Fortress party once, or let the Fortress runner set it up).' });
   // Chaos Dungeon: tablets and glyphs per 20-wave section, specials and tools by depth. The waves are built on the

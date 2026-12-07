@@ -60,7 +60,9 @@ export function createLogCost(m, p, { ad, base = 1, raidRates = null } = {}) {
       const band = it && it.gauntletRareTier ? ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'].indexOf(it.gauntletRareTier) : -1;
       if (band < 0) return 0;
       if (r.rareShare != null && r.rareShare <= 0.05) return CAP; // under 5% of the deposits: no rolls for you
-      const size = Object.values(m.items).filter(x => x && x.gauntletRareTier === it.gauntletRareTier).length || 1;
+      // a hit rolls only among the band's items you're missing, so this item's share of each hit is 1 / missing
+      const own = id => { for (const b of Object.values(p.unlocks || {})) if (b && b[id]) return true; for (const c of Object.values(p.collections || {})) if (c && c[id]) return true; return false; };
+      const size = Object.entries(m.items).filter(([id, x]) => x && x.gauntletRareTier === it.gauntletRareTier && !own(id)).length || 1;
       let perRun = 0;
       for (const w of r.clears) perRun += rareChance(w, band, raidRates.cal && raidRates.cal.rare) / size;
       return perRun > 0 ? r.seconds / 3600 / perRun : CAP;
