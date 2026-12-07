@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gatherTrips, processTrips, activityNodes, expectedTravel, expectedTravelTeleport, walkPotionTrack, taskWalkPx, bagSlots, bagKind, walkVigorXp, NODE_LEVER_BASE } from '../src/core/sim/walking.js';
-import { trackRates, skillTrackId } from '../src/core/sim/rates.js';
+import { trackRates, skillTrackId, gameTaskRange } from '../src/core/sim/rates.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { realisticAccount } from './realistic-account.js';
@@ -86,10 +86,15 @@ test('skill track: the task time gains its walk at the move speed, the walk pays
     assert.ok(c > 0);
     assert.equal(old[id].src.walk, undefined);
   }
-  // fishing q items (the game's task size, rates.gameTaskSize) in a 28 bag: gatherTrips(q) a normal task, gatherTrips(2q)
-  // a lucky one (2 items per item of progress)
-  const c = luckChanceFor(pp, ctx.levers.luck, false, 'fish', m.items), q = got['skill:fish:t0'].src.taskSize;
-  near(got['skill:fish:t0'].src.walk.tripsPerTask, (1 - c) * gatherTrips(q, 28) + c * gatherTrips(2 * q, 28), 1e-12);
+  // fishing q items in a 28 bag, q the game's roll (rates.gameTaskRange: uniform over min..max): gatherTrips(q) a
+  // normal task, gatherTrips(2q) a lucky one (2 items per item of progress), averaged over the roll
+  const c = luckChanceFor(pp, ctx.levers.luck, false, 'fish', m.items);
+  const R0 = gameTaskRange('fish', got['skill:fish:t0'].src.activityId, Object.values(st.skills).reduce((a, v) => a + v.level, 0), null);
+  assert.equal(R0.mean, got['skill:fish:t0'].src.taskSize);
+  let tn = 0, tl = 0;
+  for (let q = R0.min; q <= R0.max; q++) { tn += gatherTrips(q, 28); tl += gatherTrips(2 * q, 28); }
+  const nq = R0.max - R0.min + 1;
+  near(got['skill:fish:t0'].src.walk.tripsPerTask, (1 - c) * tn / nq + c * tl / nq, 1e-12);
   // Scrap processing fills no bag: no bank trips, the same travel
   assert.equal(got['skill:cook:t0:scrap'].src.walk.tripsPerTask, 0);
   assert.equal(got['skill:plunder:t0'].src.walk.tripsPerTask, 0); // loot: unknown, none counted (noted)
@@ -102,9 +107,8 @@ test('satchels make the bag bigger and the trips fewer; a node lever moves the o
   const a = trackRates(st, p, m, { ...ctx }, { nocache: true })['skill:fish:t0'];
   st.own['satchels:s1'] = 1; st.own['satchels:s2'] = 1; st.own['satchels:s3'] = 1; st.own['satchels:s4'] = 1; st.own['satchels:s5'] = 1; st.own['satchels:s6'] = 1; st.own['satchels:s7'] = 1;
   const b = trackRates(st, p, m, { ...ctx }, { nocache: true })['skill:fish:t0'];
-  // 60 items in 28: 2 trips, 120 (lucky): 4; in 56: 1 and 3 (the lucky chance moves with the unlock count)
-  assert.ok(a.src.walk.tripsPerTask > 2 && a.src.walk.tripsPerTask < 2.1, 'bag 28: ' + a.src.walk.tripsPerTask);
-  assert.ok(b.src.walk.tripsPerTask > 1 && b.src.walk.tripsPerTask < 1.1, 'bag 56: ' + b.src.walk.tripsPerTask);
+  // a bigger bag: fewer trips per task (the size roll and the lucky chance aside)
+  assert.ok(b.src.walk.tripsPerTask < a.src.walk.tripsPerTask, 'bag 56 ' + b.src.walk.tripsPerTask + ' vs 28 ' + a.src.walk.tripsPerTask);
   assert.ok(b.src.walk.pxPerHour / b.src.tasksPerHour < a.src.walk.pxPerHour / a.src.tasksPerHour);
   // a node lever: the odds move toward the node it raises
   const ns0 = activityNodes(m, 'fish0', null), ns1 = activityNodes(m, 'fish0', { fish0_n1: 4 });

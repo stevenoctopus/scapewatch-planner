@@ -101,11 +101,16 @@ export const taskSize = skill => (R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gat
 // bank trips per task depend on it); a fight's are linear in it, so sizedTrack scales its per-task figures (slay tasks
 // per hour, a slay task's Luck XP) from the default 40. The size is the range's mean (taskQueue.QUANTITY_NOTE).
 export function gameTaskSize(skill, activityId, total, weights) {
+  const r = gameTaskRange(skill, activityId, total, weights);
+  return r ? r.mean : null;
+}
+/** gameTaskSize's whole roll: taskQuantity's { base, min, max, mean }, or null. */
+export function gameTaskRange(skill, activityId, total, weights) {
   const kind = skill === 'slay' ? 'slay' : R.GATHER_SKILLS.includes(skill) ? 'gather' : PROCESS_CATEGORY.has(skill) ? 'process' : null;
   if (!kind) return null;
   const aw = weights && weights.activities && weights.activities[skill];
   const lever = (aw && aw[activityId] && aw[activityId].quantity) || 0;
-  return taskQuantity(baseTaskQuantity(kind, total), lever).mean;
+  return taskQuantity(baseTaskQuantity(kind, total), lever);
 }
 const taskWeightsOf = ctx => ctx.taskWeights || (ctx.taskQueue && ctx.taskQueue.weights) || null;
 // sizedTrack: the track with its per-task figures at the game's size, one object per (track, size) so callers that
@@ -291,11 +296,11 @@ function skillBasesAt(m, k, share, skill, ctx, total = 0) {
   const F = firstsLogOf(m);
   const base = (t, a, alt) => {
     const req = a.level || 1;
-    const qty = def ? gameTaskSize(skill, a.id, total, w) : null;
+    const range = def ? gameTaskRange(skill, a.id, total, w) : null, qty = range ? range.mean : null;
     const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
     const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
     if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return alt ? null : { tier: t, track: unknown(skill + ': no task figures for ' + a.id) };
-    return { tier: t, a, qty, succ: n.success, n, l, lv: L, alt };
+    return { tier: t, a, qty, range, succ: n.success, n, l, lv: L, alt };
   };
   for (const t of [...byTier.keys()].sort((x, y) => x - y)) {
     const best = byTier.get(t).a;
@@ -344,7 +349,8 @@ function tierWalk(skill, b, walk, scrap, notes) {
   const nodes = activityNodes(walk.m, b.a.id, walk.levers);
   if (!nodes.length) { notes.push(WALK_NOTES.unknownNode); return null; }
   const kind = bagKind(skill, scrap);
-  const base = { m: walk.m, nodes, kind, q: b.qty, B: walk.B };
+  // the size is rolled over the whole range (taskQuantity: uniform, QUANTITY_NOTE): the trips are averaged over it
+  const base = { m: walk.m, nodes, kind, q: b.qty, qRange: b.range ? [b.range.min, b.range.max] : null, B: walk.B };
   const wn = taskWalkPx({ ...base, s: b.succ, itemsPerProgress: 1 });
   const wl = taskWalkPx({ ...base, s: 1, itemsPerProgress: kind === 'gather' ? 2 : 1 });
   notes.push(WALK_NOTES.order, WALK_NOTES.nodeOdds, WALK_NOTES.teleport);

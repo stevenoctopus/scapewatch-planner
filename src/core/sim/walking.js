@@ -158,15 +158,23 @@ export function expectedTravel(m, from, to) {
  * The walk of one task, in map units: { travel, bank, trips } (travel: from the previous task's node; bank: the
  * mid-task bank trips, 2 × the node's bank distance each, averaged over the node odds; trips: their expected count).
  * t = { m, nodes (activityNodes / encounterNodes), prev (the previous task's node distribution; default `nodes`),
- *       kind: bagKind, q (task quantity), s (success chance), itemsPerProgress (1, or 2 on a lucky gathering task), B }.
+ *       kind: bagKind, q (task quantity), qRange ([min, max]: the size's uniform roll, averaged over; else q), s (success
+ *       chance), itemsPerProgress (1, or 2 on a lucky gathering task), B }.
  */
 export function taskWalkPx(t) {
   const nodes = t.nodes || [];
   if (!nodes.length) return { travel: 0, bank: 0, trips: 0 };
   const travel = expectedTravel(t.m, t.prev || nodes, nodes);
+  // the trips of a task of size q; with t.qRange = [min, max] (the game's roll, uniform over the integers) their mean
+  const tripsAt = q => (t.kind === 'gather' ? gatherTrips(q * (t.itemsPerProgress || 1), t.B) : t.kind === 'process' ? processTrips(q, t.s, t.B) : 0);
   let trips = 0;
-  if (t.kind === 'gather') trips = gatherTrips(t.q * (t.itemsPerProgress || 1), t.B);
-  else if (t.kind === 'process') trips = processTrips(t.q, t.s, t.B);
+  if (t.kind === 'gather' || t.kind === 'process') {
+    if (t.qRange && t.qRange[1] >= t.qRange[0]) {
+      const [lo, hi] = t.qRange;
+      for (let q = lo; q <= hi; q++) trips += tripsAt(q);
+      trips /= hi - lo + 1;
+    } else trips = tripsAt(t.q);
+  }
   let bankPx = 0;
   for (const n of nodes) bankPx += n.p * n.bankPx;
   return { travel, bank: trips * 2 * bankPx, trips };
