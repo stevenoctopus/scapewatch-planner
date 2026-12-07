@@ -23,20 +23,25 @@ function flat(p) {
   return out;
 }
 // The same prices to `tol` relative. `hours` (optional: flat name → the need or stock the price multiplies, over the
-// finish) lets a price that is 0 in one and round-off in the other pass: a dual column basic at 0 comes out of the
-// tableau as 1e-16 or so, which is 0 hours of the finish (below 1e-12 of it).
+// finish, or null) lets a price that is 0 in one and round-off in the other pass: a dual column basic at 0 comes out
+// of the tableau as 1e-16 or so, which is 0 hours of the finish (below 1e-12 of it). A general row and a pool with
+// no stock have nothing to multiply (objective 0), so `hours` gives null for them and they get no allowance: they
+// are compared like any price (review M3: with 0 there, every difference in them passed unseen).
 function samePrices(got, want, msg, tol = 1e-9, hours = null) {
   const a = flat(got), b = flat(want);
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
-    const x = a[k] || 0, y = b[k] || 0;
-    if (hours && Math.abs(x - y) * Math.abs(hours(k)) <= 1e-12) continue;
+    const x = a[k] || 0, y = b[k] || 0, h = hours ? hours(k) : null;
+    if (h != null && Math.abs(x - y) * Math.abs(h) <= 1e-12) continue;
     assert.ok(Math.abs(x - y) <= tol * Math.max(Math.abs(x), Math.abs(y)), msg + ': price of ' + k + ' ' + x + ' vs ' + y);
   }
 }
-// flat name → (the need or stock behind the price) / finish, for samePrices
+// flat name → (the need or stock behind the price) / finish, for samePrices; null where there is none (a row, a pool
+// with no stock)
 const hoursOf = (need, aux, finish) => k => {
   const [kind, ...rest] = k.split(':'), id = rest.join(':');
-  const v = kind === 'xp' ? need.xp[id] : kind === 'log' ? need.log[id] : kind === 'pool' ? ((aux && aux.stock) || {})[id] : kind === 'row' ? 0 : need[kind];
+  if (kind === 'row') return null;
+  const v = kind === 'xp' ? need.xp[id] : kind === 'log' ? need.log[id] : kind === 'pool' ? ((aux && aux.stock) || {})[id] : need[kind];
+  if (kind === 'pool' && !(v > 0)) return null;
   return (v || 0) / finish;
 };
 function shape(p, msg) {
@@ -193,7 +198,24 @@ test('prices: a general row (aux.rows) is priced by id, an equality with its sig
   // chest binding: D's hours are set by the chests (ln 2 / 0.05 = 13.86 chests = 6.93 h of D), the row carries it
   const r = allocate(tracks, { xp: { d: 100, e: 50 }, log: { chest: Math.LN2 } }, undefined, undefined, aux);
   assert.ok(close(r.prices.log.chest, 1 / (2 * 0.05), 1e-12), String(r.prices.log.chest));
-  assert.ok(close(Math.abs(r.prices.row.q), 0.5, 1e-12), JSON.stringify(r.prices.row));
+  assert.ok(close(r.prices.row.q, 0.5, 1e-12), JSON.stringify(r.prices.row));
+});
+
+test('prices: an equality row whose negated twin prices has a negative price (dT/d(rhs) for Σ = rhs)', () => {
+  // Forced production (review M1): the row makes 2 c per hour of D (2 h_D − c = 0), and every c draws 1 raw, which
+  // only G gathers (10/h). d = 1,000 is 10 h of D, 20 c, 20 raw, 2 h of G: T = 12. A unit of raw is 0.1 h of G, so a
+  // c costs 0.1 h, and raising the row's right-hand side by 1 (2 h_D − c = 1) is one c less: −0.1 h. D's hour costs
+  // 1 + 2 × 0.1 = 1.2 h: y_d = 0.012.
+  const tracks = { D: tr({ d: 100 }), G: tr({ g: 1 }) }, need = { xp: { d: 1000 } };
+  const aux = { cols: { c: { uses: { raw: 1 } } }, pools: { raw: { G: 10 } }, rows: { q: { tracks: { D: 2 }, cols: { c: -1 }, eq: true } } };
+  for (const opts of [undefined, FULL]) {
+    const r = allocate(tracks, need, undefined, undefined, aux, opts);
+    assert.ok(close(r.finish, 12, 1e-12), String(r.finish));
+    assert.ok(close(r.prices.row.q, -0.1, 1e-12) && r.prices.row.q < 0, JSON.stringify(r.prices.row));
+    assert.ok(close(r.prices.xp.d, 0.012, 1e-12), String(r.prices.xp.d));
+    assert.ok(close(r.prices.pool.raw, 0.1, 1e-12), String(r.prices.pool.raw));
+    checkDual(tracks, need, undefined, aux, r, 'forced production');
+  }
 });
 
 test('prices: the marginal check (one more unit of a need costs its price in hours)', () => {
@@ -321,19 +343,26 @@ test('prices: 1,500 random programmes: a valid dual with and without the presolv
     checkDual(I.tracks, I.need, I.lr, I.aux, full, 'iter ' + iter + ' (full)');
     // the pool part is the solve's own (the presolve leaves the pool rows alone)
     const a = flat(r.prices), b = flat(full.prices);
-    let eq = true;
-    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!close(a[k] || 0, b[k] || 0)) eq = false;
+    let eq = true, top = 0;
+    for (const k in a) top = Math.max(top, Math.abs(a[k]));
+    for (const k in b) top = Math.max(top, Math.abs(b[k]));
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (!close(a[k] || 0, b[k] || 0)) eq = false;
+      // No round-off prices (review I1): a key priced on one side only must be a real price there (another optimum of
+      // a non-unique dual), never dust. A bound that is not tight is exactly 0 and left out, as in the full solve.
+      if ((k in a) !== (k in b)) assert.ok(Math.abs(a[k] || b[k]) > 1e-12 * top, 'iter ' + iter + ': ' + k + ' is priced ' + (a[k] || b[k]) + ' on one side only (largest price ' + top + ')');
+    }
     if (eq) equal++;
   }
   assert.ok(solved > 600, 'solved ' + solved);
   assert.ok(presolved > 400, 'presolved ' + presolved);
-  // most random programmes have a unique dual: there the two must agree (the rest are degenerate: both valid above)
-  assert.ok(equal > 0.9 * solved, equal + ' of ' + solved + ' agree');
+  // nearly every random programme has a unique dual: there the two must agree (the rest are degenerate: both valid above)
+  assert.ok(equal >= 0.99 * solved, equal + ' of ' + solved + ' agree');
 });
 
 test('prices: a warm start gives the cold start\'s prices', () => {
   const R = rng(77);
-  let n = 0;
+  let n = 0, zeroObj = 0;
   for (let iter = 0; iter < 300; iter++) {
     const I = instance(R);
     const first = allocate(I.tracks, I.need, undefined, I.lr, I.aux);
@@ -346,21 +375,75 @@ test('prices: a warm start gives the cold start\'s prices', () => {
     if (!(cold.finish > 0)) continue;
     assert.ok(close(warm.finish, cold.finish), 'iter ' + iter);
     checkDual(I.tracks, need, I.lr, I.aux, warm, 'iter ' + iter + ' (warm)');
-    // same shares (the canonical split) but possibly another optimal basis when the dual is not unique: compare where
-    // the cold dual is the full programme's too (unique in practice), else validity (above) is the claim
+    // Same shares (the canonical split), but possibly another optimal basis when the dual is not unique. The cases
+    // compared are those where the cold prices are the full programme's too. That is a screen, not a proof of
+    // uniqueness (two solves can land on the same one of several optima); a case that passes it and still differs
+    // warm from cold fails here, rows and pools without stock included, and would have to be shown non-unique.
     const full = allocate(I.tracks, need, undefined, I.lr, I.aux, FULL);
     const a = flat(cold.prices), b = flat(full.prices);
-    let unique = true;
-    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!close(a[k] || 0, b[k] || 0)) unique = false;
-    if (unique) { samePrices(warm.prices, cold.prices, 'iter ' + iter + ' warm vs cold', 1e-9, hoursOf(need, I.aux, cold.finish)); n++; }
+    let screened = true;
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!close(a[k] || 0, b[k] || 0)) screened = false;
+    if (screened) {
+      samePrices(warm.prices, cold.prices, 'iter ' + iter + ' warm vs cold', 1e-9, hoursOf(need, I.aux, cold.finish));
+      n++;
+      for (const k in a) if (k.startsWith('row:') || (k.startsWith('pool:') && !(((I.aux && I.aux.stock) || {})[k.slice(5)] > 0))) zeroObj++;
+    }
   }
-  assert.ok(n > 80, 'compared ' + n);
+  assert.ok(n > 140, 'compared ' + n);
+  assert.ok(zeroObj > 20, 'row and no-stock pool prices compared: ' + zeroObj);
   // and the hand cases, warm from a different need
   const tracks = { A: tr({ x: 700 }, 3), B: tr({ x: 400, y: 100 }, 1) };
   const lr = { A: { pet: 700 / 1e7, tool: 700 / 1e6 }, B: { pet: 400 / 1e7, tool: 400 / 1e6 } };
   const need = { xp: { x: 500000, y: 1000 }, luck: 0, log: { pet: Math.LN2 * 0.05, tool: Math.LN2 } };
   const w0 = allocate(tracks, { ...need, xp: { x: 900000, y: 3000 } }, undefined, lr);
   samePrices(allocate(tracks, need, w0.basis, lr).prices, allocate(tracks, need, undefined, lr).prices, 'hand warm', 1e-12);
+});
+
+test('prices: along a chain of warm starts every price vector is a valid dual, and the hours it prices are the cold start\'s', () => {
+  // Review M3: the price of a general row and of a pool with no stock has objective 0, so where the dual is not
+  // unique a warm basis can sit on another optimum than the cold one and stay there (nothing prices out); such a
+  // price is one-sided and can depend on the warm history. What holds whatever the history: the vector is a dual
+  // optimum (checkDual: feasible, complementary, strong duality), so Σ need⁺ · price − Σ stock · price is the finish.
+  const R = rng(4242);
+  let n = 0, differ = 0;
+  for (let iter = 0; iter < 120; iter++) {
+    const I = instance(R);
+    let r = allocate(I.tracks, I.need, undefined, I.lr, I.aux), need = I.need;
+    if (!(r.finish > 0)) continue;
+    for (let step = 0; step < 6; step++) {
+      need = { xp: Object.fromEntries(Object.entries(need.xp).map(([s, v]) => [s, v * (0.5 + R() * 0.5)])), luck: need.luck * R(), gold: need.gold,
+        log: Object.fromEntries(Object.entries(need.log).map(([k, v]) => [k, v * (0.6 + 0.4 * R())])) };
+      const cold = allocate(I.tracks, need, undefined, I.lr, I.aux);
+      r = allocate(I.tracks, need, r.basis, I.lr, I.aux);
+      if (!(cold.finish > 0) || !(r.finish > 0)) break;
+      assert.ok(close(r.finish, cold.finish), 'iter ' + iter + ' step ' + step);
+      checkDual(I.tracks, need, I.lr, I.aux, r, 'iter ' + iter + ' step ' + step + ' (chained warm)');
+      n++;
+      const a = flat(r.prices), b = flat(cold.prices);
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!close(a[k] || 0, b[k] || 0, 1e-6)) { differ++; break; }
+    }
+  }
+  assert.ok(n > 300, 'chained warm solves checked: ' + n);
+  // most still agree with the cold start (the rest are other optima of a non-unique dual: valid above)
+  assert.ok(differ < 0.1 * n, differ + ' of ' + n + ' differ from the cold start');
+});
+
+test('prices: a need met after its column was basic has no price (warm, no presolve)', () => {
+  // Review M2: A gives only x, B only y. With both needs open both dual columns are basic (y_x = 1/100, y_y = 1/50).
+  // Then y is met: its column has objective 0 and no reduced cost prices out, so the warm solve makes no pivot and
+  // leaves it basic at 1/50. A cold solve never brings it in. Either way a met requirement is priced 0.
+  const tracks = { A: tr({ x: 100 }), B: tr({ y: 50 }) };
+  const first = allocate(tracks, { xp: { x: 1000, y: 1000 } }, undefined, undefined, undefined, FULL);
+  assert.ok(close(first.prices.xp.y, 1 / 50, 1e-12), String(first.prices.xp.y));
+  const need = { xp: { x: 1000, y: -5 } };
+  const pivots = first.basis.pivots;
+  const warm = allocate(tracks, need, first.basis, undefined, undefined, FULL);
+  assert.equal(warm.basis, first.basis, 'the warm basis was reused');
+  assert.equal(warm.basis.pivots, pivots, 'with no pivot: y is still basic');
+  assert.ok(!('y' in warm.prices.xp), 'met: no price, ' + JSON.stringify(warm.prices.xp));
+  assert.ok(close(warm.prices.xp.x, 1 / 100, 1e-12), String(warm.prices.xp.x));
+  checkDual(tracks, need, undefined, undefined, warm, 'met after basic');
+  samePrices(warm.prices, allocate(tracks, need, undefined, undefined, undefined, FULL).prices, 'met after basic, warm vs cold', 1e-12);
 });
 
 test('prices: nothing left to do has no prices', () => {

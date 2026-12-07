@@ -105,15 +105,27 @@
 //
 // Prices (Task DP): the result's `prices` = { xp: { skill: h per XP }, luck: h per Luck XP, gold: h per gold, log: {
 // key: h per unit of Λ }, pool: { name: h per unit of stock }, row: { rowId: h per unit } } are this split's dual
-// values, unscaled: the hours of the remaining plan one more unit saves, at the margin, in this stretch's split (one
-// XP less to earn, one more unit of a pool in the bank; a general row's is per unit of its right-hand side, signed on
-// an equality). They are the optimum of the dual above, so Σ need⁺ · price − Σ stock · price = finish and no track's
+// values, unscaled: hours of the remaining plan per unit, at the margin, in this stretch's split. Three sign
+// conventions, by kind (T the finish):
+//   xp, luck, gold, log:  +dT/d(need)   ≥ 0: the hours one more unit still to earn costs (one unit less saves them);
+//   pool:                 −dT/d(stock)  ≥ 0: the hours one more unit held in the bank saves;
+//   row:                  +dT/d(rhs):   the hours raising the row's right-hand side by one costs, for Σ ≥ rhs (≥ 0) or
+//                         Σ = rhs (either sign: negative when a larger right-hand side saves hours), at rhs = 0 with
+//                         the row as written in aux.rows (Σ = tracks' and columns' coefficients times hours and units).
+// They are the optimum of the dual above, so Σ need⁺ · price − Σ stock · price = finish and no track's
 // hour is worth more than an hour (Σ rate · price ≤ 1, with equality on every track that gets time). A requirement
 // with no need left is priced 0, and zero entries are left out of the maps. With the presolve on they are still the
 // full programme's duals: the rows it took out get theirs back (fullDuals, with the proof), with no second solve.
 // Where the dual optimum is not unique (a degenerate split: more tight requirements than tracks with time) the
 // vector returned is one valid optimum; a price is then exact for a small change in one direction only (the finish
-// is piecewise linear in the needs, and such a point is a kink). `poolPrices` is the older reading of the pool and
+// is piecewise linear in the needs, and such a point is a kink). A general row and a pool with no stock are the
+// usual place for it: their right-hand side is 0, so the row is tight with nothing behind it whenever what it joins
+// gets no hours or units (a degenerate split), and the objective does not see their dual (coefficient 0), so nothing
+// in the solve tells two such optima apart. Their price can then be one-sided, and which optimum comes back depends
+// on the basis the solve ended on, so on the warm start's history too: a warm and a cold solve of the same call can
+// return different prices for them (and with them for the requirements they trade against), both valid, with the
+// same finish and shares. A consumer must not take such a price as two-sided or as stable from step to step without
+// checking. `poolPrices` is the older reading of the pool and
 // row columns alone (rows under their 'r:' keys), kept for its callers; `prices.pool` has the same values.
 //
 // Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
@@ -593,7 +605,14 @@ function solveLP(lp, warm, pre) {
   // tableau row's right-hand side; a nonbasic one is 0), carried back to the full programme when it was presolved.
   const z = new Float64Array(m);
   for (let i = 0; i < N; i++) { const b = basic[i]; if (b < m) z[b] = rhs[i]; }
-  const prices = readPrices(lp, fullDuals(lp, pre, F, z, mReq));
+  // free[i]: track i's presolved dual row may have slack (fullDuals: only then can its bound's row have a price)
+  let free = null;
+  if (pre) {
+    free = new Uint8Array(n);
+    for (let i = 0; i < N; i++) { const b = basic[i]; if (b >= m && b - m < n) free[b - m] = 1; }
+    for (let q = 0; q < mReq; q++) if (pre.pick[q] < 0 && z[q] !== 0) for (let i = 0; i < n; i++) if (S.A[i * m + q] !== 0) free[i] = 1;
+  }
+  const prices = readPrices(lp, fullDuals(lp, pre, F, z, mReq, free));
   return { shares, finish, production, basis: S, poolPrices, prices };
 }
 
@@ -634,12 +653,19 @@ function solveLP(lp, warm, pre) {
 // (need_pick − given_pick) / best_pick = o_C), the full programme's optimum (the presolve is exact), so by weak duality
 // it is a dual optimum of the full programme. Where that optimum is unique it is therefore the one the solve without
 // the presolve finds. Where the bound is not tight (track i has hours beyond L_i) complementary slackness in the
-// presolved programme makes ρ_i = 0, so the bound's row is priced 0, as it must be; no case split is needed. Where the
+// presolved programme makes ρ_i = 0, so the bound's row is priced 0, as it must be. In floating point that 0 must not
+// be recomputed (1 − Σ … lands on ±1e-16, a round-off price where the full solve has none), and the final basis says
+// when it is exact: track i's presolved row is Σ ā w + Σ S z + s_i = 1 with s_i its slack column, and a nonbasic
+// column is 0 in the basic solution, so with s_i nonbasic the row is tight and ρ_i = 0 with nothing to compute. ρ_i
+// is therefore computed only for the tracks in `free`: those whose slack column is basic, and those on which a class
+// dual set to 0 by the first step (pick < 0, w_C ≠ 0) has a coefficient, since taking w_C out opens slack ā_i[C] w_C
+// in a row that was tight; every other bound's row is exactly 0. (A slack basic at 0 still gives ρ_i = round-off,
+// as any dual column basic at 0 does in the full solve too: that is a degenerate basis, not a slack bound.) Where the
 // dual optimum is not unique (a degenerate primal: more tight rows than tracks with hours, tied members, a bound that
 // exactly covers another row) this is one optimal dual and the full solve may return another; both are exact prices
 // at the margin of some direction, neither for every direction. "The same coefficients" is to PARALLEL_TOL (1e-13
 // relative), so a track's row is met to that, far inside any use of the prices.
-function fullDuals(lp, pre, F, z, mSolve) {
+function fullDuals(lp, pre, F, z, mSolve, free) {
   const mReq = lp.mReq, P = lp.X.pools.length, y = new Float64Array(mReq + P);
   for (let p = 0; p < P; p++) y[mReq + p] = z[mSolve + p];
   if (!pre) {
@@ -650,7 +676,7 @@ function fullDuals(lp, pre, F, z, mSolve) {
   for (let q = 0; q < pick.length; q++) if (pick[q] >= 0) y[pick[q]] = z[q];
   for (let i = 0; i < n; i++) {
     const b = bind[i];
-    if (b < 0 || !(L[i] > 0)) continue;
+    if (b < 0 || !(L[i] > 0) || !free[i]) continue;
     let rho = 1;
     const row = i * m;
     for (let k = 0; k < m; k++) if (y[k] !== 0) rho -= A[row + k] * y[k];
