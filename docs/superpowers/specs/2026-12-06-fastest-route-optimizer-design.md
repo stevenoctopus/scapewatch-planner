@@ -51,8 +51,12 @@ the finish as the later of other training and Luck). About 20 settings fill in n
 - Some numbers live only on the server and can't be read from the client: action time inside the Fortress, the
   Fortress rare-chance curve, Chaos Dungeon waves and drop odds (`docs/mechanics.md`). These have to be measured from
   real runs. Until they are, the plan can't price those log sections and says so.
-- Plain JS with no browser dependencies in `src/core/`, unit-tested with `node --test`, built by `scripts/build.mjs`
-  into the userscript.
+- Plain JS with no browser dependencies in `src/core/`, unit-tested with `node --test`. That keeps the host
+  replaceable. Today the host is the Tampermonkey userscript, with the planner in one Web Worker. The search can
+  spread over several workers (one per CPU core) in the browser as well. A desktop wrapper (for example Electron
+  loading play.scapewatch.com) would add no background-tab timer throttling, files on disk and a separate process for
+  the solver. It's worth switching only if the browser shows lag or throttling once the solver exists, so the host
+  decision comes after stage 1 is measured (Steven, 7 Dec 2026: open to a wrapper).
 
 ## Approaches considered
 
