@@ -344,6 +344,7 @@ export function trackName(id, m) {
     const r = m && m.raids && (m.raids.list || []).find(x => x.id === parts[1]);
     return (r && r.name ? r.name : parts[1]) + ' raids';
   }
+  if (parts[0] === 'trip') return 'Treasure Scroll trips, tier ' + String(parts[1] || '').replace(/^t/, '') + (parts[2] === 'potion' ? ' on a movement potion' : '');
   if (id === 'fortify') return 'Fortress runs';
   if (parts[0] === 'fortify') return 'Fortress runs with ' + cap1(String(parts[2] || '').replace(/_/g, ' ')) + (parts[1] === 'brew' ? 's brewed as you go' : 's');
   return cap1(String(id).replace(/_/g, ' '));

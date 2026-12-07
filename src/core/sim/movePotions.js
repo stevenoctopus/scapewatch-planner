@@ -29,20 +29,7 @@ const H = 3600;
 export function potionWalk(w) {
   const v0 = w.speed(0), px = w.px > 0 ? w.px : 0;
   if (!(v0 > 0)) return null;
-  const price = pl => (w.prices && w.prices[pl] > 0 ? w.prices[pl] : 0), stock = w.stock || {};
-  const opts = [];
-  for (const id of Object.keys(R.MOVEMENT_POTION_LOOKUP).sort()) {
-    const P = R.MOVEMENT_POTION_LOOKUP[id], F = R.MOVEMENT_POTION_FINISH[id], v = w.speed(P.speedMultiplier);
-    const save = (1 / v0 - 1 / v) / H; // hours per unit walked
-    const have = stock[potionPool(id)] > 0 ? stock[potionPool(id)] : 0;
-    if (have > 0) opts.push({ potion: id, brewed: false, net: save - price(potionPool(id)) / P.duration, v, pools: [potionPool(id)], P });
-    const unf = w.unfPool && w.unfPool[id];
-    if (unf && (w.brewLevel || 1) >= R.TIER_LEVELS[F.tier]) {
-      if (stock[unf] > 0 && stock[JAR_POOL] > 0) opts.push({ potion: id, brewed: true, net: save - (price(unf) + price(JAR_POOL)) / P.duration, v, pools: [unf, JAR_POOL], P });
-    }
-  }
-  // best net saving per unit first; ties: the order above (potion id, banked before brewed)
-  opts.sort((a, b) => b.net - a.net);
+  const opts = potionOptions(w, v0), stock = w.stock || {};
   let left = px, sec = 0;
   const uses = {}, stretches = [], rem = { ...stock };
   for (const o of opts) {
@@ -58,4 +45,34 @@ export function potionWalk(w) {
   }
   sec += left / v0;
   return { hours: sec / H, uses, stretches };
+}
+
+/**
+ * For walking that goes on at a rate (directed scroll trips: a track of the split): the one option to walk on now,
+ * the held one with the largest net saving per unit when it is > 0, else null. The track then walks at its speed and
+ * draws on its pools at 1 / duration potions per unit, until a pool runs out (a stock event re-plans it).
+ * Same w as potionWalk (no px). → { potion, brewed, pools, v (px/s), duration } or null.
+ */
+export function potionForRate(w) {
+  const v0 = w.speed(0);
+  if (!(v0 > 0)) return null;
+  for (const o of potionOptions(w, v0)) if (o.net > 0) return { potion: o.potion, brewed: o.brewed, pools: o.pools, v: o.v, duration: o.P.duration };
+  return null;
+}
+
+// every option with stock in all its pools, best net saving per unit first (ties: potion id, banked before brewed)
+function potionOptions(w, v0) {
+  const price = pl => (w.prices && w.prices[pl] > 0 ? w.prices[pl] : 0), stock = w.stock || {};
+  const opts = [];
+  for (const id of Object.keys(R.MOVEMENT_POTION_LOOKUP).sort()) {
+    const P = R.MOVEMENT_POTION_LOOKUP[id], F = R.MOVEMENT_POTION_FINISH[id], v = w.speed(P.speedMultiplier);
+    const save = (1 / v0 - 1 / v) / H; // hours per unit walked
+    if (stock[potionPool(id)] > 0) opts.push({ potion: id, brewed: false, net: save - price(potionPool(id)) / P.duration, v, pools: [potionPool(id)], P });
+    const unf = w.unfPool && w.unfPool[id];
+    if (unf && (w.brewLevel || 1) >= R.TIER_LEVELS[F.tier] && stock[unf] > 0 && stock[JAR_POOL] > 0) {
+      opts.push({ potion: id, brewed: true, net: save - (price(unf) + price(JAR_POOL)) / P.duration, v, pools: [unf, JAR_POOL], P });
+    }
+  }
+  opts.sort((a, b) => b.net - a.net); // stable: the order above on ties
+  return opts;
 }

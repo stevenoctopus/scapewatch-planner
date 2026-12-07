@@ -244,3 +244,24 @@ test('with directed trips, pruning changes nothing (realistic account with the c
   assert.deepStrictEqual(a.r, b.r);
   assert.deepStrictEqual(a.sp, b.sp);
 });
+
+test('movement potions on directed trips: a trip track on the potion next to the plain one, limited by the stock', () => {
+  const { ad, mC } = bardT0();
+  const p = playerBD({ skills: { bard: { xp: X(99) } }, pets: { bard: owned, allSkills: owned }, bank: [{ itemId: 'haste_potion', qty: 30 }] });
+  const ctx0 = { ad, levers: {}, measured: { goldPerAction: {} }, goals: {}, log: true, scrollTrip: { px: 5000 } };
+  const splits = [];
+  const r = simulate(mC, p, pol, ctx0, { onSplit: (t, sh, pr, info) => splits.push({ t, sh, info }) });
+  const v0 = mC.valuation.moveSpeed(p), vH = mC.valuation.moveSpeed(p, 0.5);
+  // the plain trips and the trips on Haste side by side; the split spends all 30 potions (nothing else uses them)
+  near(splits[0].info.queue.tau, 5000 / v0 / 3600, 'plain τ');
+  near(splits[0].info.queue.potTau, 5000 / vH / 3600, 'τ on Haste');
+  assert.deepEqual(splits[0].info.queue.potion, { potion: 'haste_potion', brewed: false });
+  const sh = splits[0].sh, T = splits[0].info.finish, perH = 5000 / 1500 / (5000 / vH / 3600);
+  assert.ok(sh['trip:t0:potion'] > 0 && sh['trip:t0'] > 0, JSON.stringify(sh));
+  near(sh['trip:t0:potion'] * T * perH, 30, 'all 30 potions');
+  // the split spreads them over the stretch: they are gone when it ends
+  assert.ok(Math.abs(r.stock['potion:haste_potion'] || 0) < 1e-6, JSON.stringify(r.stock));
+  // and the run ends sooner than with no potions
+  const r0 = simulate(mC, { ...p, bank: [] }, pol, ctx0);
+  assert.ok(r.partialFinishHours < r0.partialFinishHours, r.partialFinishHours + ' vs ' + r0.partialFinishHours);
+});

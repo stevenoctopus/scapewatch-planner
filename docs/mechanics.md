@@ -174,7 +174,13 @@
   GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE is 6, a server rule the client never reads: the sim takes it as "no drain before
   wave 6 lands (220 s)", unproven.
 - The sim (sim/rates.js): 'fortify:potion:<id>' runs on banked potions, and 'fortify:brew:<id>' finishes them as it
-  goes from the (Unf) pool and banked jars. The LP weighs them against the plain run.
+  goes from the (Unf) pool and the jar pool. The LP weighs them against the plain run.
+- Overworld walking (sim/movePotions.js): a quest walk puts each unit walked on the potion option with the largest
+  saving net of its pools' shadow prices in the last split (allocate.js poolPrices), while stock lasts. Directed
+  Treasure Scroll trips get a second trip track per tier on the best such potion ('trip:t<k>:potion', its own τ and
+  draw on the pools) next to the plain one, and the LP splits between them.
+- Jars of Sweat also drop from monsters (mobs.json loot tables: 8 Feeble slimes 1/52 per loot roll, Feeble Zombie
+  1/53, Dire / Savage / Chaos Zombie 1/55, Chaos Furious Slime 1/60); fight tracks make the jar pool at that rate.
 
 ## Collector bonus and the finished account
 - Collector (collectionsCount / collectionsTotal), linear up to: +10% XP, +10% move speed, -1 s per action, +10% success, +10% double gather, +10% material save, plus crit. So every log entry is a small permanent upgrade; the planner values a new entry at the hours its share saves over the rest of the game (about 0.5 h each on 6 Dec 2026), plus its farm-later cost when it is a chance drop.

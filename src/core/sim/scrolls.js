@@ -230,6 +230,8 @@ export function scrollQueue({ a, D = 0, r = 0, B = 1, x = null }) {
 export const SCROLL_PROXIMITY_RADIUS = 20;
 /** The split's track id of the directed trips to tier t's scrolls (simulate.js; Task 7h2). */
 export const tripId = t => 'trip:t' + t;
+/** The track id of the directed trips to tier t's scrolls walked on a movement potion: 'trip:t<k>:potion'. */
+export const potionTripId = t => tripId(t) + ':potion';
 
 /**
  * The expected extra travel (map units) of one directed scroll step (Task 7h2, Ruling AP): you leave work node a, go to
@@ -291,12 +293,19 @@ export function tripExtraPx(m, workIds) {
 export function queueRows(spec, cls) {
   const { tiers, scrolls, steps, tracks, r, B } = spec;
   const trips = spec.trips || null, kx = trips ? 1 / spec.tau : 0;
+  // trips walked on a movement potion (simulate.js: spec.potTrips, spec.potTau): a second trip track per tier with its
+  // own τ, in every row the plain one is in
+  const pt = trips && spec.potTrips ? spec.potTrips : null, kp = pt ? 1 / spec.potTau : 0;
   const F = tiers.filter(t => cls.full.has(t)), L = tiers.filter(t => !cls.full.has(t));
   const rho = r > 0 && cls.lambda > 0 && cls.lambda < Infinity ? 1 - r / cls.lambda : 1;
   const rows = {};
   const A = (t, k) => { const o = {}; for (const id in scrolls) { const v = scrolls[id][t]; if (v > 0) o[id] = (o[id] || 0) + k * v; } return o; };
   // X_t's coefficient k on the trip track of tier t, added to the row's tracks o
-  const Xt = (o, t, k) => { if (trips && trips[t]) o[trips[t]] = (o[trips[t]] || 0) + k * kx; return o; };
+  const Xt = (o, t, k) => {
+    if (trips && trips[t]) o[trips[t]] = (o[trips[t]] || 0) + k * kx;
+    if (pt && pt[t]) o[pt[t]] = (o[pt[t]] || 0) + k * kp;
+    return o;
+  };
   for (const t of L) {
     rows['L' + chestCol(t)] = { tracks: A(t, -1), cols: { [chestCol(t)]: 1 }, eq: true };
     if (trips && trips[t]) rows['W' + chestCol(t)] = { tracks: Xt(A(t, scrollSteps(t)), t, -1), cols: {} };
@@ -313,8 +322,9 @@ export function queueRows(spec, cls) {
   for (const t of L) {
     for (const id in scrolls) { const v = scrolls[id][t]; if (v > 0) put(id, sign * rho * scrollSteps(t) * v); }
     if (trips && trips[t]) put(trips[t], -sign * rho * kx);
+    if (pt && pt[t]) put(pt[t], -sign * rho * kp);
   }
-  for (const t of F) if (trips && trips[t]) put(trips[t], -kx);
+  for (const t of F) { if (trips && trips[t]) put(trips[t], -kx); if (pt && pt[t]) put(pt[t], -kp); }
   for (const id in steps) put(id, -sign * steps[id]);
   if (F.length && r > 0) for (const id of tracks) put(id, -r * B * F.length);
   const cols = {};

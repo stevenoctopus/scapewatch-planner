@@ -299,10 +299,10 @@ import { allocate as allocateLP } from './allocate.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
-import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
+import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId, potionTripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
-import { potionWalk, WALK_PRICE_NOTE } from './movePotions.js';
+import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 import { STYLE_MAP } from '../combat.js';
 
@@ -927,7 +927,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (t.src.kind === 'fight') return ix.enc.get(t.src.taskId) || null;
     return null;
   }
-  function tripTau(act, at = st) {
+  // out (optional): the trips' movement potion, when one pays (movePotions.potionForRate at the last split's pool
+  // prices): out.potion = { potion, brewed, pools, v, duration }, out.tau (τ at its speed) and out.usesPerHour
+  function tripTau(act, at = st, out = null) {
     if (sTrip.hours > 0) return sTrip.hours;
     let px = sTrip.px > 0 ? sTrip.px : null;
     if (px == null) {
@@ -939,14 +941,35 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (px == null) return null;
     }
     // (the state's own player shares its owned pieces by the ownership count, state.js: read-only here)
-    const v = m.valuation && m.valuation.moveSpeed(toPlayer(at, p, at === st));
-    return v > 0 ? Math.max(px, 1) / v / 3600 : null;
+    const pp = toPlayer(at, p, at === st);
+    const v = m.valuation && m.valuation.moveSpeed(pp);
+    if (!(v > 0)) return null;
+    const d = Math.max(px, 1);
+    const pot = out ? potionForRate(walkPotionEnv(pp, at)) : null;
+    if (pot) {
+      const tau = d / pot.v / 3600, use = d / pot.duration / tau;
+      out.potion = pot; out.tau = tau;
+      out.usesPerHour = Object.fromEntries(pot.pools.map(pl => [pl, use]));
+    }
+    return d / v / 3600;
   }
-  // the trip tracks: no XP, no drops, only hours (their rows are the queue's, scrolls.queueRows)
+  // what movePotions needs for player pp at state `at`: its speed with a potion bonus, the stock, the last split's
+  // pool prices, its Brew level and where each (Unf) movement potion is pooled
+  function walkPotionEnv(pp, at = st) {
+    const pools = movementPoolsOf(rctx), unfPool = {};
+    for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) if (pools[R.MOVEMENT_POTION_FINISH[id].unf]) unfPool[id] = pools[R.MOVEMENT_POTION_FINISH[id].unf];
+    return { speed: b => m.valuation.moveSpeed(pp, b), stock: at.stock || st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, unfPool };
+  }
+  // the trip tracks: no XP, no drops, only hours (their rows are the queue's, scrolls.queueRows); with a movement potion
+  // that pays (spec.potTrips) a second one per tier walks on it and draws on its pools (spec.tripUses per hour)
   const tripTracks = TIERS.map(t => ({ known: true, xp: {}, luckXp: 0, gold: 0, drops: [], src: { kind: 'trip', tier: t } }));
+  const potTripOf = (spec, t) => {
+    const c = spec.tripObjs || (spec.tripObjs = {});
+    return c[t] || (c[t] = { ...tripTracks[t], src: { ...tripTracks[t].src, uses: spec.tripUses, potion: spec.tripPotion } });
+  };
   const withTrips = (cand, spec) => {
     const out = { ...cand };
-    for (const t of spec.tiers) out[spec.trips[t]] = tripTracks[t];
+    for (const t of spec.tiers) { out[spec.trips[t]] = tripTracks[t]; if (spec.potTrips) out[spec.potTrips[t]] = potTripOf(spec, t); }
     return out;
   };
 
@@ -956,7 +979,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // when no chest can be made (no scroll, or no step: no Discover track, no passive rate and no trip cost). B = 1 + the
   // Discover tools owned; r = r_pass (0 in the model); a trip track per tier made when τ is known (tripTau; otherwise
   // an unmodelled note).
-  function chestSpec(act, at = st) { // at: the state whose Discover tools and move speed count (the farms': below)
+  function chestSpec(act, at = st, potions = false) { // at: the state whose Discover tools and move speed count (the farms': below)
     const scrolls = {}, steps = {}, made = new Set(), ids = [];
     let anySteps = travel > 0;
     for (const id of Object.keys(act).sort()) {
@@ -971,7 +994,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
     }
     if (!made.size) return null;
-    const tau = tripTau(act, at);
+    const tp = potions ? {} : null;
+    const tau = tripTau(act, at, tp);
     if (!(tau > 0)) info(SCROLL_TRIP_NOTE);
     if (!anySteps && !(tau > 0)) return null;
     const L = chestLogOf(m);
@@ -980,7 +1004,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const tiers = [...made].sort((x, y) => x - y);
     let trips = null;
     if (tau > 0) { trips = {}; for (const t of tiers) trips[t] = tripId(t); }
-    return { tiers, scrolls, steps, tracks: ids, r: travel, B, trips, tau: tau > 0 ? tau : null };
+    const out = { tiers, scrolls, steps, tracks: ids, r: travel, B, trips, tau: tau > 0 ? tau : null };
+    if (trips && tp && tp.potion) {
+      out.potTrips = {}; for (const t of tiers) out.potTrips[t] = potionTripId(t);
+      out.potTau = tp.tau; out.tripUses = tp.usesPerHour; out.tripPotion = { potion: tp.potion.potion, brewed: tp.potion.brewed };
+      info(WALK_PRICE_NOTE);
+    }
+    return out;
   }
   // scrollQueue at the split `sh` over spec's tracks (x: the trip tracks' directed steps per hour)
   function queueAt(spec, sh) {
@@ -993,6 +1023,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (spec.steps[id]) D += sh[id] * spec.steps[id];
     }
     if (spec.trips) for (const t of spec.tiers) { const v = sh[spec.trips[t]]; if (v > 0) x[t] = v / spec.tau; }
+    if (spec.potTrips) for (const t of spec.tiers) { const v = sh[spec.potTrips[t]]; if (v > 0) x[t] += v / spec.potTau; }
     return { a, D, x, q: scrollQueue({ a, D, r: spec.r, B: spec.B, x }) };
   }
   // The split's chest columns (allocate.js `aux` cols; the rows come from the queue, queueSolve): one per scroll tier
@@ -1137,6 +1168,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const pools = { [STEPS_POOL]: { ...spec.steps } };
       if (spec.r > 0) for (const id of spec.tracks) pools[STEPS_POOL][id] = (pools[STEPS_POOL][id] || 0) + spec.r * spec.B * spec.tiers.length;
       if (spec.trips) for (const t of spec.tiers) pools[STEPS_POOL][spec.trips[t]] = 1 / spec.tau;
+      if (spec.potTrips) for (const t of spec.tiers) pools[STEPS_POOL][spec.potTrips[t]] = 1 / spec.potTau;
       const cols = {};
       for (const t of spec.tiers) {
         pools[scrollPool(t)] = {};
@@ -1385,7 +1417,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return k;
   }
   // the queue's classification at a split: the tiers made, and which of them are full (scrolls.scrollQueue)
-  const queueSig = (spec, q) => (spec ? spec.tiers.join(',') + '|' + spec.tiers.map(t => (q.full[t] ? 'F' : 'L')).join('') + (spec.trips ? '|trips' : '') : '');
+  const queueSig = (spec, q) => (spec ? spec.tiers.join(',') + '|' + spec.tiers.map(t => (q.full[t] ? 'F' : 'L')).join('') + (spec.trips ? '|trips' + (spec.tripPotion ? ':' + spec.tripPotion.potion + (spec.tripPotion.brewed ? '+brew' : '') : '') : '') : '');
   // a kept split must not draw on an empty pool: the LP held every pool at ≥ 0 for the rates it saw, and a level can
   // speed a processing track past what feeds it. (A pool with stock is drawn down to its stock-out event, as ever.)
   function poolsHold(act, sh) {
@@ -1414,7 +1446,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
     active = withFights(tracks, farm ? [...left, farm.target] : left);
-    const key = structKey(active), spec = chestSpec(active);
+    const key = structKey(active), spec = chestSpec(active, st, true);
     if (quest) active = withQuestSeg(active);
     keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
       && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
@@ -1452,7 +1484,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // an infeasible requirement is a row no track or column supplies: dropping it leaves every track's nonzero rows,
       // and so the pruning, as they were
       // the material pools the candidates draw on, at the stock now (Task 7i)
-      const mat0 = materialAux(active);
+      // (with the trip tracks when they walk on a movement potion: their draw on its pools)
+      const mat0 = materialAux(aux && spec.potTrips ? withTrips(active, spec) : active);
       // the crafts the split makes the materials for (Task FA part 2): their columns, rows and requirements
       const cr = craftCols(active, left);
       if (cr) { need.log = { ...(need.log || {}), ...cr.need }; splitKeys = new Set([...splitKeys, ...cr.covered]); }
@@ -1499,8 +1532,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     xpRate = {}; goldRate = 0; matRate = {}; matUse = {};
     let usesRaw = false, usesBrew = false, failDefault = false;
     const recipes = ctx.measured && ctx.measured.recipes;
+    const tripOf = {};
+    if (spec && spec.potTrips) for (const t of spec.tiers) tripOf[spec.potTrips[t]] = potTripOf(spec, t);
     for (const id in shares) {
-      const s = shares[id], t = active[id];
+      const s = shares[id], t = active[id] || tripOf[id];
       if (!(s > 0) || !t || !t.known) continue;
       // raws and products per hour under the split (Task 7i)
       if (t.src && t.src.makes) for (const pl in t.src.makes) matRate[pl] = (matRate[pl] || 0) + s * t.src.makes[pl];
@@ -1523,7 +1558,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // chests opened pay Discover XP (scrolls.chestCompletionXP), while Discover is under the cap
     if (st.skills.discover && !capped.has('discover')) for (const t in chestRate) xpRate.discover = (xpRate.discover || 0) + chestRate[t] * chestCompletionXP(+t);
     if (opts.onSplit) opts.onSplit(st.t, shares, Object.fromEntries(Object.entries(chestRate).map(([t, v]) => [chestCol(+t), v])),
-      { planned, converged, queue: spec ? { tracks: active, B: spec.B, r: spec.r, tau: spec.tau } : null, finish: lpFinish, tracks: active, ...(keep ? { kept: true } : {}) });
+      { planned, converged, queue: spec ? { tracks: active, B: spec.B, r: spec.r, tau: spec.tau, ...(spec.potTrips ? { potTau: spec.potTau, potion: spec.tripPotion } : {}) } : null, finish: lpFinish, tracks: active, ...(keep ? { kept: true } : {}) });
     almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
     if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
     // donated gold is Alms XP, and rolls as any (Ruling X)
@@ -1765,9 +1800,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function potionOnWalk(r) {
     const g = r.segs[0];
     if (!g || g.id !== QUEST_WALK || !(g.px > 0) || !m.valuation) return null;
-    const pp = toPlayer(st, p), pools = movementPoolsOf(rctx), unfPool = {};
-    for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) if (pools[R.MOVEMENT_POTION_FINISH[id].unf]) unfPool[id] = pools[R.MOVEMENT_POTION_FINISH[id].unf];
-    const w = potionWalk({ px: g.px, speed: b => m.valuation.moveSpeed(pp, b), stock: st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, unfPool });
+    const w = potionWalk({ px: g.px, ...walkPotionEnv(toPlayer(st, p)) });
     if (!w || !w.stretches.length) return null;
     info(WALK_PRICE_NOTE);
     for (const pl in w.uses) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) - w.uses[pl]);
