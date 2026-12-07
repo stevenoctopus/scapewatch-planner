@@ -311,6 +311,7 @@ import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
+import { sharedCost, SKILL_CREDITS, SKILL_POOL_NOTE } from './credits.js';
 import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, meanFrom, activityNodes, encounterNodes, expectedTravelTeleport, teleportPool, tasksPerHourOf, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
@@ -583,6 +584,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map(ph => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;
+  // Skill credits (credits.js): the shared pool has earned ctx.leverBudget (the export's levers' cost + unspent) plus 1
+  // per level gained since; each skill's pool ctx.skillCredits[s] plus 1 per task of it completed (+ a Potion of
+  // Discovery's bonus). Refunds are full, so a lever phase can be held once its cost is at most what its pool has
+  // earned: a phase due before then waits (phaseWait) and starts at the level-up that pays for it.
+  const sharedBase = Number.isFinite(ctx.leverBudget) ? ctx.leverBudget : null;
+  const levelSum = () => { let n = 0; for (const k in st.skills) n += st.skills[k].level; return n; };
+  const levelSum0 = levelSum();
+  const sharedPool = () => sharedBase + (levelSum() - levelSum0) * SKILL_CREDITS.PER_LEVEL_UP;
+  st.skillCredits = { ...(ctx.skillCredits || {}) };
+  let skillTaskRate = {}, phaseWait = false;
   const detours = (policy.detours || []).slice().sort((a, b) => a.at - b.at);
   let detourIdx = 0, farm = null, train = null;
   // Quests (quests.js): QS = { done, step: the next step of each quest begun }. With the log required every quest is
@@ -2053,7 +2064,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       for (const t of TIERS) if (q.c[t] > 0) chestRate[t] = q.c[t];
     }
     if (!keep) { planKey = key; planGoals = goalDone.size; planQueue = queueSig(spec, queueNow); }
-    xpRate = {}; goldRate = 0; matRate = {}; matUse = {};
+    xpRate = {}; goldRate = 0; matRate = {}; matUse = {}; skillTaskRate = {};
     let usesRaw = false, usesBrew = false, failDefault = false;
     const recipes = ctx.measured && ctx.measured.recipes;
     const tripOf = {};
@@ -2073,6 +2084,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // forced drains (teleport charges on task walks): they run the stock down but are no choice for the LP
       if (t.src && t.src.drain) for (const pl in t.src.drain) { matRate[pl] = (matRate[pl] || 0) - s * t.src.drain[pl]; matUse[pl] = (matUse[pl] || 0) + s * t.src.drain[pl]; }
       for (const k in t.xp) if (st.skills[k]) xpRate[k] = (xpRate[k] || 0) + s * t.xp[k];
+      // skill credits: a task of a skill adds to its pool (Slay: slay tasks, SKILL_POOL_NOTE), a Discovery potion one more
+      if (t.src) {
+        const pool = t.src.kind === 'skill' && t.src.tasksPerHour > 0 ? t.src.skill : t.src.kind === 'fight' && t.src.slayTasksPerHour > 0 ? 'slay' : null;
+        if (pool) skillTaskRate[pool] = (skillTaskRate[pool] || 0) + s * (pool === 'slay' ? t.src.slayTasksPerHour : t.src.tasksPerHour) * (SKILL_CREDITS.PER_TASK + ((t.src.discovery && t.src.discovery.bonus) || 0));
+      }
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
@@ -2280,6 +2296,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   function applyDue() {
     while (phaseIdx < phases.length && phases[phaseIdx].at <= st.t + EPS) {
+      if (sharedBase !== null && sharedCost({ ...baseLevers, ...phases[phaseIdx].levers }) > sharedPool() + 1e-9) {
+        if (!phaseWait) push('leversWait', { levers: phases[phaseIdx].levers, cost: sharedCost({ ...baseLevers, ...phases[phaseIdx].levers }), credits: sharedPool() });
+        phaseWait = true;
+        break;
+      }
+      phaseWait = false;
       rctx = phases[phaseIdx].ctx;
       push('levers', { levers: phases[phaseIdx].levers });
       phaseIdx++; dirty = hard = true;
@@ -2747,7 +2769,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     const dailyEvent = items.stamp || items.seal || items.writ;
     if (dailyEvent) consider(nextDay - st.t, { day: true });
-    if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
+    if (phaseIdx < phases.length && !phaseWait) consider(phases[phaseIdx].at - st.t, { policy: true });
     if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
     if (quest) consider(quest.end - st.t, { quest: true });
     // a quest the plan holds comes free: an event, so it can start then
@@ -2776,6 +2798,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const t0 = st.t;
     st.t = t1;
     if (QC) st.rerollCredits = Math.max(0, st.rerollCredits + creditRate * dt);
+    for (const k in skillTaskRate) st.skillCredits[k] = (st.skillCredits[k] || 0) + skillTaskRate[k] * dt;
     for (const s of skills) {
       if (xpRate[s] > 0) {
         const x0 = st.skills[s].xp, x1 = Math.min(XP_CAP, x0 + xpRate[s] * dt);
@@ -2997,5 +3020,5 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, bodyErr: 0, tailErr: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0 };
   const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
   const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
-  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), ...(panelTot.panels > 0 ? { barterPanels: panelTot } : {}), ...(QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {}) };
+  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), credits: { shared: sharedBase !== null ? sharedPool() : null, skills: st.skillCredits }, ...(panelTot.panels > 0 ? { barterPanels: panelTot } : {}), ...(QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {}) };
 }
