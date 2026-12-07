@@ -25,7 +25,7 @@
 //    (_renderActivities; almanacLeverMult = 1 + almanacs owned, Farm and Brew only);
 //  - a combat draw picks a mob of your master's tier ∝ 1.25^(lever × (Chaos ? 2 : 1)) among the ones you can fight
 //    (master card chances; CHAOS_LEVER_MULT 2).
-//  Nodes (∝ 1.25^node lever) don't change a task's rates here: walking is not in the simulator's rates (WALK_NOTE).
+//  Nodes (∝ 1.25^node lever) price a task's walk in walking.js; the queue's task order does not feed it yet (WALK_NOTE).
 //
 // What a policy can run (exact, for the draw model above). Write a row policy π as (roll lane, rS skills-lane rerolls,
 // rC slay-lane rerolls), the rerolls fixed in advance: its row sees A_π = a + 2 rS skilling draws and B_π = b + 2 rC
@@ -79,7 +79,7 @@ export const DRAWS_NOTE = 'unmodelled: the draws in a row are taken as independe
 export const ADAPTIVE_NOTE = 'unmodelled: rerolls are a fixed count per row (adaptive rerolling would use fewer credits)';
 export const FOURTH_NOTE = 'unmodelled: the Fourth Option row is ignored (which kind of task the fourth one is is not in the client)';
 export const QUANTITY_NOTE = 'unmodelled: task size uniform over its range (mean = adjusted base), server roll unknown';
-export const WALK_NOTE = 'unmodelled: walking between task nodes is not in the rates, so task order and node odds change nothing';
+export const WALK_NOTE = 'unmodelled: the walk to a task starts from another task of the same track (walking.js), not from the task before it in the queue; the queue order is not chosen to shorten walks';
 export const LUCKY_PICK_NOTE = 'unmodelled: lucky options are not picked on purpose (rates carry the average lucky chance)';
 
 const W = p => Math.pow(1.25, p);
