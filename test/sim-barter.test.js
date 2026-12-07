@@ -149,6 +149,9 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
   const bp = b.r.barterPanels;
   assert.ok(bp && bp.panels > 0 && bp.gold > 0 && bp.xp > 0, JSON.stringify(bp));
   assert.ok(b.r.unknown.some(n => n.includes('equally likely')));
+  // with Trader's Charm a panel can flip one row: more panels finish, for more XP and gold
+  const ch = run({ ...p(big), unlocks: { barterCharms: { traders_charm: 1 } } }, ctx()).r.barterPanels;
+  assert.ok(ch.xp > bp.xp && ch.gold > bp.gold, JSON.stringify([bp, ch]));
   // below Barter 10 there are none
   const d = run(p(big), ctx({ goals: { barter: X(9) } }));
   assert.equal(d.r.barterPanels, undefined);
@@ -208,4 +211,25 @@ test('panel odds (equal chances, Steven): catalog by category, offers by pool ac
   // add 50 helmets: finish when the resource row sells 60 and the equipment row sells the helmets (¼ × ¼ for each pair)
   const w = B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 60, copper_bar: 60, copper_helmet: 50 } });
   near(w.pFinish, 2 * 0.25 * 0.25);
+});
+
+test("panel trades: buy rows buy what the plan wants; Trader's Charm flips one row a panel; Trader's Notes counted", async () => {
+  const B = await import('../src/core/sim/barter.js');
+  const of = { resource: [{ id: 'raw_shrimp', value: 3 }, { id: 'copper_bar', value: 5 }], equipment: [{ id: 'copper_helmet', value: 30 }, { id: 'linen_coif', value: 48 }] };
+  // Barter 20: 100 charges; 100 bars wanted: the resource row buys them when it rolls a buy row of bars (¼)
+  const a = B.panelTradeValue({ L: 20, offers: of, want: { copper_bar: 100 } });
+  near(a.pFinish, 0.25); near(a.bought.copper_bar, 25); near(a.gold, -25 * B.expectedPrice(5, 0.9, 1.5));
+  // with the Charm a sell row of bars is flipped to buy (its price rerolled on the buy side): ½
+  const b = B.panelTradeValue({ L: 20, offers: of, want: { copper_bar: 100 }, charm: true });
+  near(b.pFinish, 0.5); near(b.bought.copper_bar, 50);
+  // a buy row of spare shrimp flipped to sell
+  near(B.panelTradeValue({ L: 20, offers: of, spare: { raw_shrimp: 100 }, charm: true }).pFinish, 0.5);
+  // one flip a panel: 60 shrimp spare and 60 helmets wanted: finishes when both rows trade, each rolled right (¼ × ¼)
+  // or one of them flipped (2 × ¼ × ¼ for one flipped, the other rolled right); never both flipped
+  const c = B.panelTradeValue({ L: 20, offers: of, spare: { raw_shrimp: 60 }, want: { copper_helmet: 60 }, charm: true });
+  near(c.pFinish, 3 / 16);
+  assert.equal(B.panelSellValue({ L: 20, offers: of, spare: { raw_shrimp: 100 }, want: { copper_bar: 100 }, charm: true }).pFinish, 0.25);
+  // Notes widen the margins and add 10 × level of XP each
+  assert.equal(B.notesCount({ 'notes:trader_notes_rare': 1, 'notes:trader_notes_epic': 0, [B.CHARM_KEY]: 1 }), 1);
+  near(B.panelTradeValue({ L: 20, notes: 2, offers: of, spare: { raw_shrimp: 100 } }).xp, 0.25 * B.panelXp(20, 2));
 });
