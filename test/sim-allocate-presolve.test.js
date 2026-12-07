@@ -160,6 +160,48 @@ test('hinted start: a programme whose rates all moved a little is solved from th
   assert.ok(checked > 250 && hinted > 150, checked + ' checked, ' + hinted + ' hinted');
 });
 
+// The presolve's structure is kept on the warm basis and reused while the coefficients are the same (the warm path:
+// the needs and the stock move, the rates don't). Chains of warm calls, each against the oracle's cold answer: the
+// needs move (some cross 0, some come back), the stock moves, and now and then one coefficient does (a rate, a log
+// rate, a pool's or a row's entry, a column's), which must not be answered from the kept structure.
+test('kept structure: chains of warm calls with moving needs, stock and single coefficients give the parent solver\'s answers', () => {
+  const R = rng(4711), clone = o => JSON.parse(JSON.stringify(o));
+  let calls = 0, reused = 0, moved = 0;
+  for (let iter = 0; iter < 250; iter++) {
+    let I = instance(R), basis;
+    for (let step = 0; step < 12; step++) {
+      const J = { tracks: I.tracks, lr: I.lr, need: clone(I.need), aux: I.aux && clone(I.aux) };
+      for (const s in J.need.xp) J.need.xp[s] = R() < 0.1 ? -5 : Math.abs(J.need.xp[s]) * (0.7 + 0.5 * R()) + (R() < 0.1 ? 500 : 0);
+      for (const k in J.need.log) J.need.log[k] = R() < 0.1 ? 0 : (J.need.log[k] > 0 ? J.need.log[k] : 0.3) * (0.7 + 0.5 * R());
+      J.need.luck *= 0.9 + 0.2 * R();
+      if (J.aux && J.aux.stock) for (const p in J.aux.stock) J.aux.stock[p] = Math.round(J.aux.stock[p] * (0.5 + R()));
+      let structural = false;
+      if (R() < 0.25) {
+        structural = true;
+        const ids = Object.keys(J.tracks).filter(id => J.tracks[id].known), id = ids[Math.floor(R() * ids.length)], u = R();
+        const bump = (o, k) => { if (o && k !== undefined && typeof o[k] === 'number' && o[k]) { o[k] *= 1.03; return true; } return false; };
+        const pick = o => { const ks = Object.keys(o || {}); return ks[Math.floor(R() * ks.length)]; };
+        if (u < 0.3 && id) { J.tracks = clone(J.tracks); structural = bump(J.tracks[id].xp, pick(J.tracks[id].xp)) || bump(J.tracks[id], 'luckXp'); }
+        else if (u < 0.5 && id && J.lr[id]) { J.lr = clone(J.lr); structural = bump(J.lr[id], pick(J.lr[id])); }
+        else if (u < 0.7 && J.aux && J.aux.pools) { const p = pick(J.aux.pools); structural = bump(J.aux.pools[p], pick(J.aux.pools[p])); }
+        else if (u < 0.85 && J.aux && J.aux.cols) { const j = pick(J.aux.cols); structural = bump(J.aux.cols[j].log, pick(J.aux.cols[j].log)) || bump(J.aux.cols[j].uses, pick(J.aux.cols[j].uses)); }
+        else if (J.aux && J.aux.rows && J.aux.rows.q) structural = bump(J.aux.rows.q.cols, 'c1') || bump(J.aux.rows.q.tracks, pick(J.aux.rows.q.tracks));
+        else structural = false;
+      }
+      const want = oracle(J.tracks, J.need, undefined, J.lr, J.aux);
+      const cold0 = allocateStats.cold;
+      const got = allocate(J.tracks, J.need, basis, J.lr, J.aux);
+      same(got, want, 'iter ' + iter + ' step ' + step + (structural ? ' (a coefficient moved)' : ''));
+      calls++;
+      if (basis && got.basis === basis && allocateStats.cold === cold0) reused++;
+      if (structural) moved++;
+      if (got.basis) basis = got.basis;
+      I = J;
+    }
+  }
+  assert.ok(calls === 3000 && reused > 800 && moved > 300, calls + ' calls, ' + reused + ' on the kept basis, ' + moved + ' with a coefficient moved');
+});
+
 // Every programme of whole simulations, solved by both: the solver under test drives the run, the oracle answers the
 // same call (cold: it can't take the other's basis).
 function runBoth(name, m, p, ctx, maxSteps) {

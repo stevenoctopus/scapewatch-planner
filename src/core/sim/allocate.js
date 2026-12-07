@@ -132,6 +132,8 @@ class Basis {
     this.rc = new Float64Array(this.W);
     this.pivots = 0;
     this.hint = null; // keys of the columns basic at the last optimum (solveLP)
+    this.hintAt = -1; // this.pivots when `hint` was last written (the basis has not moved since: the hint stands)
+    this.struct = null; // the presolved programme's structure the tableau was built from (presolve), or null
   }
 }
 
@@ -197,10 +199,20 @@ export function allocate(tracks, need, warm, logRates, aux, opts) {
   const X = auxColumns(aux, ids, col, logCol, c);
   const a = X.cols.length, P = X.pools.length;
 
+  // The warm basis's presolve structure, when this call's tracks, keys and coefficients are exactly the ones it was
+  // read from (see presolve): what depends on the coefficients alone is then taken from it.
+  const usePre = !(opts && opts.noPresolve);
+  const kept = usePre && warm instanceof Basis && warm.struct && sameStruct(warm.struct, ids, n, a, c, raw, X, cand) ? warm.struct : null;
+
   // Each candidate's best rate (tracks and usable columns); drop the ones nobody supplies (infeasible if needed).
-  const reqs = [], best = [], from = [], infeasible = [];
+  let reqs = [], best = [], from = [];
+  const infeasible = [];
   let anyNeed = false;
-  for (let k = 0; k < c; k++) {
+  if (kept) {
+    best = kept.best; from = kept.from;
+    for (let q = 0; q < from.length; q++) { const r = cand[from[q]]; reqs.push(r); if (r.need > 0) anyNeed = true; }
+    for (const k of kept.unsupplied) if (cand[k].need > 0) infeasible.push(cand[k].name);
+  } else for (let k = 0; k < c; k++) {
     let mx = 0;
     for (let i = 0; i < n; i++) if (raw[i * c + k] > mx) mx = raw[i * c + k];
     for (let j = 0; j < a; j++) if (X.G[j * c + k] > mx) mx = X.G[j * c + k];
@@ -213,8 +225,8 @@ export function allocate(tracks, need, warm, logRates, aux, opts) {
   // Presolved first (exact: see presolve). When the presolved programme has no optimum (an unbounded dual: some
   // requirement can't be met) the full one is solved instead, so the answer (which requirements, which pools) is the
   // one it always was.
-  if (!(opts && opts.noPresolve)) {
-    const pre = presolve(lp);
+  if (usePre) {
+    const pre = presolve(lp, cand, kept);
     if (pre) {
       const r = solveLP(lp, warm, pre);
       if (r.finish !== null) return r;
@@ -240,13 +252,24 @@ export function allocate(tracks, need, warm, logRates, aux, opts) {
 //    PARALLEL_TOL relative on every entry: a rate divided by a constant and scaled back differs from the rate in its
 //    last bits, which is the round-off the rates carry anyway. The first row of a class (in the requirement order)
 //    gives the merged row its coefficients and its key.
-// Returns { L (n), cols: [{ k: index in reqs, obj, members: [keys] }], stock (P, adjusted) }, or null when there is
-// nothing to reduce.
+//
+// The reductions themselves (which rows are single-supplier, which are one class) depend only on the coefficients, not
+// on the needs or the stock; the bounds, the right-hand sides and the merged rows' needs depend on those too. So the
+// work is in two parts: the structure (presolveStruct: read from the rates alone, kept on the warm basis as
+// `struct` with the rates it was read from), and the needs' part, done on every call. A call whose tracks,
+// requirement keys and coefficients are exactly the kept structure's (sameStruct: every number compared, no
+// tolerance) reuses it, which is what a warm start is: the same rates, new needs. A reused structure is the one this
+// call would have built (same inputs, same arithmetic), so nothing in the answer can tell the two apart. allocate
+// makes the comparison (before it works out which requirements are supplied, which the structure also holds) and
+// passes the structure as `kept` when it fits.
+// Returns { st (the structure), hit (it was the warm basis's), L (n), obj (the merged rows' scaled needs, one per
+// st.rep), stock (P, adjusted) }, or null when there is nothing to reduce.
 const PARALLEL_TOL = 1e-13;
 const DUST = 1e-15; // of the largest track's hours: below what a solve resolves (solveLP)
-function presolve({ n, a, c, raw, X, reqs, best, from, mReq }) {
-  const L = new Float64Array(n), single = new Uint8Array(mReq), first = new Int32Array(mReq), last = new Int32Array(mReq), nnz = new Int32Array(mReq);
-  let anyL = false, removed = 0;
+function presolveStruct({ ids, n, a, c, raw, X, reqs, best, from, mReq }, cand) {
+  const single = new Uint8Array(mReq), first = new Int32Array(mReq), last = new Int32Array(mReq), nnz = new Int32Array(mReq);
+  const singleK = [], singleTrack = [];
+  let removed = 0;
   for (let k = 0; k < mReq; k++) {
     const col = from[k];
     let cnt = 0, f = -1, l = -1;
@@ -254,22 +277,10 @@ function presolve({ n, a, c, raw, X, reqs, best, from, mReq }) {
     let cols = 0;
     for (let j = 0; j < a; j++) if (X.G[j * c + col] > 0) { cols++; if (f < 0) f = n + j; l = n + j; }
     first[k] = f; last[k] = l; nnz[k] = cnt + cols;
-    if (cnt === 1 && !cols) {
-      single[k] = 1; removed++;
-      if (reqs[k].need > 0) { const b = reqs[k].need / raw[f * c + col]; if (b > L[f]) { L[f] = b; anyL = true; } }
-    }
-  }
-  // what the bound hours already give
-  const P = X.pools.length, stock = X.stock.slice();
-  const given = new Float64Array(mReq);
-  if (anyL) for (let i = 0; i < n; i++) {
-    const h = L[i];
-    if (!(h > 0)) continue;
-    for (let k = 0; k < mReq; k++) if (!single[k]) { const v = raw[i * c + from[k]]; if (v > 0) given[k] += h * v; }
-    for (let p = 0; p < P; p++) { const v = X.S[i * P + p]; if (v) stock[p] += h * v; }
+    if (cnt === 1 && !cols) { single[k] = 1; removed++; singleK.push(k); singleTrack.push(f); }
   }
   // the classes of rows with the same scaled coefficients
-  const cols = [], buckets = new Map();
+  const classes = [], buckets = new Map();
   const same = (k, r) => {
     const ck = from[k], cr = from[r], bk = best[k], br = best[r];
     for (let i = first[k]; i <= last[k]; i++) {
@@ -280,17 +291,84 @@ function presolve({ n, a, c, raw, X, reqs, best, from, mReq }) {
   };
   for (let k = 0; k < mReq; k++) {
     if (single[k]) continue;
-    const left = reqs[k].need - given[k], o = left > 0 ? left / best[k] : 0;
     const sig = first[k] * 1048576 + last[k] * 1024 + (nnz[k] & 1023);
     let list = buckets.get(sig), hit = null;
     if (!list) buckets.set(sig, list = []);
-    for (const e of list) if (same(k, e.k)) { hit = e; break; }
-    if (hit) { removed++; hit.members.push(reqs[k].key); if (o > hit.obj) hit.obj = o; }
-    else { const e = { k, obj: o, members: [reqs[k].key] }; list.push(e); cols.push(e); }
+    for (const e of list) if (same(k, e[0])) { hit = e; break; }
+    if (hit) { removed++; hit.push(k); }
+    else { const e = [k]; list.push(e); classes.push(e); }
   }
   if (!removed) return null;
-  allocateStats.presolved += removed;
-  return { L, cols, stock };
+  const P = X.pools.length;
+  return {
+    // what it was read from (sameStruct). raw is allocate's scratch, so a copy; X's arrays are made per call (or are
+    // NO_AUX's, never written), so they are kept as they are.
+    n, a, c, P, mReq, ids: ids.slice(), keys: cand.map(r => r.key), raw: raw.slice(0, n * c), X,
+    // allocate's supplied requirements (their candidate columns and best rates; its own arrays, made per call) and
+    // the candidates nobody supplies
+    from, best, unsupplied: cand.map((r, k) => k).filter(k => !from.includes(k)),
+    // the reductions
+    removed, single, singleK: Int32Array.from(singleK), singleTrack: Int32Array.from(singleTrack),
+    rep: Int32Array.from(classes, e => e[0]), classes: classes.map(e => Int32Array.from(e)),
+    members: classes.map(e => e.map(k => reqs[k].key)),
+    full: null, // the full programme's scaled rows (fullSystem), built at the first canonical read
+  };
+}
+// Whether the structure `st` was read from exactly this call's programme: the same live tracks, candidate
+// requirements, rates and production columns, pools and rows, every coefficient bit for bit (the needs and the stock
+// are not part of it).
+function sameStruct(st, ids, n, a, c, raw, X, cand) {
+  const P = X.pools.length;
+  if (st.n !== n || st.a !== a || st.c !== c || st.P !== P) return false;
+  for (let i = 0; i < n; i++) if (st.ids[i] !== ids[i]) return false;
+  for (let k = 0; k < c; k++) if (st.keys[k] !== cand[k].key) return false;
+  const r0 = st.raw;
+  for (let q = 0, e = n * c; q < e; q++) if (r0[q] !== raw[q]) return false;
+  const Y = st.X;
+  if (Y === X) return true;
+  for (let j = 0; j < a; j++) if (Y.cols[j] !== X.cols[j]) return false;
+  for (let p = 0; p < P; p++) if (Y.pools[p] !== X.pools[p] || Y.bestS[p] !== X.bestS[p]) return false;
+  for (let q = 0, e = a * c; q < e; q++) if (Y.G[q] !== X.G[q]) return false;
+  for (let q = 0, e = a * P; q < e; q++) if (Y.U[q] !== X.U[q]) return false;
+  for (let q = 0, e = n * P; q < e; q++) if (Y.S[q] !== X.S[q]) return false;
+  return true;
+}
+function presolve(lp, cand, kept) {
+  const hit = !!kept;
+  const st = kept || presolveStruct(lp, cand);
+  if (!st) return null;
+  const { n, c, raw, X, reqs, best, from, mReq } = lp;
+  const L = new Float64Array(n), { single, singleK, singleTrack, classes } = st;
+  let anyL = false;
+  for (let q = 0; q < singleK.length; q++) {
+    const k = singleK[q], f = singleTrack[q];
+    if (reqs[k].need > 0) { const b = reqs[k].need / raw[f * c + from[k]]; if (b > L[f]) { L[f] = b; anyL = true; } }
+  }
+  // what the bound hours already give
+  const P = X.pools.length, stock = X.stock.slice();
+  let given = null;
+  if (anyL) {
+    given = new Float64Array(mReq);
+    for (let i = 0; i < n; i++) {
+      const h = L[i];
+      if (!(h > 0)) continue;
+      for (let k = 0; k < mReq; k++) if (!single[k]) { const v = raw[i * c + from[k]]; if (v > 0) given[k] += h * v; }
+      for (let p = 0; p < P; p++) { const v = X.S[i * P + p]; if (v) stock[p] += h * v; }
+    }
+  }
+  // a merged row's scaled need: the largest of its members'
+  const obj = new Float64Array(classes.length);
+  for (let q = 0; q < classes.length; q++) {
+    const cl = classes[q];
+    let o = 0;
+    for (let w = 0; w < cl.length; w++) {
+      const k = cl[w], left = given ? reqs[k].need - given[k] : reqs[k].need, v = left > 0 ? left / best[k] : 0;
+      if (w === 0 || v > o) o = v;
+    }
+    obj[q] = o;
+  }
+  allocateStats.presolved += st.removed;
+  return { st, hit, L, obj, stock };
 }
 
 // The programme `lp` (allocate's rates, requirements and production columns), presolved by `pre` or in full (pre
@@ -301,8 +379,9 @@ function solveLP(lp, warm, pre) {
   // the requirement columns of this solve: the presolved classes, or every supplied requirement
   let reqs, best, src, objReq, members = null;
   if (pre) {
-    reqs = pre.cols.map(e => lp.reqs[e.k]); best = pre.cols.map(e => lp.best[e.k]); src = pre.cols.map(e => from[e.k]); objReq = pre.cols.map(e => e.obj);
-    members = pre.cols.map(e => e.members);
+    const rep = pre.st.rep, q = rep.length;
+    reqs = new Array(q); best = new Array(q); src = new Array(q); objReq = pre.obj; members = pre.st.members;
+    for (let w = 0; w < q; w++) { const k = rep[w]; reqs[w] = lp.reqs[k]; best[w] = lp.best[k]; src[w] = from[k]; }
   } else {
     reqs = lp.reqs.slice(); best = lp.best.slice(); src = from; objReq = reqs.map((r, k) => (r.need > 0 ? r.need / best[k] : 0));
   }
@@ -319,26 +398,34 @@ function solveLP(lp, warm, pre) {
   // Scaled dual rows: y_k = z_k / best[k], so every track entry is in [0, 1] and the objective is in hours. Rows are
   // the tracks, then the aux columns (right-hand side 0: their primal cost is 0); pool entries are a track's supply
   // and minus a column's use.
-  if (scratchA.length < N * m) scratchA = new Float64Array(2 * N * m);
-  const A = scratchA;
-  for (let i = 0; i < n; i++) {
-    for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + src[k]] / best[k];
-    for (let p = 0; p < P; p++) A[i * m + mReq + p] = X.S[i * P + p] / best[mReq + p];
-  }
-  for (let j = 0; j < a; j++) {
-    const r = (n + j) * m;
-    for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + src[k]] / best[k];
-    for (let p = 0; p < P; p++) A[r + mReq + p] = X.U[j * P + p] / best[mReq + p];
-  }
-
-  // Reuse the warm basis when it was built from the same ids, keys and scaled rates.
+  // When the presolve reused the warm basis's own structure (pre.hit: this call's tracks, keys and coefficients are
+  // bit for bit the ones its tableau was built from), the rows are the basis's S.A already: they are not built or
+  // compared again.
   let S = warm instanceof Basis ? warm : null;
-  let hot = !!S && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
-  if (hot) {
-    for (let i = 0; i < n && hot; i++) if (S.ids[i] !== ids[i]) hot = false;
-    for (let j = 0; j < a && hot; j++) if (S.ids[n + j] !== AUX + X.cols[j]) hot = false;
-    for (let k = 0; k < m && hot; k++) if (S.keys[k] !== reqs[k].key) hot = false;
-    for (let q = 0; q < N * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
+  const kept = !!pre && pre.hit && S.struct === pre.st && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
+  let hot = kept;
+  let A = null;
+  if (!kept) {
+    if (scratchA.length < N * m) scratchA = new Float64Array(2 * N * m);
+    A = scratchA;
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + src[k]] / best[k];
+      for (let p = 0; p < P; p++) A[i * m + mReq + p] = X.S[i * P + p] / best[mReq + p];
+    }
+    for (let j = 0; j < a; j++) {
+      const r = (n + j) * m;
+      for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + src[k]] / best[k];
+      for (let p = 0; p < P; p++) A[r + mReq + p] = X.U[j * P + p] / best[mReq + p];
+    }
+
+    // Reuse the warm basis when it was built from the same ids, keys and scaled rates.
+    hot = !!S && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
+    if (hot) {
+      for (let i = 0; i < n && hot; i++) if (S.ids[i] !== ids[i]) hot = false;
+      for (let j = 0; j < a && hot; j++) if (S.ids[n + j] !== AUX + X.cols[j]) hot = false;
+      for (let k = 0; k < m && hot; k++) if (S.keys[k] !== reqs[k].key) hot = false;
+      for (let q = 0; q < N * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
+    }
   }
   allocateStats.solves++;
   // The columns that were basic at the warm basis's optimum, by key, when that basis can't be reused as it is (a
@@ -370,7 +457,10 @@ function solveLP(lp, warm, pre) {
       S.rhs[i] = i < n ? 1 : 0;
     }
     S.pivots = 0;
+    S.hintAt = -1;
   }
+  // the structure the tableau's rows were built from (here, or the same rows on an earlier call)
+  S.struct = pre ? pre.st : null;
   const T = S.T, rhs = S.rhs, basic = S.basic, rc = S.rc;
 
   // Reduced costs for this objective: rc_j = c_j − Σ_i c_basic(i) · T[i][j]; c is 0 on slacks and pools.
@@ -443,7 +533,7 @@ function solveLP(lp, warm, pre) {
     // canonical read is then made on the full programme (every requirement row, the stock as given), where it depends
     // only on the vertex's support and tight rows: the same bits as the solve without the presolve.
     for (let i = 0; i < n; i++) h0[i] += L[i];
-    const F = fullSystem(lp);
+    const F = fullSystem(lp, pre.st);
     x = canonical(h0, F.A, F.obj, N, F.m);
   }
   // Hours below the solve's own round-off are none (Task S1): when the canonical read falls back to the basis
@@ -459,33 +549,40 @@ function solveLP(lp, warm, pre) {
   for (let i = 0; i < n; i++) shares[ids[i]] = x[i] / finish;
   for (let j = 0; j < a; j++) production[X.cols[j]] = x[n + j] / finish;
   // the optimum's basic columns by key (every key of a merged class), for the next solve's hint
-  const hs = S.hint || (S.hint = new Set());
-  hs.clear();
-  for (let i = 0; i < N; i++) {
-    const b = basic[i];
-    if (b >= m) continue;
-    if (b < mReq && members) for (const key of members[b]) hs.add(key); else hs.add(reqs[b].key);
+  // (written when the basis has moved since it was last written: an unmoved basis has the same basic columns)
+  if (S.hintAt !== S.pivots) {
+    const hs = S.hint || (S.hint = new Set());
+    hs.clear();
+    for (let i = 0; i < N; i++) {
+      const b = basic[i];
+      if (b >= m) continue;
+      if (b < mReq && members) for (const key of members[b]) hs.add(key); else hs.add(reqs[b].key);
+    }
+    S.hintAt = S.pivots;
   }
   return { shares, finish, production, basis: S };
 }
 
 // The full programme's scaled rows and objective (as solveLP builds them without a presolve), for the canonical read
-// of a presolved solve.
-let scratchF = new Float64Array(0);
-function fullSystem({ n, a, c, raw, X, reqs, best, from }) {
+// of a presolved solve. The rows depend on the coefficients only, so they are kept with the presolve's structure
+// `st` (built once per structure); the objective (the needs, the stock) is this call's.
+function fullSystem({ n, a, c, raw, X, reqs, best, from }, st) {
   const P = X.pools.length, mReq = reqs.length, m = mReq + P, N = n + a;
-  if (scratchF.length < N * m) scratchF = new Float64Array(2 * N * m);
-  const A = scratchF, obj = new Float64Array(m);
+  const obj = new Float64Array(m);
   for (let k = 0; k < mReq; k++) obj[k] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
   for (let p = 0; p < P; p++) { const need = -X.stock[p]; obj[mReq + p] = need ? need / X.bestS[p] : 0; }
-  for (let i = 0; i < n; i++) {
-    for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + from[k]] / best[k];
-    for (let p = 0; p < P; p++) A[i * m + mReq + p] = X.S[i * P + p] / X.bestS[p];
-  }
-  for (let j = 0; j < a; j++) {
-    const r = (n + j) * m;
-    for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + from[k]] / best[k];
-    for (let p = 0; p < P; p++) A[r + mReq + p] = X.U[j * P + p] / X.bestS[p];
+  let A = st.full;
+  if (!A) {
+    A = st.full = new Float64Array(N * m);
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + from[k]] / best[k];
+      for (let p = 0; p < P; p++) A[i * m + mReq + p] = X.S[i * P + p] / X.bestS[p];
+    }
+    for (let j = 0; j < a; j++) {
+      const r = (n + j) * m;
+      for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + from[k]] / best[k];
+      for (let p = 0; p < P; p++) A[r + mReq + p] = X.U[j * P + p] / X.bestS[p];
+    }
   }
   return { A, obj, m };
 }
