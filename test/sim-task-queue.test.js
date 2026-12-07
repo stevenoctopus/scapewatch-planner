@@ -173,3 +173,38 @@ test('constants match the rules module names', () => {
   assert.equal(QUEUE.QUEUE_OPTIONS_PER_SLOT, 3);
   assert.equal(QUEUE.FOURTH_OPTION_CHANCE, 0.2);
 });
+
+// --- the LP hook (allocate.js aux) ---
+import { allocate } from '../src/core/sim/allocate.js';
+import { allocateQueued } from '../src/core/sim/taskQueue.js';
+
+const trk = xp => ({ known: true, hours: 1, xp, luckXp: 0, gold: 0, drops: [] });
+
+test('allocateQueued: the split runs the rare task only as often as the queue offers it (filler track)', () => {
+  const tracks = { A: trk({ x: 100 }), B: trk({ y: 1 }) };
+  const spec = {
+    typeOf: { A: 'a', B: 'b' }, rowsPerHour: { A: 10, B: 10 }, p: { a: 0.1, b: 0.9 }, q: {}, combat: new Set(),
+    policies: rowPolicies({ maxS: 12, maxC: 0, slayLane: false }), creditStock: 0, thanksPerHour: 0,
+  };
+  const free = allocate(tracks, { xp: { x: 1000 } });
+  close(free.finish, 10);
+  const r = allocateQueued(allocate, tracks, { xp: { x: 1000 } }, undefined, undefined, undefined, undefined, spec);
+  assert.ok(r.taskQueue.converged);
+  const th = bestMix({ a: 1 }, { a: 0.1 }, { b: 0 }, spec.policies, { budget: 1 }).theta;
+  close(r.finish, 10 / th, 1e-6);
+  close(r.taskQueue.rerollCreditsPerHour, r.taskQueue.rowsPerHour * 1, 1e-6); // every credit earned is spent
+});
+
+test('allocateQueued: credits held let the split reroll harder; spill when no track runs the other draws', () => {
+  const tracks = { A: trk({ x: 100 }) };
+  const base = { typeOf: { A: 'a' }, rowsPerHour: { A: 10 }, p: { a: 0.1, b: 0.9 }, q: {}, combat: new Set(), policies: rowPolicies({ maxS: 12, maxC: 0, slayLane: false }), thanksPerHour: 0 };
+  const r0 = allocateQueued(allocate, tracks, { xp: { x: 1000 } }, undefined, undefined, undefined, undefined, { ...base, creditStock: 0 });
+  // spill rows take no time (SPILL_NOTE): 10 h on A, and the spill is what the queue forces
+  close(r0.finish, 10, 1e-9);
+  // spill rows earn no credit (conservative), so the budget per row is θ itself: θ = bestMix(budget θ)
+  const rows = r0.taskQueue.rowsPerHour, th = (10 / r0.finish) * 10 / rows;
+  close(bestMix({ a: 1 }, { a: 0.1 }, {}, base.policies, { budget: th }).theta, th, 1e-6);
+  assert.ok(th < bestMix({ a: 1 }, { a: 0.1 }, {}, base.policies, { budget: 1 }).theta);
+  const r1 = allocateQueued(allocate, tracks, { xp: { x: 1000 } }, undefined, undefined, undefined, undefined, { ...base, creditStock: 1e6 });
+  assert.ok(r1.taskQueue.spill.skill < r0.taskQueue.spill.skill);
+});

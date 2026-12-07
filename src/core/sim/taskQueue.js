@@ -375,3 +375,116 @@ export function reachable(shares, state) {
   const mix = bestMix(x, pm, qm, policies, { budget });
   return { theta: mix.theta, spill: 1 - mix.theta, rowsPerHour: rows, rerollCreditsPerHour: mix.creditsPerRow * rows, creditsEarnedPerHour: earned, w: mix.w, unknown, never: mix.never };
 }
+
+// --- The simulator's LP with the queue (allocate.js aux) ---
+//
+// queueSpec = { typeOf: { trackId: typeId } (the one draw type a track runs; a track not listed takes no rows: dungeons,
+//   the Fortress, trips), rowsPerHour: { trackId: tasks completed per hour on it full time }, p, q (the draws),
+//   combat: Set of combat track ids, policies, creditStock (reroll credits held), thanksPerHour (credits per hour of
+//   play from Thank You claims) }.
+// The rows added to allocate's LP (h_i hours on track i, ρ_i its rows per hour, W_π rows played with policy π):
+//   rows:     Σ_i ρ_i h_i + spillS + spillC − Σ_π W_π = 0          (every row is played with some policy)
+//   credits:  Σ_i (c_i ρ_i + thanks) h_i − Σ_π cost_π W_π ≥ −stock    (c_i = 1 on a skilling track, 0 on combat)
+//   cut S:    Σ_π f_π(S) W_π − Σ_{i: type(i) ∈ S} ρ_i h_i − [spill elements in S] ≥ 0
+// with two spill elements: rows that end on a skilling (spillS) or combat (spillC) type no track runs, because nothing
+// else was offered. They take no hours and earn no credits (SPILL_NOTE), and only the cuts bound them from below.
+// The cuts are added by exact separation (mostViolated) until none is violated by more than tol: the LP's split is then
+// one the queue can play (for the draw model, with fixed reroll counts per row).
+export const SPILL_NOTE = 'unmodelled: rows where the queue offered only tasks no track runs (spill) take no time in the split';
+const UNT_S = '~untracked:skill', UNT_C = '~untracked:combat';
+
+/** The draw types the tracks don't run, as two spill elements: { p, q } with their masses added. */
+function withSpill(spec) {
+  const run = new Set(Object.values(spec.typeOf));
+  const p = {}, q = {};
+  let uS = spec.deadSkill || 0, uC = 0;
+  for (const [k, v] of Object.entries(spec.p)) if (run.has(k)) p[k] = v; else uS += v;
+  for (const [k, v] of Object.entries(spec.q)) if (run.has(k)) q[k] = v; else uC += v;
+  if (uS > 0) p[UNT_S] = Math.min(1, uS);
+  if (uC > 0) q[UNT_C] = Math.min(1, uC);
+  return { p, q };
+}
+
+/**
+ * The aux parts for a set of cuts: { cols, pools, stock, rows } to merge into allocate's aux.
+ */
+export function queueAux(tracks, spec, cuts) {
+  const cols = {}, rows = {}, pools = { 'q:credits': {} };
+  const ids = Object.keys(tracks).filter(id => tracks[id] && tracks[id].known);
+  const rowT = {};
+  for (const id of ids) {
+    const rho = spec.typeOf[id] ? spec.rowsPerHour[id] || 0 : 0;
+    if (rho > 0) rowT[id] = rho;
+    const earn = (rho > 0 && !spec.combat.has(id) ? QUEUE.CREDIT_PER_SKILL_TASK * rho : 0) + (spec.thanksPerHour || 0);
+    if (earn) pools['q:credits'][id] = earn;
+  }
+  const rowCols = {};
+  for (const pl of spec.policies) {
+    cols['q:pol:' + pl.id] = pl.cost > 0 ? { uses: { 'q:credits': pl.cost } } : {};
+    rowCols['q:pol:' + pl.id] = -1;
+  }
+  // a spill element only when some draw lands on a type no track runs
+  if (spec.untracked && spec.untracked.skill > 0) { cols['q:spillS'] = {}; rowCols['q:spillS'] = 1; }
+  if (spec.untracked && spec.untracked.combat > 0) { cols['q:spillC'] = {}; rowCols['q:spillC'] = 1; }
+  rows['q:rows'] = { tracks: { ...rowT }, cols: rowCols, eq: true };
+  cuts.forEach((ct, k) => {
+    const set = new Set(ct.S), tr = {}, cc = {};
+    for (const [id, rho] of Object.entries(rowT)) if (set.has(spec.typeOf[id])) tr[id] = -rho;
+    for (const pl of spec.policies) { const f = coverage(pl, ct.PS, ct.QS); if (f > 0) cc['q:pol:' + pl.id] = f; }
+    if (set.has(UNT_S)) cc['q:spillS'] = -1;
+    if (set.has(UNT_C)) cc['q:spillC'] = -1;
+    rows['q:cut' + k] = { tracks: tr, cols: cc };
+  });
+  return { cols, pools, stock: { 'q:credits': Math.max(0, spec.creditStock || 0) }, rows, rowT };
+}
+
+/** Merge two allocate aux objects (cols, pools, stock, rows). */
+export function mergeAux(a, b) {
+  if (!a) return b;
+  return { ...a, cols: { ...(a.cols || {}), ...(b.cols || {}) }, pools: { ...(a.pools || {}), ...(b.pools || {}) }, stock: { ...(a.stock || {}), ...(b.stock || {}) }, rows: { ...(a.rows || {}), ...(b.rows || {}) } };
+}
+
+/**
+ * allocate with the queue: the cutting-plane loop. alloc = allocate (passed in so this file has no LP dependency).
+ * Returns allocate's result plus result.taskQueue = { cuts, rowsPerHour, spill: { skill, combat } (rows per hour of
+ * the split), rerollCreditsPerHour, w: { policyId: share of rows }, gap, converged, unknown }.
+ */
+export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
+  const { p, q } = withSpill(spec);
+  spec = { ...spec, untracked: { skill: p[UNT_S] || 0, combat: q[UNT_C] || 0 } };
+  const cuts = [];
+  let res = null, info = null;
+  for (let k = 0; k <= maxCuts; k++) {
+    const qa = queueAux(tracks, spec, cuts);
+    res = alloc(tracks, need, undefined, logRates, mergeAux(aux, qa), opts);
+    if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
+    const prod = res.production || {};
+    let rows = 0;
+    const x = {};
+    for (const [id, rho] of Object.entries(qa.rowT)) {
+      const s = res.shares[id] || 0;
+      if (!(s > 0)) continue;
+      const t = spec.typeOf[id];
+      x[t] = (x[t] || 0) + s * rho; rows += s * rho;
+    }
+    const sS = prod['q:spillS'] || 0, sC = prod['q:spillC'] || 0;
+    if (sS > 0) x[UNT_S] = sS;
+    if (sC > 0) x[UNT_C] = sC;
+    rows += sS + sC;
+    let wsum = 0;
+    const w = {};
+    for (const pl of spec.policies) { const v = prod['q:pol:' + pl.id] || 0; if (v > 0) { w[pl.id] = v; wsum += v; } }
+    info = { cuts: cuts.length, rowsPerHour: rows, spill: { skill: sS, combat: sC }, rerollCreditsPerHour: spec.policies.reduce((s, pl) => s + (w[pl.id] || 0) * pl.cost, 0), w: {}, gap: 0, converged: false, unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE] };
+    if (!(rows > 0)) { info.converged = true; break; }
+    for (const id in w) info.w[id] = w[id] / wsum;
+    const xs = {};
+    for (const t in x) xs[t] = x[t] / rows;
+    const mv = mostViolated(xs, info.w, p, q, spec.policies);
+    info.gap = mv.gap;
+    if (!(mv.gap > tol)) { info.converged = true; break; }
+    if (mv.gap === Infinity) throw new Error('allocateQueued: a track runs a type the queue never offers: ' + mv.S.join(', '));
+    cuts.push(mv);
+  }
+  res.taskQueue = info;
+  return res;
+}
