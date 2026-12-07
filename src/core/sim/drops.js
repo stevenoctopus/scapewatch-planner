@@ -48,6 +48,7 @@ import { raidRareChance } from '../raids.js';
 import { BUCKETS } from '../endState.js';
 import { chestLog, chestKeys, chestYield, chestCompletionXP, chestRolls, chestUnlockOneIn, TIERS } from './scrolls.js';
 import { taskLog, almanacOneIn, TELESCOPE_ONE_IN_DROP_CHANCE, TELESCOPE_SHINY_ONE_IN } from './taskDrops.js';
+import { firstsLog, firstOf, CREATE_TOTAL, GOD_LUCKY_NOTE, SOURCE_NOTE } from './firsts.js';
 
 /** Hard XP cap per skill (docs/mechanics.md). */
 export const XP_CAP = 500e6;
@@ -60,7 +61,7 @@ export const UNPRICED = Object.freeze({
   fortress: 'fortress log: open the Fortress lobby once (the run model needs your walking speed and bag)',
   chaos: 'chaos dungeon drops: record the odds from a Chaos run',
   quests: 'quests and quest unlocks: record quest times (not in the game data)',
-  firsts: 'first gather/process/create entries: model one action of every activity',
+  firsts: 'first create entries (gear, potions, soups, Chaos/God materials made in a modal) and the first gold, Jar of Sweat and Jar of Dirt: model crafting and those drops',
 });
 const UNPRICED_SET = new Set(Object.values(UNPRICED));
 /** Informational: what the chest model leaves out (scrolls.js). */
@@ -92,9 +93,23 @@ export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsW
 export function unpricedLogSections(m, st, fortressPriced = false) {
   const out = [];
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
-    for (const k of ['fortress', 'chaos', 'quests', 'firsts']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
+    for (const k of ['fortress', 'chaos', 'quests']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
+    if (firstsUnpricedOpen(m, st)) out.push(UNPRICED.firsts);
   }
   return out;
+}
+
+/**
+ * Whether the first-action entries the model doesn't price (firsts.js: the Creating section, the soups and Chaos/God
+ * processed items, the first gold and jars) still hold one you lack: an unpriced one of the game data missing, or
+ * fewer Creating entries owned than the section has (CREATE_TOTAL; its entries are built from the client's recipes,
+ * which the model doesn't hold, so they are counted).
+ */
+export function firstsUnpricedOpen(m, st) {
+  if (firstsLogOf(m).unpriced.some(e => !ownedEntry(st, e))) return true;
+  let made = 0;
+  for (const k in st.own) if (k.startsWith('log:skilling_create:') && st.own[k] >= 0.5) made++;
+  return made < CREATE_TOTAL;
 }
 
 /**
@@ -133,6 +148,9 @@ export function pricedLogKeys(m, st, fortressPriced = false) {
   for (const e of [...T.almanacs.flatMap(a => a.entries), ...T.relics.flatMap(r => r.stages), ...T.telescopes.flatMap(t => [t.normal, t.shiny])]) if (e && !ownedEntry(st, e)) keys.add(e.keys[0]);
   const L = chestLogOf(m);
   for (const e of [...L.unlocks.flat(), ...L.families.extender, ...L.families.reducer, ...L.d[1], ...L.d[2], ...L.chests, ...L.scrolls, L.notes]) if (e && !ownedEntry(st, e)) keys.add(e.keys[0]);
+  const F = firstsLogOf(m);
+  for (const s in F.acts) for (const e of Object.values(F.acts[s])) if (!ownedEntry(st, e)) keys.add(e.keys[0]);
+  for (const e of F.god) if (!ownedEntry(st, e)) keys.add(e.keys[0]);
   if (fortressPriced) {
     const f = fortressLog(m);
     for (const e of [...f.bands.flat(), ...f.banners, ...f.ledgers]) if (!ownedEntry(st, e)) keys.add(e.keys[0]);
@@ -217,6 +235,10 @@ export function parallelFamilies(m, skills) {
     if (tel.shiny) ms.push({ key: tel.shiny.keys[0], p: 1 / (TELESCOPE_ONE_IN_DROP_CHANCE * TELESCOPE_SHINY_ONE_IN), keys: tel.shiny.keys });
     if (ms.length) out.push({ id: 'scope:t' + tel.tier, members: ms });
   }
+  // 'god:<skill>:<source>': a source activity's Chaos and God raws, per successful action of it (firsts.js)
+  const godBy = new Map();
+  for (const g of firstsLogOf(m).god) { const k = g.skill + ':' + g.source; if (!godBy.has(k)) godBy.set(k, []); godBy.get(k).push({ key: g.keys[0], p: 1 / g.oneIn, keys: g.keys }); }
+  for (const [k, ms] of godBy) out.push({ id: 'god:' + k, members: ms });
   const L = chestLogOf(m);
   for (const t of TIERS) {
     const ms = [];
@@ -254,6 +276,8 @@ export function poissonMedian(j) {
 
 /** The own key of a log item: '<bucket>:<id>' for an unlock (endState.BUCKETS), else 'log:<source>:<id>'. */
 const keyOf = (m, id, source) => { const it = m.items && m.items[id], b = it && BUCKETS[it.unlockType]; return b ? b + ':' + id : 'log:' + source + ':' + id; };
+/** The first-action log entries (firsts.firstsLog) with this module's own keys. */
+export const firstsLogOf = m => firstsLog(m, keyOf);
 /** The chest and scroll log entries (scrolls.chestLog) with this module's own keys. */
 export const chestLogOf = m => chestLog(m, keyOf);
 /** The almanac, task automater and telescope log entries (taskDrops.taskLog) with this module's own keys. */
@@ -378,10 +402,18 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
   if (total > 0) for (const e of keys.any) add(e.key, total / e.div);
 
   const encs = m.combat && m.combat.encById;
+  const F = firstsLogOf(m);
   for (const id in shares) {
     const s = shares[id], t = tracks[id];
     if (!(s > 0) || !t || !t.known) continue;
     const src = t.src;
+    // first-action entries (firsts.js): the first successful action of the track's activity (real input only: a Scrap
+    // action makes nothing), and the Chaos and God raws its successful actions roll
+    if (src && src.kind === 'skill' && !src.scrap && src.activityId) {
+      const e = firstOf(F, src.skill, src.activityId);
+      if (e && !ownedEntry(st, e) && src.successActionsPerHour > 0) { add(e.keys[0], s * src.successActionsPerHour); note(SOURCE_NOTE); }
+      for (const g of F.god) if (g.source === src.activityId && g.skill === src.skill && !ownedEntry(st, g)) { add(g.keys[0], s * src.successPerHour / g.oneIn); note(GOD_LUCKY_NOTE); }
+    }
     // fortify with no run behind it (ctx.measured.fortify, a test-only override): the Fortress log stays unpriced
     if (id === 'fortify' && !(src && src.kind === 'fortress')) note(UNPRICED.fortress);
     if (!src) continue;

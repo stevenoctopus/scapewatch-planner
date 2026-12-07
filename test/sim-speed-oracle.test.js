@@ -7,6 +7,8 @@ import { createSkillingModel } from '../src/core/skilling.js';
 import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
 import { trackRates, fightTracks } from '../src/core/sim/rates.js';
 import { simulate } from '../src/core/sim/simulate.js';
+import { UNPRICED } from '../src/core/sim/drops.js';
+const PARENT_FIRSTS = 'first gather/process/create entries: model one action of every activity';
 import { realisticAccount } from './realistic-account.js';
 import { fightGrid, skillGrid, walkAccount, walk, ratesHash, WALK_STEPS, runCases, digest, digestDiff } from './speed-oracle-lib.js';
 
@@ -45,6 +47,9 @@ for (const [name, mk] of Object.entries(runCases(M, realisticAccount))) {
     // medianRule: the parent priced a chance entry at its median (Ruling AR prices it at its mean since Task AR)
     const r = simulate(...mk(), { replanAlways: true, medianRule: true });
     t.diagnostic(`${(performance.now() - t0).toFixed(0)} ms, ${r.steps} steps, last event at ${want.lastT} h`);
-    assert.deepStrictEqual(digestDiff(digest(r), want), []);
+    // Task FA narrowed the unpriced first-action section to what it still leaves out, so its note's text changed
+    const d = digest(r);
+    d.blocking = d.blocking.map(x => (x === UNPRICED.firsts ? PARENT_FIRSTS : x)).sort();
+    assert.deepStrictEqual(digestDiff(d, want), []);
   });
 }

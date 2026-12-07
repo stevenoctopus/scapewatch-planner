@@ -129,9 +129,24 @@ export function walk(M, A, steps, visit) {
 /** The rates of one state, hashed by part: every track of trackRates (in its order) and the fight track of every monster. */
 export function ratesHash(M, A, st, opts) {
   const ctx = { ...A.ctx, unknownGold: undefined };
-  const tr = M.trackRates(st, A.p, A.m, ctx, opts);
+  const tr = parentShape(M.trackRates(st, A.p, A.m, ctx, opts));
   const ft = M.fightTracks(st, A.p, A.m, ctx, A.encounters.map(e => e.taskId), opts);
   return hash([Object.keys(tr), tr, ft, ctx.unknownGold]);
+}
+// The tracks as the parent commit shaped them: Task FA (first-action log entries) added src.successActionsPerHour to
+// every skilling track (the parent had it on Discover's only) and alternate activity tracks (src.alt; the stand-in's
+// items have no first-action entries, so it has none). Every other field is compared as it was.
+function parentShape(tr) {
+  const out = {};
+  for (const [id, t] of Object.entries(tr)) {
+    if (t.src && t.src.alt) continue;
+    if (t.src && t.src.kind === 'skill' && t.src.skill !== 'discover' && 'successActionsPerHour' in t.src) {
+      const { successActionsPerHour, ...src } = t.src;
+      void successActionsPerHour;
+      out[id] = { ...t, src };
+    } else out[id] = t;
+  }
+  return out;
 }
 export const WALK_STEPS = 400;
 export function ratesWalk(M) {

@@ -46,8 +46,9 @@
 //  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, a lucky action counted twice), taskLuckXp,
 //    tasksPerHour (tasks completed per hour, normal and lucky mixed: 3600 / ((1−c) τ_n + c τ_l); null with no default
 //    task size) }
-//    plus, for Bard, scrollsPerHour [Treasure Scrolls of tier 0..10 per hour] and, for Discover, successActionsPerHour
-//    (a lucky action counted once) and stepsPerHour (scroll steps completed per hour; scrolls.js); and the material
+//    plus successActionsPerHour (a lucky action counted once; the first-action log entries, firsts.js), alt: true on an
+//    alternate activity's track (Task FA), for Bard, scrollsPerHour [Treasure Scrolls of tier 0..10 per hour] and, for
+//    Discover, stepsPerHour (scroll steps completed per hour; scrolls.js); and the material
 //    flow (Task 7i, PROCESS_PAIRS): uses { pool: units per hour } on a real-input processing tier, makes { pool: units
 //    per hour } on it and on a paired gathering tier, scrap: true on a Scrap variant; activityId: the tier's activity
 //    (the recipe note; the nodes it works at, simulate.js's scroll trips)
@@ -66,6 +67,8 @@ import { STYLE_MAP, COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
 import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
 import { TIERS, scrollChance, scrollStepChance } from './scrolls.js';
+import { firstsLogOf, ownedEntry } from './drops.js';
+import { firstOf } from './firsts.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -164,6 +167,11 @@ export function poolOfItems(ctx) {
 
 /** The track id of skill s at activity tier t (Ruling AC): 'skill:<s>:t<t>'. */
 export const skillTrackId = (s, t) => 'skill:' + s + ':t' + t;
+/**
+ * The track id of an alternate activity of skill s's tier t (Task FA, firsts.js): 'skill:<s>:t<t>:act:<activityId>', a
+ * tier's other activity whose first-action log entry you lack.
+ */
+export const altTrackId = (s, t, activityId) => skillTrackId(s, t) + ':act:' + activityId;
 /** Whether track `id` is a skilling track of skill s: a tier track, or the 'skill:<s>' a skill with no tier track gets. */
 export const isSkillTrackOf = (id, s) => id.startsWith('skill:') && id.startsWith(s, 6) && (id.length === 6 + s.length || id.charCodeAt(6 + s.length) === 58); // 58 ':'
 
@@ -186,7 +194,7 @@ function skillBasesAt(m, k, share, skill, ctx) {
   if (!sd) return { track: unknown(skill + ': no activity data') };
   const S = m.skilling, L = k.lv;
   const bonus = S.kitXpBonus(k, share);
-  const byTier = new Map();
+  const byTier = new Map(), all = new Map();
   for (const a of sd.activities || []) {
     const req = a.level || 1;
     if (req > L) continue;
@@ -196,15 +204,24 @@ function skillBasesAt(m, k, share, skill, ctx) {
     if (!(xph > 0)) continue;
     const t = a.tier || 0, b = byTier.get(t);
     if (!b || xph > b.xph) byTier.set(t, { a, xph });
+    (all.get(t) || all.set(t, []).get(t)).push(a);
   }
   if (!byTier.size) return { track: unknown(skill + ': no activity unlocked at level ' + L) };
   const qty = taskSize(skill), out = [];
-  for (const t of [...byTier.keys()].sort((x, y) => x - y)) {
-    const a = byTier.get(t).a, req = a.level || 1;
+  const F = firstsLogOf(m);
+  const base = (t, a, alt) => {
+    const req = a.level || 1;
     const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
     const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
-    if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) { out.push({ tier: t, track: unknown(skill + ': no task figures for ' + a.id) }); continue; }
-    out.push({ tier: t, a, qty, succ: n.success, n, l, lv: L });
+    if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return alt ? null : { tier: t, track: unknown(skill + ': no task figures for ' + a.id) };
+    return { tier: t, a, qty, succ: n.success, n, l, lv: L, alt };
+  };
+  for (const t of [...byTier.keys()].sort((x, y) => x - y)) {
+    const best = byTier.get(t).a;
+    out.push(base(t, best, false));
+    // the tier's other activities with a first-action log entry (Task FA): an alternate track each (trackRates drops
+    // the ones whose entry is owned)
+    for (const a of all.get(t)) if (a !== best && firstOf(F, skill, a.id)) { const b = base(t, a, true); if (b) out.push(b); }
   }
   return out;
 }
@@ -219,6 +236,7 @@ function skillTracksOf(skill, ctx, notes, bases, c) {
   if (bases.track) return { ['skill:' + skill]: bases.track };
   const out = {};
   for (const b of bases) {
+    if (b.alt) { out[altTrackId(skill, b.tier, b.a.id)] = tierTrack(skill, ctx, notes, b, c); continue; }
     const t = out[skillTrackId(skill, b.tier)] = b.track || tierTrack(skill, ctx, notes, b, c);
     if (!b.track && PROCESS_PAIRS[skill]) out[skillTrackId(skill, b.tier) + ':scrap'] = scrapTrack(t);
   }
@@ -252,6 +270,8 @@ function tierTrack(skill, ctx, notes, b, c) {
   // tasks completed per hour (Task 7g: relics and telescopes roll per task), at the default size; null when the skill has
   // no default size (a 1-action task is not the game's task)
   const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, activityId: b.a.id };
+  src.successActionsPerHour = successActionsPerHour;
+  if (b.alt) src.alt = true;
   // material flow (Task 7i; see PROCESS_PAIRS)
   if (PROCESS_PAIRS[skill]) {
     // inputs per action (Ruling AL): measured per class once it has MIN_INPUT_ACTIONS actions, else 1 − save (a failed
@@ -269,7 +289,6 @@ function tierTrack(skill, ctx, notes, b, c) {
   // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
   if (skill === 'bard') src.scrollsPerHour = TIERS.map(j => successPerHour * scrollChance(tier, j));
   else if (skill === 'discover') {
-    src.successActionsPerHour = successActionsPerHour;
     src.stepsPerHour = src.successActionsPerHour * scrollStepChance(b.lv); // b.lv: the skill's own level, Discover's here
   }
   return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * l.xp * perH, gold, src);
@@ -855,6 +874,12 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       const fortKey = 'fortify|' + calId(ctx.fortressCal) + '|' + roles + '|' + cape.fortify + '.' + own('fortify') + '|' + baseCommon;
       tracks.fortify = get(fortKey, () => fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')));
     } else tracks.fortify = fortifyTrack(m, null, ctx, 0);
+  }
+  // an alternate activity track (Task FA) is there for its first-action entry only: gone once that is owned
+  const F = firstsLogOf(m);
+  for (const id in tracks) {
+    const src = tracks[id].src;
+    if (src && src.alt) { const e = firstOf(F, src.skill, src.activityId); if (!e || ownedEntry(st, e)) delete tracks[id]; }
   }
   // Quests pay fixed XP and items, but how long a quest takes isn't in the game data.
   tracks.quests = unknown('unmodelled: quests track');
