@@ -26,8 +26,11 @@ const ctx0 = { ad, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHo
 
 // Skill XP per hour with lucky tasks (fix round 1): skilling.taskRates for a normal and a lucky task of the best
 // activity (default size; the rate doesn't depend on it), mixed by the lucky chance c per task.
+// Brew has no Farm here and no raws in the bank, so it runs on Scrap (Task 7i, Ruling AF): the task with no input.
 function luckyMix(mm, pp, skill, best, c) {
-  const task = { skill, activityId: best.activity.id, quantity: 60 }, opt = { req: best.activity.level || 1, successXP: best.activity.successXP };
+  const scrap = skill === 'brew';
+  const task = { skill, activityId: best.activity.id, quantity: 60, ...(scrap ? { type: 'processing' } : {}) };
+  const opt = { req: best.activity.level || 1, successXP: best.activity.successXP, ...(scrap ? { haveInputs: 0 } : {}) };
   const n = mm.skilling.taskRates(pp, task, opt), l = mm.skilling.taskRates(pp, { ...task, lucky: true }, opt);
   return 3600 * ((1 - c) * n.xp + c * l.xp) / ((1 - c) * n.seconds + c * l.seconds);
 }
@@ -46,10 +49,11 @@ test('one skilling skill, constant chance: the finish is the sum over levels of 
   }
   assert.ok(h > 0 && isFinite(h));
   assert.ok(Math.abs(r.finishHours - h) / h < 1e-9, r.finishHours + ' vs ' + h);
-  // within a few % of the old hoursToMax figure (fail XP and the faster lucky task are the difference)
+  // within a few % of the old hoursToMax figure (fail XP and the faster lucky task are the difference), doubled: Scrap
+  // pays half XP, hoursToMax assumes the inputs
   const pp0 = toPlayer(initState(p, m), p);
   const c0 = luckChanceFor(pp0, 0, false, 'brew', m.items);
-  const old = m.valuation.hoursToMax(pp0, ad, { brew: goal }).per.brew / ((1 + c0) / (1 - c0 / 2));
+  const old = 2 * m.valuation.hoursToMax(pp0, ad, { brew: goal }).per.brew / ((1 + c0) / (1 - c0 / 2));
   assert.ok(Math.abs(r.finishHours - old) / old < 0.05, r.finishHours + ' vs ' + old);
   assert.deepEqual(r.blocking, []);
   assert.ok(r.unknown.every(u => u.startsWith('unmodelled:')), JSON.stringify(r.unknown));
@@ -61,7 +65,7 @@ test('luck binds: finish equals luck need ÷ luck rate when the other skills fin
   const need = 10000;
   assert.ok(X(51) - X(50) > need);
   const st = initState(p, m);
-  const t = trackRates(st, p, m, ctx0)['skill:brew:t10'];
+  const t = trackRates(st, p, m, ctx0)['skill:brew:t10:scrap'];
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 50e6 + 5 + 1000, luck: X(50) + need } });
   assert.ok(1000 / t.xp.brew < need / t.luckXp, 'brew finishes first');
   assert.ok(rel(r.finishHours, need / t.luckXp) < 1e-9, r.finishHours + ' vs ' + need / t.luckXp);
@@ -120,10 +124,10 @@ test('a lucky stamp adds one lucky task of Luck XP each day; seal and writ are r
   const p = { ...player(skills), unlocks: { luckyStamps: { lucky_stamp: true }, bountySeals: { bounty_seal: true }, mastersWrits: { masters_writ: true } } };
   const r = simulate(m, p, empty, { ...ctx0, goals });
   const st = initState(p, m);
-  const t = trackRates(st, p, m, ctx0)['skill:brew:t10'];
+  const t = trackRates(st, p, m, ctx0)['skill:brew:t10:scrap'];
   assert.ok(t.src.taskLuckXp > 0);
   const day1 = r.timeline.find(e => e.kind === 'daily');
-  assert.equal(day1.detail.luckyStamp.track, 'skill:brew:t10');
+  assert.equal(day1.detail.luckyStamp.track, 'skill:brew:t10:scrap');
   assert.ok(rel(day1.detail.luckyStamp.luckXp, t.src.taskLuckXp) < 1e-12);
   assert.ok(r.finishHours < plain.finishHours);
   assert.ok(r.unknown.includes('unmodelled: bounty seal'));
@@ -135,7 +139,7 @@ test('a pet arrives when its chance reaches one half, and its log entry pays Luc
   // Luck sits early in level 99 so its chance (and the brew rate) stays constant until the pet lands
   const p = player({ brew: { xp: 50e6 + 5 }, luck: { xp: X(99) + 1 } });
   const st = initState(p, m);
-  const t = trackRates(st, p, m, ctx0)['skill:brew:t10'];
+  const t = trackRates(st, p, m, ctx0)['skill:brew:t10:scrap'];
   // only brew trains: pet chance per hour = brew XP per hour ÷ 10M
   const tPet = Math.LN2 * 1e7 / t.xp.brew;
   const r = simulate(m, p, empty, { ...ctx0, goals: { brew: 50e6 + 5 + t.xp.brew * tPet * 1.5 } });
@@ -231,12 +235,12 @@ test('a farm detour puts all time on the track that drops the target until it is
   const p = player({ brew: { xp: 50e6 + 5 }, fish: { xp: 50e6 + 5 }, luck: { xp: X(99) + 1 } });
   const st = initState(p, m);
   const tr = trackRates(st, p, m, ctx0);
-  const tPet = Math.LN2 * 1e7 / tr['skill:brew:t10'].xp.brew;
+  const tPet = Math.LN2 * 1e7 / tr['skill:brew:t10:scrap'].xp.brew;
   const goals = { fish: 50e6 + 5 + 1000 };
   const plain = simulate(m, p, empty, { ...ctx0, goals });
   const r = simulate(m, p, { detours: [{ id: 'd1', kind: 'farm', target: 'pet:brew', at: 0 }], levers: [] }, { ...ctx0, goals });
   const start = r.timeline.find(e => e.kind === 'detour' && !e.detail.end);
-  assert.equal(start.detail.track, 'skill:brew:t10');
+  assert.equal(start.detail.track, 'skill:brew:t10:scrap');
   const pet = r.timeline.find(e => e.kind === 'own' && e.detail.key === 'pet:brew');
   assert.ok(rel(pet.t, tPet) < 1e-9, pet.t + ' vs ' + tPet);
   assert.ok(r.timeline.some(e => e.kind === 'detour' && e.detail.end && e.t === pet.t));
@@ -324,7 +328,7 @@ test('ruling L: 500M cap per skill', () => {
 
   // near the cap: a cap event when it is reached, then the skill rolls nothing
   const near = player({ brew: { xp: 500e6 - 1e5 }, luck: { xp: X(99) + 1 } });
-  const t = trackRates(initState(near, m), near, m, ctx0)['skill:brew:t10'];
+  const t = trackRates(initState(near, m), near, m, ctx0)['skill:brew:t10:scrap'];
   const tCap = 1e5 / t.xp.brew;
   const r1 = simulate(m, near, empty, { ...ctx0, goals: { brew: 500e6 } });
   const cap = r1.timeline.find(e => e.kind === 'cap');
@@ -341,7 +345,7 @@ test('ruling L: 500M cap per skill', () => {
 
 test('ruling L: a capped skill keeps paying Luck XP from its lucky tasks', () => {
   const p = player({ brew: { xp: 500e6 }, luck: { xp: X(50) } });
-  const t = trackRates(initState(p, m), p, m, ctx0)['skill:brew:t10'];
+  const t = trackRates(initState(p, m), p, m, ctx0)['skill:brew:t10:scrap'];
   assert.ok(t.luckXp > 0);
   const need = 2 * t.luckXp;
   const r = simulate(m, p, empty, { ...ctx0, goals: { luck: X(50) + need } });

@@ -63,6 +63,9 @@ export function simContext({ m, conn, knowledge, rewards }) {
   ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };
   const ss = knowledge && knowledge.scrollSteps ? knowledge.scrollSteps() : null;
   if (ss) ctx.measured.scrollSteps = ss;
+  // the task inputs and outputs learned from task options: the bank's raws and products by pool (sim/rates.js
+  // materialStock, Task 7i)
+  if (k && k.recipes && Object.keys(k.recipes).length) ctx.measured.recipes = k.recipes;
   const p = conn.state.player || {};
   let cal = null;
   try { cal = fortressCal(m, p, knowledge); } catch (e) { cal = null; }
@@ -82,7 +85,8 @@ function ctxSig(ctx) {
   const c = ctx.fortressCal, me = ctx.measured || {};
   const gold = Object.fromEntries(Object.entries(me.goldPerAction || {}).map(([k, v]) => [k, sig2(v)]));
   const steps = Object.fromEntries(Object.entries(me.scrollSteps || {}).map(([k, v]) => [k, v && v.n]));
-  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves]]);
+  const recipes = Object.keys(me.recipes || {}).length;
+  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes]);
 }
 
 const clone = o => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
@@ -241,7 +245,7 @@ const num = v => Math.round(v).toLocaleString('en-US');
 /** A track id (core/sim/rates.js) in plain words; m (optional) names monsters and dungeons. */
 export function trackName(id, m) {
   const parts = String(id).split(':');
-  if (parts[0] === 'skill') return cap1(parts[1]) + (parts[2] ? ' at tier ' + parts[2].replace(/^t/, '') : '');
+  if (parts[0] === 'skill') return cap1(parts[1]) + (parts[2] ? ' at tier ' + parts[2].replace(/^t/, '') : '') + (parts[3] === 'scrap' ? ' on Scrap' : '');
   if (parts[0] === 'combat') return cap1(parts[1]) + (parts[2] ? ', ' + parts[2] + ' XP' : '');
   if (parts[0] === 'fight') {
     const e = m && (m.encounters || []).find(x => x.taskId === parts[1]);
@@ -253,6 +257,13 @@ export function trackName(id, m) {
   }
   if (id === 'fortify') return 'Fortress runs';
   return cap1(String(id).replace(/_/g, ' '));
+}
+
+/** A material pool (sim/rates.js: 'raw:<gather skill>:t<k>', 'made:<process skill>:t<k>') in plain words. */
+function poolName(pool) {
+  const [kind, s, t] = String(pool).split(':');
+  const tier = t ? ' tier ' + t.replace(/^t/, '') : '';
+  return kind === 'raw' ? cap1(s) + tier + ' raws' : kind === 'made' ? cap1(s) + tier + ' products' : String(pool);
 }
 
 /** An own key (sim/state.js: 'pet:<s>', 'shiny:<s>', 'log:<source>:<item>', '<bucket>:<item>') in plain words. */
@@ -285,6 +296,7 @@ export function describeStep(e, m) {
     case 'thanks': return 'Claim the Thank You reward' + (d.claims > 1 ? ' ×' + d.claims : '') + ' (+' + num(d.almsXp || 0) + ' Alms XP, +' + num(d.gold || 0) + ' gold)';
     case 'donate': return 'Donate ' + num(d.gold || 0) + ' gold to Alms (+' + num(d.xp || 0) + ' Alms XP)';
     case 'finish': return d.partial ? 'Everything priced is done' : 'Finished';
+    case 'stock': return 'Out of ' + poolName(d.pool);
     case 'detour': {
       const on = d.track ? ' (' + trackName(d.track, m) + ')' : '';
       if (d.kind === 'train') {

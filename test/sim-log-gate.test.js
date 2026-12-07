@@ -41,7 +41,8 @@ function hoursFor(p, s, need) {
     const q = { ...p, skills: { ...p.skills, [s]: { xp } } };
     // the skill's best tier track (Task 7g2: one track per tier; the split takes the most XP per hour here)
     const tr = trackRates(initState(q, m), q, m, ctx0);
-    const r = Math.max(...Object.keys(tr).filter(id => id.startsWith('skill:' + s + ':')).map(id => tr[id].xp[s]));
+    // (Task 7i: a real-input processing track can't run with no raws made or held; Brew has no Farm here: Scrap)
+    const r = Math.max(...Object.keys(tr).filter(id => id.startsWith('skill:' + s + ':') && !tr[id].src.uses).map(id => tr[id].xp[s]));
     const next = X(levelFor(xp, xpTable) + 1);
     const step = next != null ? Math.min(left, next - xp) : left;
     h += step / r; left -= step; xp += step;
@@ -247,7 +248,7 @@ test('joint split: a goal and a pet share the time at the LP optimum, earlier th
   const p = player({ brew: { xp: X(99) }, fish: { xp: X(99) }, luck: { xp: X(120) } }, ['pet:fish']);
   const G = 1e6;
   const tr = trackRates(initState(p, mJ), p, mJ, ctxJ);
-  const LA = tr['skill:brew:t10'].luckXp, LB = tr['skill:fish:t10'].luckXp, fB = tr['skill:fish:t10'].xp.fish;
+  const LA = tr['skill:brew:t10:scrap'].luckXp, LB = tr['skill:fish:t10'].luckXp, fB = tr['skill:fish:t10'].xp.fish;
   assert.ok(LA > LB, LA + ' vs ' + LB);
   const hB = LN2 * 1e7 / fB, hA = (G - LB * hB) / LA;
   assert.ok(hA > 0);
@@ -257,7 +258,7 @@ test('joint split: a goal and a pet share the time at the LP optimum, earlier th
   assert.ok(r.partialFinishHours < G / LA + hB - 1);
   // the split did it from t = 0, at the LP's shares: no auto-farm, and the pet and the goal land together
   assert.equal(splits[0][0], 0);
-  assert.ok(rel(splits[0][1]['skill:fish:t10'], hB / (hA + hB)) < 1e-9 && rel(splits[0][1]['skill:brew:t10'], hA / (hA + hB)) < 1e-9, JSON.stringify(splits[0]));
+  assert.ok(rel(splits[0][1]['skill:fish:t10'], hB / (hA + hB)) < 1e-9 && rel(splits[0][1]['skill:brew:t10:scrap'], hA / (hA + hB)) < 1e-9, JSON.stringify(splits[0]));
   assert.equal(autoStarts(r).length, 0);
   assert.ok(rel(ownAt(r, 'pet:fish'), hA + hB) < 1e-9);
 });

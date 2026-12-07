@@ -67,6 +67,11 @@ test('simContext: levers, lever budget, measured gold per action, Thank You timi
   const c2 = simContext({ m: R.m, conn: fakeConn(R.p, null), knowledge });
   assert.equal(c2.leverBudget, undefined);
   assert.deepEqual(c2.levers, {});
+  // Task 7i: the recorded task inputs and outputs, so the bank's raws count as stock; none recorded: left out
+  assert.equal(ctx.measured.recipes, undefined);
+  const recipes = { 'smith:smith2': { input: 'tin_ore', output: 'tin_bar', type: 'processing' } };
+  const kr = { ...knowledge, data: () => ({ yields: {}, recipes }) };
+  assert.equal(simContext({ m: R.m, conn, knowledge: kr }).measured.recipes, recipes);
 });
 
 test('simContext: a recorded Fortress lobby gives the measured run model', () => {
@@ -185,6 +190,8 @@ test('describeStep: timeline entries in plain words', () => {
   assert.equal(describeStep({ t: 1, kind: 'cape', detail: { key: 'fish:trimmedCape' } }), 'New cape: Fish trimmed cape');
   assert.equal(describeStep({ t: 1, kind: 'thanks', detail: { claims: 2, almsXp: 2000, gold: 2000 } }), 'Claim the Thank You reward ×2 (+2,000 Alms XP, +2,000 gold)');
   assert.equal(describeStep({ t: 1, kind: 'finish', detail: {} }), 'Finished');
+  assert.equal(describeStep({ t: 1, kind: 'stock', detail: { pool: 'raw:mine:t3', empty: true } }), 'Out of Mine tier 3 raws');
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'smith', level: 40, track: 'skill:smith:t3:scrap' } }), 'Train Smith to level 40 (Smith at tier 3 on Scrap)');
   // an item the model names
   assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'log:m:x' } }, { items: { x: { name: 'Shiny X' } } }), 'New log entry: Shiny X');
   assert.equal(trackName('skill:fish'), 'Fish');

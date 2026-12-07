@@ -4,7 +4,8 @@
 // Track = { known: true, hours: 1, xp: {[skill]: perHour}, luckXp, gold, drops: [{key, perHour}] }
 //       | { known: false, missing }
 // Ids: 'skill:<s>:t<tier>' (rollable skilling skills, one per activity tier the account can do now: Ruling AC, Task
-// 7g2; 'skill:<s>' only for an unknown track when the skill has no tier at all), 'combat:<melee|range|magic>:<accuracy|
+// 7g2; 'skill:<s>' only for an unknown track when the skill has no tier at all; a processing skill paired with a
+// gathering skill also has 'skill:<s>:t<tier>:scrap', its Scrap variant: Task 7i, PROCESS_PAIRS below), 'combat:<melee|range|magic>:<accuracy|
 // strength>', 'delve:<raid>', 'fortify', 'quests'; on demand (fightTrack), 'fight:<taskId>' for one monster.
 //
 // Skilling tiers (Ruling AC): in the game a task can be of any activity your level allows, so each tier is a track of
@@ -46,7 +47,9 @@
 //    tasksPerHour (tasks completed per hour, normal and lucky mixed: 3600 / ((1−c) τ_n + c τ_l); null with no default
 //    task size) }
 //    plus, for Bard, scrollsPerHour [Treasure Scrolls of tier 0..10 per hour] and, for Discover, successActionsPerHour
-//    (a lucky action counted once) and stepsPerHour (scroll steps completed per hour; scrolls.js)
+//    (a lucky action counted once) and stepsPerHour (scroll steps completed per hour; scrolls.js); and the material
+//    flow (Task 7i, PROCESS_PAIRS): uses { pool: units per hour } on a real-input processing tier, makes { pool: units
+//    per hour } on it and on a paired gathering tier, scrap: true on a Scrap variant
 //  - combat, fight: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times),
 //    slayTasksPerHour (kills per hour ÷ the slay task size 40), taskLuckXp }
 //  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
@@ -83,6 +86,65 @@ const TASK_QTY = { gather: 60, process: 40, slay: 40 };
 const PROCESS_CATEGORY = new Set([...R.PROCESS_SKILLS, 'discover']);
 export const taskSize = skill => (R.GATHER_SKILLS.includes(skill) ? TASK_QTY.gather : PROCESS_CATEGORY.has(skill) ? TASK_QTY.process : null);
 
+// Material flow (Task 7i, Ruling AF). The game pairs each processing skill with the gathering skill whose raws it uses
+// (client SKILLING_GATHER_PAIRS fish→cook, mine→smith, forage→craft, invoke→imbue; SKILLING_FARM_PAIRS farm raw→brew
+// unf potion), tier for tier. A processing action with no raw in the bank runs on Scrap: half XP, no product
+// (docs/mechanics.md "Scrap", skilling.taskRates' scrapShare). So each processing tier is two tracks:
+//  - 'skill:<s>:t<k>' (real input): the tier's figures as before, plus src.uses = { rawPool(g, k): raws per hour } and
+//    src.makes = { madePool(s, k): products per hour }. Raws per hour = successful actions per hour (a lucky action
+//    once) × (1 − material save): skilling.taskRates counts inputs per unit of task progress (scrapShare compares the
+//    inputs held with the progress left), so a failed action uses none (noted, FAILED_INPUT_NOTE). Products per hour =
+//    successful actions, a lucky action twice (Ruling V: 2x rewards), which is src.successPerHour.
+//  - 'skill:<s>:t<k>:scrap': skilling.taskRates with no input (haveInputs 0): half XP on every action, so half the
+//    skill XP, Luck XP and lucky-task Luck XP (and so half the pet and lucky-tool rolls, which drops.js reads off the
+//    XP); the same actions and tasks; src.scrap true; no uses, no makes.
+// A gathering tier of a paired skill gets src.makes = { rawPool(g, k): successful actions (a lucky action twice) × (1 +
+// double gather) per hour } (skilling's progress per action). Raws are pooled per (gathering skill, tier): the
+// simulator has one activity per tier (skillBases), and the pairing is tier for tier, so a tier's raws are one pool
+// whatever the activity (Brew's tiers with two herbs pool them: POOLED_NOTE). Products are pooled the same way per
+// (processing skill, tier). The bank stock of each pool (materialStock) is read through the recorded recipes
+// (ctx.measured.recipes, app/knowledge.js: 'skill:activityId' → { input, output }); a tier with no recipe recorded
+// starts from 0 (STOCK_NOTE). The split's LP holds every pool a track draws on (allocate.js aux.pools / aux.stock), and
+// simulate.js carries the stock.
+export const PROCESS_PAIRS = Object.freeze({ cook: 'fish', smith: 'mine', craft: 'forage', imbue: 'invoke', brew: 'farm' });
+const GATHER_PAIRS = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) => [g, p]));
+/** The pool of gathering skill g's tier-t raws: 'raw:<g>:t<t>'. */
+export const rawPool = (g, t) => 'raw:' + g + ':t' + t;
+/** The pool of processing skill s's tier-t products: 'made:<s>:t<t>'. */
+export const madePool = (s, t) => 'made:' + s + ':t' + t;
+export const FAILED_INPUT_NOTE = 'unmodelled: a failed processing action uses no input (skilling.js counts inputs per unit of task progress; the client was not checked)';
+export const POOLED_NOTE = 'unmodelled: the raws of one gathering tier are one pool (one activity per tier; Brew tiers with two herbs share them)';
+export const STOCK_NOTE = 'unmodelled: raws and products of an activity with no recorded recipe start from 0 in the bank';
+export const PRODUCT_NOTE = 'unmodelled: processed products are counted, not used (food eaten in fights, crafting)';
+
+/**
+ * The bank's materials by pool, { pool: qty }: each bank item recorded as the input or output of an activity
+ * (ctx.measured.recipes, 'skill:activityId' → { input, output }) of a paired skill goes to that activity's tier's pool
+ * (a processing input to its gathering skill's raw pool, a processing output to its product pool, a gathering output
+ * to its raw pool). 'scrap_loot' is Scrap, never a raw. The bank is p.bank ([{ itemId, qty }]).
+ */
+export function materialStock(p, ctx) {
+  const recipes = ctx && ctx.measured && ctx.measured.recipes, ad = (ctx && ctx.ad) || {};
+  const out = {};
+  if (!recipes || !p || !Array.isArray(p.bank)) return out;
+  const poolOf = {};
+  for (const key of Object.keys(recipes).sort()) {
+    const r = recipes[key], i = key.indexOf(':'), skill = key.slice(0, i), act = key.slice(i + 1);
+    const a = r && ad[skill] && (ad[skill].activities || []).find(x => x.id === act);
+    if (!a) continue;
+    const t = a.tier || 0;
+    if (PROCESS_PAIRS[skill]) {
+      if (r.input && r.input !== 'scrap_loot') poolOf[r.input] = rawPool(PROCESS_PAIRS[skill], t);
+      if (r.output) poolOf[r.output] = madePool(skill, t);
+    } else if (GATHER_PAIRS[skill] && r.output) poolOf[r.output] = rawPool(skill, t);
+  }
+  for (const b of p.bank) {
+    const pool = b && poolOf[b.itemId];
+    if (pool && b.qty > 0) out[pool] = (out[pool] || 0) + b.qty;
+  }
+  return out;
+}
+
 /** The track id of skill s at activity tier t (Ruling AC): 'skill:<s>:t<t>'. */
 export const skillTrackId = (s, t) => 'skill:' + s + ':t' + t;
 /** Whether track `id` is a skilling track of skill s: a tier track, or the 'skill:<s>' a skill with no tier track gets. */
@@ -118,8 +180,8 @@ function skillBases(m, pp, skill, ctx) {
     const a = byTier.get(t).a, req = a.level || 1;
     const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
     const n = m.skilling.taskRates(pp, task, opt), l = m.skilling.taskRates(pp, { ...task, lucky: true }, opt);
-    if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) out.push({ tier: t, track: unknown(skill + ': no task figures for ' + a.id) });
-    else out.push({ tier: t, a, qty, succ: n.success, n, l });
+    if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) { out.push({ tier: t, track: unknown(skill + ': no task figures for ' + a.id) }); continue; }
+    out.push({ tier: t, a, qty, succ: n.success, n, l });
   }
   return out;
 }
@@ -130,14 +192,30 @@ function skillTracks(m, pp, skill, ctx, notes, bases = skillBases(m, pp, skill, 
   if (bases.track) return { ['skill:' + skill]: bases.track };
   const c = luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, skill, m.items);
   const out = {};
-  for (const b of bases) out[skillTrackId(skill, b.tier)] = b.track || tierTrack(pp, skill, ctx, notes, b, c);
+  for (const b of bases) {
+    const t = out[skillTrackId(skill, b.tier)] = b.track || tierTrack(pp, skill, ctx, notes, b, c);
+    if (!b.track && PROCESS_PAIRS[skill]) out[skillTrackId(skill, b.tier) + ':scrap'] = scrapTrack(t);
+  }
   return out;
+}
+
+// The Scrap variant of a real-input processing tier track t (Task 7i): skilling.taskRates with no input scales every
+// action's XP by 1 / SCRAP_XP_DIVISOR and changes nothing else (time, success, actions, tasks), so the skill XP, the
+// Luck XP and the lucky task's Luck XP are t's divided by it (the same numbers taskRates gives: a division by 2 is
+// exact), and the rest is t's. It uses and makes nothing.
+function scrapTrack(t) {
+  const d = R.SCRAP_XP_DIVISOR, xp = {};
+  for (const k in t.xp) xp[k] = t.xp[k] / d;
+  const { uses, makes, ...src } = t.src;
+  void uses; void makes;
+  return known(xp, t.luckXp / d, t.gold, { ...src, taskLuckXp: src.taskLuckXp == null ? null : src.taskLuckXp / d, scrap: true });
 }
 
 function tierTrack(pp, skill, ctx, notes, b, c) {
   const { tier, qty, succ, n, l } = b;
   const perH = 3600 / ((1 - c) * n.seconds + c * l.seconds); // tasks per hour, normal and lucky mixed
   const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
+  const successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH; // a lucky action counted once
   let gold = 0;
   if (GOLD_SKILLS.has(skill)) {
     const key = skill + ':' + tier;
@@ -148,12 +226,17 @@ function tierTrack(pp, skill, ctx, notes, b, c) {
   // tasks completed per hour (Task 7g: relics and telescopes roll per task), at the default size; null when the skill has
   // no default size (a 1-action task is not the game's task)
   const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null };
+  // material flow (Task 7i; see PROCESS_PAIRS)
+  if (PROCESS_PAIRS[skill]) {
+    src.uses = { [rawPool(PROCESS_PAIRS[skill], tier)]: successActionsPerHour * (1 - n.doubleOrSave) };
+    src.makes = { [madePool(skill, tier)]: successPerHour };
+  } else if (GATHER_PAIRS[skill]) src.makes = { [rawPool(skill, tier)]: successPerHour * (1 + n.doubleOrSave) };
   // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a
   // lucky action twice: "2x rewards"); Discover completes a step at scrollStepChance(Discover level) per successful
   // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
   if (skill === 'bard') src.scrollsPerHour = TIERS.map(j => successPerHour * scrollChance(tier, j));
   else if (skill === 'discover') {
-    src.successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH;
+    src.successActionsPerHour = successActionsPerHour;
     src.stepsPerHour = src.successActionsPerHour * scrollStepChance((pp.skills.discover && pp.skills.discover.level) || 1);
   }
   return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * l.xp * perH, gold, src);

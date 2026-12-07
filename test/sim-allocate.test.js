@@ -454,3 +454,143 @@ test('aux columns: random instances match vertex enumeration, warm and cold', ()
   }
   assert.ok(checked > 100 && used > 30 && warmHits > 30, checked + ' / ' + used + ' / ' + warmHits);
 });
+
+// --- material flow (Task 7i, Ruling AF): signed pool coefficients on tracks, a stock right-hand side ---
+// G gathers (10 g XP/h, 5 raw/h); P processes on real input (20 p XP/h, 4 raw/h used); S is P's Scrap variant
+// (10 p XP/h, no input). The pool row: Σ h (made − used) ≥ −stock.
+const matTracks = () => ({ G: tr({ g: 10 }), P: tr({ p: 20 }), S: tr({ p: 10 }) });
+const matAux = (stock = 0, made = 5) => ({ pools: { raw: { G: made, P: -4 } }, stock: { raw: stock } });
+
+test('materials: processing must be fed by its gatherer (hand-solved LP)', () => {
+  // the chain: 1 h of P needs 0.8 h of G, 20 p per 1.8 h = 11.1/h > Scrap's 10/h, so p = 1000 takes h_P = 50, h_G = 40
+  const r = allocate(matTracks(), { xp: { p: 1000 } }, undefined, undefined, matAux());
+  near(r.finish, 90); near(r.shares.P, 50 / 90); near(r.shares.G, 40 / 90); near(r.shares.S, 0);
+  // a G goal of 500 needs 50 h of G anyway: its 250 raw cover P's 50 h, so the finish is 100
+  const r2 = allocate(matTracks(), { xp: { p: 1000, g: 500 } }, undefined, undefined, matAux());
+  near(r2.finish, 100); near(r2.shares.P, 0.5); near(r2.shares.G, 0.5);
+  // without the pool row P would be free: 50 h
+  near(allocate(matTracks(), { xp: { p: 1000 } }).finish, 50);
+});
+
+test('materials: Scrap is chosen when feeding the real input costs more than half the XP', () => {
+  // G makes only 2 raw/h: 1 h of P needs 2 h of G, 20 p per 3 h = 6.7/h < 10/h on Scrap
+  const r = allocate(matTracks(), { xp: { p: 1000 } }, undefined, undefined, matAux(0, 2));
+  near(r.finish, 100); near(r.shares.S, 1); near(r.shares.P, 0); near(r.shares.G, 0);
+});
+
+test('materials: the bank stock carries a processing track until it runs out', () => {
+  // no gatherer: 200 raw in the bank give P 50 h (1,000 p); the rest on Scrap
+  const tracks = { P: tr({ p: 20 }), S: tr({ p: 10 }) };
+  const aux = { pools: { raw: { P: -4 } }, stock: { raw: 200 } };
+  const r = allocate(tracks, { xp: { p: 1500 } }, undefined, undefined, aux);
+  near(r.finish, 100); near(r.shares.P, 0.5); near(r.shares.S, 0.5);
+  // the stock covers the whole need: P alone, 1,000 p in 50 h, 200 raw used
+  const r1 = allocate(tracks, { xp: { p: 1000 } }, undefined, undefined, aux);
+  near(r1.finish, 50); near(r1.shares.P, 1);
+  // stock and the gatherer together: 100 raw in the bank, then G feeds the rest (h_P = 50 needs 200 raw: 100 from G)
+  const r2 = allocate(matTracks(), { xp: { p: 1000 } }, undefined, undefined, matAux(100));
+  near(r2.finish, 70); near(r2.shares.P, 50 / 70); near(r2.shares.G, 20 / 70);
+  // no stock and no gatherer: P can't run (it is left out), Scrap does it all
+  const r3 = allocate(tracks, { xp: { p: 1000 } }, undefined, undefined, { pools: { raw: { P: -4 } }, stock: {} });
+  near(r3.finish, 100); assert.equal(r3.shares.S, 1); assert.ok(!(r3.shares.P > 0));
+  // a requirement only an unfed track supplies is infeasible (not an error)
+  assert.deepEqual(allocate({ P: tr({ p: 20 }) }, { xp: { p: 10 } }, undefined, undefined, { pools: { raw: { P: -4 } } }).infeasible, ['p']);
+});
+
+test('materials: the stock is objective-only, so a warm basis survives a stock change', () => {
+  const need = { xp: { p: 1000, g: 100 } };
+  const r = allocate(matTracks(), need, undefined, undefined, matAux(50));
+  for (const s of [0, 30, 100, 400, 5000]) {
+    const cold = allocate(matTracks(), need, undefined, undefined, matAux(s));
+    const warm = allocate(matTracks(), need, r.basis, undefined, matAux(s));
+    assert.equal(warm.basis, r.basis, 'stock ' + s + ' reuses the basis');
+    assert.deepEqual({ s: warm.shares, f: warm.finish }, { s: cold.shares, f: cold.finish }, 'stock ' + s);
+  }
+  // key order changes nothing
+  const rev = allocate(reorder(matTracks(), ['S', 'P', 'G']), need, undefined, undefined, matAux(30));
+  const fwd = allocate(matTracks(), need, undefined, undefined, matAux(30));
+  assert.deepEqual({ s: rev.shares, f: rev.finish }, { s: fwd.shares, f: fwd.finish });
+});
+
+test('materials: ties stay canonical (spare hours to the first id) with a stock row', () => {
+  // A and B are the same real-input track: the stock lets either run, the lex rule gives A every hour
+  const tracks = { B: tr({ p: 20 }), A: tr({ p: 20 }), S: tr({ p: 10 }) };
+  const aux = { pools: { raw: { A: -4, B: -4 } }, stock: { raw: 400 } };
+  const r = allocate(tracks, { xp: { p: 1000 } }, undefined, undefined, aux);
+  near(r.finish, 50); assert.equal(r.shares.A, 1); assert.equal(r.shares.B || 0, 0);
+  // 100 raw: 25 h on A, the rest on Scrap
+  const r2 = allocate(tracks, { xp: { p: 1000 } }, undefined, undefined, { ...aux, stock: { raw: 100 } });
+  near(r2.finish, 75); near(r2.shares.A, 25 / 75); assert.equal(r2.shares.B || 0, 0);
+});
+
+test('materials: chest columns still work next to a material pool', () => {
+  const aux = chestAux(0.01);
+  const both = { ...aux, pools: { ...aux.pools, ...matAux().pools }, stock: { raw: 0 } };
+  const chestTracks = { A: tr({ a: 10 }), B: tr({ a: 4 }), D: tr({ a: 6 }) };
+  const need = { xp: { a: 1000, p: 1000 }, log: { k: Math.LN2 } };
+  const r = allocate({ ...chestTracks, ...matTracks() }, need, undefined, undefined, both);
+  // the two parts are independent: the chest LP's finish plus the material chain's 90 h
+  const ra = allocate(chestTracks, { xp: { a: 1000 }, log: { k: Math.LN2 } }, undefined, undefined, aux);
+  near(r.finish, ra.finish + 90);
+  near(r.production.t0 * r.finish, Math.LN2 / 0.01);
+  near(r.shares.P * r.finish, 50); near(r.shares.G * r.finish, 40);
+});
+
+// The material LP by vertex enumeration: requirements, then pools with right-hand side −stock (signed track
+// coefficients), as rows A·h ≥ b.
+function bruteForceMat(tracks, need, pools, stock) {
+  const ids = Object.keys(tracks).filter(i => tracks[i].known).sort();
+  const rows = [];
+  for (const s in (need.xp || {})) if (need.xp[s] > 0) rows.push({ b: need.xp[s], h: id => tracks[id].xp[s] || 0 });
+  if (need.luck > 0) rows.push({ b: need.luck, h: id => tracks[id].luckXp || 0 });
+  for (const p in pools) rows.push({ b: -((stock && stock[p]) || 0), h: id => pools[p][id] || 0 });
+  const R = rows.length, vars = ids.map(id => ({ id, v: rows.map(r => r.h(id)) }));
+  for (let i = 0; i < R; i++) vars.push({ slack: true, v: rows.map((_, k) => (i === k ? -1 : 0)) });
+  let best = Infinity;
+  const pick = (start, chosen) => {
+    if (chosen.length === R) {
+      const x = solve(chosen.map(c => c.v), rows.map(r => r.b));
+      if (!x || x.some(v => v < -1e-9)) return;
+      let T = 0; chosen.forEach((c, i) => { if (c.id) T += x[i]; });
+      best = Math.min(best, T);
+      return;
+    }
+    for (let j = start; j < vars.length; j++) pick(j + 1, [...chosen, vars[j]]);
+  };
+  pick(0, []);
+  return best;
+}
+test('materials: random instances match vertex enumeration, warm and cold', () => {
+  const R = rng(77);
+  let checked = 0, bound = 0, warmHits = 0;
+  for (let iter = 0; iter < 300; iter++) {
+    const tracks = {}, nt = 2 + Math.floor(R() * 4);
+    for (let t = 0; t < nt; t++) tracks['t' + t] = tr({ x: R() < 0.7 ? Math.round(R() * 100) : 0, y: R() < 0.4 ? Math.round(R() * 100) : 0 }, R() < 0.3 ? Math.round(R() * 10) : 0);
+    const pools = { m0: {}, m1: {} }, stock = {};
+    for (const id in tracks) for (const p in pools) { const u = R(); if (u < 0.25) pools[p][id] = 1 + Math.round(R() * 5); else if (u < 0.5) pools[p][id] = -(1 + Math.round(R() * 5)); }
+    for (const p in pools) if (R() < 0.6) stock[p] = Math.round(R() * 40);
+    const need = { xp: { x: Math.round(R() * 1000) - 100, y: R() < 0.5 ? Math.round(R() * 800) : 0 }, luck: R() < 0.3 ? Math.round(R() * 50) : 0 };
+    const aux = { pools, stock };
+    const r = allocate(tracks, need, undefined, undefined, aux);
+    const bf = bruteForceMat(tracks, need, pools, stock);
+    if (bf === Infinity) { assert.equal(r.finish, null, 'iter ' + iter + ' ' + JSON.stringify(r)); continue; }
+    if (bf === 0) { assert.equal(r.finish, 0, 'iter ' + iter); continue; }
+    assert.ok(r.finish !== null, 'iter ' + iter + ': ' + (r.error || r.infeasible));
+    near(r.finish, bf, 'iter ' + iter);
+    const h = id => (r.shares[id] || 0) * r.finish;
+    for (const p in pools) {
+      let net = 0;
+      for (const id in pools[p]) net += h(id) * pools[p][id];
+      assert.ok(net >= -(stock[p] || 0) - 1e-7 * Math.max(1, stock[p] || 0), 'iter ' + iter + ' pool ' + p + ' ' + net);
+      if (Math.abs(net + (stock[p] || 0)) < 1e-6 * Math.max(1, stock[p] || 0) && (stock[p] || 0) > 0) bound++;
+    }
+    const aux2 = { pools, stock: Object.fromEntries(Object.keys(pools).map(p => [p, Math.round(R() * 300)])) };
+    const cold = allocate(tracks, need, undefined, undefined, aux2), warm = allocate(tracks, need, r.basis, undefined, aux2);
+    if (warm.basis === r.basis) warmHits++;
+    if (cold.finish == null) { assert.equal(warm.finish, null); continue; }
+    near(warm.finish, cold.finish, 'iter ' + iter + ' warm');
+    near(cold.finish, bruteForceMat(tracks, need, pools, aux2.stock), 'iter ' + iter + ' cold 2');
+    checked++;
+  }
+  assert.ok(checked > 100 && bound > 20 && warmHits > 30, checked + ' / ' + bound + ' / ' + warmHits);
+});

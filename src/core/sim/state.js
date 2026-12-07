@@ -45,6 +45,7 @@ export function initState(p, m) {
     logCount: p.collectionsCount || 0,
     logTotal: p.collectionsTotal || 0,
     daily: { luckyStamp: false, bountySeal: false, mastersWrit: false },
+    stock: {}, // raws and products by pool (Task 7i): simulate.js fills it from the bank (rates.materialStock)
     done: new Set(),
     xpTable, // lets toPlayer recompute levels from XP
   };

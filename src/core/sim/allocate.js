@@ -13,32 +13,44 @@
 // gives the rates. Λ is linear in hours exactly as XP is, so Σ_i h_i · rate_i[key] ≥ need[key] is one more row of the
 // same LP. Track ids without a logRates entry supply none.
 //
-// Production columns (Task 7f; rows Task 7h): the fifth argument `aux` = { cols: { colId: { xp: {skill: XP per
-// unit}, log: {key: Λ per unit}, uses: {pool: units drawn per unit} } }, pools: { pool: { trackId: units per hour } },
-// rows: { rowId: { tracks: { trackId: coef }, cols: { colId: coef }, eq?: true } } } adds a variable c_j ≥ 0 per column
-// (units made in the stretch, primal cost 0), a supply row per pool, and a general linear row per aux.rows entry:
+// Production columns (Task 7f; rows Task 7h; material pools Task 7i): the fifth argument `aux` = { cols: { colId: { xp:
+// {skill: XP per unit}, log: {key: Λ per unit}, uses: {pool: units drawn per unit} } }, pools: { pool: { trackId: units
+// per hour, made − used (a track that consumes the pool has a negative entry) } }, stock: { pool: units held }, rows: {
+// rowId: { tracks: { trackId: coef }, cols: { colId: coef }, eq?: true } } } (every part optional) adds a variable c_j ≥
+// 0 per column (units made in the stretch, primal cost 0), a balance row per pool, and a general linear row per aux.rows
+// entry:
 //   minimise Σ h_i  subject to  Σ_i h_i rate_i[k] + Σ_j c_j G_j[k] ≥ need[k]   (every requirement k)
-//                               Σ_i h_i S_i[p]   − Σ_j c_j U_j[p] ≥ 0         (every pool p: no more used than made)
+//                               Σ_i h_i S_i[p]   − Σ_j c_j U_j[p] ≥ −stock_p  (every pool p: no more used than made + held)
 //                               Σ_i h_i R_i[q]   + Σ_j c_j V_j[q] ≥ 0 (or = 0) (every row q; R, V of any sign)
-//                               h ≥ 0, c ≥ 0.
-// An equality row is two rows (itself and its negation). Inside the solver a pool is a row like any other (S, −U); each
-// row is scaled by its largest |coefficient| (a pool by its best supply, as before).
+//                               h ≥ 0, c ≥ 0,
+// with S_i[p] = made_i[p] − used_i[p] of any sign (Task 7i: a gathering track makes raws, a processing track on real
+// input uses them; simulate.js materialAux, rates.js PROCESS_PAIRS). A pool is a row when a usable column or a track
+// draws on it (a pool nothing draws on can't bind). An equality row is two rows (itself and its negation). Inside the
+// solver a pool is a row like any other (S, −U); each row is scaled by its largest |coefficient| (a pool by its largest
+// |track coefficient|, which is its best supply when no track draws, as before; by its columns' when no track has one).
+// A track that draws on a pool with no stock and no other live track supplying it can only be 0 (its row admits
+// nothing else), so it is left out before the solve (liveTracks; repeated, since it supplies nothing either): a
+// requirement only such tracks give is `infeasible`, not an unbounded dual.
 // Treasure chests (simulate.js, scrolls.js) use cols and rows: a chest of tier t is one column giving its loot's Λ and
 // its Discover XP, and the rows (scrolls.queueRows) hold the columns to the Treasure Scroll queue's chests for the
 // split (Task 7h, Ruling AE: the LP cannot send Discover's steps to a tier; the game lands them on a random held
-// scroll). The pools are kept for the general case (and simulate's last-resort relaxation).
-// G, U, S ≥ 0. A column is used only when every pool it draws on has a known supplying track (otherwise it is 0 and is
-// dropped); a column in aux.rows only is always used. A requirement is supplied when a track or a usable column gives
+// scroll). The pools carry the material flow (Task 7i: raws made by gathering and used by processing, stock the bank's;
+// simulate.js materialAux) next to them, and simulate's last-resort chest relaxation.
+// G, U ≥ 0. A column is used only when every pool it draws on has stock or a live supplying track (otherwise it is 0 and
+// is dropped); a column in aux.rows only is always used. A requirement is supplied when a track or a usable column gives
 // it some (a row that pins a column to 0 can then leave the LP infeasible: `error`). `production` in the result is c_j
 // per hour of the split (c_j / T): chests of tier t per hour.
 //
-// It solves the dual instead:  maximise Σ need[k] · y_k  subject to
+// It solves the dual instead:  maximise Σ need[k] · y_k − Σ_p stock_p · z_p  subject to
 //   Σ_k rate_i[k] · y_k + Σ_p S_i[p] · z_p ≤ 1   for every track i,
 //   Σ_k G_j[k] · y_k   − Σ_p U_j[p] · z_p ≤ 0   for every column j,      y, z ≥ 0
-// (a general row q is one more z_q, with R_i[q] in the track rows and V_j[q] in the column rows).
-// The origin is feasible there (every right-hand side is 1 or 0), so one simplex phase from the slack basis is still
-// enough: a column's row starts degenerate (right-hand side 0), which the lexicographic ratio test handles like any
-// tie. The pools' dual variables z_p have objective 0. The primal hours and units are the final basis's shadow prices
+// (a general row q is one more z_q, with R_i[q] in the track rows and V_j[q] in the column rows, objective 0).
+// The origin is feasible there (every right-hand side is 1 or 0, whatever the signs of S), so one simplex phase from
+// the slack basis is still enough: a column's row starts degenerate (right-hand side 0), which the lexicographic ratio
+// test handles like any tie. The stock (Task 7i) is only in the objective: a pool's z_p has objective −stock_p ≤ 0 (0
+// for a pool with no stock and for every general row), so the constraints, the feasible origin and the perturbation
+// below are exactly as without it; z_p enters the basis only once the requirements' prices make it pay (a pool whose
+// raws bind). The primal hours and units are the final basis's shadow prices
 // (minus the slack columns' reduced costs). Pricing is Dantzig (largest reduced cost) with a lexicographic ratio test,
 // which cannot cycle (below). Without `aux` the LP and every result are exactly the track-only ones.
 //
@@ -65,16 +77,18 @@
 // still exist when the dual optimum is not unique, e.g. a met requirement whose price can be 0 or not; then the
 // shares agree to round-off, not bit for bit.)
 //
-// Warm start: the dual's constraints depend only on the rates, and `need` is only its objective. So an optimal basis
-// from an earlier call with the same tracks, rates, requirement keys and production columns, pools and rows (with the
-// same coefficients) is still feasible; the solver recomputes the
+// Warm start: the dual's constraints depend only on the rates, and `need` and the stock are only its objective. So an
+// optimal basis from an earlier call with the same tracks, rates, requirement keys and production columns, pools and
+// rows (with the same coefficients) is still feasible, whatever the stock (as long as the same tracks are live: a pool
+// running out of stock with no supplier drops its drawing tracks, a new shape and a cold start); the solver recomputes the
 // reduced costs for the new objective and carries on from there (often with no pivots at all). Pass the previous
 // result's `basis` as the third argument. The basis object is opaque and is reused in place (its buffers are
 // overwritten), and it is ignored, with a cold start, when it does not fit the call.
 //
 // Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
 // so a skill reaching its goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and
-// cannot change the optimum. Unknown tracks are ignored, and tracks may overshoot any goal (a skill past its goal still gets time when
+// cannot change the optimum (its coefficients are ≥ 0). A pool's right-hand side −stock is kept as it is (its
+// coefficients have both signs). Unknown tracks are ignored, and tracks may overshoot any goal (a skill past its goal still gets time when
 // its track is the best source of Luck XP or gold).
 //
 // It never throws on numeric trouble: a non-finite need, a pivot cap or an unbounded dual comes back as
@@ -132,7 +146,7 @@ function candidates(need, out) {
 function fail(error) { return { shares: {}, finish: null, error }; }
 
 export function allocate(tracks, need, warm, logRates, aux) {
-  const ids = Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known).sort();
+  const ids = liveTracks(Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known).sort(), aux);
   const cand = [];
   const bad = candidates(need, cand);
   if (bad) return fail(bad);
@@ -175,8 +189,12 @@ export function allocate(tracks, need, warm, logRates, aux) {
   if (!anyNeed) return { shares: {}, finish: 0, production: {} };
   const mReq = reqs.length;
   // the pools are dual columns after the requirements, objective 0, scaled by their best supply
-  for (let p = 0; p < P; p++) { reqs.push({ name: X.pools[p], key: 'p:' + X.pools[p], kind: 'pool', need: 0 }); best.push(X.bestS[p]); }
+  for (let p = 0; p < P; p++) { reqs.push({ name: X.pools[p], key: 'p:' + X.pools[p], kind: 'pool', need: -X.stock[p] }); best.push(X.bestS[p]); }
   const m = reqs.length, N = n + a, W = m + N;
+  // the dual objective per column (scaled): a requirement's need (≤ 0 counts as 0: its row then holds for every h ≥ 0),
+  // a row's right-hand side as it is (−stock on a material pool, 0 otherwise)
+  const obj = new Float64Array(m);
+  for (let k = 0; k < m; k++) obj[k] = reqs[k].kind === 'pool' ? (reqs[k].need ? reqs[k].need / best[k] : 0) : reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
 
   // Scaled dual rows: y_k = z_k / best[k], so every track entry is in [0, 1] and the objective is in hours. Rows are
   // the tracks, then the aux columns (right-hand side 0: their primal cost is 0); pool entries are a track's supply
@@ -226,7 +244,7 @@ export function allocate(tracks, need, warm, logRates, aux) {
 
   // Reduced costs for this objective: rc_j = c_j − Σ_i c_basic(i) · T[i][j]; c is 0 on slacks and pools.
   let cmax = 0;
-  for (let j = 0; j < W; j++) rc[j] = j < m && reqs[j].need > 0 ? reqs[j].need / best[j] : 0;
+  for (let j = 0; j < W; j++) rc[j] = j < m ? obj[j] : 0;
   for (let j = 0; j < m; j++) if (rc[j] > cmax) cmax = rc[j];
   const cB = new Float64Array(N);
   for (let i = 0; i < N; i++) cB[i] = basic[i] < m ? rc[basic[i]] : 0;
@@ -250,7 +268,7 @@ export function allocate(tracks, need, warm, logRates, aux) {
     // Ratio test on rhs; among the tied rows, lexicographically on the perturbation columns (slack 0, 1, …).
     let minRatio = Infinity;
     for (let i = 0; i < N; i++) { const v = T[i * W + e]; if (v > pivTol) { const r = rhs[i] / v; if (r < minRatio) minRatio = r; } }
-    if (minRatio === Infinity) return fail('unbounded dual (a requirement has no supplying track)');
+    if (minRatio === Infinity) return fail('unbounded dual (the requirements cannot all be met)');
     const tieTol = 1e-12 * Math.max(1, minRatio);
     tied.length = 0;
     for (let i = 0; i < N; i++) { const v = T[i * W + e]; if (v > pivTol && rhs[i] / v <= minRatio + tieTol) tied.push(i); }
@@ -278,9 +296,9 @@ export function allocate(tracks, need, warm, logRates, aux) {
   }
 
   // Primal hours and production: the final basis's shadow prices, read afresh from the scaled rates.
-  const h0 = shadowPrices(S, reqs, best, N, m);
+  const h0 = shadowPrices(S, obj, N, m);
   if (!h0) return fail('singular basis (numerical trouble)');
-  const x = canonical(h0, S.A, reqs, best, N, m);
+  const x = canonical(h0, S.A, obj, N, m);
   let finish = 0;
   for (let i = 0; i < n; i++) finish += x[i];
   if (!(finish > 0) || !Number.isFinite(finish)) return fail('no positive finish (numerical trouble)');
@@ -294,63 +312,95 @@ export function allocate(tracks, need, warm, logRates, aux) {
 const AUX = '\0aux:';
 
 // The usable aux columns of `aux` over the tracks `ids`: { cols: [id] sorted, pools: [row key] (one per dual pool
-// column, sorted: the supply pools, then the rows, an equality twice: as itself and negated), G (a × c: XP and Λ per
-// unit, on the candidate columns), U (a × P: a column's coefficient on each row, so −use on a pool), S (n × P: a
-// track's), bestS (P: the row's scale, its largest |coefficient|; a pool's, its best supply) }. A column is usable when each pool it draws on
-// (use > 0) has a known track supplying it; an unusable one could only be 0. aux.rows' columns are always usable.
-const NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Array(0), S: new Float64Array(0), bestS: [] };
+// column, sorted: the pools, then the rows, an equality twice: as itself and negated), G (a × c: XP and Λ per unit, on
+// the candidate columns), U (a × P: a column's coefficient on each row, so −use on a pool), S (n × P: a track's, signed:
+// made − used on a pool), stock (P: a pool's stock, 0 on every other row), bestS (P: the row's scale, its largest
+// |track coefficient|, or its largest |column coefficient| when no track has one) }. A pool is a row when a usable
+// column or a track draws on it (a pool nothing draws on can't bind). A column is usable when each pool it draws on
+// (use > 0) has stock or a track supplying it (`ids` are the live tracks: liveTracks); an unusable one could only be 0.
+// aux.rows' columns are always usable.
+const NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Array(0), S: new Float64Array(0), bestS: [], stock: [] };
 const sgn = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const stockOf = (aux, p) => rate(aux.stock && aux.stock[p]);
 function auxColumns(aux, ids, col, logCol, c) {
-  if (!aux || !aux.cols) return NO_AUX;
-  const pools = aux.pools || {}, rows = aux.rows || {}, n = ids.length;
-  const supplied = p => { const s = pools[p]; if (!s) return false; for (const id of ids) if (rate(s[id]) > 0) return true; return false; };
+  if (!aux || (!aux.cols && !aux.pools)) return NO_AUX;
+  const auxCols = aux.cols || {}, pools = aux.pools || {}, rows = aux.rows || {}, n = ids.length;
+  const index = new Map();
+  for (let i = 0; i < n; i++) index.set(ids[i], i);
+  const supplied = p => { if (stockOf(aux, p) > 0) return true; const s = pools[p]; if (!s) return false; for (const id in s) if (index.has(id) && sgn(s[id]) > 0) return true; return false; };
   const cols = [], used = new Set();
-  for (const j of Object.keys(aux.cols).sort()) {
-    const u = aux.cols[j].uses || {};
+  for (const j of Object.keys(auxCols).sort()) {
+    const u = auxCols[j].uses || {};
     let ok = true;
     for (const p in u) if (rate(u[p]) > 0 && !supplied(p)) { ok = false; break; }
     if (!ok) continue;
     cols.push(j);
     for (const p in u) if (rate(u[p]) > 0) used.add(p);
   }
-  if (!cols.length) return NO_AUX;
-  // the rows: pools (Σ h S − Σ c use ≥ 0), then aux.rows (Σ h coef + Σ c coef ≥ 0, or = 0: two rows, ± itself)
+  for (const p in pools) for (const id in pools[p]) if (index.has(id) && sgn(pools[p][id]) < 0) { used.add(p); break; }
+  if (!used.size && !cols.length) return NO_AUX;
+  // the rows: pools (Σ h (made − used) − Σ c use ≥ −stock), then aux.rows (Σ h coef + Σ c coef ≥ 0, or = 0: two rows,
+  // ± itself)
   const spec = [];
   for (const p of [...used].sort()) {
     const tr = {}, cl = {};
-    for (const id of ids) { const v = rate(pools[p][id]); if (v) tr[id] = v; }
-    for (const j of cols) { const v = rate((aux.cols[j].uses || {})[p]); if (v) cl[j] = -v; }
-    spec.push({ key: p, tr, cl, pool: true });
+    for (const id in pools[p] || {}) { const v = sgn(pools[p][id]); if (v && index.has(id)) tr[id] = v; }
+    for (const j of cols) { const v = rate((auxCols[j].uses || {})[p]); if (v) cl[j] = -v; }
+    spec.push({ key: p, tr, cl, pool: true, stock: stockOf(aux, p) });
   }
   const colSet = new Set(cols);
-  for (const k of Object.keys(rows).sort()) {
+  if (cols.length) for (const k of Object.keys(rows).sort()) {
     const r = rows[k], tr = {}, cl = {};
-    for (const id of ids) { const v = sgn((r.tracks || {})[id]); if (v) tr[id] = v; }
+    for (const id in r.tracks || {}) { const v = sgn(r.tracks[id]); if (v && index.has(id)) tr[id] = v; }
     for (const j in r.cols || {}) { const v = sgn(r.cols[j]); if (v && colSet.has(j)) cl[j] = v; }
-    spec.push({ key: 'r:' + k, tr, cl });
+    spec.push({ key: 'r:' + k, tr, cl, stock: 0 });
     if (r.eq) {
       const ntr = {}, ncl = {};
       for (const id in tr) ntr[id] = -tr[id];
       for (const j in cl) ncl[j] = -cl[j];
-      spec.push({ key: 'r:' + k + ':-', tr: ntr, cl: ncl });
+      spec.push({ key: 'r:' + k + ':-', tr: ntr, cl: ncl, stock: 0 });
     }
   }
   const pl = [], a = cols.length;
   const keep = spec.filter(r => { for (const id in r.tr) if (r.tr[id]) return true; for (const j in r.cl) if (r.cl[j]) return true; return false; });
   const P = keep.length;
-  const G = new Float64Array(a * c), U = new Float64Array(a * P), S = new Float64Array(n * P), bestS = new Array(P).fill(0);
+  const G = new Float64Array(a * c), U = new Float64Array(a * P), S = new Float64Array(n * P), bestS = new Array(P).fill(0), stock = new Array(P).fill(0);
   for (let j = 0; j < a; j++) {
-    const cj = aux.cols[cols[j]];
+    const cj = auxCols[cols[j]];
     if (cj.xp) for (const s in cj.xp) { const k = col.get(s); if (k !== undefined) G[j * c + k] = rate(cj.xp[s]); }
     if (cj.log) for (const key in cj.log) { const k = logCol.get(key); if (k !== undefined) G[j * c + k] = rate(cj.log[key]); }
   }
   for (let p = 0; p < P; p++) {
     const r = keep[p];
     pl.push(r.key);
-    for (let i = 0; i < n; i++) { const v = r.tr[ids[i]] || 0; S[i * P + p] = v; if (Math.abs(v) > bestS[p]) bestS[p] = Math.abs(v); }
-    for (let j = 0; j < a; j++) { const v = r.cl[cols[j]] || 0; U[j * P + p] = v; if (!r.pool && Math.abs(v) > bestS[p]) bestS[p] = Math.abs(v); }
+    stock[p] = r.stock;
+    let colMax = 0;
+    for (const id in r.tr) { const v = r.tr[id]; S[index.get(id) * P + p] = v; if (Math.abs(v) > bestS[p]) bestS[p] = Math.abs(v); }
+    for (let j = 0; j < a; j++) { const v = r.cl[cols[j]] || 0; U[j * P + p] = v; if (Math.abs(v) > colMax) colMax = Math.abs(v); }
+    if (!r.pool || !(bestS[p] > 0)) bestS[p] = Math.max(bestS[p], colMax);
   }
-  return { cols, pools: pl, G, U, S, bestS };
+  return { cols, pools: pl, G, U, S, bestS, stock };
+}
+
+// The known tracks `ids` (sorted) less the ones that can't run: a track that draws on a material pool (a negative
+// coefficient in aux.pools) with no stock and no other live track supplying it is held at 0 by that pool's row, so it
+// is left out (exact: the row admits only h = 0 for it). Repeated until nothing more drops (a track left out supplies
+// nothing). Keeps the warm basis's ids stable while the stock lasts.
+function liveTracks(ids, aux) {
+  const pools = aux && aux.pools;
+  if (!pools) return ids;
+  let live = ids;
+  for (;;) {
+    const set = new Set(live);
+    const supplied = p => { if (stockOf(aux, p) > 0) return true; for (const id in pools[p]) if (set.has(id) && sgn(pools[p][id]) > 0) return true; return false; };
+    const dead = new Set();
+    for (const p in pools) {
+      if (supplied(p)) continue;
+      for (const id in pools[p]) if (set.has(id) && sgn(pools[p][id]) < 0) dead.add(id);
+    }
+    if (!dead.size) return live;
+    live = live.filter(id => !dead.has(id));
+  }
 }
 
 // The tied row whose perturbation vector −(B⁻¹e_0, B⁻¹e_1, …)[row] / pivot element is lexicographically smallest. Two
@@ -358,15 +408,18 @@ function auxColumns(aux, ids, col, logCol, c) {
 // The perturbation's sign is − on a track row (right-hand side 1 − δ^(i+1)) and + on an aux row (0 + δ^(i+1)).
 const LEX_TOL = 1e-12;
 function lexMin(T, W, m, N, n, e, tied) {
-  let cand = tied;
-  for (let j = 0; j < N && cand.length > 1; j++) {
-    const sg = j < n ? -1 : 1;
+  // filtered in place (no allocation): the first k entries of `tied` are the candidates still in
+  let k = tied.length;
+  for (let j = 0; j < N && k > 1; j++) {
+    const sg = j < n ? -1 : 1, col = m + j;
     let mn = Infinity;
-    for (const i of cand) { const v = sg * T[i * W + m + j] / T[i * W + e]; if (v < mn) mn = v; }
+    for (let q = 0; q < k; q++) { const i = tied[q], v = sg * T[i * W + col] / T[i * W + e]; if (v < mn) mn = v; }
     const t = LEX_TOL * Math.max(1, Math.abs(mn));
-    cand = cand.filter(i => sg * T[i * W + m + j] / T[i * W + e] <= mn + t);
+    let w = 0;
+    for (let q = 0; q < k; q++) { const i = tied[q]; if (sg * T[i * W + col] / T[i * W + e] <= mn + t) tied[w++] = i; }
+    k = w;
   }
-  return cand[0];
+  return tied[0];
 }
 
 // Solves the q×p system M x = v (row-major M, q ≥ p rows; the first p equations after pivoting determine x) by
@@ -403,7 +456,7 @@ function solveDense(M, v, q, p, tol) {
 // dense solve (q ≤ the number of requirements) with partial pivoting over the sorted basic columns and rows, so a
 // basis gives the same bits however it was reached. Returns the hours per track (π, clamped at 0), or null when the
 // basis is singular.
-function shadowPrices(S, reqs, best, n, m) {
+function shadowPrices(S, obj, n, m) {
   const ks = [], rows = [], slackBasic = new Uint8Array(n);
   for (let i = 0; i < n; i++) { const b = S.basic[i]; if (b < m) ks.push(b); else slackBasic[b - m] = 1; }
   for (let i = 0; i < n; i++) if (!slackBasic[i]) rows.push(i);
@@ -416,7 +469,7 @@ function shadowPrices(S, reqs, best, n, m) {
   for (let r = 0; r < q; r++) {
     const k = ks[r];
     for (let c = 0; c < q; c++) M[r * q + c] = S.A[rows[c] * m + k];
-    v[r] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+    v[r] = obj[k];
   }
   const x = solveDense(M, v, q, q, 1e-14);
   if (!x) return null;
@@ -433,17 +486,17 @@ function shadowPrices(S, reqs, best, n, m) {
 // columns with row pivoting, so the result depends only on (P, K) and the rates. Falls back to `h0` if the equations
 // turn out rank-deficient (they cannot at a vertex in exact arithmetic).
 const SET_TOL = 1e-9;
-function canonical(h0, A, reqs, best, n, m) {
+function canonical(h0, A, obj, n, m) {
   let hmax = 0;
   for (let i = 0; i < n; i++) if (h0[i] > hmax) hmax = h0[i];
   const P = [];
   for (let i = 0; i < n; i++) if (h0[i] > SET_TOL * hmax) P.push(i);
   const K = [];
   for (let k = 0; k < m; k++) {
-    const c = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+    const c = obj[k];
     let got = 0;
     for (const i of P) got += A[i * m + k] * h0[i];
-    if (Math.abs(got - c) <= SET_TOL * Math.max(c, hmax)) K.push(k);
+    if (Math.abs(got - c) <= SET_TOL * Math.max(Math.abs(c), hmax)) K.push(k);
   }
   const p = P.length, q = K.length;
   if (q < p) return h0;
@@ -451,7 +504,7 @@ function canonical(h0, A, reqs, best, n, m) {
   for (let r = 0; r < q; r++) {
     const k = K[r];
     for (let c = 0; c < p; c++) M[r * p + c] = A[P[c] * m + k];
-    v[r] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+    v[r] = obj[k];
   }
   const x = solveDense(M, v, q, p, 1e-12);
   if (!x) return h0;

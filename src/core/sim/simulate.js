@@ -13,7 +13,8 @@
 //    (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
 //  - a daily reset (every 24 h) while a daily item is owned;
 //  - a Thank You claim (every 12 h, rules R.THANKS_REWARD_*) whose Alms XP takes Alms past one of the thresholds above;
-//  - a lever phase or a detour coming due (policy).
+//  - a lever phase or a detour coming due (policy);
+//  - a material pool the split draws down running out (Task 7i, below).
 // A new log entry (pet, tool, rare, cape, Alms Path reward) adds 1 to the collector count and 10 × Luck level Luck XP
 // (rules.collectionLuckXp). The run ends when every goal is met (with the log required, every gated log entry too:
 // below). Every XP gain rolls the pets and lucky tools of its skill and of all skills (Ruling X; ruling K's "XP lumps
@@ -60,6 +61,16 @@
 // Discover tools owned): they are part of its drop rates (dropRates opts.chests) and of Discover's XP rate between
 // events. The LP has a column per tier made, held to those chests by linear rows (queueSolve): it can't send the steps
 // to the tier it wants. Travel not measured: r = 0 and an unmodelled note (chests come sooner in the game).
+// Material flow (Task 7i, Ruling AF; rates.js PROCESS_PAIRS): a processing tier on real input uses its tier's raws and
+// makes its product; its Scrap variant pays half XP and uses nothing; a gathering tier makes the raws. The bank's raws
+// and products by pool (rates.materialStock, from p.bank through ctx.measured.recipes) are st.stock. The LP gets a row
+// per pool a candidate draws on, Σ h (made − used) ≥ −stock (materialAux; allocate.js aux.pools / aux.stock), next to
+// the chest rows when there are any. Between events the stock moves at the split's net rates (as XP does, so with
+// both ends ≥ 0 it never dips below 0 in between); a pool the split draws down hitting 0 is an event (timeline
+// 'stock', { pool, empty: true }) after which the split is re-solved without that stock. The LP keeps the stock ≥ 0 up
+// to its own finish, so this fires when a stretch outlives the LP's plan for the stock, and on single-track splits: a
+// farm, a train, the backstop and the lucky stamp take a real-input track only while its raws are in stock (fed), so
+// they move to another track (its Scrap variant) when they run out.
 // The auto-farm is now only the backstop for entries the split can't serve, once the skill goals are met and the
 // split serves none of the entries left: those certain at once (Banners and Ledgers, instant: no time) and those only
 // the Thank You claims roll (the Alms pets with no gold donated: waited for on the first known track). It takes them
@@ -112,9 +123,10 @@
 //  - levers: from `at`, ctx.levers merged with these.
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
-//           unknown: string[], blocking: string[], excluded: string[], steps, gold }.
+//           unknown: string[], blocking: string[], excluded: string[], steps, gold, stock }.
 // `steps` counts every event step (the auto-farm's included), bounded by opts.maxSteps (default 20,000). `gold` is the
-// gold held at the end (kept when it is not donated: Alms not a goal and the log not required).
+// gold held at the end (kept when it is not donated: Alms not a goal and the log not required). `stock` is the raws and
+// products held at the end, by pool ('raw:<gathering skill>:t<k>', 'made:<processing skill>:t<k>').
 // `unknown` lists everything the model can't price; entries starting 'unmodelled:' are informational. `blocking` is
 // the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null. `excluded` is
 // the part of `blocking` that is unpriced log sections and log entries no known track drops; partialFinishHours is the
@@ -122,7 +134,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, STOCK_NOTE, PRODUCT_NOTE } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, travelRate } from './scrolls.js';
@@ -149,6 +161,8 @@ export const donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(c
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
   const st = initState(p, m);
+  // the bank's raws and products by pool (Task 7i; rates.materialStock)
+  st.stock = materialStock(p, ctx);
   const tbl = (st.xpTable && st.xpTable.xpForLevel) || {};
   const goals = {};
   if (ctx.goals) Object.assign(goals, ctx.goals);
@@ -328,6 +342,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const EMPTY = new Set();
   let splitKeys = EMPTY;
   let xpRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
+  // material units per hour under the split, net (made − used) and used, by pool (Task 7i)
+  let matRate = {}, matUse = {};
   const dropNotes = [];
   const infeasible = new Map(); // requirement -> reasons, as of the last split
   const allGoldNotes = () => [...new Set([rctx, ...phases.map(ph => ph.ctx)].flatMap(c => c.unknownGold || []))];
@@ -530,7 +546,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   //    (converged: false).
   // Each classification keeps its own warm basis.
   const QUEUE_ITERS = 12;
-  function queueSolve(cand, need, lr, aux, spec) {
+  function queueSolve(cand, need, lr, aux, spec, mat) {
     const rates = lr && lr.rates;
     const sigOf = c => spec.tiers.map(t => (c.full.has(t) ? 'F' : 'L')).join('') + (c.validity ? 'v' : '');
     let cls = lastCls && lastCls.tiers === spec.tiers.join(',') ? { full: lastCls.full, lambda: lastCls.lambda } : { full: new Set(spec.tiers), lambda: Infinity };
@@ -538,7 +554,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let last = null, lastQ = null, prev = null;
     const run = c => {
       const sig = sigOf(c);
-      const a = allocate(cand, need, bases.get(sig), rates, { cols: aux.cols, rows: queueRows(spec, c) });
+      const a = allocate(cand, need, bases.get(sig), rates, { cols: aux.cols, rows: queueRows(spec, c), ...(mat || {}) });
       if (a.basis) { if (bases.size > 64) bases.clear(); bases.set(sig, a.basis); }
       return a;
     };
@@ -607,7 +623,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         for (const id in spec.scrolls) if (spec.scrolls[id][t] > 0) pools[scrollPool(t)][id] = spec.scrolls[id][t];
         cols[chestCol(t)] = { ...aux.cols[chestCol(t)], uses: { [scrollPool(t)]: 1, [STEPS_POOL]: scrollSteps(t) } };
       }
-      relaxed = allocate(cand, need, bases.get('relaxed'), rates, { cols, pools });
+      relaxed = allocate(cand, need, bases.get('relaxed'), rates, mat ? { cols, pools: { ...pools, ...mat.pools }, stock: mat.stock } : { cols, pools });
       if (relaxed.basis) bases.set('relaxed', relaxed.basis);
       return relaxed;
     };
@@ -712,13 +728,18 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // face (and the canonical lex-max point on it, allocate.js) is the same without A, and so are the finish and the
   // shares; only the round-off of a different final basis can differ. A dominated by B and B by C drops both (C stays:
   // strict dominance has no cycles but between tracks that give nothing, which get no hours either way).
+  // Material pools (Task 7i, `mat`: the LP's rows Σ h (made − used) ≥ −stock) are rows too, where more is better: a
+  // gathering tier's raws count as a row like any other (B must make more of them than A wherever A makes some). A track
+  // that draws on a pool (a real-input processing tier) dominates nothing: with B drawing nothing, B's rows are ≥ 0 ≥ A's
+  // wherever A makes nothing, and the argument above holds; a track that draws could take raws its rival never needed.
+  // So a Scrap tier can drop a real-input tier (and a lower Scrap tier), never the other way round.
   // The chest queue's rows (Task 7h, `spec` when the LP has them; scrolls.queueRows) are equalities with signed
   // coefficients, where more scrolls or steps is not better (a scroll made must be finished or fill a slot), so the
   // tracks that make scrolls or steps (Bard and Discover tiers) are never pruned there. With travel (r > 0) every track
   // has the same coefficient −r B |F| per hour in the steps row: A's hours can then be replaced only by as many hours
   // of B (fewer would take travel steps, and so chests, away), which keeps the finish but not the argument above, so
   // the canonical split could differ in a tie. Nothing is pruned then (Task 7h fix 1): exact by construction.
-  function undominated(act, need, lr, spec) {
+  function undominated(act, need, lr, spec, mat) {
     if (opts.noPrune || (spec && spec.r > 0)) return act;
     const bySkill = new Map();
     for (const id in act) {
@@ -730,8 +751,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const ids of bySkill.values()) if (ids.length > 1) { multi = true; break; }
     if (!multi) return act;
     const logNeed = lr ? lr.need : {}, logRates = lr ? lr.rates : {};
-    // a track's nonzero rows: kinds (0 XP, 1 Luck, 2 gold, 3 log entry), keys and values
-    const rowsOf = id => {
+    // each track's pool coefficients (sparse), and the tracks that draw on a pool (a negative coefficient), which
+    // dominate nothing: see the header (Task 7i)
+    const poolsOf = new Map(), draws = new Set();
+    if (mat) for (const pl in mat.pools) for (const id in mat.pools[pl]) {
+      const v = mat.pools[pl][id];
+      let e = poolsOf.get(id); if (!e) poolsOf.set(id, e = []);
+      e.push(pl, v);
+      if (v < 0) draws.add(id);
+    }
+    const poolCoef = (id, pl) => mat.pools[pl][id] || 0;
+    // a track's nonzero rows: kinds (0 XP, 1 Luck, 2 gold, 3 log entry, 4 a material pool's raws made: of the pools in
+    // `live`, or all), keys and values
+    const rowsOf = (id, live) => {
       const t = act[id], kind = [], key = [], val = [];
       const put = (k, name, x) => { if (x > 0) { kind.push(k); key.push(name); val.push(x); } };
       for (const k in t.xp) if (need.xp[k] > 0) put(0, k, t.xp[k]);
@@ -739,32 +771,73 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (need.gold > 0) put(2, null, t.gold);
       const lrow = logRates[id];
       if (lrow) for (const k in lrow) if (logNeed[k] > 0) put(3, k, lrow[k]);
+      const pe = poolsOf.get(id);
+      if (pe) for (let q = 0; q < pe.length; q += 2) if (!live || live.has(pe[q])) put(4, pe[q], pe[q + 1]);
       return { kind, key, val };
     };
     const valueOf = (id, kind, key) => {
-      const v = kind === 0 ? act[id].xp[key] : kind === 1 ? act[id].luckXp : kind === 2 ? act[id].gold : logRates[id] && logRates[id][key];
+      const v = kind === 0 ? act[id].xp[key] : kind === 1 ? act[id].luckXp : kind === 2 ? act[id].gold : kind === 3 ? logRates[id] && logRates[id][key] : poolCoef(id, key);
       return v > 0 ? v : 0;
     };
+    // Two passes (Task 7i): first every track that makes no raws a pool row could hold (its rows don't depend on which
+    // pools are rows), then, over the pools a surviving track still draws on, the ones that do (gathering tiers). A pool
+    // whose every drawer is dominated has no drawer in any optimal split, so its row can't bind there and leaving it out
+    // is exact; then the gathering tiers that only fed it can be dominated too. Which dominating tier is tried first
+    // changes nothing (any one is enough): the last first (the tracks come in ascending tier order, and the top tier
+    // usually dominates the rest).
+    const makes = new Set();
+    for (const [id, pe] of poolsOf) for (let q = 1; q < pe.length; q += 2) if (pe[q] > 0) { makes.add(id); break; }
     let out = null;
-    for (const ids of bySkill.values()) {
-      if (ids.length < 2) continue;
-      const rows = ids.map(rowsOf);
-      // try the tiers with the most of the first row first (usually the top tier dominates the rest)
-      const order = ids.map((_, j) => j).sort((x, y) => (rows[y].val[0] || 0) - (rows[x].val[0] || 0));
-      for (let i = 0; i < ids.length; i++) {
-        const A = rows[i], n = A.kind.length;
-        let dom = false;
-        for (const j of order) {
-          if (j === i) continue;
-          let all = true;
-          for (let r = 0; r < n; r++) if (!(valueOf(ids[j], A.kind[r], A.key[r]) > A.val[r])) { all = false; break; }
-          if (all) { dom = true; break; }
+    const pass = (second, live) => {
+      for (const ids of bySkill.values()) {
+        if (ids.length < 2) continue;
+        for (let i = 0; i < ids.length; i++) {
+          if (makes.has(ids[i]) !== second) continue;
+          const A = rowsOf(ids[i], live), n = A.kind.length;
+          let dom = false;
+          for (let j = ids.length - 1; j >= 0; j--) {
+            if (j === i || draws.has(ids[j])) continue;
+            let all = true;
+            for (let r = 0; r < n; r++) if (!(valueOf(ids[j], A.kind[r], A.key[r]) > A.val[r])) { all = false; break; }
+            if (all) { dom = true; break; }
+          }
+          if (dom) { if (!out) out = { ...act }; delete out[ids[i]]; }
         }
-        if (dom) { if (!out) out = { ...act }; delete out[ids[i]]; }
       }
+    };
+    pass(false, null);
+    if (makes.size) {
+      const live = new Set();
+      for (const id of draws) if (!out || out[id]) { const pe = poolsOf.get(id); for (let q = 0; q < pe.length; q += 2) if (pe[q + 1] < 0) live.add(pe[q]); }
+      pass(true, live);
     }
     return out || act;
   }
+
+  // Material flow (Task 7i, Ruling AF; rates.js PROCESS_PAIRS): the LP's pools, { pools: { pool: { trackId: made − used
+  // per hour } }, stock: { pool: units held } }, over every pool a known track of `act` draws on (src.uses), or null when
+  // none does. The stock is the bank's now (st.stock): the right-hand side of the pool's row, Σ h (made − used) ≥ −stock.
+  function materialAux(act) {
+    let pools = null;
+    for (const id in act) {
+      const t = act[id];
+      if (!t.known || !t.src || !t.src.uses) continue;
+      for (const pl in t.src.uses) { pools || (pools = {}); (pools[pl] || (pools[pl] = {}))[id] = -t.src.uses[pl]; }
+    }
+    if (!pools) return null;
+    for (const id in act) {
+      const t = act[id];
+      if (!t.known || !t.src || !t.src.makes) continue;
+      for (const pl in t.src.makes) if (pools[pl]) pools[pl][id] = (pools[pl][id] || 0) + t.src.makes[pl];
+    }
+    const stock = {};
+    for (const pl in pools) stock[pl] = st.stock[pl] > 0 ? st.stock[pl] : 0;
+    return { pools, stock };
+  }
+  // A single track can have all the time (a farm, a train, the backstop, the lucky stamp) only when every pool it draws
+  // on has stock: alone it makes none of its own raws. It runs until the stock is gone (a stock event), and the next
+  // pick is another track (its Scrap variant).
+  const fed = t => { if (!t.src || !t.src.uses) return true; for (const pl in t.src.uses) if (!(st.stock[pl] > 0)) return false; return true; };
 
   // pre: the tracks at this state, when the caller has them already (autoPick, the same step)
   function plan(pre) {
@@ -808,10 +881,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (lr) { need.log = lr.need; splitKeys = lr.covered; }
       // an infeasible requirement is a row no track or column supplies: dropping it leaves every track's nonzero rows,
       // and so the pruning, as they were
-      const cand = undominated(active, need, lr, aux ? spec : null);
+      // the material pools the candidates draw on, at the stock now (Task 7i)
+      const mat = materialAux(active);
+      const cand = undominated(active, need, lr, aux ? spec : null, mat);
       const solve = () => {
-        if (aux) return queueSolve(cand, need, lr, aux, spec);
-        const r = allocate(cand, need, bases.get(''), lr && lr.rates);
+        if (aux) return queueSolve(cand, need, lr, aux, spec, mat);
+        const r = allocate(cand, need, bases.get(''), lr && lr.rates, mat || undefined);
         if (r.basis) bases.set('', r.basis);
         return r;
       };
@@ -836,13 +911,26 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const { q } = queueAt(spec, shares);
       for (const t of TIERS) if (q.c[t] > 0) chestRate[t] = q.c[t];
     }
-    xpRate = {}; goldRate = 0;
+    xpRate = {}; goldRate = 0; matRate = {}; matUse = {};
+    let usesRaw = false, usesBrew = false;
     for (const id in shares) {
       const s = shares[id], t = active[id];
       if (!(s > 0) || !t || !t.known) continue;
+      // raws and products per hour under the split (Task 7i)
+      if (t.src && t.src.makes) for (const pl in t.src.makes) matRate[pl] = (matRate[pl] || 0) + s * t.src.makes[pl];
+      if (t.src && t.src.uses) {
+        if (t.src.skill === 'brew') usesBrew = true;
+        usesRaw = true;
+        for (const pl in t.src.uses) { matRate[pl] = (matRate[pl] || 0) - s * t.src.uses[pl]; matUse[pl] = (matUse[pl] || 0) + s * t.src.uses[pl]; }
+      }
       for (const k in t.xp) if (st.skills[k]) xpRate[k] = (xpRate[k] || 0) + s * t.xp[k];
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
+    }
+    if (usesRaw) {
+      info(FAILED_INPUT_NOTE); info(PRODUCT_NOTE);
+      if (usesBrew) info(POOLED_NOTE);
+      if (!(ctx.measured && ctx.measured.recipes)) info(STOCK_NOTE);
     }
     // chests opened pay Discover XP (scrolls.chestCompletionXP), while Discover is under the cap
     if (st.skills.discover && !capped.has('discover')) for (const t in chestRate) xpRate.discover = (xpRate.discover || 0) + chestRate[t] * chestCompletionXP(+t);
@@ -869,12 +957,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let best = null, bestRate = 0;
     const opt = { almsPerGold: almsPerGold() };
     for (const id of Object.keys(tr).sort()) {
-      if (!tr[id].known) continue;
+      if (!tr[id].known || !fed(tr[id])) continue;
       const hit = soloDrops(id, tr, opt.almsPerGold).find(x => x.key === target || (x.group && x.keys.includes(target)));
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
     if (best) return { id: best, wait: false };
-    const first = claimRolled(target) ? Object.keys(tr).sort().find(id => tr[id].known) : null;
+    const first = claimRolled(target) ? Object.keys(tr).sort().find(id => tr[id].known && fed(tr[id])) : null;
     return first ? { id: first, wait: true } : null;
   }
   // Alms XP per gold earned at this state (dropRates' almsPerGold): donated gold, while Alms is under the cap
@@ -888,7 +976,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function trainTrack(tr, skill) {
     let best = null, bestRate = 0;
     for (const id of Object.keys(tr).sort()) {
-      if (!tr[id].known) continue;
+      if (!tr[id].known || !fed(tr[id])) continue;
       const r = skillRate(tr[id], skill);
       if (r > bestRate) { best = id; bestRate = r; }
     }
@@ -920,7 +1008,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     };
     const opt = { almsPerGold: almsPerGold() };
     for (const id of Object.keys(tr).sort()) {
-      if (!tr[id].known) continue;
+      if (!tr[id].known || !fed(tr[id])) continue;
       for (const d of soloDrops(id, tr, opt.almsPerGold)) {
         if (!(d.perHour > 0)) continue;
         if (d.instant) offer(d.key, id, Infinity, 0);
@@ -932,7 +1020,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
     }
     // a key no track drops that the claims roll: waited for on the first known track
-    const first = Object.keys(tr).sort().find(id => tr[id].known);
+    const first = Object.keys(tr).sort().find(id => tr[id].known && fed(tr[id]));
     if (L > 0 && first) for (const key of left) if (!best.has(key) && almsDiv.has(key)) best.set(key, { id: first, perHour: 0, hours: hoursTo(key, 0, LN2 - (lam[key] || 0)) });
     let pick = null;
     for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, wait: b.perHour === 0, tracks: base }; }
@@ -982,7 +1070,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (it.stamp && hasLuck) {
       const tr = tracks || rates();
       let best = null;
-      for (const id of Object.keys(tr).sort()) if (tr[id].known && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
+      for (const id of Object.keys(tr).sort()) if (tr[id].known && fed(tr[id]) && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
       const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
       if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = true; }
       else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
@@ -1124,6 +1212,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (!claimKey || c.d < claimKey.d) claimKey = { d: c.d, h: { key: k, rolled: true, at: c.at } };
       }
     }
+    // a pool the split draws down runs out (Task 7i): the LP keeps it ≥ 0 up to its own finish, but a stretch can run
+    // past that (a farm or a train on a fed track, or a split kept to its next event); the split is then re-solved
+    // without the stock. A net draw within round-off of 0 (the LP's pool row binding at 0 stock) is not a draw.
+    for (const pl in matRate) if (matRate[pl] < -1e-9 * (matUse[pl] || 0) && st.stock[pl] > 0) consider(st.stock[pl] / -matRate[pl], { stock: pl });
     const dailyEvent = items.stamp || items.seal || items.writ;
     if (dailyEvent) consider(nextDay - st.t, { day: true });
     if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
@@ -1159,6 +1251,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
     if (!donating) st.gold += goldRate * dt;
+    // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it)
+    for (const pl in matRate) {
+      const before = st.stock[pl] || 0, v = before + matRate[pl] * dt;
+      st.stock[pl] = hit.stock === pl || v <= 1e-9 * (before + (matUse[pl] || 0) * dt) ? 0 : v;
+    }
+    if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = true; }
     for (const d of drops) {
       if (d.instant) {
         // certain once the track has time (dt is 0 while one is pending): owned now
@@ -1217,5 +1315,5 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // everything priced is done, and only unpriced log sections stand in the way
   const partialFinishHours = reached !== null && blocking.every(b => excluded.includes(b)) ? reached : null;
   if (partialFinishHours !== null) push('finish', finishHours === null ? { partial: true } : {});
-  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps, gold: st.gold };
+  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock };
 }

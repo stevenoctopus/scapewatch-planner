@@ -373,5 +373,5 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   }
   sweepSkills('after the walk', false); // the Fortress ctx in the first sweep only: each check there takes ~10 ms
   m.combat.setKillFactor(1);
-  assert.equal(tierTracks, 11, 'some skill reached all 11 tiers in the walk');
+  assert.equal(tierTracks, 22, 'some processing skill reached all 11 tiers in the walk (each with its Scrap variant, Task 7i)');
 });
