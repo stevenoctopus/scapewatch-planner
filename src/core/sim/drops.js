@@ -431,6 +431,8 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     if (tl > 0 && live('luck')) { xp.luck = (xp.luck || 0) + s * tl; total += s * tl; }
     if (apg && t.gold > 0 && live('alms')) { const v = s * t.gold * apg; xp.alms = (xp.alms || 0) + v; total += v; }
   }
+  // opts.almsXp: Alms XP per hour donated under the gold split (simulate.js DONATE_COL), in place of almsPerGold
+  if (opts.almsXp > 0 && live('alms')) { xp.alms = (xp.alms || 0) + opts.almsXp; total += opts.almsXp; }
 
   // chests opened (opts.chests: chests of tier t per hour, the split's production): Discover XP, rolling as any XP
   const chests = opts.chests || null;

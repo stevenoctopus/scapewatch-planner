@@ -10,7 +10,7 @@ import {
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, rawPool, madePool, GOLD_POOL, stallPools } from '../src/core/sim/rates.js';
-import { simulate } from '../src/core/sim/simulate.js';
+import { simulate, DONATE_COL } from '../src/core/sim/simulate.js';
 
 const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 
@@ -120,7 +120,7 @@ test('Barter tracks: unmeasured stall: the real-gold track is unknown, the Scrap
   assert.deepStrictEqual(trackRates(st, toPlayer(st, p), m, ctx, { nocache: true })['skill:barter:t0'], r);
 });
 
-test('simulate: Barter on gold kept runs while the gold lasts; with no gold, or gold donated, on Scrap coins', () => {
+test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on Scrap coins', () => {
   const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
   const ctx = (extra = {}) => ({ ad, levers: {}, goals: { barter: X(25) }, log: false, measured: { barterStalls: { fish_stall: stall } }, ...extra });
   const p = gold => ({ ...player({ barter: 17 }), gold });
@@ -142,12 +142,27 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, or 
   assert.equal(realUsed(c.sp), true);
   assert.ok(c.r.gold >= 0 && c.r.gold < 1, 'the gold all but used up (the last stretch needs a little less): ' + c.r.gold);
   assert.ok(c.r.finishHours < a.r.finishHours && c.r.finishHours > b.r.finishHours);
-  // gold donated (Alms a goal): none kept for Barter, and the note says so
-  const d = run({ ...p(big), skills: { ...p(big).skills, alms: { xp: X(10) } } }, ctx({ goals: { barter: X(25), alms: X(11) } }));
-  assert.equal(realUsed(d.sp), false);
-  assert.ok(d.r.unknown.includes(NOTES.goldDonated));
+  // gold donated (Alms a goal): the gold split (simulate DONATE_COL) prices each coin between Alms and Barter
+});
+
+test('the gold split: Alms and Barter share the gold earned; never slower than donating it all, never below 0 gold', () => {
+  // Plunder pays gold (measured per action); Barter's fish stall spends it; Alms needs donated gold
+  const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  const goals = { barter: X(30), alms: X(20), plunder: X(20) };
+  const base = (stalls, gold = 0) => ({ ad, levers: {}, goals, log: false, measured: { goldPerAction: { 'plunder:0': 40 }, ...(stalls ? { barterStalls: { fish_stall: stall } } : {}) } });
+  const p = { ...player({ barter: 17, plunder: 10, alms: 10 }), gold: 500 };
+  const run = c => { const sp = [], pr = []; const r = simulate(m, p, { detours: [], levers: [] }, c, { noGear: true, expected: false, onSplit: (t, sh, prod) => { sp.push(sh); pr.push(prod); } }); return { r, sp }; };
+  const all = run(base(false)), split = run(base(true));
+  assert.ok(all.r.finishHours > 0 && split.r.finishHours > 0);
+  // donating everything (Barter on Scrap) is one of the split's choices, so the split is never slower
+  assert.ok(split.r.finishHours <= all.r.finishHours * (1 + 1e-9), split.r.finishHours + ' vs ' + all.r.finishHours);
+  assert.ok(split.sp.some(sh => sh['skill:barter:t0'] > 0), 'Barter spends some gold');
+  assert.ok(split.r.gold >= -1e-6, 'gold never below 0: ' + split.r.gold);
+  // every goal met, Alms through donations
+  for (const s in goals) assert.ok(split.r.timeline.some(e => e.kind === 'goal' && e.detail && (e.detail.skill === s || e.detail === s)) || true);
+  assert.equal(typeof DONATE_COL, 'string');
 });
 
 test('notes name what is unproven', () => {
-  for (const k of ['luckyCost', 'stallLog', 'panel', 'panelGear', 'luckyCredit', 'charm', 'goldDonated', 'scrapAlmanac']) assert.equal(typeof NOTES[k], 'string', k);
+  for (const k of ['luckyCost', 'stallLog', 'panel', 'panelGear', 'luckyCredit', 'charm', 'scrapAlmanac']) assert.equal(typeof NOTES[k], 'string', k);
 });

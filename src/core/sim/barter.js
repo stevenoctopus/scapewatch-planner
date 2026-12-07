@@ -246,7 +246,6 @@ export const NOTES = Object.freeze({
   stallMix: activityId => um('Barter ' + activityId + ': which items its actions buy is rolled by the server; record ' + MIN_STALL_ITEMS + '+ purchases to price its gold (its track runs on Scrap coins until then)'),
   stallMeasured: (activityId, mix, g) => 'measured: Barter ' + activityId + ' buys ' + mix.items + ' items recorded; gold per item ' + g.mean.toFixed(2) + ' (95% interval ' + g.lo.toFixed(2) + '–' + g.hi.toFixed(2) + ') = Σ share × barterCost(value, level), the client rule checked on the recorded gold',
   scrapAlmanac: um('a Barter action on Scrap coins is taken to roll the almanacs like any successful Barter action (the client does not say)'),
-  goldDonated: um('with gold donated as it is earned (Alms a goal, or the log), none is kept for Barter: it runs on Scrap coins (half XP); spending some earned gold on Barter instead needs a donation column in the split'),
   luckyCost: um('a lucky Barter action buys 2 items (2x rewards) and is taken to pay for both'),
   stallLog: um('items bought at a Barter stall are taken not to log their first-action entries (the client names only the activity)'),
   panel: um('Barter panel XP: what finishing a panel costs (rows, sides and prices are rolled by the server) needs recorded panels with buy rows'),

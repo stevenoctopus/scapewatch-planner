@@ -311,8 +311,8 @@ import { questStateOf, questMissing, questSegments, questRewards, questKey, unlo
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { walkPotionTrack, walkPotionId } from './walking.js';
 import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
-import { NOTES as BARTER_NOTES } from './barter.js';
-const GOLD_DONATED_NOTE = BARTER_NOTES.goldDonated;
+/** The gold split's donation column (syncGold's note in simulate). */
+export const DONATE_COL = 'donate:gold';
 import { STYLE_MAP } from '../combat.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
@@ -839,6 +839,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // xpRate: XP per hour toward each skill's total (none at the cap); rollRate: the XP per hour its actions pay, which
   // is what rolls (Ruling AT: the same number under the cap, and it goes on past it)
   let xpRate = {}, rollRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
+  // the gold split (syncGold's note): gold donated per hour (null: all earned), the gold donated under the split now,
+  // whether the gold held moves with the pool, and the gold kept back at the start for the gem scraps
+  let donateRate = null, donGold = 0, goldPooled = false, reserveGold = 0;
   // material units per hour under the split, net (made − used) and used, by pool (Task 7i)
   let matRate = {}, matUse = {};
   // the pools any split of the run drew on (a real-input track with time): the result's poolsUsed (simApp's restart
@@ -1024,10 +1027,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the items it has given + the ones still missing), less Λ_group now: the same bookkeeping as its crossings
   // (settle), so the split's finish is the last crossing. Entries certain at once (Banners, Ledgers: instant) aren't
   // linear in hours; they come the moment their track gets time, or from the backstop at no time.
-  function logNeeds(act, left) {
+  // extra ({ colId: track }, optional): columns whose Λ per unit is a track's per hour (the gold split's donation
+  // column, a track paying 1 gold an hour: its Alms XP's rolls); their rates go to `cols`, not `rates`. With the gold
+  // split on, the tracks' own gold is not donated (it goes to the gold pool): apg 0.
+  function logNeeds(act, left, extra = null) {
     if (!left.length) return null;
-    const want = new Set(left), need = {}, rates = {}, covered = new Set();
-    const opt = { almsPerGold: donating ? 1 + almsBonus : 0 };
+    const want = new Set(left), need = {}, rates = {}, covered = new Set(), cols = {};
+    const opt = { almsPerGold: donating && !extra ? 1 + almsBonus : 0 };
     let any = false;
     // a track that draws on a pool with no stock and no maker among `act` can only get 0 hours (allocate.js
     // liveTracks): its entries are not requirements yet (e.g. a Cook tier's first-action entry while its fish can't be
@@ -1035,10 +1041,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const makers = new Set();
     for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.makes) for (const pl in t.src.makes) if (t.src.makes[pl] > 0) makers.add(pl); }
     const dead = t => { if (!t.src || !t.src.uses) return false; for (const pl in t.src.uses) if (t.src.uses[pl] > 0 && !(st.stock[pl] > 0) && !makers.has(pl)) return true; return false; };
-    for (const id of Object.keys(act).sort()) {
-      if (!act[id].known || dead(act[id])) continue;
+    const ids = Object.keys(act).sort().map(id => [id, false]);
+    if (extra) for (const id of Object.keys(extra).sort()) ids.push([id, true]);
+    for (const [id, isCol] of ids) {
+      const tr = isCol ? extra : act;
+      if (!tr[id].known || (!isCol && dead(tr[id]))) continue;
       let row = null;
-      for (const d of soloDrops(id, act, opt.almsPerGold)) {
+      for (const d of (isCol ? dropRates(st, p, m, { [id]: 1 }, tr, { almsPerGold: 1 + almsBonus }) : soloDrops(id, act, opt.almsPerGold))) {
         if (!(d.perHour > 0) || d.instant) continue;
         if (d.group) {
           const miss = d.keys.filter(k => want.has(k));
@@ -1054,11 +1063,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           if (f && (f.fold || f.last !== d.key)) continue;
           need[d.key] = thrOf(d.key) - (lam[d.key] || 0);
         } else continue;
-        (row || (row = rates[id] = {}))[d.key] = d.perHour;
+        (row || (row = (isCol ? cols : rates)[id] = {}))[d.key] = d.perHour;
         any = true;
       }
     }
-    return any ? { need, rates, covered } : null;
+    return any ? { need, rates, covered, cols } : null;
   }
 
   // Directed scroll trips (Task 7h2, Ruling AP): τ, the expected hours of one directed step, or null when it can't be
@@ -1584,19 +1593,24 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!t.known || !t.src || !t.src.makes) continue;
       for (const pl in t.src.makes) if (pools[pl]) pools[pl][id] = (pools[pl][id] || 0) + t.src.makes[pl];
     }
-    // gold (Barter, barter.js): kept gold is the pool, and the tracks that pay gold make it; donated gold is Alms XP
-    // and never reaches it (with Alms a goal every coin is donated, so Barter runs on Scrap coins: GOLD_DONATED_NOTE)
-    if (pools[GOLD_POOL]) {
-      if (donating) info(GOLD_DONATED_NOTE);
-      else for (const id in act) { const t = act[id]; if (t.known && t.gold > 0) pools[GOLD_POOL][id] = (pools[GOLD_POOL][id] || 0) + t.gold; }
-    }
+    // gold (Barter, barter.js): the gold held is the pool and the tracks that pay gold make it; while donating, the
+    // donation is a column drawing on it (the gold split: plan, DONATE_COL)
+    if (pools[GOLD_POOL]) for (const id in act) { const t = act[id]; if (t.known && t.gold > 0) pools[GOLD_POOL][id] = (pools[GOLD_POOL][id] || 0) + t.gold; }
     const stock = {};
     for (const pl in pools) stock[pl] = st.stock[pl] > 0 ? st.stock[pl] : 0;
     return { pools, stock };
   }
   // the gold pool mirrors the gold kept (none while donating)
   const barterGold = !!(ctx.measured && ctx.measured.barterStalls && Object.keys(ctx.measured.barterStalls).length);
-  const syncGold = () => { if (barterGold) st.stock[GOLD_POOL] = donating ? 0 : Math.max(0, st.gold || 0); };
+  const syncGold = () => { if (barterGold) st.stock[GOLD_POOL] = Math.max(0, st.gold || 0); };
+  // The gold split (Barter thread, 7 Dec 2026): while donating, gold has two uses, Alms (donated) and Barter (spent on
+  // a stall's items). With a candidate track drawing on the gold pool, the LP gets a donation column DONATE_COL: 1 gold
+  // from the pool for (1 + Alms XP bonus) Alms XP and the Λ that Alms XP rolls (logNeeds' extra); the tracks' gold
+  // goes to the pool (materialAux) and Alms is an XP row, so each coin is priced against its other use. Otherwise
+  // (no gold use among the candidates) every coin earned is donated, as before. donateRate: the split's gold donated
+  // per hour (the column's production), or null: all the gold earned.
+  const goldSplitFor = act => { if (!donating || !barterGold) return false; for (const id in act) { const t = act[id]; if (t && t.known && t.src && t.src.uses && t.src.uses[GOLD_POOL] > 0) return true; } return false; };
+  const donateTrack = () => ({ [DONATE_COL]: { known: true, hours: 1, xp: {}, luckXp: 0, gold: 1, drops: [], src: { kind: 'donate' } } });
   // A single track can have all the time (a farm, a train, the backstop, the lucky stamp) only when every pool it draws
   // on has stock: alone it makes none of its own raws. It runs until the stock is gone (a stock event), and the next
   // pick is another track (its Scrap variant).
@@ -1663,6 +1677,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (keep && stamped) active = withStamps(active);
     chestRate = {};
     let planned = null, converged = null, lpFinish = null;
+    if (!keep) donateRate = null;
     if (keep) shares = lastShares;
     else if (quest) shares = { [quest.segs[quest.i].id]: 1 };
     else if (farm) {
@@ -1689,7 +1704,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
       // the gated log entries still missing that some candidate track drops: requirements on their Λ (Ruling AA)
       // and the chests the split makes from Bard's scrolls and the steps (Task 7h: the queue's, queueSolve)
-      const { aux, lr } = chestAux(spec, left, logNeeds(active, left));
+      const split = goldSplitFor(active);
+      if (split && goals.alms != null) { need.gold = 0; need.xp.alms = goals.alms - st.skills.alms.xp; }
+      const ln = logNeeds(active, left, split ? donateTrack() : null);
+      const { aux, lr } = chestAux(spec, left, ln);
       if (lr) { need.log = lr.need; splitKeys = lr.covered; }
       // an infeasible requirement is a row no track or column supplies: dropping it leaves every track's nonzero rows,
       // and so the pruning, as they were
@@ -1699,7 +1717,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // the crafts the split makes the materials for (Task FA part 2): their columns, rows and requirements
       const cr = craftCols(active, left);
       if (cr) { need.log = { ...(need.log || {}), ...cr.need }; splitKeys = new Set([...splitKeys, ...cr.covered]); }
-      const mat = cr ? cr.mat(mat0) : mat0;
+      let mat = cr ? cr.mat(mat0) : mat0;
+      if (split && mat && mat.pools && mat.pools[GOLD_POOL]) {
+        const col = { xp: capped.has('alms') ? {} : { alms: 1 + almsBonus }, uses: { [GOLD_POOL]: 1 } };
+        const cl = ln && ln.cols && ln.cols[DONATE_COL];
+        if (cl) col.log = { ...cl };
+        mat = { ...mat, cols: { ...(mat.cols || {}), [DONATE_COL]: col } };
+      }
       // the trip tracks (Task 7h2) join after the pruning (they are no skill's tier), when the chests serve something
       const cand0 = undominated(active, need, lr, aux ? spec : null, mat);
       const cand = aux && spec.trips ? withTrips(cand0, spec) : cand0;
@@ -1710,7 +1734,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         return r;
       };
       let a = solve();
-      lpEval = { cand, lr, aux, spec, mat, log: need.log };
+      lpEval = { cand, lr, aux, spec, mat, log: need.log, split };
       // a stock too small for what only it can feed (allocate.js stockShort; every real-input tier has its Scrap twin,
       // so this is not expected here)
       const why = (r, name) => (r.stockShort ? [name + ': the stock of ' + r.stockShort.join(', ') + ' is too small and nothing makes more'] : explain(name));
@@ -1726,6 +1750,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       else {
         shares = a.shares;
         lpFinish = a.finish;
+        donateRate = split ? (a.production && a.production[DONATE_COL]) || 0 : null;
         if (!quest) lastPrices = a.poolPrices || null;
         if (a.taskQueue) { lpQueue = a.taskQueue; lpQueue.finish = a.finish; }
         if (a.queue) { planned = a.production; converged = a.converged; }
@@ -1772,8 +1797,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
-    // kept gold: what the gold-paying tracks earn is the pool Barter draws on (materialAux)
-    if (matUse[GOLD_POOL] > 0 && !donating) matRate[GOLD_POOL] = (matRate[GOLD_POOL] || 0) + goldRate;
+    // the gold held (the pool Barter draws on): what the gold-paying tracks earn, less what is donated
+    donGold = !donating ? 0 : donateRate === null ? goldRate : donateRate;
+    goldPooled = barterGold && (matUse[GOLD_POOL] > 0 || (donating && donateRate !== null));
+    if (goldPooled) matRate[GOLD_POOL] = (matRate[GOLD_POOL] || 0) + goldRate - donGold;
+    else if (donating && barterGold && st.gold - reserveGold > 0) {
+      // no gold use in this split: the gold held is donated now, as at the start
+      const g = st.gold - reserveGold;
+      push('donate', { gold: g, xp: gainLump('alms', g * (1 + almsBonus)) });
+      st.gold = reserveGold; syncGold();
+    }
     if (usesRaw) {
       if (failDefault) info(FAILED_INPUT_NOTE);
       info(PRODUCT_NOTE);
@@ -1783,12 +1816,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (st.skills.discover && !capped.has('discover')) for (const t in chestRate) xpRate.discover = (xpRate.discover || 0) + chestRate[t] * chestCompletionXP(+t);
     if (opts.onSplit) opts.onSplit(st.t, shares, Object.fromEntries(Object.entries(chestRate).map(([t, v]) => [chestCol(+t), v])),
       { planned, converged, queue: spec ? { tracks: active, B: spec.B, r: spec.r, tau: spec.tau, ...(spec.potTrips ? { potTau: spec.potTau, potion: spec.tripPotion } : {}) } : null, finish: lpFinish, tracks: active, ...(keep ? { kept: true } : {}) });
-    almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
+    almsXpRate = donating && !capped.has('alms') ? donGold * (1 + almsBonus) : 0;
     if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
     // donated gold is Alms XP, and rolls as any (Ruling X)
     // (the gold still rolls with Alms at the cap, Ruling AT; rollRate: the XP per hour the actions pay, by skill)
     rollRate = {};
-    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: donating && goldRate > 0 ? 1 + almsBonus : 0, chests: chestRate, xp: rollRate });
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: donating && goldRate > 0 && donateRate === null ? 1 + almsBonus : 0, ...(donateRate > 0 ? { almsXp: donateRate * (1 + almsBonus) } : {}), chests: chestRate, xp: rollRate });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);
@@ -2114,7 +2147,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const s in goals) {
       const left = goals[s] - st.skills[s].xp - Math.min(dx[s] || 0, XP_CAP - st.skills[s].xp);
       if (s === 'luck') need.luck = left;
-      else if (s === 'alms') need.gold = left / (1 + almsBonus) - st.gold;
+      else if (s === 'alms') { if (E.split) need.xp.alms = left; else need.gold = left / (1 + almsBonus) - st.gold; }
       else need.xp[s] = left;
     }
     if (E.log) need.log = E.log;
@@ -2298,7 +2331,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the gold the held gem weapons' scraps cost is kept back (SCRAP_RESERVE_NOTE): later income is donated as it comes
   const scrapReserve = Math.min(st.gold, scraps.reduce((a, x) => a + x.cost, 0));
   if (scrapReserve > 0) info(SCRAP_RESERVE_NOTE);
-  if (donating && st.gold - scrapReserve > 0) {
+  reserveGold = scrapReserve;
+  if (donating && !barterGold && st.gold - scrapReserve > 0) {
     const b = m.skilling.xpBonus(toPlayer(st, p), 'alms'), g = st.gold - scrapReserve;
     push('donate', { gold: g, xp: gainLump('alms', g * (1 + b)) });
     st.gold = scrapReserve;
@@ -2452,7 +2486,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // it, not a rounding error below it (goals are met within 1e-12; levels and capes then agree with them); so does
     // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
-    if (!donating && !(matUse[GOLD_POOL] > 0)) st.gold += goldRate * dt;
+    if (!donating && !goldPooled) st.gold += goldRate * dt;
     // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it:
     // stockAfter, which reports a real overdraw)
     for (const pl in matRate) {
@@ -2460,7 +2494,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       st.stock[pl] = hit.stock === pl && !overdrawn ? 0 : value;
       if (overdrawn) block(overdrawText(pl));
     }
-    if (!donating && matUse[GOLD_POOL] > 0) st.gold = st.stock[GOLD_POOL] || 0;
+    if (goldPooled) st.gold = st.stock[GOLD_POOL] || 0;
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
     if (hit.questFree) dirty = true;
