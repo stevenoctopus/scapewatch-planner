@@ -51,9 +51,9 @@ export const QUEST_WALK = 'quest:walk';
 const um = x => 'unmodelled: ' + x;
 /** What the game data leaves open; simulate.js adds these to `unknown` when it runs a quest. */
 export const NOTES = Object.freeze({
-  kill: um('a quest kill step is one kill on the monster\'s fight track (whether it needs a whole slay task is not in the game data)'),
-  bonus: um('XP bonuses other than the Alms quest bonus on quest reward XP (not applied: the server applies quest XP, the client does not say)'),
-  items: um('quest reward items other than gold (lamps, combat lamps, crystals, materials)'),
+  kill: um('a quest kill step is one kill on the monster\'s fight track (the owner, 7 Dec; decided by the server, not provable from the client)'),
+  bonus: um('quest reward XP gets the Alms quest bonus only (the owner, 7 Dec; decided by the server, not provable from the client)'),
+  items: um('quest reward items (not valued yet)'),
   passing: um('quest steps done in passing by tasks at the step\'s node (the Quests lever routes tasks there); each quest is walked as its own trip, which costs at least as much'),
   raidWalk: um('a quest\'s dungeon or Fortress step walks to the raid\'s node first (whether a raid is entered from anywhere is not in the game data)'),
 });

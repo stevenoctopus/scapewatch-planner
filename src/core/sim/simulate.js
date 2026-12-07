@@ -294,7 +294,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, isFortifyTrack, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, isFortifyTrack, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { craftLog, openWay, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
@@ -1800,6 +1800,43 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (rec && certain[s] === undefined && trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = st.t;
     return g;
   }
+  // A quest's reward items: treasure chests are opened at once (their (t + 1) × 250 Discover XP, rolling as any XP, and
+  // their loot's Λ: scrolls.chestYield per chest, the first chest of the tier an entry at Λ = 1 per chest); materials
+  // go to their pool's stock (rates.poolOfItems: the recorded recipes). Returns { chests, stock, left: the item ids
+  // not modelled }.
+  let questPools = null;
+  const questLeftItems = new Set(); // reward items not valued yet: one note at the end
+  function questItems(list) {
+    const out = { chests: null, stock: null, left: [] };
+    for (const { itemId, quantity: n } of list) {
+      const c = /^treasure_chest_t(\d+)$/.exec(itemId);
+      if (c && n > 0) {
+        const t = +c[1], L = chestLogOf(m), y = chestYield(L, t, e => ownedEntry(st, e) || e.keys.some(k => got.has(k)));
+        (out.chests || (out.chests = {}))[t] = ((out.chests && out.chests[t]) || 0) + n;
+        if (st.skills.discover) gainLump('discover', n * chestCompletionXP(t), true);
+        for (const e of y.singles) {
+          if (got.has(e.key)) continue;
+          lam[e.key] = (lam[e.key] || 0) + e.perUnit * n;
+          if (rec && !recSkip.has(e.key)) rec.add(rec.source(e.key), e.perUnit * n, true);
+        }
+        for (const d of y.groups) {
+          const g = groupOf(d);
+          g.lam += d.perUnit * n;
+          if (rec) {
+            let q = recGroups.get(d.key);
+            if (!q) recGroups.set(d.key, q = { src: rec.source(d.key), keys: d.keys.slice() });
+            rec.add(q.src, d.perUnit * n, true);
+          }
+        }
+        continue;
+      }
+      if (!questPools) questPools = poolOfItems(ctx);
+      const pl = questPools[itemId];
+      if (pl && n > 0) { st.stock[pl] = (st.stock[pl] || 0) + n; (out.stock || (out.stock = {}))[pl] = ((out.stock && out.stock[pl]) || 0) + n; continue; }
+      out.left.push(itemId);
+    }
+    return out;
+  }
   // the rewards are claimed at once: XP (with the Alms quest bonus), gold, unlocks, the log entries
   function questDone(q) {
     QS.step[q.id] = q.steps.length;
@@ -1809,8 +1846,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const rw = questRewards(q, st.skills.alms ? st.skills.alms.level : 0), xp = {};
     for (const s in rw.xp) { const g = gainQuestXp(s, rw.xp[s]); if (g > 0) xp[s] = g; }
     if (Object.keys(rw.xp).length) info(QUEST_NOTES.bonus);
-    if (rw.items.length) info(QUEST_NOTES.items);
-    const detail = { id: q.id, xp, gold: rw.gold, rerollCredits: rw.rerollCredits };
+    const items = questItems(rw.items);
+    for (const id of items.left) questLeftItems.add(id);
+    const detail = { id: q.id, xp, gold: rw.gold, rerollCredits: rw.rerollCredits, ...(items.chests ? { chests: items.chests } : {}), ...(items.stock ? { stock: items.stock } : {}) };
     if (rw.gold > 0) {
       if (donating) detail.donatedXp = gainLump('alms', rw.gold * (1 + xpBonusAt(st, p, m, 'alms')));
       else st.gold += rw.gold;
@@ -2121,6 +2159,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       block(n);
     }
   }
+  if (questLeftItems.size) info(QUEST_NOTES.items + ': ' + [...questLeftItems].sort().join(', '));
   // quests left that the run could not do: named with the reason, unpriced like a log entry no track drops
   if (questAuto) for (const q of m.quests) {
     if (QS.done.has(q.id)) continue;
