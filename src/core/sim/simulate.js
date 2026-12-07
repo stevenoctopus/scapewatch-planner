@@ -72,11 +72,24 @@
 // What an ownership event does, at that expected time: the entry counts in the log (the collector share logCount /
 // logTotal moves every rate that reads it, and 10 × Luck level Luck XP lands); an unlock's effect is on (a pet, a
 // tool, a telescope: the rates read st.own); a staged family's next stage opens (dropRates rolls the lowest stage not
-// owned); the row leaves the split's requirements; a farm on it ends; the backstop looks at what is left. So the
-// collector share at time t is the number of entries whose expected arrival is ≤ t over the total. That is the
-// expected count only where the plan's exposure is on schedule; the true count is random, and the rates are not
-// linear in it. This is the model's one approximation about ownership, it is not bounded here, and "Two finishes"
-// below says what the reported numbers are bounds of.
+// owned); the row leaves the split's requirements; a farm on it ends; the backstop looks at what is left.
+// The collector share (review AR I2; Task AR fix 1, item 2). The share the rates read at time t is the number of
+// entries whose ownership event is at or before t, over the total: a step at each entry's expected arrival. What
+// is true of it, and what is not:
+//  - It is NOT the expected owned count Σ_i P(τ_i ≤ t). For one entry rolled at a constant rate the model counts 0
+//    before E[τ] (the true chance of holding it is then up to 1 − 1/e = 0.632) and 1 after (the true chance is under
+//    1). What the step keeps is the entry's expected owned time over an unbounded horizon, ∫₀^∞ (1{t ≥ E[τ]} −
+//    P(τ ≤ t)) dt = 0; over a horizon T it under-counts the owned time by E[(τ − T)⁺] − (E[τ] − T)⁺ ≥ 0.
+//  - The rates are NOT linear in the share. Its terms are (the XP bonus, the flat action seconds, the success
+//    sources, the crit chance and damage), but a rate is their product over the action time: Brew T0 on the test
+//    fixture gains 36% from share 0 to 1 and sits 1.06% under the chord at 1/2 (sim-rates.test.js). So even with the
+//    exact expected count the rate would not be the expected rate; "by linearity" does not apply.
+//  - With the share moving inside a stretch no rate is constant between events, which is what this file's closed
+//    forms and its one split per stretch rest on. So the step is kept.
+//  - NO BOUND IS PROVEN on what the step does to the finish. A bound needs every rate shown monotone in the share
+//    and the finish shown monotone in the rates under re-planning; neither is proven here. This is an open
+//    approximation, the same kind as the unlock effects and the stage openings landing at the expected arrival (and
+//    the naming of the k-th arrival), and "Two finishes" below claims nothing that depends on it being exact.
 //
 // Two finishes (Task AR part 3). finishHours / partialFinishHours, as before, is the time every requirement row is
 // met: every XP goal reached and every chance requirement given its expected exposure. It is the OBJECTIVE (the split

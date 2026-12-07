@@ -375,3 +375,22 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   m.combat.setKillFactor(1);
   assert.equal(tierTracks, 22, 'some processing skill reached all 11 tiers in the walk (each with its Scrap variant, Task 7i)');
 });
+
+// Review AR, I2 (Task AR fix 1, item 2): the collector share's TERMS are linear in the share (the XP bonus, the flat
+// action seconds, the success sources), but a track's rate is their product over the action time, so it is not. The
+// rate at the expected share is therefore not the expected rate, and no "by linearity" claim may be made about the
+// collector share in simulate.js. Brew T0 on the fixture: +36% from share 0 to 1, and 1.06% off the chord at 1/2.
+test('a track rate is not linear in the collector share (so the rate at the expected share is not the expected rate)', () => {
+  const at = c => {
+    const q = { ...fx.player, collectionsCount: c, collectionsTotal: 1000 }, s = initState(q, m);
+    return trackRates(s, toPlayer(s, q), m, { ad, levers: {}, measured: { goldPerAction: {} } })['skill:brew:t0'].xp.brew;
+  };
+  const lo = at(0), mid = at(500), hi = at(1000);
+  assert.ok(hi > 1.3 * lo, 'the share moves the rate a lot: ' + lo + ' -> ' + hi);
+  assert.ok(lo < mid && mid < hi);
+  // strictly under the chord (convex in the share here): a random share with mean 1/2 gives a higher expected rate
+  assert.ok(mid < 0.995 * (lo + hi) / 2, mid + ' vs the chord ' + (lo + hi) / 2);
+  // the terms themselves are linear: the XP bonus
+  const b = c => xpBonusAt(initState({ ...fx.player, collectionsCount: c, collectionsTotal: 1000 }, m), fx.player, m, 'brew');
+  near(b(500), (b(0) + b(1000)) / 2);
+});
