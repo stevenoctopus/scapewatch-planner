@@ -59,8 +59,10 @@ export function createLogCost(m, p, { ad, base = 1, raidRates = null } = {}) {
       const it = m.items[itemId];
       const band = it && it.gauntletRareTier ? ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'].indexOf(it.gauntletRareTier) : -1;
       if (band < 0) return 0;
+      if (r.rareShare != null && r.rareShare <= 0.05) return CAP; // under 5% of the deposits: no rolls for you
+      const size = Object.values(m.items).filter(x => x && x.gauntletRareTier === it.gauntletRareTier).length || 1;
       let perRun = 0;
-      for (const w of r.clears) perRun += rareChance(w, band, raidRates.cal && raidRates.cal.rare) / 6;
+      for (const w of r.clears) perRun += rareChance(w, band, raidRates.cal && raidRates.cal.rare) / size;
       return perRun > 0 ? r.seconds / 3600 / perRun : CAP;
     }
     return 0;

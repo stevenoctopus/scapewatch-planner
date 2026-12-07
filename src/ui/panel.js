@@ -5,7 +5,7 @@ import { collectionLogStatus } from '../app/collectionLog.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, slayLane, consumables, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let renderTimer = null, mounted = false;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -121,7 +121,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
         Gold income ${fmt(sg.now.goldPerHour)} → ${fmt(sg.plan.goldPerHour)} gold/h on average while training everything else; what Alms still needs after that is farmed at the end at about ${fmt(sg.gold.endGoldPerHour)} gold/h (top-tier Plunder at 99); Alms ${fmt(sg.now.almsHours)} → <b>${fmt(sg.plan.almsHours)} h</b> vs other skills ${fmt(sg.now.skillHours)} → ${fmt(sg.plan.skillHours)} h.
         Collection log from monster drops: ${fmt(sg.log.items)} missing items, about <b>${fmt(sg.log.killHours)} h</b> of kills for the ones you can fight safely now (${fmt(sg.log.blocked)} need stronger gear/levels)${sg.log.top.length ? ' — longest: ' + sg.log.top.map(x => x.enc + ' ' + fmt(x.hours) + ' h').join(', ') : ''}; combat training ${fmt(sg.combatHours)} h runs alongside it.
         Raids: Delve ${fmt(sg.delveHours)} h${sg.raid.bestDelvePerHour ? ', now ' + fmt(sg.raid.bestDelvePerHour) + ' XP/h (' + sg.raid.best.name + ')' : ' (no dungeon you can run safely yet)'}${sg.raidRates && sg.raidRates.delveEnd ? ', end-game about ' + fmt(sg.raidRates.delveEnd) + ' XP/h' + (sg.raidRates.delveEndRun ? ' (' + sg.raidRates.delveEndRun + ', with the gear and levels you will have)' : '') : ''}.
-        Fortress: ${sg.raidRates && sg.raidRates.fortNow ? 'a run now (you + 4 clones, best role ' + sg.raidRates.fortNow.xp.role + ') reaches about wave ' + sg.raidRates.fortNow.xp.waves + ' for ' + fmt(sg.raidRates.fortifyNow) + ' Fortify XP/h; with the role skills at 99 about wave ' + sg.raidRates.fortEnd.xp.waves + ' and ' + fmt(sg.raidRates.fortifyEnd) + ' XP/h' + (sg.raidRates.cal && sg.raidRates.cal.measured ? ' (measured from your last run)' : '') : 'not counted yet — the game files do not hold the action speed inside the Fortress, so Fortify hours are left out of the total until the planner has seen one run of yours'}.
+        Fortress: ${sg.raidRates && sg.raidRates.fortNow ? 'a run now (you on ' + sg.raidRates.fortNow.xp.role + ', clones on ' + (sg.raidRates.fortNow.xp.clones || []).join('/') + ') reaches about wave ' + sg.raidRates.fortNow.xp.waves + ' in ' + Math.round(sg.raidRates.fortNow.xp.seconds / 60) + ' min' + (sg.raidRates.fortifyNow ? ' (' + fmt(sg.raidRates.fortifyNow) + ' Fortify XP/h measured)' : '') + '; with the role skills at 99 about wave ' + sg.raidRates.fortEnd.xp.waves + '. Fortify hours stay out of the total until the XP formula is fitted from your recorded deposits' : 'not counted yet — open the Fortress party once (or let the Fortress runner set it up) so the planner knows your walking speed and bag size'}.
         Dungeon log items ${fmt(sg.raid.logItems)} (${fmt(sg.raid.logHours)} h of runs for open ones, ${fmt(sg.raid.blockedItems)} locked).
         Skill pets: ${sg.petsMissing} missing; most arrive by 99 (chance per action = XP ÷ 10M), the expected leftover is ${fmt(sg.petHours)} h.
         Lucky task chance ${(sg.now.luck * 100).toFixed(2)}% → ${(sg.plan.luck * 100).toFixed(2)}%.${q && q.remainingSteps ? ` Quest steps per hour ${sg.now.stepsPerHour.toFixed(2)} → ${sg.plan.stepsPerHour.toFixed(2)} (${fmt(q.remainingSteps)} steps you can do now).` : ''}</div>
@@ -245,10 +245,30 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Run everything automatically</label>
       <div class="help">Keeps the queue planned (with rerolls) and, after every finished task, level-up or loot gain, updates everything else: quests, free reward and chests, crystals and lamps, daily tools, Barter panel, Alms, potions, crafting, points, food settings, talents, task lane and gear.</div>`;
+    if (fortress) h += fortressHtml(m);
     const lg = auto ? auto.log() : [];
     if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join('<br>') + '</div>';
     h += priorities(m);
     return h;
+  }
+
+  // Fortress runner: party, clones, roles, the run and its role switches, stopping at the goal.
+  function fortressHtml(m) {
+    const on = fortress.isActive();
+    const k = cfg.fortGoalKind;
+    const items = Object.entries((m && m.items) || {}).filter(([id, it]) => it && (it.gauntletRareTier || /^gauntlet_(banner|ledger)_/.test(id)))
+      .map(([id, it]) => `<option value="${esc(id)}" ${cfg.fortGoalItem === id ? 'selected' : ''}>${esc(it.name || id)}</option>`).join('');
+    const lg = fortress.log();
+    return `<div class="sec">Fortress</div>
+      <div class="help">Sets up the party (you + 4 clones), starts the Fortress, moves you to the role that keeps the army alive longest each time you deposit, and stops at the goal. Raids stop the task queue, so overnight mode waits while this runs.</div>
+      <div class="pace">Goal <select data-s="fortGoalKind" ${on ? 'disabled' : ''}>
+        <option value="level" ${k === 'level' ? 'selected' : ''}>Fortify level</option><option value="item" ${k === 'item' ? 'selected' : ''}>Fortress log entry</option><option value="runs" ${k === 'runs' ? 'selected' : ''}>Number of runs</option></select>
+        ${k === 'level' ? `<input type="number" min="2" max="120" step="1" data-n="fortGoalLevel" value="${cfg.fortGoalLevel}" ${on ? 'disabled' : ''}>` : ''}
+        ${k === 'item' ? `<select data-s="fortGoalItem" ${on ? 'disabled' : ''}><option value="">—</option>${items}</select>` : ''}
+        ${k === 'runs' ? `<input type="number" min="1" step="1" data-n="fortGoalRuns" value="${cfg.fortGoalRuns}" ${on ? 'disabled' : ''}>` : ''}</div>
+      <div class="btns">${on ? `<button class="fo-stop">Leave when this run ends</button> <button class="fo-stopnow">Stop now</button>` : '<button class="go fo-start">Run the Fortress</button>'}</div>
+      ${on ? '<div class="help">Running until ' + esc(fortress.describe(fortress.goal())) + ' — ' + fortress.runsDone() + ' run(s) done.</div>' : ''}
+      ${lg.length ? '<div class="help log">' + lg.slice(0, 8).map(esc).join('<br>') + '</div>' : ''}`;
   }
 
   function priorities(m) {
@@ -385,6 +405,13 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     if (has('clr')) { cfg.locks = {}; cfg.pins = {}; return rerender(); }
     if (has('exp')) return onExport().catch(fail);
     if (has('ack')) { cfg.lastClientBuild = S.clientBuild; cfg.save(); return render(); }
+    if (has('fo-start') && fortress) {
+      const g = cfg.fortGoalKind === 'item' ? { kind: 'item', itemId: cfg.fortGoalItem } : cfg.fortGoalKind === 'runs' ? { kind: 'runs', n: Math.max(1, Math.round(cfg.fortGoalRuns)) } : { kind: 'level', skill: 'fortify', level: Math.round(cfg.fortGoalLevel) };
+      if (g.kind === 'item' && !g.itemId) return status('Pick a Fortress log entry first.', true);
+      return fortress.start(g).finally(() => render(true));
+    }
+    if (has('fo-stop') && fortress) { fortress.stop(false); return render(true); }
+    if (has('fo-stopnow') && fortress) { fortress.stop(true); return render(true); }
     if (!m) return;
     const acts = {
       'al-apply': () => alms.apply(m), 'pot-apply': () => supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)),

@@ -19,6 +19,7 @@ import { createDailyTools } from '../app/dailyTools.js';
 import { createBarterPanel } from '../app/barterPanel.js';
 import { createTalentApp } from '../app/talentApp.js';
 import { createAlms } from '../app/alms.js';
+import { createFortressRunner } from '../app/fortressRunner.js';
 import { exportData } from '../app/exportData.js';
 import { createPanel } from '../ui/panel.js';
 import { openStore } from '../app/store.js';
@@ -70,9 +71,10 @@ export function startWorker(win, ui) {
   const slayLane = createSlayLane({ conn, cfg, planner, knowledge, status });
   const dailyTools = createDailyTools({ conn, cfg, planner, status });
   const barterPanel = createBarterPanel({ conn, cfg, planner, status });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, getModel, status });
+  const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
   panel = createPanel({
-    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, slayLane, consumables, getModel, peekModel: () => model, version: VERSION,
+    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, ui, telemetry, knowledge }),
   });
@@ -133,6 +135,6 @@ export function startWorker(win, ui) {
   }, 30000);
 
   // Debug handle (the page's __swPlanner.query(code) runs code here with these in scope).
-  const debug = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, talents, slayLane, consumables, dailyTools, barterPanel, rewards, model: () => model };
+  const debug = { version: VERSION, state: conn.state, settings: cfg, plan: () => getModel().then(planner.buildPlan), telemetry, knowledge, levers, planner, supplies, gear, crafting, talents, slayLane, consumables, dailyTools, barterPanel, rewards, fortress, model: () => model };
   return { panel, debug };
 }

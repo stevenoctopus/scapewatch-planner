@@ -2,7 +2,7 @@
 // updates everything else too: quests, rewards, potions, crafts, points, food, talents, task lane and gear.
 // Everything goes through the same paced Run as the button; a short log is kept for when you come back.
 
-export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, getModel, status }) {
+export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
@@ -23,6 +23,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
 
   async function tick() {
     if (running || !cfg.autoRun || !conn.state.initialized || planner.isRunning()) return;
+    if (fortress && fortress.isActive()) return; // a Fortress run holds the task queue; pick up again when it stops
     running = true;
     try {
       const m = await getModel();

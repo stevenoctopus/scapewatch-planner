@@ -123,20 +123,21 @@ export function endGoals(m, p, ctx, rr, knowledge) {
   }
   rows.push({ label: "Thief's Gauntlets T0–T10", hours: gH, note: 'hand-slot gear from Plunder; each Plunder task counts its chance, this is only the extra Plunder for tiers still missing at the end' });
   rows.push({ label: 'Lucky tools, relics, telescopes, almanacs', hours: 0, note: 'expected on the way: tools at XP ÷ 1M per action, relics 1 in 100–1,000 per finished task, almanacs from Barter (1 in 1,000–5,000 at tier 10)' });
-  // The Fortress: Banners (team depth), Ledgers (your deposits in one run) and 6 rares per band, one roll per
+  // The Fortress: Banners (team depth), Ledgers (your deposits in one run) and each band's rares, one roll per
   // cleared wave. Fortify needs 400M XP anyway, so these come from the same runs; only what's out of reach counts.
   if (rr && rr.fortEnd && m.fortress) {
     const owned = fortressOwned(m, p);
     const r = rr.fortEnd.xp;
-    const lr = m.fortress.logRuns(r, owned, rr.cal && rr.cal.rare);
+    const lr = m.fortress.logRuns(r, owned, rr.cal && rr.cal.rare, owned.sizes);
     const fortifyRuns = rr.fortifyEnd > 0 ? Math.max(0, m.valuation.targetXp('fortify') - xpOf('fortify')) / rr.fortifyEnd * 3600 / r.seconds : 0;
     const extraRuns = Math.max(0, (isFinite(lr.runs) ? lr.runs : 0) - fortifyRuns);
     const ledgersOut = Math.max(0, owned.ledgersTotal - Math.max(owned.ledgers, rr.fortEnd.deposits.ledgers));
     rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: extraRuns * r.seconds / 3600,
-      note: 'measured from your runs. End-game run (you + 4 clones, role skills 99): about wave ' + r.waves + ' in ' + Math.round(r.seconds / 60) + ' min; ' + Math.round(isFinite(lr.runs) ? lr.runs : 0) + ' runs for the rares vs ' + Math.round(fortifyRuns) + ' runs for Fortify 120'
+      note: 'from the game\'s rules and your lobby (walking speed, bag). End-game run (you + 4 clones, role skills 99): about wave ' + r.waves + ' in ' + Math.round(r.seconds / 60) + ' min; ' + Math.round(isFinite(lr.runs) ? lr.runs : 0) + ' runs for the rares vs ' + Math.round(fortifyRuns) + ' runs for Fortify 120'
         + (lr.blocked || ledgersOut ? '; ' + (lr.blocked + ledgersOut) + ' entries are past that depth and need a stronger army (more action-speed and success sources, or real teammates)' : '')
-        + (rr.cal && rr.cal.rare ? '' : '; rare odds are counted only for the bands whose maxed rate the game has shown you in a run') });
-  } else rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: null, note: 'not counted yet: the game files hold the wave rules, Banner waves (20…140) and Ledger thresholds (800…85,000 deposited in one run), but not how fast actions are inside the Fortress or the rare odds. Do one run (clones fill the party) and the planner measures both.' });
+        + '; rare odds: 0.0238% × waves into the band up to 64 waves' + (rr.cal && rr.cal.rare ? ' (checked against the odds your runs showed)' : '') + ', a band hit split evenly over its items until measured'
+        + (rr.fortifyEnd > 0 ? '' : '; the Fortify XP formula is not fitted yet, so the runs Fortify 120 needs anyway are not offset') });
+  } else rows.push({ label: 'Fortress Banners, Ledgers and rares', hours: null, note: 'not counted yet: the planner needs your walking speed and bag size from the Fortress lobby (open the Fortress party once, or let the Fortress runner set it up).' });
   // Chaos Dungeon: tablets and glyphs per 20-wave section, specials and tools by depth. The waves are built on the
   // server and the drop rates are only shown live in a run, so this stays open until the planner has seen one.
   const ck = knowledge && knowledge.chaos ? knowledge.chaos() : null;
