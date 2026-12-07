@@ -679,6 +679,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
             scraps.splice(scraps.indexOf(x), 1);
             for (const g in x.gems) st.stock[g] = (st.stock[g] || 0) + x.gems[g];
             st.gold -= x.cost;
+            if (st.stock[GOLD_POOL] != null) st.stock[GOLD_POOL] = Math.max(0, st.stock[GOLD_POOL] - x.cost); // the gold pool is the gold held
             push('scrap', { id: x.id, gems: x.gems, gold: x.cost, for: c.key });
           }
           info(SCRAP_GEAR_NOTE);
