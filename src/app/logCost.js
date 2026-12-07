@@ -37,16 +37,12 @@ export function createLogCost(m, p, { ad, base = 1, raidRates = null } = {}) {
       const r = act('plunder', t);
       return r ? (t === 0 ? 500 : 1000 * t) * r.secPerProgress / 3600 : 0;
     }
-    let mt = /^chest_t(\d+)$/.exec(source);
-    if (mt) {
-      const t = +mt[1], r = act('discover', t);
-      return r ? (100 + 50 * t) / Math.ceil((t + 1) / 2) * r.secPerProgress / 3600 : 0;
-    }
-    if (source === 'chest_d1' || source === 'chest_d2') {
-      const r = act('discover', 10);
-      return r ? (source === 'chest_d1' ? 100 : 500) / 6 * r.secPerProgress / 3600 : 0;
-    }
-    mt = /^raid_(feeble|dire|savage|fell|ancient)$/.exec(source);
+    // Chest drops (chest_t<t>) and the D1/D2 chest tools (chest_d1, chest_d2) have no known farming cost: chests come
+    // only from completed Treasure Scrolls (game client: "Jar of Dirt from Discover actions; a chest when you complete
+    // a Treasure Scroll"), not one per Discover action, and Treasure Scrolls are not modelled yet (Ruling Y; the
+    // sourced constants are kept in src/core/sim/drops.js). Unknown, like any other unpriced source: 0, flat bonus only.
+    if (/^chest_(t\d+|d1|d2)$/.test(source)) return 0;
+    const mt = /^raid_(feeble|dire|savage|fell|ancient)$/.exec(source);
     if (mt && m.raids) {
       const oneIn = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 }[mt[1]];
       let secs = 600;

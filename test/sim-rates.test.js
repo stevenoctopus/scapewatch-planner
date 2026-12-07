@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
-import { trackRates, xpBonusAt, fightTrack } from '../src/core/sim/rates.js';
+import { trackRates, xpBonusAt, fightTrack, fightTracks } from '../src/core/sim/rates.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { STYLE_MAP } from '../src/core/combat.js';
 
@@ -302,6 +302,9 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
     assert.deepStrictEqual(a.unknownGold, b.unknownGold, 'gold notes at step ' + i);
     // the on-demand fight tracks (Task 7d), one per monster
     for (const e of m.encounters) assert.deepStrictEqual(fightTrack(st, p, m, a, e.taskId), fightTrack(st, p, m, b, e.taskId, { nocache: true }), 'fight:' + e.taskId + ' at step ' + i);
+    // and batched (fightTracks, as simulate's withFights): the same tracks, one stateParts for all
+    const ids = m.encounters.map(e => e.taskId), batch = fightTracks(st, p, m, a, ids);
+    for (const id of ids) assert.deepStrictEqual(batch[id], fightTrack(st, p, m, b, id, { nocache: true }), 'batched fight:' + id + ' at step ' + i);
     const pp = toPlayer(st, p);
     for (const s of ['alms', 'fish', 'surge', 'slay', 'fortify']) assert.equal(xpBonusAt(st, p, m, s), m.skilling.xpBonus(pp, s), s + ' XP bonus at step ' + i);
   };

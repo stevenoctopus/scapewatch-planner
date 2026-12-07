@@ -225,6 +225,16 @@ test('with no gold track the Alms pet comes from Thank You claims alone: the clo
   assert.ok(Math.abs(own / 12 - Math.round(own / 12)) < 1e-9, own);
   // the auto-farm waits for it (no track drops it faster: every track ties at 0)
   assert.deepEqual(autoStarts(r).map(e => e.detail.target), ['pet:alms']);
+  // its timeline entries are marked as a wait (the track drops nothing; the time only lets the claims come)
+  const farmEs = r.timeline.filter(e => e.kind === 'detour' && e.detail.target === 'pet:alms');
+  assert.ok(farmEs.length > 0 && farmEs.every(e => e.detail.wait === true), JSON.stringify(farmEs));
+  // a policy farm on it is a wait too, and a farm on a dropped key is not
+  const pol = { detours: [{ id: 'farm:pet:alms', kind: 'farm', target: 'pet:alms', at: 0 }], levers: [] };
+  const rp = simulate(m, p, pol, c);
+  const start = rp.timeline.find(e => e.kind === 'detour' && e.detail.id === 'farm:pet:alms');
+  assert.equal(start.detail.wait, true);
+  assert.ok(start.detail.track, JSON.stringify(start));
+  assert.ok(r.timeline.filter(e => e.kind === 'detour' && e.detail.target !== 'pet:alms').every(e => !e.detail.wait));
 });
 
 test('Luck XP lumps roll too (ruling X narrows ruling K to lamps and quest rewards): the Luck pet at ln 2 × 10M Luck XP, lucky stamps included', () => {

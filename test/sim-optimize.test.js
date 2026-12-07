@@ -180,6 +180,27 @@ test('train candidate levels: where a level changes other tracks, plus the last 
   for (const s in all) assert.ok(all[s].every(l => l > cur(s)) && all[s].length <= 120, s);
 });
 
+test('train alms is a candidate when Alms is a goal or the log is required (simulate.donatesGold)', () => {
+  // simulate donates gold, and allows `train alms`, when Alms is a goal or the log is required (Task 7d); the
+  // search proposes Alms train levels under the same condition
+  const R = realisticAccount();
+  const X99 = R.xpTable.xpForLevel[99];
+  const goals = { fish: X99 }; // Alms is not a goal
+  const empty = { start: { detours: [], levers: [] }, maxCandidates: 0 };
+  const withLog = searchPlan.init(R.m, R.p, { ...R.ctx, goals, log: true }, empty);
+  const noLog = searchPlan.init(R.m, R.p, { ...R.ctx, goals, log: false }, empty);
+  const asGoal = searchPlan.init(R.m, R.p, { ...R.ctx, goals: { ...goals, alms: X99 }, log: false }, empty);
+  assert.ok(withLog.trainLevels.alms && withLog.trainLevels.alms.length > 0, 'log required: alms proposed');
+  assert.equal(noLog.trainLevels.alms, undefined, 'no log, no Alms goal: alms not proposed');
+  assert.ok(asGoal.trainLevels.alms && asGoal.trainLevels.alms.length > 0, 'Alms goal: alms proposed');
+  // and simulate agrees: `train alms` passes the donation gate under the log and is refused without it (at t = 0 this
+  // account has no gold track yet, so the detour may still be skipped for that reason)
+  const pol = { detours: [{ id: 'train:alms', kind: 'train', target: 'alms', level: withLog.trainLevels.alms[0], at: 0 }], levers: [] };
+  const refused = r => r.blocking.some(b => b.startsWith('train alms: Alms XP comes from donated gold'));
+  assert.equal(refused(simulate(R.m, R.p, pol, { ...R.ctx, goals, log: true })), false);
+  assert.equal(refused(simulate(R.m, R.p, pol, { ...R.ctx, goals, log: false })), true);
+});
+
 test('train moves: level steps, swaps and drops are proposed', () => {
   const st = searchPlan.init(mV, pV, ctxV, { seed: 2, start: { detours: [
     { id: 'train:fish', kind: 'train', target: 'fish', level: 30, at: 0 },

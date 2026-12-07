@@ -60,7 +60,7 @@
 // Same seed ⇒ the same sequence of candidates, so a search that ends by converging (done) or by maxCandidates gives
 // the same policy; one cut off by budgetMs depends on how fast the machine is.
 
-import { simulate } from './simulate.js';
+import { simulate, donatesGold } from './simulate.js';
 import { initState, levelFor } from './state.js';
 import { R as RULES } from '../rules.js';
 import { COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
@@ -145,7 +145,8 @@ export function trainLevels(m, st, ctx = {}, goals, p) {
   return out;
 }
 
-const finishOf = r => (r.finishHours != null ? r.finishHours : r.partialFinishHours != null ? r.partialFinishHours : Infinity);
+/** Ruling N's finish: finishHours when known, else partialFinishHours, else Infinity. */
+export const finishOf = r => (r.finishHours != null ? r.finishHours : r.partialFinishHours != null ? r.partialFinishHours : Infinity);
 
 /**
  * Ruling N: is result `a` strictly better than `b`? Fewer blocking entries first (the excluded log sections are the
@@ -350,8 +351,9 @@ function init(m, p, ctx = {}, opts = {}) {
   else for (const s of Object.keys(st.skills)) goals[s] = m.valuation.targetXp(s);
   for (const s in goals) if (!st.skills[s]) st.skills[s] = { xp: 0, level: 1 };
   state.trainLevels = trainLevels(m, st, ctx, goals, p);
-  // Alms gains XP only from gold donated, and simulate donates only when Alms is a goal
-  if (goals.alms == null) delete state.trainLevels.alms;
+  // Alms gains XP only from gold donated (and Thank You claims), and simulate donates, and allows `train alms`, only
+  // when Alms is a goal or the log is required (simulate.donatesGold)
+  if (!donatesGold(goals, ctx)) delete state.trainLevels.alms;
 
   const s0 = normalize(opts.start || {});
   state.best = state.cur = full(state, evaluate(state, s0));

@@ -7,9 +7,10 @@
 //  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills), its goal
 //    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, but its lucky tasks
 //    still pay Luck XP; a goal above 500M is a blocking error);
-//  - an item's ownership reaching 0.5 (Λ = ln 2; for a key the Thank You claims roll, with their jumps: crossAt); for a
-//    missing-only group (a Fortress band: a hit gives an item you lack, drops.js) its next item's, at Λ_group = poissonMedian(j) for the j-th item it gives; an entry that
-//    is certain once its track has time (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
+//  - an item's ownership reaching 0.5 (Λ = ln 2; for a key the Thank You claims roll, with their jumps: crossAt);
+//    for a missing-only group (a Fortress band: a hit gives an item you lack, drops.js) its next item's, at
+//    Λ_group = poissonMedian(j) for the j-th item it gives; an entry that is certain once its track has time
+//    (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
 //  - a daily reset (every 24 h) while a daily item is owned;
 //  - a Thank You claim (every 12 h, rules R.THANKS_REWARD_*) whose Alms XP takes Alms past one of the thresholds above;
 //  - a lever phase or a detour coming due (policy).
@@ -61,8 +62,8 @@
 // claimed every 12 h of sim time, the first after ctx.thanksInHours (hours until the account's next claim is ready, 0 =
 // now; default 12, i.e. just claimed; app/rewards.js knows it as thanksIn). It pays a flat 1,000 Alms XP (an XP lump, up
 // to the 500M cap; the game grants a flat amount, no Alms XP bonus), and 1,000 gold, donated at once (gold × (1 + Alms
-// XP bonus) Alms XP) when Alms is a goal, else kept. The 10 reroll credits are recorded on the timeline only: the
-// simulation tracks no reroll credits (task rerolls aren't modelled).
+// XP bonus) Alms XP) when Alms is a goal or the log is required (donatesGold), else kept. The 10 reroll credits are
+// recorded on the timeline only: the simulation tracks no reroll credits (task rerolls aren't modelled).
 // The claims between two events are applied in closed form when the later event is reached, as one timeline entry
 // (kind 'thanks', at the last claim's time, detail { claims, from: first claim's time, almsXp, gold, rerollCredits,
 // donatedXp? }). That is exact because a claim changes nothing the rates depend on unless its Alms XP takes Alms past a
@@ -88,8 +89,8 @@
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
 //           unknown: string[], blocking: string[], excluded: string[], steps, gold }.
-// `steps` counts every event step (the auto-farm's included), bounded by opts.maxSteps (default 20,000). `gold` is the gold held at the end (kept
-// when Alms is not a goal).
+// `steps` counts every event step (the auto-farm's included), bounded by opts.maxSteps (default 20,000). `gold` is the
+// gold held at the end (kept when it is not donated: Alms not a goal and the log not required).
 // `unknown` lists everything the model can't price; entries starting 'unmodelled:' are informational. `blocking` is
 // the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null. `excluded` is
 // the part of `blocking` that is unpriced log sections and log entries no known track drops; partialFinishHours is the
@@ -97,7 +98,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys } from './drops.js';
 import { collectionLuckXp, R } from '../rules.js';
@@ -113,6 +114,12 @@ const capCount = s => (EXT.has(s) ? 120 : 99);
 // whether track `id` trains skill s (known or not): a combat track the skills of its family and XP toggle
 const trainsSkill = (id, s) => id === 'skill:' + s || (id === 'fortify' && s === 'fortify')
   || (id.startsWith('combat:') && (combatTrackSkills(id) || []).includes(s)) || (id.startsWith('delve:') && s === 'delve');
+
+/** Is the collection log required? Explicit `ctx.log` wins; else it is required with the default goals only. */
+export const logRequiredOf = ctx => (ctx.log != null ? !!ctx.log : !ctx.goals);
+
+/** Does simulate donate gold (and allow `train alms`)? When Alms is a goal or the log is required (Task 7d). */
+export const donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(ctx);
 
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
@@ -136,7 +143,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   for (const s of capped) st.skills[s].xp = XP_CAP;
 
   // the collection log: every entry is required with the default goals; sections the model can't price block
-  const logRequired = ctx.log != null ? !!ctx.log : !ctx.goals;
+  const logRequired = logRequiredOf(ctx);
   const fortressPriced = fortressModelled(m, ctx);
   // a lobby recorded before its move bonus / satchel count were kept: steps / bag stay at the lobby's (rates.js)
   fortressCalNotes(m, ctx).forEach(info);
@@ -147,7 +154,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let unreached = []; // the gated entries no known track dropped when everything else was done
   // gold is donated as it is earned (Alms XP = gold × (1 + Alms XP bonus)) when Alms is a goal, or when the log is
   // required (the Alms pets need Alms XP, and donated gold and Thank You claims are Alms's only XP); else it is kept
-  const donating = (goals.alms != null || logRequired) && !!st.skills.alms;
+  const donating = donatesGold(goals, ctx) && !!st.skills.alms;
   // monster rares (Ruling Z): own key -> the monster that drops it. A farm detour on one (policy or auto-farm) may run
   // on that monster's own fight, the track 'fight:<taskId>' (rates.fightTrack), built on demand: it is offered to the
   // farm and the auto-farm next to the regular tracks, never to the split.
@@ -318,14 +325,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   const rates = () => applyCaps(trackRates(st, p, m, rctx));
   // tr plus the fight track of the monsters that drop `keys` (monster rares; Ruling Z), capped as the rest
+  // (one fightTracks call: the state's cache-key pieces are worked out once for all of them)
   function withFights(tr, keys) {
-    let out = tr;
+    const ids = [];
     for (const k of keys) {
       const id = rareMonster.get(k);
-      if (!id || out['fight:' + id]) continue;
-      if (out === tr) out = { ...tr };
-      out['fight:' + id] = applyCaps({ t: fightTrack(st, p, m, rctx, id) }).t;
+      if (id && !tr['fight:' + id] && !ids.includes(id)) ids.push(id);
     }
+    if (!ids.length) return tr;
+    const out = { ...tr }, ft = fightTracks(st, p, m, rctx, ids);
+    for (const id of ids) out['fight:' + id] = applyCaps({ t: ft[id] }).t;
     return out;
   }
 
@@ -340,9 +349,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     active = farm ? withFights(tracks, [farm.target]) : tracks;
     if (farm) {
       // levels can move the best fight or activity: farm on whichever track drops the target now
-      const id = farmTrack(active, farm.target);
-      if (!id) { block('farm ' + farm.target + ': no known track drops it any more'); farmEntry({ end: true }); farm = null; return plan(tracks); }
-      if (id !== farm.track) { farm.track = id; farmEntry({ track: id }); }
+      const ft = farmTrack(active, farm.target);
+      if (!ft) { block('farm ' + farm.target + ': no known track drops it any more'); farmEntry({ end: true }); farm = null; return plan(tracks); }
+      if (ft.id !== farm.track || ft.wait !== !!farm.wait) { farm.track = ft.id; farm.wait = ft.wait; farmEntry({ track: ft.id }); }
       shares = { [farm.track]: 1 };
     }
     else if (train) {
@@ -391,10 +400,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // --- policy and dailies ---
-  // the known track that drops `target` fastest (ties: the first id in sorted order), or null; a monster rare's own
-  // fight track (Ruling Z) is a candidate too
-  // fight track (Ruling Z) is a candidate too. A key the Thank You claims roll (Alms XP's) that no track drops is
-  // waited for on the first known track (claimRolled).
+  // { id, wait } for the known track that drops `target` fastest (ties: the first id in sorted order), or null; a
+  // monster rare's own fight track (Ruling Z) is a candidate too. A key the Thank You claims roll (Alms XP's) that no
+  // track drops is waited for on the first known track (claimRolled): wait is true then, and the farm's timeline
+  // entries carry wait: true (the time is spent there only to let the claims come; the track itself drops nothing).
   function farmTrack(tr, target) {
     tr = withFights(tr, [target]);
     let best = null, bestRate = 0;
@@ -404,8 +413,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const hit = dropRates(st, p, m, { [id]: 1 }, tr, opt).find(x => x.key === target || (x.group && x.keys.includes(target)));
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
-    if (!best && claimRolled(target)) best = Object.keys(tr).sort().find(id => tr[id].known) || null;
-    return best;
+    if (best) return { id: best, wait: false };
+    const first = claimRolled(target) ? Object.keys(tr).sort().find(id => tr[id].known) : null;
+    return first ? { id: first, wait: true } : null;
   }
   // Alms XP per gold earned at this state (dropRates' almsPerGold): donated gold, while Alms is under the cap
   const almsPerGold = () => (donating && !capped.has('alms') ? 1 + xpBonusAt(st, p, m, 'alms') : 0);
@@ -425,14 +435,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return best;
   }
   // a timeline entry for the running farm detour (the auto-farm's carry auto: true)
-  const farmEntry = extra => push('detour', { id: farm.id, kind: 'farm', target: farm.target, ...extra, ...(farm.auto ? { auto: true } : {}) });
+  // (a wait on the claims, farmTrack, wait: true)
+  const farmEntry = extra => push('detour', { id: farm.id, kind: 'farm', target: farm.target, ...extra, ...(farm.auto ? { auto: true } : {}), ...(farm.wait ? { wait: true } : {}) });
   // The auto-farm's next entry among `left` (the gated entries still missing), or null when no known track drops any:
   // the fewest expected hours to its 0.5 crossing at the current rates, on its best track (the most drops of it per
   // hour; ties: the first id in sorted order, as farmTrack). A single item needs Λ = ln 2; the j-th missing item of a
   // missing-only group (counting from the group's next) needs the group's Λ to reach poissonMedian(n + j); an entry
   // certain once its track has time (instant) needs none. Ties between entries: the first key in sorted order.
-  // A monster rare is offered on its own fight track too (Ruling Z). Returns { key, id, hours, tracks } (tracks: the
-  // regular tracks at this state, for plan to reuse) or null.
+  // A monster rare is offered on its own fight track too (Ruling Z). Returns { key, id, hours, wait, tracks } (tracks: the
+  // regular tracks at this state, for plan to reuse; wait: a claims-only key, waited for on its track) or null.
   function autoPick(left) {
     const base = rates(), tr = withFights(base, left), best = new Map();
     // a key the claims roll: the hours to its crossing with the claims' jumps too (crossAt)
@@ -463,7 +474,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const first = Object.keys(tr).sort().find(id => tr[id].known);
     if (L > 0 && first) for (const key of left) if (!best.has(key) && almsDiv.has(key)) best.set(key, { id: first, perHour: 0, hours: hoursTo(key, 0, LN2 - (lam[key] || 0)) });
     let pick = null;
-    for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, tracks: base }; }
+    for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, wait: b.perHour === 0, tracks: base }; }
     return pick;
   }
   // a detour coming due ends the running one
@@ -500,8 +511,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const best = farmTrack(rates(), d.target);
       if (!best) { block('farm ' + d.target + ': no known track drops it'); push('detour', { id: d.id, kind: 'farm', target: d.target, skipped: true }); continue; }
       replaceActive();
-      farm = { id: d.id, target: d.target, track: best };
-      push('detour', { id: d.id, kind: 'farm', target: d.target, track: best });
+      farm = { id: d.id, target: d.target, track: best.id, ...(best.wait ? { wait: true } : {}) };
+      farmEntry({ track: best.id });
     }
   }
   let nextDay = 24;
@@ -594,7 +605,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!farm && !train) {
         const pick = autoPick(left);
         if (!pick) { unreached = left; finishHours = reached = st.t; break; }
-        farm = { id: 'auto:' + pick.key, target: pick.key, track: pick.id, auto: true };
+        farm = { id: 'auto:' + pick.key, target: pick.key, track: pick.id, auto: true, ...(pick.wait ? { wait: true } : {}) };
         farmEntry({ track: pick.id });
         dirty = true;
         pre = pick.tracks;

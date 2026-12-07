@@ -453,16 +453,32 @@ function fightParts(m, cache, get, lv, capes, all, log, perk) {
  * it out afresh. Read-only, as every track.
  */
 export function fightTrack(st, p, m, ctx, taskId, opts) {
-  if (opts && opts.nocache) return monsterTrack(m, toPlayer(st, p), taskId, freshOptions(m));
+  return fightTracks(st, p, m, ctx, [taskId], opts)[taskId];
+}
+
+/**
+ * fightTrack for several monsters at one state: { [taskId]: track }. The state's key pieces (stateParts) and the fight
+ * key are worked out once for the batch, so the auto-farm's per-pick offer of every monster rare's track costs one
+ * stateParts, not one per monster; each track is the same object fightTrack returns.
+ */
+export function fightTracks(st, p, m, ctx, taskIds, opts) {
+  const out = {};
+  if (opts && opts.nocache) {
+    for (const taskId of taskIds) out[taskId] = monsterTrack(m, toPlayer(st, p), taskId, freshOptions(m));
+    return out;
+  }
   const cache = cacheFor(m, p, ctx.ad);
   if (cache.size > MAX_ENTRIES) cache.clear();
   const get = (key, make) => { let v = cache.get(key); if (v === undefined) cache.set(key, v = make()); return v; };
   const { lv, capes, all, log, perk } = stateParts(st, p, m, idsOf(cache));
   const { fightKey, optsOf } = fightParts(m, cache, get, lv, capes, all, log, perk);
-  const e = (m.encounters || []).find(x => x.taskId === taskId);
-  const ok = e ? (slayOk(e, lv.slay || 1) ? 1 : 0) : -1;
   let pp = null;
-  return get('fightTrack|' + taskId + '|' + ok + '|' + lv.luck + '|' + fightKey, () => monsterTrack(m, pp || (pp = toPlayer(st, p)), taskId, optsOf));
+  for (const taskId of taskIds) {
+    const e = (m.encounters || []).find(x => x.taskId === taskId);
+    const ok = e ? (slayOk(e, lv.slay || 1) ? 1 : 0) : -1;
+    out[taskId] = get('fightTrack|' + taskId + '|' + ok + '|' + lv.luck + '|' + fightKey, () => monsterTrack(m, pp || (pp = toPlayer(st, p)), taskId, optsOf));
+  }
+  return out;
 }
 
 /**
