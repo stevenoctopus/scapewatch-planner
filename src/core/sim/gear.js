@@ -10,7 +10,8 @@
 // owned items on that front (one set per point: equal points fight the same); the simulator's board then fights only
 // the ones no other beats everywhere (rates.loadoutPlan). So the best fight over these loadouts is the best fight over
 // every way of wearing the owned items (with the fight model of combat.js: what it leaves out, item passives and
-// specials among them, gear.js can't add; GEAR_EFFECTS_NOTE).
+// specials among them, gear.js can't add; GEAR_EFFECTS_NOTE). Item passives that combat.js applies (penetration and
+// the others of combat.itemPassives) are coordinates too, combined by the largest, as the game does.
 //
 // Equipping (client: Constants.canEquipOnLoadout, the equipment panel): an item goes in the slot it names (a ring in
 // ring1 or ring2); only a mainhand weapon is tied to a loadout family (its style's). No level is needed to wear
@@ -27,8 +28,22 @@ const SLOTS = ['head', 'cape', 'neck', 'ammo', 'mainhand', 'body', 'offhand', 'h
 const FAMILY_OF_STR = { meleeStrength: 'melee', rangeStrength: 'range', magicStrength: 'magic' };
 const DEF_KEYS = ['stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'magicDefense'];
 export const GAME_LOADOUTS_PER_FAMILY = 6;
+// The passives combat.itemPassives reads: [effect, param, value when absent]. Each helps its wearer as it grows
+// (combat.loadoutProfile), and a loadout's value is the largest its items have.
+const FX_PARAMS = [['penetration', 'pct', 0], ['crit_chance_damage', 'pct', 0], ['crit_floor', 'floorPct', 0], ['post_reduction', 'reduction', 0], ['defend_reduction_mult', 'mult', 1], ['crit_taken_reduction', 'reduction', 0]];
+// item it's param k of effect e (its special or a passive; the largest), or `base` when it has none
+function fxOf(it, e, k, base) {
+  let v = null;
+  for (const sp of [it.special, ...(it.passives || [])]) {
+    if (!sp || sp.effect !== e) continue;
+    if (k === null) return 0;
+    const x = sp.params && sp.params[k];
+    if (typeof x === 'number' && (v === null || x > v)) v = x;
+  }
+  return v === null ? base : v;
+}
 
-export const GEAR_EFFECTS_NOTE = 'unmodelled: item passives and specials (penetration, special-slot effects), the dodge and vampiricHeal stats: combat.js fights on attack, strength and defence bonuses only';
+export const GEAR_EFFECTS_NOTE = 'unmodelled: triggered item specials (special-slot effects, resurrect: the server\'s combat loop) and the items\' dodge and vampiricHeal stats (the client never reads them)';
 export const GEAR_EQUIP_NOTE = 'assumed: the best owned set is worn against each monster (the planner re-equips between tasks; the game has ' + GAME_LOADOUTS_PER_FAMILY + ' loadouts per family and one default loadout for dungeons, which the dungeon model does not apply)';
 
 /** The owned equipment, { itemId: qty }: the bank's and every loadout's items, plus `extra` ({ itemId: qty }). */
@@ -78,6 +93,8 @@ export function gearLoadouts(items, owned, STYLE_MAP) {
   const ids = Object.keys(owned).filter(id => items[id] && items[id].slot).sort();
   const bySlot = {};
   for (const id of ids) (bySlot[items[id].slot] = bySlot[items[id].slot] || []).push(id);
+  // the passive effects (combat.itemPassives) some owned item has: [effect, param, value when absent]
+  const fxKeys = FX_PARAMS.filter(([e]) => ids.some(id => fxOf(items[id], e, null, null) !== null));
   const groups = new Map();
   for (const w of bySlot.mainhand || []) {
     const wi = items[w];
@@ -99,19 +116,25 @@ export function gearLoadouts(items, owned, STYLE_MAP) {
         // Without ammunition a loadout fights with combat's ammo penalty. Adding an owned ammo of the weapon's type
         // whose (acc, str, def_k) are all ≥ 0 gives a set at least as good either way: with enough of it, no penalty
         // and the bonuses ≥; with too little, the same penalty and the bonuses ≥ (combat.fightSetup falls back to
-        // fighting without ammo). And that set is matched or beaten by an 'ammo' set (≥ bonuses, ≥ count). So the
-        // 'none' sets are built only when no such ammo is owned.
+        // fighting without ammo). And that set is matched or beaten by an 'ammo' set (≥ bonuses, passives, count). So
+        // the 'none' sets are built only when no such ammo is owned.
         if (mode === 'none' && (bySlot.ammo || []).some(a => items[a].ammoType === sm.ammo && (items[a][sm.accBonus] || 0) >= 0 && (items[a][sm.strBonus] || 0) >= 0 && (items[a][dk] || 0) >= 0)) continue;
+        // coordinates: acc, str, def_k (summed), the passives some owned item has (the largest counts), and when
+        // firing the ammo's count (the one ammo item's)
+        const nFx = fxKeys.length, qi = 3 + nFx;
         const vec = (id, s) => {
-          if (!id) return mode === 'ammo' ? [0, 0, 0, s === 'ammo' ? 0 : Infinity] : [0, 0, 0];
-          const it = items[id], v = [it[sm.accBonus] || 0, it[sm.strBonus] || 0, it[dk] || 0];
-          if (mode === 'ammo') v.push(s === 'ammo' ? owned[id] : Infinity);
+          const v = [0, 0, 0];
+          const it = id && items[id];
+          if (it) { v[0] = it[sm.accBonus] || 0; v[1] = it[sm.strBonus] || 0; v[2] = it[dk] || 0; }
+          for (const [e, k, base] of fxKeys) v.push(it ? fxOf(it, e, k, base) : base);
+          if (mode === 'ammo') v.push(s === 'ammo' ? (id ? owned[id] : 0) : Infinity);
           return v;
         };
-        const add = (a, b) => a.map((x, i) => (i === 3 ? Math.min(x, b[i]) : x + b[i]));
-        let pts = [{ v: mode === 'ammo' ? [0, 0, 0, Infinity] : [0, 0, 0], set: {} }];
+        const add = (a, b) => a.map((x, i) => (i < 3 ? x + b[i] : i < qi ? Math.max(x, b[i]) : Math.min(x, b[i])));
+        let pts = [{ v: vec(null, ''), set: {} }];
+        if (mode === 'ammo') pts[0].v[qi] = Infinity;
         for (const s of slots) {
-          let pool = s === 'mainhand' ? weapons : s === 'ammo' ? ammoIds : bySlot[s] || [];
+          const pool = s === 'mainhand' ? weapons : s === 'ammo' ? ammoIds : bySlot[s] || [];
           const cands = front(pool.map(id => ({ v: vec(id, s), set: id }))).map(x => x.set);
           // the weapon and (when firing) the ammunition must be there; every other slot may stay empty
           if (!(s === 'mainhand' || (s === 'ammo' && mode === 'ammo'))) cands.unshift(null);

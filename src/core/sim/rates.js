@@ -761,7 +761,7 @@ function loadoutPlan(m, p) {
   let plan = byP.get(p);
   if (plan) return plan;
   const ids = m.combat.loadoutIds(p), prof = ids.map(id => m.combat.loadoutProfile(p, id)), n = ids.length;
-  const ge = (a, b) => a.style === b.style && a.speed === b.speed && a.ammo === b.ammo && a.acc >= b.acc && a.str >= b.str && a.def.every((v, k) => v >= b.def[k]);
+  const ge = (a, b) => a.style === b.style && a.speed === b.speed && a.ammo === b.ammo && a.acc >= b.acc && a.str >= b.str && a.def.every((v, k) => v >= b.def[k]) && a.fx.every((v, k) => v >= b.fx[k]);
   const out = new Array(n).fill(false);
   for (let i = 0; i < n; i++) for (let j = 0; j < n && !out[i]; j++) if (j !== i && ge(prof[j], prof[i]) && (!ge(prof[i], prof[j]) || j < i)) out[i] = true;
   const keep = [], ties = ids.map(() => []), index = new Map();

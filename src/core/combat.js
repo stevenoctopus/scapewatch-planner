@@ -32,6 +32,9 @@ export const STYLE_MAP = {
 const FAMILY_DEFAULT_STYLE = { melee: 'crush', range: 'range', magic: 'magic' };
 const STAT_KEYS = ['stabAttack', 'slashAttack', 'crushAttack', 'rangeAttack', 'magicAttack', 'stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'magicDefense', 'meleeStrength', 'rangeStrength', 'magicStrength'];
 const SLOTS = ['head', 'cape', 'neck', 'ammo', 'mainhand', 'body', 'offhand', 'hands', 'belt', 'ring1', 'legs', 'ring2', 'special'];
+/** The item effects the shared combat code applies as passives (combat.js itemPassives). */
+export const PASSIVE_EFFECTS = new Set(['penetration', 'crit_chance_damage', 'crit_floor', 'post_reduction', 'defend_reduction_mult', 'crit_taken_reduction']);
+export const GEAR_TRIGGERED_NOTE = 'unmodelled: triggered item specials (extra strikes, cleave, execute, resurrect, …) run in the server\'s combat loop, which the client code does not have';
 export const COMBAT_SKILLS = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'];
 
 const buildScore = (level, equip, bonuses, spiritMod) => Math.floor(C.SKILL_MULT * ((level || 0) + (bonuses || 0)) * spiritMod) + (equip || 0);
@@ -40,39 +43,78 @@ const reductionFromScore = s => Math.min(C.REDUCTION_CAP, Math.floor(s / C.REDUC
 const finalDamage = (d, red) => Math.max(1, Math.ceil(d * (1 - red)));
 const critDamage = (dmg, multPct) => Math.max(dmg + 1, Math.floor(dmg * multPct / 100));
 
+// Item passives (the game's shared SpecialEffects + CombatMath.computeAttack / resolveAttack): the attacker's
+// penetration (its share of the defender's Dodge and Defend levels, bonuses and defensive gear is ignored, ≤ 95%),
+// crit_chance_damage (every hit's damage × (1 + pct × crit chance), before the defence reduction) and crit_floor (a
+// crit rolls at least floorPct × max hit); the defender's defend_reduction_mult (its reduction × mult, ≤ the cap),
+// crit_taken_reduction (a crit it takes × (1 − r), at least 1) and post_reduction (every hit it takes × (1 − r), at
+// least 1, after the rest). One swing of resolveAttack: roll to hit; f uniform on [min hit, max hit]; a crit (chance
+// c) lifts f to the crit floor and deals critDamage(f); then the damage bonus, the reduction, the crit-taken cut and
+// the post-reduction cut, each floored as the game does. a.pen / a.ccd / a.critFloorPct and d.postReduction /
+// d.reductionMult / d.critTaken are 0 / 1 when absent, and the numbers are then the ones this code gave before.
+const cutBy = (x, r) => (r > 0 ? Math.max(1, Math.floor(x * (1 - r))) : x);
 // The part of a swing that does not depend on the attacker's crit chance or crit damage (scores, hit chance, the hit
 // range and its average non-crit damage, the interval). `cm` / `sumCrit` remember the crit sum of the last crit
-// damage multiplier asked for (swingAt).
+// damage multiplier asked for (swingAt); with a damage bonus (crit_chance_damage) the non-crit sum moves with the crit
+// chance too, and is kept with it (`cc`).
 function swingPre(a, d) {
   let A = buildScore(a.accLevel, a.equipAcc, a.accBonus, a.spiritMod);
   let S = buildScore(a.strLevel, a.equipStr, a.strBonus, a.spiritMod);
   if (a.ammoPenalty) { A = Math.floor(A / 2); S = Math.floor(S / 2); }
-  const D = buildScore(d.dodgeLevel, d.equipDef, d.dodgeBonus, d.spiritMod);
-  const Sd = buildScore(d.defendLevel, d.equipDef, d.defendBonus, d.spiritMod);
+  const P = a.pen > 0 ? Math.min(0.95, a.pen) : 0;
+  let D, Sd;
+  if (P > 0) {
+    const k = 1 - P, R = Math.floor((d.equipDef || 0) * k);
+    D = buildScore((d.dodgeLevel || 0) * k, R, (d.dodgeBonus || 0) * k, d.spiritMod);
+    Sd = buildScore((d.defendLevel || 0) * k, R, (d.defendBonus || 0) * k, d.spiritMod);
+  } else {
+    D = buildScore(d.dodgeLevel, d.equipDef, d.dodgeBonus, d.spiritMod);
+    Sd = buildScore(d.defendLevel, d.equipDef, d.defendBonus, d.spiritMod);
+  }
   const maxHit = maxHitFromScore(S) + (a.maxHitBonus || 0);
-  const red = reductionFromScore(Sd);
+  let red = reductionFromScore(Sd);
+  if (d.reductionMult && d.reductionMult !== 1) red = Math.min(C.REDUCTION_CAP, red * d.reductionMult);
   const raw = C.HIT_BASELINE + C.HIT_SLOPE * (A - D);
   const hit = Math.max(C.HIT_FLOOR, Math.min(C.HIT_CEILING, raw));
   const overflow = Math.max(0, Math.min(C.OVERFLOW_CAP, raw - 1));
   let minHit = Math.max(1, Math.floor(overflow * maxHit));
   if (a.minHitBonus) minHit = Math.min(maxHit, minHit + a.minHitBonus);
-  let sum = 0;
+  const critFloor = a.critFloorPct > 0 ? Math.min(maxHit, Math.max(minHit, Math.floor(a.critFloorPct * maxHit))) : minHit;
+  const post = d.postReduction > 0 ? Math.min(1, d.postReduction) : 0, critTaken = d.critTaken > 0 ? Math.min(1, d.critTaken) : 0;
+  const ccd = a.ccd > 0 ? a.ccd : 0;
   const n = Math.max(1, maxHit - minHit + 1);
-  for (let k = minHit; k <= maxHit; k++) sum += finalDamage(k, red);
+  let sum = 0;
+  if (!ccd) for (let k = minHit; k <= maxHit; k++) sum += cutBy(finalDamage(k, red), post);
   const interval = a.speed * (1 - Math.min(C.VIGOR_REDUCTION_CAP, ((a.vigorScore || 0) + 1) * C.VIGOR_SLOPE)) * (1 - (a.swiftPct || 0) / 100);
-  return { A, D, maxHit, minHit, hit, red, n, avgHit: sum / n, interval, cm: NaN, sumCrit: 0 };
+  return { A, D, maxHit, minHit, hit, red, n, avgHit: ccd ? NaN : sum / n, interval, cm: NaN, cc: NaN, sumCrit: 0, critFloor, post, critTaken, ccd };
 }
 // The swing of `pre` (swingPre) at a crit chance and crit damage multiplier: swing(a, d)'s numbers, operation for
 // operation (the crit sum is its own accumulator there too).
 function swingAt(pre, critChance, critMultPct) {
-  if (pre.cm !== critMultPct) {
+  if (pre.cm !== critMultPct || (pre.ccd && pre.cc !== critChance)) {
+    const bonus = pre.ccd ? 1 + pre.ccd * critChance : 1;
     let sumCrit = 0;
-    for (let k = pre.minHit; k <= pre.maxHit; k++) sumCrit += finalDamage(critDamage(k, critMultPct), pre.red);
+    for (let k = pre.minHit; k <= pre.maxHit; k++) {
+      const g = critDamage(Math.max(k, pre.critFloor), critMultPct);
+      sumCrit += cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post);
+    }
+    if (pre.ccd) {
+      let sum = 0;
+      for (let k = pre.minHit; k <= pre.maxHit; k++) sum += cutBy(finalDamage(Math.floor(k * bonus), pre.red), pre.post);
+      pre.avgHit = sum / pre.n; pre.cc = critChance;
+    }
     pre.cm = critMultPct; pre.sumCrit = sumCrit;
   }
   const avgCrit = pre.sumCrit / pre.n;
   const avgLand = (1 - critChance) * pre.avgHit + critChance * avgCrit;
-  return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval };
+  // the most one landed swing can deal (resolveAttack at f = max hit: a non-crit, and a crit when one can happen)
+  const bonus = pre.ccd ? 1 + pre.ccd * critChance : 1;
+  let maxLand = cutBy(finalDamage(pre.ccd ? Math.floor(pre.maxHit * bonus) : pre.maxHit, pre.red), pre.post);
+  if (critChance > 0) {
+    const g = critDamage(Math.max(pre.maxHit, pre.critFloor), critMultPct);
+    maxLand = Math.max(maxLand, cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post));
+  }
+  return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, maxLand, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval };
 }
 /**
  * Expected per-swing numbers for attacker `a` against defender `d`.
@@ -89,6 +131,30 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   const toolItems = Object.entries(itemsById).filter(([, it]) => it && it.unlockType === 'tool');
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || (s === 'life' ? 10 : 1);
   const owned = (p, bucket, id) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+  // The passives of a loadout's items that the shared combat code applies (SpecialEffects.attackerPassives /
+  // defenderPassives over getPassive: every equipped item's special and passives with that effect, the first one's
+  // params with each numeric param raised to the largest any of them has), whatever their trigger:
+  // { pen, ccd, critFloorPct, postReduction, reductionMult, critTaken } (0, and 1 for reductionMult, when absent).
+  // The other specials (extra strikes, cleave, execute, …: onHit / onAttack / onKill / …) run in the server's combat
+  // loop, which the client doesn't have (GEAR_TRIGGERED_NOTE); combat leaves them out.
+  function itemPassives(lo) {
+    const got = {};
+    for (const slot of Object.keys(lo)) {
+      const it = lo[slot] && itemsById[lo[slot]];
+      if (!it) continue;
+      for (const sp of [it.special, ...(it.passives || [])]) {
+        if (!sp || !PASSIVE_EFFECTS.has(sp.effect)) continue;
+        const pr = sp.params || {}, g = got[sp.effect];
+        if (!g) { got[sp.effect] = { ...pr }; continue; }
+        for (const k of Object.keys(pr)) if (typeof pr[k] === 'number' && (typeof g[k] !== 'number' || pr[k] > g[k])) g[k] = pr[k];
+      }
+    }
+    const v = (e, k) => (got[e] && typeof got[e][k] === 'number' ? got[e][k] : 0);
+    return {
+      pen: Math.min(0.95, Math.max(0, v('penetration', 'pct'))), ccd: Math.max(0, v('crit_chance_damage', 'pct')), critFloorPct: v('crit_floor', 'floorPct'),
+      postReduction: Math.min(1, Math.max(0, v('post_reduction', 'reduction'))), reductionMult: v('defend_reduction_mult', 'mult') || 1, critTaken: v('crit_taken_reduction', 'reduction'),
+    };
+  }
 
   // The parts of combatBonus and critSources that read only the unlocks (owned tools, glyphs, tablets), per unlocks
   // object (the game replaces it when an unlock is added, as skilling.xpBonus's cache assumes too). The pet, cape and
@@ -151,6 +217,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     for (const k of STAT_KEYS) t[k] = 0;
     const lo = p.equipmentLoadouts && p.equipmentLoadouts[loadoutId];
     if (!lo) return t;
+    t.fx = itemPassives(lo);
     for (const slot of SLOTS) {
       const id = lo[slot];
       const it = id && itemsById[id];
@@ -257,12 +324,14 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       speed: ls.attackSpeed, vigorScore: lvl(p, 'vigor') + combatBonus(p, 'vigor'), swiftPct: tal.attackSpeedPct || 0,
       maxHitBonus: (tal.maxHit || 0) + gl.maxHit, minHitBonus: (tal.minHit || 0) + gl.minHit, ammoPenalty: !hasAmmo,
     };
+    const fx = ls.fx;
+    if (fx) { if (fx.pen) att.pen = fx.pen; if (fx.ccd) att.ccd = fx.ccd; if (fx.critFloorPct) att.critFloorPct = fx.critFloorPct; }
     // Food: damage beyond passive regen must be eaten back (auto-eat keeps HP above the threshold).
     const food = foods(p);
     const avgHeal = food.length ? food[0].heal : 0;
     const bonusParts = new Map();
     return {
-      loadoutId, ls, style, sm, hasAmmo, ammoQty, spiritMod, att,
+      loadoutId, ls, style, sm, hasAmmo, ammoQty, spiritMod, att, fx: fx || null,
       // crit chance = min(1, cc0 + share × 10 / 100); crit damage = cm0 + share × 10 + cmSh + cmGl (fightCore)
       cc0: (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit + sh.critChance) / 100 + (tal.critChancePct || 0) / 100,
       cm0: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0), cmSh: sh.critDamage, cmGl: gl.critDamagePct,
@@ -291,6 +360,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       dodgeLevel: pc.dodgeLevel, dodgeBonus: pc.dodgeBonus, defendLevel: pc.defendLevel, defendBonus: pc.defendBonus,
       equipDef: pc.ls[mc.mobStyle.defBonus] || 0, spiritMod: pc.spiritMod,
     };
+    if (pc.fx) { if (pc.fx.postReduction) playerDef.postReduction = pc.fx.postReduction; if (pc.fx.reductionMult !== 1) playerDef.reductionMult = pc.fx.reductionMult; if (pc.fx.critTaken) playerDef.critTaken = pc.fx.critTaken; }
     return { mobDef, playerDef, player: swingPre(pc.att, mobDef), mob: swingAt(swingPre(mc.att, playerDef), mc.att.critChance, mc.att.critMultPct) };
   }
 
@@ -323,7 +393,9 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const foodPerKill = avgHeal > 0 ? dmgPerKill / avgHeal : 0;
     const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + pc.totalHeal) / dmgPerKill) : Infinity;
     // Safe needs: no burst (two max hits in a row can't kill from full), sustainable damage, and enough food for ~10 kills.
-    const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
+    // Burst: two of the monster's hardest landed swings in a row (after your defence's reduction, its crit and your
+    // gear's damage cuts: swingAt's maxLand, resolveAttack's numbers) can't kill you from full HP.
+    const noBurst = mSwing.hitChance === 0 || mSwing.maxLand * 2 < playerHP;
     const sustainable = dmgPerKill < playerHP * 0.7 || (avgHeal > 0 && mSwing.dps < pc.eatHps);
     const fed = foodPerKill === 0 || pc.totalFood >= foodPerKill * 10;
     // Food on hand doesn't decide whether a fight is doable (food can be made; gear and plans shouldn't drop combat
@@ -445,9 +517,11 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   }
   /**
    * What decides whether one loadout's fights can be beaten by another's on every monster (sim/rates.js prunes with
-   * it): { style, speed, ammo, acc, str, def: [5] }. Loadout A is at least as good as B against every monster, at every
+   * it): { style, speed, ammo, acc, str, def: [5], fx: [penetration, crit_chance_damage, crit floor, post reduction,
+   * reduction mult, crit-taken cut] } (itemPassives; each only helps its wearer as it grows: a lower defender score,
+   * a larger damage bonus, a higher crit floor, larger cuts on the damage taken). Loadout A is at least as good as B against every monster, at every
    * state, when they have the same resolved style, attack speed and ammunition (item and whether it counts), and A's
-   * attack bonus, strength bonus and each of its five defence bonuses are ≥ B's: then A's attack and strength scores
+   * attack bonus, strength bonus, each of its five defence bonuses and each passive are ≥ B's: then A's attack and strength scores
    * are ≥ B's and its dodge and defend scores too against whatever the monster attacks with, so (swing, fightCore) its
    * hit chance, hit range and damage per second are ≥ B's and the monster's are ≤, its Spirit lasts at least as long,
    * its kill time and damage taken are ≤ B's (so it is safe whenever B is, and falls back to fighting without ammo only
@@ -458,7 +532,9 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   function loadoutProfile(p, loadoutId) {
     const ls = loadoutStats(p, loadoutId), style = resolveStyle(ls.attackStyle, loadoutId), sm = STYLE_MAP[style];
     const ammo = sm.ammo ? (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo ? ls.ammo : '') : null;
-    return { style, speed: ls.attackSpeed, ammo, acc: ls[sm.accBonus] || 0, str: ls[sm.strBonus] || 0, def: ['stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'magicDefense'].map(k => ls[k] || 0) };
+    const fx = ls.fx || {};
+    return { style, speed: ls.attackSpeed, ammo, acc: ls[sm.accBonus] || 0, str: ls[sm.strBonus] || 0, def: ['stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'magicDefense'].map(k => ls[k] || 0),
+      fx: [fx.pen || 0, fx.ccd || 0, fx.critFloorPct || 0, fx.postReduction || 0, fx.reductionMult || 1, fx.critTaken || 0] };
   }
   /**
    * Every safe fight against this monster: one per combat loadout (melee_/range_/magic_ with a mainhand; else the
