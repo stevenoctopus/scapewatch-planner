@@ -110,7 +110,14 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
   }
 
   /** Total XP multiplier bonus for a skill (0.05 = +5%). */
-  function xpBonusRaw(p, skill) {
+  function xpBonusRaw(p, skill) { return xpBonusFrom(xpBonusParts(p, skill), collector(p)); }
+  /**
+   * The XP bonus of a skill without its collector term: { pre, post } with bonus = pre + share × COLLECTOR_MAX_XP, then
+   * + each of post in turn (xpBonusFrom). The sum is the one xpBonusRaw always made, term for term in the same order
+   * (the collector term sits in the middle of it), so the result is the same number. For the simulator, which keeps
+   * the parts while only the log count moves (sim/rates.js).
+   */
+  function xpBonusParts(p, skill) {
     let a = 0;
     for (const it of ownedTools(p, skill)) a += toolXPBonus(it);
     const pet = p.pets && p.pets[skill], cape = p.capes && p.capes[skill], all = p.pets && p.pets.allSkills;
@@ -133,17 +140,26 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
       if (p.unlocks[bucket][id]) a += (((itemsById[id] && itemsById[id].tier) || 0) + 1) * R.GAUNTLET_MILESTONE_XP_PER_TIER;
     }
     a += countBucket(p, 'beacons') * R.BEACON_XP_BONUS;
-    a += collector(p) * R.COLLECTOR_MAX_XP;
+    // here the collector term is added (xpBonusFrom); the rest follows it, one addend at a time
+    const post = [];
     const combat = R.COMBAT_TOOL_SKILLS.includes(skill);
     if (combat) for (const bucket of ['glyphs', 'tablets']) for (const id of Object.keys((p.unlocks && p.unlocks[bucket]) || {})) {
-      if (p.unlocks[bucket][id]) a += (((itemsById[id] && itemsById[id].tier) || 0) + 1) * R.MILESTONE_COMBAT_XP_PER_TIER;
+      if (p.unlocks[bucket][id]) post.push((((itemsById[id] && itemsById[id].tier) || 0) + 1) * R.MILESTONE_COMBAT_XP_PER_TIER);
     }
     const sh = shardEffects(p);
-    a += sh.allXP + (combat ? sh.combatXP : 0) + (skill === 'slay' ? sh.slayXP : 0);
+    post.push(sh.allXP + (combat ? sh.combatXP : 0) + (skill === 'slay' ? sh.slayXP : 0));
     const t = talents(p);
     let pct = t.globalXpPct || 0;
     pct += combat ? (t.combatXpPct || 0) : skill === 'slay' ? (t.slayXpPct || 0) : skill === 'delve' ? (t.delveXpPct || 0) : skill === 'fortify' ? (t.fortifyXpPct || 0) : (t.skillingXpPct || 0);
-    return a + pct / 100;
+    post.push(pct / 100);
+    return { pre: a, post };
+  }
+  /** The XP bonus from its parts (xpBonusParts) at collector share `share` (collector(p): 0..1). */
+  function xpBonusFrom(parts, share) {
+    let a = parts.pre + share * R.COLLECTOR_MAX_XP;
+    const post = parts.post;
+    for (let i = 0; i < post.length; i++) a += post[i];
+    return a;
   }
 
   /** Level required for an activity at a node (from nodes.json). */
@@ -207,5 +223,5 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
   }
 
-  return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; }, getActivitiesData: () => activitiesData };
+  return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, xpBonusParts, xpBonusFrom, levelRequired, baseXp, taskRates, collector, setActivitiesData: a => { activitiesData = a; }, getActivitiesData: () => activitiesData };
 }

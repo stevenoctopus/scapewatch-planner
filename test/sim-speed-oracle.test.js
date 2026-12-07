@@ -1,0 +1,44 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createModel } from '../src/core/model.js';
+import { createCombatModel } from '../src/core/combat.js';
+import { createSkillingModel } from '../src/core/skilling.js';
+import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
+import { trackRates, fightTracks } from '../src/core/sim/rates.js';
+import { simulate } from '../src/core/sim/simulate.js';
+import { realisticAccount } from './realistic-account.js';
+import { fightGrid, walkAccount, walk, ratesHash, WALK_STEPS, runCases, digest, digestDiff } from './speed-oracle-lib.js';
+
+// Task S1 (Ruling AQ): the speed pass must not move any result beyond round-off. test/speed-golden.json holds what the
+// parent commit (663cc9a) gives (scripts/gen-speed-golden.mjs, test/speed-oracle-lib.js); the code under test must
+// give the same: fights and rates bit for bit, whole runs to 1e-9 relative.
+const golden = JSON.parse(readFileSync(new URL('./speed-golden.json', import.meta.url)));
+const M = { createModel, createCombatModel, createSkillingModel, initState, toPlayer, levelFor, trackRates, fightTracks, simulate };
+
+test('speed oracle: combat.fight and fightOptions give the parent commit\'s numbers, bit for bit', () => {
+  const got = fightGrid(M);
+  assert.deepStrictEqual(got.sample, golden.fights.sample);
+  assert.deepStrictEqual(got.grid, golden.fights.grid);
+});
+
+test('speed oracle: track rates over a 400-state walk are the parent commit\'s, bit for bit (cached and uncached)', () => {
+  const A = walkAccount(M), B = walkAccount(M);
+  assert.equal(golden.rates.length, WALK_STEPS);
+  walk(M, A, WALK_STEPS, (st, i) => assert.equal(ratesHash(M, A, st), golden.rates[i], 'cached rates at walk step ' + i));
+  walk(M, B, WALK_STEPS, (st, i) => assert.equal(ratesHash(M, B, st, { nocache: true }), golden.rates[i], 'uncached rates at walk step ' + i));
+});
+
+// Whole runs, with the split re-solved at every event as the parent commit did (opts.replanAlways: step d of the speed
+// pass keeps a split between structural events, which is a different plan and moves the finish; its own tests are in
+// sim-replan.test.js).
+for (const [name, mk] of Object.entries(runCases(M, realisticAccount))) {
+  test('speed oracle: ' + name + ' runs to the parent commit\'s timeline (1e-9 relative)', t => {
+    const want = golden.runs[name];
+    assert.ok(want, 'no golden run');
+    const t0 = performance.now();
+    const r = simulate(...mk(), { replanAlways: true });
+    t.diagnostic(`${(performance.now() - t0).toFixed(0)} ms, ${r.steps} steps, last event at ${want.lastT} h`);
+    assert.deepStrictEqual(digestDiff(digest(r), want), []);
+  });
+}

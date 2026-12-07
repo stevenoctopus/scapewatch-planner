@@ -40,13 +40,10 @@ const reductionFromScore = s => Math.min(C.REDUCTION_CAP, Math.floor(s / C.REDUC
 const finalDamage = (d, red) => Math.max(1, Math.ceil(d * (1 - red)));
 const critDamage = (dmg, multPct) => Math.max(dmg + 1, Math.floor(dmg * multPct / 100));
 
-/**
- * Expected per-swing numbers for attacker `a` against defender `d`.
- * a: { accLevel, accBonus, strLevel, strBonus, equipAcc, equipStr, spiritMod, speed, vigorScore, swiftPct,
- *      critChance, critMultPct, maxHitBonus, minHitBonus, ammoPenalty }
- * d: { dodgeLevel, dodgeBonus, defendLevel, defendBonus, equipDef, spiritMod }
- */
-export function swing(a, d) {
+// The part of a swing that does not depend on the attacker's crit chance or crit damage (scores, hit chance, the hit
+// range and its average non-crit damage, the interval). `cm` / `sumCrit` remember the crit sum of the last crit
+// damage multiplier asked for (swingAt).
+function swingPre(a, d) {
   let A = buildScore(a.accLevel, a.equipAcc, a.accBonus, a.spiritMod);
   let S = buildScore(a.strLevel, a.equipStr, a.strBonus, a.spiritMod);
   if (a.ammoPenalty) { A = Math.floor(A / 2); S = Math.floor(S / 2); }
@@ -59,17 +56,31 @@ export function swing(a, d) {
   const overflow = Math.max(0, Math.min(C.OVERFLOW_CAP, raw - 1));
   let minHit = Math.max(1, Math.floor(overflow * maxHit));
   if (a.minHitBonus) minHit = Math.min(maxHit, minHit + a.minHitBonus);
-  let sum = 0, sumCrit = 0;
+  let sum = 0;
   const n = Math.max(1, maxHit - minHit + 1);
-  for (let k = minHit; k <= maxHit; k++) {
-    sum += finalDamage(k, red);
-    sumCrit += finalDamage(critDamage(k, a.critMultPct), red);
-  }
-  const avgHit = sum / n, avgCrit = sumCrit / n;
-  const avgLand = (1 - a.critChance) * avgHit + a.critChance * avgCrit;
+  for (let k = minHit; k <= maxHit; k++) sum += finalDamage(k, red);
   const interval = a.speed * (1 - Math.min(C.VIGOR_REDUCTION_CAP, ((a.vigorScore || 0) + 1) * C.VIGOR_SLOPE)) * (1 - (a.swiftPct || 0) / 100);
-  return { A, D, maxHit, minHit, hitChance: hit, reduction: red, avgPerLand: avgLand, interval, dps: avgLand * hit / interval };
+  return { A, D, maxHit, minHit, hit, red, n, avgHit: sum / n, interval, cm: NaN, sumCrit: 0 };
 }
+// The swing of `pre` (swingPre) at a crit chance and crit damage multiplier: swing(a, d)'s numbers, operation for
+// operation (the crit sum is its own accumulator there too).
+function swingAt(pre, critChance, critMultPct) {
+  if (pre.cm !== critMultPct) {
+    let sumCrit = 0;
+    for (let k = pre.minHit; k <= pre.maxHit; k++) sumCrit += finalDamage(critDamage(k, critMultPct), pre.red);
+    pre.cm = critMultPct; pre.sumCrit = sumCrit;
+  }
+  const avgCrit = pre.sumCrit / pre.n;
+  const avgLand = (1 - critChance) * pre.avgHit + critChance * avgCrit;
+  return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval };
+}
+/**
+ * Expected per-swing numbers for attacker `a` against defender `d`.
+ * a: { accLevel, accBonus, strLevel, strBonus, equipAcc, equipStr, spiritMod, speed, vigorScore, swiftPct,
+ *      critChance, critMultPct, maxHitBonus, minHitBonus, ammoPenalty }
+ * d: { dodgeLevel, dodgeBonus, defendLevel, defendBonus, equipDef, spiritMod }
+ */
+export function swing(a, d) { return swingAt(swingPre(a, d), a.critChance, a.critMultPct); }
 
 export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   const itemsById = items || {};
@@ -79,16 +90,23 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || (s === 'life' ? 10 : 1);
   const owned = (p, bucket, id) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
 
-  const cbCache = new WeakMap(), csCache = new WeakMap(), EMPTY_U = {};
-  function combatBonus(p, skill) {
+  // The parts of combatBonus and critSources that read only the unlocks (owned tools, glyphs, tablets), per unlocks
+  // object (the game replaces it when an unlock is added, as skilling.xpBonus's cache assumes too). The pet, cape and
+  // talent parts are read from the player each call: a handful of field reads, and no key to build.
+  const toolCache = new WeakMap(), critCache = new WeakMap(), EMPTY_U = {};
+  function toolLevels(p, skill) {
     const u = p.unlocks || EMPTY_U;
-    let mp = cbCache.get(u); if (!mp) { mp = new Map(); cbCache.set(u, mp); }
-    const key = skill + '|' + JSON.stringify([p.pets, p.capes, p.raidTrees]);
-    let v = mp.get(key); if (v === undefined) { v = combatBonusRaw(p, skill); mp.set(key, v); }
-    return v;
+    let mp = toolCache.get(u); if (!mp) { mp = new Map(); toolCache.set(u, mp); }
+    let t = mp.get(skill);
+    if (t === undefined) {
+      t = 0;
+      for (const [id, it] of toolItems) if ((it.unlockSkill === skill || it.unlockSkill === 'all_skills') && owned(p, 'tools', id)) t += it.ctool ? 2 : 1;
+      mp.set(skill, t);
+    }
+    return t;
   }
   /** Bonus levels for a combat skill (pets, capes, tools, Battle Prowess). */
-  function combatBonusRaw(p, skill) {
+  function combatBonus(p, skill) {
     let t = 0;
     const add = (pet, cape) => {
       if (pet) { if (pet.normal >= 1) t++; if (pet.shiny >= 1) t++; }
@@ -99,24 +117,16 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     if (p.capes && p.capes.maxCape) t++;
     if (p.capes && p.capes.trimmedMaxCape) t++;
     add(p.pets && p.pets.delve, p.capes && p.capes.delve);
-    for (const [id, it] of toolItems) if ((it.unlockSkill === skill || it.unlockSkill === 'all_skills') && owned(p, 'tools', id)) t += it.ctool ? 2 : 1;
+    t += toolLevels(p, skill);
     const tal = skilling ? skilling.talents(p) : null;
     if (tal && tal.effLevel && tal.effLevel[skill]) t += tal.effLevel[skill];
     return t;
   }
 
+  const CRIT_SKILLS = COMBAT_SKILLS.concat(['delve']), CRIT_TOOL_SKILLS = COMBAT_SKILLS.concat(['delve', 'slay', 'vigor']);
   function critSources(p) {
-    const u = p.unlocks || EMPTY_U;
-    let mp = csCache.get(u); if (!mp) { mp = new Map(); csCache.set(u, mp); }
-    const key = JSON.stringify([p.pets, p.capes]);
-    let v = mp.get(key); if (v === undefined) { v = critSourcesRaw(p); mp.set(key, v); }
-    return v;
-  }
-  function critSourcesRaw(p) {
-    const skills = COMBAT_SKILLS.concat(['delve']);
-    const toolSkills = COMBAT_SKILLS.concat(['delve', 'slay', 'vigor']);
     let f = 0;
-    for (const s of skills) {
+    for (const s of CRIT_SKILLS) {
       const pet = p.pets && p.pets[s], cape = p.capes && p.capes[s];
       if (pet) { if (pet.normal >= 1) f++; if (pet.shiny >= 1) f++; }
       if (cape) { if (cape.skillCape) f++; if (cape.trimmedCape) f++; }
@@ -125,9 +135,15 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     if (all) { if (all.normal >= 1) f++; if (all.shiny >= 1) f++; }
     if (p.capes && p.capes.maxCape) f++;
     if (p.capes && p.capes.trimmedMaxCape) f++;
-    for (const [id, it] of toolItems) if (owned(p, 'tools', id) && (it.unlockSkill === 'all_skills' || toolSkills.includes(it.unlockSkill))) f += it.ctool ? 2 : 1;
-    for (const b of ['glyphs', 'tablets']) for (const k of Object.keys((p.unlocks && p.unlocks[b]) || {})) if (p.unlocks[b][k]) f++;
-    return f;
+    const u = p.unlocks || EMPTY_U;
+    let g = critCache.get(u);
+    if (g === undefined) {
+      g = 0;
+      for (const [id, it] of toolItems) if (owned(p, 'tools', id) && (it.unlockSkill === 'all_skills' || CRIT_TOOL_SKILLS.includes(it.unlockSkill))) g += it.ctool ? 2 : 1;
+      for (const b of ['glyphs', 'tablets']) for (const k of Object.keys((p.unlocks && p.unlocks[b]) || {})) if (p.unlocks[b][k]) g++;
+      critCache.set(u, g);
+    }
+    return f + g;
   }
 
   function loadoutStats(p, loadoutId) {
@@ -186,120 +202,176 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       .sort((x, y) => y.heal - x.heal);
   }
 
-  /**
-   * One fight against an encounter's mob.
-   * opts: { loadoutId, xpToggle: 'accuracy'|'strength', usePotions, onTask }
-   */
-  function fight(p, taskId, opts = {}) {
+  // A fight in layers, so the simulator can keep the parts that don't move (sim/rates.js): the monster (mobCtx,
+  // game data only), the player with one loadout (playerCtx: everything fight reads from the player but the
+  // collector share), the two swings' parts for that pair (fightPre), then the fight at a collector share (fightCore,
+  // the same for both XP toggles) and its XP per kill (fightOut). fight(p, taskId, opts) is the five in a row, and
+  // every number is worked out with the operations, in the order, of the single function this used to be.
+  const mobMemo = new Map();
+  function mobCtx(taskId) {
     const enc = encById[taskId];
     const mobTypeId = enc && enc.mobs && enc.mobs[0] && enc.mobs[0].mobType;
     const mob = mobTypes && mobTypes[mobTypeId];
     if (!mob) return null;
-    const auto = (p.autoLoadouts && p.autoLoadouts[taskId]) || {};
-    const loadoutId = opts.loadoutId || auto.loadoutStyle || p.equippedLoadout || 'melee_1';
-    const xpToggle = opts.xpToggle || auto.xpToggle || 'strength';
-    const usePotions = opts.usePotions != null ? opts.usePotions : !(p.combatPotionUse && p.combatPotionUse.combat === false);
-    const ls = loadoutStats(p, loadoutId);
-    const style = resolveStyle(ls.attackStyle, loadoutId);
-    const sm = STYLE_MAP[style];
-    const pot = potionBoosts(p, usePotions);
-    const tal = skilling ? skilling.talents(p) : {};
-    const collector = p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0;
-    const crit = critSources(p);
-    const sh = shardEffects(p), gl = globeBonuses(p); // slates: crit; Globes of Skills: min/max hit, crit damage
-    const hasAmmo = !opts.noAmmo && (!sm.ammo || (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && bankQty(p, ls.ammo) > 0));
-    // Spirit modifier (game: spiritModifier): 1 + min(40%, 10% + 2.5% per source) while you have Spirit. Sources: Spirit
-    // pet, shiny pet, cape, trimmed cape, max cape, trimmed max cape, all-skills pet and its shiny.
-    const sp = (p.pets && p.pets.spirit) || {}, sc = (p.capes && p.capes.spirit) || {}, ap = (p.pets && p.pets.allSkills) || {};
-    const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
-    const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources) : 1;
-
-    const player = {
-      accLevel: lvl(p, sm.acc), accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
-      strLevel: lvl(p, sm.str), strBonus: combatBonus(p, sm.str) + (pot[sm.str] || 0),
-      equipAcc: ls[sm.accBonus] || 0, equipStr: ls[sm.strBonus] || 0, spiritMod,
-      speed: ls.attackSpeed, vigorScore: lvl(p, 'vigor') + combatBonus(p, 'vigor'), swiftPct: tal.attackSpeedPct || 0,
-      critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit + sh.critChance) / 100 + (tal.critChancePct || 0) / 100 + collector * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100),
-      critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0) + collector * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + sh.critDamage + gl.critDamagePct,
-      maxHitBonus: (tal.maxHit || 0) + gl.maxHit, minHitBonus: (tal.minHit || 0) + gl.minHit, ammoPenalty: !hasAmmo,
-    };
+    let mc = mobMemo.get(taskId);
+    if (mc && mc.enc === enc && mc.mob === mob) return mc;
     const mobStyle = STYLE_MAP[mob.attackStyle] || STYLE_MAP.slash;
-    const mobDefVsPlayer = { dodgeLevel: mob.dodge, dodgeBonus: 0, defendLevel: mob.defend, defendBonus: 0, equipDef: mob[sm.defBonus] || 0, spiritMod: 1 };
-    let pSwing = swing(player, mobDefVsPlayer);
-
-    const mobAtt = {
+    const att = {
       accLevel: mob[mobStyle.acc], accBonus: 0, strLevel: mob[mobStyle.str], strBonus: 0,
       equipAcc: mob[mobStyle.accBonus] || 0, equipStr: mob[mobStyle.strBonus] || 0, spiritMod: 1,
       speed: mob.attackSpeed || 4, vigorScore: mob.vigor || 0, swiftPct: 0,
       critChance: Math.min(1, (C.CRIT_BASE_CHANCE_PCT + C.MOB_CRIT_CHANCE_PER_SLAY_LEVEL * (mob.slayLevel || 0)) / 100),
       critMultPct: C.CRIT_BASE_DAMAGE_MULT_PCT + C.MOB_CRIT_DAMAGE_PER_SLAY_LEVEL * (mob.slayLevel || 0),
     };
-    const playerDef = {
-      dodgeLevel: lvl(p, 'dodge'), dodgeBonus: combatBonus(p, 'dodge') + (pot.dodge || 0),
-      defendLevel: lvl(p, 'defend'), defendBonus: combatBonus(p, 'defend') + (pot.defend || 0),
-      equipDef: ls[mobStyle.defBonus] || 0, spiritMod,
-    };
-    let mSwing = swing(mobAtt, playerDef);
-    // Spirit: each attack drains 2 and each hit taken 1; a kill restores 10% of max Spirit (min 3), +10% and +3 per
-    // Spirit Conduit. If a fight drains more than a kill restores, Spirit runs out for part of the time and the
-    // Spirit modifier (×1.1 on your attack and defence scores) only applies for that share.
-    if (spiritMod > 1 && p.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
-      const ttk0 = ((mob.life || 1) * C.LIFE_HP_MULT) / pSwing.dps;
-      const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
-      const nc = unlockCount(p, 'conduits');
-      const regen = Math.max(3 + 3 * nc, (0.1 + 0.1 * nc) * p.maxSpirit);
-      const frac = drain > 0 ? Math.min(1, regen / drain) : 1;
-      if (frac < 1) {
-        const mod = 1 + (spiritMod - 1) * frac;
-        pSwing = swing({ ...player, spiritMod: mod }, mobDefVsPlayer);
-        mSwing = swing(mobAtt, { ...playerDef, spiritMod: mod });
-      }
-    }
-
     const mobHP = (mob.life || 1) * C.LIFE_HP_MULT;
-    const playerHP = C.LIFE_HP_MULT * (lvl(p, 'life') + combatBonus(p, 'life'));
-    const ttk = pSwing.dps > 0 ? mobHP / pSwing.dps : Infinity;
-    const respawn = respawnTime(p, opts.onTask !== false);
-    const dmgPerKill = mSwing.dps * ttk;
-    const secondary = xpToggle === 'accuracy' ? 'dodge' : 'defend';
-    const chosen = xpToggle === 'accuracy' ? sm.acc : sm.str;
-    const bonus = s => 1 + (skilling ? skilling.xpBonus(p, s) : 0);
-    const xpPerKill = {};
-    const addXp = (s, v) => { if (v) xpPerKill[s] = (xpPerKill[s] || 0) + v * bonus(s); };
-    addXp(chosen, Math.round(C.COMBAT_XP_CHOSEN_MULTIPLIER * mobHP));
-    addXp('life', Math.round(C.COMBAT_XP_LIFE_MULTIPLIER * mobHP));
-    addXp(secondary, Math.round(C.COMBAT_XP_SECONDARY_MULTIPLIER * mobHP));
-    // Corrupted mobs (1% base, +1% per Corruptor's Idol, +1% per slate; slay tasks only) pay the Slay and Spirit XP
-    // again and 2 extra loot rolls.
-    const corrupt = opts.onTask !== false ? corruptionChance(p) : 0;
-    addXp('spirit', (mob.spiritXPOnKill || 0) * (1 + corrupt));
-    addXp('slay', (mob.slayXPOnKill || 0) * (1 + corrupt));
-    const secPerKill = (ttk + respawn) * killFactor;
+    mc = {
+      taskId, enc, mobTypeId, mob, mobStyle, att, mobHP,
+      chosenXp: Math.round(C.COMBAT_XP_CHOSEN_MULTIPLIER * mobHP), lifeXp: Math.round(C.COMBAT_XP_LIFE_MULTIPLIER * mobHP),
+      secondaryXp: Math.round(C.COMBAT_XP_SECONDARY_MULTIPLIER * mobHP),
+    };
+    mobMemo.set(taskId, mc);
+    return mc;
+  }
+
+  // Everything fight reads from player p for one loadout, except the collector share (p.collectionsCount /
+  // collectionsTotal), which enters the crit chance, the crit damage and the XP bonuses later (fightCore, fightOut).
+  function playerCtx(p, loadoutId, usePotions, noAmmo, onTask) {
+    const ls = loadoutStats(p, loadoutId);
+    const style = resolveStyle(ls.attackStyle, loadoutId);
+    const sm = STYLE_MAP[style];
+    const pot = potionBoosts(p, usePotions);
+    const tal = skilling ? skilling.talents(p) : {};
+    const crit = critSources(p);
+    const sh = shardEffects(p), gl = globeBonuses(p); // slates: crit; Globes of Skills: min/max hit, crit damage
+    const ammoQty = bankQty(p, ls.ammo);
+    const hasAmmo = !noAmmo && (!sm.ammo || (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0));
+    // Spirit modifier (game: spiritModifier): 1 + min(40%, 10% + 2.5% per source) while you have Spirit. Sources: Spirit
+    // pet, shiny pet, cape, trimmed cape, max cape, trimmed max cape, all-skills pet and its shiny.
+    const sp = (p.pets && p.pets.spirit) || {}, sc = (p.capes && p.capes.spirit) || {}, ap = (p.pets && p.pets.allSkills) || {};
+    const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
+    const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources) : 1;
+    const att = {
+      accLevel: lvl(p, sm.acc), accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
+      strLevel: lvl(p, sm.str), strBonus: combatBonus(p, sm.str) + (pot[sm.str] || 0),
+      equipAcc: ls[sm.accBonus] || 0, equipStr: ls[sm.strBonus] || 0, spiritMod,
+      speed: ls.attackSpeed, vigorScore: lvl(p, 'vigor') + combatBonus(p, 'vigor'), swiftPct: tal.attackSpeedPct || 0,
+      maxHitBonus: (tal.maxHit || 0) + gl.maxHit, minHitBonus: (tal.minHit || 0) + gl.minHit, ammoPenalty: !hasAmmo,
+    };
     // Food: damage beyond passive regen must be eaten back (auto-eat keeps HP above the threshold).
     const food = foods(p);
     const avgHeal = food.length ? food[0].heal : 0;
+    const bonusParts = new Map();
+    return {
+      loadoutId, ls, style, sm, hasAmmo, ammoQty, spiritMod, att,
+      // crit chance = min(1, cc0 + share × 10 / 100); crit damage = cm0 + share × 10 + cmSh + cmGl (fightCore)
+      cc0: (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit + sh.critChance) / 100 + (tal.critChancePct || 0) / 100,
+      cm0: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0), cmSh: sh.critDamage, cmGl: gl.critDamagePct,
+      dodgeLevel: lvl(p, 'dodge'), dodgeBonus: combatBonus(p, 'dodge') + (pot.dodge || 0),
+      defendLevel: lvl(p, 'defend'), defendBonus: combatBonus(p, 'defend') + (pot.defend || 0),
+      maxSpirit: p.maxSpirit, conduits: unlockCount(p, 'conduits'),
+      playerHP: C.LIFE_HP_MULT * (lvl(p, 'life') + combatBonus(p, 'life')),
+      respawn: respawnTime(p, onTask),
+      // Corrupted mobs (1% base, +1% per Corruptor's Idol, +1% per slate; slay tasks only) pay the Slay and Spirit XP
+      // again and 2 extra loot rolls.
+      corrupt: onTask ? corruptionChance(p) : 0,
+      avgHeal, totalFood: food.reduce((s, f) => s + f.qty, 0),
+      // How many kills before you die: HP doesn't come back during a task, so it's your HP plus all the healing you carry.
+      totalHeal: food.reduce((s, f) => s + f.qty * f.heal, 0),
+      // Danger: can the mob take the player from full HP to 0 within one kill even with eating every 5s?
+      eatHps: avgHeal / Math.max(1, C.FOOD_AUTO_EAT_COOLDOWN_S - unlockCount(p, 'hotsauces') * RULES.HOT_SAUCE_EAT_COOLDOWN_REDUCTION_S), // Hot Sauce: -0.25s each
+      // the XP bonus of a skill, less its collector term (skilling.xpBonusParts), worked out when first asked for
+      bonusOf: s => { let b = bonusParts.get(s); if (b === undefined) bonusParts.set(s, b = skilling ? skilling.xpBonusParts(p, s) : null); return b; },
+    };
+  }
+
+  function fightPre(pc, mc) {
+    const mob = mc.mob;
+    const mobDef = { dodgeLevel: mob.dodge, dodgeBonus: 0, defendLevel: mob.defend, defendBonus: 0, equipDef: mob[pc.sm.defBonus] || 0, spiritMod: 1 };
+    const playerDef = {
+      dodgeLevel: pc.dodgeLevel, dodgeBonus: pc.dodgeBonus, defendLevel: pc.defendLevel, defendBonus: pc.defendBonus,
+      equipDef: pc.ls[mc.mobStyle.defBonus] || 0, spiritMod: pc.spiritMod,
+    };
+    return { mobDef, playerDef, player: swingPre(pc.att, mobDef), mob: swingAt(swingPre(mc.att, playerDef), mc.att.critChance, mc.att.critMultPct) };
+  }
+
+  // The fight of pc against mc at collector share `share`: all of it but the XP (which depends on the XP toggle).
+  function fightCore(pc, mc, pre, share) {
+    const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
+    const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
+    let pSwing = swingAt(pre.player, critChance, critMultPct), mSwing = pre.mob;
+    // Spirit: each attack drains 2 and each hit taken 1; a kill restores 10% of max Spirit (min 3), +10% and +3 per
+    // Spirit Conduit. If a fight drains more than a kill restores, Spirit runs out for part of the time and the
+    // Spirit modifier (×1.1 on your attack and defence scores) only applies for that share.
+    if (pc.spiritMod > 1 && pc.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
+      const ttk0 = mc.mobHP / pSwing.dps;
+      const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
+      const nc = pc.conduits;
+      const regen = Math.max(3 + 3 * nc, (0.1 + 0.1 * nc) * pc.maxSpirit);
+      const frac = drain > 0 ? Math.min(1, regen / drain) : 1;
+      if (frac < 1) {
+        const mod = 1 + (pc.spiritMod - 1) * frac;
+        pSwing = swing({ ...pc.att, critChance, critMultPct, spiritMod: mod }, pre.mobDef);
+        mSwing = swing(mc.att, { ...pre.playerDef, spiritMod: mod });
+      }
+    }
+    const mobHP = mc.mobHP, playerHP = pc.playerHP;
+    const ttk = pSwing.dps > 0 ? mobHP / pSwing.dps : Infinity;
+    const dmgPerKill = mSwing.dps * ttk;
+    const secPerKill = (ttk + pc.respawn) * killFactor;
+    const avgHeal = pc.avgHeal;
     // No passive healing during fights (your recorded fights: ~0.5 food eaten per kill on Feeble slimes).
     const foodPerKill = avgHeal > 0 ? dmgPerKill / avgHeal : 0;
-    const totalFood = food.reduce((s, f) => s + f.qty, 0);
-    // How many kills before you die: HP doesn't come back during a task, so it's your HP plus all the healing you carry.
-    const totalHeal = food.reduce((s, f) => s + f.qty * f.heal, 0);
-    const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + totalHeal) / dmgPerKill) : Infinity;
-    // Danger: can the mob take the player from full HP to 0 within one kill even with eating every 5s?
-    const eatHps = avgHeal / Math.max(1, C.FOOD_AUTO_EAT_COOLDOWN_S - unlockCount(p, 'hotsauces') * RULES.HOT_SAUCE_EAT_COOLDOWN_REDUCTION_S); // Hot Sauce: -0.25s each
+    const maxKills = dmgPerKill > 0 ? Math.floor((playerHP * 0.9 + pc.totalHeal) / dmgPerKill) : Infinity;
     // Safe needs: no burst (two max hits in a row can't kill from full), sustainable damage, and enough food for ~10 kills.
     const noBurst = mSwing.hitChance === 0 || mSwing.maxHit * 2 < playerHP;
-    const sustainable = dmgPerKill < playerHP * 0.7 || (avgHeal > 0 && mSwing.dps < eatHps);
-    const fed = foodPerKill === 0 || totalFood >= foodPerKill * 10;
+    const sustainable = dmgPerKill < playerHP * 0.7 || (avgHeal > 0 && mSwing.dps < pc.eatHps);
+    const fed = foodPerKill === 0 || pc.totalFood >= foodPerKill * 10;
     // Food on hand doesn't decide whether a fight is doable (food can be made; gear and plans shouldn't drop combat
     // when the bank runs low). Running out mid-task is checked per task (maxKills) where tasks are valued.
     const safe = noBurst && sustainable;
     const risk = !noBurst ? 'burst' : !sustainable ? 'damage' : !fed ? 'food' : null;
+    return { pSwing, mSwing, ttk, dmgPerKill, secPerKill, killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0, foodPerKill, maxKills, safe, fed, risk };
+  }
+
+  // The fight's result with XP toggle `xpToggle`; xpShare is the collector share as the XP bonus counts it
+  // (skilling.collector).
+  function fightOut(pc, mc, core, xpToggle, xpShare) {
+    const sm = pc.sm, mob = mc.mob;
+    const secondary = xpToggle === 'accuracy' ? 'dodge' : 'defend';
+    const chosen = xpToggle === 'accuracy' ? sm.acc : sm.str;
+    const bonus = s => 1 + (skilling ? skilling.xpBonusFrom(pc.bonusOf(s), xpShare) : 0);
+    const xpPerKill = {};
+    const addXp = (s, v) => { if (v) xpPerKill[s] = (xpPerKill[s] || 0) + v * bonus(s); };
+    addXp(chosen, mc.chosenXp);
+    addXp('life', mc.lifeXp);
+    addXp(secondary, mc.secondaryXp);
+    addXp('spirit', (mob.spiritXPOnKill || 0) * (1 + pc.corrupt));
+    addXp('slay', (mob.slayXPOnKill || 0) * (1 + pc.corrupt));
     return {
-      taskId, mobTypeId, name: enc.name, loadoutId, style, xpToggle,
-      player: pSwing, mob: mSwing, mobHP, playerHP, ttk, respawn, secPerKill,
-      killsPerHour: isFinite(secPerKill) ? 3600 / secPerKill : 0,
-      xpPerKill, dmgPerKill, foodPerKill, totalFood, totalHeal, maxKills, safe, fed, risk, hasAmmo, corrupt,
+      taskId: mc.taskId, mobTypeId: mc.mobTypeId, name: mc.enc.name, loadoutId: pc.loadoutId, style: pc.style, xpToggle,
+      player: core.pSwing, mob: core.mSwing, mobHP: mc.mobHP, playerHP: pc.playerHP, ttk: core.ttk, respawn: pc.respawn, secPerKill: core.secPerKill,
+      killsPerHour: core.killsPerHour,
+      xpPerKill, dmgPerKill: core.dmgPerKill, foodPerKill: core.foodPerKill, totalFood: pc.totalFood, totalHeal: pc.totalHeal, maxKills: core.maxKills,
+      safe: core.safe, fed: core.fed, risk: core.risk, hasAmmo: pc.hasAmmo, corrupt: pc.corrupt,
     };
+  }
+  const usesPotions = p => !(p.combatPotionUse && p.combatPotionUse.combat === false);
+  // the collector share as fight reads it, and as the XP bonus does (skilling.collector, clamped to 0..1)
+  const shareOf = p => (p.collectionsTotal > 0 ? (p.collectionsCount || 0) / p.collectionsTotal : 0);
+  const xpShareOf = p => (skilling ? skilling.collector(p) : 0);
+
+  /**
+   * One fight against an encounter's mob.
+   * opts: { loadoutId, xpToggle: 'accuracy'|'strength', usePotions, onTask }
+   */
+  function fight(p, taskId, opts = {}) {
+    const mc = mobCtx(taskId);
+    if (!mc) return null;
+    const auto = (p.autoLoadouts && p.autoLoadouts[taskId]) || {};
+    const loadoutId = opts.loadoutId || auto.loadoutStyle || p.equippedLoadout || 'melee_1';
+    const xpToggle = opts.xpToggle || auto.xpToggle || 'strength';
+    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false);
+    return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
   }
 
   /** Best loadout (of the player's combat loadouts) for this mob, by total useful XP per hour. */
@@ -323,6 +395,71 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     }
     return bestFightRaw(p, taskId, weightOf);
   }
+  // The combat loadouts fightOptions tries, in its order.
+  function loadoutIds(p) {
+    const ids = Object.keys(p.equipmentLoadouts || {}).filter(id => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
+    return ids.length ? ids : [p.equippedLoadout || 'melee_1'];
+  }
+  const XP_TOGGLES = ['strength', 'accuracy'];
+  /**
+   * fightOptions' part for one loadout, with everything it reads from player p but the collector share worked out once
+   * (playerCtx, and fightPre per monster): { loadoutId, style, options(taskId, share, xpShare, weightOf) }. options
+   * returns what fightOptions lists for this loadout against the monster at those collector shares (0, 1 or 2 fights,
+   * 'strength' then 'accuracy', each with its score); the last answer per monster is kept, so asking again at the same
+   * shares (and kill factor) returns the same array. p must not change afterwards (the simulator's players don't).
+   */
+  function fightSetup(p, loadoutId) {
+    const pc = playerCtx(p, loadoutId, usesPotions(p), false, true);
+    let pcNoAmmo = null;
+    const byMob = new Map(), NONE = [];
+    const ammoStyle = !!(STYLE_MAP[pc.style] && STYLE_MAP[pc.style].ammo);
+    function make(mc, e, share, xpShare, weightOf) {
+      let use = pc, core = fightCore(pc, mc, e.pre || (e.pre = fightPre(pc, mc)), share);
+      if (!core.safe || !isFinite(core.ttk)) return NONE;
+      // not enough ammo for a whole task (~60 kills)? then judge it as the game would fight once ammo runs out
+      if (ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) {
+        use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true));
+        core = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
+        if (!core.safe || !isFinite(core.ttk)) return NONE;
+      }
+      const out = [];
+      for (const xpToggle of XP_TOGGLES) {
+        const f = fightOut(use, mc, core, xpToggle, xpShare);
+        f.score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
+        out.push(f);
+      }
+      return out;
+    }
+    function options(taskId, share, xpShare, weightOf) {
+      const mc = mobCtx(taskId);
+      if (!mc) return NONE;
+      let e = byMob.get(taskId);
+      if (!e || e.mc !== mc) byMob.set(taskId, e = { mc, pre: null, preNoAmmo: null, share: NaN, xpShare: NaN, kf: NaN, w: null, out: NONE });
+      if (e.share !== share || e.xpShare !== xpShare || e.kf !== killFactor || e.w !== (weightOf || null)) {
+        e.out = make(mc, e, share, xpShare, weightOf);
+        e.share = share; e.xpShare = xpShare; e.kf = killFactor; e.w = weightOf || null;
+      }
+      return e.out;
+    }
+    return { loadoutId, style: pc.style, options };
+  }
+  /**
+   * What decides whether one loadout's fights can be beaten by another's on every monster (sim/rates.js prunes with
+   * it): { style, speed, ammo, acc, str, def: [5] }. Loadout A is at least as good as B against every monster, at every
+   * state, when they have the same resolved style, attack speed and ammunition (item and whether it counts), and A's
+   * attack bonus, strength bonus and each of its five defence bonuses are ≥ B's: then A's attack and strength scores
+   * are ≥ B's and its dodge and defend scores too against whatever the monster attacks with, so (swing, fightCore) its
+   * hit chance, hit range and damage per second are ≥ B's and the monster's are ≤, its Spirit lasts at least as long,
+   * its kill time and damage taken are ≤ B's (so it is safe whenever B is, and falls back to fighting without ammo only
+   * when B does), and its kills per hour are ≥ B's. The XP per kill is the same (same style, so the same skills), so
+   * its score is ≥ B's too. Every operation on the way is monotone in floating point as well (sums of whole damages
+   * are exact), so this holds for the numbers as computed, not just in exact arithmetic.
+   */
+  function loadoutProfile(p, loadoutId) {
+    const ls = loadoutStats(p, loadoutId), style = resolveStyle(ls.attackStyle, loadoutId), sm = STYLE_MAP[style];
+    const ammo = sm.ammo ? (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo ? ls.ammo : '') : null;
+    return { style, speed: ls.attackSpeed, ammo, acc: ls[sm.accBonus] || 0, str: ls[sm.strBonus] || 0, def: ['stabDefense', 'slashDefense', 'crushDefense', 'rangeDefense', 'magicDefense'].map(k => ls[k] || 0) };
+  }
   /**
    * Every safe fight against this monster: one per combat loadout (melee_/range_/magic_ with a mainhand; else the
    * equipped one) and XP toggle ('strength', then 'accuracy'), in that order, each with its score = Σ XP per kill ×
@@ -330,23 +467,8 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
    * kills) is judged as the game fights once the ammo runs out.
    */
   function fightOptions(p, taskId, weightOf) {
-    const out = [];
-    const ids = Object.keys(p.equipmentLoadouts || {}).filter(id => /^(melee|range|magic)_/.test(id) && p.equipmentLoadouts[id] && p.equipmentLoadouts[id].mainhand);
-    for (const id of ids.length ? ids : [p.equippedLoadout || 'melee_1']) {
-      for (const xpToggle of ['strength', 'accuracy']) {
-        let f = fight(p, taskId, { loadoutId: id, xpToggle });
-        if (!f || !f.safe || !isFinite(f.ttk)) continue;
-        // not enough ammo for a whole task (~60 kills)? then judge it as the game would fight once ammo runs out
-        const lsA = loadoutStats(p, id);
-        if (STYLE_MAP[f.style] && STYLE_MAP[f.style].ammo && f.hasAmmo && bankQty(p, lsA.ammo) < f.ttk / Math.max(0.5, f.player.interval) * 60) {
-          const f2 = fight(p, taskId, { loadoutId: id, xpToggle, noAmmo: true });
-          if (!f2 || !f2.safe || !isFinite(f2.ttk)) continue;
-          f = f2;
-        }
-        const score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
-        out.push({ ...f, score });
-      }
-    }
+    const out = [], share = shareOf(p), xpShare = xpShareOf(p);
+    for (const id of loadoutIds(p)) for (const f of fightSetup(p, id).options(taskId, share, xpShare, weightOf)) out.push(f);
     return out;
   }
   function bestFightRaw(p, taskId, weightOf) {
@@ -355,5 +477,5 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return best;
   }
 
-  return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
+  return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
 }
