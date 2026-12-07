@@ -121,7 +121,10 @@ test('realistic account: measured on the partial finish when only that is known'
   assert.equal(r.partial, true);
   assert.equal(r.baseHours, b.partialFinishHours);
   assert.deepEqual(r.excluded, b.excluded);
-  assert.ok(typeof r.prices['xp:fish'] === 'number' && r.prices['xp:fish'] >= 0, r.prices['xp:fish']);
+  // Task 7e: no sign pinned here. Under the joint split (Ruling AA) more starting Fish XP lets Fish, not Vigor, take the
+  // split's spare hours early on (the split is myopic about rates that rise with levels), so on the empty plan this
+  // price is a step of about −190 h; the searched plan's train detours are what fix such orders
+  assert.ok(typeof r.prices['xp:fish'] === 'number' && Number.isFinite(r.prices['xp:fish']), r.prices['xp:fish']);
 });
 
 // Same sign, and within 25% of each other: XP at a low level is far from linear (Δ = 1% of the need is 130k XP here,

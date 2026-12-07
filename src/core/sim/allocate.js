@@ -7,6 +7,12 @@
 // and then T = Σ h and s_i = h_i / T. A track's XP map can hold several skills (combat gives Slay, the style's skill
 // and Life at once), so no per-skill shortcut is exact; this solves the LP.
 //
+// Priced collection-log entries are requirements of the same kind (Task 7e, Ruling AA): `need.log` maps each entry's
+// key to the chance intensity Λ it still needs (simulate.js: ln 2 − Λ for a single item, poissonMedian(j_max) − Λ for a
+// missing-only group), and the fourth argument `logRates` ({ trackId: { key: Λ per hour on that track full time } })
+// gives the rates. Λ is linear in hours exactly as XP is, so Σ_i h_i · rate_i[key] ≥ need[key] is one more row of the
+// same LP. Track ids without a logRates entry supply none.
+//
 // It solves the dual instead:  maximise Σ need[k] · y_k  subject to  Σ_k rate_i[k] · y_k ≤ 1 for every track i, y ≥ 0.
 // The origin is feasible there (all right-hand sides are 1), so one simplex phase from the slack basis is enough, and
 // the primal hours are the final basis's shadow prices (minus the slack columns' reduced costs). Pricing is Dantzig
@@ -35,15 +41,17 @@
 // result's `basis` as the third argument. The basis object is opaque and is reused in place (its buffers are
 // overwritten), and it is ignored, with a cold start, when it does not fit the call.
 //
-// Requirement keys are every skill named in need.xp plus luck and gold, whatever their values, so a skill reaching its
-// goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and cannot change the
-// optimum. Unknown tracks are ignored, and tracks may overshoot any goal (a skill past its goal still gets time when
+// Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
+// so a skill reaching its goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and
+// cannot change the optimum. Unknown tracks are ignored, and tracks may overshoot any goal (a skill past its goal still gets time when
 // its track is the best source of Luck XP or gold).
 //
 // It never throws on numeric trouble: a non-finite need, a pivot cap or an unbounded dual comes back as
 // { shares: {}, finish: null, error: '<reason>' }.
 
 const MAX_PIVOTS = 10000;
+/** Counters for benchmarks (never read by the solver): solves, cold starts and pivots since the last reset. */
+export const allocateStats = { solves: 0, cold: 0, pivots: 0 };
 const REFRESH_PIVOTS = 2000; // a reused tableau is rebuilt after this many pivots, to shed round-off
 
 class Basis {
@@ -65,7 +73,8 @@ let scratchA = new Float64Array(64);
 
 const rate = v => (typeof v === 'number' && v > 0 && v < Infinity ? v : 0);
 
-// Candidate requirements: every need.xp key, then luck, then gold. Returns an error string for a non-finite need.
+// Candidate requirements: every need.xp key, then every need.log key, then luck, then gold. Returns an error string
+// for a non-finite need.
 function candidates(need, out) {
   const xp = (need && need.xp) || {};
   for (const skill of Object.keys(xp).sort()) {
@@ -73,6 +82,13 @@ function candidates(need, out) {
     if (v == null) continue;
     if (typeof v !== 'number' || !Number.isFinite(v)) return 'need ' + skill + ' is not finite';
     out.push({ name: skill, key: 'x:' + skill, kind: 'xp', skill, need: v });
+  }
+  const log = (need && need.log) || {};
+  for (const k of Object.keys(log).sort()) {
+    const v = log[k];
+    if (v == null) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v)) return 'need ' + k + ' is not finite';
+    out.push({ name: k, key: 'l:' + k, kind: 'log', entry: k, need: v });
   }
   for (const kind of ['luck', 'gold']) {
     const v = need ? need[kind] : undefined;
@@ -84,7 +100,7 @@ function candidates(need, out) {
 
 function fail(error) { return { shares: {}, finish: null, error }; }
 
-export function allocate(tracks, need, warm) {
+export function allocate(tracks, need, warm, logRates) {
   const ids = Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known).sort();
   const cand = [];
   const bad = candidates(need, cand);
@@ -94,8 +110,8 @@ export function allocate(tracks, need, warm) {
   // Raw rates, row per track, column per candidate (xp skills, then luck, then gold). Walks each track's own XP map
   // rather than looking every candidate skill up in it.
   const c = cand.length, iLuck = c - 2, iGold = c - 1;
-  const col = new Map();
-  for (let k = 0; k < iLuck; k++) col.set(cand[k].skill, k);
+  const col = new Map(), logCol = new Map();
+  for (let k = 0; k < iLuck; k++) if (cand[k].kind === 'xp') col.set(cand[k].skill, k); else logCol.set(cand[k].entry, k);
   if (scratchRaw.length < n * c) scratchRaw = new Float64Array(2 * n * c);
   const raw = scratchRaw;
   raw.fill(0, 0, n * c);
@@ -104,6 +120,8 @@ export function allocate(tracks, need, warm) {
     if (xp) for (const skill in xp) { const k = col.get(skill); if (k !== undefined) raw[row + k] = rate(xp[skill]); }
     raw[row + iLuck] = rate(t.luckXp);
     raw[row + iGold] = rate(t.gold);
+    const lr = logCol.size && logRates ? logRates[ids[i]] : null;
+    if (lr) for (const k in lr) { const j = logCol.get(k); if (j !== undefined) raw[row + j] = rate(lr[k]); }
   }
 
   // Each candidate's best rate; drop the ones nobody supplies (infeasible if actually needed).
@@ -132,7 +150,9 @@ export function allocate(tracks, need, warm) {
     for (let k = 0; k < m && hot; k++) if (S.keys[k] !== reqs[k].key) hot = false;
     for (let q = 0; q < n * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
   }
+  allocateStats.solves++;
   if (!hot) {
+    allocateStats.cold++;
     if (!S || S.n !== n || S.m !== m) S = new Basis(n, m);
     for (let i = 0; i < n; i++) S.ids[i] = ids[i];
     for (let k = 0; k < m; k++) S.keys[k] = reqs[k].key;
@@ -200,6 +220,7 @@ export function allocate(tracks, need, warm) {
     rc[e] = 0;
     basic[l] = e;
     S.pivots++;
+    allocateStats.pivots++;
   }
 
   // Primal hours: the final basis's shadow prices, read afresh from the scaled rates.

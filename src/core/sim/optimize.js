@@ -11,9 +11,13 @@
 //  - add a 'farm' detour, at t = 0 or at a random event time, for a missing own key that some known track drops (from
 //    dropRates at the starting state; a monster rare on its own monster's fight track, rates.fightTrack, Ruling Z) or
 //    that the current plan collects later. Raid grinding is a farm detour on a
-//    dungeon drop (ruling M). With the log required, the priced entries the skill goals leave missing are farmed by
-//    simulate's auto-farm at the end (drops.pricedLogKeys, ruling U); they arrive on the plan's timeline like any
-//    other entry, so the search can move each one earlier as a farm detour of its own. 'quest' detours are never proposed: quest times are not in the game data, so they block;
+//    dungeon drop (ruling M). With the log required, the priced entries (drops.pricedLogKeys, ruling U) are
+//    requirements of simulate's time split next to the skill goals (Ruling AA), its candidates including each
+//    missing monster rare's fight track, so a farm detour is mostly redundant now: it is kept as a cheap candidate
+//    (all time on one entry can still win when, say, it levels a skill that speeds everything; the split is myopic
+//    about rates that rise with levels). Entries arrive on the plan's timeline like any other, so the search can still
+//    move each one earlier as a farm detour of its own. 'quest' detours are never proposed: quest times are not in
+//    the game data, so they block;
 //  - add a 'train' detour (all time on one skill until it reaches a level; simulate.js), at t = 0 or at a random event
 //    time, for a skill not yet in a train detour, to its first candidate level or to its last (its goal or cap);
 //    change a train detour's level to the next or previous candidate level (and ±8, ±64 candidates, as for times);

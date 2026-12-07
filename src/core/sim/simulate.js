@@ -35,24 +35,30 @@
 // way; a deeper run later in the game prices them.
 //
 // Priced log entries gate the finish (ruling U): with the log required, every entry the drop model prices and the
-// account lacks (drops.js pricedLogKeys: pets, shiny pets, lucky tools, monster and dungeon rares, Thief's
-// Gauntlets, the Fortress entries when it is priced) must be owned (≥ 0.5) too. Before the skill goals are met they
-// come on the way (and by policy farm detours). Once the goals are met the run doesn't idle: the auto-farm takes the
-// missing entries one at a time, each as a farm detour (id 'auto:<key>', timeline detail auto: true) on its best
-// track, the entry with the fewest expected hours to its 0.5 crossing first (autoPick: need ÷ the best track's rate at
-// the current state; a missing-only group's j-th item needs Λ_group = poissonMedian(n + j)), picked again each time
-// one crosses (levels gained while farming move the rates; XP, levels, capes, Luck XP, dailies and Thank You claims go
-// on as usual). A policy detour running or coming due wins; the auto-farm picks again when it ends. Entries no known
+// account lacks (drops.pricedLogKeys: pets, shiny pets, lucky tools, monster and dungeon rares, Thief's Gauntlets, the
+// Fortress entries when it is priced) must be owned (≥ 0.5) too. They are requirements of the time split next to the
+// skill goals (Ruling AA, Task 7e; logNeeds): an entry's chance intensity Λ grows linearly with each track's hours, so
+// "owned at P ≥ 0.5" is the linear row Σ_i h_i · rate_i ≥ ln 2 − Λ(now) of the same LP (allocate.js), and a missing-
+// only group (a Fortress band) is one row, Λ_group ≥ poissonMedian(j_max) − Λ_group(now) for its last missing item.
+// The split's candidates are the known tracks plus the fight track of every monster that drops a gated rare still
+// missing ('fight:<taskId>', rates.fightTracks, Ruling Z: the most kills per hour over its loadouts and toggles), so
+// the goals and the log are served jointly from t = 0, and the finish is the split's last requirement met (each an
+// event: a goal or a 0.5 crossing). Lumps are not anticipated: the split sees the Λ the Thank You claims, log-entry
+// Luck XP and lucky stamps have rolled so far, as it sees their XP (the Alms need is goal − XP now, the claims lower
+// it at the next solve). Warm starts: the requirement keys are the entries some candidate track drops; when one
+// crosses it leaves the keys and that solve starts cold (dropping a row whose need is ≤ 0 changes neither the
+// feasible set nor the optimum, so it is the same split).
+// The auto-farm is now only the backstop for entries the split can't serve, once the skill goals are met and the
+// split serves none of the entries left: those certain at once (Banners and Ledgers, instant: no time) and those only
+// the Thank You claims roll (the Alms pets with no gold donated: waited for on the first known track). It takes them
+// one at a time as farm detours ('auto:<key>', timeline detail auto: true; autoPick: the fewest expected hours
+// first). A policy detour running or coming due wins; the split or the backstop resumes when it ends. Entries no known
 // track drops when nothing else is left are named 'log <key>: no known track drops it' in `blocking` and `excluded`
-// (a Fortress one by its requirement, fortressUnreached), so the finish is null and partialFinishHours is the time
-// everything else priced (the skill goals and the other entries) was done. Raids are farm tracks like any other: a
-// dungeon rare is farmed on its delve track, a Fortress rare on fortify (both exclusive, as every farm detour).
-// A monster rare may be farmed on that monster's own fight, 'fight:<taskId>' (rates.fightTrack, Ruling Z: the most
-// kills per hour over its loadouts and toggles), built on demand for the farm and the auto-farm only (never the
-// split); one whose fight is unknown is named with the reason ('… no known track drops it (fight:<id>: needs Slay
-// 50)'). A Slay level too low is the search's to fix: its train detours propose the encounters' Slay requirements
-// (optimize.trainLevels), and the auto-farm then finds the fight. An Alms-rolled key no track drops (the Alms pets
-// with no gold donated) is waited for on the first known track while the claims roll it.
+// (a Fortress one by its requirement, fortressUnreached; a monster rare whose fight is unknown with the reason, '…
+// (fight:<id>: needs Slay 50)'), so the finish is null and partialFinishHours is the time everything else priced (the
+// skill goals and the other entries) was done. Raids are tracks like any other (a dungeon rare on its delve track, a
+// Fortress band on fortify; both exclusive with tasks). A Slay level too low is the search's to fix: its train detours
+// propose the encounters' Slay requirements (optimize.trainLevels), and the split then finds the fight.
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
@@ -72,7 +78,7 @@
 // that claim. Nothing else re-plans on a claim: the donated XP lowers the Alms need, which the split sees at its next
 // solve. When nothing else moves, the claims are an event only while Alms is the one open goal (with another goal
 // stuck the finish is null). opts.thanksEachClaim (tests only) makes every claim its own event instead: the reference
-// the closed form is checked against.
+// the closed form is checked against. opts.onSplit(t, shares) (tests only) is called with every split as it is made.
 //
 // Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned.
@@ -155,9 +161,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // gold is donated as it is earned (Alms XP = gold × (1 + Alms XP bonus)) when Alms is a goal, or when the log is
   // required (the Alms pets need Alms XP, and donated gold and Thank You claims are Alms's only XP); else it is kept
   const donating = donatesGold(goals, ctx) && !!st.skills.alms;
-  // monster rares (Ruling Z): own key -> the monster that drops it. A farm detour on one (policy or auto-farm) may run
-  // on that monster's own fight, the track 'fight:<taskId>' (rates.fightTrack), built on demand: it is offered to the
-  // farm and the auto-farm next to the regular tracks, never to the split.
+  // monster rares (Ruling Z): own key -> the monster that drops it. That monster's own fight, the track
+  // 'fight:<taskId>' (rates.fightTrack), built on demand, is a candidate of the split while a gated rare of it is
+  // missing (Ruling AA), and of a farm detour on one (policy or backstop) next to the regular tracks.
   const rareMonster = new Map();
   for (const e of m.encounters || []) if (e.isSlay !== false) for (const d of e.rareDrops || []) if (d.oneInChance > 0) rareMonster.set('log:' + e.taskId + ':' + d.itemId, e.taskId);
 
@@ -291,6 +297,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // --- rates and split ---
   let dirty = true, tracks = null, active = null, shares = {}, basis, drops = [];
+  // the gated entries the last split had as requirements (logNeeds; a group's items all count)
+  const EMPTY = new Set();
+  let splitKeys = EMPTY;
   let xpRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
   const dropNotes = [];
   const infeasible = new Map(); // requirement -> reasons, as of the last split
@@ -338,6 +347,43 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return out;
   }
 
+  // the gated entries still missing
+  const gateLeft = () => (gate.length ? gate.filter(k => !got.has(k)) : gate);
+  // The split's log requirements (Ruling AA) for the entries `left` over the tracks `act`: { need: { key: Λ still
+  // needed }, rates: { trackId: { key: Λ per hour on it full time } }, covered: Set of the entries they serve }, or
+  // null when no candidate track drops any. Each track's rates are dropRates with all its time on it (linear in its
+  // share, as the split's own dropRates call is). A single item needs ln 2 − Λ (owned at P ≥ 0.5); a missing-only group
+  // (a Fortress band) is one requirement, its Λ_group reaching poissonMedian(j_max) for its last missing item (j_max =
+  // the items it has given + the ones still missing), less Λ_group now: the same bookkeeping as its crossings
+  // (settle), so the split's finish is the last crossing. Entries certain at once (Banners, Ledgers: instant) aren't
+  // linear in hours; they come the moment their track gets time, or from the backstop at no time.
+  function logNeeds(act, left) {
+    if (!left.length) return null;
+    const want = new Set(left), need = {}, rates = {}, covered = new Set();
+    const opt = { almsPerGold: donating && !capped.has('alms') ? 1 + almsBonus : 0 };
+    let any = false;
+    for (const id of Object.keys(act).sort()) {
+      if (!act[id].known) continue;
+      let row = null;
+      for (const d of dropRates(st, p, m, { [id]: 1 }, act, opt)) {
+        if (!(d.perHour > 0) || d.instant) continue;
+        if (d.group) {
+          const miss = d.keys.filter(k => want.has(k));
+          if (!miss.length) continue;
+          const g = groups[d.key] || { lam: 0, n: 0 };
+          need[d.key] = poissonMedian(g.n + d.keys.length) - g.lam;
+          for (const k of miss) covered.add(k);
+        } else if (want.has(d.key)) {
+          need[d.key] = LN2 - (lam[d.key] || 0);
+          covered.add(d.key);
+        } else continue;
+        (row || (row = rates[id] = {}))[d.key] = d.perHour;
+        any = true;
+      }
+    }
+    return any ? { need, rates, covered } : null;
+  }
+
   // pre: the tracks at this state, when the caller has them already (autoPick, the same step)
   function plan(pre) {
     tracks = pre || rates();
@@ -345,8 +391,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (donating) almsBonus = xpBonusAt(st, p, m, 'alms');
     items = dailyItems();
     infeasible.clear();
-    // the tracks the time can go to: the farm's target's fight track too (Ruling Z)
-    active = farm ? withFights(tracks, [farm.target]) : tracks;
+    // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
+    // candidates too, Ruling AA) and of the farm's target
+    const left = gateLeft();
+    active = withFights(tracks, farm ? [...left, farm.target] : left);
+    splitKeys = EMPTY;
     if (farm) {
       // levels can move the best fight or activity: farm on whichever track drops the target now
       const ft = farmTrack(active, farm.target);
@@ -368,13 +417,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         else if (s === 'alms') need.gold = left / (1 + almsBonus) - st.gold;
         else need.xp[s] = left;
       }
-      let a = allocate(tracks, need, basis);
+      // the gated log entries still missing that some candidate track drops: requirements on their Λ (Ruling AA)
+      const lr = logNeeds(active, left);
+      if (lr) { need.log = lr.need; splitKeys = lr.covered; }
+      let a = allocate(active, need, basis, lr && lr.rates);
       if (a.infeasible) {
         for (const name of a.infeasible) {
           infeasible.set(name, explain(name));
           if (name === 'luck') need.luck = 0; else if (name === 'gold') need.gold = 0; else delete need.xp[name];
         }
-        a = allocate(tracks, need, basis);
+        a = allocate(active, need, basis, lr && lr.rates);
       }
       if (a.error) { block('error: ' + a.error); return false; }
       if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, explain(n)); shares = {}; }
@@ -388,6 +440,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
+    if (opts.onSplit) opts.onSplit(st.t, shares);
     almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
     if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
     // donated gold is Alms XP, and rolls as any (Ruling X)
@@ -437,7 +490,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // a timeline entry for the running farm detour (the auto-farm's carry auto: true)
   // (a wait on the claims, farmTrack, wait: true)
   const farmEntry = extra => push('detour', { id: farm.id, kind: 'farm', target: farm.target, ...extra, ...(farm.auto ? { auto: true } : {}), ...(farm.wait ? { wait: true } : {}) });
-  // The auto-farm's next entry among `left` (the gated entries still missing), or null when no known track drops any:
+  // The backstop auto-farm's next entry among `left` (the gated entries still missing, none of them served by the split:
+  // in practice entries certain at once and the claims-only ones), or null when no known track drops any:
   // the fewest expected hours to its 0.5 crossing at the current rates, on its best track (the most drops of it per
   // hour; ties: the first id in sorted order, as farmTrack). A single item needs Λ = ln 2; the j-th missing item of a
   // missing-only group (counting from the group's next) needs the group's Λ to reach poissonMedian(n + j); an entry
@@ -596,22 +650,22 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let steps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
-    let pre = null; // the tracks autoPick worked out at this state, reused by plan
-    if (allMet()) {
-      // the skill goals are met: done once every gated log entry is owned, else the auto-farm takes the next one
-      // (a policy detour still running goes on first; the auto-farm picks again when it ends)
-      const left = gate.length ? gate.filter(k => !got.has(k)) : gate;
-      if (!left.length) { finishHours = reached = st.t; break; }
-      if (!farm && !train) {
+    // the skill goals are met: done once every gated log entry is owned
+    const done = allMet(), left = done ? gateLeft() : null;
+    if (done && !left.length) { finishHours = reached = st.t; break; }
+    if (dirty && !plan()) break;
+    if (done) {
+      // the split serves the entries a candidate track drops (Ruling AA); when it serves none of those left, the
+      // backstop auto-farm takes the next one (a policy detour still running goes on first; the backstop picks again
+      // when it ends)
+      if (!farm && !train && !left.some(k => splitKeys.has(k))) {
         const pick = autoPick(left);
         if (!pick) { unreached = left; finishHours = reached = st.t; break; }
         farm = { id: 'auto:' + pick.key, target: pick.key, track: pick.id, auto: true, ...(pick.wait ? { wait: true } : {}) };
         farmEntry({ track: pick.id });
-        dirty = true;
-        pre = pick.tracks;
+        if (!plan(pick.tracks)) break;
       }
     }
-    if (dirty && !plan(pre)) break;
     if (steps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
 
     // earliest event

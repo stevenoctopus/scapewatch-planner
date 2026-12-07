@@ -302,3 +302,33 @@ test('the Fortress priced: its entries gate by their first own key, and unreache
   for (const n of notes) assert.ok(r.excluded.includes(n));
   assert.ok(r.partialFinishHours > 0);
 });
+
+// Task 7e (Ruling AA): a missing-only group is ONE requirement of the split: its Λ_group must reach the Poisson median
+// of its last missing item, poissonMedian(j_max) (j_max = the items still missing), so the finish is that crossing.
+test('a band with 3 missing items is one split requirement, Λ_group ≥ poissonMedian(3): the finish is its hand value', () => {
+  const own = { spice_a_t1: true, spice_b_t1: true, spice_c_t1: true };
+  const p = player(10, { unlocks: { spices: own }, pets: { fortify: { normal: 1, shiny: 1 }, allSkills: { normal: 1, shiny: 1 } } });
+  const st = initState(p, m);
+  const t = trackRates(st, p, m, ctxF).fortify;
+  assert.ok(t.src.waves < 21, 'the run stays in band T1: ' + t.src.waves);
+  const H = t.src.clears.reduce((a, w) => a + rareChance(w, 0, null), 0) * 3600 / t.src.seconds;
+  const r = simulate(m, p, {}, { ...ctxF, goals: { fortify: X(2) }, log: true });
+  // everything else priced is reached or named (T2 / T3 bands, the role skills' pets: no track): the partial finish
+  // is the band's third item, at Λ_group = poissonMedian(3)
+  assert.ok(rel(r.partialFinishHours * H, poissonMedian(3)) < 1e-9, r.partialFinishHours * H + ' vs ' + poissonMedian(3));
+  const owns = r.timeline.filter(e => e.kind === 'own' && /^spices:spice_[a-f]_t1$/.test(e.detail.key));
+  assert.deepEqual(owns.map(e => e.detail.key), ['spices:spice_d_t1', 'spices:spice_e_t1', 'spices:spice_f_t1']);
+  owns.forEach((e, i) => assert.ok(rel(e.t * H, poissonMedian(i + 1)) < 1e-9, (i + 1) + ''));
+  // the split did it: no auto-farm on the band's items
+  assert.ok(!r.timeline.some(e => e.kind === 'detour' && /spices:/.test(e.detail.target)), JSON.stringify(r.timeline.filter(e => e.kind === 'detour')));
+  // next to a Fish goal (a separate track): the first split gives the Fortress poissonMedian(3) / H of the LP's hours
+  const ad = { fish: { type: 'gathering', activities: TIER_LEVELS.map((level, tier) => ({ id: 'f' + tier, tier, level, successXP: 10 + tier })) } };
+  const mA = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+  const pA = { ...p, pets: { ...p.pets, fish: { normal: 1, shiny: 1 } } };
+  const trA = trackRates(initState(pA, mA), pA, mA, { ...ctxF, ad });
+  const HA = trA.fortify.src.clears.reduce((a, w) => a + rareChance(w, 0, null), 0) * 3600 / trA.fortify.src.seconds;
+  const G = 2e5, hF = poissonMedian(3) / HA, hX = G / trA['skill:fish'].xp.fish;
+  const splits = [];
+  simulate(mA, pA, {}, { ...ctxF, ad, goals: { fortify: X(2), fish: X(10) + G }, log: true }, { onSplit: (t0, sh) => splits.push(sh) });
+  assert.ok(rel(splits[0].fortify, hF / (hF + hX)) < 1e-9, JSON.stringify(splits[0]) + ' vs ' + hF / (hF + hX));
+});

@@ -114,31 +114,38 @@ test("fight:<taskId>: the monster's fight with the most kills per hour, from any
   assert.equal(fightTrack(st, p, m, ctx, 'nope').known, false);
 });
 
-test("a monster rare no family's best fight drops is auto-farmed on 'fight:<taskId>', at Λ = ln 2", () => {
+// Task 7e (Ruling AA; this was the 7d auto-farm test): the fight track is a candidate of the time split, so the rare
+// is a requirement served next to the XP goal from t = 0, not farmed after it.
+test("a monster rare no family's best fight drops gets a share of the split on 'fight:<taskId>', crossing at Λ = ln 2", () => {
   const { m, p, ctx } = bigSlime();
   assert.deepEqual(pricedLogKeys(m, initState(p, m)), [GEM]);
-  const goals = { surge: X(10) };
-  const T = simulate(m, p, empty, { ...ctx, goals }).finishHours;
-  const r = simulate(m, p, empty, { ...ctx, goals, log: true });
+  const goals = { surge: X(20) }; // enough Surge XP that the fight alone doesn't cover it
+  const splits = [];
+  const r = simulate(m, p, empty, { ...ctx, goals, log: true }, { onSplit: (t, sh) => splits.push([t, sh]) });
   assert.ok(!r.blocking.some(b => b.startsWith('log ')), JSON.stringify(r.blocking));
-  const start = r.timeline.find(e => e.kind === 'detour' && e.detail.auto && e.detail.track);
-  assert.deepEqual({ ...start.detail }, { id: 'auto:' + GEM, kind: 'farm', target: GEM, track: 'fight:' + A, auto: true });
-  assert.equal(start.t, T);
+  assert.ok(!r.timeline.some(e => e.kind === 'detour'), 'no auto-farm');
+  // the first split shares the time between the slime's fight and an XP track
+  const [t0, sh0] = splits[0];
+  assert.equal(t0, 0);
+  assert.ok(sh0['fight:' + A] > 0 && Object.keys(sh0).some(id => id !== 'fight:' + A && sh0[id] > 0), JSON.stringify(sh0));
   const own = r.timeline.find(e => e.kind === 'own' && e.detail.key === GEM);
   assert.ok(own && r.partialFinishHours === own.t);
-  // the reference: Λ = Σ (drops per hour of the fight track at each stretch's levels) × its hours reaches ln 2 at the
-  // own time; the levels move at the timeline's level events
+  // the reference: Λ = Σ over the splits (share of the fight × its drops per hour at that split's levels × hours) reaches
+  // ln 2 at the own time; the levels move at the timeline's level events, each one a new split
   const lv = Object.fromEntries(Object.entries(p.skills).map(([s, v]) => [s, v.level]));
-  for (const e of r.timeline) if (e.kind === 'level' && e.t <= T) lv[e.detail.skill] = e.detail.level;
-  const marks = r.timeline.filter(e => e.t > T && e.t <= own.t && e.kind === 'level');
-  let lam = 0, t0 = T;
+  const levels = r.timeline.filter(e => e.kind === 'level');
   const rate = () => {
     const q = { ...p, skills: Object.fromEntries(Object.entries(lv).map(([s, l]) => [s, { level: l, xp: X(l) || 0 }])) };
     const tr = fightTrack(initState(q, m), q, m, ctx, A, { nocache: true });
     return tr.src.killsPerHour * tr.src.rollsPerKill / 500;
   };
-  for (const e of marks) { lam += rate() * (e.t - t0); t0 = e.t; lv[e.detail.skill] = e.detail.level; }
-  lam += rate() * (own.t - t0);
+  let lam = 0, li = 0;
+  splits.forEach(([t, sh], i) => {
+    if (t >= own.t) return;
+    while (li < levels.length && levels[li].t <= t) { lv[levels[li].detail.skill] = levels[li].detail.level; li++; }
+    const t1 = Math.min(i + 1 < splits.length ? splits[i + 1][0] : Infinity, own.t);
+    lam += (sh['fight:' + A] || 0) * rate() * (t1 - t);
+  });
   assert.ok(Math.abs(lam - Math.LN2) < 1e-9, lam + ' vs ln 2');
 });
 

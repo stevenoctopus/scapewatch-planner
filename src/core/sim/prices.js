@@ -22,16 +22,18 @@
 //    XP, 10 × Luck level (rules.collectionLuckXp; simulate pays it when an entry arrives, never for the entries the
 //    account starts with, so it is added here once). Null when the log is full. No particular entry is owned, so with
 //    the log required no gated entry (drops.pricedLogKeys, ruling U) leaves the gate: this is the worth of the count
-//    and the Luck XP alone, not of an entry's farm time; 'item:<id>' prices a particular entry.
+//    and the Luck XP alone, not of an entry's hours; 'item:<id>' prices a particular entry.
 //  - 'gold': 10k gold (with Alms a goal, simulate donates it at the start).
 //  - 'item:<id>': the item owned (Δ 1). <id> is an own key as simulate names it ('tools:fish_lucky', 'pet:fish',
 //    'shiny:allSkills', 'log:<source>:<item>', '<bucket>:<item>') or a bare item id of m.items with an unlock bucket
 //    (endState BUCKETS). In simulate every owned key is a log entry, so the item also brings the log entry (count + 1
 //    and its Luck XP) unless the log is full. Null for an id the model doesn't know or an item already owned. With the
-//    log required, a priced entry gates the finish (simulate.js, ruling U), so owning it also takes it off the gate:
-//    its price includes the farm time the finish no longer waits for (often only the last entry of a track's farm
-//    saves much, since the others come on the way). An entry no known track drops is blocking and excluded; owning it
-//    removes that entry, and its price is the 'log' one.
+//    log required, a priced entry gates the finish (simulate.js, ruling U) and is a requirement of the time split
+//    (Ruling AA), so owning it also takes it off the split: its price includes the hours the split no longer spends on
+//    it (near 0 for an entry another requirement dominates, e.g. a pet of a skill whose XP goal needs more XP than the
+//    pet's ln 2 × 10M; the whole entry's hours for one only it needs). An entry no known track drops is blocking and
+//    excluded; owning it removes that entry, and its price is the 'log' one. Either way the price is a finite
+//    difference of the real (partial) finish.
 //  - 'credit': 10 shared-pool credits added to ctx.leverBudget. simulate never reads the budget (only the plan search
 //    does), so under a fixed policy this price is 0: a credit is worth something only to a policy that spends it.
 //    Null when ctx has no leverBudget.

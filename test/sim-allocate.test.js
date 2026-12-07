@@ -302,3 +302,26 @@ test('ties: warm and cold solves give bit-identical shares on tie-heavy instance
   }
   assert.ok(compared > 500 && ties > 100, 'compared ' + compared + ', with unused tracks ' + ties);
 });
+
+// --- Task 7e (Ruling AA): priced log entries are requirements on their chance intensity Λ ---
+test('log requirements: a track that drops an entry gets the share the joint optimum gives it', () => {
+  // goal 1000 XP in a; track A pays 10 a/h, track B pays 4 a/h and drops P at 0.01 Λ/h; P needs Λ ≥ ln 2.
+  // hand optimum: h_B = ln 2 / 0.01 (P binds), h_A = (1000 − 4 h_B) / 10 (XP binds)
+  const tracks = { A: tr({ a: 10 }), B: tr({ a: 4 }) };
+  const hB = Math.LN2 / 0.01;
+  const need = { xp: { a: 1000 }, luck: 0, gold: 0, log: { 'pet:p': Math.LN2 } };
+  const r = allocate(tracks, need, undefined, { B: { 'pet:p': 0.01 } });
+  const hA2 = (1000 - 4 * hB) / 10;
+  near(r.finish, hA2 + hB); near(r.shares.B, hB / (hA2 + hB)); near(r.shares.A, hA2 / (hA2 + hB));
+  // strictly earlier than XP first (all on A), then the drop (all on B)
+  assert.ok(r.finish < 1000 / 10 + hB - 1);
+  // a met entry (need ≤ 0) changes nothing; an entry no track supplies is infeasible
+  near(allocate(tracks, { ...need, log: { 'pet:p': -1 } }, undefined, { B: { 'pet:p': 0.01 } }).finish, 100);
+  assert.deepEqual(allocate(tracks, { ...need, log: { 'pet:q': 1 } }, undefined, { B: { 'pet:p': 0.01 } }).infeasible, ['pet:q']);
+  // warm start: same keys and rates, new needs
+  const w = allocate(tracks, { ...need, xp: { a: 900 } }, r.basis, { B: { 'pet:p': 0.01 } });
+  near(w.finish, (900 - 4 * hB) / 10 + hB);
+  // keys sort, so object order changes nothing; an unknown track's log rates are ignored
+  const r2 = allocate({ B: tr({ a: 4 }), A: tr({ a: 10 }), U: { known: false, missing: 'x' } }, need, undefined, { U: { 'pet:p': 9 }, B: { 'pet:p': 0.01 } });
+  assert.equal(r2.finish, r.finish);
+});
