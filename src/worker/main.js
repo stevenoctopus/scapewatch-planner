@@ -59,7 +59,8 @@ export function startWorker(win, ui) {
     win, conn, moveBonus: p => (model ? model.valuation.moveBonus(p) : null),
     isEquipment: id => (model && model.items ? !!(model.items[id] && model.items[id].slot) : null),
   });
-  const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge });
+  let simRef = null; // the whole-game plan (below): its live prices value the queue's options (Task LP)
+  const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge, planPrices: () => (simRef ? simRef.pricer() : null) });
   const levers = createLeverPlanner({ conn, cfg, getModel, status, knowledge, planner });
   const levers0 = { suggest: m => levers.suggest(m) };
   let craftingRef = null;
@@ -88,8 +89,12 @@ export function startWorker(win, ui) {
       engine = createSimEngine(new Worker(URL.createObjectURL(new Blob([__SIM_WORKER_CODE__], { type: 'text/javascript' }))), win.location.origin);
     }
   } catch (e) { console.warn('Whole-game plan worker could not start; the search runs here when asked:', e); engine = null; }
-  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: !engine, recipeBook: () => crafting.recipeBook() });
+  // the plan's prices at the current state, for the value-mode picks (only with the search's own worker: one
+  // first split takes seconds)
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: !engine, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value' && cfg.planPrices !== false });
+  simRef = sim;
   sim.onChange(() => panel && panel.scheduleRender());
+  sim.onNowPrices(() => { auto.markDirty('plan prices'); if (panel) panel.scheduleRender(); });
   panel = createPanel({
     ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel: () => model, version: VERSION,
     telemetry,

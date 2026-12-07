@@ -2,6 +2,10 @@
 // updates everything else too: quests, rewards, potions, crafts, points, food, talents, task lane and gear.
 // Everything goes through the same paced Run as the button; a short log is kept for when you come back.
 
+/** The game messages after which everything is updated (the plan's live prices are refreshed on the same ones: app/simApp.js). */
+export const AUTO_TRIGGERS = Object.freeze(['task_complete', 'slay_task_complete', 'level_up', 'collection_unlocked', 'chest_opened', 'quest_step_complete',
+  'quest_reward_claimed', 'unlocks_update', 'bank_update', 'raid_run_complete', 'chaos_run_complete', 'gauntlet_ended', 'cape_unlock', 'scroll_complete']);
+
 export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false;
@@ -10,8 +14,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
   // What changes the plan: a finished task, a level, new loot or unlocks. Each of these marks everything for a
   // full update (queue, quests, rewards, potions, crafts, points, food, talents, lane, gear); a burst of messages
   // is handled as one update a few seconds later.
-  const TRIGGERS = ['task_complete', 'slay_task_complete', 'level_up', 'collection_unlocked', 'chest_opened', 'quest_step_complete',
-    'quest_reward_claimed', 'unlocks_update', 'bank_update', 'raid_run_complete', 'chaos_run_complete', 'gauntlet_ended', 'cape_unlock', 'scroll_complete'];
+  const TRIGGERS = AUTO_TRIGGERS;
   let dirty = true, dirtyAt = 0, lastFull = 0, why = 'start';
   conn.onMessage(type => { if (TRIGGERS.includes(type)) { if (!dirty) why = type; dirty = true; dirtyAt = Date.now(); } });
 
@@ -38,7 +41,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
         const plan = planner.buildPlan(m);
         if (!plan.error && !plan.same) {
           await planner.execute(true, () => {});
-          note('Queue re-planned' + (plan.mode === 'value' ? ' (value ' + plan.valueHours.toFixed(2) + ' h)' : ' (route ' + Math.round(plan.cost) + ')'));
+          note('Queue re-planned' + (plan.mode === 'value' ? ' (value ' + plan.valueHours.toFixed(2) + ' h' + (plan.source === 'plan' ? ', by the plan\'s prices' : ', by the old estimate') + ')' : ' (route ' + Math.round(plan.cost) + ')'));
         }
         lastSig = qsig();
       };
@@ -88,5 +91,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
     if (!on && timer) { win.clearInterval(timer); timer = null; note('Overnight mode off'); }
   }
   sync();
-  return { sync, log: () => log.slice(), tick };
+  // new plan prices: the queue is planned again at the next tick (nothing else is updated for it)
+  const markDirty = () => { lastSig = null; };
+  return { sync, log: () => log.slice(), tick, markDirty };
 }

@@ -413,3 +413,60 @@ test('engine: a fatal error (the worker could not load the game data) shows as t
     assert.match(simPlanHtml(app.getPlan(), app.status()), /Could not load/);
   } finally { app.stop(); }
 });
+
+// --- Task LP: the plan's prices now ---------------------------------------------------------------------------------
+test('live prices: off unless asked for; on the Automator\'s triggers, one request for a burst; cached by the state', async () => {
+  const jobs = [];
+  const snap = { t: 0, finish: 12, prices: { xp: { fish: 0.001 }, luck: 0, gold: 0, log: {}, pool: {}, row: {} }, walk: { v: 10, B: 28 }, time: {}, stock: {}, acts: {}, mobs: {}, rent: {}, queue: null };
+  const engine = { start() {}, cancel() {}, stop() {}, prices: async () => ({}), now: async job => { jobs.push(job); return snap; } };
+  let on = false;
+  const { app, conn } = setup({ engine, manual: true, livePrices: () => on, nowDebounceMs: 20 });
+  try {
+    conn.emit('task_complete');
+    await sleep(60);
+    assert.equal(jobs.length, 0, 'off: nothing is asked of the worker');
+    assert.equal(app.getNowPrices(), null);
+    assert.equal(app.pricer(), null);
+    on = true;
+    for (let i = 0; i < 5; i++) conn.emit(i % 2 ? 'bank_update' : 'task_complete');
+    await sleep(80);
+    assert.equal(jobs.length, 1, 'a burst is one request');
+    assert.ok(jobs[0].p && jobs[0].ctx && jobs[0].policy && typeof jobs[0].p.gold === 'number');
+    assert.deepEqual(jobs[0].policy, {}); // no plan yet: no levers, no quest times
+    const np = app.getNowPrices();
+    assert.equal(np.source, 'plan'); assert.equal(np.finishHours, 12); assert.equal(np.prices, snap.prices); assert.ok(np.at instanceof Date);
+    assert.ok(app.pricer() && app.pricer().snap === snap);
+    // the same state: the trigger costs a signature, not a simulation
+    conn.emit('task_complete');
+    await sleep(80);
+    assert.equal(jobs.length, 1);
+    // a message the Automator does not update on is not a trigger
+    conn.state.player.collectionsCount = (conn.state.player.collectionsCount || 0) + 1;
+    conn.emit('action_result');
+    await sleep(60);
+    assert.equal(jobs.length, 1);
+    // the state moved (a log entry): the next trigger asks again
+    conn.emit('collection_unlocked');
+    await sleep(80);
+    assert.equal(jobs.length, 2);
+    // a failure keeps the last prices and says why
+    engine.now = async () => { throw new Error('worker gone'); };
+    conn.state.player.collectionsCount++;
+    await app.refreshNow();
+    assert.match(app.nowError(), /worker gone/);
+    assert.equal(app.getNowPrices().finishHours, 12);
+    // switched off again: no pricer (the planner goes back to the old estimate)
+    on = false;
+    assert.equal(app.pricer(), null);
+  } finally { app.stop(); }
+});
+
+test('live prices need the search\'s worker: without one nothing is worked out on this thread', async () => {
+  const { app, conn } = setup({ manual: true, livePrices: () => true, nowDebounceMs: 5 });
+  try {
+    conn.emit('task_complete');
+    await sleep(40);
+    assert.equal(app.getNowPrices(), null);
+    assert.equal(app.pricer(), null);
+  } finally { app.stop(); }
+});

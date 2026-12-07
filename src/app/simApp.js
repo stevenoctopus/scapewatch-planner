@@ -1,8 +1,10 @@
 // The whole-game plan: the simulator's plan search (core/sim/optimize.js) run in the worker in short slices, on the
 // live account, with what the app has measured. Read-only: it shows the plan, it changes nothing in the game.
 //
-// createSimApp({ conn, getModel, knowledge, rewards?, searchOpts?, debounceMs?, pollMs?, sliceMs? })
-//   -> { getPlan(), getPrices(keys), onChange(fn), solveNow(), poll(), idle(), status(), stop() }
+// createSimApp({ conn, getModel, knowledge, rewards?, searchOpts?, debounceMs?, pollMs?, sliceMs?, livePrices?,
+//                nowDebounceMs?, nowInline? })
+//   -> { getPlan(), getPrices(keys), onChange(fn), solveNow(), poll(), idle(), status(), stop(),
+//        getNowPrices(), nowError(), requestNow(), refreshNow(), onNowPrices(fn), pricer() }
 //
 // The search: searchPlan.init on a snapshot of the account, then searchPlan.step one candidate at a time inside
 // setTimeout(…, 0) slices of at most sliceMs (30 ms) of work. A single simulation can take longer than that (a realistic
@@ -14,6 +16,15 @@
 // doubled: bankSig) restarts the search from
 // the last best policy. Restarts are debounced
 // (debounceMs), so a burst of events causes one restart.
+//
+// Live prices (Task LP): the plan's prices at the account's state now, for the Automator's picks (app/routePlanner.js
+// value mode). core/sim/optionValue.js nowPrices: the first LP split of simulate from the live account, with the same
+// context as the search and the plan's levers and quest times when there is a plan; it never runs the game to its
+// end. Worked out in the search's worker (engine.now; without a worker only with nowInline, tests) while livePrices()
+// says so, nowDebounceMs after each game message the Automator updates on (autoMode.js AUTO_TRIGGERS) and at each
+// poll, and only when the state's signature (nowSigOf) has changed: the levels, the log count, the quests, the
+// bank's pools by bucket, the measurements and the plan's levers. getNowPrices() gives the last ones with their
+// time; pricer() prices a queue option at them with the bank as it is now.
 //
 // The context (simContext): the activity data, the current skill levers and the shared-pool credits they and the
 // unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measured gold per action per
@@ -31,7 +42,9 @@ import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
 import { fortressCal } from './raidRates.js';
-import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS } from '../core/sim/rates.js';
+import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS, GOLD_POOL } from '../core/sim/rates.js';
+import { nowPrices, optionWorth, rerollGain } from '../core/sim/optionValue.js';
+import { AUTO_TRIGGERS } from './autoMode.js';
 
 /** Fewest recorded actions of one gold-skill tier before its gold per action is used. */
 export const MIN_GOLD_ACTIONS = 20;
@@ -152,7 +165,7 @@ export function accountSnapshot(player) {
 }
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, engine = null, recipeBook = () => null }) {
+export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3000, nowInline = false }) {
   // manual (v0.45.4 hotfix): nothing starts on its own; solveNow() starts a search and later game events / polls
   // restart it only while `armed` (from solveNow until stop or the search finishing). A realistic simulation blocks
   // its thread for seconds, so an always-on search starved everything else in the worker.
@@ -260,9 +273,66 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (!plan || ctxSig(ctx) !== lastSig || bankMoved(lastBank, bankSig(ctx, conn.state.player), used)) request();
     }).catch(e => console.warn('Whole-game plan poll failed:', e));
   }
+  // the live prices: every poll asks again (computeNow does nothing while the state's signature is the same)
+  const pollNow = () => { if (nowOn() && !nowTimer && !nowBusy) computeNow(); };
 
-  const off = conn.onMessage(type => { if (TRIGGERS.has(type)) request(); });
-  const pollTimer = pollMs > 0 ? setInterval(poll, pollMs) : null;
+  // --- the plan's prices now (Task LP; header "Live prices") ---
+  const nowListeners = [];
+  let nowSnap = null, nowEnv = null, nowBusy = false, nowAgain = false, nowTimer = null, nowError = null;
+  const nowOn = () => { try { return !!livePrices() && (!!engine || nowInline); } catch (e) { return false; } };
+  // what the prices depend on: the context's measurements, the levels, the log count, the quests done, the bank's
+  // pools by bucket (bankSig) and the plan's levers and quest times
+  function nowSigOf(ctx, p, policy) {
+    const lv = {};
+    for (const s in p.skills || {}) lv[s] = p.skills[s].level;
+    const q = conn.state.quests || {};
+    return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), policy.levers || null, policy.questAt || null]);
+  }
+  async function computeNow() {
+    if (nowBusy) { nowAgain = true; return; }
+    nowBusy = true;
+    try {
+      const m = await getModel();
+      const p = conn.state.player;
+      if (!conn.state.initialized || !p || !p.skills) return;
+      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
+      if (!ctx.ad) return;
+      const policy = startPolicy ? { levers: startPolicy.levers, questAt: startPolicy.questAt } : {};
+      const sig = nowSigOf(ctx, p, policy);
+      if (nowSnap && nowSnap.sig === sig) return;
+      const t0 = now(), at = new Date();
+      const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
+      const snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, policy, modelState }) : nowPrices(m, accountSnapshot(p), policy, ctx);
+      nowError = snap && snap.error ? snap.error : null;
+      if (snap && !snap.error) { nowSnap = { at, sig, snap, ms: now() - t0 }; nowEnv = { m, ctx }; }
+      for (const fn of nowListeners) { try { fn(nowSnap); } catch (e) { /* a listener's problem */ } }
+    } catch (e) {
+      nowError = String((e && e.message) || e);
+    } finally {
+      nowBusy = false;
+      if (nowAgain) { nowAgain = false; requestNow(); }
+    }
+  }
+  function requestNow() {
+    if (!nowOn()) return;
+    if (nowTimer) return; // one pending request serves a burst (bank updates come with every action)
+    nowTimer = setTimeout(() => { nowTimer = null; computeNow(); }, nowDebounceMs);
+  }
+  // the bank now, by pool, as the simulator reads it (and the gold held, where the plan has a gold pool)
+  function liveStock() {
+    const p = conn.state.player;
+    if (!p || !nowEnv) return null;
+    const stock = { ...materialStock(p, nowEnv.ctx, nowEnv.m.items) };
+    if (GOLD_POOL in nowSnap.snap.stock) {
+      let gold = 0;
+      for (const list of [p.bank, p.inventory]) if (Array.isArray(list)) for (const x of list) if (x && x.itemId === 'gold') gold += x.qty || x.count || 0;
+      stock[GOLD_POOL] = gold;
+    }
+    return stock;
+  }
+
+  const off = conn.onMessage(type => { if (TRIGGERS.has(type)) request(); if (AUTO_TRIGGERS.includes(type) || type === 'game_init') requestNow(); });
+  const pollTimer = pollMs > 0 ? setInterval(() => { poll(); pollNow(); }, pollMs) : null;
 
   const busy = () => !!debounce || starting > 0 || !!(cur && !cur.st.done);
 
@@ -292,6 +362,31 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       return priceMemo.val;
     },
     onChange(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
+    /**
+     * The plan's prices at the last state they were worked out for (header "Live prices"), or null before the first:
+     * { at, prices, finishHours, t, source: 'plan', ms, snap }.
+     */
+    getNowPrices: () => (nowSnap ? { at: nowSnap.at, prices: nowSnap.snap.prices, finishHours: nowSnap.snap.finish, t: nowSnap.snap.t, source: 'plan', ms: nowSnap.ms, snap: nowSnap.snap } : null),
+    /** Why there are no live prices (the last attempt's reason), or null. */
+    nowError: () => nowError,
+    /** Ask for the live prices again (debounced; nothing is computed while the state's signature is unchanged). */
+    requestNow,
+    /** Work them out now (no debounce); resolves when done. */
+    refreshNow: () => { if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; } return computeNow(); },
+    onNowPrices(fn) { nowListeners.push(fn); return () => { const i = nowListeners.indexOf(fn); if (i >= 0) nowListeners.splice(i, 1); }; },
+    /**
+     * A pricer for the queue's options at the live prices, or null when there are none (or livePrices is off):
+     * { at, snap, worth(option, o) (optionValue.optionWorth with the bank now), reroll(args) (optionValue.rerollGain) }.
+     */
+    pricer() {
+      if (!nowSnap || !nowEnv || !nowOn()) return null;
+      const { m, ctx } = nowEnv, snap = nowSnap.snap, p = conn.state.player, stock = liveStock();
+      return {
+        at: nowSnap.at, snap,
+        worth: (option, o) => optionWorth(m, p, ctx, option, snap, { ...(stock ? { stock } : {}), ...(o || {}) }),
+        reroll: args => rerollGain(m, p, ctx, snap, args),
+      };
+    },
     /** Restart the search now (no debounce); resolves once its first plan is published (or it can't start yet). */
     solveNow: () => { armed = true; return start(); },
     /** Stop the running search (manual mode: until the next solveNow); the last plan stays. */
@@ -313,6 +408,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       gen++;
       if (debounce) { clearTimeout(debounce); debounce = null; }
       if (pollTimer) clearInterval(pollTimer);
+      if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; }
       if (typeof off === 'function') off();
       if (cur) cur.st.done = true;
       if (engine) engine.stop();

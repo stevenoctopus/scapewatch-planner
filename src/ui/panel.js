@@ -66,7 +66,9 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       const h = v => (v >= 0 ? '+' : '') + v.toFixed(2) + ' h';
       return 'Walking <b>' + min(plan.walkNow) + '</b> → <b>' + min(plan.walk) + '</b> · task value <b>' + h(plan.valueHoursNow) + '</b> → <b>' + h(plan.valueHours) + '</b>' +
         (plan.teleports || plan.teleportsNow ? '<br>Teleport charges used: <b>' + plan.teleportsNow + '</b> → <b>' + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + ' of walking, what it saves on an average far trip, so only longer trips are worth one)</span>' : '') +
-        '<br><span class="help">Value = hours of your best training each task is worth, minus the hours it takes.</span>' + orderTxt;
+        '<br><span class="help">' + (plan.source === 'plan'
+          ? 'Values by the whole-game plan\'s prices' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ': the hours of the plan each task saves (what it gives at the plan\'s prices, minus the hours it takes).' + (plan.pricedByEstimate ? ' ' + plan.pricedByEstimate + ' option' + (plan.pricedByEstimate === 1 ? '' : 's') + ' the plan can\'t price ' + (plan.pricedByEstimate === 1 ? 'is' : 'are') + ' valued by the old estimate.' : '')
+          : 'Values by the old estimate (no plan prices yet): hours of your best training each task is worth, minus the hours it takes.') + '</span>' + orderTxt;
     }
     const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) — used distance for now.</span><br>' : '';
     const gain = plan.currentCost - plan.cost;
@@ -77,9 +79,10 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
 
   function valueTip(v) {
     if (v.unsafe) return 'No loadout can do this safely with your current gear and food.';
+    const src = v.plan ? 'By the plan\'s prices' + (v.variant ? ' (' + v.variant + ' input)' : '') + ':' : v.fallback ? 'By the old estimate (' + v.fallback + '):' : '';
     const lines = (v.parts || []).slice().sort((x, y) => Math.abs(y.hours) - Math.abs(x.hours)).map(x => (x.hours >= 0 ? '+' : '') + x.hours.toFixed(3) + ' h  ' + x.label);
     const xp = Object.entries(v.xp || {}).map(([s, x]) => s + ' ' + fmt(x)).join(', ');
-    return 'Value in hours of progress:\n' + lines.join('\n') + (xp ? '\nXP: ' + xp : '') + (v.scrapShare ? '\nNot enough inputs: ' + Math.round(v.scrapShare * 100) + '% done with Scrap at half XP.' : '') + (v.loadout ? '\nBest loadout: ' + v.loadout : '');
+    return (src ? src + '\n' : '') + (v.plan ? 'Hours of the plan saved:\n' : 'Value in hours of progress:\n') + lines.join('\n') + (v.notes && v.notes.length ? '\n(' + v.notes.join('; ') + ')' : '') + (xp ? '\nXP: ' + xp : '') + (v.scrapShare ? '\nNot enough inputs: ' + Math.round(v.scrapShare * 100) + '% done with Scrap at half XP.' : '') + (v.loadout ? '\nBest loadout: ' + v.loadout : '');
   }
 
   // Each skill's own points (activity weight, task size, location weight, Slay monsters), listed in full.

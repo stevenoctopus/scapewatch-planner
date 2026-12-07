@@ -4,6 +4,7 @@
 import { loadModel } from '../core/model.js';
 import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
+import { nowPrices } from '../core/sim/optionValue.js';
 
 let origin = null, modelP = null, gen = 0, run = null;
 const post = x => self.postMessage(x);
@@ -54,9 +55,20 @@ async function start(d) {
   }
 }
 
+// The plan's prices at the account's state now (optionValue.nowPrices: the first split only, seconds on a real
+// account). It runs between two candidates of the search, on the worker's one thread.
+async function now(d) {
+  try {
+    const m = await getModel();
+    syncModel(m, d.ctx, d.modelState);
+    post({ t: 'now', nid: d.nid, val: nowPrices(m, d.p, d.policy || {}, d.ctx) });
+  } catch (e) { post({ t: 'now', nid: d.nid, error: msgOf(e) }); }
+}
+
 self.onmessage = e => {
   const d = e.data || {};
   if (d.t === 'init') { origin = d.origin; return; }
+  if (d.t === 'now') { now(d); return; }
   if (d.t === 'cancel') { gen++; return; }
   if (d.t === 'start') { start(d); return; }
   if (d.t === 'prices') {
