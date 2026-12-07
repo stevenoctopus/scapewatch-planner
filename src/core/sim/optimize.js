@@ -11,6 +11,10 @@
 //  - add a 'farm' detour, at t = 0 or at a random event time, for a missing own key that some known track drops (from
 //    dropRates at the starting state) or that the current plan collects later. Raid grinding is a farm detour on a
 //    dungeon drop (ruling M). 'quest' detours are never proposed: quest times are not in the game data, so they block;
+//  - add a 'train' detour (all time on one skill until it reaches a level; simulate.js), at t = 0 or at a random event
+//    time, for a skill not yet in a train detour, to its first candidate level or to its last (its goal or cap);
+//    change a train detour's level to the next or previous candidate level (and ±8, ±64 candidates, as for times);
+//    swap the skills (and levels) of two train detours, which keeps their times and reverses their order;
 //  - drop a detour or lever phase;
 //  - change one lever by ±1 in one phase, or open a new phase (t = 0 or a random event time) with one lever ±1. A phase
 //    holds ctx.levers merged with its own levers (as simulate applies it); it must stay in the game's range
@@ -20,6 +24,24 @@
 //    simulation reads are tuned (SIM_LEVERS: rates.js reads ctx.levers.luck alone); the other levers change no
 //    simulated rate.
 //
+// Train candidate levels (trainLevels): the levels at which a skill's level changes what ANOTHER track gives, read off
+// the code that reads each level, plus the skill's last level (its goal, else its cap). Only levels above the starting
+// level count; the list per skill is finite (at most 120 levels):
+//  - vigor: every level (rules.vigorActionReduction cuts every skilling action per level; combat.js vigorScore cuts
+//    the attack interval per level);
+//  - luck: every level (rules.luckChanceFor adds 0.01% lucky chance per level to every track, plus 0.01% at 99;
+//    rules.collectionLuckXp pays 10 × level per log entry; the Alms×Luck XP perk tiers are among them);
+//  - alms: the Alms×Luck XP perk tiers (rules.R.ALMS_LUCK_PERK_XP_TIERS, read by skilling.xpBonus with Luck's level)
+//    and the respawn steps (combat.RESPAWN_REDUCTION_ALMS);
+//  - combat skills but Spirit (rates.js FIGHT_LEVELS): every level (combat.fight reads each in its accuracy, damage,
+//    HP and defence formulas, so every level changes the best fight's kill rate, shared by the combat and delve
+//    tracks); Spirit: none (fight never reads it);
+//  - slay: the distinct slayRequired of the encounters (rates.js slayOk) and the raids' slayLevelRequired;
+//  - delve: the raids' delveLevelRequired (raids.js availability);
+//  - a skill with activity data: its activities' unlock levels (valuation.bestActivityAt switches activity there; the
+//    activity's XP sets the track's Luck XP and gold too);
+//  - anything else (fortify, whose rate is a measurement): only its last level.
+//
 // searchPlan(m, p, ctx, { seed, budgetMs, start, restarts, batch, maxCandidates })
 //   -> { policy, result, tried, done, ms, perSecond }
 // searchPlan.init(m, p, ctx, opts) -> state;  searchPlan.step(state) -> state (one batch of `batch` candidates, for a
@@ -28,7 +50,9 @@
 // the same policy; one cut off by budgetMs depends on how fast the machine is.
 
 import { simulate } from './simulate.js';
-import { initState } from './state.js';
+import { initState, levelFor } from './state.js';
+import { R as RULES } from '../rules.js';
+import { COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
 import { trackRates } from './rates.js';
 import { dropRates } from './drops.js';
 import { leverCost, LEVER_MIN, LEVER_MAX } from '../points.js';
@@ -37,6 +61,40 @@ import { leverCost, LEVER_MIN, LEVER_MAX } from '../points.js';
 export const SIM_LEVERS = Object.freeze(['luck']);
 const JUMPS = [1, 8, 64];
 const NOT_FARMABLE = 'log:alms_rewards:'; // Alms Path rewards come from levels, not drops
+const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
+const levelCap = s => (EXT.has(s) ? 120 : 99);
+const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+
+/**
+ * Candidate levels for a 'train' detour of each skill on the account (see the header): { [skill]: number[] }, sorted,
+ * above the starting level, ending with the skill's last level. Skills with nothing to train are left out.
+ */
+export function trainLevels(m, st, ctx = {}, goals) {
+  const out = {};
+  const xpTable = (m && m.xpTable) || null;
+  const slayGates = [...(m.encounters || []).map(e => e.slayRequired || 1), ...((m.raids && m.raids.list) || []).map(r => r.slayLevelRequired || 1)];
+  const delveGates = ((m.raids && m.raids.list) || []).map(r => r.delveLevelRequired || 1);
+  for (const s of Object.keys(st.skills).sort()) {
+    const cur = st.skills[s].level, cap = levelCap(s);
+    let last = cap;
+    const g = goals && goals[s];
+    if (g != null && xpTable) {
+      const L = levelFor(g, xpTable);
+      last = Math.min(cap, g > xpTable.xpForLevel[L] ? L + 1 : L); // train ends at the goal itself
+    }
+    if (st.skills[s].xp >= 500e6 || (g != null && st.skills[s].xp >= g)) continue;
+    let lv;
+    if (s === 'vigor' || s === 'luck' || (COMBAT_SKILLS.includes(s) && s !== 'spirit')) lv = range(1, cap);
+    else if (s === 'alms') lv = [...RULES.ALMS_LUCK_PERK_XP_TIERS.map(t => t.level), ...RESPAWN_REDUCTION_ALMS];
+    else if (s === 'slay') lv = slayGates;
+    else if (s === 'delve') lv = delveGates;
+    else lv = ((ctx.ad && ctx.ad[s] && ctx.ad[s].activities) || []).map(a => a.level || 1);
+    const set = new Set(lv.filter(l => Number.isInteger(l) && l > cur && l < last));
+    if (last > cur) set.add(last);
+    if (set.size) out[s] = [...set].sort((a, b) => a - b);
+  }
+  return out;
+}
 
 const finishOf = r => (r.finishHours != null ? r.finishHours : r.partialFinishHours != null ? r.partialFinishHours : Infinity);
 
@@ -143,9 +201,32 @@ function neighbours(state, cur) {
 
   P.detours.forEach((d, i) => {
     add({ detours: others(P.detours, i), levers: P.levers });
-    if (d.kind === 'farm') for (const at of shifted(anchors, d.at)) add({ detours: P.detours.map((x, j) => (j === i ? { ...x, at } : x)), levers: P.levers });
+    if (d.kind === 'farm' || d.kind === 'train') for (const at of shifted(anchors, d.at)) add({ detours: P.detours.map((x, j) => (j === i ? { ...x, at } : x)), levers: P.levers });
+    const lv = d.kind === 'train' && state.trainLevels[d.target];
+    if (lv) {
+      let k = lv.indexOf(d.level);
+      if (k < 0) k = lv.findIndex(l => l > d.level);
+      if (k < 0) k = lv.length - 1;
+      for (const j of JUMPS) for (const kk of [k - j, k + j]) {
+        const level = lv[Math.max(0, Math.min(lv.length - 1, kk))];
+        if (level !== d.level) add({ detours: P.detours.map((x, jj) => (jj === i ? { ...x, level } : x)), levers: P.levers });
+      }
+    }
   });
-  const targeted = new Set(P.detours.map(d => d.target));
+  // swap the order of two train detours: each takes the other's time
+  P.detours.forEach((a, i) => P.detours.forEach((b, j) => {
+    if (j <= i || a.kind !== 'train' || b.kind !== 'train') return;
+    add({ detours: P.detours.map((x, k) => (k === i ? { ...b, at: a.at } : k === j ? { ...a, at: b.at } : x)), levers: P.levers });
+  }));
+  const training = new Set(P.detours.filter(d => d.kind === 'train').map(d => d.target));
+  for (const s of Object.keys(state.trainLevels)) {
+    if (training.has(s)) continue;
+    const lv = state.trainLevels[s];
+    for (const level of new Set([lv[0], lv[lv.length - 1]])) for (const at of [0, pick(state, anchors)]) {
+      add({ detours: [...P.detours, { id: 'train:' + s, kind: 'train', target: s, level, at }], levers: P.levers });
+    }
+  }
+  const targeted = new Set(P.detours.filter(d => d.kind !== 'train').map(d => d.target));
   const later = [];
   for (const e of cur.result.timeline || []) {
     const k = e.kind === 'own' && e.detail && e.detail.key;
@@ -207,6 +288,14 @@ function init(m, p, ctx = {}, opts = {}) {
     for (const d of dropRates(st, p, m, { [id]: 1 }, tracks)) if (d.perHour > 0) keys.add(d.key);
   }
   state.farmKeys = [...keys].sort();
+  // train candidates: every skill on the account (and every goal skill), at the levels where it changes other tracks
+  const goals = {};
+  if (ctx.goals) Object.assign(goals, ctx.goals);
+  else for (const s of Object.keys(st.skills)) goals[s] = m.valuation.targetXp(s);
+  for (const s in goals) if (!st.skills[s]) st.skills[s] = { xp: 0, level: 1 };
+  state.trainLevels = trainLevels(m, st, ctx, goals);
+  // Alms gains XP only from gold donated, and simulate donates only when Alms is a goal
+  if (goals.alms == null) delete state.trainLevels.alms;
 
   const s0 = normalize(opts.start || {});
   state.best = state.cur = full(state, evaluate(state, s0));

@@ -9,8 +9,25 @@
 //
 // It solves the dual instead:  maximise Σ need[k] · y_k  subject to  Σ_k rate_i[k] · y_k ≤ 1 for every track i, y ≥ 0.
 // The origin is feasible there (all right-hand sides are 1), so one simplex phase from the slack basis is enough, and
-// the primal hours are read off the slack columns' reduced costs at the optimum. Pricing is Dantzig (largest reduced
-// cost), switching to Bland's rule after a run of degenerate pivots so it cannot cycle.
+// the primal hours are the final basis's shadow prices (minus the slack columns' reduced costs). Pricing is Dantzig
+// (largest reduced cost) with a lexicographic ratio test, which cannot cycle (below).
+//
+// Ties (canonical split): when several splits reach the same optimal finish (e.g. Luck binds and every skilling track
+// pays the same Luck XP per hour, so the spare hours can go to any of them), the one returned is the lexicographic
+// maximum of the hours vector over the optimal face, in sorted track-id order: as many hours as possible on the first
+// id, then on the second, and so on (spare hours go to the first ids). It is exact, not a tolerance: it is the
+// optimum of the primal with costs 1 − δ^(i+1) on track i for an infinitesimal δ > 0, which in the dual is the
+// right-hand side 1 − δ^(i+1) on track i's row. That perturbation is carried symbolically: every tableau row's
+// right-hand side is the vector (rhs, −B⁻¹e_0, −B⁻¹e_1, …) (B⁻¹e_j is slack j's column), lexicographically positive
+// from the slack basis on, and the ratio test breaks ties lexicographically on it (the classic lexicographic rule).
+// Every basis it visits is then feasible for the perturbed dual, so the final one is optimal for it, and its shadow
+// prices are the perturbed primal's optimum: the unique lex-max point, whatever pivots led there. The perturbation is
+// never added to any number, so the finish is the unperturbed optimum (T changes by exactly 0). Track ids and
+// requirement keys are sorted, so object key order changes nothing. The hours are read from the final basis afresh (a
+// small dense solve over its columns of the scaled rates, in sorted order), not from the pivoted tableau, so a warm and
+// a cold solve that end on the same basis return bit-identical shares. (Two optimal bases with the same hours can
+// still exist when the dual optimum is not unique, e.g. a met requirement whose price can be 0 or not; then the
+// shares agree to round-off, not bit for bit.)
 //
 // Warm start: the dual's constraints depend only on the rates, and `need` is only its objective. So an optimal basis
 // from an earlier call with the same tracks, rates and requirement keys is still feasible; the solver recomputes the
@@ -27,7 +44,6 @@
 // { shares: {}, finish: null, error: '<reason>' }.
 
 const MAX_PIVOTS = 10000;
-const DEGENERATE_RUN = 8; // consecutive degenerate pivots before switching to Bland's rule
 const REFRESH_PIVOTS = 2000; // a reused tableau is rebuilt after this many pivots, to shed round-off
 
 class Basis {
@@ -52,7 +68,7 @@ const rate = v => (typeof v === 'number' && v > 0 && v < Infinity ? v : 0);
 // Candidate requirements: every need.xp key, then luck, then gold. Returns an error string for a non-finite need.
 function candidates(need, out) {
   const xp = (need && need.xp) || {};
-  for (const skill in xp) {
+  for (const skill of Object.keys(xp).sort()) {
     const v = xp[skill];
     if (v == null) continue;
     if (typeof v !== 'number' || !Number.isFinite(v)) return 'need ' + skill + ' is not finite';
@@ -69,7 +85,7 @@ function candidates(need, out) {
 function fail(error) { return { shares: {}, finish: null, error }; }
 
 export function allocate(tracks, need, warm) {
-  const ids = Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known);
+  const ids = Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known).sort();
   const cand = [];
   const bad = candidates(need, cand);
   if (bad) return fail(bad);
@@ -150,28 +166,21 @@ export function allocate(tracks, need, warm) {
 
   const eps = 1e-12 * cmax;
   const pivTol = 1e-12;
-  let degenerate = 0;
+  const tied = [];
   for (let it = 0; ; it++) {
     if (it > MAX_PIVOTS) return fail('simplex did not converge in ' + MAX_PIVOTS + ' pivots');
-    const bland = degenerate >= DEGENERATE_RUN;
-    // Entering column: Dantzig (largest reduced cost), or Bland (lowest improving index) during a degenerate run.
+    // Entering column: Dantzig (largest reduced cost); the lexicographic ratio test alone prevents cycling.
     let e = -1;
-    if (bland) { for (let j = 0; j < W; j++) if (rc[j] > eps) { e = j; break; } }
-    else { let bv = eps; for (let j = 0; j < W; j++) if (rc[j] > bv) { bv = rc[j]; e = j; } }
+    { let bv = eps; for (let j = 0; j < W; j++) if (rc[j] > bv) { bv = rc[j]; e = j; } }
     if (e < 0) break;
-    // Ratio test. Ties: lowest basic index under Bland, largest pivot element otherwise.
+    // Ratio test on rhs; among the tied rows, lexicographically on the perturbation columns (slack 0, 1, …).
     let minRatio = Infinity;
     for (let i = 0; i < n; i++) { const a = T[i * W + e]; if (a > pivTol) { const r = rhs[i] / a; if (r < minRatio) minRatio = r; } }
     if (minRatio === Infinity) return fail('unbounded dual (a requirement has no supplying track)');
     const tieTol = 1e-12 * Math.max(1, minRatio);
-    let l = -1;
-    for (let i = 0; i < n; i++) {
-      const a = T[i * W + e];
-      if (!(a > pivTol) || rhs[i] / a > minRatio + tieTol) continue;
-      if (l < 0) l = i;
-      else if (bland ? basic[i] < basic[l] : a > T[l * W + e]) l = i;
-    }
-    degenerate = minRatio <= tieTol ? degenerate + 1 : 0;
+    tied.length = 0;
+    for (let i = 0; i < n; i++) { const a = T[i * W + e]; if (a > pivTol && rhs[i] / a <= minRatio + tieTol) tied.push(i); }
+    const l = tied.length > 1 ? lexMin(T, W, m, n, e, tied) : tied[0];
     // Pivot on (l, e).
     const pr = l * W, p = T[pr + e];
     for (let j = 0; j < W; j++) T[pr + j] /= p;
@@ -193,12 +202,131 @@ export function allocate(tracks, need, warm) {
     S.pivots++;
   }
 
-  // Primal hours: the shadow price of each track's dual constraint, i.e. minus its slack's reduced cost.
+  // Primal hours: the final basis's shadow prices, read afresh from the scaled rates.
+  const h0 = shadowPrices(S, reqs, best, n, m);
+  if (!h0) return fail('singular basis (numerical trouble)');
+  const hours = canonical(h0, S.A, reqs, best, n, m);
   let finish = 0;
-  const hours = new Float64Array(n);
-  for (let i = 0; i < n; i++) { hours[i] = Math.max(0, -rc[m + i]); finish += hours[i]; }
+  for (let i = 0; i < n; i++) finish += hours[i];
   if (!(finish > 0) || !Number.isFinite(finish)) return fail('no positive finish (numerical trouble)');
   const shares = {};
   for (let i = 0; i < n; i++) shares[ids[i]] = hours[i] / finish;
   return { shares, finish, basis: S };
+}
+
+// The tied row whose perturbation vector −(B⁻¹e_0, B⁻¹e_1, …)[row] / pivot element is lexicographically smallest. Two
+// rows of B⁻¹ are never equal, so in exact arithmetic one row wins; a tie under round-off keeps the lowest row.
+const LEX_TOL = 1e-12;
+function lexMin(T, W, m, n, e, tied) {
+  let cand = tied;
+  for (let j = 0; j < n && cand.length > 1; j++) {
+    let mn = Infinity;
+    for (const i of cand) { const v = -T[i * W + m + j] / T[i * W + e]; if (v < mn) mn = v; }
+    const t = LEX_TOL * Math.max(1, Math.abs(mn));
+    cand = cand.filter(i => -T[i * W + m + j] / T[i * W + e] <= mn + t);
+  }
+  return cand[0];
+}
+
+// Shadow prices of the final basis (π B = c_B): π_i = 0 where track i's slack is basic, and over the other rows R,
+// Σ_{i∈R} A[i][k] π_i = c_k for every basic requirement column k (c_k = need_k / best_k, the scaled objective). A q×q
+// dense solve (q ≤ the number of requirements) with partial pivoting over the sorted basic columns and rows, so a
+// basis gives the same bits however it was reached. Returns the hours per track (π, clamped at 0), or null when the
+// basis is singular.
+function shadowPrices(S, reqs, best, n, m) {
+  const ks = [], rows = [], slackBasic = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { const b = S.basic[i]; if (b < m) ks.push(b); else slackBasic[b - m] = 1; }
+  for (let i = 0; i < n; i++) if (!slackBasic[i]) rows.push(i);
+  ks.sort((a, b) => a - b);
+  const q = ks.length, hours = new Float64Array(n);
+  if (q !== rows.length) return null;
+  if (!q) return hours;
+  // M[r][c] = A[rows[c]][ks[r]], right-hand side c_k
+  const M = new Float64Array(q * q), v = new Float64Array(q);
+  for (let r = 0; r < q; r++) {
+    const k = ks[r];
+    for (let c = 0; c < q; c++) M[r * q + c] = S.A[rows[c] * m + k];
+    v[r] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+  }
+  for (let c = 0; c < q; c++) {
+    let pr = -1, pv = 0;
+    for (let r = c; r < q; r++) { const a = Math.abs(M[r * q + c]); if (a > pv) { pv = a; pr = r; } }
+    if (!(pv > 1e-14)) return null;
+    if (pr !== c) {
+      for (let j = 0; j < q; j++) { const t = M[c * q + j]; M[c * q + j] = M[pr * q + j]; M[pr * q + j] = t; }
+      const t = v[c]; v[c] = v[pr]; v[pr] = t;
+    }
+    const d = M[c * q + c];
+    for (let r = c + 1; r < q; r++) {
+      const f = M[r * q + c] / d;
+      if (f === 0) continue;
+      for (let j = c; j < q; j++) M[r * q + j] -= f * M[c * q + j];
+      v[r] -= f * v[c];
+    }
+  }
+  for (let c = q - 1; c >= 0; c--) {
+    let x = v[c];
+    for (let j = c + 1; j < q; j++) x -= M[c * q + j] * hours[rows[j]];
+    hours[rows[c]] = x / M[c * q + c];
+  }
+  for (let i = 0; i < n; i++) if (!(hours[i] > 0)) hours[i] = 0;
+  return hours;
+}
+
+// The same point solved from what defines it, not from the basis: two optimal bases can describe one vertex (when the
+// dual optimum is not unique), and their solves differ in the last bits. The vertex h is fixed by its support P (h_i >
+// 0) and its tight requirements K (Σ_i A[i][k] h_i = c_k); at a vertex those equations have rank |P|, so h_P is their
+// unique solution. Both sets are read off the basis solution with a relative tolerance far above round-off (1e-9 of
+// the largest entry; an exactly zero hour or slack is 0 up to round-off) and the system is solved over sorted rows and
+// columns with row pivoting, so the result depends only on (P, K) and the rates. Falls back to `h0` if the equations
+// turn out rank-deficient (they cannot at a vertex in exact arithmetic).
+const SET_TOL = 1e-9;
+function canonical(h0, A, reqs, best, n, m) {
+  let hmax = 0;
+  for (let i = 0; i < n; i++) if (h0[i] > hmax) hmax = h0[i];
+  const P = [];
+  for (let i = 0; i < n; i++) if (h0[i] > SET_TOL * hmax) P.push(i);
+  const K = [];
+  for (let k = 0; k < m; k++) {
+    const c = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+    let got = 0;
+    for (const i of P) got += A[i * m + k] * h0[i];
+    if (Math.abs(got - c) <= SET_TOL * Math.max(c, hmax)) K.push(k);
+  }
+  const p = P.length, q = K.length;
+  if (q < p) return h0;
+  const M = new Float64Array(q * p), v = new Float64Array(q);
+  for (let r = 0; r < q; r++) {
+    const k = K[r];
+    for (let c = 0; c < p; c++) M[r * p + c] = A[P[c] * m + k];
+    v[r] = reqs[k].need > 0 ? reqs[k].need / best[k] : 0;
+  }
+  for (let c = 0; c < p; c++) {
+    let pr = -1, pv = 0;
+    for (let r = c; r < q; r++) { const a = Math.abs(M[r * p + c]); if (a > pv) { pv = a; pr = r; } }
+    if (!(pv > 1e-12)) return h0;
+    if (pr !== c) {
+      for (let j = 0; j < p; j++) { const t = M[c * p + j]; M[c * p + j] = M[pr * p + j]; M[pr * p + j] = t; }
+      const t = v[c]; v[c] = v[pr]; v[pr] = t;
+    }
+    const d = M[c * p + c];
+    for (let r = c + 1; r < q; r++) {
+      const f = M[r * p + c] / d;
+      if (f === 0) continue;
+      for (let j = c; j < p; j++) M[r * p + j] -= f * M[c * p + j];
+      v[r] -= f * v[c];
+    }
+  }
+  const h = new Float64Array(n);
+  for (let c = p - 1; c >= 0; c--) {
+    let x = v[c];
+    for (let j = c + 1; j < p; j++) x -= M[c * p + j] * h[P[j]];
+    h[P[c]] = x / M[c * p + c];
+  }
+  // the vertex is h0 up to round-off; anything else means the sets were misread
+  for (let i = 0; i < n; i++) {
+    if (!(h[i] >= 0)) h[i] = 0;
+    if (Math.abs(h[i] - h0[i]) > SET_TOL * hmax) return h0;
+  }
+  return h;
 }

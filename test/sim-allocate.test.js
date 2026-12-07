@@ -241,3 +241,64 @@ test('benchmark: 3000 warm calls on 40×30 with slowly falling needs take < 300 
   near(last.finish, cold.finish);
   checkFeasible(tracks, cur, last);
 });
+
+// --- canonical ties (Task 6b): the lex-max hours over the optimal face, in sorted track-id order ---
+const perms = a => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map(r => [x, ...r])));
+const reorder = (o, keys) => Object.fromEntries(keys.map(k => [k, o[k]]));
+const sharesOf = r => ({ shares: r.shares, finish: r.finish });
+
+test('ties: spare hours go to the first track id, whatever the key order', () => {
+  // Luck binds (30 Luck XP at 3/h = 10 h); each skill needs 1 h; the 7 spare hours can go to any track.
+  const tracks = { z: tr({ z: 10 }, 3), x: tr({ x: 10 }, 3), y: tr({ y: 10 }, 3) };
+  const need = { xp: { y: 10, z: 10, x: 10 }, luck: 30, gold: 0 };
+  const want = allocate(tracks, need);
+  assert.equal(want.finish, 10);
+  assert.deepEqual(want.shares, { x: 0.8, y: 0.1, z: 0.1 });
+  for (const tk of perms(Object.keys(tracks))) for (const nk of perms(Object.keys(need.xp))) {
+    const r = allocate(reorder(tracks, tk), { ...need, xp: reorder(need.xp, nk) });
+    assert.deepEqual(sharesOf(r), sharesOf(want), tk.join() + ' / ' + nk.join());
+  }
+});
+
+test('ties: the canonical split is the lex-max over the optimal face, not just some optimal vertex', () => {
+  // a and b both cover s and luck at the same rates; c is a worse luck source; d supplies only t. Optimal T = 10 with
+  // every split of the s/luck hours between a and b: the first id (a) takes them all.
+  const tracks = { d: tr({ t: 5 }), c: tr({ s: 1 }, 1), b: tr({ s: 4 }, 2), a: tr({ s: 4 }, 2) };
+  const r = allocate(tracks, { xp: { s: 20, t: 10 }, luck: 16, gold: 0 });
+  near(r.finish, 10); near(r.shares.a, 0.8); assert.equal(r.shares.b, 0); assert.equal(r.shares.c, 0); near(r.shares.d, 0.2);
+});
+
+test('ties: warm and cold solves give bit-identical shares on tie-heavy instances', () => {
+  const R = rng(99), skills = ['x', 'y', 'z'];
+  let compared = 0, ties = 0;
+  for (let iter = 0; iter < 400; iter++) {
+    // rates from a tiny set, so equal columns and degenerate optima are common
+    const tracks = {};
+    const nt = 3 + Math.floor(R() * 5);
+    for (let t = 0; t < nt; t++) {
+      const xp = {};
+      for (const s of skills) if (R() < 0.5) xp[s] = [5, 10][Math.floor(R() * 2)];
+      tracks['t' + t] = tr(xp, [0, 1, 2][Math.floor(R() * 3)], R() < 0.2 ? 100 : 0);
+    }
+    let basis;
+    const need = { xp: Object.fromEntries(skills.map(s => [s, Math.round(R() * 100)])), luck: Math.round(R() * 200), gold: R() < 0.3 ? 500 : 0 };
+    for (let k = 0; k < 6; k++) {
+      // needs fall (some past their goal) as in a simulation; rates stay, so the basis is reused
+      for (const s of skills) need.xp[s] -= Math.round(R() * 30);
+      need.luck -= Math.round(R() * 40);
+      const cold = allocate(tracks, need);
+      const warm = allocate(tracks, need, basis);
+      if (cold.finish == null || cold.finish === 0) { assert.deepEqual(sharesOf(warm), sharesOf(cold)); continue; }
+      assert.deepEqual(sharesOf(warm), sharesOf(cold), 'iter ' + iter + '.' + k);
+      // the reversed key order is the same problem
+      const rev = allocate(reorder(tracks, Object.keys(tracks).reverse()), need);
+      assert.deepEqual(sharesOf(rev), sharesOf(cold), 'iter ' + iter + '.' + k + ' reversed');
+      checkFeasible(tracks, need, cold);
+      near(cold.finish, bruteForce(tracks, need));
+      if (Object.values(cold.shares).filter(s => s > 0).length < Object.keys(tracks).length) ties++;
+      compared++;
+      basis = warm.basis;
+    }
+  }
+  assert.ok(compared > 500 && ties > 100, 'compared ' + compared + ', with unused tracks ' + ties);
+});

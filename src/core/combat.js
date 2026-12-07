@@ -17,6 +17,9 @@ const C = {
   FOOD_AUTO_EAT_COOLDOWN_S: 5,
 };
 
+/** Alms levels at which the respawn time drops one step (fight respawn). */
+export const RESPAWN_REDUCTION_ALMS = Object.freeze(C.RESPAWN_REDUCTION_ALMS.slice());
+
 export const STYLE_MAP = {
   stab: { acc: 'strike', str: 'heft', accBonus: 'stabAttack', defBonus: 'stabDefense', strBonus: 'meleeStrength', potion: 'melee' },
   slash: { acc: 'strike', str: 'heft', accBonus: 'slashAttack', defBonus: 'slashDefense', strBonus: 'meleeStrength', potion: 'melee' },

@@ -146,12 +146,49 @@ test('realistic account: XP prices keep their sign and size when Δ is halved', 
   assert.ok(full.prices['xp:luck'] > 0, 'luck binds here: ' + full.prices['xp:luck']);
 });
 
-// Known simulator issue (not prices.js): the 14 tied skilling skills start level 10 with equal XP and the split that
-// minimises the latest finish is degenerate, so allocate sprints one skill first. With fish ≥ ~7.4k XP ahead it sprints
-// fish instead of Vigor, loses Vigor's action-time cut and finishes ~218 h later: T0 − T1 is a constant −218 h for any
-// Δ past that point, so the price doubles each time Δ halves (and is +2.5e-4 h/XP for Δ below it).
-test('realistic account: xp:fish is stable when Δ is halved', { todo: 'allocate picks among tied splits myopically (sprint fish vs Vigor): a −218 h step at Δ ≈ 7.4k' }, () => {
-  const full = priceReport(R.m, R.p, pol, cR, ['xp:fish']);
-  const half = priceReport(R.m, R.p, pol, cR, ['xp:fish'], { scale: 0.5 });
-  stable(full, half, ['xp:fish']);
+// Prices under the searched plan (Task 6b). The policy is searchPlan's converged result for cR (seed 1), pinned in
+// test/realistic-searched-policy.json because the search takes ~20 minutes here.
+//
+// Residual instability, and why it is not a tie: the plan's third detour farms the Luck pet from 6.815 h on, and a
+// farm detour runs on whichever track drops its target fastest *now* (simulate.js farmTrack), i.e. the best Luck XP
+// track. On the base account that is Vigor (level 26 by then, from the Vigor-pet farm before it). Fish starts at
+// level 10 (4,385 XP); with ≥ 28,833 XP more it starts at level 26 (33,218 XP), level with Vigor at 6.815 h, and pays
+// at least as much Luck XP per hour (an exact tie goes to the first id, 'skill:fish'), so from exactly that XP on the
+// farm runs on Fish instead of Vigor and loses Vigor's action-time cut: +559 h. That is the farm's one-step-greedy
+// track choice, which a fixed policy keeps when the account changes, not an LP tie (allocate's ties are canonical
+// now). The XP prices of the 14 skilling skills use Δ = 1% of the need (~500k here) and its halvings, all past such a
+// boundary, so each is a constant step / Δ (it doubles when Δ halves). Below the boundary they are smooth; the stable
+// keys are pinned.
+const searched = JSON.parse(readFileSync(new URL('./realistic-searched-policy.json', import.meta.url)));
+const withFish = d => ({ ...R.p, skills: { ...R.p.skills, fish: { ...R.p.skills.fish, xp: R.p.skills.fish.xp + d } } });
+
+test('realistic account, searched plan: it replays to its recorded finish and beats the empty plan', () => {
+  const r = simulate(R.m, R.p, searched.policy, cR);
+  assert.equal(r.finishHours, searched.finishHours);
+  assert.ok(r.finishHours < simulate(R.m, R.p, pol, cR).finishHours - 100, r.finishHours);
+});
+
+test('realistic account, searched plan: Luck and Vigor XP prices keep their sign and size when Δ is halved', () => {
+  const keys = ['xp:luck', 'xp:vigor'];
+  const full = priceReport(R.m, R.p, searched.policy, cR, keys);
+  const half = priceReport(R.m, R.p, searched.policy, cR, keys, { scale: 0.5 });
+  stable(full, half, keys);
+  assert.ok(full.prices['xp:luck'] > 0 && full.prices['xp:vigor'] > 0, JSON.stringify(full.prices));
+});
+
+test('realistic account, searched plan: xp:fish is stable below the farm-track boundary, and the boundary is where Fish catches Vigor', () => {
+  // Δ = 1/32 and 1/64 of the brief's (15.6k and 7.8k XP), both under the 28,833 XP boundary
+  const a = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale: 1 / 32 });
+  const b = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale: 1 / 64 });
+  assert.ok(a.deltas['xp:fish'] < 28833);
+  stable(a, b, ['xp:fish']);
+  assert.ok(a.prices['xp:fish'] > 0, a.prices['xp:fish']);
+  // the step: Fish one XP short of level 26 vs exactly level 26 at the start
+  const X26 = R.xpTable.xpForLevel[26], d = X26 - R.p.skills.fish.xp;
+  assert.equal(d, 28833);
+  const below = simulate(R.m, withFish(d - 1), searched.policy, cR), at = simulate(R.m, withFish(d), searched.policy, cR);
+  const farm = res => res.timeline.find(e => e.kind === 'detour' && e.detail.target === 'pet:luck' && e.detail.track).detail.track;
+  assert.equal(farm(below), 'skill:vigor');
+  assert.equal(farm(at), 'skill:fish');
+  assert.ok(at.finishHours - below.finishHours > 500, below.finishHours + ' → ' + at.finishHours);
 });

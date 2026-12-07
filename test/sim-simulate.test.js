@@ -315,3 +315,94 @@ test('ruling L: a capped skill keeps paying Luck XP from its lucky tasks', () =>
   const r2 = simulate(m, pl, empty, { ...ctx0, goals: { brew: 500e6 } });
   assert.equal(r2.finishHours, 0);
 });
+
+// --- 'train' detours (Task 6b) ---
+// Fish and Vigor, both with activity data and goals; Vigor's level cuts every action (rules.vigorActionReduction), so
+// Fish trains faster once Vigor is up. No Luck skill (no Luck XP), no pet reaches one half in these ranges.
+const adV = { fish: acts('fish', 'gathering'), vigor: acts('vigor', 'gathering') };
+const mV = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: adV });
+const ctxV = { ad: adV, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000 } }, goals: { fish: X(60), vigor: X(60) } };
+const pV = player({ fish: { xp: X(1) }, vigor: { xp: X(1) } });
+// XP per hour on skill `s` at Fish level f and Vigor level v, as valuation and rules give it (lucky tasks included)
+function rateAt(s, f, v) {
+  const pp = player({ fish: { xp: X(f), level: f }, vigor: { xp: X(v), level: v } });
+  const c = luckChanceFor(pp, 0, false, s, mV.items);
+  return mV.valuation.bestActivityAt(pp, s, s === 'fish' ? f : v, adV).xpPerHour * (1 + c) / (1 - c / 2);
+}
+// Vigor 1 → L on its own, then Fish 1 → F at Vigor L: a sum over levels
+function vigorFirst(L, F) {
+  let t = 0, tv = 0;
+  for (let l = 1; l < L; l++) tv += (X(l + 1) - X(l)) / rateAt('vigor', 1, l);
+  t = tv;
+  for (let l = 1; l < F; l++) t += (X(l + 1) - X(l)) / rateAt('fish', l, L);
+  return { t, tv };
+}
+
+test('a train detour: all time on the skill until the level, then the LP; finish equals the hand sum', () => {
+  const pol = { detours: [{ id: 'v', kind: 'train', target: 'vigor', level: 60, at: 0 }], levers: [] };
+  const r = simulate(mV, pV, pol, ctxV);
+  const plain = simulate(mV, pV, empty, ctxV);
+  assert.deepEqual(r.blocking, []);
+  assert.ok(!r.timeline.some(e => e.kind === 'own'), 'no drop changes the rates here');
+  const want = vigorFirst(60, 60);
+  assert.ok(rel(r.finishHours, want.t) < 1e-9, r.finishHours + ' vs ' + want.t);
+  const ds = r.timeline.filter(e => e.kind === 'detour');
+  assert.deepEqual(ds.map(e => e.detail), [
+    { id: 'v', kind: 'train', target: 'vigor', level: 60, track: 'skill:vigor' },
+    { id: 'v', kind: 'train', target: 'vigor', level: 60, end: true },
+  ]);
+  assert.equal(ds[0].t, 0);
+  assert.ok(rel(ds[1].t, want.tv) < 1e-9, ds[1].t + ' vs ' + want.tv);
+  // no Fish XP while Vigor trains
+  assert.ok(!r.timeline.some(e => e.kind === 'level' && e.detail.skill === 'fish' && e.t < ds[1].t));
+  // rushing Vigor first beats the LP's parallel split (which ignores Vigor's future speed-up)
+  assert.ok(r.finishHours < plain.finishHours - 0.5, r.finishHours + ' vs ' + plain.finishHours);
+});
+
+test('a train detour to a level below the goal hands back to the LP there', () => {
+  const pol = { detours: [{ id: 'v', kind: 'train', target: 'vigor', level: 30, at: 0 }], levers: [] };
+  const r = simulate(mV, pV, pol, ctxV);
+  const end = r.timeline.find(e => e.kind === 'detour' && e.detail.end);
+  let tv = 0;
+  for (let l = 1; l < 30; l++) tv += (X(l + 1) - X(l)) / rateAt('vigor', 1, l);
+  assert.ok(rel(end.t, tv) < 1e-9, end.t + ' vs ' + tv);
+  // Fish levels only after the detour; the LP then trains both
+  assert.ok(r.timeline.some(e => e.kind === 'level' && e.detail.skill === 'fish' && e.t > end.t));
+  assert.ok(r.timeline.some(e => e.kind === 'level' && e.detail.skill === 'vigor' && e.detail.level === 31));
+  assert.ok(r.finishHours > 0 && r.finishHours < simulate(mV, pV, empty, ctxV).finishHours);
+});
+
+test('a train detour past the goal ends at the goal; one already met is skipped', () => {
+  const r = simulate(mV, pV, { detours: [{ id: 'v', kind: 'train', target: 'vigor', level: 99, at: 0 }], levers: [] }, ctxV);
+  const r60 = simulate(mV, pV, { detours: [{ id: 'v', kind: 'train', target: 'vigor', level: 60, at: 0 }], levers: [] }, ctxV);
+  assert.equal(r.finishHours, r60.finishHours);
+  const pDone = player({ fish: { xp: X(1) }, vigor: { xp: X(60) } });
+  const s = simulate(mV, pDone, { detours: [{ id: 'v', kind: 'train', target: 'vigor', level: 70, at: 0 }], levers: [] }, ctxV);
+  assert.deepEqual(s.timeline.filter(e => e.kind === 'detour').map(e => e.detail), [{ id: 'v', kind: 'train', target: 'vigor', level: 70, skipped: true }]);
+  assert.equal(s.finishHours, simulate(mV, pDone, empty, ctxV).finishHours);
+});
+
+test('a train detour that cannot run blocks with a note, as a farm detour does', () => {
+  const pB = player({ fish: { xp: X(1) }, vigor: { xp: X(1) }, brew: { xp: X(1) }, alms: { xp: X(1) } });
+  const cases = [
+    [{ target: 'nope', level: 10 }, 'train nope: not a skill on the account'],
+    [{ target: 'brew', level: 10 }, 'train brew: no known track trains it'], // brew has no activity data here
+    [{ target: 'vigor', level: 10.5 }, 'train vigor: level 10.5 is not a whole number'],
+    [{ target: 'alms', level: 10 }, 'train alms: Alms XP comes from donated gold, donated only when Alms is a goal'],
+  ];
+  for (const [d, note] of cases) {
+    const r = simulate(mV, pB, { detours: [{ id: 'd', kind: 'train', at: 0, ...d }], levers: [] }, ctxV);
+    assert.equal(r.finishHours, null, note);
+    assert.ok(r.blocking.includes(note), JSON.stringify(r.blocking));
+    assert.ok(r.timeline.some(e => e.kind === 'detour' && e.detail.skipped), note);
+  }
+});
+
+test('a detour coming due ends the running one (replaced)', () => {
+  const pol = { detours: [{ id: 'a', kind: 'train', target: 'vigor', level: 60, at: 0 }, { id: 'b', kind: 'train', target: 'fish', level: 20, at: 1 }], levers: [] };
+  const r = simulate(mV, pV, pol, ctxV);
+  const ds = r.timeline.filter(e => e.kind === 'detour').map(e => ({ t: e.t, ...e.detail }));
+  assert.deepEqual(ds.slice(0, 3).map(d => [d.id, d.t, !!d.end, !!d.replaced]), [['a', 0, false, false], ['a', 1, true, true], ['b', 1, false, false]]);
+  assert.ok(ds[3].id === 'b' && ds[3].end);
+  assert.deepEqual(r.blocking, []);
+});

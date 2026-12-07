@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { simulate } from '../src/core/sim/simulate.js';
-import { searchPlan, better } from '../src/core/sim/optimize.js';
+import { searchPlan, better, trainLevels } from '../src/core/sim/optimize.js';
+import { initState } from '../src/core/sim/state.js';
+import { luckChanceFor } from '../src/core/rules.js';
+import { realisticAccount } from './realistic-account.js';
 import { leverCost, LEVER_MIN, LEVER_MAX } from '../src/core/points.js';
 
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
@@ -34,9 +37,13 @@ test('never worse than the starting policy', () => {
 
 test('moves a lucky-tool farm detour earlier when luck binds', () => {
   const r = searchPlan(m, p, ctx, { seed: 3, budgetMs: 2000, start });
-  const d = r.policy.detours.find(x => x.target === 'tools:fish_lucky');
-  assert.ok(d, JSON.stringify(r.policy));
-  assert.ok(d.at < start.detours[0].at, 'at ' + d.at);
+  // The tool comes earlier than under the start plan, and the plan ties the tool farm moved to t = 0. Any plan that
+  // puts the same early hours on fish ties it (a farm for the fish pet, or a train detour on fish), and the search may
+  // end on one of those instead (Task 6b: its move set grew, so the seeded order changed).
+  const atZero = simulate(m, p, { detours: [{ id: 'f', kind: 'farm', target: 'tools:fish_lucky', at: 0 }], levers: [] }, ctx);
+  const tool = res => res.timeline.find(e => e.kind === 'own' && e.detail.key === 'tools:fish_lucky').t;
+  assert.ok(tool(r.result) < tool(simulate(m, p, start, ctx)), JSON.stringify(r.policy));
+  assert.ok(Math.abs(r.result.finishHours - atZero.finishHours) < 1e-9 * atZero.finishHours, r.result.finishHours + ' vs ' + atZero.finishHours);
   assert.ok(r.result.finishHours < simulate(m, p, start, ctx).finishHours);
 });
 
@@ -116,4 +123,67 @@ test('objective (ruling N): fewer blocking first, then finish, then partial fini
   assert.ok(better(R(null, 9, ['a']), R(null, 10, ['a'])));
   assert.ok(better(R(null, 9, ['a']), R(null, null, ['a'])));
   assert.ok(!better(R(10, 10, []), R(10, 10, [])));
+});
+
+// --- 'train' detours (Task 6b) ---
+// Fish and Vigor to 60 from level 1: Vigor's level cuts every action, so training it first beats the LP's parallel
+// split. The finish of the vigor-first plan is the sum over levels (as in sim-simulate.test.js).
+const adV = { fish: acts('fish', 'gathering'), vigor: acts('vigor', 'gathering') };
+const mV = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: adV });
+const ctxV = { ad: adV, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000 } }, goals: { fish: X(60), vigor: X(60) } };
+const pV = { ...base, skills: { fish: { xp: X(1) }, vigor: { xp: X(1) } } };
+function rateAt(s, f, v) {
+  const pp = { ...base, skills: { fish: { xp: X(f), level: f }, vigor: { xp: X(v), level: v } } };
+  const c = luckChanceFor(pp, 0, false, s, mV.items);
+  return mV.valuation.bestActivityAt(pp, s, s === 'fish' ? f : v, adV).xpPerHour * (1 + c) / (1 - c / 2);
+}
+
+test('search finds the vigor-first plan from an empty start', () => {
+  let want = 0;
+  for (let l = 1; l < 60; l++) want += (X(l + 1) - X(l)) / rateAt('vigor', 1, l);
+  for (let l = 1; l < 60; l++) want += (X(l + 1) - X(l)) / rateAt('fish', l, 60);
+  const plain = simulate(mV, pV, { detours: [], levers: [] }, ctxV);
+  const r = searchPlan(mV, pV, ctxV, { seed: 1, budgetMs: 20000, start: { detours: [], levers: [] } });
+  assert.ok(r.done, 'converged');
+  assert.ok(plain.finishHours > want + 0.5, plain.finishHours + ' vs ' + want);
+  assert.ok(Math.abs(r.result.finishHours - want) < 1e-9 * want, r.result.finishHours + ' vs ' + want + ' ' + JSON.stringify(r.policy));
+  assert.deepEqual(r.policy.detours.map(d => [d.kind, d.target, d.at]), [['train', 'vigor', 0]], JSON.stringify(r.policy));
+  assert.equal(simulate(mV, pV, r.policy, ctxV).finishHours, r.result.finishHours);
+});
+
+test('train candidate levels: where a level changes other tracks, plus the last level', () => {
+  const st = initState(pV, mV);
+  const lv = trainLevels(mV, st, ctxV, ctxV.goals);
+  // Vigor: every level up to its goal (60); Fish: its activity unlock levels up to its goal
+  assert.deepEqual(lv.vigor, Array.from({ length: 59 }, (_, i) => i + 2));
+  assert.deepEqual(lv.fish, [10, 20, 30, 40, 50, 60]);
+  // a goal between levels: the last candidate is the level after it (the detour ends at the goal)
+  assert.deepEqual(trainLevels(mV, st, ctxV, { fish: X(25) + 1, vigor: X(60) }).fish, [10, 20, 26]);
+  // the realistic account: alms at the perk tiers and respawn steps; slay at the monster and raid gates; spirit and
+  // fortify only at their cap; combat skills every level
+  const R = realisticAccount();
+  const sr = initState(R.p, R.m);
+  const all = trainLevels(R.m, sr, R.ctx, {});
+  const cur = s => sr.skills[s].level;
+  assert.deepEqual(all.alms, [25, 30, 50, 60, 75, 90, 100, 120].filter(l => l > cur('alms')));
+  assert.deepEqual(all.spirit, [99]);
+  assert.deepEqual(all.fortify, [120]);
+  assert.equal(all.strike.length, 99 - cur('strike'));
+  assert.equal(all.luck.length, 120 - cur('luck'));
+  const gates = [...new Set([...R.m.encounters.map(e => e.slayRequired || 1), 10, 120])].filter(l => l > cur('slay')).sort((a, b) => a - b);
+  assert.deepEqual(all.slay, gates);
+  assert.deepEqual(all.fish, [20, 30, 40, 50, 60, 70, 80, 90, 99]);
+  for (const s in all) assert.ok(all[s].every(l => l > cur(s)) && all[s].length <= 120, s);
+});
+
+test('train moves: level steps, swaps and drops are proposed', () => {
+  const st = searchPlan.init(mV, pV, ctxV, { seed: 2, start: { detours: [
+    { id: 'train:fish', kind: 'train', target: 'fish', level: 30, at: 0 },
+    { id: 'train:vigor', kind: 'train', target: 'vigor', level: 30, at: 5 },
+  ], levers: [] } });
+  const q = st.queue.map(p => p.detours.map(d => d.target + '@' + d.level + '@' + d.at).join(' '));
+  assert.ok(q.includes('fish@20@0 vigor@30@5') && q.includes('fish@40@0 vigor@30@5'), 'level ±1 candidate');
+  assert.ok(q.includes('fish@60@0 vigor@30@5'), 'level jump (clamped to the last candidate)');
+  assert.ok(q.includes('vigor@30@0 fish@30@5'), 'swap');
+  assert.ok(q.includes('vigor@30@5') && q.includes('fish@30@0'), 'drop');
 });

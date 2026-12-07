@@ -24,8 +24,14 @@
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
 //
-// Policy = { detours: [{ id, kind: 'quest'|'farm', target, at }], levers: [{ at, levers }] }.
+// Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned.
+//  - train: from `at`, all time goes to the known track with the most XP per hour in skill `target` (Luck: Luck XP;
+//    Alms: gold, which is donated as XP when Alms is a goal; ties by track id), re-chosen whenever the rates change,
+//    until that skill reaches `level` (at most its level cap), meets its goal or hits the 500M cap. Then the split is
+//    the LP's again. A skill not on the account, a level that isn't a whole number, no known track that trains it, or
+//    Alms when Alms is not a goal (no gold is donated then, so Alms gains no XP) block, as a farm with no track does.
+//  - one detour runs at a time: a detour coming due ends the one running (timeline: end, replaced).
 //  - quest: quest durations are not in the game data, so a quest detour makes the finish unknown.
 //  - levers: from `at`, ctx.levers merged with these.
 //
@@ -104,7 +110,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;
   const detours = (policy.detours || []).slice().sort((a, b) => a.at - b.at);
-  let detourIdx = 0, farm = null;
+  let detourIdx = 0, farm = null, train = null;
 
   const ownedPrefix = pre => Object.keys(st.own).some(k => k.startsWith(pre) && st.own[k] >= 0.5);
   const dailyItems = () => ({ stamp: ownedPrefix('luckyStamps:'), seal: ownedPrefix('bountySeals:'), writ: ownedPrefix('mastersWrits:') });
@@ -164,6 +170,15 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       goalDone.add(s);
       push('goal', { skill: s });
     }
+    if (train && trainDone(train)) { endTrain(); dirty = true; }
+  }
+  function trainDone(tr) {
+    const v = st.skills[tr.target];
+    return v.level >= Math.min(tr.level, capCount(tr.target)) || capped.has(tr.target) || goalDone.has(tr.target);
+  }
+  function endTrain(extra) {
+    push('detour', { id: train.id, kind: 'train', target: train.target, level: train.level, end: true, ...extra });
+    train = null;
   }
   const allMet = () => Object.keys(goals).every(s => goalDone.has(s));
 
@@ -216,6 +231,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (id !== farm.track) { farm.track = id; push('detour', { id: farm.id, kind: 'farm', target: farm.target, track: id }); }
       shares = { [farm.track]: 1 };
     }
+    else if (train) {
+      const id = trainTrack(tracks, train.target);
+      if (!id) { block('train ' + train.target + ': no known track trains it any more'); endTrain(); return plan(); }
+      if (id !== train.track) { train.track = id; push('detour', { id: train.id, kind: 'train', target: train.target, level: train.level, track: id }); }
+      shares = { [train.track]: 1 };
+    }
     else {
       const need = { xp: {}, luck: 0, gold: 0 };
       for (const s in goals) {
@@ -255,15 +276,45 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // --- policy and dailies ---
-  // the known track that drops `target` fastest, or null
+  // the known track that drops `target` fastest (ties: the first id in sorted order), or null
   function farmTrack(tr, target) {
     let best = null, bestRate = 0;
-    for (const id of Object.keys(tr)) {
+    for (const id of Object.keys(tr).sort()) {
       if (!tr[id].known) continue;
       const hit = dropRates(st, p, m, { [id]: 1 }, tr).find(x => x.key === target);
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
     return best;
+  }
+  // XP per hour in `skill` that track t gives (Alms: its gold, donated)
+  const skillRate = (t, skill) => (skill === 'luck' ? (hasLuck ? t.luckXp : 0) : skill === 'alms' ? t.gold : t.xp && t.xp[skill]) || 0;
+  // the known track with the most XP per hour in `skill` (ties: the first id in sorted order), or null
+  function trainTrack(tr, skill) {
+    let best = null, bestRate = 0;
+    for (const id of Object.keys(tr).sort()) {
+      if (!tr[id].known) continue;
+      const r = skillRate(tr[id], skill);
+      if (r > bestRate) { best = id; bestRate = r; }
+    }
+    return best;
+  }
+  // a detour coming due ends the running one
+  function replaceActive() {
+    if (farm) { push('detour', { id: farm.id, kind: 'farm', target: farm.target, end: true, replaced: true }); farm = null; }
+    if (train) endTrain({ replaced: true });
+  }
+  function startTrain(d) {
+    const s = d.target, entry = extra => push('detour', { id: d.id, kind: 'train', target: s, level: d.level, ...extra });
+    if (!st.skills[s]) { block('train ' + s + ': not a skill on the account'); entry({ skipped: true }); return; }
+    if (!Number.isInteger(d.level)) { block('train ' + s + ': level ' + d.level + ' is not a whole number'); entry({ skipped: true }); return; }
+    if (s === 'alms' && goals.alms == null) { block('train alms: Alms XP comes from donated gold, donated only when Alms is a goal'); entry({ skipped: true }); return; }
+    const tr = { id: d.id, target: s, level: d.level, track: null };
+    if (trainDone(tr)) { entry({ skipped: true }); return; }
+    const best = trainTrack(rates(), s);
+    if (!best) { block('train ' + s + ': no known track trains it'); entry({ skipped: true }); return; }
+    replaceActive();
+    train = { ...tr, track: best };
+    entry({ track: best });
   }
   function applyDue() {
     while (phaseIdx < phases.length && phases[phaseIdx].at <= st.t + EPS) {
@@ -275,10 +326,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const d = detours[detourIdx++];
       dirty = true;
       if (d.kind === 'quest') { block('quest ' + d.target + ': quest time not in the game data'); push('detour', { id: d.id, kind: 'quest', target: d.target, skipped: true }); continue; }
+      if (d.kind === 'train') { startTrain(d); continue; }
       if (d.kind !== 'farm') { block('detour ' + d.id + ': unknown kind ' + d.kind); continue; }
       if (st.own[d.target] >= 0.5) { push('detour', { id: d.id, kind: 'farm', target: d.target, skipped: true }); continue; }
       const best = farmTrack(rates(), d.target);
       if (!best) { block('farm ' + d.target + ': no known track drops it'); push('detour', { id: d.id, kind: 'farm', target: d.target, skipped: true }); continue; }
+      replaceActive();
       farm = { id: d.id, target: d.target, track: best };
       push('detour', { id: d.id, kind: 'farm', target: d.target, track: best });
     }
@@ -289,7 +342,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (it.stamp && hasLuck) {
       const tr = tracks || rates();
       let best = null;
-      for (const [id, t] of Object.entries(tr)) if (t.known && t.luckXp > 0 && (!best || t.luckXp > tr[best].luckXp)) best = id;
+      for (const id of Object.keys(tr).sort()) if (tr[id].known && tr[id].luckXp > 0 && (!best || tr[id].luckXp > tr[best].luckXp)) best = id; // ties: the first id
       const x = best && tr[best].src ? tr[best].src.taskLuckXp : null;
       if (best && x > 0) { detail.luckyStamp = { track: best, luckXp: gainLump('luck', x) }; dirty = true; }
       else if (best) info('unmodelled: lucky stamp on ' + best + ' (no default task size)');
