@@ -1,12 +1,23 @@
 // Raids (Dungeons): run time, Delve XP, drops and collection-log items per run, from raids.json and the game's rules.
 //
 // Rules used (raids.json comment + Constants):
-//  - 5-player party (clones fill empty seats); play order: waves, corrupted wave, boss wave; 10 s between waves, 30 s countdown.
+//  - 5-player party (clones fill empty seats); play order: waves, corrupted wave, boss wave; 30 s lobby countdown
+//    (RAID_START_COUNTDOWN_SEC). Between waves the next wave respawns after the party's mob respawn time (client lobby
+//    label, RaidPanel._syncPartyLabel): max(RAID_WAVE_RESPAWN_MIN 3, RAID_WAVE_RESPAWN_BASE 10 − Σ members'
+//    respawnReduction) s, "clones count as you, +RAID_CLONE_RESPAWN_PENALTY 1s each" ("Clones share your respawn
+//    perks": each clone carries your reduction, so you + 4 clones take 5 × yours). The members' respawnReduction is
+//    sent by the server; it is taken here as your overworld respawn perks (combat.respawnReduction: the Alms tiers and
+//    the Ancient and Chaos slates), an assumption (RESPAWN_NOTE).
+//  - Milestones (raids.json dropTable.milestone; the client's own labels, RaidPanel._fmtMilestoneReq): a glyph for a
+//    clear under thresholdMs ("< 2:30"; kind 'time'), a tablet at `threshold` KC (kind 'kc', raidStats[id].kc, the
+//    dungeon's finished runs). Feeble 2:30 / 100, Dire 2:45 / 250, Savage 3:00 / 500, Fell 3:15 / 1,000, Ancient
+//    3:30 / 3,000. The run clock starts when the run starts, after the lobby countdown: the Fortress, the one raid the
+//    account has a recorded time for, logged wave 16 at 423.071 s = its 120 s first-wave delay + 15 × 20 s waves + the
+//    fight, with no 30 s countdown in it. So a run's clear time (clearSeconds) is its seconds less the countdown.
 //  - Corrupted mobs: stats ×1.25 (outer) / ×1.5 (centre); boss = tier's BOSS_LIFE_MULT × the mob's HP (5× Feeble … 7.5× Ancient).
 //  - Rares: one roll per completed run, every rare in the dungeon at RAID_RARE_ONE_IN (100/200/400/800/1600).
 //  - Commons: up to maxQuantity scaled by your damage share (estimate: 1/5 of the party's damage → 20%).
 //  - Delve XP: damage dealt × tier multiplier (0.5 … 1.5) + completion XP (100 … 500).
-//  - Milestones: glyph for finishing under a time, tablet after a kill count of runs.
 // Estimates: party damage = 5 × your own damage per second; you must be able to fight every mob safely.
 
 const RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
@@ -16,6 +27,12 @@ const DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.
 const DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
 const BOSS_MULT = { feeble: 5, dire: 5.625, savage: 6.25, fell: 6.875, ancient: 7.5 };
 const PARTY = 5;
+/** Client Constants: the lobby countdown and the dungeons' wave respawn rule. */
+export const RAID = Object.freeze({ START_COUNTDOWN_SEC: 30, WAVE_RESPAWN_BASE: 10, WAVE_RESPAWN_MIN: 3, CLONE_RESPAWN_PENALTY: 1 });
+/** The respawn reduction the server sends for each party member is not in the client: taken as your overworld perks. */
+export const RESPAWN_NOTE = 'unmodelled: a dungeon party member\'s respawnReduction is server-sent; taken as your overworld respawn perks (Alms tiers, Ancient and Chaos slates)';
+/** Seconds between two waves of a run by you + `clones` clones, each member with respawn reduction `red` s. */
+export const waveGapSeconds = (red, clones = PARTY - 1) => Math.max(RAID.WAVE_RESPAWN_MIN, RAID.WAVE_RESPAWN_BASE - (clones + 1) * (red || 0)) + clones * RAID.CLONE_RESPAWN_PENALTY;
 
 export function createRaidModel({ raids, combat, mobTypes }) {
   const list = (raids && raids.raids) || [];
@@ -25,14 +42,18 @@ export function createRaidModel({ raids, combat, mobTypes }) {
     return combat.bestFight(p, mobTypeId) || null;
   }
 
-  /** One run of a tiered dungeon: { available, safe, seconds, delveXp, rares: [{itemId,p}], commons, milestones, blockers } */
+  /** One run of a tiered dungeon: { available, safe, seconds (lobby countdown included), clearSeconds (the run clock),
+   *  waveGap, delveXp, rares: [{itemId,p}], commons, milestones, blockers } */
   function run(p, raid) {
     const slay = (p.skills && p.skills.slay && p.skills.slay.level) || 1;
     const delve = (p.skills && p.skills.delve && p.skills.delve.level) || 1;
     const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1) && delve >= (raid.delveLevelRequired || 1), needDelve: raid.delveLevelRequired || 0, needSlay: raid.slayLevelRequired || 0, safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
     if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) return null; // chaos / fortress: endless modes
     const waves = [...raid.waves.map(w => ({ w, kind: 'normal' })), { w: raid.corruptedWave || [], kind: 'corrupted' }, { w: raid.bossWave || [], kind: 'boss' }];
-    let secs = 30 + 10 * (waves.length - 1);
+    // p.raidRespawnReduction: the reduction worked out by the caller (sim/rates.js, from the state); else your perks
+    const red = p.raidRespawnReduction != null ? p.raidRespawnReduction : (combat.respawnReduction ? combat.respawnReduction(p) : 0);
+    out.waveGap = waveGapSeconds(red);
+    let secs = RAID.START_COUNTDOWN_SEC + out.waveGap * (waves.length - 1);
     let hpTotal = 0;
     // Survival: every wave's monsters attack the party while it clears them, and HP doesn't come back during a run
     // (clones carry no food). Each member takes about (monsters' damage per second × time to clear) ÷ 5. Once that
@@ -77,6 +98,7 @@ export function createRaidModel({ raids, combat, mobTypes }) {
     out.damageTaken = cumDmg;
     if (out.wipeWave != null) { out.safe = false; out.blockers.push('party wipes around wave ' + out.wipeWave + ' of ' + waves.length + ' (~' + Math.round(cumDmg) + ' damage each vs ' + hpMax + ' HP)'); }
     out.seconds = secs;
+    out.clearSeconds = secs - RAID.START_COUNTDOWN_SEC;
     out.damage = hpTotal / PARTY;
     out.delveXp = out.damage * DELVE_MULT[raid.id] + DELVE_DONE[raid.id];
     const dt = raid.dropTable || {};

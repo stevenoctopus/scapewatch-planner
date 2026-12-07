@@ -44,7 +44,7 @@
 // unpricedLogSections (ruling J).
 
 import { FORTRESS, rareChance } from '../fortress.js';
-import { raidRareChance } from '../raids.js';
+import { raidRareChance, RESPAWN_NOTE } from '../raids.js';
 import { BUCKETS } from '../endState.js';
 import { chestLog, chestKeys, chestYield, chestCompletionXP, chestRolls, chestUnlockOneIn, TIERS } from './scrolls.js';
 import { taskLog, almanacOneIn, TELESCOPE_ONE_IN_DROP_CHANCE, TELESCOPE_SHINY_ONE_IN } from './taskDrops.js';
@@ -150,6 +150,7 @@ export function pricedLogKeys(m, st, fortressPriced = false) {
     if (r.id === 'chaos' || r.id === 'gauntlet' || !(r.waves && r.waves.length)) continue;
     for (const d of (r.dropTable && r.dropTable.rare) || []) keys.add('log:raid_' + r.id + ':' + d.itemId);
   }
+  for (const e of dungeonMilestones(m)) if (!ownedEntry(st, e)) keys.add(e.keys[0]);
   const T = taskLogOf(m);
   for (const e of [...T.almanacs.flatMap(a => a.entries), ...T.relics.flatMap(r => r.stages), ...T.telescopes.flatMap(t => [t.normal, t.shiny])]) if (e && !ownedEntry(st, e)) keys.add(e.keys[0]);
   const L = chestLogOf(m);
@@ -316,6 +317,35 @@ export function fortressLog(m) {
   return f;
 }
 export const ownedEntry = (st, e) => e.keys.some(k => st.own[k] >= 0.5);
+
+/**
+ * The tiered dungeons' milestones from raids.json (dropTable.milestone of every dungeon with fixed waves; the Chaos
+ * Dungeon and the Fortress are not tiered): [{ id, raidId, kind, keys, thresholdMs | threshold }]. A 'time' milestone
+ * (the glyph) is owned once a run clears under thresholdMs; a 'kc' one (the tablet) at `threshold` finished runs
+ * (raids.js header). keys[0] is the unlock's own key ('glyphs:<id>', 'tablets:<id>'), the collection entry
+ * ('log:raid_<raidId>:<id>') counts as owned too.
+ */
+const msMemo = new WeakMap();
+export function dungeonMilestones(m) {
+  const list = (m.raids && m.raids.list) || [];
+  let out = msMemo.get(list);
+  if (out) return out;
+  out = [];
+  for (const r of list) {
+    if (r.id === 'chaos' || r.id === 'gauntlet' || !(r.waves && r.waves.length)) continue;
+    for (const d of (r.dropTable && r.dropTable.milestone) || []) {
+      if (d.kind !== 'time' && d.kind !== 'kc') continue;
+      const src = 'raid_' + r.id;
+      out.push({ id: d.itemId, raidId: r.id, kind: d.kind, thresholdMs: d.thresholdMs, threshold: d.threshold, keys: [...new Set([keyOf(m, d.itemId, src), 'log:' + src + ':' + d.itemId])] });
+    }
+  }
+  msMemo.set(list, out);
+  return out;
+}
+/** The account's finished runs of dungeon `raidId` at the start (p.raidStats[raidId].kc, the game's KC). */
+export const raidKc = (p, raidId) => (p && p.raidStats && p.raidStats[raidId] && p.raidStats[raidId].kc) || 0;
+/** Whether a run with clear time `clearSeconds` earns glyph milestone `e` (the client's label: "Clear < 2:30"). */
+export const glyphEarned = (e, clearSeconds) => clearSeconds > 0 && clearSeconds * 1000 < e.thresholdMs;
 // your rare rolls count only above this share of the team's deposits (as fortress.logRuns reads it)
 const rareEligible = r => r.rareShare == null || r.rareShare > FORTRESS.RARE_MIN_SHARE;
 /** Band b's rare hits per run of `r` (a fortress track's src; r.rare = the recorded odds, cal.rare). */
@@ -429,7 +459,16 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       if (enc) for (const d of rareRows(enc, src.taskId)) add(d.key, s * src.killsPerHour * src.rollsPerKill / d.oneIn);
     } else if (src.kind === 'raid') {
       if (src.raidId === 'chaos' || src.raidId === 'gauntlet') { note(UNPRICED.chaos); continue; }
+      note(RESPAWN_NOTE);
       for (const r of src.rares || []) add('log:raid_' + src.raidId + ':' + r.itemId, s * src.runsPerHour * r.p);
+      // the milestones: the glyph is certain once a run clears in time; the tablet comes at its KC, exactly: Λ grows
+      // by 1 / (runs it still needs at the start) per run, so it reaches 1 on the last run (no chance in it)
+      for (const e of dungeonMilestones(m)) {
+        if (e.raidId !== src.raidId || ownedEntry(st, e)) continue;
+        if (e.kind === 'time') { if (glyphEarned(e, src.clearSeconds)) instant.add(e.keys[0]); continue; }
+        const left = e.threshold - raidKc(p, src.raidId);
+        if (left <= 0) instant.add(e.keys[0]); else add(e.keys[0], s * src.runsPerHour / left);
+      }
     } else if (src.kind === 'skill' && src.skill === 'plunder') {
       const gid = 'thiefs_gauntlets_t' + src.tier;
       if (m.items && m.items[gid]) add('log:plunder_gauntlets:' + gid, s * src.successPerHour / (src.tier === 0 ? 500 : 1000 * src.tier));

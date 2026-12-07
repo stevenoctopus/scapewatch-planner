@@ -253,12 +253,17 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
 
   function bankQty(p, id) { const b = (p.bank || []).find(x => x && x.itemId === id); return b ? b.qty || 0 : 0; }
 
-  function respawnTime(p, onTask = true) {
+  /** Your respawn perks, in seconds off a mob's respawn: the Alms tiers and the Ancient and Chaos slates. */
+  function respawnReduction(p) {
     const alms = lvl(p, 'alms');
     let red = C.RESPAWN_REDUCTION_ALMS.filter(l => alms >= l).length;
     if (owned(p, 'ancientShards', 'ancient_slate')) red++;
     if (owned(p, 'chaosShards', 'chaos_slate')) red++;
-    return Math.max(C.MIN_RESPAWN, C.COMBAT_BASE_RESPAWN_TIME - red) * (onTask ? 1 : C.COMBAT_OFF_SLAY_RESPAWN_MULT);
+    return red;
+  }
+
+  function respawnTime(p, onTask = true) {
+    return Math.max(C.MIN_RESPAWN, C.COMBAT_BASE_RESPAWN_TIME - respawnReduction(p)) * (onTask ? 1 : C.COMBAT_OFF_SLAY_RESPAWN_MULT);
   }
 
   /** Foods the player may eat, best first: [{ itemId, heal, qty }]. */
@@ -553,5 +558,5 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return best;
   }
 
-  return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, foods, encById };
+  return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
 }

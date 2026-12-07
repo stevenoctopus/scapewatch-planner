@@ -436,13 +436,23 @@ function encounterOf(m, taskId) {
 }
 const NO_ENC = [];
 
-/** Delve XP per hour of every safe, available dungeon run (raids.js rules: you + 4 clones). */
+/** Your respawn perks at state `st` (combat.respawnReduction's: the Alms tiers and the Ancient and Chaos slates). */
+function raidRespawnReduction(st, alms) {
+  let r = 0;
+  for (const l of RESPAWN_REDUCTION_ALMS) if (alms >= l) r++;
+  if (st.own['ancientShards:ancient_slate'] >= 0.5) r++;
+  if (st.own['chaosShards:chaos_slate'] >= 0.5) r++;
+  return r;
+}
+
+/** Delve XP per hour of every safe, available dungeon run (raids.js rules: you + 4 clones). The src carries what the
+ *  drop model needs: the run's rares, its clear time (the glyph) and milestones (drops.js dungeonMilestones). */
 function delveTracks(m, pp, raidModel) {
   const out = {};
   if (!raidModel) return out;
   for (const r of raidModel.runs(pp)) {
     if (!r.available || !r.safe || !(r.seconds > 0)) continue;
-    out['delve:' + r.id] = known({ delve: r.delveXp * 3600 / r.seconds }, 0, 0, { kind: 'raid', raidId: r.id, runsPerHour: 3600 / r.seconds, rares: r.rares || [] });
+    out['delve:' + r.id] = known({ delve: r.delveXp * 3600 / r.seconds }, 0, 0, { kind: 'raid', raidId: r.id, runsPerHour: 3600 / r.seconds, clearSeconds: r.clearSeconds, rares: r.rares || [] });
   }
   return out;
 }
@@ -953,8 +963,9 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     // loadout ids from the player it is given (raids.js run), so that player is the base one with those two levels;
     // its last resort, combat.fight on a monster with no safe fight, gets the state's real player.
     if (m.raids && m.raids.list && m.raids.list.length) {
-      Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + board.sig, () => {
-        const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } } };
+      const rr = raidRespawnReduction(st, lv.alms || 1);
+      Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + rr + '|' + board.sig, () => {
+        const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
         return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => m.combat.fight(player(), id, o)));
       }));
     }
