@@ -121,11 +121,11 @@ export function createKnowledge({ win, conn }) {
       if (typeof d.waveNumber === 'number' && d.waveNumber > 0) noteCurve(d.waveNumber, d.rareOdds);
       noteOdds(k.fortress.odds, d.rareOdds);
     }
-    // your actions per bag (successes and fails, weighted by the wave number when each happened), and the Fortify XP
-    // each deposit paid (read a moment later), to fit the XP formula: xp ≈ a·(S + ¼F) + b·(Σw·1 + Σw·¼ on fails)
+    // your actions per bag (successes and fails, weighted by max(1, wave) when each happened), and the Fortify XP
+    // each deposit paid (read a moment later), to re-check the XP formula: xp = (S + ¼F) + 0.36·(Σw + ¼Σw on fails)
     if (type === 'action_result' && fort && d && FORT_SKILLS.includes(d.skill)) {
       const b = fort.bag || (fort.bag = { s: 0, f: 0, sw: 0, fw: 0 });
-      const w = fort.waveNow || 0;
+      const w = Math.max(1, fort.waveNow || 0); // the game counts the waiting time before wave 1 as wave 1
       if (d.success) { b.s++; b.sw += w; } else { b.f++; b.fw += w; }
     }
     if (type === 'gauntlet_deposit' && fort && typeof d.amount === 'number') {

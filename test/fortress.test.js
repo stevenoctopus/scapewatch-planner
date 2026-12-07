@@ -128,15 +128,15 @@ test('runner: a live update becomes a model snapshot', () => {
   assert.ok(Math.abs(s.clones[0].nextDeposit - (118.6 + F.member(p, 'fish', cal, true).trip)) < 1e-9);
 });
 
-test('Fortify XP: the fit recovers a formula from bags, and the run then reports XP per hour', () => {
+test('Fortify XP: per action (1 + 0.36·max(1, wave)), ¼ on a fail; the check fit recovers it', () => {
   const truth = (b) => 1 * (b.s + 0.25 * b.f) + 0.36 * (b.sw + 0.25 * b.fw);
-  const bags = [0, 2, 5, 8, 11, 14, 3].map(w => { const b = { s: 50, f: 12, sw: 50 * w, fw: 12 * w }; return { bag: b, xp: truth(b) }; });
+  const bags = [1, 2, 5, 8, 11, 14, 3].map(w => { const b = { s: 50, f: 12, sw: 50 * w, fw: 12 * w }; return { bag: b, xp: truth(b) }; });
   assert.equal(fitXp(bags.slice(0, 5)), null);
   const f = fitXp(bags, [{ waves: 10, endXp: 100 }, { waves: 15, endXp: 225 }]);
   assert.ok(Math.abs(f.a - 1) < 1e-6 && Math.abs(f.b - 0.36) < 1e-6 && Math.abs(f.c - 1) < 1e-6 && f.rmse < 1e-6);
+  // the recorded bags of 7 Dec: 68, 115, 217 XP
+  for (const [b, xp] of [[{ s: 42, f: 30, sw: 42, fw: 30 }, 68], [{ s: 48, f: 17, sw: 156, fw: 57 }, 115], [{ s: 46, f: 19, sw: 408, fw: 166 }, 217]]) assert.ok(Math.abs(truth(b) - xp) / xp < 0.03, xp + ' vs ' + truth(b));
   assert.equal(waveAt(119), 0); assert.equal(waveAt(120), 1); assert.equal(waveAt(141), 2);
-  const r0 = F.run(p, 'farm', cal);
-  assert.equal(r0.xpPerHour, null);
-  const r = F.run(p, 'farm', { ...cal, xpFit: f });
+  const r = F.run(p, 'farm', cal);
   assert.ok(r.xp > r.waves * r.waves && r.xpPerHour > 0);
 });

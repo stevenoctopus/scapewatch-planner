@@ -11,12 +11,12 @@ let memo = { key: null, val: null };
 /**
  * What the Fortress model takes from the game and your runs:
  *  steps: your and a clone's steps/sec (lobby), bag slots (lobby), rare: odds by waves into each band (live),
- *  xpFit: the Fortify XP formula fitted from your recorded bags (fitXp), once it explains them within 10%.
+ *  xpBonus: your Fortify XP bonus; xpCheck: the XP formula re-fitted on your recorded bags (a ≈ 1, b ≈ 0.36).
  * measured: true once the lobby has been seen (the run model needs nothing else).
  */
 export function fortressCal(m, p, knowledge) {
   const fk = knowledge && knowledge.fortress ? knowledge.fortress() : null;
-  const cal = { steps: null, bag: null, rare: null, xpFit: null, measured: false };
+  const cal = { steps: null, bag: null, rare: null, xpBonus: 0, xpCheck: null, measured: false };
   if (!fk) return cal;
   if (fk.lobby && fk.lobby.you) {
     // a clone walks at 9 base steps to your 10, with the same move bonus
@@ -28,10 +28,9 @@ export function fortressCal(m, p, knowledge) {
     const rare = FORTRESS.BAND_KEYS.map(b => (fk.curve[b] ? fk.curve[b] : null));
     if (rare.some(x => x)) cal.rare = rare;
   }
-  // Fortify XP: fitted from your recorded bags; used only once it explains them within 10%
-  const fit = fitXp(fk.xp, (fk.runs || []).map(r => ({ waves: r.waves, endXp: r.endXp })));
-  if (fit && fit.c != null && fit.rmse <= 0.1 * fit.mean) cal.xpFit = fit;
-  cal.xpFitInfo = fit;
+  // Fortify XP bonus (pets, capes, trees…) on top of the per-action formula; the recorded bags re-check the formula
+  cal.xpBonus = m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(p, 'fortify') : 0;
+  cal.xpCheck = fitXp(fk.xp || []);
   if (fk.runs && fk.runs.length) cal.lastWaves = fk.runs[fk.runs.length - 1].waves;
   return cal;
 }
@@ -77,11 +76,8 @@ export function raidRates(m, p, knowledge) {
       const skills = { ...p.skills };
       for (const s of ROLE_SKILLS) skills[s] = { ...(skills[s] || {}), level: Math.max(lv(s), 99) };
       out.fortEnd = m.fortress.best({ ...endPlayer(m, p), skills: { ...endPlayer(m, p).skills, ...skills } }, cal);
-      // Fortify XP per hour from the fitted formula; until it is fitted it stays unknown rather than guessed
-      if (cal.xpFit) {
-        out.fortifyNow = out.fortNow.xp.xpPerHour || 0;
-        out.fortifyEnd = Math.max(out.fortifyNow, out.fortEnd.xp.xpPerHour || 0);
-      }
+      out.fortifyNow = out.fortNow.xp.xpPerHour || 0;
+      out.fortifyEnd = Math.max(out.fortifyNow, out.fortEnd.xp.xpPerHour || 0);
     } catch (e) { /* estimate only */ }
   }
   memo = { key, val: out };
