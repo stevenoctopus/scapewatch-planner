@@ -24,7 +24,8 @@
 //  - Live rare odds per cleared wave = 0.0002381 × waves into the band (T1 matched waves 1–11). The game says the odds
 //    rise to a maximum and then stay; GAUNTLET_RARE_CAP_L = 64 puts that at 64 waves (1.52 %), to be confirmed by a
 //    deeper run. Recorded odds (knowledge) override the formula where they exist.
-//  - Only Fortify XP is paid, at each deposit; its formula is not fitted yet, so XP per hour comes from your runs.
+//  - Only Fortify XP is paid, at each deposit, plus an end payment. fitXp() fits it from your recorded bags; until
+//    it has, run() gives no XP (null) rather than a guess.
 
 const ROLES = { fish: ['fish', 'cook', 'health'], mine: ['mine', 'smith', 'melee'], forage: ['forage', 'craft', 'range'], invoke: ['invoke', 'imbue', 'magic'], farm: ['farm', 'brew', 'defense'] };
 const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
@@ -38,6 +39,8 @@ const RARE_BASE = 0.0002381, RARE_CAP_L = 64, RARE_MIN_SHARE = 0.05;
 export const FORTRESS = { ROLES, LEDGERS, BANNERS, BAND_START, BAND_KEYS, BAG, SPOT_STEPS, PROCESS_STEPS, BASE_STEPS, ACTION_DIV, RARE_BASE, RARE_CAP_L };
 
 const section = w => (w >= 1 ? Math.floor(w / 20) : 0);
+/** The wave number the game shows at time t of a run (the last wave that has landed; 0 before the first). */
+export const waveAt = t => (t < FIRST ? 0 : Math.floor((t - FIRST) / EVERY) + 1);
 export function waveHealth(w) {
   const s = section(w);
   const sec = Math.pow(1.55, Math.min(5, s)) * Math.pow(1.06, Math.max(0, s - 5));
@@ -70,6 +73,29 @@ export function rareChance(w, band, measured) {
   return n * RARE_BASE;
 }
 
+/**
+ * Fit Fortify XP per deposit from recorded bags: xp ≈ a·(S + ¼F) + b·(Σw over successes + ¼·Σw over fails),
+ * S/F = your successful/failed actions for that bag, w = the wave number when each happened (0 before wave 1).
+ * The quarter on a fail is the client's own text. ends: [{ waves, endXp }] fit the end payment c·waves².
+ * → { a, b, c, n, rmse, mean } or null with fewer than 6 bags.
+ */
+export function fitXp(samples, ends) {
+  const xs = (samples || []).filter(x => x && x.bag && x.bag.s + x.bag.f > 0 && x.xp > 0);
+  if (xs.length < 6) return null;
+  let aa = 0, ab = 0, bb = 0, ay = 0, by = 0;
+  const rows = xs.map(x => [x.bag.s + 0.25 * x.bag.f, x.bag.sw + 0.25 * x.bag.fw, x.xp]);
+  for (const [A, B, y] of rows) { aa += A * A; ab += A * B; bb += B * B; ay += A * y; by += B * y; }
+  const det = aa * bb - ab * ab;
+  if (!(Math.abs(det) > 1e-9)) return null;
+  const a = (ay * bb - by * ab) / det, b = (by * aa - ay * ab) / det;
+  let se = 0, sy = 0;
+  for (const [A, B, y] of rows) { se += Math.pow(a * A + b * B - y, 2); sy += y; }
+  let c = null, w4 = 0, wy = 0;
+  for (const e of ends || []) if (e && e.waves > 0 && e.endXp > 0) { w4 += Math.pow(e.waves, 4); wy += e.endXp * e.waves * e.waves; }
+  if (w4 > 0) c = wy / w4;
+  return { a, b, c, n: rows.length, rmse: Math.sqrt(se / rows.length), mean: sy / rows.length };
+}
+
 export function createFortressModel({ skilling }) {
   const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || 1;
   const tierAt = L => TIER_LEVELS.reduce((t, lv, i) => (L >= lv ? i : t), 0);
@@ -94,14 +120,19 @@ export function createFortressModel({ skilling }) {
     const procActs = bag / (1 - sp * save);           // a saved success keeps its raw item for another try
     const made = procActs * sp;                         // processed items per bag
     const walk = (2 * SPOT_STEPS + PROCESS_STEPS) / stepsOf(cal, clone);
-    const trip = walk + gatherActs * dg + procActs * dp;
+    const steps = stepsOf(cal, clone);
+    const gT = gatherActs * dg, pT = procActs * dp;
+    const trip = walk + gT + pT;
     const points = made * depositValue(tier);
-    return { role, stat, tier, clone: !!clone, trip, walk, points, pps: points / trip, actions: gatherActs + procActs, firstAt: trip };
+    // where in the trip the actions happen (for XP by wave): mid-gather and mid-process, seconds after leaving base
+    const gMid = SPOT_STEPS / steps + gT / 2, pMid = SPOT_STEPS / steps + gT + PROCESS_STEPS / steps + pT / 2;
+    const gW = gatherActs * sg + 0.25 * gatherActs * (1 - sg), pW = procActs * sp + 0.25 * procActs * (1 - sp);
+    return { role, stat, tier, clone: !!clone, trip, walk, points, pps: points / trip, actions: gatherActs + procActs, gMid, pMid, gW, pW };
   }
 
   /**
    * A run. roles: your role (string) with clones in the other four, or { you, clones: [4 roles] }.
-   * cal: { steps: { you, clone }, bag, rare: measured odds, xpPerSecond } from the lobby and your runs.
+   * cal: { steps: { you, clone }, bag, rare: measured odds, xpFit } from the lobby and your runs.
    * policy (optional): (snapshot) → your role for your next trip; called each time you deposit.
    * → { waves, seconds, deposits (yours), team, reason, clears, banners, ledgers, rareShare, team members }
    */
@@ -111,7 +142,8 @@ export function createFortressModel({ skilling }) {
     const team = [member(p, you, cal, false), ...cloneRoles.map(r => member(p, r, cal, true))];
     const next = team.map(x => x.trip);                 // everyone starts at base: first deposit after one trip
     const st = { health: 10, melee: 10, range: 10, magic: 10, defense: 10 };
-    let hp = 10, t = 0, nextWave = FIRST, nextRound = Infinity, w = 0, cleared = 0, mine = 0, all = 0, reason = 'time';
+    let hp = 10, t = 0, nextWave = FIRST, nextRound = Infinity, w = 0, cleared = 0, mine = 0, all = 0, reason = 'time', xp = 0;
+    const fit = cal && cal.xpFit && cal.xpFit.c != null ? cal.xpFit : null;
     const stack = [];
     const clears = [];
     const MAX_T = (cal && cal.maxSeconds) || 6 * 3600;
@@ -125,6 +157,7 @@ export function createFortressModel({ skilling }) {
         if (x.stat === 'health') hp += x.points;
         if (i === 0) {
           mine += x.points;
+          if (fit) { const s0 = t - x.trip; xp += fit.a * (x.gW + x.pW) + fit.b * (waveAt(s0 + x.gMid) * x.gW + waveAt(s0 + x.pMid) * x.pW); }
           if (policy) {
             const r = policy({ t, wave: w, stack: stack.map(s => ({ ...s })), stats: { ...st }, hp, team, next: [...next] });
             if (r && r !== x.role) team[0] = member(p, r, cal, false);
@@ -149,7 +182,9 @@ export function createFortressModel({ skilling }) {
       nextRound = stack.length ? t + ROUND : Infinity;
     }
     const share = all > 0 ? mine / all : 0;
+    if (fit) xp += fit.c * cleared * cleared;
     return {
+      xp: fit ? xp : null, xpPerHour: fit ? xp / (t / 3600) : null,
       role: you, waves: cleared, seconds: t, deposits: mine, team: all, rareShare: share, reason, clears, hp, stats: { ...st },
       banners: BANNERS.filter(b => cleared >= b).length, ledgers: LEDGERS.filter(l => mine >= l).length, members: team,
     };
@@ -157,7 +192,7 @@ export function createFortressModel({ skilling }) {
 
   /**
    * The best party: your role and the clones' roles (clones may share a role — at low levels three or four on
-   * health outlast one of each). by: 'waves' (depth: Fortify XP, Banners, rares) or 'deposits' (yours: Ledgers).
+   * health outlast one of each). by: 'waves' (Fortify XP per hour once fitted, else depth) or 'deposits' (Ledgers).
    */
   function bestParty(p, cal, by = 'waves') {
     const R = Object.keys(ROLES);
@@ -165,9 +200,11 @@ export function createFortressModel({ skilling }) {
     for (const you of R) {
       for (let a = 0; a < R.length; a++) for (let b = a; b < R.length; b++) for (let c = b; c < R.length; c++) for (let d = c; d < R.length; d++) {
         const x = run(p, { you, clones: [R[a], R[b], R[c], R[d]] }, cal);
+        // depth until the XP formula is fitted, then Fortify XP per hour (what the time is really for)
         const better = !top || (by === 'deposits'
           ? x.deposits > top.deposits + 1e-9 || (Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves)
-          : x.waves > top.waves || (x.waves === top.waves && x.seconds > top.seconds + 1e-9));
+          : x.xpPerHour != null ? x.xpPerHour > top.xpPerHour + 1e-9
+            : x.waves > top.waves || (x.waves === top.waves && x.seconds > top.seconds + 1e-9));
         if (better) top = { ...x, clones: [R[a], R[b], R[c], R[d]] };
       }
     }

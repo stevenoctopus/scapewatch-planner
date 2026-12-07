@@ -97,7 +97,11 @@ export function createFortressRunner({ win, conn, cfg, knowledge, getModel, stat
       note('Run ' + runsDone + ' ended at wave ' + (d.wavesSurvived || 0) + ' (' + (d.reason || 'end') + ')');
       tr = null;
       // the run starts over on its own; give the game a moment to send levels/loot, then decide
-      win.setTimeout(() => { if (active && goalMet(goal, S.player, runsDone)) finish('goal reached', true); }, 3000);
+      win.setTimeout(() => {
+        if (!active) return;
+        if (goalMet(goal, S.player, runsDone)) return finish('goal reached', true);
+        repick().catch(e => note('Party check failed: ' + (e.message || e)));
+      }, 3000);
     }
     if (['level_up', 'collection_unlocked', 'unlocks_update'].includes(type) && goalMet(goal, S.player, runsDone) && !leaving) {
       // reached mid-run: let this run finish (it still banks its rewards and completion XP), then leave
@@ -127,6 +131,28 @@ export function createFortressRunner({ win, conn, cfg, knowledge, getModel, stat
     } finally { busy = false; }
   }
 
+  // The best mix shifts as you level. The next run has already started on its own by now (seconds in), and only your
+  // own role can change mid-run, so a better mix means ending that run and setting the party up again.
+  async function repick() {
+    const m = await getModel();
+    const cal = fortressCal(m, S.player, knowledge);
+    if (!cal.measured || !lobby || !Array.isArray(lobby.members)) return;
+    const party = wanted(m, cal);
+    if (!party) return;
+    const msgs = roleMessages(lobby.members.map(x => ({ ...x, role: x.runRole || x.role })), party.role, party.clones);
+    if (!msgs.filter(([t]) => t === 'raid_set_clone_role').length) return; // your own role is handled per deposit
+    note('Better party now (' + party.role + ' + ' + party.clones.join('/') + ', about wave ' + party.waves + '): restarting');
+    send('raid_leave');
+    await wait(() => !lobby, 8000, 'The game did not end the run.');
+    await setUp();
+  }
+
+  function wanted(m, cal) {
+    const b = m.fortress.best(S.player, cal);
+    const isLedger = goal && goal.kind === 'item' && /^gauntlet_ledger_/.test(goal.itemId || '');
+    return isLedger ? b.deposits : b.xp;
+  }
+
   async function setUp() {
     const m = await getModel();
     const before = lobby;
@@ -146,9 +172,7 @@ export function createFortressRunner({ win, conn, cfg, knowledge, getModel, stat
     // your starting role: the one that survives deepest (Fortify XP and Banners grow with depth); a Ledger goal
     // starts where you deposit the most
     const cal = fortressCal(m, S.player, knowledge);
-    const b = cal.measured ? m.fortress.best(S.player, cal) : null;
-    const isLedger = goal && goal.kind === 'item' && /^gauntlet_ledger_/.test(goal.itemId || '');
-    const party = b ? (isLedger ? b.deposits : b.xp) : null;
+    const party = cal.measured ? wanted(m, cal) : null;
     const you = party ? party.role : 'farm';
     for (const [type, data] of roleMessages(lobby.members, you, party ? party.clones : null)) {
       send(type, data);
