@@ -148,6 +148,13 @@ test('relics: per completed task each kind rolls its next unowned variant; adept
   near(at('relics:novice_skill_chronometer'), 100 / tS);
   near(at('relics:adept_skill_chronometer') - at('relics:novice_skill_chronometer'), 500 / tS);
   near(r.partialFinishHours, 600 / tS);
+  // the plan held fixed (Task AR, r.expected): one staged family at a constant task rate, so the wait is the stages'
+  // sum whatever lands when: the same 600 tasks (the tasks roll whichever stage is open, not the one the plan counts
+  // open). By the plan's end both have landed with P(Exp(1/100) + Exp(1/500) ≤ 600).
+  near(r.expected.hours, 600 / tS);
+  near(r.expectedPartialFinishHours, r.partialFinishHours);
+  near(r.expected.pAllByEnd, 1 - (Math.exp(-600 / 100) / 500 - Math.exp(-600 / 500) / 100) / (1 / 500 - 1 / 100));
+  assert.ok(r.expected.lo <= 600 / tS && 600 / tS <= r.expected.hi);
   // the client-silent choices are noted once each
   for (const re of [/lucky task is one task completion: one task automater/, /\+1 Task Automater and Telescope roll/]) assert.equal(r.unknown.filter(u => u.startsWith('unmodelled:') && re.test(u)).length, 1, String(re) + JSON.stringify(r.unknown));
   assert.ok(!r.unknown.some(u => /shiny telescope/.test(u)), 'no telescope in this model: no telescope note');

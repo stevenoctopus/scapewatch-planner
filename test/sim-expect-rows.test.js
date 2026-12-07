@@ -10,7 +10,7 @@ import { trackRates, fightTrack } from '../src/core/sim/rates.js';
 import { dropRates, parallelFamilies, pricedLogKeys } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { allocate } from '../src/core/sim/allocate.js';
-import { expectedOrderStats } from '../src/core/sim/expect.js';
+import { expectedOrderStats, arrivalIntegrals } from '../src/core/sim/expect.js';
 import { RELIC_KINDS, RELIC_VARIANTS, TELESCOPE_TIERS } from '../src/core/sim/taskDrops.js';
 import { TIERS } from '../src/core/sim/scrolls.js';
 import { standInAccount } from './standin-account.js';
@@ -139,4 +139,47 @@ test('a monster with three rares: one row, the events at the expected order stat
   assert.ok(rel(rollsM[0], 400 * Math.LN2) < 1e-9, rollsM[0] + ' vs ' + 400 * Math.LN2);
   assert.equal(Math.max(...rowsM), 3);
   assert.ok(rm.partialFinishHours < r.partialFinishHours);
+});
+
+test('the expected finish of the plan held fixed: E[the last arrival] on the plan\'s exposure path, by hand from the splits', () => {
+  // The plan: the slime's fight track all along (rates moving with the levels), the Surge goal met on the way and the
+  // three rares' row at E[T_(3)] loot rolls at T. Held fixed, the last of the rares arrives by t with probability
+  // F(e(t)) = Π (1 − e^{−p_i e(t)}), e(t) the loot rolls by t; past T the plan goes on at its average rate, E3 / T.
+  // So E = tDet + ∫_tDet^T (1 − F(e(t))) dt + (T / E3) I(E3), I(x) = ∫_x^∞ (1 − F(λ)) dλ (arrivalIntegrals), and on a
+  // stretch of constant rate ∫ (1 − F(e(t))) dt = (I(e0) − I(e1)) / rate.
+  const { m, p, ctx } = threeRares();
+  const ps = [1 / 100, 1 / 100, 1 / 400], I = x => arrivalIntegrals(ps, x, { last: true }).v[0];
+  const splits = [];
+  const r = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { onSplit: (t, sh) => splits.push([t, sh]), replanAlways: true });
+  const T = r.partialFinishHours, tDet = r.timeline.find(e => e.kind === 'goal' && e.detail.skill === 'surge').t;
+  const cuts = [...new Set([tDet, ...r.timeline.map(e => e.t).filter(t => t > tDet && t <= T)])].sort((a, b) => a - b);
+  const rolls = rollsAt(m, p, ctx, r, splits, cuts);
+  assert.ok(rel(rolls[rolls.length - 1], E3) < 1e-9);
+  let want = tDet;
+  for (let i = 1; i < cuts.length; i++) want += (I(rolls[i - 1]) - I(rolls[i])) * (cuts[i] - cuts[i - 1]) / (rolls[i] - rolls[i - 1]);
+  want += (T / E3) * I(E3);
+  const e = r.expected;
+  assert.ok(rel(e.hours, want) < 1e-9, e.hours + ' vs ' + want);
+  assert.ok(e.lo <= want && want <= e.hi && e.hi - e.lo < 0.01 * want, `${e.lo} ≤ ${want} ≤ ${e.hi}`);
+  assert.ok(e.err <= 1e-9 * e.hours);
+  assert.equal(e.rowHours, T);
+  assert.ok(rel(e.certainHours, tDet) < 1e-12);
+  assert.ok(rel(e.pAllByEnd, ps.reduce((a, q) => a * (1 - Math.exp(-q * E3)), 1)) < 1e-9);
+  assert.deepEqual([e.entries, e.left, e.goalsOpen, e.neverProbability], [3, 0, 0, 0]);
+  // the plan held fixed is slower than the row time here: it waits on the slowest rare at the plan's average rate
+  assert.ok(e.hours > T);
+  // only unpriced log sections stand in the way: the partial finish has its expected value, the finish has none
+  assert.equal(r.finishHours, null);
+  assert.equal(r.expectedFinishHours, null);
+  assert.equal(r.expectedPartialFinishHours, e.hours);
+  // not asked for: the same run without it
+  const off = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) }, log: true }, { replanAlways: true, expected: false });
+  assert.equal(off.expected, null);
+  assert.equal(off.expectedPartialFinishHours, null);
+  assert.deepEqual(off.timeline, r.timeline);
+  // no chance entry asked for: the plan's finish is certain, and both finishes are it
+  const plain = simulate(m, p, empty, { ...ctx, goals: { surge: X(12) } });
+  assert.ok(plain.finishHours > 0);
+  assert.equal(plain.expectedFinishHours, plain.finishHours);
+  assert.deepEqual([plain.expected.lo, plain.expected.hi, plain.expected.entries], [plain.finishHours, plain.finishHours, 0]);
 });

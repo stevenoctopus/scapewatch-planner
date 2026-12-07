@@ -1,5 +1,6 @@
 // Drop model for the simulator: the expected number per hour of each chance item the current time split produces.
-// Ownership then follows P = 1 − e^{−Λ}, Λ = Σ perHour × hours (simulate.js). Every rate comes from the game's rules
+// An entry has arrived with probability P = 1 − e^{−Λ}, Λ = Σ perHour × hours; simulate.js counts it owned from its
+// expected arrival (Ruling AR, Task AR: Λ = 1 alone on its exposure; parallelFamilies below for sets). Every rate comes from the game's rules
 // (docs/mechanics.md, the collection-log catalog's rate column) or the game data in the model; nothing is assumed:
 //  - Pets: chance per action = XP gained ÷ 10M, 1 pet drop in 5 shiny (÷ 50M); all-skills pet: XP in any skill
 //    ÷ 100M (shiny ÷ 500M). The chance is linear in XP, so per hour it is XP per hour ÷ 10M, whatever the action size.
@@ -29,9 +30,10 @@
 //    as the Fortress gets time at a state whose best run does. Entries no run reaches are named by fortressUnreached.
 //
 // Missing-only groups (each Fortress band): a hit gives one of the group's items you don't own, so
-// with Λ group hits so far the j-th missing item is owned with probability P(Poisson(Λ) ≥ j), and owned (≥ 0.5) once
-// Λ reaches the median of Gamma(j, 1) (poissonMedian; j = 1 gives ln 2, as for a single item). The items arrive in id
-// order: which one a hit gives is uniform among the missing ones, and the 0.5 model needs some order. A group is one
+// with Λ group hits so far the j-th missing item has arrived with probability P(Poisson(Λ) ≥ j), and is counted owned
+// once Λ reaches j, its expected arrival (Ruling AR; before it, the median of Gamma(j, 1), poissonMedian, kept for
+// simulate's opts.medianRule). The items arrive in id
+// order: which one a hit gives is uniform among the missing ones, and the model needs some order. A group is one
 // entry { key: 'group:<id>', group: true, keys: [missing own keys, in order], perHour: hits per hour } (simulate.js).
 // Every XP gain rolls (Ruling X, narrowing ruling K to lamps and quest rewards, which the simulator doesn't model):
 // training actions here; the Alms XP of donated gold here through opts.almsPerGold; XP lumps (Thank You Alms XP,

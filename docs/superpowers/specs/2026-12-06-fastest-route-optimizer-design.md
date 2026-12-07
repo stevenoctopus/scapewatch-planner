@@ -209,6 +209,8 @@ how slices are scheduled in the worker.
   percentile.
 - Chance items count as owned from their median arrival (50% chance), re-planned after every real drop. This
   avoids running thousands of random simulations.
+  (Superseded 7 Dec 2026 by Ruling AR: a chance item is priced by its expected time, the mean, and counts as owned
+  from its expected arrival. docs/mechanics.md, "Simulator: chance entries by expected time".)
 - Missing numbers stop the plan from pricing that part of the log and add a "measure this" step. Nothing falls back
   to a default.
 - The route solver keeps its search but scores options by hours to the finish. Distance mode is removed. The

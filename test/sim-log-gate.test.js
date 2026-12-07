@@ -304,3 +304,40 @@ test('joint split: a goal and a pet share the time at the LP optimum, earlier th
   assert.equal(autoStarts(r).length, 0);
   assert.ok(rel(ownAt(r, 'pet:fish'), hA + hB) < 1e-9);
 });
+
+test('the expected finish of that plan held fixed: E[max(goal, the pet\'s arrival)] in time on its XP path (hand value)', () => {
+  // The same run: Brew to X(5) + 11.065M XP, its pet rolled by every XP of it at 1 / 10M. Held fixed, the pet has
+  // arrived by t with probability 1 − e^{−x(t)/10M}, x(t) the Brew XP gained, and the goal (G) is certain at tDet.
+  // E = tDet + ∫_tDet^T e^{−x(t)/10M} dt + e^{−x(T)/10M} × 10M / (x(T) / T): past T the plan goes on at its average
+  // XP rate. x(t) is linear between the run's events (levels, the pet's event, the end), where a stretch from x0 to
+  // x1 XP in Δt hours gives 10M (e^{−x0/10M} − e^{−x1/10M}) Δt / (x1 − x0).
+  const p = player({ brew: { xp: X(5) } }, ['pet:brew']);
+  const G = 5e6, need = G + PET * Math.exp(-G / PET);
+  const r = simulate(m, p, empty, { ...ctx0, goals: { brew: X(5) + G }, log: true });
+  const T = r.partialFinishHours;
+  // the XP path's corners: the levels (at their XP), the pet's event (10M) and the end
+  const pts = [[0, 0]];
+  for (const e of r.timeline) {
+    if (e.kind === 'level' && e.detail.skill === 'brew') pts.push([e.t, X(e.detail.level) - X(5)]);
+    else if (e.kind === 'own' && e.detail.key === 'pet:brew') pts.push([e.t, PET]);
+  }
+  pts.push([T, need]);
+  pts.sort((a, b) => a[0] - b[0]);
+  let tDet = null, want = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [t0, x0] = pts[i - 1], [t1, x1] = pts[i];
+    if (!(x1 > x0)) continue;
+    const per = (t1 - t0) / (x1 - x0), from = Math.max(x0, G);
+    if (tDet === null && x1 >= G) tDet = t0 + (G - x0) * per;
+    if (x1 > from) want += PET * (Math.exp(-from / PET) - Math.exp(-x1 / PET)) * per;
+  }
+  want += tDet + Math.exp(-need / PET) * PET * T / need;
+  const e = r.expected;
+  assert.ok(rel(e.certainHours, tDet) < 1e-9, e.certainHours + ' vs ' + tDet);
+  assert.ok(rel(e.hours, want) < 1e-9, e.hours + ' vs ' + want);
+  assert.ok(e.lo <= want && want <= e.hi);
+  assert.ok(rel(e.pAllByEnd, 1 - Math.exp(-need / PET)) < 1e-9);
+  assert.equal(r.expectedPartialFinishHours, e.hours);
+  // Brew's pet can still be missing at the 500M cap, where Brew XP rolls nothing more: e^{−(500M − X(5)) / 10M}
+  assert.ok(rel(e.neverProbability, Math.exp(-(5e8 - X(5)) / PET)) < 1e-6, String(e.neverProbability));
+});

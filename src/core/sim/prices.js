@@ -69,7 +69,7 @@ export function priceReport(m, p, policy = {}, ctx = {}, keys = [], opts = {}) {
     if (pert.reason) { fail(pert.reason); continue; }
     out.deltas[key] = pert.delta;
     if (!measure) { fail('the base run has no finish and no partial finish'); continue; }
-    const T1 = simulate(m, pert.p || p, policy, pert.ctx || ctx)[measure];
+    const T1 = simulate(m, pert.p || p, policy, pert.ctx || ctx, { expected: false })[measure];
     if (T1 == null) { fail('the perturbed run has no ' + measure); continue; }
     out.prices[key] = (T0 - T1) / pert.delta;
   }

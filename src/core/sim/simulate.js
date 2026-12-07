@@ -7,9 +7,11 @@
 //  - a skill reaching its next level, a cape threshold (50M; trimmed 100M, or 400M for the five 120 skills), its goal
 //    or the 500M hard cap (past it the skill gains nothing: its XP rolls nothing and feeds no goal, but its lucky tasks
 //    still pay Luck XP; a goal above 500M is a blocking error);
-//  - an item's ownership reaching 0.5 (Λ = ln 2; for a key the Thank You claims roll, with their jumps: crossAt);
-//    for a missing-only group (a Fortress band: a hit gives an item you lack, drops.js) its next item's, at
-//    Λ_group = poissonMedian(j) for the j-th item it gives; an entry that is certain once its track has time
+//  - a chance entry's ownership event, at its expected arrival (Ruling AR, Task AR; "Chance entries" below): Λ = 1
+//    for an entry alone on its exposure (for a key the Thank You claims roll, with their jumps: crossAt); for the
+//    k-th likeliest of a family rolled in parallel, the family's k-th expected order statistic; for a missing-only
+//    group (a Fortress band: a hit gives an item you lack, drops.js) its next item's, at Λ_group = j hits for the
+//    j-th item it gives; an entry that is certain once its track has time
 //    (Fortress Banners and Ledgers the run reaches) is owned at once (dt = 0);
 //  - a daily reset (every 24 h) while a daily item is owned;
 //  - a Thank You claim (every 12 h, rules R.THANKS_REWARD_*) whose Alms XP takes Alms past one of the thresholds above;
@@ -38,16 +40,95 @@
 // Priced log entries gate the finish (ruling U): with the log required, every entry the drop model prices and the
 // account lacks (drops.pricedLogKeys: pets, shiny pets, lucky tools, monster and dungeon rares, Thief's Gauntlets, the
 // chest section and the first scroll of each tier, the Barter almanacs, task automaters and telescopes (Task 7g,
-// taskDrops.js: rolled per successful Barter action / per completed task), the Fortress entries when it is priced) must be owned (≥ 0.5) too. They are requirements of the time split next to the
+// taskDrops.js: rolled per successful Barter action / per completed task), the Fortress entries when it is priced) must be owned too. They are requirements of the time split next to the
 // skill goals (Ruling AA, Task 7e; logNeeds): an entry's chance intensity Λ grows linearly with each track's hours, so
-// "owned at P ≥ 0.5" is the linear row Σ_i h_i · rate_i ≥ ln 2 − Λ(now) of the same LP (allocate.js), and a missing-
-// only group (a Fortress band) is one row, Λ_group ≥ poissonMedian(j_max) − Λ_group(now) for its last missing item.
+// "its expected exposure is delivered" is the linear row Σ_i h_i · rate_i ≥ 1 − Λ(now) of the same LP (allocate.js): Λ
+// = p × exposure, and the expected exposure to one hit is 1/p. A missing-only group (a Fortress band) is one row,
+// Λ_group ≥ j_max − Λ_group(now) for its last missing item (every hit is a new item: j_max hits). A family rolled in
+// parallel is one row, its last arrival's, and an XP family next to its skill's XP goal is that skill's XP row.
+//
+// Chance entries are priced by their expected time (Ruling AR, Task AR; the owner chose the mean, not the median;
+// expect.js has the forms and their error bounds). Exposure is counted in each source's own units, and an entry with
+// chance p per unit arrives after an Exp(p) exposure.
+//  - Alone on its exposure (a stage of a staged family, a Thief's Gauntlet, a first scroll): E = 1/p, Λ = 1.
+//  - A missing-only group: its j-th item after j hits (j/p). Counted needs follow the same rule: N hits of one rate
+//    are expected after N/p (Ruling AH's poissonMedian(N) is superseded; gems, when they are modelled, are N hits).
+//  - A staged family: its stages are sequential, so their expectations add exactly; each stage is alone while open.
+//  - A family rolled in parallel on one exposure (drops.parallelFamilies: a monster's rares per loot roll, a dungeon's
+//    per run, a skill's pet, shiny pet and lucky tools per XP, a tier's telescope and its shiny per task, a chest
+//    tier's first chest and unlocks per chest): the whole set is expected at E_max = ∫₀^∞ (1 − Π (1 − e^{−p_i λ})) dλ
+//    and its k-th arrival at the k-th expected order statistic E[T_(k)]. The family is ONE row, Λ_last ≥ p_last ×
+//    E_max. Its ownership events: the k-th likeliest member (ties by key) is owned at exposure E[T_(k)] (thr: its own
+//    Λ = p_k × E[T_(k)]). Which member arrives k-th is random; the model has to name one, and names the likeliest. The
+//    event times are exact expectations of the order statistics; the naming is a convention, and only what an event
+//    does depends on it (below).
+//  - An XP family next to its skill's XP goal G: one requirement, E[max(G, last arrival)] = G + ∫_G^∞ (1 − Π (1 −
+//    e^{−p_i x})) dx XP, which replaces the goal (goals[s]; trueGoals keeps the goal as asked; the goal's timeline
+//    entry says withEntries). Not folded: 'xp:any' (its exposure is the XP of every skill, no one row), a skill with
+//    no goal or at the cap, and a value past the 500M cap (the family keeps its own row).
+// What an ownership event does, at that expected time: the entry counts in the log (the collector share logCount /
+// logTotal moves every rate that reads it, and 10 × Luck level Luck XP lands); an unlock's effect is on (a pet, a
+// tool, a telescope: the rates read st.own); a staged family's next stage opens (dropRates rolls the lowest stage not
+// owned); the row leaves the split's requirements; a farm on it ends; the backstop looks at what is left. So the
+// collector share at time t is the number of entries whose expected arrival is ≤ t over the total. That is the
+// expected count only where the plan's exposure is on schedule; the true count is random, and the rates are not
+// linear in it. This is the model's one approximation about ownership, it is not bounded here, and "Two finishes"
+// below says what the reported numbers are bounds of.
+//
+// Two finishes (Task AR part 3). finishHours / partialFinishHours, as before, is the time every requirement row is
+// met: every XP goal reached and every chance requirement given its expected exposure. It is the OBJECTIVE (the split
+// minimises it, the search compares plans by it), for these reasons.
+//  (a) With rates that do not change, it is a lower bound on the expected finish of every policy, adaptive ones
+//      included. Proof: let H_j be the hours a policy spends on track j until it is done (random) and X_f the exposure
+//      requirement f turns out to need (random, E[X_f] = E_f above). Done means Σ_j r_fj H_j ≥ X_f for every f. Take
+//      expectations: h = E[H] satisfies Σ_j r_fj h_j ≥ E_f, the LP's rows, so E[finish] = Σ_j h_j ≥ the LP's optimum.
+//  (b) It is attained, not only a bound, when no two random requirements share hours: the policy "work on each
+//      requirement until it lands" spends X_f / r_f on each, E_f / r_f expected, the LP's value. An XP family that
+//      shares its skill's hours with the XP goal is exact too: its row is E[max(goal, arrival)].
+//  (c) What is left between it and the true optimum is requirements that share hours with each other (one track
+//      rolling two families: the LP counts the hours once for both, as if both needed their means in the same run).
+//  With rates that change along the run (levels, unlocks, the collector share) the proof holds stretch by stretch
+//  only for the plan's own order of work: a better order could finish sooner, so the number is this plan's row time,
+//  not a proven lower bound on the best plan. Finding the order is the search's job.
+// expectedFinishHours / expectedPartialFinishHours and `expected` is the other side: the exact expected time the last
+// entry arrives if the plan is held fixed, the same hours on the same tracks whatever lands when,
+//   E[max_i τ_i] = ∫₀^∞ (1 − Π_i F_i(t)) dt, F_i(t) = P(entry i has arrived by t) on the plan's exposure paths
+// (expect.js ArrivalPaths; independent across entries given the paths). The paths are the simulation's own: the XP of
+// each skill (an XP-rolled entry's Λ is XP gained ÷ its divisor for as long as the plan gains XP, owned in the plan
+// or not); every other entry's Λ as the plan rolls it, up to its ownership event (a family by its exposure, a staged
+// family as the chain of its stages, a group as hits). The XP goals as asked and the entries certain at once are the
+// plan's certain requirements: nothing counts before the last of them (certainHours). Past the plan's end the plan
+// has no hours, so each source goes on at its average rate over the plan (the plan run again, time-shared), without
+// the lumps that would not come again (log-entry Luck XP, the gold held at the start). What it is a bound of:
+//  - It is an UPPER bound on the best policy's expected finish when the fixed plan is something a player could do
+//    and gets these paths: a real policy stops working on an entry once it lands and moves its hours, and this plan
+//    never does. Three things in the paths are not proven to be attainable, so the bound is proven only without them:
+//    (1) the rates along the plan have the ownership events at their expected times (above), where a real run has
+//    them at random times; (2) the tail repeats the rates of stretches that drew on bank stock, which is gone by then;
+//    (3) the 500M cap: XP past it rolls nothing, so an XP-rolled entry can stay missing for good, and then no policy
+//    finishes. `expected.neverProbability` is that chance, exact from the rule and independent of the plan; with it
+//    above 0 the true expected finish of every policy is infinite, and every finite number here is conditional on the
+//    cap not biting (the tail does not apply the cap).
+//  - Rolls the plan makes after an entry's ownership event are counted for XP-rolled entries (exactly, from the XP
+//    path) and not for the others (kills made for XP after a monster's set is done, tasks after a telescope; a chest
+//    extender's or reducer's later stage before the plan opens it): fewer rolls, a later arrival, so the number stays
+//    on the upper side. The lumps of a stretch count at its end (a Thank You claim inside it a little late): also
+//    the upper side.
+//  - It is far above the row time when many entries are open (the last of n waits grows like ln n times one wait),
+//    and most of it is the tail. It prices a policy nobody plays, so it is reported, not optimised.
+// `expected` = { rowHours (the plan's end: the row time), hours (the Gauss-Legendre value), lo, hi (a proven bracket
+// of the integral, round-off aside: lower and upper sums of an integrand that only falls, plus an exact bound on the
+// tail cut off), err (the difference of the n- and 2n-point rules: an estimate, not a bound), body, tail, pAllByEnd
+// (P(every entry has arrived by the plan's end)), certainHours, entries (gated entries counted), left (gated entries
+// the plan did not own: not counted), goalsOpen (XP goals not met: not counted), neverProbability }. It is null
+// under opts.medianRule and with opts.expected false (prices.js's perturbed runs: they read the finish only). With no
+// chance entry gated both finishes are the same number.
 // The split's candidates are the known tracks (a skilling skill's every tier it can do, 'skill:<s>:t<tier>', Ruling AC,
 // Task 7g2: a lower tier serves its tier-matched entries and, with faster actions, the per-task ones; tiers strictly
 // dominated in every row of the LP are left out, undominated) plus the fight track of every monster that drops a gated
 // rare still missing ('fight:<taskId>', rates.fightTracks, Ruling Z: the most kills per hour over its loadouts and toggles), so
 // the goals and the log are served jointly from t = 0, and the finish is the split's last requirement met (each an
-// event: a goal or a 0.5 crossing). Lumps are not anticipated: the split sees the Λ the Thank You claims, log-entry
+// event: a goal or an ownership event). Lumps are not anticipated: the split sees the Λ the Thank You claims, log-entry
 // Luck XP and lucky stamps have rolled so far, as it sees their XP (the Alms need is goal − XP now, the claims lower
 // it at the next solve). Warm starts: the requirement keys are the entries some candidate track drops; when one
 // crosses it leaves the keys and that solve starts cold (dropping a row whose need is ≤ 0 changes neither the
@@ -155,8 +236,8 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
-import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry, parallelFamilies } from './drops.js';
-import { expectedOrderStats, expectedMaxWithGoal } from './expect.js';
+import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
+import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 
@@ -204,7 +285,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const st = initState(p, m);
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
   st.stock = materialStock(p, ctx);
-  // counts every change of the owned set (a key's ownership reaching 0.5: settle); rates.js keeps its key pieces by it
+  // counts every change of the owned set (a key's ownership event: settle); rates.js keeps its key pieces by it
   st.ownRev = 0;
   const tbl = (st.xpTable && st.xpTable.xpForLevel) || {};
   const goals = {};
@@ -231,7 +312,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   fortressCalNotes(m, ctx).forEach(info);
   const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced) : [];
   excluded.forEach(block);
-  // the priced log entries the account lacks: each must be owned (≥ 0.5) before the run is done (ruling U)
+  // the priced log entries the account lacks: each must be owned before the run is done (ruling U)
   const gate = logRequired ? pricedLogKeys(m, st, fortressPriced) : [];
   let unreached = []; // the gated entries no known track dropped when everything else was done
   // gold is donated as it is earned (Alms XP = gold × (1 + Alms XP bonus)) when Alms is a goal, or when the log is
@@ -264,7 +345,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const miss = f.members.filter(e => !(e.keys || [e.key]).some(k => st.own[k] >= 0.5));
       if (miss.length < 2 && !(miss.length && f.id.startsWith('xp:'))) continue;
       miss.sort((a, b) => b.p - a.p || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-      const ps = miss.map(e => e.p), fam = { id: f.id, keys: miss.map(e => e.key), last: miss[miss.length - 1].key, fold: false };
+      const ps = miss.map(e => e.p), fam = { id: f.id, keys: miss.map(e => e.key), ps, last: miss[miss.length - 1].key, fold: false };
       if (miss.length > 1) {
         const os = expectedOrderStats(ps);
         if (!(os.err <= 1e-9 * os.e[0])) info('bound: the expected arrivals of ' + f.id + ' are known to ' + (os.err / os.e[0]).toExponential(1) + ' relative only');
@@ -288,6 +369,46 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const groups = {};
   const groupOf = d => groups[d.key] || (groups[d.key] = { lam: 0, n: 0, keys: d.keys });
   const nextOf = g => g.keys.find(k => !got.has(k)); // the item the next crossing gives (its own is raised on the way)
+
+  // --- The expected finish of the plan held fixed (Task AR, Ruling AR; the header's "Two finishes"; expect.js) ---
+  // rec records the exposure paths the plan gives the gated entries: the XP gained in each skill and in all of them
+  // ('xp:<s>', 'xp:any': every XP-rolled entry's Λ is that ÷ its divisor, whether the plan counts it owned or not),
+  // and the Λ of every other entry as the plan rolls it, up to its ownership event (a family rolled in parallel by
+  // its last member's, which is rolled for as long as the family is). recSib: a stage of a staged family rolls its
+  // sibling stages too (a task automater's stages share the tasks completed: stage b's Λ is stage a's × oneIn_a /
+  // oneIn_b; a chest extender's or reducer's earlier stage is reached by every chest that reaches a later one, at the
+  // same chance). certain: when each XP goal as asked was met, and tCertain: when the last entry certain at once was
+  // owned.
+  const rec = !median && gate.length && opts.expected !== false ? new ArrivalPaths() : null;
+  const recX = {}, recStart = {}, recSkip = new Set(), recSib = new Map(), recChains = [], recGroups = new Map(), recLumps = [], certain = {}, recInstant = new Set();
+  let recAny = -1, tCertain = 0;
+  if (rec) {
+    for (const s of skills) { recX[s] = rec.source('xp:' + s); recStart[s] = st.skills[s].xp; if (trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = 0; }
+    recAny = rec.source('xp:any');
+    const x = xpChanceKeys(m, skills);
+    for (const s in x.bySkill) for (const e of x.bySkill[s]) recSkip.add(e.key);
+    for (const e of x.any) recSkip.add(e.key);
+    for (const [k, f] of famOf) if (!f.id.startsWith('xp:') && f.last !== k) recSkip.add(k);
+    const chainOf = (stages, factor) => {
+      const miss = stages.filter(e => e && !ownedEntry(st, e));
+      if (miss.length < 2) return;
+      const keys = miss.map(e => e.keys[0]);
+      recChains.push({ id: rec.chain(keys), keys });
+      miss.forEach((a, i) => recSib.set(a.keys[0], miss.map((b, j) => (j !== i && factor(a, b, i, j) > 0 ? [rec.source(b.keys[0]), factor(a, b, i, j)] : null)).filter(Boolean)));
+    };
+    for (const r of taskLogOf(m).relics) chainOf(r.stages, (a, b) => a.oneIn / b.oneIn);
+    const L = chestLogOf(m);
+    for (const f in L.families) chainOf(L.families[f], (a, b, i, j) => (j < i ? 1 : 0));
+    // an entry the account already has a chance of holding (own under 0.5): that Λ, which does not come again
+    for (const k of gate) if (lam[k] > 0 && !recSkip.has(k)) rec.add(rec.source(k), lam[k], true);
+  }
+  // the lumps since the last stretch, as a jump at the time they are flushed (a claim's inside a stretch at its end:
+  // later than it landed, never sooner)
+  const recFlush = () => {
+    for (let i = 0; i < recLumps.length; i += 3) { rec.add(recX[recLumps[i]], recLumps[i + 1], recLumps[i + 2]); rec.add(recAny, recLumps[i + 1], recLumps[i + 2]); }
+    recLumps.length = 0;
+    rec.close(st.t, st.t);
+  };
 
   // capes and max capes already held (from the account, or XP already past the threshold)
   const capes = {};
@@ -335,18 +456,20 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the lumps of an advance are rolled after its track drops (simulate's advance), so the drops don't see them as owned
   let pendRoll = null;
   // an XP lump: XP up to the cap, rolled. Returns the XP gained.
-  function gainLump(s, x) {
+  // (once: a lump that would not come again were the plan run again: expect.js ArrivalPaths, the expected finish)
+  function gainLump(s, x, once = false) {
     if (!(x > 0) || !st.skills[s]) return 0;
     const g = Math.min(x, XP_CAP - st.skills[s].xp);
     if (!(g > 0)) return 0;
     st.skills[s].xp += g;
+    if (rec) { recLumps.push(s, g, once); if (certain[s] === undefined && trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = st.t; }
     if (pendRoll) pendRoll[s] = (pendRoll[s] || 0) + g; else roll(s, g);
     return g;
   }
   function logEntry(kind, key) {
     if (st.logTotal > 0 && st.logCount >= st.logTotal) return;
     st.logCount++;
-    const luckXp = hasLuck ? gainLump('luck', collectionLuckXp(st.skills.luck.level)) : 0;
+    const luckXp = hasLuck ? gainLump('luck', collectionLuckXp(st.skills.luck.level), true) : 0;
     push(kind, { key, logCount: st.logCount, luckXp });
     dirty = hard = true;
   }
@@ -528,8 +651,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // The split's log requirements (Ruling AA) for the entries `left` over the tracks `act`: { need: { key: Λ still
   // needed }, rates: { trackId: { key: Λ per hour on it full time } }, covered: Set of the entries they serve }, or
   // null when no candidate track drops any. Each track's rates are dropRates with all its time on it (linear in its
-  // share, as the split's own dropRates call is). A single item needs ln 2 − Λ (owned at P ≥ 0.5); a missing-only group
-  // (a Fortress band) is one requirement, its Λ_group reaching poissonMedian(j_max) for its last missing item (j_max =
+  // share, as the split's own dropRates call is). A single item needs thrOf − Λ (1: its expected arrival; a family's
+  // last member p × E_max, the family's one row); a missing-only group (a Fortress band) is one requirement, its
+  // Λ_group reaching j_max hits for its last missing item (j_max =
   // the items it has given + the ones still missing), less Λ_group now: the same bookkeeping as its crossings
   // (settle), so the split's finish is the last crossing. Entries certain at once (Banners, Ledgers: instant) aren't
   // linear in hours; they come the moment their track gets time, or from the backstop at no time.
@@ -660,8 +784,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // The split's chest columns (allocate.js `aux` cols; the rows come from the queue, queueSolve): one per scroll tier
   // made, each giving chestCompletionXP(t) Discover XP (while Discover is a goal under the cap) and its loot's Λ for the
-  // gated entries still missing among `left` (scrolls.chestYield: singles need ln 2 − Λ, a D-tool group
-  // poissonMedian(j_max) − Λ_group, the same bookkeeping as the crossings), added to `lr` (logNeeds' result, or a new
+  // gated entries still missing among `left` (scrolls.chestYield: singles need thrOf − Λ, a D-tool group
+  // j_max − Λ_group, the same bookkeeping as the crossings), added to `lr` (logNeeds' result, or a new
   // one). Every tier made gets a column, served or not: its chests take steps whether they serve anything or not.
   // aux is null when the chests would serve nothing (no Discover goal, no entry): the LP then ignores them (they
   // change no requirement), and the accrual still counts the queue's chests (plan).
@@ -1288,9 +1412,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const farmEntry = extra => push('detour', { id: farm.id, kind: 'farm', target: farm.target, ...extra, ...(farm.auto ? { auto: true } : {}), ...(farm.wait ? { wait: true } : {}) });
   // The backstop auto-farm's next entry among `left` (the gated entries still missing, none of them served by the split:
   // in practice entries certain at once and the claims-only ones), or null when no known track drops any:
-  // the fewest expected hours to its 0.5 crossing at the current rates, on its best track (the most drops of it per
-  // hour; ties: the first id in sorted order, as farmTrack). A single item needs Λ = ln 2; the j-th missing item of a
-  // missing-only group (counting from the group's next) needs the group's Λ to reach poissonMedian(n + j); an entry
+  // the fewest expected hours to its ownership event at the current rates, on its best track (the most drops of it per
+  // hour; ties: the first id in sorted order, as farmTrack). A single item needs Λ = thrOf; the j-th missing item of a
+  // missing-only group (counting from the group's next) needs the group's Λ to reach n + j hits; an entry
   // certain once its track has time (instant) needs none. Ties between entries: the first key in sorted order.
   // A monster rare is offered on its own fight track too (Ruling Z). Returns { key, id, hours, wait, tracks } (tracks: the
   // regular tracks at this state, for plan to reuse; wait: a claims-only key, waited for on its track) or null.
@@ -1433,7 +1557,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // --- start: donate the gold you hold when Alms is a goal ---
   if (donating && st.gold > 0) {
     const b = m.skilling.xpBonus(toPlayer(st, p), 'alms');
-    push('donate', { gold: st.gold, xp: gainLump('alms', st.gold * (1 + b)) });
+    push('donate', { gold: st.gold, xp: gainLump('alms', st.gold * (1 + b), true) });
     st.gold = 0;
   }
   {
@@ -1542,8 +1666,17 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     dt = t1 - st.t;
     // with no daily item owned a reset does nothing, so it is not a timeline entry
     if (!dailyEvent && nextDay <= t1 + EPS) nextDay += 24 * Math.floor((t1 + EPS - nextDay) / 24 + 1);
+    if (rec) recFlush();
+    const t0 = st.t;
     st.t = t1;
-    for (const s of skills) if (xpRate[s] > 0) st.skills[s].xp = Math.min(XP_CAP, st.skills[s].xp + xpRate[s] * dt);
+    for (const s of skills) if (xpRate[s] > 0) {
+      const x0 = st.skills[s].xp, x1 = Math.min(XP_CAP, x0 + xpRate[s] * dt);
+      st.skills[s].xp = x1;
+      if (rec) {
+        rec.add(recX[s], x1 - x0); rec.add(recAny, x1 - x0);
+        if (certain[s] === undefined && trueGoals[s] != null && x1 >= trueGoals[s] * (1 - 1e-12)) certain[s] = Math.min(t1, t0 + Math.max(0, trueGoals[s] - x0) / xpRate[s]);
+      }
+    }
     // the claims due by t1 (their Alms XP is in the hit when they cross a threshold); their rolls wait for the drops
     pendRoll = {};
     if (thanksAt(thanksIdx) <= t1 + EPS) claimThanks(t1, bNow);
@@ -1564,11 +1697,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const d of drops) {
       if (d.instant) {
         // certain once the track has time (dt is 0 while one is pending): owned now
-        if (!(st.own[d.key] >= 0.5)) lam[d.key] = Math.max(lam[d.key] || 0, thrOf(d.key));
+        if (!(st.own[d.key] >= 0.5)) { lam[d.key] = Math.max(lam[d.key] || 0, thrOf(d.key)); if (rec) { recInstant.add(d.key); tCertain = Math.max(tCertain, t1); } }
         continue;
       }
       if (d.group) {
         const g = groupOf(d);
+        if (rec) {
+          let q = recGroups.get(d.key);
+          if (!q) recGroups.set(d.key, q = { src: rec.source(d.key), keys: d.keys.slice() });
+          rec.add(q.src, d.perHour * dt);
+        }
         g.lam += d.perHour * dt;
         if (hit.key === d.key) g.lam = Math.max(g.lam, hitsFor(g.n + 1));
         continue;
@@ -1576,8 +1714,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (st.own[d.key] >= 0.5) continue;
       lam[d.key] = (lam[d.key] || 0) + d.perHour * dt;
       if (hit.key === d.key && !hit.rolled) lam[d.key] = Math.max(lam[d.key], thrOf(d.key));
+      if (rec && !recSkip.has(d.key)) {
+        rec.add(rec.source(d.key), d.perHour * dt);
+        const sib = recSib.get(d.key);
+        if (sib) for (const [i, f] of sib) rec.add(i, d.perHour * dt * f);
+      }
     }
-    // the claims' rolls; a crossing the claims take part in lands on ln 2 once they are in
+    if (rec) rec.close(t0, t1);
+    // the claims' rolls; a crossing the claims take part in lands on its threshold once they are in
     const rolls = pendRoll;
     pendRoll = null;
     for (const s in rolls) roll(s, rolls[s]);
@@ -1617,5 +1761,48 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // everything priced is done, and only unpriced log sections stand in the way
   const partialFinishHours = reached !== null && blocking.every(b => excluded.includes(b)) ? reached : null;
   if (partialFinishHours !== null) push('finish', finishHours === null ? { partial: true } : {});
-  return { finishHours, partialFinishHours, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort() };
+  // The expected finish of the plan held fixed (the header's "Two finishes"): of the gated entries the plan owned by
+  // its end, with the XP goals as asked and the entries certain at once as its certain requirements.
+  let expected = null;
+  if (rec) {
+    recFlush();
+    const sets = [], singles = [], groupKey = new Map(), chainKey = new Set();
+    for (const [gk, q] of recGroups) for (const k of q.keys) groupKey.set(k, gk);
+    for (const c of recChains) for (const k of c.keys) chainKey.add(k);
+    const xdiv = new Map();
+    for (const s in xpKeys.bySkill) for (const e of xpKeys.bySkill[s]) xdiv.set(e.key, [recX[s], e.div]);
+    for (const e of xpKeys.any) xdiv.set(e.key, [recAny, e.div]);
+    let entries = 0, left = 0;
+    const hits = new Map();
+    for (const k of gate) {
+      if (!got.has(k)) { left++; continue; }
+      entries++;
+      if (recInstant.has(k) || chainKey.has(k)) continue;
+      const x = xdiv.get(k), f = famOf.get(k), gk = groupKey.get(k);
+      if (x) sets.push([x[0], [1 / x[1]]]);
+      else if (gk) hits.set(gk, (hits.get(gk) || 0) + 1);
+      else if (f) sets.push([rec.source(f.last), [f.ps[f.keys.indexOf(k)] / f.ps[f.ps.length - 1]]]);
+      else singles.push(rec.source(k));
+    }
+    // a staged family counts when the plan owned its last stage (its stages land in order)
+    const chains = recChains.filter(c => got.has(c.keys[c.keys.length - 1])).map(c => c.id);
+    const T = st.t;
+    let tDet = Math.min(T, tCertain);
+    for (const s in trueGoals) if (certain[s] !== undefined) tDet = Math.max(tDet, Math.min(T, certain[s]));
+    const e = rec.expected({ sets, singles, groups: [...hits].map(([gk, n]) => [recGroups.get(gk).src, n]), chains, T, tDet });
+    // the chance that some XP-rolled entry has still not dropped when its skill is at the 500M cap, where its XP
+    // rolls nothing more (all skills at it, for the all-skills entries): whatever the plan, that entry is never had
+    let logAll = 0;
+    const room = s => Math.max(0, XP_CAP - recStart[s]);
+    const roomAny = skills.reduce((a, s) => a + room(s), 0);
+    for (const k of gate) {
+      const x = xdiv.get(k);
+      if (x) logAll += Math.log1p(-Math.exp(-(x[0] === recAny ? roomAny : room(rec.keyOf(x[0]).slice(3))) / x[1]));
+    }
+    const goalsOpen = Object.keys(trueGoals).filter(s => certain[s] === undefined).length;
+    expected = { rowHours: T, hours: e.hours, lo: e.lo, hi: e.hi, err: e.err, body: e.body, tail: e.tail, pAllByEnd: e.pAllByEnd, certainHours: tDet, entries, left, goalsOpen, neverProbability: Math.max(0, -Math.expm1(logAll)) };
+  } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0, neverProbability: 0 };
+  const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
+  const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
+  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort() };
 }
