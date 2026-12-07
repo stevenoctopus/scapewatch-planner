@@ -153,6 +153,12 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
   // with Trader's Charm a panel can flip one row: no fewer panels finish
   const ch = run({ ...p(big), unlocks: { barterCharms: { traders_charm: 1 } } }, ctx()).r.barterPanels;
   assert.ok(ch.xp >= bp.xp, JSON.stringify([bp, ch]));
+  // the split sees the panels: a Barter track's hour carries its panels' XP (credits / 10 × XP per panel)
+  let seen = null;
+  simulate(m, p(big), { detours: [], levers: [] }, ctx(), { noGear: true, expected: false, maxSteps: 6, onSplit: (t, sh, ch, x) => { seen = x.tracks; } }); // (the first split has no prices yet)
+  const base = trackRates(initState(p(big), m), toPlayer(initState(p(big), m), p(big)), m, ctx())['skill:barter:t0'], withP = seen['skill:barter:t0'];
+  near(withP.panels, withP.src.tasksPerHour * 2 / 10);
+  assert.ok(withP.xp.barter > base.xp.barter);
   // below Barter 10 there are none
   const d = run(p(big), ctx({ goals: { barter: X(9) } }));
   assert.equal(d.r.barterPanels, undefined);

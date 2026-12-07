@@ -875,22 +875,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     return gearWant;
   }
-  function panelValue(shares, tracks) {
+  // Panels a track's hour rolls (its reroll credits / 10): Barter tasks 2 each (+1 on a Potion of Discovery), slay
+  // tasks +1 each with Barter's Penny.
+  function panelsOf(t) {
+    if (!t || !t.known || !t.src) return 0;
+    const penny = (st.own[PENNY_KEY] || 0) >= 0.5, b = t.src.skill === 'barter' && t.src.tasksPerHour > 0 ? t.src.tasksPerHour : 0;
+    return panelsPerHour({ barterTasks: b, discoveryBarterTasks: t.src.discovery ? b : 0, slayTasks: t.src.slayTasksPerHour > 0 ? t.src.slayTasksPerHour : 0 }, penny);
+  }
+  // What one panel is worth now (panelOptimal at the state and the last split's prices), or null below Barter 10
+  let panelNow = null;
+  function panelPer() {
     const sk = st.skills.barter;
     if (!panelCat || !sk || !panelOpen(sk.level)) return null;
-    const penny = (st.own[PENNY_KEY] || 0) >= 0.5, charm = (st.own[CHARM_KEY] || 0) >= 0.5;
-    const tasks = { barterTasks: 0, skillTasks: 0, slayTasks: 0, discoveryBarterTasks: 0 };
-    for (const id in shares) {
-      const t = tracks[id];
-      if (!(shares[id] > 0) || !t || !t.known || !t.src) continue;
-      if (t.src.skill === 'barter' && t.src.tasksPerHour > 0) {
-        tasks.barterTasks += shares[id] * t.src.tasksPerHour;
-        if (t.src.discovery) tasks.discoveryBarterTasks += shares[id] * t.src.tasksPerHour;
-      }
-      if (t.src.slayTasksPerHour > 0) tasks.slayTasks += shares[id] * t.src.slayTasksPerHour;
-    }
-    const panels = panelsPerHour(tasks, penny);
-    if (!(panels > 0)) return null;
+    const charm = (st.own[CHARM_KEY] || 0) >= 0.5;
     const P = lastLp && lastLp.prices, fin = lastLp && lastLp.finish > 0 ? lastLp.finish : 0;
     const craftNeed = {};
     for (const c of crafts) if (!got.has(c.key) && c.ways.length) for (const pl in c.ways[0].pools) craftNeed[pl] = (craftNeed[pl] || 0) + c.ways[0].pools[pl];
@@ -910,18 +907,58 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const xpP = !capped.has('barter') && P && P.xp ? P.xp.barter || 0 : 0;
     const opt = { L: sk.level, notes, xpN: notes + talent, offers, info: items, gear, goldP, xpP, charm };
     let v = panelOptimal(opt);
-    // buys are paid from the gold held or earned: with none held and income short of them, the panel only sells
-    const goldHeld = goldPooled || barterGold ? (st.stock[GOLD_POOL] || 0) : st.gold || 0;
-    if (v.gold < 0 && !(goldHeld > 0) && goldRate + panels * v.gold < 0) v = panelOptimal({ ...opt, goldP: 1e9 });
+    // buys are paid from the gold held or earned: with no gold pool and none held, the panel only sells (the split
+    // can't pay a buy from donated gold it doesn't see)
+    const goldHeld = barterGold ? (st.stock[GOLD_POOL] || 0) : st.gold || 0;
+    let earns = false;
+    for (const id in tracks || {}) { const t = tracks[id]; if (t && t.known && t.gold > 0) { earns = true; break; } }
+    if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
     info(UNIFORM_NOTE); info(BARTER_NOTES.panelSplit); info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
     if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
     if (gear.size) info(GEAR_BUY_NOTE);
     const pools = {};
-    for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - panels * v.sold[id];
-    for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + panels * v.bought[id];
-    const gearRate = {};
-    for (const id in v.gear) if (v.gear[id] > 0) gearRate[id] = panels * v.gear[id];
-    return { panels, xp: panels * v.xp, gold: panels * v.gold, pools, pFinish: v.pFinish, gear: gearRate };
+    for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id];
+    for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
+    return { v, pools };
+  }
+  // The candidate tracks with their panels in them (the split counts what a Barter or slay task's credits buy): each
+  // track that pays credits gets, per hour, its panels × (panel XP to Barter, net gold, net pool units).
+  function withPanels(tr) {
+    panelNow = panelPer();
+    if (!panelNow) return tr;
+    const { v, pools } = panelNow, gb = barterGold;
+    let out = null;
+    for (const id in tr) {
+      const t = tr[id], k = panelsOf(t);
+      if (!(k > 0)) continue;
+      const xp = { ...t.xp }, src = { ...t.src };
+      if (v.xp > 0 && !capped.has('barter') && st.skills.barter) xp.barter = (xp.barter || 0) + k * v.xp;
+      let gold = t.gold || 0;
+      if (v.gold >= 0) gold += k * v.gold;
+      else if (gb) src.uses = { ...(src.uses || {}), [GOLD_POOL]: ((src.uses && src.uses[GOLD_POOL]) || 0) - k * v.gold };
+      else gold = Math.max(0, gold + k * v.gold);
+      for (const pl in pools) {
+        const q = k * pools[pl];
+        if (q > 0) src.makes = { ...(src.makes || {}), [pl]: ((src.makes && src.makes[pl]) || 0) + q };
+        else if (q < 0) src.uses = { ...(src.uses || {}), [pl]: ((src.uses && src.uses[pl]) || 0) - q };
+      }
+      const t2 = { ...t, xp, gold, src, panels: k };
+      if (t.rollXp) t2.rollXp = { ...t.rollXp, barter: (t.rollXp.barter || 0) + (xp.barter || 0) - (t.xp.barter || 0) };
+      (out || (out = { ...tr }))[id] = t2;
+    }
+    return out || tr;
+  }
+  // The panels the split runs per hour and what they pay (in its tracks already: withPanels), for the result, the
+  // gear the panels buy (worn when their Λ reaches ONE) and the pools they sell down.
+  function panelValue(shares, tracks) {
+    if (!panelNow) return null;
+    let panels = 0;
+    for (const id in shares) { const t = tracks[id]; if (shares[id] > 0 && t && t.panels > 0) panels += shares[id] * t.panels; }
+    if (!(panels > 0)) return null;
+    const { v } = panelNow, pools = {}, gear = {};
+    for (const pl in panelNow.pools) pools[pl] = panels * panelNow.pools[pl];
+    for (const id in v.gear) if (v.gear[id] > 0) gear[id] = panels * v.gear[id];
+    return { panels, xp: panels * v.xp, gold: panels * v.gold, pools, pFinish: v.pFinish, gear };
   }
   // material units per hour under the split, net (made − used) and used, by pool (Task 7i)
   let matRate = {}, matUse = {};
@@ -1770,7 +1807,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
-    active = withDiscovery(withWalkPotions(withFights(tracks, farm ? [...left, farm.target] : left)));
+    active = withPanels(withDiscovery(withWalkPotions(withFights(tracks, farm ? [...left, farm.target] : left))));
     const key = structKey(active), spec = chestSpec(active, st, true);
     if (quest) active = withQuestSeg(active);
     keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
@@ -1904,13 +1941,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // Barter panels (barter.js, odds by UNIFORM_NOTE): each Barter task pays 2 reroll credits, 10 roll a panel; each
     // panel sells spare bank items on its sell rows (panelSellValue) for gold and pays its XP when its charges run out
     panelRate = null;
-    const pv = panelValue(shares, active);
-    if (pv) {
-      panelRate = pv;
-      if (pv.xp > 0 && !capped.has('barter')) xpRate.barter = (xpRate.barter || 0) + pv.xp;
-      goldRate += pv.gold;
-      for (const pl in pv.pools) matRate[pl] = (matRate[pl] || 0) + pv.pools[pl];
-    }
+    panelRate = panelValue(shares, active); // (its XP, gold and units are in the tracks: withPanels)
     // the gold held (the pool Barter draws on): what the gold-paying tracks earn, less what is donated
     donGold = !donating ? 0 : donateRate === null ? goldRate : donateRate;
     goldPooled = barterGold && (matUse[GOLD_POOL] > 0 || (donating && donateRate !== null));
@@ -1935,7 +1966,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // donated gold is Alms XP, and rolls as any (Ruling X)
     // (the gold still rolls with Alms at the cap, Ruling AT; rollRate: the XP per hour the actions pay, by skill)
     rollRate = {};
-    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: donating && goldRate > 0 && donateRate === null ? 1 + almsBonus : 0, ...(donateRate > 0 ? { almsXp: donateRate * (1 + almsBonus) } : {}), chests: chestRate, xp: rollRate, ...(panelRate ? { extraXp: { barter: panelRate.xp, alms: donating && donateRate === null ? panelRate.gold * (1 + almsBonus) : 0 } } : {}) });
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: donating && goldRate > 0 && donateRate === null ? 1 + almsBonus : 0, ...(donateRate > 0 ? { almsXp: donateRate * (1 + almsBonus) } : {}), chests: chestRate, xp: rollRate });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);

@@ -492,7 +492,7 @@ export const NOTES = Object.freeze({
   luckyCredit: um('a lucky Barter task is taken to pay 2 barter reroll credits, as a normal one (the client does not say 2x rewards double them)'),
   charm: um("Trader's Charm (flip one row per panel) changes which trades a panel offers; it has no value while the panel's rows are unmeasured"),
   panelNotes: um('the talent barterPanelXp (raid talents) is taken as 0 for panel XP (Trader\'s Notes are counted)'),
-  panelSplit: um('the split does not count the reroll credits a Barter or slay task pays toward panels (panels are played on the split as it is, priced by its shadow prices)'),
+  panelSplit: um('a panel is priced at the state and prices of the last split (its worth moves the split only at the next replan)'),
   panelGearCombat: um('gear bought at a panel is used only as the piece a gear upgrade draws on, not worn for combat before it is crafted'),
   startCredits: um('barter reroll credits held at the start are not spent (they would pay a few panels of XP)'),
 });
