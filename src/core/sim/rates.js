@@ -72,6 +72,7 @@ import { firstOf, SKILL_YIELDS } from './firsts.js';
 import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
 import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
 import { potionDuration, potionEfficiency, almsOf } from './potions.js';
+import { stallGoldPerItem, NOTES as BARTER_NOTES } from './barter.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -213,6 +214,27 @@ export const potionPool = id => 'potion:' + id;
 /** The pool of a fight material (Jar of Sweat, a gem): 'item:<itemId>'. */
 export const itemPool = id => 'item:' + id;
 export const JAR_POOL = itemPool('jar_of_sweat');
+// Gold for Barter (barter.js): a real Barter action pays for the item it buys from the gold you hold. The pool is the
+// gold held (st.gold); simulate.js keeps it, and the gold earned by the tracks that pay gold feeds it while gold is
+// kept, not donated.
+export const GOLD_POOL = itemPool('gold');
+/**
+ * What a measured Barter stall puts in the material pools per item bought: { pool: share } (a raw of a gathering skill
+ * to its tier's raw pool, a product of a processing skill to its tier's product pool, by the item's own skill and
+ * tier in m.items; anything else is left out).
+ */
+export function stallPools(items, shares) {
+  const out = {};
+  for (const [id, q] of Object.entries(shares || {})) {
+    const it = items && items[id];
+    if (!it || typeof it.tier !== 'number') continue;
+    let pl = null;
+    if (it.type === 'raw' && GATHER_PAIRS[it.skill]) pl = rawPool(it.skill, it.tier);
+    else if (it.type === 'processed' && PROCESS_PAIRS[it.skill]) pl = madePool(it.skill, it.tier);
+    if (pl) out[pl] = (out[pl] || 0) + q;
+  }
+  return out;
+}
 export const JAR_RATE_NOTE = 'unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): jars come from the bank and from monster loot only';
 /** { itemId: pool } for the movement potions, Jars of Sweat and (Unf) movement potions (their Brew tier from ctx.ad). */
 export function movementPoolsOf(ctx) {
@@ -301,7 +323,14 @@ function skillBasesAt(m, k, share, skill, ctx, total = 0) {
     const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
     const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
     if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return alt ? null : { tier: t, track: unknown(skill + ': no task figures for ' + a.id) };
-    return { tier: t, a, qty, range, succ: n.success, n, l, lv: L, alt };
+    const b = { tier: t, a, qty, range, succ: n.success, n, l, lv: L, alt };
+    // Barter (barter.js): the measured item mix of the activity's stall prices its gold per item at this level
+    if (skill === 'barter') {
+      const mix = ctx.measured && ctx.measured.barterStalls && ctx.measured.barterStalls[a.id];
+      const g = mix ? stallGoldPerItem(mix, m.items, L) : null;
+      b.stall = g ? { mix, gold: g, pools: stallPools(m.items, Object.fromEntries(Object.entries(mix.mix).map(([id, r]) => [id, r.p]))) } : null;
+    }
+    return b;
   };
   for (const t of [...byTier.keys()].sort((x, y) => x - y)) {
     const best = byTier.get(t).a;
@@ -326,9 +355,15 @@ function skillTracksOf(skill, ctx, notes, bases, c, walk = null) {
   const out = {};
   for (const b of bases) {
     if (b.alt) { out[altTrackId(skill, b.tier, b.a.id)] = tierTrack(skill, ctx, notes, b, c, walk); continue; }
-    const t = out[skillTrackId(skill, b.tier)] = b.track || tierTrack(skill, ctx, notes, b, c, walk);
+    const t = b.track || tierTrack(skill, ctx, notes, b, c, walk);
+    // Barter with no measured stall: what its actions buy (and so the gold they spend) is the server's; the real-gold
+    // track is unknown and Barter runs on Scrap coins (barter.js)
+    out[skillTrackId(skill, b.tier)] = skill === 'barter' && !b.track && !b.stall ? unknown(BARTER_NOTES.stallMix(b.a.id)) : t;
     // the Scrap variant makes and uses nothing that takes a bag slot: its own walk (no bank trips)
-    if (!b.track && PROCESS_PAIRS[skill]) out[skillTrackId(skill, b.tier) + ':scrap'] = walk ? scrapTrack(tierTrack(skill, ctx, [], b, c, walk, true)) : scrapTrack(t);
+    if (!b.track && (PROCESS_PAIRS[skill] || skill === 'barter')) {
+      out[skillTrackId(skill, b.tier) + ':scrap'] = walk ? scrapTrack(tierTrack(skill, ctx, [], b, c, walk, true)) : scrapTrack(t);
+      if (skill === 'barter') notes.push(BARTER_NOTES.scrapAlmanac);
+    }
   }
   return out;
 }
@@ -368,8 +403,8 @@ function tierWalk(skill, b, walk, scrap, notes) {
 function scrapTrack(t) {
   const d = R.SCRAP_XP_DIVISOR, xp = {};
   for (const k in t.xp) xp[k] = k === t.src.skill ? t.xp[k] / d : t.xp[k]; // the walk's Vigor XP is not halved
-  const { uses, makes, inputDefault, ...src } = t.src;
-  void uses; void makes; void inputDefault;
+  const { uses, makes, inputDefault, stall, ...src } = t.src;
+  void uses; void makes; void inputDefault; void stall;
   const stamp = src.stamp ? scrapTrack(src.stamp) : null;
   return known(xp, t.luckXp / d, t.gold, { ...src, taskLuckXp: src.taskLuckXp == null ? null : src.taskLuckXp / d, ...(stamp ? { stamp } : {}), scrap: true });
 }
@@ -416,6 +451,16 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
     src.makes = { [madePool(skill, tier)]: successPerHour };
     src.inputDefault = !(okS && okF);
   } else if (GATHER_PAIRS[skill]) src.makes = { [rawPool(skill, tier)]: successPerHour * (1 + n.doubleOrSave) };
+  else if (skill === 'barter' && b.stall && !scrap) {
+    // a real Barter action buys one item per success, a lucky one two (2x rewards), each at barterCost(value, level):
+    // gold per hour = items per hour × the measured mix's gold per item; the items go to their material pools
+    src.uses = { [GOLD_POOL]: successPerHour * b.stall.gold.mean };
+    const mk = {};
+    for (const pl in b.stall.pools) mk[pl] = successPerHour * b.stall.pools[pl];
+    if (Object.keys(mk).length) src.makes = mk;
+    src.stall = { activityId: b.a.id, goldPerItem: b.stall.gold };
+    notes.push(BARTER_NOTES.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), BARTER_NOTES.luckyCost, BARTER_NOTES.stallLog);
+  }
   // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a
   // lucky action twice: "2x rewards"); Discover completes a step at scrollStepChance(Discover level) per successful
   // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
@@ -701,6 +746,7 @@ function ctxPart(ctx) {
       luck: String((ctx.levers && ctx.levers.luck) || 0),
       gold: JSON.stringify(g || null, exact),
       input: iu ? JSON.stringify(Object.keys(iu).sort().map(k => [k, iu[k]]), exact) : '',
+      barter: JSON.stringify((ctx.measured && ctx.measured.barterStalls) || null, exact),
       walk: ctx.noWalk ? 'x' : '',
       // the node levers of each skill (walking.js node odds), sorted
       nodes: ctx.nodeLevers ? Object.fromEntries(Object.keys(ctx.nodeLevers).map(s => [s, JSON.stringify(Object.entries(ctx.nodeLevers[s] || {}).filter(([, v]) => v).sort(), exact)])) : {},
@@ -1090,7 +1136,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       const kitKey = 'kit:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + kitCommon;
       // the walk (walkEnv) reads the move speed (Vigor, in kitCommon; the move bonus: owned unlocks in `shared`, the
       // collector share xpShare, talents of the base player), the satchels (in `shared`) and the skill's node levers
-      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + '|' + kitKey + '|' + xpShare + '|' + cp.walk + (cp.nodes[s] || '') + (ctx.queueAll ? '|Q' : '') + '|' + sizeKey(s), () => {
+      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + (s === 'barter' ? cp.barter : '') + '|' + kitKey + '|' + xpShare + '|' + cp.walk + (cp.nodes[s] || '') + (ctx.queueAll ? '|Q' : '') + '|' + sizeKey(s), () => {
         const n = [];
         if (!(ctx.ad && ctx.ad[s])) return { tracks: skillTracksOf(s, ctx, n, { track: unknown(s + ': no activity data') }, 0), notes: n };
         const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv);

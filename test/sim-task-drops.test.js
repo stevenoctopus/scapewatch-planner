@@ -18,7 +18,10 @@ const X = l => xpTable.xpForLevel[l];
 const TL = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
 const acts = (name, type) => ({ type, activities: TL.map((level, tier) => ({ id: name + tier, tier, level, successXP: Math.round(10 * Math.pow(2, tier / 2)) })) });
 const ad = { fish: acts('fish', 'gathering'), barter: acts('barter', 'processing'), discover: acts('discover', 'gathering') };
-const ctx0 = { ad, levers: {}, measured: {} };
+// Barter tracks need a measured stall to run on gold (core/sim/barter.js): one item of value 10 for every activity
+const STALL_ITEM = { stall_good: { value: 10, type: 'currency' } };
+const barterStalls = Object.fromEntries(TL.map((l, t) => ['barter' + t, { n: 100, items: 100, gold: 0, mix: { stall_good: { k: 100, p: 1, ci: [0.96, 1] } } }]));
+const ctx0 = { ad, levers: {}, measured: { barterStalls } };
 const o = { normal: 1, shiny: 1 };
 const empty = { detours: [], levers: [] };
 // Fish and Barter (and Discover) at the given levels, every pet owned, collector share 0 (collectionsTotal 0): no rate
@@ -34,7 +37,7 @@ function allItems() {
   for (const s of ['farm', 'brew']) for (const l of ALMANAC_LINES) items[almanacItemId(s, l.tier)] = almanacItem(s);
   return items;
 }
-const model = (items, extraAd = {}) => createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: { ...ad, ...extraAd } });
+const model = (items, extraAd = {}) => createModel({ nodes: [], paths: [], encounters: [], items: { ...STALL_ITEM, ...items }, xpTable, activitiesData: { ...ad, ...extraAd } });
 
 test('client formulas: almanac odds per line and tier, relic variants, telescopes', () => {
   assert.deepEqual(ALMANAC_LINES.map(l => [almanacOneIn(l, 0), almanacOneIn(l, 10)]), [[4000, 1000], [20000, 5000]]);

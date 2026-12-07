@@ -298,7 +298,7 @@
 // blocks too).
 
 import { initState, toPlayer, totalLevel } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
@@ -311,6 +311,8 @@ import { questStateOf, questMissing, questSegments, questRewards, questKey, unlo
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { walkPotionTrack, walkPotionId } from './walking.js';
 import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
+import { NOTES as BARTER_NOTES } from './barter.js';
+const GOLD_DONATED_NOTE = BARTER_NOTES.goldDonated;
 import { STYLE_MAP } from '../combat.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
@@ -1582,10 +1584,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!t.known || !t.src || !t.src.makes) continue;
       for (const pl in t.src.makes) if (pools[pl]) pools[pl][id] = (pools[pl][id] || 0) + t.src.makes[pl];
     }
+    // gold (Barter, barter.js): kept gold is the pool, and the tracks that pay gold make it; donated gold is Alms XP
+    // and never reaches it (with Alms a goal every coin is donated, so Barter runs on Scrap coins: GOLD_DONATED_NOTE)
+    if (pools[GOLD_POOL]) {
+      if (donating) info(GOLD_DONATED_NOTE);
+      else for (const id in act) { const t = act[id]; if (t.known && t.gold > 0) pools[GOLD_POOL][id] = (pools[GOLD_POOL][id] || 0) + t.gold; }
+    }
     const stock = {};
     for (const pl in pools) stock[pl] = st.stock[pl] > 0 ? st.stock[pl] : 0;
     return { pools, stock };
   }
+  // the gold pool mirrors the gold kept (none while donating)
+  const barterGold = !!(ctx.measured && ctx.measured.barterStalls && Object.keys(ctx.measured.barterStalls).length);
+  const syncGold = () => { if (barterGold) st.stock[GOLD_POOL] = donating ? 0 : Math.max(0, st.gold || 0); };
   // A single track can have all the time (a farm, a train, the backstop, the lucky stamp) only when every pool it draws
   // on has stock: alone it makes none of its own raws. It runs until the stock is gone (a stock event), and the next
   // pick is another track (its Scrap variant).
@@ -1761,6 +1772,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
+    // kept gold: what the gold-paying tracks earn is the pool Barter draws on (materialAux)
+    if (matUse[GOLD_POOL] > 0 && !donating) matRate[GOLD_POOL] = (matRate[GOLD_POOL] || 0) + goldRate;
     if (usesRaw) {
       if (failDefault) info(FAILED_INPUT_NOTE);
       info(PRODUCT_NOTE);
@@ -2300,6 +2313,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let steps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
+    syncGold();
     if (!quest && questAuto && dirty) questNext();
     // the skill goals are met: done once every gated log entry is owned (and no quest is running)
     const done = allMet(), left = done ? gateLeft() : null;
@@ -2438,7 +2452,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // it, not a rounding error below it (goals are met within 1e-12; levels and capes then agree with them); so does
     // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
-    if (!donating) st.gold += goldRate * dt;
+    if (!donating && !(matUse[GOLD_POOL] > 0)) st.gold += goldRate * dt;
     // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it:
     // stockAfter, which reports a real overdraw)
     for (const pl in matRate) {
@@ -2446,6 +2460,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       st.stock[pl] = hit.stock === pl && !overdrawn ? 0 : value;
       if (overdrawn) block(overdrawText(pl));
     }
+    if (!donating && matUse[GOLD_POOL] > 0) st.gold = st.stock[GOLD_POOL] || 0;
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
     if (hit.questFree) dirty = true;

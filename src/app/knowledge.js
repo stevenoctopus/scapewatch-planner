@@ -250,15 +250,42 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
 
   // Barter panels: every new panel (a change of its rows' items, sides or prices; a trade only uses charges) with the
   // Barter level and time, and its equipment rows (itemId, buy/sell, price); slots = unlocked rows with an item. Rows
-  // whose item isn't known yet (item data not loaded) are kept too, marked equip: null.
+  // whose item isn't known yet (item data not loaded) are kept too, marked equip: null. `all` keeps every unlocked row
+  // as the server sent it (slot index, its type from BARTER_PANEL_SLOT_TYPES, item, side, price, baseValue, modifier,
+  // charmed), `lv` the levels that set the pool (core/sim/barter.js POOLS), `notes` the Trader's Notes owned and
+  // `charges` the charges left when first seen. A Trader's Charm flip (the same items, one row now charmed with a new
+  // side and price) is not a new panel: the row of the last record gets flip: { side, price, modifier }.
   if (!k.barter) k.barter = { panels: [], sig: null };
+  const SLOT_TYPES = ['resource', 'resource', 'resource', 'equipment', 'equipment', 'equipment'];
+  const POOL_SKILLS = ['barter', 'fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew'];
   function notePanel(bp) {
     if (!bp || !Array.isArray(bp.slots)) return;
     const rows = bp.slots.filter(x => x && x.unlocked && x.itemId);
     const sig = JSON.stringify(rows.map(x => [x.itemId, !!x.xpOnBuy, x.price]));
     if (sig === k.barter.sig) return;
+    const items = JSON.stringify(bp.slots.map(x => (x && x.unlocked && x.itemId) || null));
+    const last = k.barter.panels[k.barter.panels.length - 1];
+    if (last && last.all && k.barter.items === items && rows.some(x => x.charmed)) {
+      // a charm flip: the uncharmed rows as recorded, the charmed one changed
+      const bySlot = new Map(last.all.map(r => [r.slot, r]));
+      const same = bp.slots.every((x, i) => !x || !x.unlocked || !x.itemId || x.charmed || (bySlot.get(i) && bySlot.get(i).side === (x.xpOnBuy ? 'buy' : 'sell') && bySlot.get(i).price === x.price));
+      if (same) {
+        bp.slots.forEach((x, i) => {
+          const r = bySlot.get(i);
+          if (x && x.charmed && r && !r.flip) { r.charmed = true; r.flip = { side: x.xpOnBuy ? 'buy' : 'sell', price: x.price, modifier: x.modifier }; }
+        });
+        k.barter.sig = sig;
+        dirty = true;
+        return;
+      }
+    }
     k.barter.sig = sig;
-    const kept = [];
+    k.barter.items = items;
+    const kept = [], all = [];
+    bp.slots.forEach((x, i) => {
+      if (!x || !x.unlocked || !x.itemId) return;
+      all.push({ slot: i, type: x.type || SLOT_TYPES[i] || null, itemId: x.itemId, side: x.xpOnBuy ? 'buy' : 'sell', price: x.price, baseValue: x.baseValue, modifier: x.modifier, ...(x.charmed ? { charmed: true } : {}) });
+    });
     for (const x of rows) {
       let eq = null;
       try { eq = isEquipment ? isEquipment(x.itemId) : null; } catch (e) { eq = null; }
@@ -267,8 +294,13 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
       if (eq !== true) row.equip = null;
       kept.push(row);
     }
-    const level = (S.player.skills && S.player.skills.barter && S.player.skills.barter.level) || null;
-    k.barter.panels.push({ at: now(), level, slots: rows.length, rows: kept });
+    const sk = (S.player && S.player.skills) || {};
+    const level = (sk.barter && sk.barter.level) || null;
+    const lv = {};
+    for (const s of POOL_SKILLS) if (sk[s] && sk[s].level) lv[s] = sk[s].level;
+    const nt = S.player && S.player.unlocks && S.player.unlocks.notes;
+    const notes = nt ? Object.values(nt).filter(Boolean).length : 0;
+    k.barter.panels.push({ at: now(), level, slots: rows.length, rows: kept, all, lv, notes, charges: typeof bp.remainingQty === 'number' ? bp.remainingQty : null });
     if (k.barter.panels.length > MAX_BARTER_PANELS) k.barter.panels.shift();
     dirty = true;
   }
@@ -512,8 +544,12 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
       for (const [t, r] of Object.entries(k.scrolls.tiers)) out[t] = { travelPerHeldHour: r.heldHours > 0 ? r.travel / r.heldHours : null, discoverSteps: r.discover, n: r.travel + r.discover, heldHours: r.heldHours };
       return out;
     },
-    /** Barter panels seen: [{ at, level, slots, rows: [{ itemId, side: 'buy' | 'sell', price, equip?: null }] }]. */
-    barterPanels: () => k.barter.panels.map(x => ({ ...x, rows: x.rows.map(r => ({ ...r })) })),
+    /**
+     * Barter panels seen: [{ at, level, slots, rows: [{ itemId, side: 'buy' | 'sell', price, equip?: null }], all?:
+     * [{ slot, type, itemId, side, price, baseValue, modifier, charmed?, flip? }], lv?, notes?, charges? }] (all, lv,
+     * notes and charges on records made since they were added).
+     */
+    barterPanels: () => k.barter.panels.map(x => ({ ...x, rows: x.rows.map(r => ({ ...r })), ...(x.all ? { all: x.all.map(r => ({ ...r, ...(r.flip ? { flip: { ...r.flip } } : {}) })) } : {}), ...(x.lv ? { lv: { ...x.lv } } : {}) })),
     /**
      * Processing inputs used per action by 'skill:tier' (Ruling AL): { perSuccess, perFail (inputs per action of the
      * class, null with none recorded), n, nSuccess, nFail (actions recorded) }. sim/rates.js uses a class once it has

@@ -1,0 +1,153 @@
+// Barter (core/sim/barter.js): the client's panel and stall rules, the measurements, and the Barter tracks of rates.js
+// (a real-gold track that buys the measured stall's items, its Scrap-coin variant) with the gold pool in simulate.js.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  BARTER, barterDiscount, barterCost, panelCharges, panelXp, panelOpen, panelRows, priceRange, poolTier, poolAccess,
+  creditsPerHour, panelsPerHour, wilson, stallMix, stallMixes, stallGoldPerItem, panelStats, panelBuyCosts, MIN_STALL_ITEMS, NOTES,
+} from '../src/core/sim/barter.js';
+import { createModel } from '../src/core/model.js';
+import { initState, toPlayer } from '../src/core/sim/state.js';
+import { trackRates, rawPool, madePool, GOLD_POOL, stallPools } from '../src/core/sim/rates.js';
+import { simulate } from '../src/core/sim/simulate.js';
+
+const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
+
+test('client constants: discount, cost, charges, panel XP, rows, price ranges, pool tiers', () => {
+  near(barterDiscount(1), 0.8); near(barterDiscount(99), 0.4);
+  assert.equal(barterCost(8, 17), 5); // ⌊8 × 0.7347⌋
+  assert.equal(barterCost(1, 99), 1); // never under 1
+  assert.equal(panelCharges(10), 50); assert.equal(panelCharges(0), 5);
+  assert.equal(panelXp(50), 500); assert.equal(panelXp(50, 2), 1500);
+  assert.equal(panelOpen(9), false); assert.equal(panelOpen(10), true);
+  assert.deepEqual(panelRows(9), { resource: 0, equipment: 0, slots: [] });
+  assert.deepEqual(panelRows(20), { resource: 1, equipment: 1, slots: [0, 3] });
+  assert.deepEqual(panelRows(80), { resource: 3, equipment: 3, slots: [0, 1, 2, 3, 4, 5] });
+  assert.deepEqual(priceRange('buy', 0), [0.9, 1.5]);
+  near(priceRange('buy', 3)[0], 0.84); near(priceRange('sell', 3)[1], 1.16);
+  assert.equal(poolTier(98), 9); assert.equal(poolTier(99), 10); assert.equal(poolTier(5), 0);
+  const a = poolAccess({ barter: 45, fish: 70, cook: 30, mine: 99, smith: 99 });
+  assert.equal(a.raw_fish, 4); assert.equal(a.cooked_fish, 3); assert.equal(a.bars, 4); assert.equal(a.raw_forage, 0);
+});
+
+test('reroll credits: 2 per Barter task, none per other skill task, +1 per slay task with the Penny', () => {
+  const r = { barterTasks: 3, skillTasks: 10, slayTasks: 4 };
+  assert.equal(creditsPerHour(r, false), 6);
+  assert.equal(creditsPerHour(r, true), 10);
+  near(panelsPerHour(r, true), 1);
+  assert.equal(BARTER.REROLL_COST, 10);
+});
+
+// Steven's recorded Fish Stall (export of 7 Dec 2026, levels 16–18): 158 items for 526 gold. barterCost per item gives
+// exactly that (barter.js header).
+const ITEMS = {
+  raw_shrimp: { value: 3, tier: 0, type: 'raw', skill: 'fish' }, shrimp: { value: 5, tier: 0, type: 'processed', skill: 'cook' },
+  raw_perch: { value: 5, tier: 1, type: 'raw', skill: 'fish' }, perch: { value: 8, tier: 1, type: 'processed', skill: 'cook' },
+};
+const fishYield = { n: 180, items: { perch: 40, shrimp: 53, raw_shrimp: 28, raw_perch: 37 }, goldConsumed: 526 };
+
+test('stall mix: measured shares with Wilson intervals; gold per item reproduces the recorded gold', () => {
+  const mx = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  assert.equal(mx.items, 158);
+  near(mx.mix.shrimp.p, 53 / 158);
+  assert.deepEqual(mx.mix.shrimp.ci, wilson(53, 158));
+  for (const L of [16, 17, 18]) {
+    const g = stallGoldPerItem(mx, ITEMS, L);
+    near(g.mean * mx.items, 526, 'level ' + L);
+    assert.ok(g.lo < g.mean && g.mean < g.hi);
+  }
+  // scrap coins are Scrap actions, not purchases
+  const withScrap = stallMix({ 'barter:x': { n: 300, items: { ...fishYield.items, scrap_coins: 100 } } }, 'x');
+  assert.equal(withScrap.items, 158);
+  assert.ok(!withScrap.mix.scrap_coins);
+  assert.equal(stallMix({ 'barter:y': { n: 10, items: { perch: MIN_STALL_ITEMS - 1 } } }, 'y'), null);
+  assert.deepEqual(Object.keys(stallMixes({ 'barter:fish_stall': fishYield, 'fish:raw_shrimp': { n: 99, items: { raw_shrimp: 99 } } })), ['fish_stall']);
+  // an item with no value can't be priced
+  assert.equal(stallGoldPerItem(mx, { ...ITEMS, perch: {} }, 17), null);
+  assert.deepEqual(stallPools(ITEMS, { raw_shrimp: 0.5, perch: 0.25, raw_perch: 0.25 }), { [rawPool('fish', 0)]: 0.5, [madePool('cook', 1)]: 0.25, [rawPool('fish', 1)]: 0.25 });
+});
+
+test('panel statistics: equipment offers per panel, rolled sides through charm flips, cheapest buy rows', () => {
+  const row = (slot, itemId, side, price, extra = {}) => ({ slot, type: slot < 3 ? 'resource' : 'equipment', itemId, side, price, modifier: 1, ...extra });
+  const panels = [
+    { level: 50, all: [row(0, 'tin_ore', 'buy', 12), row(3, 'bronze_sword', 'buy', 100), row(4, 'iron_helm', 'sell', 40, { charmed: true, flip: { side: 'buy', price: 90 } })] },
+    { level: 50, all: [row(0, 'tin_ore', 'sell', 5), row(3, 'iron_helm', 'buy', 80)] },
+    { level: 50, all: [row(3, 'bronze_sword', 'buy', 120, { charmed: true })] }, // first seen flipped: rolled as a sell row
+    { level: 50, rows: [{ itemId: 'bronze_sword', side: 'buy', price: 110 }] }, // an older record: equipment rows only
+  ];
+  const s = panelStats(panels);
+  assert.equal(s.panels, 4); assert.equal(s.equipmentRows, 5);
+  assert.deepEqual([s.buyShare.k, s.buyShare.n], [3, 5]);
+  const sw = s.offers.bronze_sword, he = s.offers.iron_helm;
+  assert.deepEqual([sw.buy, sw.any, he.buy, he.any], [2, 3, 1, 2]);
+  near(sw.pBuy, 0.5); assert.deepEqual(sw.ciBuy, wilson(2, 4));
+  near(sw.price, 105); // the rolled buy prices 100 and 110 (the flipped row's price is not a rolled one)
+  assert.equal(s.modifiers.buy.n, 3); assert.equal(s.modifiers.sell.n, 2); // a row first seen flipped has no rolled modifier
+  assert.deepEqual(panelBuyCosts(panels), [{ level: 50, perCharge: 12 }, { level: 50, perCharge: 80 }]);
+});
+
+// rates.js: Barter tracks
+const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
+const X = l => xpTable.xpForLevel[l];
+const ad = {
+  barter: { type: 'processing', activities: [{ id: 'fish_stall', tier: 0, level: 1, successXP: 9 }, { id: 'forage_stall', tier: 1, level: 10, successXP: 13 }] },
+  plunder: { type: 'gathering', activities: [{ id: 'pockets', tier: 0, level: 1, successXP: 8 }] },
+};
+const o = { normal: 1, shiny: 1 };
+const player = skills => ({ pets: { ...Object.fromEntries(Object.keys(skills).map(s => [s, o])), allSkills: o }, capes: {}, unlocks: {}, skills: Object.fromEntries(Object.entries(skills).map(([s, l]) => [s, { xp: X(l) }])) });
+const model = () => createModel({ nodes: [], paths: [], encounters: [], items: ITEMS, xpTable, activitiesData: ad });
+
+test('Barter tracks: unmeasured stall: the real-gold track is unknown, the Scrap-coin variant pays half XP', () => {
+  const m = model(), p = player({ barter: 17 }), st = initState(p, m);
+  const tr = trackRates(st, toPlayer(st, p), m, { ad, levers: {} });
+  assert.equal(tr['skill:barter:t0'].known, false);
+  assert.ok(tr['skill:barter:t0'].missing.includes('fish_stall'));
+  const s = tr['skill:barter:t0:scrap'];
+  assert.equal(s.known, true); assert.equal(s.src.scrap, true); assert.ok(!s.src.uses && !s.src.makes);
+  // with the stall measured: the real track at full XP, using gold, making its items
+  const ctx = { ad, levers: {}, measured: { barterStalls: { fish_stall: stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall') } } };
+  const tr2 = trackRates(st, toPlayer(st, p), m, ctx), r = tr2['skill:barter:t0'], sc = tr2['skill:barter:t0:scrap'];
+  assert.equal(r.known, true);
+  near(sc.xp.barter, r.xp.barter / 2, 'Scrap coins: half XP');
+  const g = stallGoldPerItem(ctx.measured.barterStalls.fish_stall, ITEMS, 17);
+  near(r.src.uses[GOLD_POOL], r.src.successPerHour * g.mean, 'gold per hour = items per hour × gold per item');
+  near(r.src.makes[rawPool('fish', 0)], r.src.successPerHour * 28 / 158);
+  near(r.src.makes[madePool('cook', 1)], r.src.successPerHour * 40 / 158);
+  assert.deepEqual(r.src.stall, { activityId: 'fish_stall', goldPerItem: g });
+  assert.equal(r.gold, 0);
+  // the uncached path agrees
+  assert.deepStrictEqual(trackRates(st, toPlayer(st, p), m, ctx, { nocache: true })['skill:barter:t0'], r);
+});
+
+test('simulate: Barter on gold kept runs while the gold lasts; with no gold, or gold donated, on Scrap coins', () => {
+  const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  const ctx = (extra = {}) => ({ ad, levers: {}, goals: { barter: X(25) }, log: false, measured: { barterStalls: { fish_stall: stall } }, ...extra });
+  const p = gold => ({ ...player({ barter: 17 }), gold });
+  const run = (pl, c) => { const sp = []; const r = simulate(m, pl, { detours: [], levers: [] }, c, { noGear: true, expected: false, onSplit: (t, sh) => sp.push(sh) }); return { r, sp }; };
+  const realUsed = sp => sp.some(sh => sh['skill:barter:t0'] > 0);
+  // no gold: the real track draws on an empty pool nothing fills
+  const a = run(p(0), ctx());
+  assert.ok(a.r.finishHours > 0);
+  assert.equal(realUsed(a.sp), false);
+  // gold kept: the real track (twice the Scrap XP at its tier) runs and spends it
+  const big = 1e6, b = run(p(big), ctx());
+  const tr = trackRates(initState(p(big), m), toPlayer(initState(p(big), m), p(big)), m, ctx());
+  assert.ok(tr['skill:barter:t0'].xp.barter > tr['skill:barter:t1:scrap'].xp.barter, 'the real T0 track beats the T1 Scrap one here');
+  assert.equal(realUsed(b.sp), true);
+  assert.ok(b.r.gold < big && b.r.gold >= 0, 'gold spent, never below 0: ' + b.r.gold);
+  assert.ok(b.r.finishHours < a.r.finishHours);
+  // a little gold: spent to nothing (a stock event), then Scrap coins
+  const c = run(p(200), ctx());
+  assert.equal(realUsed(c.sp), true);
+  assert.ok(c.r.gold >= 0 && c.r.gold < 1, 'the gold all but used up (the last stretch needs a little less): ' + c.r.gold);
+  assert.ok(c.r.finishHours < a.r.finishHours && c.r.finishHours > b.r.finishHours);
+  // gold donated (Alms a goal): none kept for Barter, and the note says so
+  const d = run({ ...p(big), skills: { ...p(big).skills, alms: { xp: X(10) } } }, ctx({ goals: { barter: X(25), alms: X(11) } }));
+  assert.equal(realUsed(d.sp), false);
+  assert.ok(d.r.unknown.includes(NOTES.goldDonated));
+});
+
+test('notes name what is unproven', () => {
+  for (const k of ['luckyCost', 'stallLog', 'panel', 'panelGear', 'luckyCredit', 'charm', 'goldDonated', 'scrapAlmanac']) assert.equal(typeof NOTES[k], 'string', k);
+});

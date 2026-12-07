@@ -20,9 +20,12 @@ const X = l => xpTable.xpForLevel[l];
 const TL = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
 const acts = (name, type) => ({ type, activities: TL.map((level, tier) => ({ id: name + tier, tier, level, successXP: Math.round(10 * Math.pow(2, tier / 2)) })) });
 const ad = { fish: acts('fish', 'gathering'), barter: acts('barter', 'processing'), bard: acts('bard', 'gathering'), plunder: acts('plunder', 'gathering'), discover: acts('discover', 'gathering') };
+// Barter tracks need a measured stall to run on gold (core/sim/barter.js): one item of value 10 for every activity
+const STALL_ITEM = { stall_good: { value: 10, type: 'currency' } };
+const barterStalls = Object.fromEntries(TL.map((l, t) => ['barter' + t, { n: 100, items: 100, gold: 0, mix: { stall_good: { k: 100, p: 1, ci: [0.96, 1] } } }]));
 const o = { normal: 1, shiny: 1 };
 const empty = { detours: [], levers: [] };
-const model = items => createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+const model = items => createModel({ nodes: [], paths: [], encounters: [], items: { ...STALL_ITEM, ...items }, xpTable, activitiesData: ad });
 // every pet owned, collector share 0: no rate moves when an entry lands
 const player = skills => ({ pets: { ...Object.fromEntries(Object.keys(skills).map(s => [s, o])), allSkills: o }, capes: {}, unlocks: {},
   skills: Object.fromEntries(Object.entries(skills).map(([s, l]) => [s, { xp: X(l) }])) });
@@ -44,7 +47,7 @@ function expected(m, pp, s, a, lever = 0) {
 test('per-tier tracks: one per unlocked activity tier, each with that tier\'s taskRates figures (cached and uncached)', () => {
   const m = model({});
   const p = player({ fish: 55, barter: 32, bard: 20, plunder: 41, discover: 47 });
-  const ctx = { ad, levers: { luck: 2 }, measured: { goldPerAction: { 'plunder:3': 40 } } };
+  const ctx = { ad, levers: { luck: 2 }, measured: { goldPerAction: { 'plunder:3': 40 }, barterStalls } };
   const st = initState(p, m), pp = toPlayer(st, p);
   for (const nocache of [false, true]) {
     const c = { ...ctx };
@@ -52,7 +55,8 @@ test('per-tier tracks: one per unlocked activity tier, each with that tier\'s ta
     for (const s of Object.keys(SIZE)) {
       const L = pp.skills[s].level, tiers = ad[s].activities.filter(a => a.level <= L);
       const ids = Object.keys(tr).filter(id => id === 'skill:' + s || id.startsWith('skill:' + s + ':'));
-      assert.deepEqual(ids, tiers.map(a => 'skill:' + s + ':t' + a.tier), s + ' tiers at level ' + L);
+      // Barter's tiers each have a Scrap-coin variant too (barter.js)
+      assert.deepEqual(ids, tiers.flatMap(a => (s === 'barter' ? ['skill:' + s + ':t' + a.tier, 'skill:' + s + ':t' + a.tier + ':scrap'] : ['skill:' + s + ':t' + a.tier])), s + ' tiers at level ' + L);
       for (const a of tiers) {
         const t = tr['skill:' + s + ':t' + a.tier], e = expected(m, pp, s, a, 2), tag = s + ' t' + a.tier;
         assert.ok(t.known, tag);
@@ -103,7 +107,7 @@ test('tier-matched drops ride on their own tier track: telescopes, almanacs, gau
   const items = { telescope_t1: { unlockType: 'relic' }, telescope_t4: { unlockType: 'relic' }, thiefs_gauntlets_t2: {}, thiefs_gauntlets_t4: {} };
   for (const s of ['farm', 'brew']) for (const l of ALMANAC_LINES) items[almanacItemId(s, l.tier)] = { unlockType: 'almanac', almanacSkill: s };
   const m = model(items), p = player({ fish: 45, barter: 45, plunder: 45 }), st = initState(p, m);
-  const tr = trackRates(st, p, m, { ad, levers: {}, measured: {} });
+  const tr = trackRates(st, p, m, { ad, levers: {}, measured: { barterStalls } });
   const rate = (id, key) => { const x = dropRates(st, p, m, { [id]: 1 }, tr).find(e => e.key === key); return x ? x.perHour : 0; };
   near(rate('skill:fish:t1', 'relics:telescope_t1'), tr['skill:fish:t1'].src.tasksPerHour / 100);
   assert.equal(rate('skill:fish:t1', 'relics:telescope_t4'), 0);

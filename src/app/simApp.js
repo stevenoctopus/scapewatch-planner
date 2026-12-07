@@ -26,6 +26,7 @@
 // The account is a copy of the live player with the gold held in the bank and bag as p.gold (accountSnapshot).
 
 import { skillYieldRates } from '../core/sim/firsts.js';
+import { stallMixes } from '../core/sim/barter.js';
 import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
@@ -76,6 +77,11 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
   // the first gold, Jar of Sweat and Jar of Dirt: their measured chance per action (sim/firsts.js skillYieldRates)
   const sy = skillYieldRates(k && k.yields);
   if (Object.keys(sy).length) ctx.measured.skillYields = sy;
+  // Barter: each stall's measured item mix (its gold per item at a level: sim/barter.js) and the recorded panels
+  const bs = stallMixes(k && k.yields);
+  if (Object.keys(bs).length) ctx.measured.barterStalls = bs;
+  const bp = knowledge && knowledge.barterPanels ? knowledge.barterPanels() : null;
+  if (bp && bp.length) ctx.measured.barterPanels = bp;
   const ss = knowledge && knowledge.scrollSteps ? knowledge.scrollSteps() : null;
   if (ss) ctx.measured.scrollSteps = ss;
   // the task inputs and outputs learned from task options: the bank's raws and products by pool (sim/rates.js
@@ -112,7 +118,9 @@ function ctxSig(ctx) {
     const u = me.inputUse[k];
     return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
   }).filter(x => x[1] != null || x[2] != null);
-  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields]);
+  // a stall's mix restarts the search when its item count first passes the minimum and then per 2 significant figures
+  const stalls = Object.fromEntries(Object.entries(me.barterStalls || {}).map(([k, v]) => [k, sig2(v.items)]));
+  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
 }
 // The bank's raws and products the simulator reads (sim/rates.js materialStock), by pool, each bucketed by powers of 2
 // (⌊log2 count⌋; null for none): { pool: bucket }. Task 7i fix 2 (N4): at 2 significant figures a pool of a few

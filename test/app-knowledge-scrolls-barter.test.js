@@ -130,3 +130,30 @@ test('scroll and barter records are saved with the rest of the knowledge', () =>
   assert.equal(h.k.data().scrolls.steps.length, 1);
   assert.equal(h.k.data().barter.panels.length, 1);
 });
+
+test('barter panels: every row kept in `all` with its slot type, modifier and levels; a charm flip is not a new panel', () => {
+  const h = harness({ isEquipment: id => id === 'bronze_sword' });
+  const slots = [
+    { unlocked: true, itemId: 'tin_ore', price: 12, xpOnBuy: true, baseValue: 10, modifier: 1.2 },
+    { unlocked: false }, { unlocked: false },
+    { unlocked: true, itemId: 'bronze_sword', price: 60, xpOnBuy: false, baseValue: 100, modifier: 0.6 },
+  ];
+  h.send('barter_panel_update', { barterPanel: { slots, remainingQty: 150 } });
+  // the charm flips the sword's row to buy with a new price
+  const flipped = slots.map((x, i) => (i === 3 ? { ...x, xpOnBuy: true, price: 130, modifier: 1.3, charmed: true } : x));
+  h.send('barter_result', { barterPanel: { slots: flipped, remainingQty: 150 } });
+  const ps = h.k.barterPanels();
+  assert.equal(ps.length, 1);
+  assert.deepEqual(ps[0].all, [
+    { slot: 0, type: 'resource', itemId: 'tin_ore', side: 'buy', price: 12, baseValue: 10, modifier: 1.2 },
+    { slot: 3, type: 'equipment', itemId: 'bronze_sword', side: 'sell', price: 60, baseValue: 100, modifier: 0.6, charmed: true, flip: { side: 'buy', price: 130, modifier: 1.3 } },
+  ]);
+  assert.deepEqual(ps[0].lv, { barter: 30 });
+  assert.equal(ps[0].charges, 150);
+  assert.equal(ps[0].notes, 0);
+  // a trade after the flip changes nothing; a reroll is a new panel
+  h.send('barter_result', { barterPanel: { slots: flipped, remainingQty: 100 } });
+  assert.equal(h.k.barterPanels().length, 1);
+  h.send('barter_panel_update', { barterPanel: { slots: [{ unlocked: true, itemId: 'tin_ore', price: 9, xpOnBuy: true }], remainingQty: 150 } });
+  assert.equal(h.k.barterPanels().length, 2);
+});
