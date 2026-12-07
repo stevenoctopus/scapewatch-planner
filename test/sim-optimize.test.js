@@ -15,14 +15,15 @@ const X = l => xpTable.xpForLevel[l];
 // The synthetic skills of sim-simulate.test.js, plus a fish lucky tool (+0.5% lucky chance on fish tasks, rules.js).
 const TIER_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
 const acts = (name, type) => ({ type, activities: TIER_LEVELS.map((level, tier) => ({ id: name + tier, tier, level, successXP: Math.round(10 * Math.pow(2, tier / 2)) })) });
-// Barter, not Brew (Task 7i): Brew has no Farm here and would run on Scrap at half XP; Barter uses no raws.
-const ad = { barter: acts('barter', 'processing'), fish: acts('fish', 'gathering') };
+// Farm, not Brew (Task 7i) or Barter: Brew has no Farm here and would run on Scrap at half XP, and Barter spends gold
+// (barter.js); a gathering skill uses no input.
+const ad = { farm: acts('farm', 'gathering'), fish: acts('fish', 'gathering') };
 const items = { fish_lucky: { unlockType: 'tool', lucky: true, unlockSkill: 'fish' } };
 const m = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
 const base = { pets: {}, capes: {}, unlocks: {}, collectionsCount: 73, collectionsTotal: 2368 };
-// Barter and fish pay the same Luck XP per hour, so the split stays on barter and the fish lucky tool never drops on its
+// Farm and fish pay the same Luck XP per hour, so the split stays on farm (the first in the tie-break) and the fish lucky tool never drops on its
 // own; farming it early makes every later hour on fish pay more Luck XP. Luck binds.
-const p = { ...base, skills: { barter: { xp: X(99) + 1 }, fish: { xp: X(99) + 1 }, luck: { xp: X(50) } } };
+const p = { ...base, skills: { farm: { xp: X(99) + 1 }, fish: { xp: X(99) + 1 }, luck: { xp: X(50) } } };
 const ctx = { ad, levers: {}, measured: { goldPerAction: {}, fortify: { xpPerHour: 5000 } }, goals: { luck: X(50) + 1.2e6 } };
 const start = { detours: [{ id: 'farm:tools:fish_lucky', kind: 'farm', target: 'tools:fish_lucky', at: 200 }], levers: [] };
 
