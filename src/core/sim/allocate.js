@@ -92,7 +92,10 @@
 // its track is the best source of Luck XP or gold).
 //
 // It never throws on numeric trouble: a non-finite need, a pivot cap or an unbounded dual comes back as
-// { shares: {}, finish: null, error: '<reason>' }.
+// { shares: {}, finish: null, error: '<reason>' }. An unbounded dual is an infeasible primal; when the ray that shows
+// it prices a material pool with stock (a finite stock too small for what only it can feed: Task 7i fix 1, M4), it
+// comes back as { shares: {}, finish: null, infeasible: [the requirements the ray prices], stockShort: [those pools] }
+// instead (unbounded).
 
 const MAX_PIVOTS = 10000;
 /** Counters for benchmarks (never read by the solver): solves, cold starts and pivots since the last reset. */
@@ -268,7 +271,7 @@ export function allocate(tracks, need, warm, logRates, aux) {
     // Ratio test on rhs; among the tied rows, lexicographically on the perturbation columns (slack 0, 1, …).
     let minRatio = Infinity;
     for (let i = 0; i < N; i++) { const v = T[i * W + e]; if (v > pivTol) { const r = rhs[i] / v; if (r < minRatio) minRatio = r; } }
-    if (minRatio === Infinity) return fail('unbounded dual (the requirements cannot all be met)');
+    if (minRatio === Infinity) return unbounded(S, reqs, m, N, W, e, pivTol);
     const tieTol = 1e-12 * Math.max(1, minRatio);
     tied.length = 0;
     for (let i = 0; i < N; i++) { const v = T[i * W + e]; if (v > pivTol && rhs[i] / v <= minRatio + tieTol) tied.push(i); }
@@ -306,6 +309,25 @@ export function allocate(tracks, need, warm, logRates, aux) {
   for (let i = 0; i < n; i++) shares[ids[i]] = x[i] / finish;
   for (let j = 0; j < a; j++) production[X.cols[j]] = x[n + j] / finish;
   return { shares, finish, production, basis: S };
+}
+
+// The dual is unbounded along the ray of entering column e (no row limits it): the primal is infeasible, and the ray's
+// dual values (e itself 1, each basic dual variable −T[i][e] ≥ 0) are a Farkas certificate: they price the rows that
+// can't all hold. When it prices a material pool with stock (Task 7i fix 1, M4), the stock is too small for the
+// requirements it prices: { infeasible: [those requirements with need > 0], stockShort: [those pools] }. Anything
+// else (the chest queue's rows) stays an error.
+function unbounded(S, reqs, m, N, W, e, pivTol) {
+  const ray = new Float64Array(m);
+  if (e < m) ray[e] = 1;
+  for (let i = 0; i < N; i++) { const b = S.basic[i]; if (b < m) { const v = -S.T[i * W + e]; if (v > pivTol) ray[b] = v; } }
+  const names = [], short = [];
+  for (let k = 0; k < m; k++) {
+    if (!(ray[k] > 0)) continue;
+    const r = reqs[k];
+    if (r.kind === 'pool') { if (r.need < 0 && r.key.startsWith('p:')) short.push(r.name); } else if (r.need > 0) names.push(r.name);
+  }
+  if (!short.length || !names.length) return fail('unbounded dual (the requirements cannot all be met)');
+  return { shares: {}, finish: null, infeasible: names, stockShort: short };
 }
 
 // Ids of the aux rows in a basis (never a track id: track ids have no NUL).

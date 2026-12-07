@@ -70,7 +70,11 @@
 // 'stock', { pool, empty: true }) after which the split is re-solved without that stock. The LP keeps the stock ≥ 0 up
 // to its own finish, so this fires when a stretch outlives the LP's plan for the stock, and on single-track splits: a
 // farm, a train, the backstop and the lucky stamp take a real-input track only while its raws are in stock (fed), so
-// they move to another track (its Scrap variant) when they run out.
+// they move to another track (its Scrap variant) when they run out. A train or farm detour on a paired processing
+// skill is not a single track (Ruling AM, Task 7i fix 1): it solves the LP over that skill's tracks (real input and
+// Scrap) and its gathering skill's, with that skill's XP the only requirement (chainSplit), so the chain that feeds the
+// real input is kept. The stock never goes below 0: a value within round-off of 0 lands on 0, and a real overdraw
+// (none should happen) is kept and blocks ('error: material pool … overdrawn', stockAfter).
 // The auto-farm is now only the backstop for entries the split can't serve, once the skill goals are met and the
 // split serves none of the entries left: those certain at once (Banners and Ledgers, instant: no time) and those only
 // the Thank You claims roll (the Alms pets with no gold donated: waited for on the first known track). It takes them
@@ -110,11 +114,15 @@
 //
 // Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned (re-chosen
-//    when the rates change: a higher skilling tier unlocked is a new track, a timeline entry with its id).
+//    when the rates change: a higher skilling tier unlocked is a new track, a timeline entry with its id). When that
+//    track is a paired processing skill's, the time goes to the chain's split over the XP to that skill's next level
+//    instead (Ruling AM; track 'chain:<skill>' when more than one track has time).
 //  - train: from `at`, all time goes to the known track with the most XP per hour in skill `target` (Luck: Luck XP;
 //    Alms: gold, which is donated as XP when Alms is a goal; ties by track id), re-chosen whenever the rates change,
 //    until that skill reaches `level` (at most its level cap), meets its goal or hits the 500M cap. Then the split is
-//    the LP's again. A skill not on the account, a level that isn't a whole number, no known track that trains it, or
+//    the LP's again. A paired processing skill (rates.PROCESS_PAIRS) trains on the chain's split instead (Ruling AM):
+//    the LP over its tracks and its gathering skill's, need = its XP to the train's end (track 'chain:<skill>' when
+//    more than one track has time). A skill not on the account, a level that isn't a whole number, no known track that trains it, or
 //    Alms when Alms is not a goal (no gold is donated then, so Alms gains no XP) block, as a farm with no track does.
 //  - one detour runs at a time: a detour coming due ends the one running (timeline: end, replaced), and a replaced
 //    train or farm does not resume afterwards. So 'train X 99' means "until X reaches 99 or the next detour starts",
@@ -134,7 +142,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, STOCK_NOTE, PRODUCT_NOTE } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate } from './allocate.js';
 import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, ownedEntry } from './drops.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, travelRate } from './scrolls.js';
@@ -151,6 +159,18 @@ const capCount = s => (EXT.has(s) ? 120 : 99);
 // whether track `id` trains skill s (known or not): a combat track the skills of its family and XP toggle
 const trainsSkill = (id, s) => isSkillTrackOf(id, s) || (id === 'fortify' && s === 'fortify')
   || (id.startsWith('combat:') && (combatTrackSkills(id) || []).includes(s)) || (id.startsWith('delve:') && s === 'delve');
+
+/**
+ * A pool's stock after dt hours at net rate `net` (made − used per hour) with `use` used per hour (Task 7i fix 1, M1):
+ * { value, overdrawn }. Within round-off of 0 (|value| ≤ 1e-9 of the units moved, before + use · dt) it is 0. A
+ * larger negative value is an overdraw, which nothing should cause (the LP's pool rows, the stock events and `fed`
+ * keep the stock ≥ 0): it is kept as it is, and overdrawn is the units missing, for the caller to report.
+ */
+export function stockAfter(before, net, use, dt) {
+  const v = before + net * dt, tol = 1e-9 * (before + use * dt);
+  if (Math.abs(v) <= tol) return { value: 0, overdrawn: 0 };
+  return { value: v, overdrawn: v < 0 ? -v : 0 };
+}
 
 /** Is the collection log required? Explicit `ctx.log` wins; else it is required with the default goals only. */
 export const logRequiredOf = ctx => (ctx.log != null ? !!ctx.log : !ctx.goals);
@@ -859,13 +879,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const ft = farmTrack(active, farm.target);
       if (!ft) { block('farm ' + farm.target + ': no known track drops it any more'); farmEntry({ end: true }); farm = null; return plan(tracks); }
       if (ft.id !== farm.track || ft.wait !== !!farm.wait) { farm.track = ft.id; farm.wait = ft.wait; farmEntry({ track: ft.id }); }
-      shares = { [farm.track]: 1 };
+      shares = ft.shares || { [farm.track]: 1 };
     }
     else if (train) {
-      const id = trainTrack(tracks, train.target);
-      if (!id) { block('train ' + train.target + ': no known track trains it any more'); endTrain(); return plan(tracks); }
-      if (id !== train.track) { train.track = id; push('detour', { id: train.id, kind: 'train', target: train.target, level: train.level, track: id }); }
-      shares = { [train.track]: 1 };
+      const pick = trainPick(tracks, train);
+      if (!pick) { block('train ' + train.target + ': no known track trains it any more'); endTrain(); return plan(tracks); }
+      if (pick.id !== train.track) { train.track = pick.id; push('detour', { id: train.id, kind: 'train', target: train.target, level: train.level, track: pick.id }); }
+      shares = pick.shares || { [train.track]: 1 };
     }
     else {
       const need = { xp: {}, luck: 0, gold: 0 };
@@ -891,15 +911,18 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         return r;
       };
       let a = solve();
+      // a stock too small for what only it can feed (allocate.js stockShort; every real-input tier has its Scrap twin,
+      // so this is not expected here)
+      const why = (r, name) => (r.stockShort ? [name + ': the stock of ' + r.stockShort.join(', ') + ' is too small and nothing makes more'] : explain(name));
       if (a.infeasible) {
         for (const name of a.infeasible) {
-          infeasible.set(name, explain(name));
+          infeasible.set(name, why(a, name));
           if (name === 'luck') need.luck = 0; else if (name === 'gold') need.gold = 0; else delete need.xp[name];
         }
         a = solve();
       }
       if (a.error) { block('error: ' + a.error); return false; }
-      if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, explain(n)); shares = {}; }
+      if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, why(a, n)); shares = {}; }
       else {
         shares = a.shares;
         lpFinish = a.finish;
@@ -912,7 +935,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       for (const t of TIERS) if (q.c[t] > 0) chestRate[t] = q.c[t];
     }
     xpRate = {}; goldRate = 0; matRate = {}; matUse = {};
-    let usesRaw = false, usesBrew = false;
+    let usesRaw = false, usesBrew = false, failDefault = false;
+    const recipes = ctx.measured && ctx.measured.recipes;
     for (const id in shares) {
       const s = shares[id], t = active[id];
       if (!(s > 0) || !t || !t.known) continue;
@@ -920,6 +944,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (t.src && t.src.makes) for (const pl in t.src.makes) matRate[pl] = (matRate[pl] || 0) + s * t.src.makes[pl];
       if (t.src && t.src.uses) {
         if (t.src.skill === 'brew') usesBrew = true;
+        if (t.src.inputDefault) failDefault = true;
+        if (t.src.activityId && !(recipes && recipes[t.src.skill + ':' + t.src.activityId])) info(stockNote(t.src.skill, t.src.activityId));
         usesRaw = true;
         for (const pl in t.src.uses) { matRate[pl] = (matRate[pl] || 0) - s * t.src.uses[pl]; matUse[pl] = (matUse[pl] || 0) + s * t.src.uses[pl]; }
       }
@@ -928,9 +954,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       goldRate += s * (t.gold || 0);
     }
     if (usesRaw) {
-      info(FAILED_INPUT_NOTE); info(PRODUCT_NOTE);
+      if (failDefault) info(FAILED_INPUT_NOTE);
+      info(PRODUCT_NOTE);
       if (usesBrew) info(POOLED_NOTE);
-      if (!(ctx.measured && ctx.measured.recipes)) info(STOCK_NOTE);
     }
     // chests opened pay Discover XP (scrolls.chestCompletionXP), while Discover is under the cap
     if (st.skills.discover && !capped.has('discover')) for (const t in chestRate) xpRate.discover = (xpRate.discover || 0) + chestRate[t] * chestCompletionXP(+t);
@@ -961,9 +987,48 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const hit = soloDrops(id, tr, opt.almsPerGold).find(x => x.key === target || (x.group && x.keys.includes(target)));
       if (hit && hit.perHour > bestRate) { best = id; bestRate = hit.perHour; }
     }
-    if (best) return { id: best, wait: false };
+    if (best) {
+      // a processing skill's track: the chain's split instead (Ruling AM), over the XP to its next level
+      const src = tr[best].src, ch = src && src.kind === 'skill' && PROCESS_PAIRS[src.skill] ? chainSplit(tr, src.skill, levelNeed(src.skill)) : null;
+      return ch ? { id: ch.id, shares: ch.shares, wait: false } : { id: best, wait: false };
+    }
     const first = claimRolled(target) ? Object.keys(tr).sort().find(id => tr[id].known && fed(tr[id])) : null;
     return first ? { id: first, wait: true } : null;
+  }
+  // Ruling AM (Task 7i fix 1, M2): a train or farm detour on a processing skill s with a gathering pair gives its time to
+  // the LP over s's tier tracks (real input and Scrap) and its gathering skill's, with s's XP (`need`) the only
+  // requirement, at the stock now (materialAux): so a chain that feeds the real input (Mine + Smith) is kept, which no
+  // single track can be. { id, shares } (id: the one track with time, or 'chain:<s>' when several have), or null (s
+  // not paired, nothing needed, or no split).
+  function chainSplit(tr, s, need) {
+    const g = PROCESS_PAIRS[s];
+    if (!g || !(need > 0)) return null;
+    const sub = {};
+    for (const id in tr) if (tr[id].known && (isSkillTrackOf(id, s) || isSkillTrackOf(id, g))) sub[id] = tr[id];
+    const a = allocate(sub, { xp: { [s]: need } }, bases.get('chain:' + s), undefined, materialAux(sub) || undefined);
+    if (a.basis) bases.set('chain:' + s, a.basis);
+    if (a.error || a.infeasible || !(a.finish > 0)) return null;
+    const on = Object.keys(a.shares).filter(id => a.shares[id] > 0);
+    return on.length ? { id: on.length === 1 ? on[0] : 'chain:' + s, shares: a.shares } : null;
+  }
+  // the XP skill s still needs to its next level (to the 500M cap past its last level)
+  function levelNeed(s) {
+    const v = st.skills[s];
+    const T = v.level < capCount(s) && tbl[v.level + 1] != null ? tbl[v.level + 1] : XP_CAP;
+    return T - v.xp;
+  }
+  // a train's time: the chain's split for a paired processing skill (to the train's level, its goal or the cap,
+  // whichever ends it first: trainDone), else the one best track (trainTrack). { id, shares? } or null.
+  function trainPick(tr, t) {
+    if (PROCESS_PAIRS[t.target] && !capped.has(t.target)) {
+      const L = Math.min(t.level, capCount(t.target));
+      let T = tbl[L] != null ? tbl[L] : XP_CAP;
+      if (goals[t.target] != null) T = Math.min(T, goals[t.target]);
+      const ch = chainSplit(tr, t.target, Math.min(T, XP_CAP) - st.skills[t.target].xp);
+      if (ch) return ch;
+    }
+    const id = trainTrack(tr, t.target);
+    return id ? { id } : null;
   }
   // Alms XP per gold earned at this state (dropRates' almsPerGold): donated gold, while Alms is under the cap
   const almsPerGold = () => (donating && !capped.has('alms') ? 1 + xpBonusAt(st, p, m, 'alms') : 0);
@@ -1038,11 +1103,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (s === 'alms' && !donating) { block('train alms: Alms XP comes from donated gold, donated only when Alms is a goal or the log is required'); entry({ skipped: true }); return; }
     const tr = { id: d.id, target: s, level: d.level, track: null };
     if (trainDone(tr)) { entry({ skipped: true }); return; }
-    const best = trainTrack(rates(), s);
+    const best = trainPick(rates(), tr);
     if (!best) { block('train ' + s + ': no known track trains it'); entry({ skipped: true }); return; }
     replaceActive();
-    train = { ...tr, track: best };
-    entry({ track: best });
+    train = { ...tr, track: best.id };
+    entry({ track: best.id });
   }
   function applyDue() {
     while (phaseIdx < phases.length && phases[phaseIdx].at <= st.t + EPS) {
@@ -1251,10 +1316,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // Alms when the claims take it there
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
     if (!donating) st.gold += goldRate * dt;
-    // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it)
+    // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it:
+    // stockAfter, which reports a real overdraw)
     for (const pl in matRate) {
-      const before = st.stock[pl] || 0, v = before + matRate[pl] * dt;
-      st.stock[pl] = hit.stock === pl || v <= 1e-9 * (before + (matUse[pl] || 0) * dt) ? 0 : v;
+      const { value, overdrawn } = stockAfter(st.stock[pl] || 0, matRate[pl], matUse[pl] || 0, dt);
+      st.stock[pl] = hit.stock === pl && !overdrawn ? 0 : value;
+      if (overdrawn) block('error: material pool ' + pl + ' overdrawn by ' + overdrawn + ' at ' + st.t.toFixed(3) + ' h');
     }
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = true; }
     for (const d of drops) {

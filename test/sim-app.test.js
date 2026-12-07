@@ -72,6 +72,40 @@ test('simContext: levers, lever budget, measured gold per action, Thank You timi
   const recipes = { 'smith:smith2': { input: 'tin_ore', output: 'tin_bar', type: 'processing' } };
   const kr = { ...knowledge, data: () => ({ yields: {}, recipes }) };
   assert.equal(simContext({ m: R.m, conn, knowledge: kr }).measured.recipes, recipes);
+  // Task 7i fix 1 (Ruling AL): the processing inputs used per action; none recorded: left out
+  assert.equal(ctx.measured.inputUse, undefined);
+  const iu = { 'smith:2': { perSuccess: 0.9, perFail: 0.4, n: 120, nSuccess: 80, nFail: 40 } };
+  assert.deepEqual(simContext({ m: R.m, conn, knowledge: { ...knowledge, inputUse: () => iu } }).measured.inputUse, iu);
+  assert.equal(simContext({ m: R.m, conn, knowledge: { ...knowledge, inputUse: () => ({}) } }).measured.inputUse, undefined);
+});
+
+test('poll: the bank materials the simulator reads restart the search at 2 significant figures (M5); other items do not', async () => {
+  const { app, knowledge, conn } = setup({ debounceMs: 0 });
+  // the realistic bank holds 318 shrimp: a recorded Cook recipe makes them a raw pool
+  knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 40, items: { gold: 2000 } } }, recipes: { 'cook:cook1': { input: 'shrimp', output: 'cooked_shrimp' } } });
+  const bank = conn.state.player.bank, shrimp = bank.find(x => x.itemId === 'shrimp');
+  try {
+    await app.solveNow();
+    const n0 = app.getPlan().search;
+    shrimp.qty = 321; // 320 at 2 significant figures, as 318
+    bank.find(x => x.itemId === 'perch').qty = 5000; // no recipe reads it
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0);
+    shrimp.qty = 40;
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0 + 1);
+    // the inputs per action count once a class is used (50 actions), to 2 significant figures
+    knowledge.inputUse = () => ({ 'cook:1': { perSuccess: 0.9, perFail: 1, n: 60, nSuccess: 49, nFail: 11 } });
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0 + 1);
+    knowledge.inputUse = () => ({ 'cook:1': { perSuccess: 0.9, perFail: 1, n: 61, nSuccess: 50, nFail: 11 } });
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0 + 2);
+  } finally { app.stop(); }
 });
 
 test('simContext: a recorded Fortress lobby gives the measured run model', () => {
@@ -192,6 +226,8 @@ test('describeStep: timeline entries in plain words', () => {
   assert.equal(describeStep({ t: 1, kind: 'finish', detail: {} }), 'Finished');
   assert.equal(describeStep({ t: 1, kind: 'stock', detail: { pool: 'raw:mine:t3', empty: true } }), 'Out of Mine tier 3 raws');
   assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'smith', level: 40, track: 'skill:smith:t3:scrap' } }), 'Train Smith to level 40 (Smith at tier 3 on Scrap)');
+  // Ruling AM: a train on the chain's split
+  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'smith', level: 40, track: 'chain:smith' } }), 'Train Smith to level 40 (Smith with Mine feeding it)');
   // an item the model names
   assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'log:m:x' } }, { items: { x: { name: 'Shiny X' } } }), 'New log entry: Shiny X');
   assert.equal(trackName('skill:fish'), 'Fish');

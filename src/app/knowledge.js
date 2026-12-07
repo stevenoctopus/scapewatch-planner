@@ -5,6 +5,7 @@
 //  - food and ammo used per kill
 //  - Treasure Scroll step completions (travel vs Discover) and held-scroll hours per tier (scrollSteps)
 //  - Barter panel rolls: each panel's equipment rows (barterPanels)
+//  - processing inputs used per action, successes and fails apart (inputUse)
 
 import { bardGoldChance } from '../core/sim/scrolls.js';
 
@@ -299,6 +300,53 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
     if (type === 'barter_panel_update' || type === 'barter_result') notePanel(d.barterPanel || (d.slots ? d : null));
   });
 
+  // Processing inputs used per action (Task 7i fix 1, Ruling AL: does a failed action use its input?). A bank_update's
+  // bankDelta is { slot: { itemId, qty } } with qty the slot's new count (game/connection.js writes it over the slot),
+  // so the inputs used are the drop in the bank's count of the current task's input (queue_update / currentTask carry
+  // input and output), summed over its slots; the drops after an action result, up to the next one, are that action's
+  // (its success or fail). Per 'skill:tier': { s, f: actions, us, uf: inputs used }. Left out: a task with no input or
+  // with Scrap ('scrap_loot') as its input, an action taken with none of the input in the bank (it runs on Scrap), a
+  // result of another skill, and a message with both a success and a fail (which one used what is unknown). A deposit
+  // (the count rising) is not a use. Only 'action' messages count (the export has them; 'action_result' carries no
+  // skill and may repeat them).
+  if (!k.inputUse) k.inputUse = {};
+  let inputItem = null, inputHeld = 0, inputPending = null;
+  const inputCount = id => {
+    let n = 0;
+    for (const x of S.player.bank || []) if (x && x.itemId === id) n += x.qty || x.count || 0;
+    return n;
+  };
+  const inputTask = () => {
+    const t = S.currentTask;
+    return t && t.skill && t.type === 'processing' && t.input && t.input !== 'scrap_loot' ? t : null;
+  };
+  function inputSync() {
+    const t = inputTask(), id = t ? t.input : null;
+    if (id !== inputItem) { inputItem = id; inputPending = null; }
+    inputHeld = id ? inputCount(id) : 0;
+  }
+  conn.onMessage((type, d) => {
+    if (type === 'game_init' || type === 'queue_update' || (type === 'state_update' && d && d.currentTask !== undefined)) { inputSync(); return; }
+    if (type === 'bank_update') {
+      if (!inputItem) return;
+      const now = inputCount(inputItem), used = inputHeld - now;
+      inputHeld = now;
+      if (used > 0 && inputPending) { const r = (k.inputUse || {})[inputPending.key]; if (!r) return; if (inputPending.ok) r.us += used; else r.uf += used; dirty = true; }
+      return;
+    }
+    if (type !== 'action' || !d || !Array.isArray(d.results)) return;
+    inputSync();
+    inputPending = null;
+    const t = inputTask(), rs = d.results.filter(x => x && x.skill);
+    if (!t || !rs.length || !(inputHeld > 0) || rs.some(x => x.skill !== t.skill)) return;
+    const ok = !!rs[0].success;
+    if (rs.some(x => !!x.success !== ok)) return;
+    const key = t.skill + ':' + (t.tier || 0), iu = k.inputUse || (k.inputUse = {}), r = iu[key] || (iu[key] = { s: 0, f: 0, us: 0, uf: 0 });
+    if (ok) r.s += rs.length; else r.f += rs.length;
+    inputPending = { key, ok };
+    dirty = true;
+  });
+
   const goldNow = () => {
     let n = 0;
     const add = list => { if (Array.isArray(list)) for (const x of list) if (x && x.itemId === 'gold') n += x.qty || x.count || 0; };
@@ -450,6 +498,16 @@ export function createKnowledge({ win, conn, moveBonus, isEquipment, now = () =>
     },
     /** Barter panels seen: [{ at, level, slots, rows: [{ itemId, side: 'buy' | 'sell', price, equip?: null }] }]. */
     barterPanels: () => k.barter.panels.map(x => ({ ...x, rows: x.rows.map(r => ({ ...r })) })),
+    /**
+     * Processing inputs used per action by 'skill:tier' (Ruling AL): { perSuccess, perFail (inputs per action of the
+     * class, null with none recorded), n, nSuccess, nFail (actions recorded) }. sim/rates.js uses a class once it has
+     * MIN_INPUT_ACTIONS (50) actions.
+     */
+    inputUse: () => {
+      const out = {};
+      for (const [key, r] of Object.entries(k.inputUse || {})) out[key] = { perSuccess: r.s > 0 ? r.us / r.s : null, perFail: r.f > 0 ? r.uf / r.f : null, n: r.s + r.f, nSuccess: r.s, nFail: r.f };
+      return out;
+    },
     reset: () => { k = { recipes: k.recipes, raids: k.raids, fortress: k.fortress, chaos: k.chaos, scrolls: k.scrolls, barter: k.barter, yields: {}, gold: { hours: 0, gained: 0 }, combat: { kills: 0, eats: 0 } }; dirty = true; save(); },
   };
 }

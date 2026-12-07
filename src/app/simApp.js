@@ -10,21 +10,24 @@
 // Each time the best plan changes it is published (getPlan, onChange).
 //
 // Re-planning: a level-up, a new unlock or log entry (game messages), or a new measurement (poll(), every pollMs:
-// the measured part of the context changed) restarts the search from the last best policy. Restarts are debounced
+// the measured part of the context, or the bank's materials at 2 significant figures, changed) restarts the search from
+// the last best policy. Restarts are debounced
 // (debounceMs), so a burst of events causes one restart.
 //
 // The context (simContext): the activity data, the current skill levers and the shared-pool credits they and the
 // unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measured gold per action per
 // gold-skill tier (knowledge's action yields), the Fortress run model once the lobby has been seen (raidRates.
 // fortressCal; never ctx.measured.fortify, a test-only override), the measured Treasure Scroll step completions
-// (knowledge.scrollSteps, ctx.measured.scrollSteps: the scroll queue's travel rate, scrolls.travelRate) and the hours until the next
-// Thank You claim. No ctx.goals: the default goals (every skill's target XP), so the whole collection log is required.
+// (knowledge.scrollSteps, ctx.measured.scrollSteps: the scroll queue's travel rate, scrolls.travelRate), the recorded
+// task recipes (ctx.measured.recipes: the bank's raws and products by pool), the processing inputs used per action
+// (knowledge.inputUse, ctx.measured.inputUse: Ruling AL) and the hours until the next Thank You claim. No ctx.goals: the default goals (every skill's target XP), so the whole collection log is required.
 // The account is a copy of the live player with the gold held in the bank and bag as p.gold (accountSnapshot).
 
 import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
 import { fortressCal } from './raidRates.js';
+import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS } from '../core/sim/rates.js';
 
 /** Fewest recorded actions of one gold-skill tier before its gold per action is used. */
 export const MIN_GOLD_ACTIONS = 20;
@@ -66,6 +69,10 @@ export function simContext({ m, conn, knowledge, rewards }) {
   // the task inputs and outputs learned from task options: the bank's raws and products by pool (sim/rates.js
   // materialStock, Task 7i)
   if (k && k.recipes && Object.keys(k.recipes).length) ctx.measured.recipes = k.recipes;
+  // the processing inputs used per action, successes and fails apart (Ruling AL; sim/rates.js uses a class from
+  // MIN_INPUT_ACTIONS actions on)
+  const iu = knowledge && knowledge.inputUse ? knowledge.inputUse() : null;
+  if (iu && Object.keys(iu).length) ctx.measured.inputUse = iu;
   const p = conn.state.player || {};
   let cal = null;
   try { cal = fortressCal(m, p, knowledge); } catch (e) { cal = null; }
@@ -76,17 +83,26 @@ export function simContext({ m, conn, knowledge, rewards }) {
   return ctx;
 }
 
-// What a restart depends on besides levels and unlocks (those come as game messages): the measurements and points.
-// A measurement that drifts with every action or minute would restart the search all the time, so the signature holds
-// gold per action to 2 significant figures and, of the scroll steps, only the count of completions per tier (a new
-// completion is a new measurement; held hours passing is not).
+// What a restart depends on besides levels and unlocks (those come as game messages): the measurements, points and
+// bank materials. A measurement that drifts with every action or minute would restart the search all the time, so the
+// signature holds gold per action to 2 significant figures and, of the scroll steps, only the count of completions per
+// tier (a new completion is a new measurement; held hours passing is not). The bank (Task 7i fix 1, M5): the raws and
+// products the simulator reads (sim/rates.js materialStock, by pool), to 2 significant figures, so a bank change alone
+// restarts once it is more than drift; the inputs per action only per class rates.js uses (MIN_INPUT_ACTIONS actions),
+// to 2 significant figures.
 const sig2 = v => (typeof v === 'number' && v > 0 ? Number(v.toPrecision(2)) : v);
-function ctxSig(ctx) {
+function ctxSig(ctx, p) {
   const c = ctx.fortressCal, me = ctx.measured || {};
   const gold = Object.fromEntries(Object.entries(me.goldPerAction || {}).map(([k, v]) => [k, sig2(v)]));
   const steps = Object.fromEntries(Object.entries(me.scrollSteps || {}).map(([k, v]) => [k, v && v.n]));
   const recipes = Object.keys(me.recipes || {}).length;
-  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes]);
+  const stock = materialStock(p, ctx);
+  const bank = Object.keys(stock).sort().map(k => [k, sig2(stock[k])]);
+  const inputs = Object.keys(me.inputUse || {}).sort().map(k => {
+    const u = me.inputUse[k];
+    return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
+  }).filter(x => x[1] != null || x[2] != null);
+  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, bank, inputs]);
 }
 
 const clone = o => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
@@ -153,7 +169,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (!conn.state.initialized || !p || !p.skills) { waiting = 'Waiting for the game data…'; return; }
       const ctx = simContext({ m, conn, knowledge, rewards });
       if (!ctx.ad) { waiting = 'Waiting for skill data from the game (arrives a few seconds after login)…'; return; }
-      lastSig = ctxSig(ctx);
+      lastSig = ctxSig(ctx, p);
       waiting = null;
       const t0 = Date.now();
       const st = searchPlan.init(m, accountSnapshot(p), ctx, { ...searchOpts, ...(startPolicy ? { start: startPolicy } : {}) });
@@ -174,7 +190,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
   function poll() {
     getModel().then(m => {
       if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
-      const sig = ctxSig(simContext({ m, conn, knowledge, rewards }));
+      const sig = ctxSig(simContext({ m, conn, knowledge, rewards }), conn.state.player);
       if (!plan || sig !== lastSig) request();
     }).catch(e => console.warn('Whole-game plan poll failed:', e));
   }
@@ -246,6 +262,7 @@ const num = v => Math.round(v).toLocaleString('en-US');
 export function trackName(id, m) {
   const parts = String(id).split(':');
   if (parts[0] === 'skill') return cap1(parts[1]) + (parts[2] ? ' at tier ' + parts[2].replace(/^t/, '') : '') + (parts[3] === 'scrap' ? ' on Scrap' : '');
+  if (parts[0] === 'chain') return cap1(parts[1]) + (PROCESS_PAIRS[parts[1]] ? ' with ' + cap1(PROCESS_PAIRS[parts[1]]) + ' feeding it' : '');
   if (parts[0] === 'combat') return cap1(parts[1]) + (parts[2] ? ', ' + parts[2] + ' XP' : '');
   if (parts[0] === 'fight') {
     const e = m && (m.encounters || []).find(x => x.taskId === parts[1]);

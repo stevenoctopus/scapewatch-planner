@@ -497,6 +497,22 @@ test('materials: the bank stock carries a processing track until it runs out', (
   assert.deepEqual(allocate({ P: tr({ p: 20 }) }, { xp: { p: 10 } }, undefined, undefined, { pools: { raw: { P: -4 } } }).infeasible, ['p']);
 });
 
+test('materials: a stock too small for the requirements is infeasible, not an unbounded dual (Task 7i fix 1, M4)', () => {
+  // P alone, 200 raw in the bank: 50 h of P give 1,000 p, so 1,500 p can't be met
+  const tracks = { P: tr({ p: 20 }) }, aux = { pools: { raw: { P: -4 } }, stock: { raw: 200 } };
+  const r = allocate(tracks, { xp: { p: 1500 } }, undefined, undefined, aux);
+  assert.equal(r.error, undefined, r.error);
+  assert.equal(r.finish, null);
+  assert.deepEqual(r.infeasible, ['p']);
+  assert.deepEqual(r.stockShort, ['raw']);
+  // a second requirement the stock doesn't touch is not named; one it does is
+  const r2 = allocate({ ...tracks, Q: tr({ q: 5 }) }, { xp: { p: 1500, q: 10 } }, undefined, undefined, aux);
+  assert.deepEqual(r2.infeasible, ['p']);
+  // with a gatherer it is feasible again (the chain), and with enough stock P alone does it
+  near(allocate({ ...tracks, G: tr({ g: 1 }) }, { xp: { p: 1500 } }, undefined, undefined, { pools: { raw: { P: -4, G: 5 } }, stock: { raw: 200 } }).finish, 75 + 20);
+  near(allocate(tracks, { xp: { p: 1500 } }, undefined, undefined, { ...aux, stock: { raw: 300 } }).finish, 75);
+});
+
 test('materials: the stock is objective-only, so a warm basis survives a stock change', () => {
   const need = { xp: { p: 1000, g: 100 } };
   const r = allocate(matTracks(), need, undefined, undefined, matAux(50));

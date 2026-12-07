@@ -10,7 +10,7 @@ import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, materialStock, rawPool, madePool, PROCESS_PAIRS } from '../src/core/sim/rates.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { dropRates } from '../src/core/sim/drops.js';
-import { simulate } from '../src/core/sim/simulate.js';
+import { simulate, stockAfter } from '../src/core/sim/simulate.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { realisticAccount } from './realistic-account.js';
 
@@ -49,8 +49,11 @@ test('processing tiers: a real-input track and a Scrap variant; gathering tiers 
       const f = figures(m, pp, 'smith', a, 40), save = f.n.doubleOrSave;
       // the real track keeps the free-input figures and gains its material flow
       near(real.xp.smith, f.xp, 't' + k + ' real xp'); near(real.luckXp, f.luckXp, 't' + k + ' real luck');
-      const success = ((1 - f.c) * f.n.success * f.n.actions + f.c * f.l.actions) * f.perH; // a lucky action counted once
-      near(real.src.uses[rawPool('mine', k)], success * (1 - save), 't' + k + ' raws used');
+      // Ruling AL: every action uses its input, a failed one too (the default reading), a lucky action once
+      const actions = ((1 - f.c) * f.n.actions + f.c * f.l.actions) * f.perH;
+      near(real.src.uses[rawPool('mine', k)], actions * (1 - save), 't' + k + ' raws used');
+      if (k === 3) assert.ok(f.n.success < 1, 'some actions fail at t3');
+      assert.equal(real.src.inputDefault, true);
       near(real.src.makes[madePool('smith', k)], real.src.successPerHour, 't' + k + ' bars made (lucky 2x)');
       near(real.src.successPerHour, ((1 - f.c) * f.n.success * f.n.actions + f.c * 2 * f.l.actions) * f.perH);
       assert.deepEqual(Object.keys(real.src.uses), [rawPool('mine', k)]);
@@ -83,6 +86,29 @@ test('processing tiers: a real-input track and a Scrap variant; gathering tiers 
   }
 });
 
+test('inputs per action: measured once each class has 50 actions (Ruling AL), else a failed action uses its input', () => {
+  const m = model(), p = player({ mine: 45, smith: 32 });
+  const st = initState(p, m), pp = toPlayer(st, p), a = ad.smith.activities[3], f = figures(m, pp, 'smith', a, 40);
+  const succA = ((1 - f.c) * f.n.success * f.n.actions + f.c * f.l.actions) * f.perH; // a lucky action once
+  const failA = (1 - f.c) * (1 - f.n.success) * f.n.actions * f.perH;
+  const save = f.n.doubleOrSave;
+  const use = inputUse => trackRates(st, p, m, { ad, levers: {}, measured: { inputUse } })['skill:smith:t3'];
+  const both = use({ 'smith:3': { perSuccess: 0.9, perFail: 0.25, n: 160, nSuccess: 100, nFail: 60 } });
+  near(both.src.uses[rawPool('mine', 3)], succA * 0.9 + failA * 0.25, 'both measured');
+  assert.equal(both.src.inputDefault, false);
+  // the fails not measured enough: they keep the default (1 − save each)
+  const half = use({ 'smith:3': { perSuccess: 0.9, perFail: 0, n: 149, nSuccess: 100, nFail: 49 } });
+  near(half.src.uses[rawPool('mine', 3)], succA * 0.9 + failA * (1 - save), 'fails default');
+  assert.equal(half.src.inputDefault, true);
+  // another tier's measurement changes nothing here; the XP never changes
+  const other = use({ 'smith:2': { perSuccess: 0, perFail: 0, n: 200, nSuccess: 100, nFail: 100 } });
+  near(other.src.uses[rawPool('mine', 3)], (succA + failA) * (1 - save), 'default');
+  assert.equal(both.xp.smith, other.xp.smith);
+  // the cached tracks follow the measurement (a new ctx with another measurement is not a cache hit)
+  const fresh = trackRates(st, p, m, { ad, levers: {}, measured: { inputUse: { 'smith:3': { perSuccess: 0.9, perFail: 0.25, n: 160, nSuccess: 100, nFail: 60 } } } }, { nocache: true })['skill:smith:t3'];
+  assert.equal(fresh.src.uses[rawPool('mine', 3)], both.src.uses[rawPool('mine', 3)]);
+});
+
 test('Scrap: the pets roll on the half XP (drops read the track XP)', () => {
   const m = model(), p = { capes: {}, unlocks: {}, pets: {}, skills: { smith: { xp: X(50) } } };
   const st = initState(p, m), tr = trackRates(st, p, m, { ad, levers: {} });
@@ -97,6 +123,19 @@ test('materialStock: the bank by pool, through the recorded recipes (input / out
   assert.deepEqual(materialStock(p, { ad, measured: { recipes } }), { [rawPool('mine', 2)]: 70, [madePool('smith', 2)]: 5, [rawPool('mine', 3)]: 3 });
   assert.deepEqual(materialStock(p, { ad }), {});
   assert.deepEqual(materialStock({}, { ad, measured: { recipes } }), {});
+  // a bank entry may carry count instead of qty, as the app's other bank readers accept (M3)
+  assert.deepEqual(materialStock({ bank: [{ itemId: 'tin_ore', count: 12 }, { itemId: 'tin_ore', qty: 3 }] }, { ad, measured: { recipes } }), { [rawPool('mine', 2)]: 15 });
+});
+
+test('no recorded recipe: a note per real-input activity that gets time without one, even when others are recorded (M3)', () => {
+  const m = model(), p = player({ mine: 99, smith: 99 }, [{ itemId: 'tin_ore', qty: 500 }]), G = 1e5;
+  const measured = { recipes: { 'smith:smith2': { input: 'tin_ore', output: 'tin_bar' } }, inputUse: { 'smith:10': { perSuccess: 1, perFail: 0, n: 200, nSuccess: 140, nFail: 60 } } };
+  const r = simulate(m, p, empty, { ad, levers: {}, measured, goals: { smith: X(99) + G } });
+  const notes = r.unknown.filter(u => /recorded recipe/.test(u));
+  assert.deepEqual(notes, ['unmodelled: no recorded recipe for smith smith10: its raws and products in the bank count as 0']);
+  // recorded: no note
+  const r2 = simulate(m, p, empty, { ad, levers: {}, measured: { ...measured, recipes: { ...measured.recipes, 'smith:smith10': { input: 'x' } } }, goals: { smith: X(99) + G } });
+  assert.ok(!r2.unknown.some(u => /recorded recipe/.test(u)), r2.unknown.join('; '));
 });
 
 // the split's LP rebuilt by hand from the tracks: every pool a track draws on, at the bank stock
@@ -118,8 +157,11 @@ function handLP(tr, need, stock = {}) {
 test('simulate: processing must be fed: the gatherer gets the hours the raws need (one stretch, hand LP)', () => {
   const m = model(), p = player({ mine: 99, smith: 99 }), G = 1e5;
   const splits = [];
-  const r = simulate(m, p, empty, { ad, levers: {}, goals: { smith: X(99) + G } }, { onSplit: (t, sh) => splits.push(sh) });
-  const st = initState(p, m), tr = trackRates(st, p, m, { ad, levers: {} });
+  // measured: a failed top-tier action uses no input (with the default, a fail uses one, and Scrap beats the chain at
+  // this tier's 70% success)
+  const measured = { inputUse: { 'smith:10': { perSuccess: 1, perFail: 0, n: 200, nSuccess: 140, nFail: 60 } } };
+  const r = simulate(m, p, empty, { ad, levers: {}, measured, goals: { smith: X(99) + G } }, { onSplit: (t, sh) => splits.push(sh) });
+  const st = initState(p, m), tr = trackRates(st, p, m, { ad, levers: {}, measured });
   const lp = handLP(tr, { xp: { smith: G } });
   near(r.finishHours, lp.finish, 'finish');
   assert.equal(splits.length, 1);
@@ -132,7 +174,14 @@ test('simulate: processing must be fed: the gatherer gets the hours the raws nee
   // the raws the split made were used (the pool row binds), the bars kept
   near(r.stock[rawPool('mine', 10)] || 0, 0, 'raws left', 1e-6);
   near(r.stock[madePool('smith', 10)], lp.shares['skill:smith:t10'] * lp.finish * tr['skill:smith:t10'].src.makes[madePool('smith', 10)], 'bars made');
-  assert.ok(r.unknown.some(u => /failed processing action/.test(u)), r.unknown.join('; '));
+  // the inputs are measured for the tier in use: no default-reading note
+  assert.ok(!r.unknown.some(u => /failed processing action/.test(u)), r.unknown.join('; '));
+  // without the measurement a fail uses its input: Scrap at the top tier wins, and the note says why
+  const r0 = simulate(m, p, empty, { ad, levers: {}, goals: { smith: X(99) + G } });
+  const tr0 = trackRates(st, p, m, { ad, levers: {} });
+  near(r0.finishHours, handLP(tr0, { xp: { smith: G } }).finish, 'default finish');
+  assert.ok(r0.finishHours > r.finishHours);
+  near(r0.finishHours, G / tr0['skill:smith:t10:scrap'].xp.smith, 'Scrap alone');
 });
 
 test('simulate: Scrap is chosen when the real input is too dear (Mine far below Smith)', () => {
@@ -145,7 +194,7 @@ test('simulate: Scrap is chosen when the real input is too dear (Mine far below 
   near(tr['skill:smith:t10:scrap'].xp.smith, tr['skill:smith:t10'].xp.smith / 2, 'half XP');
 });
 
-test('simulate: the bank stock carries the real track until it runs out, then Scrap (a stock event)', () => {
+test('simulate: the bank stock carries the real track until it runs out, then Scrap', () => {
   const m = model(), N = 5000;
   const recipes = { 'smith:smith10': { input: 'top_ore', output: 'top_bar' } };
   const ctx = { ad, levers: {}, measured: { recipes }, goals: { smith: X(99) + 1e7 } };
@@ -158,30 +207,71 @@ test('simulate: the bank stock carries the real track until it runs out, then Sc
   const r = simulate(m, p, empty, ctx);
   near(r.finishHours, lp.finish, 'finish');
   near(r.stock[rawPool('mine', 10)], 0, 'stock used up', 1e-6);
-  // a train detour puts all time on the best XP track: the real one while the stock lasts, then Scrap (Smith 98: tier 9)
+  // the real track ran on the default inputs per action: the note says so
+  assert.ok(r.unknown.some(u => /failed processing action is taken to use its input/.test(u)), r.unknown.join('; '));
+  // a train detour (Ruling AM) solves the chain's LP at the stock: the real track for the stock's hours, the rest on
+  // Scrap (Mine at level 1 can't feed tier 9), one split that uses the stock up at the train's end (Smith 98: tier 9)
   const ctx2 = { ad, levers: {}, measured: { recipes: { 'smith:smith9': { input: 'ore9' } } }, goals: { smith: X(99) } };
   const p2 = player({ smith: 98 }, [{ itemId: 'ore9', qty: N }]);
-  const r2 = simulate(m, p2, { detours: [{ id: 'd', kind: 'train', target: 'smith', level: 99, at: 0 }], levers: [] }, ctx2);
+  const splits = [];
+  const r2 = simulate(m, p2, { detours: [{ id: 'd', kind: 'train', target: 'smith', level: 99, at: 0 }], levers: [] }, ctx2, { onSplit: (t, sh) => splits.push(sh) });
   const tr2 = trackRates(initState(p2, m), p2, m, ctx2);
-  const out = r2.timeline.find(e => e.kind === 'stock');
-  assert.ok(out, 'a stock event');
-  assert.deepEqual(out.detail, { pool: rawPool('mine', 9), empty: true });
-  near(out.t, N / tr2['skill:smith:t9'].src.uses[rawPool('mine', 9)], 'stock runs out');
+  const lp2 = chainLP(tr2, 'smith', 'mine', X(99) - X(98), { [rawPool('mine', 9)]: N });
+  near(lp2.shares['skill:smith:t9'] * lp2.finish, N / tr2['skill:smith:t9'].src.uses[rawPool('mine', 9)], 'real hours');
+  near(r2.finishHours, lp2.finish, 'finish');
+  for (const id in lp2.shares) near(splits[0][id] || 0, lp2.shares[id], id);
   const tracks = r2.timeline.filter(e => e.kind === 'detour' && e.detail.track).map(e => e.detail.track);
-  assert.deepEqual(tracks, ['skill:smith:t9', 'skill:smith:t9:scrap']);
-  assert.ok(r2.finishHours > out.t);
+  assert.deepEqual(tracks, ['chain:smith']);
   assert.equal(r2.stock[rawPool('mine', 9)], 0);
-  // the XP: the real track's rate up to the event, then Scrap's
-  near(X(99) - X(98), out.t * tr2['skill:smith:t9'].xp.smith + (r2.finishHours - out.t) * tr2['skill:smith:t9:scrap'].xp.smith, 'XP', 1e-9);
+  // the XP: real and Scrap hours together
+  near(X(99) - X(98), lp2.finish * (lp2.shares['skill:smith:t9'] * tr2['skill:smith:t9'].xp.smith + lp2.shares['skill:smith:t9:scrap'] * tr2['skill:smith:t9:scrap'].xp.smith), 'XP', 1e-9);
+});
+
+// the LP of a train or farm detour on processing skill s (Ruling AM): s's tracks (real input and Scrap) and its
+// gathering skill's, need = s's XP only
+const chainLP = (tr, s, g, xp, stock) => handLP(Object.fromEntries(Object.entries(tr).filter(([id]) => id.startsWith('skill:' + s + ':') || id.startsWith('skill:' + g + ':'))), { xp: { [s]: xp } }, stock);
+
+test('a train detour on a processing skill runs the chain: its LP over the skill and its gatherer (Ruling AM, M2)', () => {
+  const m = model(), p = player({ mine: 99, smith: 98, fish: 40 });
+  const measured = { inputUse: Object.fromEntries([8, 9].map(k => ['smith:' + k, { perSuccess: 1, perFail: 0, n: 200, nSuccess: 150, nFail: 50 }])) };
+  const ctx = { ad, levers: {}, measured, goals: { smith: X(99), fish: X(45) } };
+  const splits = [];
+  const r = simulate(m, p, { detours: [{ id: 'd', kind: 'train', target: 'smith', level: 99, at: 0 }], levers: [] }, ctx, { onSplit: (t, sh) => splits.push([t, sh]) });
+  const tr = trackRates(initState(p, m), p, m, ctx);
+  const lp = chainLP(tr, 'smith', 'mine', X(99) - X(98));
+  // the chain is fed: Mine gets hours, and it beats the best single track the old train took
+  assert.ok(Object.keys(lp.shares).some(id => id.startsWith('skill:mine:') && lp.shares[id] > 0), JSON.stringify(lp.shares));
+  const single = Math.max(...Object.keys(tr).filter(id => id.startsWith('skill:smith:') && !tr[id].src.uses).map(id => tr[id].xp.smith));
+  assert.ok(lp.finish < (X(99) - X(98)) / single, lp.finish + ' vs ' + (X(99) - X(98)) / single);
+  // the train's split is that LP's, to its end; Fish (another goal) gets nothing until then
+  assert.equal(splits[0][0], 0);
+  for (const id in lp.shares) near(splits[0][1][id] || 0, lp.shares[id], id);
+  assert.ok(!Object.keys(splits[0][1]).some(id => id.startsWith('skill:fish:') && splits[0][1][id] > 0));
+  const det = r.timeline.filter(e => e.kind === 'detour');
+  assert.deepEqual(det.map(e => [e.detail.track, !!e.detail.end]), [['chain:smith', false], [undefined, true]]);
+  near(det[1].t, lp.finish, 'train ends');
+  assert.ok(r.finishHours > lp.finish);
+});
+
+test('stockAfter: round-off snaps to 0, a real overdraw is flagged and kept (M1)', () => {
+  // 100 held, 10 used per hour, 10 h: 0 up to round-off
+  assert.deepEqual(stockAfter(100, -10, 10, 10 * (1 + 1e-15)), { value: 0, overdrawn: 0 });
+  assert.deepEqual(stockAfter(100, -10, 10, 5), { value: 50, overdrawn: 0 });
+  assert.deepEqual(stockAfter(0, 3, 0, 2), { value: 6, overdrawn: 0 });
+  // a tiny positive remainder within round-off is 0 too
+  assert.deepEqual(stockAfter(100, -10, 10, 10 * (1 - 1e-15)), { value: 0, overdrawn: 0 });
+  // an overdraw beyond round-off is not hidden: 1 unit short of 200 used
+  const o = stockAfter(100, -10, 10, 10.1);
+  near(o.value, -1, 'kept'); near(o.overdrawn, 1, 'flagged');
 });
 
 test('simulate: no stock goes negative over a whole run with Mine and Smith goals', () => {
   const m = model(), p = player({ mine: 30, smith: 40, fish: 20, cook: 10 });
-  let worst = 0;
   const r = simulate(m, p, empty, { ad, levers: {}, goals: { mine: X(60), smith: X(60), fish: X(40), cook: X(50) } });
   assert.ok(r.finishHours > 0, JSON.stringify(r.blocking));
-  for (const k in r.stock) worst = Math.min(worst, r.stock[k]);
-  assert.ok(worst >= -1e-6, 'stock ' + worst);
+  // an overdraw is kept (negative) and blocks (stockAfter): either would show here
+  for (const k in r.stock) assert.ok(r.stock[k] >= 0, k + ' ' + r.stock[k]);
+  assert.ok(!r.unknown.some(u => /overdrawn/.test(u)), r.unknown.join('; '));
 });
 
 test('pruning with material rows: the same run as without it (realistic account, processing goals only)', () => {
@@ -200,5 +290,6 @@ test('pruning with material rows: the same run as without it (realistic account,
   }
   // the material flow is in play: some split runs a real-input Smith tier fed by Mine, and the stock never dips below 0
   assert.ok(a.sp.some(([, sh]) => Object.keys(sh).some(id => /^skill:smith:t\d+$/.test(id) && sh[id] > 0)));
-  for (const k in a.r.stock) assert.ok(a.r.stock[k] >= -1e-6, k + ' ' + a.r.stock[k]);
+  for (const k in a.r.stock) assert.ok(a.r.stock[k] >= 0, k + ' ' + a.r.stock[k]);
+  assert.ok(!a.r.unknown.some(u => /overdrawn/.test(u)), a.r.unknown.join('; '));
 });
