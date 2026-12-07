@@ -88,12 +88,14 @@ export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsW
  * The unpriced log sections that still hold entries you lack. The sections can't be told apart in the model, so they
  * count as open while the log is incomplete. With
  * fortressPriced (the Fortress run model is on: rates.js fortressModelled) the Fortress is priced entry by entry
- * instead, and what no run reaches is reported by fortressUnreached.
+ * instead, and what no run reaches is reported by fortressUnreached. With questsPriced (simulate.js runs the quests
+ * from the game data: quests.js) the quests and quest unlocks are priced quest by quest, and simulate names a quest
+ * it can't do.
  */
-export function unpricedLogSections(m, st, fortressPriced = false) {
+export function unpricedLogSections(m, st, fortressPriced = false, questsPriced = false) {
   const out = [];
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
-    for (const k of ['fortress', 'chaos', 'quests']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
+    for (const k of ['fortress', 'chaos', 'quests']) if ((k !== 'fortress' || !fortressPriced) && (k !== 'quests' || !questsPriced)) out.push(UNPRICED[k]);
     if (firstsUnpricedOpen(m, st)) out.push(UNPRICED.firsts);
   }
   return out;

@@ -270,7 +270,15 @@
 //  - one detour runs at a time: a detour coming due ends the one running (timeline: end, replaced), and a replaced
 //    train or farm does not resume afterwards. So 'train X 99' means "until X reaches 99 or the next detour starts",
 //    and 'farm T' "until T is owned or the next detour starts".
-//  - quest: quest durations are not in the game data, so a quest detour makes the finish unknown.
+//  - quest: from `at`, run quest `target` (a quest id; quests.js): its walk, kills and raid runs each have all the time,
+//    then its rewards land. Skipped when done or running; blocks when it can't be done then (requirements, no safe
+//    fight, no run) or another quest is running. It does not end a farm or train, which resume after it.
+// Quests (quests.js): with the log required every quest is an entry, so each runs as soon as it can be done (questNext:
+// the quests begun first, then the game data's order; at most MAX_ACTIVE_QUESTS begun), one at a time, as its own trip:
+// segments (the walk, then each kill / dungeon / Fortress step on its own track) that each get all the time, an event
+// at each segment's end. At the end the quest XP (× (1 + the Alms quest bonus); it rolls nothing, Ruling K), gold
+// (donated as any), the unlocks (log entries, their effects on) and the quest's own log entry land; the Quest Cape once
+// every quest is done. Quests the run can't do are named ('quest <id>: <why>') in blocking and excluded.
 //  - levers: from `at`, ctx.levers merged with these.
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
@@ -292,6 +300,7 @@ import { dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, p
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
+import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
 const SKILL_CAPE_XP = 50e6, TRIM_XP = 100e6, TRIM_EXT_XP = 400e6;
@@ -363,7 +372,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const fortressPriced = fortressModelled(m, ctx);
   // a lobby recorded before its move bonus / satchel count were kept: steps / bag stay at the lobby's (rates.js)
   fortressCalNotes(m, ctx).forEach(info);
-  const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced) : [];
+  // quests (quests.js): run from the game data, so their log sections are priced quest by quest when there is quest data
+  const questsPriced = (m.quests || []).length > 0;
+  const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced) : [];
   excluded.forEach(block);
   // the priced log entries the account lacks: each must be owned before the run is done (ruling U)
   const gate = logRequired ? pricedLogKeys(m, st, fortressPriced) : [];
@@ -488,6 +499,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let phaseIdx = 0;
   const detours = (policy.detours || []).slice().sort((a, b) => a.at - b.at);
   let detourIdx = 0, farm = null, train = null;
+  // Quests (quests.js): QS = { done, step: the next step of each quest begun }. With the log required every quest is
+  // an entry, so each one runs as soon as it can (questAuto; a 'quest' detour runs one at its own time instead). One
+  // quest runs at a time: quest = { id, detour, segs, i, end: when segment i ends }, and while it runs the segment's
+  // track has all the time (plan). questWhy: why each quest left can't be done, as of the last look.
+  const QS = questStateOf(m, p);
+  const questAuto = logRequired && questsPriced;
+  let quest = null;
+  const questWhy = new Map();
 
   const ownedPrefix = pre => Object.keys(st.own).some(k => k.startsWith(pre) && st.own[k] >= 0.5);
   // (ownership moves only in settle, which counts it: st.ownRev)
@@ -1279,20 +1298,23 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // (the same tracks, goals, queue classification, pools fed); every rate under it is recomputed at the new levels.
   function plan(pre, keep) {
     tracks = pre || rates();
-    for (const t of Object.values(tracks)) if (!t.known && String(t.missing).startsWith('unmodelled:')) info(t.missing);
+    // (rates.js still lists a 'quests' track as unmodelled; simulate runs the quests itself when there is quest data)
+    for (const id in tracks) { const t = tracks[id]; if (!t.known && String(t.missing).startsWith('unmodelled:') && !(id === 'quests' && questsPriced)) info(t.missing); }
     if (donating) almsBonus = xpBonusAt(st, p, m, 'alms');
     // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
     active = withFights(tracks, farm ? [...left, farm.target] : left);
     const key = structKey(active), spec = chestSpec(active);
-    keep = !!keep && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
+    if (quest) active = withQuestSeg(active);
+    keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
       && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
     simulateStats[keep ? 'kept' : 'plans']++;
     if (!keep) { items = dailyItems(); infeasible.clear(); splitKeys = EMPTY; }
     chestRate = {};
     let planned = null, converged = null, lpFinish = null;
     if (keep) shares = lastShares;
+    else if (quest) shares = { [quest.segs[quest.i].id]: 1 };
     else if (farm) {
       // levels can move the best fight or activity: farm on whichever track drops the target now
       const ft = farmTrack(active, farm.target);
@@ -1350,7 +1372,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (a.queue) { planned = a.production; converged = a.converged; }
       }
     }
-    lastShares = shares;
+    if (!quest) lastShares = shares; // a quest's segment is not where the work is (scroll trips, quest walks)
     // the chests this split makes: the queue's at it (Task 7h), whatever made the split (the LP, a farm or a train)
     let queueNow = null;
     if (spec) {
@@ -1570,7 +1592,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     while (detourIdx < detours.length && detours[detourIdx].at <= st.t + EPS) {
       const d = detours[detourIdx++];
       dirty = hard = true;
-      if (d.kind === 'quest') { block('quest ' + d.target + ': quest time not in the game data'); push('detour', { id: d.id, kind: 'quest', target: d.target, skipped: true }); continue; }
+      if (d.kind === 'quest') { questDetour(d); continue; }
       if (d.kind === 'train') { startTrain(d); continue; }
       if (d.kind !== 'farm') { block('detour ' + d.id + ': unknown kind ' + d.kind); continue; }
       if (st.own[d.target] >= 0.5) { push('detour', { id: d.id, kind: 'farm', target: d.target, skipped: true }); continue; }
@@ -1581,6 +1603,128 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       farmEntry({ track: best.id });
     }
   }
+  // --- quests (quests.js) ---
+  // the running segment's track among the split's candidates: the walk (Vigor XP, no drops) or a monster's own fight
+  // (the delve and fortify tracks are there already)
+  function withQuestSeg(act) {
+    const g = quest.segs[quest.i];
+    if (g.id === QUEST_WALK) return { ...act, [QUEST_WALK]: walkTrack(g.px, g.hours) };
+    if (g.id.startsWith('fight:') && !act[g.id]) return { ...act, [g.id]: fightTrack(st, p, m, rctx, g.id.slice(6)) };
+    return act;
+  }
+  // where the work is, for a quest's walk (as tripTau's work nodes): where the last split's tracks with time work, else
+  // the player's node now, else where any known track works
+  function questWork(act) {
+    const work = ids => { const out = []; for (const id of ids) { const n = nodesOf(act[id]); if (n) out.push(...n); } return out; };
+    const onMap = W => W.some(id => m.nodesById && m.nodesById[id]);
+    let W = lastShares ? work(Object.keys(lastShares).filter(id => lastShares[id] > 0 && act[id]).sort()) : [];
+    if (!onMap(W) && p.currentNodeId) W = [p.currentNodeId];
+    if (!onMap(W)) W = work(Object.keys(act).sort());
+    return W;
+  }
+  let questEnvMemo = null;
+  function questEnv() {
+    if (questEnvMemo && questEnvMemo.t === st.t && questEnvMemo.rev === st.ownRev) return questEnvMemo.env;
+    const tr = rates();
+    const env = {
+      work: questWork(tr),
+      speed: m.valuation ? m.valuation.moveSpeed(toPlayer(st, p)) : 0,
+      track: id => (id.startsWith('fight:') ? fightTrack(st, p, m, rctx, id.slice(6)) : tr[id]),
+    };
+    questEnvMemo = { t: st.t, rev: st.ownRev, env };
+    return env;
+  }
+  // quest q's segments now, or null with the reason recorded (questWhy)
+  function questPlan(q) {
+    const miss = questMissing(m, q, st, QS.done);
+    if (miss.length) { questWhy.set(q.id, 'quest ' + q.id + ': needs ' + miss.join(', ')); return null; }
+    if (!(q.id in QS.step) && Object.keys(QS.step).length >= MAX_ACTIVE_QUESTS) { questWhy.set(q.id, 'quest ' + q.id + ': ' + MAX_ACTIVE_QUESTS + ' quests already begun can\'t be finished'); return null; }
+    const from = QS.step[q.id] || 0;
+    if (from >= q.steps.length) return { segs: [], hours: 0, px: 0 };
+    const r = questSegments(m, q, from, questEnv());
+    if (r.missing) { questWhy.set(q.id, r.missing); return null; }
+    return r;
+  }
+  function questStart(q, r, detour) {
+    if (!(q.id in QS.step)) QS.step[q.id] = 0;
+    push('questStart', { id: q.id, ...(detour ? { detour } : {}), from: QS.step[q.id], hours: r.hours, px: r.px, segs: r.segs.map(g => g.id) });
+    info(QUEST_NOTES.passing);
+    for (const g of r.segs) { if (g.id.startsWith('fight:')) info(QUEST_NOTES.kill); else if (g.id !== QUEST_WALK) info(QUEST_NOTES.raidWalk); }
+    if (!r.segs.length) { questDone(q); return; }
+    quest = { id: q.id, segs: r.segs, i: 0, end: st.t + r.segs[0].hours };
+    dirty = hard = true;
+  }
+  // the next quest that can be done now: those begun first, then the game data's order
+  function questNext() {
+    const order = [...m.quests.filter(q => q.id in QS.step), ...m.quests.filter(q => !(q.id in QS.step))];
+    for (const q of order) {
+      if (QS.done.has(q.id)) continue;
+      const r = questPlan(q);
+      if (r) { questStart(q, r); if (quest) return; }
+    }
+  }
+  function questDetour(d) {
+    const q = m.quests.find(x => x.id === d.target), entry = extra => push('detour', { id: d.id, kind: 'quest', target: d.target, ...extra });
+    if (!q) { block('quest ' + d.target + ': no such quest'); entry({ skipped: true }); return; }
+    if (QS.done.has(q.id) || (quest && quest.id === q.id)) { entry({ skipped: true }); return; }
+    if (quest) { block('quest ' + d.target + ': another quest is running'); entry({ skipped: true }); return; }
+    const r = questPlan(q);
+    if (!r) { block(questWhy.get(q.id)); entry({ skipped: true }); return; }
+    entry({});
+    questStart(q, r, d.id);
+  }
+  // the running segment is over: the next one, or the quest is done
+  function questSegDone() {
+    const g = quest.segs[quest.i];
+    if (g.id !== QUEST_WALK) QS.step[quest.id]++; // a kill or raid step done (the walk's visits are in the walk)
+    quest.i++;
+    dirty = hard = true;
+    if (quest.i < quest.segs.length) { quest.end = st.t + quest.segs[quest.i].hours; return; }
+    const q = m.quests.find(x => x.id === quest.id);
+    quest = null;
+    questDone(q);
+  }
+  // quest XP: up to the cap, toward the goals; it rolls nothing (Ruling K: quest rewards don't roll)
+  function gainQuestXp(s, x) {
+    if (!(x > 0) || !st.skills[s]) return 0;
+    const g = Math.min(x, XP_CAP - st.skills[s].xp);
+    if (!(g > 0)) return 0;
+    st.skills[s].xp += g;
+    if (rec && certain[s] === undefined && trueGoals[s] != null && st.skills[s].xp >= trueGoals[s] * (1 - 1e-12)) certain[s] = st.t;
+    return g;
+  }
+  // the rewards are claimed at once: XP (with the Alms quest bonus), gold, unlocks, the log entries
+  function questDone(q) {
+    QS.step[q.id] = q.steps.length;
+    delete QS.step[q.id];
+    QS.done.add(q.id);
+    questWhy.delete(q.id);
+    const rw = questRewards(q, st.skills.alms ? st.skills.alms.level : 0), xp = {};
+    for (const s in rw.xp) { const g = gainQuestXp(s, rw.xp[s]); if (g > 0) xp[s] = g; }
+    if (Object.keys(rw.xp).length) info(QUEST_NOTES.bonus);
+    if (rw.items.length) info(QUEST_NOTES.items);
+    const detail = { id: q.id, xp, gold: rw.gold, rerollCredits: rw.rerollCredits };
+    if (rw.gold > 0) {
+      if (donating) detail.donatedXp = gainLump('alms', rw.gold * (1 + xpBonusAt(st, p, m, 'alms')));
+      else st.gold += rw.gold;
+    }
+    push('questDone', detail);
+    logEntry('quest', questKey(q.id));
+    for (const id of rw.unlocks) {
+      const k = unlockKey(m, id);
+      if (!k) { info('unmodelled: quest unlock ' + id + ' (no unlock bucket in the game data)'); continue; }
+      if (st.own[k] >= 0.5) continue;
+      st.own[k] = 1; got.add(k); delete lam[k]; st.ownRev++;
+      logEntry('own', k);
+    }
+    if (QS.done.size >= m.quests.length && !(st.own[QUEST_CAPE_KEY] >= 0.5)) {
+      st.own[QUEST_CAPE_KEY] = 1; st.ownRev++;
+      push('own', { key: QUEST_CAPE_KEY });
+    }
+    dirty = hard = true;
+    settle();
+  }
+
   let nextDay = 24;
   function daily() {
     const it = dailyItems(), detail = {};
@@ -1662,9 +1806,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let steps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
-    // the skill goals are met: done once every gated log entry is owned
+    if (!quest && questAuto && dirty) questNext();
+    // the skill goals are met: done once every gated log entry is owned (and no quest is running)
     const done = allMet(), left = done ? gateLeft() : null;
-    if (done && !left.length) { finishHours = reached = st.t; break; }
+    if (done && !left.length && !quest) { finishHours = reached = st.t; break; }
     if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
     if (done) {
       // the split serves the entries a candidate track drops (Ruling AA); when it serves none of those left, the
@@ -1739,6 +1884,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (dailyEvent) consider(nextDay - st.t, { day: true });
     if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
     if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
+    if (quest) consider(quest.end - st.t, { quest: true });
     // Thank You claims that move Alms: an event while anything else moves; alone, only while Alms is the one open goal
     // (then it is all that still moves; with another goal stuck the finish is null)
     const almsAlone = goals.alms != null && almsMoves && Object.keys(goals).every(s => s === 'alms' ? !goalDone.has(s) : goalDone.has(s));
@@ -1788,6 +1934,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (overdrawn) block(overdrawText(pl));
     }
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
+    const questDue = !!hit.quest;
     for (const d of drops) {
       if (d.instant) {
         // certain once the track has time (dt is 0 while one is pending): owned now
@@ -1822,6 +1969,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (hit.rolled && !got.has(hit.key)) lam[hit.key] = Math.max(lam[hit.key] || 0, thrOf(hit.key));
     steps++;
     if (dailyEvent && nextDay <= st.t + EPS) { st.t = nextDay; daily(); st.t = t1; nextDay += 24; }
+    if (questDue) questSegDone();
     settle();
   }
 
@@ -1848,6 +1996,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!excluded.includes(n)) excluded.push(n);
       block(n);
     }
+  }
+  // quests left that the run could not do: named with the reason, unpriced like a log entry no track drops
+  if (questAuto) for (const q of m.quests) {
+    if (QS.done.has(q.id)) continue;
+    const n = (questWhy.get(q.id) || 'quest ' + q.id + ': not done');
+    if (!excluded.includes(n)) excluded.push(n);
+    block(n);
   }
   // goals still open for a reason the model can't price
   if (finishHours === null) for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);

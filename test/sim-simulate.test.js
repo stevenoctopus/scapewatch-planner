@@ -250,11 +250,11 @@ test('a farm detour puts all time on the track that drops the target until it is
   assert.ok(r.finishHours > tPet && r.finishHours < tPet + plain.finishHours * 1.01, r.finishHours + ' ' + plain.finishHours);
 });
 
-test('a quest detour makes the finish unknown (quest time is not in the game data)', () => {
+test('a quest detour on a quest the game data does not have blocks', () => {
   const p = player({ brew: { xp: X(5) } });
   const r = simulate(m, p, { detours: [{ id: 'q', kind: 'quest', target: 'some_quest', at: 1 }], levers: [] }, { ...ctx0, goals: { brew: X(20) } });
   assert.equal(r.finishHours, null);
-  assert.ok(r.blocking.includes('quest some_quest: quest time not in the game data'));
+  assert.ok(r.blocking.includes('quest some_quest: no such quest'));
 });
 
 test('a lever phase changes the rates from its time on', () => {

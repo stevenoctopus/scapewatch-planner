@@ -369,6 +369,7 @@ function capeName(key) {
   return cap1(s) + (c === 'skillCape' ? ' skill cape' : c === 'trimmedCape' ? ' trimmed cape' : ' ' + c);
 }
 
+const questName = (id, m) => { const q = m && m.quests && m.quests.find(x => x.id === id); return (q && q.name) || id; };
 /** One timeline entry ({ t, kind, detail }) in plain words; m (optional) names items, monsters and dungeons. */
 export function describeStep(e, m) {
   const d = e.detail || {};
@@ -384,6 +385,9 @@ export function describeStep(e, m) {
     case 'donate': return 'Donate ' + num(d.gold || 0) + ' gold to Alms (+' + num(d.xp || 0) + ' Alms XP)';
     case 'finish': return d.partial ? 'Everything priced is done' : 'Finished';
     case 'stock': return 'Out of ' + poolName(d.pool);
+    case 'questStart': return 'Start quest ' + questName(d.id, m) + ' (' + num(d.hours * 60) + ' min)';
+    case 'questDone': return 'Quest done: ' + questName(d.id, m);
+    case 'quest': return 'New log entry: quest ' + questName(String(d.key || '').replace(/^quest:/, ''), m);
     case 'detour': {
       const on = d.track ? ' (' + trackName(d.track, m) + ')' : '';
       if (d.kind === 'train') {
@@ -398,7 +402,7 @@ export function describeStep(e, m) {
         if (d.wait) return 'Wait for Thank You claims to give ' + what + on;
         return 'Farm ' + what + on;
       }
-      if (d.kind === 'quest') return 'Quest ' + d.target + ': quest time not in the game data';
+      if (d.kind === 'quest') return (d.skipped ? 'Skip: quest ' : 'Quest ') + questName(d.target, m);
       return 'Detour ' + (d.id || '');
     }
     default: return cap1(e.kind);
