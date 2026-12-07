@@ -88,7 +88,7 @@ export function startWorker(win, ui) {
       engine = createSimEngine(new Worker(URL.createObjectURL(new Blob([__SIM_WORKER_CODE__], { type: 'text/javascript' }))), win.location.origin);
     }
   } catch (e) { console.warn('Whole-game plan worker could not start; the search runs here when asked:', e); engine = null; }
-  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: !engine });
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: !engine, recipeBook: () => crafting.recipeBook() });
   sim.onChange(() => panel && panel.scheduleRender());
   panel = createPanel({
     ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel: () => model, version: VERSION,

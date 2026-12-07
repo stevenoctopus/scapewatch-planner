@@ -103,7 +103,7 @@ function ctxSig(ctx) {
     const u = me.inputUse[k];
     return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
   }).filter(x => x[1] != null || x[2] != null);
-  return JSON.stringify([!!ctx.ad, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs]);
+  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.leverBudget, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs]);
 }
 // The bank's raws and products the simulator reads (sim/rates.js materialStock), by pool, each bucketed by powers of 2
 // (⌊log2 count⌋; null for none): { pool: bucket }. Task 7i fix 2 (N4): at 2 significant figures a pool of a few
@@ -135,7 +135,7 @@ export function accountSnapshot(player) {
 }
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, engine = null }) {
+export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, engine = null, recipeBook = () => null }) {
   // manual (v0.45.4 hotfix): nothing starts on its own; solveNow() starts a search and later game events / polls
   // restart it only while `armed` (from solveNow until stop or the search finishing). A realistic simulation blocks
   // its thread for seconds, so an always-on search starved everything else in the worker.
@@ -190,7 +190,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (my !== gen) return;
       const p = conn.state.player;
       if (!conn.state.initialized || !p || !p.skills) { waiting = 'Waiting for the game data…'; return; }
-      const ctx = simContext({ m, conn, knowledge, rewards });
+      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
       if (!ctx.ad) { waiting = 'Waiting for skill data from the game (arrives a few seconds after login)…'; return; }
       lastSig = ctxSig(ctx); lastBank = bankSig(ctx, p);
       waiting = null;
@@ -237,7 +237,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     if (!armed) return;
     getModel().then(m => {
       if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
-      const ctx = simContext({ m, conn, knowledge, rewards });
+      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
       // the pools the plan being searched draws on (the current best's result: the search's own start bank)
       const used = cur && cur.st.best && cur.st.best.result ? cur.st.best.result.poolsUsed : null;
       if (!plan || ctxSig(ctx) !== lastSig || bankMoved(lastBank, bankSig(ctx, conn.state.player), used)) request();

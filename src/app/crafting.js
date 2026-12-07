@@ -14,7 +14,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
   let recipes = null, loading = null, memo = { key: null, val: null }, goalMemo = { key: null, val: [] };
 
-  let finishing = null;
+  let finishing = null, whetBp = null, blueprintAlms = null;
   function load() {
     if (recipes || loading) return loading;
     loading = (async () => {
@@ -22,12 +22,14 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       const m = /src="([^"]*game\.[^"]+\.js)"/.exec(html);
       if (!m) throw new Error('game script not found');
       const cacheKey = 'swPlanner.recipes.' + m[1];
-      try { const c = win.localStorage.getItem(cacheKey); if (c) { const o = JSON.parse(c); if (o && o.equipment) { recipes = o.equipment; finishing = o.finishing || []; return recipes; } } } catch (e) { /* ignore */ }
+      try { const c = win.localStorage.getItem(cacheKey); if (c) { const o = JSON.parse(c); if (o && o.equipment && o.whetstoneBp) { recipes = o.equipment; finishing = o.finishing || []; whetBp = o.whetstoneBp; blueprintAlms = o.blueprintAlms || null; return recipes; } } } catch (e) { /* ignore */ }
       const text = await win.fetch(m[1]).then(r => r.text());
       recipes = grabObject(text, 'EQUIPMENT_RECIPES') || {};
       curveFed = false;
       finishing = grabObject(text, 'FINISHING_RECIPES') || [];
-      try { for (const k of Object.keys(win.localStorage)) if (k.startsWith('swPlanner.recipes.')) win.localStorage.removeItem(k); win.localStorage.setItem(cacheKey, JSON.stringify({ equipment: recipes, finishing })); } catch (e) { /* ignore */ }
+      whetBp = grabObject(text, '_WHETSTONE_BP_LEVEL') || {};
+      blueprintAlms = grabObject(text, 'BLUEPRINT_ALMS_REQUIREMENTS') || null;
+      try { for (const k of Object.keys(win.localStorage)) if (k.startsWith('swPlanner.recipes.')) win.localStorage.removeItem(k); win.localStorage.setItem(cacheKey, JSON.stringify({ equipment: recipes, finishing, whetstoneBp: whetBp, blueprintAlms })); } catch (e) { /* ignore */ }
       return recipes;
     })().catch(e => { loading = null; throw e; });
     return loading;
@@ -526,5 +528,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     return n;
   }
 
-  return { feedCurve: m => { if (!recipes) { load().catch(() => {}); return; } feedCurve(m); }, craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)) };
+  return { feedCurve: m => { if (!recipes) { load().catch(() => {}); return; } feedCurve(m); }, craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)),
+    // the recipe book in gameScript.recipeBookFrom's shape (the simulator's ctx.recipeBook), or null while it loads
+    recipeBook: () => (recipes ? { equipment: recipes, finishing: finishing || [], whetstoneBp: whetBp || {}, blueprintAlms } : (load().catch(() => {}), null)) };
 }
