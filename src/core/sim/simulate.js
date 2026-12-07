@@ -81,15 +81,28 @@
 // Two finishes (Task AR part 3). finishHours / partialFinishHours, as before, is the time every requirement row is
 // met: every XP goal reached and every chance requirement given its expected exposure. It is the OBJECTIVE (the split
 // minimises it, the search compares plans by it), for these reasons.
-//  (a) With rates that do not change, it is a lower bound on the expected finish of every policy, adaptive ones
+//  (a) With rates that do not change, and for a split that is one LP with linear rows (the plain LP: XP goals, Luck,
+//      gold, log rows, material pools), it is a lower bound on the expected finish of every policy, adaptive ones
 //      included. Proof: let H_j be the hours a policy spends on track j until it is done (random) and X_f the exposure
-//      requirement f turns out to need (random, E[X_f] = E_f above). Done means Σ_j r_fj H_j ≥ X_f for every f. Take
-//      expectations: h = E[H] satisfies Σ_j r_fj h_j ≥ E_f, the LP's rows, so E[finish] = Σ_j h_j ≥ the LP's optimum.
-//  (b) It is attained, not only a bound, when no two random requirements share hours: the policy "work on each
-//      requirement until it lands" spends X_f / r_f on each, E_f / r_f expected, the LP's value. An XP family that
-//      shares its skill's hours with the XP goal is exact too: its row is E[max(goal, arrival)].
-//  (c) What is left between it and the true optimum is requirements that share hours with each other (one track
-//      rolling two families: the LP counts the hours once for both, as if both needed their means in the same run).
+//      requirement f turns out to need (random, E[X_f] = E_f above; its law is the same under every policy that
+//      cannot see the rolls ahead). Done means Σ_j r_fj H_j ≥ X_f for every f. Take expectations: h = E[H] satisfies
+//      Σ_j r_fj h_j ≥ E_f, the LP's rows, so E[finish] = Σ_j h_j ≥ the LP's optimum.
+//      NOT covered by this proof: a split with chest columns (the Treasure Scroll queue's rows, queueSolve: the chests
+//      are not linear in the hours, the split is the best of one LP per classification, and an expectation of
+//      splits from different classifications need not satisfy any one of them), and the lumps (Thank You claims,
+//      log-entry Luck XP, the lucky stamp: they are not in the LP at all). For those the number is this plan's row
+//      time and no bound is claimed.
+//  (b) It is attained, not only a bound, when no random requirement shares hours with ANY other requirement, random
+//      or certain: the policy "work on each requirement until it lands" spends X_f / r_f on each, E_f / r_f expected,
+//      the LP's value. One exception is exact although it shares: an XP family with its own skill's XP goal, whose
+//      row is E[max(goal, arrival)].
+//  (c) What is left between it and the true optimum is every random requirement that shares hours with another
+//      requirement, a certain one included. Two families on one track: the LP counts the hours once for both, as if
+//      both needed their means in the same run. A rare next to a goal: a fight that pays Slay XP at x an hour toward
+//      a goal G and rolls a rare at r an hour has the row time max(G/x, 1/r), and the true optimum is
+//      E[max(G/x, τ)] = G/x + e^{−rG/x}/r, strictly more (sim-expect.test.js). This is the common case, not a corner:
+//      monster rares next to Slay and combat XP, almanacs next to Barter XP, telescopes and chest unlocks next to
+//      skill XP, 'xp:any' next to every goal. Only an XP family with its own skill's goal is folded.
 //  With rates that change along the run (levels, unlocks, the collector share) the proof holds stretch by stretch
 //  only for the plan's own order of work: a better order could finish sooner, so the number is this plan's row time,
 //  not a proven lower bound on the best plan. Finding the order is the search's job.

@@ -151,6 +151,29 @@ test('a staged family (the next stage opens when the last lands): the sum of the
   within(mc(200000, () => expo(u, 1 / 100) + expo(u, 1 / 500) + expo(u, 1 / 1000)), 1600);
 });
 
+// --- what the row time is a bound of (review AR, I1 and I4; simulate.js "Two finishes") ---
+import { allocate } from '../src/core/sim/allocate.js';
+
+test('the row time is below the optimum when a chance entry shares its hours with a certain goal (not attained: claim b)', () => {
+  // One fight track pays Slay XP at x an hour toward a goal G and rolls a rare at r an hour. No two chance
+  // requirements share hours. The split's LP gives max(G/x, 1/r); every policy has to stay on the track until both
+  // are done, so the optimum is E[max(G/x, τ)] = G/x + e^{−rG/x}/r, strictly more.
+  const row = (x, r, G) => allocate({ f: { known: true, hours: 1, xp: { slay: x }, luckXp: 0, gold: 0, drops: [] } }, { xp: { slay: G }, luck: 0, gold: 0, log: { rare: 1 } }, undefined, { f: { rare: r } }).finish;
+  for (const [x, r, G] of [[1000, 1 / 50, 20000], [1000, 1 / 50, 50000], [1000, 1 / 50, 200000], [250, 1 / 7, 100]]) {
+    const lp = row(x, r, G), exact = G / x + Math.exp(-r * G / x) / r;
+    near(lp, Math.max(G / x, 1 / r), 1e-9);
+    // the same number from the module's own form, with the goal in the rare's exposure units (hours × r)
+    near(expectedMaxWithGoal([1], r * G / x).value / r, exact, 1e-12);
+    assert.ok(lp < exact, lp + ' < ' + exact);
+    // the gap is e^{−rG/x}/r when the goal is the longer of the two, G/x − 1/r + e^{−rG/x}/r otherwise: never zero
+    near(exact - lp, G / x >= 1 / r ? Math.exp(-r * G / x) / r : G / x - 1 / r + Math.exp(-r * G / x) / r, 1e-9);
+  }
+  // it stays a lower bound (claim a: one LP with linear rows), and it is attained when the entry has its hours to
+  // itself: a second track for the goal, the rare alone on the first
+  const two = allocate({ f: { known: true, hours: 1, xp: {}, luckXp: 0, gold: 0, drops: [] }, g: { known: true, hours: 1, xp: { slay: 1000 }, luckXp: 0, gold: 0, drops: [] } }, { xp: { slay: 20000 }, luck: 0, gold: 0, log: { rare: 1 } }, undefined, { f: { rare: 1 / 50 } });
+  near(two.finish, 20 + 50, 1e-9); // E[G/x + τ] = G/x + 1/r: the policy "each until it lands" costs exactly this
+});
+
 // --- the expected finish of a fixed plan (ArrivalPaths): E[max over the entries' arrival times] = ∫ (1 − Π F_i(t)) dt
 // on the plan's exposure paths, continued past the plan's end at each entry's average rate over the plan.
 import { ArrivalPaths } from '../src/core/sim/expect.js';
