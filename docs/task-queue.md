@@ -100,3 +100,20 @@ twice.
   in hours is whatever the split gains with them. On the real account the LP spends both daily tools on the rarest
   Bard tier.
 - **Barter charms** belong to the Barter panel, not the queue.
+
+## Live picks from the plan's prices (Task LP)
+
+The app's value mode (src/app/routePlanner.js) now follows the simulator where it has prices. `core/sim/optionValue.js`
+`nowPrices` takes the first LP split of `simulate` from the live account (seconds, in the search worker) and prices
+every activity's and monster's task as a column of that same programme; `optionWorth` gives a queue option its
+hours, its worth at the split's duals and its net (worth − hours). The queue's own rows (`q:rows`, the cuts) are left
+out of an option's worth: a row on the table has been offered, so they price nothing between its options; what they
+charge a type per task is reported as `rent` (an average task on a track of the split has net = rent). A row's best
+option is the largest net. A row's nets can all be negative: a row has to be played (or rerolled), so the pick is the
+least loss.
+
+A reroll (`rerollGain`) keeps the picked option and rolls two new ones from the lane. Its expected best net is summed
+exactly over the queue's own odds (type, lucky chance, size range, node odds; two independent draws), and it is made
+when that beats the row's best net by more than its credits at the plan's price of a credit (the dual of the
+`q:credits` pool). Draws the plan can't price count as no better than the kept option. This is the adaptive rule the
+fixed-count model above does not have; it uses that model's credit price.
