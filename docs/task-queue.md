@@ -103,8 +103,16 @@ twice.
 
 ## Live picks from the plan's prices (Task LP)
 
-The app's value mode (src/app/routePlanner.js) now follows the simulator where it has prices. `core/sim/optionValue.js`
-`nowPrices` takes the first LP split of `simulate` from the live account (seconds, in the search worker) and prices
+Experimental and off by default (settings `planPrices`, `planRerolls`; two toggles on the Queue tab). The prices are
+one stretch's duals at today's rates: they do not yet include what a level or a log entry speeds up later, so gold and
+by-products look dearer than they are. With `planPrices` off the old estimate picks and rerolls, and each option's
+tooltip shows its value at the plan's prices beside the old one. With it on the picks go by the plan's prices; rerolls
+stay on the old rule unless `planRerolls` is on too.
+
+`core/sim/optionValue.js`
+`nowPrices` takes the LP split of `simulate` at the live account as it stands (no quest walked, no gold donated first,
+the live levers, not the search's; seconds, in the search worker; what the simulator still does at once, a craft the
+bank can already make, is listed as `before` and the panel says the prices are that later state's) and prices
 every activity's and monster's task as a column of that same programme; `optionWorth` gives a queue option its
 hours, its worth at the split's duals and its net (worth − hours). The queue's own rows (`q:rows`, the cuts) are left
 out of an option's worth: a row on the table has been offered, so they price nothing between its options; what they
@@ -117,3 +125,19 @@ exactly over the queue's own odds (type, lucky chance, size range, node odds; tw
 when that beats the row's best net by more than its credits at the plan's price of a credit (the dual of the
 `q:credits` pool). Draws the plan can't price count as no better than the kept option. This is the adaptive rule the
 fixed-count model above does not have; it uses that model's credit price.
+
+What the picks go by, and where the figure is not exact:
+
+- **One-sided prices.** Where the split's dual optimum is not unique allocate returns one valid optimum. The place the
+  simulator can test for is a pool with no stock, or a general row, that nothing with hours or units in the split
+  moves (`oneSidedTerms`): its price is exact in one direction only. An option's `firm` is its net without those
+  terms; the picks go by `firm`, a reroll must pay with and without them, and the tooltip shows both. The exact value
+  (the minimum over the dual face) would be one LP per option and per reroll outcome, so it is not computed.
+- **The bank** is threaded through the queue as the food budget is: the current task, then each row's picked option,
+  in the queue's order now, each taking what it uses and adding what it makes. A fresh roll's draws are priced on the
+  bank its row finds. A part-fed task feeds floor(stock ÷ expected use per unit) units; no bound on that.
+- **Gold.** With Alms donations on, a task on gold is priced on what the pending donation leaves (alms.js's reserve);
+  with them off, on the gold held.
+- **Two scales.** An option the plan can't price keeps the old estimate's value and is chosen only in a row with no
+  plan-priced option; each scale turns hours into pixels at its own price, and the panel shows two totals.
+- A failed price computation leaves no prices (the old estimate picks, the panel says why).

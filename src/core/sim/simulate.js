@@ -285,17 +285,22 @@
 //  - questAt: { questId: hours }: with the log required, that quest is not started before then (the search times the
 //    quests by value; a quest not named runs as soon as it can). The time it comes free is an event.
 //
-// First split (Task LP; optionValue.js nowPrices): with opts.firstSplit the run stops at its first LP split (after the
-// quest segments due before it; never at a farm, a train or the backstop, which solve no whole-game LP) and returns
-// { ..., firstSplit: { t, finish, prices (allocate.js's duals of that split), shares, lp: { tracks, logRates, aux }
-// (the programme that was solved, as allocate got it: the candidates, their Λ rates, every pool and row, the queue's
-// and the chests' included), stock, rerollCredits, almsPerGold, queue: { typeOf, rowsPerHour, p, q, deadSkill, combat }
+// First split (Task LP; optionValue.js nowPrices): with opts.firstSplit the run is only the LP split of the account as
+// it stands: no quest is started first, the gold held is not donated at the start (the split's gold requirement
+// counts it as given), and the caller passes no policy (the context's levers are the live ones). What the start still
+// does at once is listed in `before` (the timeline up to the split: crafts the bank can already make, capes and
+// rewards due), so a caller can say the prices are those of the state after them. It returns
+// { ..., firstSplit: { t (0), before: [{ kind, key? }], finish, prices (allocate.js's duals of that split), shares,
+// lp: { tracks, need, logRates, aux, production } (the programme that was solved, as allocate got it: the candidates,
+// their Λ rates, every pool and row, the queue's and the chests' included; production: its columns' units per hour),
+// stock (what the split was given), rerollCredits, almsPerGold, queue: { typeOf, rowsPerHour, p, q, deadSkill, combat }
 // (the queue's draws; null without ctx.taskQueue), probes?, probeError? } }. opts.firstSplit.tracks(st, p, m, ctx) ->
 // { id: track } (optional) names extra tracks to price: the split's programme is then built once more with them next
 // to the candidates and no tier pruned, by the same code (plan), and recorded instead of solved (probes: the
 // programmes it built, each { tracks, need, logRates, aux }), so each extra track's column is exactly what the split
-// would have been given for it. Nothing is solved twice and the split's result is unchanged. A run with no LP split
-// returns as usual (no firstSplit).
+// would have been given for it. Nothing is solved twice and the split's result is unchanged. When the first plan is
+// no LP split (a farm, a train, nothing the split can serve) the run returns there with no firstSplit; a run whose
+// goals are met returns as usual.
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
 //           unknown: string[], blocking: string[], excluded: string[], steps, gold, stock, poolsUsed }.
@@ -2564,10 +2569,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function firstSplit() {
     const real = lpLog.calls.get(lpRes.prices) || null;
     const out = {
-      t: st.t, finish: lpRes.finish, prices: lpRes.prices, shares: lpRes.shares, lp: real && { tracks: real.tracks, logRates: real.logRates, aux: real.aux },
-      probes: null, stock: { ...st.stock }, rerollCredits: st.rerollCredits, almsPerGold: donating ? 1 + almsBonus : 0, queue: null,
+      t: st.t, before: timeline.map(e => ({ kind: e.kind, ...(e.detail && e.detail.key ? { key: e.detail.key } : {}) })),
+      finish: lpRes.finish, prices: lpRes.prices, shares: lpRes.shares,
+      lp: real && { tracks: real.tracks, need: real.need, logRates: real.logRates, aux: real.aux, production: real.raw.production || {} },
+      // the stock the split was given (the gold held too, whatever it donates once it has planned)
+      probes: null, stock: { ...st.stock, ...(real && real.aux && real.aux.stock) }, rerollCredits: st.rerollCredits, almsPerGold: donating ? 1 + almsBonus : 0, queue: null,
     };
-    if (QC) { const q = queueSpec(tracks); out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat] }; }
+    // (the spec of the programme that was solved: its fight tracks are in it)
+    if (QC) { const q = queueSpec(real ? real.tracks : tracks); out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat] }; }
     const extra = real && typeof opts.firstSplit.tracks === 'function' ? opts.firstSplit.tracks(st, p, m, rctx) : null;
     if (extra) {
       lpLog.probe = []; lpLog.canned = real.raw;
@@ -2586,7 +2595,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const scrapReserve = Math.min(st.gold, scraps.reduce((a, x) => a + x.cost, 0));
   if (scrapReserve > 0) info(SCRAP_RESERVE_NOTE);
   reserveGold = scrapReserve;
-  if (donating && !barterGold && st.gold - scrapReserve > 0) {
+  // (not with opts.firstSplit: the split is the account's as it stands, its gold held; the gold requirement already
+  // counts the gold held as given)
+  if (!lpLog && donating && !barterGold && st.gold - scrapReserve > 0) {
     const b = m.skilling.xpBonus(toPlayer(st, p), 'alms'), g = st.gold - scrapReserve;
     push('donate', { gold: g, xp: gainLump('alms', g * (1 + b)) });
     st.gold = scrapReserve;
@@ -2602,12 +2613,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   for (;;) {
     applyDue();
     syncGold();
-    if (!quest && questAuto && dirty) questNext();
+    // (opts.firstSplit: no quest is started first, the split is the state's now)
+    if (!quest && questAuto && dirty && !lpLog) questNext();
     // the skill goals are met: done once every gated log entry is owned (and no quest is running)
     const done = allMet(), left = done ? gateLeft() : null;
     if (done && !left.length && !quest) { finishHours = reached = st.t; break; }
     if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
-    if (lpLog && lpRes && lpRes.finish > 0) return firstSplit();
+    if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown, blocking, excluded: [], steps };
     if (heldLamps.length && goalDone.size !== heldAt) { heldAt = goalDone.size; pendingLamps.push(...heldLamps.splice(0)); }
     if (pendingLamps.length && lpEval) { heldAt = goalDone.size; questLamps(); if (dirty && !plan(null, false)) break; }
     if (done) {

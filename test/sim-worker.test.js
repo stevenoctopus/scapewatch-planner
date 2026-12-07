@@ -1,0 +1,59 @@
+// The search worker's `now` message (worker/simWorker.js; review M7): the plan's prices at the state sent, computed by
+// core/sim/optionValue.js nowPrices on the worker's own model. The worker's globals (self, fetch) are stood in for.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createModel } from '../src/core/model.js';
+import { nowPrices } from '../src/core/sim/optionValue.js';
+
+const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
+const TL = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
+const ad = { fish: { type: 'gathering', activities: TL.map((level, tier) => ({ id: 'fish' + tier, tier, level, successXP: Math.round(10 * Math.pow(2, tier / 2)) })) } };
+// the game's data files as the worker fetches them (core/model.js loadModel): an empty world and the XP table
+const FILES = { 'nodes.json': { nodes: [] }, 'paths.json': { bankPaths: {} }, 'mobs.json': { encounters: [], mobTypes: {} }, 'quests.json': { quests: [] }, 'items.json': { items: {} }, 'raid-trees.json': {}, 'xp-table.json': xpTable };
+
+const out = [];
+let waiters = [], serve = true, fetched = [];
+globalThis.self = { postMessage: x => { out.push(x); for (const w of waiters.splice(0)) w(); } };
+globalThis.fetch = async url => {
+  const name = String(url).split('/').pop();
+  fetched.push(String(url));
+  if (!serve || !(name in FILES)) return { ok: false, status: 404, json: async () => ({}) };
+  return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(FILES[name])) };
+};
+await import('../src/worker/simWorker.js');
+const send = d => self.onmessage({ data: d });
+const reply = nid => new Promise(res => { const chk = () => { const r = out.find(x => x.t === 'now' && x.nid === nid); if (r) res(r); else waiters.push(chk); }; chk(); });
+
+const p = { pets: {}, capes: {}, unlocks: {}, collectionsCount: 73, collectionsTotal: 2368, skills: { fish: { xp: xpTable.xpForLevel[45] + 10 } } };
+const ctx = { ad, levers: {}, measured: { goldPerAction: {} }, goals: { fish: xpTable.xpForLevel[46] } };
+
+test('now: the game data can\'t be loaded: the request is answered with the error, by its id', async () => {
+  serve = false;
+  send({ t: 'init', origin: 'https://game.example' });
+  send({ t: 'now', nid: 7, p, ctx });
+  const r = await reply(7);
+  assert.equal(r.val, undefined);
+  assert.match(r.error, /Could not load \/shared\/data\/.*\(404\)/);
+  assert.ok(fetched.every(u => u.startsWith('https://game.example/shared/data/')));
+});
+
+test('now: the prices of the state sent, as nowPrices gives them on the same data; no policy is applied', async () => {
+  serve = true; // (a failed load is not kept: the next request loads again)
+  send({ t: 'now', nid: 8, p, ctx, modelState: { killFactor: 1 }, policy: { levers: [{ at: 0, levers: { luck: 5 } }] } });
+  const r = await reply(8);
+  assert.equal(r.error, undefined);
+  const m = createModel({ nodes: [], paths: { bankPaths: {} }, encounters: [], mobTypes: {}, quests: [], items: {}, raidTrees: {}, xpTable, raids: null, activitiesData: ad });
+  const direct = nowPrices(m, p, ctx);
+  assert.equal(direct.error, undefined);
+  assert.ok(r.val.finish > 0 && r.val.prices.xp.fish > 0);
+  assert.equal(r.val.t, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.val)), JSON.parse(JSON.stringify(direct)));
+  // a state with nothing left to plan: the reason comes back as the value's error, not as a thrown one
+  send({ t: 'now', nid: 9, p, ctx: { ...ctx, goals: { fish: 1 } } });
+  const none = await reply(9);
+  assert.equal(none.error, undefined);
+  assert.match(none.val.error, /no split/);
+  // each request gets its own answer
+  assert.deepEqual(out.filter(x => x.t === 'now').map(x => x.nid), [7, 8, 9]);
+});

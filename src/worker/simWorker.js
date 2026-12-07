@@ -56,12 +56,13 @@ async function start(d) {
 }
 
 // The plan's prices at the account's state now (optionValue.nowPrices: the first split only, seconds on a real
-// account). It runs between two candidates of the search, on the worker's one thread.
+// account). It runs between two candidates of the search, on the worker's one thread, so it waits for the
+// candidate being simulated (seconds) before its own.
 async function now(d) {
   try {
     const m = await getModel();
     syncModel(m, d.ctx, d.modelState);
-    post({ t: 'now', nid: d.nid, val: nowPrices(m, d.p, d.policy || {}, d.ctx) });
+    post({ t: 'now', nid: d.nid, val: nowPrices(m, d.p, d.ctx) });
   } catch (e) { post({ t: 'now', nid: d.nid, error: msgOf(e) }); }
 }
 

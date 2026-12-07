@@ -431,8 +431,8 @@ test('live prices: off unless asked for; on the Automator\'s triggers, one reque
     for (let i = 0; i < 5; i++) conn.emit(i % 2 ? 'bank_update' : 'task_complete');
     await sleep(80);
     assert.equal(jobs.length, 1, 'a burst is one request');
-    assert.ok(jobs[0].p && jobs[0].ctx && jobs[0].policy && typeof jobs[0].p.gold === 'number');
-    assert.deepEqual(jobs[0].policy, {}); // no plan yet: no levers, no quest times
+    assert.ok(jobs[0].p && jobs[0].ctx && typeof jobs[0].p.gold === 'number');
+    assert.equal(jobs[0].policy, undefined); // the account as it stands: the search's policy is not applied to it
     const np = app.getNowPrices();
     assert.equal(np.source, 'plan'); assert.equal(np.finishHours, 12); assert.equal(np.prices, snap.prices); assert.ok(np.at instanceof Date);
     assert.ok(app.pricer() && app.pricer().snap === snap);
@@ -449,12 +449,42 @@ test('live prices: off unless asked for; on the Automator\'s triggers, one reque
     conn.emit('collection_unlocked');
     await sleep(80);
     assert.equal(jobs.length, 2);
-    // a failure keeps the last prices and says why
-    engine.now = async () => { throw new Error('worker gone'); };
+    // the goals and the task queue's weights are part of the state (review I4): a Task Weights change asks again
+    conn.state.customState = { ...(conn.state.customState || {}), weights: { skills: { fish: 3 } }, slayData: { tierEncounters: {} } };
+    conn.emit('task_complete');
+    await sleep(80);
+    assert.equal(jobs.length, 3);
+    assert.ok(jobs[2].ctx.taskQueue);
+    conn.state.customState = { ...conn.state.customState, weights: { skills: { fish: 4 } } };
+    conn.emit('task_complete');
+    await sleep(80);
+    assert.equal(jobs.length, 4, 'another weight, another state');
+    // a failure leaves no prices (the last ones were another state's) and says why; listeners are told
+    let told = 'unset';
+    app.onNowPrices(x => { told = x; });
+    let fails = 0;
+    engine.now = async () => { fails++; throw new Error('worker gone'); };
     conn.state.player.collectionsCount++;
     await app.refreshNow();
     assert.match(app.nowError(), /worker gone/);
-    assert.equal(app.getNowPrices().finishHours, 12);
+    assert.equal(app.getNowPrices(), null);
+    assert.equal(app.pricer(), null);
+    assert.equal(told, null);
+    // the same failed state is not asked again on a trigger; an explicit refresh, or a new state, asks
+    conn.emit('task_complete');
+    await sleep(80);
+    assert.equal(fails, 1);
+    engine.now = async () => ({ error: 'the plan has no split from here' });
+    await app.refreshNow();
+    assert.match(app.nowError(), /no split/);
+    assert.equal(app.pricer(), null);
+    engine.now = async job => { jobs.push(job); return snap; };
+    conn.state.player.collectionsCount++;
+    conn.emit('task_complete');
+    await sleep(80);
+    assert.equal(app.nowError(), null);
+    assert.ok(app.pricer() && app.pricer().snap === snap);
+    assert.equal(typeof app.pricer().stock, 'function');
     // switched off again: no pricer (the planner goes back to the old estimate)
     on = false;
     assert.equal(app.pricer(), null);

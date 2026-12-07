@@ -3,7 +3,7 @@
 // the planner's worker (v0.45.2 froze the panel and overnight mode). The other side is worker/simWorker.js.
 //
 // createSimEngine(worker, origin) -> { start(job, onUpdate), cancel(), prices(policy, keys), now(job), stop() }
-//   now({ p, ctx, policy, modelState }) -> Promise of the plan's prices at that state (sim/optionValue.js nowPrices).
+//   now({ p, ctx, modelState }) -> Promise of the plan's prices at that state (sim/optionValue.js nowPrices).
 //   job = { p, ctx, opts, modelState }; onUpdate({ best?, tried, done, error?, fatal? }) for the latest start only.
 
 export function createSimEngine(worker, origin) {

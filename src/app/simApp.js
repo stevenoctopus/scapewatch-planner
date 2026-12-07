@@ -18,13 +18,16 @@
 // (debounceMs), so a burst of events causes one restart.
 //
 // Live prices (Task LP): the plan's prices at the account's state now, for the Automator's picks (app/routePlanner.js
-// value mode). core/sim/optionValue.js nowPrices: the first LP split of simulate from the live account, with the same
-// context as the search and the plan's levers and quest times when there is a plan; it never runs the game to its
-// end. Worked out in the search's worker (engine.now; without a worker only with nowInline, tests) while livePrices()
+// value mode). core/sim/optionValue.js nowPrices: the LP split of simulate at the live account as it stands, with the
+// same context as the search and the context's own (live) levers; no quest is walked and no gold donated first, and
+// the search's policy is not applied (the player may not have applied it). It never runs the game to its end. Worked out in the search's worker (engine.now; without a worker only with nowInline, tests) while livePrices()
 // says so, nowDebounceMs after each game message the Automator updates on (autoMode.js AUTO_TRIGGERS) and at each
 // poll, and only when the state's signature (nowSigOf) has changed: the levels, the log count, the quests, the
-// bank's pools by bucket, the measurements and the plan's levers. getNowPrices() gives the last ones with their
-// time; pricer() prices a queue option at them with the bank as it is now.
+// bank's pools by bucket, the measurements, the levers, the goals and the task queue's weights. getNowPrices() gives
+// the last ones with their time; pricer() prices a queue option at them with the bank as it is now. When a
+// computation fails there are no prices (the last ones were another state's): pricer() is null, nowError() says why,
+// and that state is not asked again until it moves. The worker computes them between two candidates of a running
+// search, so they can lag by one candidate's simulation (seconds) on top of their own.
 //
 // The context (simContext): the activity data, the current skill levers and the shared-pool credits they and the
 // unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measured gold per action per
@@ -278,15 +281,17 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
 
   // --- the plan's prices now (Task LP; header "Live prices") ---
   const nowListeners = [];
-  let nowSnap = null, nowEnv = null, nowBusy = false, nowAgain = false, nowTimer = null, nowError = null;
+  let nowSnap = null, nowEnv = null, nowBusy = false, nowAgain = false, nowTimer = null, nowError = null, nowFailed = null;
   const nowOn = () => { try { return !!livePrices() && (!!engine || nowInline); } catch (e) { return false; } };
-  // what the prices depend on: the context's measurements, the levels, the log count, the quests done, the bank's
-  // pools by bucket (bankSig) and the plan's levers and quest times
-  function nowSigOf(ctx, p, policy) {
+  // what the prices depend on: the context's measurements and levers, its goals and its task queue (the Task Weights
+  // levers, the slay data and the master: the queue's draw odds and rows), the levels, the log count, the quests
+  // done, the bank's pools by bucket (bankSig) and the reroll credits by bucket. (The lane is not in it: the snapshot
+  // holds both lanes' odds and the planner reads the lane when it weighs a reroll.)
+  function nowSigOf(ctx, p) {
     const lv = {};
     for (const s in p.skills || {}) lv[s] = p.skills[s].level;
     const q = conn.state.quests || {};
-    return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), policy.levers || null, policy.questAt || null]);
+    return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), ctx.goals || null, ctx.taskQueue || null]);
   }
   async function computeNow() {
     if (nowBusy) { nowAgain = true; return; }
@@ -297,14 +302,20 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (!conn.state.initialized || !p || !p.skills) return;
       const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
       if (!ctx.ad) return;
-      const policy = startPolicy ? { levers: startPolicy.levers, questAt: startPolicy.questAt } : {};
-      const sig = nowSigOf(ctx, p, policy);
+      // (no policy: the split is the account's as it stands, with the context's own levers, the live ones; the
+      // search's levers are not applied in the game until the player or the Automator applies them)
+      const sig = nowSigOf(ctx, p);
       if (nowSnap && nowSnap.sig === sig) return;
+      if (nowFailed === sig) return; // this state's prices failed: not asked again until it moves (or refreshNow)
       const t0 = now(), at = new Date();
       const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
-      const snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, policy, modelState }) : nowPrices(m, accountSnapshot(p), policy, ctx);
-      nowError = snap && snap.error ? snap.error : null;
-      if (snap && !snap.error) { nowSnap = { at, sig, snap, ms: now() - t0 }; nowEnv = { m, ctx }; }
+      let snap = null;
+      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx); }
+      catch (e) { snap = { error: String((e && e.message) || e) }; }
+      // a failure leaves no prices: the last ones were another state's, so the planner goes back to the old estimate
+      // and nowError says why
+      if (snap && !snap.error) { nowSnap = { at, sig, snap, ms: now() - t0 }; nowEnv = { m, ctx }; nowError = null; nowFailed = null; }
+      else { nowSnap = null; nowEnv = null; nowFailed = sig; nowError = (snap && snap.error) || 'the worker gave no prices'; }
       for (const fn of nowListeners) { try { fn(nowSnap); } catch (e) { /* a listener's problem */ } }
     } catch (e) {
       nowError = String((e && e.message) || e);
@@ -366,23 +377,26 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
      * The plan's prices at the last state they were worked out for (header "Live prices"), or null before the first:
      * { at, prices, finishHours, t, source: 'plan', ms, snap }.
      */
-    getNowPrices: () => (nowSnap ? { at: nowSnap.at, prices: nowSnap.snap.prices, finishHours: nowSnap.snap.finish, t: nowSnap.snap.t, source: 'plan', ms: nowSnap.ms, snap: nowSnap.snap } : null),
+    getNowPrices: () => (nowSnap ? { at: nowSnap.at, prices: nowSnap.snap.prices, finishHours: nowSnap.snap.finish, t: nowSnap.snap.t, before: nowSnap.snap.before || [], oneSided: nowSnap.snap.oneSided || [], source: 'plan', ms: nowSnap.ms, snap: nowSnap.snap } : null),
     /** Why there are no live prices (the last attempt's reason), or null. */
     nowError: () => nowError,
     /** Ask for the live prices again (debounced; nothing is computed while the state's signature is unchanged). */
     requestNow,
     /** Work them out now (no debounce); resolves when done. */
-    refreshNow: () => { if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; } return computeNow(); },
+    refreshNow: () => { if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; } nowFailed = null; return computeNow(); },
     onNowPrices(fn) { nowListeners.push(fn); return () => { const i = nowListeners.indexOf(fn); if (i >= 0) nowListeners.splice(i, 1); }; },
     /**
      * A pricer for the queue's options at the live prices, or null when there are none (or livePrices is off):
-     * { at, snap, worth(option, o) (optionValue.optionWorth with the bank now), reroll(args) (optionValue.rerollGain) }.
+     * { at, snap, stock() (the bank now, by pool, as the simulator reads it; null when it can't be read),
+     *   worth(option, o) (optionValue.optionWorth, with the bank now unless o.stock is given), reroll(args)
+     *   (optionValue.rerollGain) }.
      */
     pricer() {
       if (!nowSnap || !nowEnv || !nowOn()) return null;
       const { m, ctx } = nowEnv, snap = nowSnap.snap, p = conn.state.player, stock = liveStock();
       return {
         at: nowSnap.at, snap,
+        stock: () => liveStock(),
         worth: (option, o) => optionWorth(m, p, ctx, option, snap, { ...(stock ? { stock } : {}), ...(o || {}) }),
         reroll: args => rerollGain(m, p, ctx, snap, args),
       };

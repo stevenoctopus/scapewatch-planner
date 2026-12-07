@@ -9,17 +9,22 @@
 //   worth = Σ_k price_k · X_k   and   net = worth − h   (hours of the plan saved by doing it, at the margin).
 // A task with net < 0 loses time against the plan; among the options of a row the best is the largest net.
 //
-// nowPrices(m, p, policy, ctx, opts) -> snapshot | { error }
-//   The first LP split of simulate from the account (simulate.js "First split": opts.firstSplit), with the plan's
-//   levers and quest times (policy.levers, policy.questAt) and no detours (a detour is the plan saying "this track
-//   only": it has no prices). It does not run the game to its end. The snapshot is plain data (it crosses a worker):
-//   { t (sim hours at the split: the quest segments due first), finish (the split's own finish from t), prices, walk:
-//     { v: move speed px/s, B: bag slots } | null, time: { term: hours of worth per hour of anything }, stock (the
-//     bank's pools at the split), acts, mobs, rent, queue }
+// nowPrices(m, p, ctx, opts) -> snapshot | { error }
+//   The LP split of simulate at the account as it stands (simulate.js "First split": opts.firstSplit): no quest is
+//   walked and no gold donated first, and no policy is applied (the context's levers are the live ones; the search's
+//   may not have been applied in the game). It does not run the game to its end. The snapshot is plain data (it
+//   crosses a worker):
+//   { t (0: the split is the state's now), before ([{ kind, key? }]: what the simulator still did at once before the
+//     split, e.g. a craft the bank can already make; when it is not empty the prices are that later state's), finish
+//     (the split's own finish), prices, oneSided (the priced terms whose price is exact in one direction only:
+//     oneSidedTerms), walk: { v: move speed px/s, B: bag slots } | null, time: { term: hours of worth per hour of
+//     anything }, stock (the pools the split was given), acts, mobs, rent, queue }
 //   acts['<skill>:<activityId>'] = { skill, activityId, tier, range: { min, max } | null, chance (lucky), succ,
 //     real?: { n, l }, scrap?: { n, l } }, mobs['<taskId>'] = { chance, n, l }: a normal (n) and a lucky (l) task's
 //   priced figures { hoursPerUnit (per unit of progress / per kill), hour: { term: hours of worth per hour of its
-//   actions }, task: { term: hours of worth per completed task }, uses: { pool: units per unit of progress } }.
+//   actions }, task: { term: hours of worth per completed task }, uses: { pool: units per unit of progress, the
+//   actions' own draw }, pools: { hour: { pool: units per hour of its actions, made − used }, task: { pool: units per
+//   completed task } } }.
 //   Terms: 'xp:<skill>', 'luck', 'gold', 'log:<key>', 'pool:<name>', 'row:<id>'.
 //
 // Where the figures come from: the simulator's own code and nothing else. rates.taskProbes builds, with tierTrack /
@@ -40,7 +45,14 @@
 // as `rent` (≥ 0 for a scarce type): on a track of the split, net of an average task = rent. The per-hour queue rows
 // (the daily tools' caps, the Thank You credits in the credit pool) are in the worth: an hour of any task earns them.
 //
-// optionWorth(m, p, ctx, option, snap, o) -> { hours, worth, net, rent, parts, terms, notes, variant } | { unpriced }
+// optionWorth(m, p, ctx, option, snap, o) -> { hours, worth, net, firm, oneSided, rent, parts, terms, notes, delta,
+//   usesGold?, variant } | { unpriced }
+//   firm: the net without the terms at a one-sided price (oneSided: those terms; notes name them). Where the dual
+//   optimum is not unique the exact marginal value is the minimum of worth − hours over the optimal dual face, one LP
+//   per option; it is not computed. net is its value at the vertex allocate returned (an upper bound of it), and a
+//   caller must not let a one-sided term alone decide: pick by firm, reroll only when it pays both ways (rerollGain).
+//   delta: { pool: units } the task moves in the bank (made − used, expected), for a caller that prices the next
+//   task on what this one leaves. usesGold: its real-input variant draws on the gold held.
 //   option = { kind: 'skill', task: { skill, activityId, quantity, progress?, lucky?, nodeId? } } or
 //            { kind: 'slay', task: { taskId, killTarget | quantity, killCount?, lucky? } } (the game's queue options).
 //   hours = units left × hoursPerUnit + walk; worth = units × hoursPerUnit × Σ hour + Σ task + hours × Σ time + the
@@ -52,6 +64,8 @@
 //   scrapShare, the game's rule): fed = min(units, floor(stock / uses per unit)) units on the real variant, the rest
 //   on the Scrap one; the bank trips are the fed part's (a Scrap action fills no bag). The stock is o.stock (the
 //   bank now, by pool: rates.materialStock and the gold held) when given, else the snapshot's.
+//   A part-fed task (0 < fed < units) says so in a part of its own (hours 0, note: true): the floor is on the
+//   expected use per unit and the per-task part is shared by the fed units; neither has a bound.
 //   unpriced (a reason): no snapshot, a kind that is no task of a track (a quest visit), an activity or monster the
 //   simulator has no track for at the split's state (not unlocked, no task size, no safe fight), nothing left to do.
 //   What the simulator does not model is not in the worth either, and `notes` says so: a slay task's food, potions
@@ -70,12 +84,16 @@
 //   independent (the model's reading, taskQueue.DRAWS_NOTE), summed exactly over the atoms; gain = expected − best
 //   (best: the row's best net now; kept: the picked option's). It pays when gain > credits × the plan's price of a
 //   credit (prices.pool['q:credits'], hours per credit; 0 when the plan has credits to spare).
+//   o.stock: the pools a fresh task would find (the same the kept option is priced on); the outcomes are memoised
+//   per snapshot, lane and that stock. With one-sided terms in the snapshot the same is worked out on `firm`
+//   (keptFirm, bestFirm) and the reroll pays only when it pays both ways (paysFull, firm.pays), never when the
+//   credit's own price is one-sided.
 //   A draw with no priced net (a quest visit, a type no track runs, a monster `usable` rejects: one you can't finish)
 //   counts as no better than the kept option (`rest`: its probability), so gain is a lower bound in that respect.
 //   null without the queue model (no ctx.taskQueue) or when the kept option has no net.
 
 import { simulate } from './simulate.js';
-import { taskProbes, walkEnv, TIME_PROBE } from './rates.js';
+import { taskProbes, walkEnv, TIME_PROBE, GOLD_POOL } from './rates.js';
 import { toPlayer } from './state.js';
 import { activityNodes, bagKind, taskWalkPx, walkVigorXp } from './walking.js';
 import { QUEUE } from './taskQueue.js';
@@ -155,7 +173,7 @@ export function snapshotOf(fs, walk = null) {
     const t = call.tracks[id], pr = t && t.known && t.src && t.src.probe;
     if (!pr) continue;
     const g = id.replace(/:([nl])\d+(:scrap)?$/, ':$1$2');
-    (fig[g] || (fig[g] = {}))[pr.mult] = { src: t.src, col: pricedColumn(call, id, prices) };
+    (fig[g] || (fig[g] = {}))[pr.mult] = { id, src: t.src, col: pricedColumn(call, id, prices) };
   }
   for (const g in fig) {
     const a = fig[g][1], b = fig[g][2];
@@ -166,12 +184,28 @@ export function snapshotOf(fs, walk = null) {
     for (const k of new Set([...Object.keys(a.col.terms), ...Object.keys(b.col.terms), ...Object.keys(time)])) {
       const c1 = a.col.terms[k] || 0, c2 = b.col.terms[k] || 0;
       const h = 2 * c2 - c1 - (time[k] || 0), tk = 2 * (c1 - c2) / rho;
-      if (h) hour[k] = h;
-      if (tk) task[k] = tk;
+      // (a difference that is round-off of its terms, 1e-12 of them, is none)
+      const eps = 1e-12 * Math.max(Math.abs(c1), Math.abs(c2), Math.abs(time[k] || 0));
+      if (Math.abs(h) > eps) hour[k] = h;
+      if (Math.abs(tk) * rho > eps) task[k] = tk;
     }
     const hoursPerUnit = 1 / (rho * pr.size), uses = {};
-    if (src.uses) for (const pl in src.uses) if (src.uses[pl] > 0) uses[pl] = src.uses[pl] * hoursPerUnit;
-    const f = { hoursPerUnit, hour, task, uses };
+    // what a unit of progress draws from each pool: the per-hour part of the track's own draw (the two sizes again;
+    // what is drawn per task, a Barter panel's sales, is not what feeds the actions). A difference that is round-off
+    // of the draws (1e-12 of them) is none.
+    const u1 = src.uses || {}, u2 = b.src.uses || {};
+    for (const pl in u1) { const u = 2 * (u2[pl] || 0) - u1[pl]; if (u > 1e-12 * u1[pl]) uses[pl] = u * hoursPerUnit; }
+    // the pools' units an hour of its actions and a completed task move (made − used), the queue's own pools left out
+    const pools = { hour: {}, task: {} }, ap = (call.aux && call.aux.pools) || {};
+    for (const pl in ap) {
+      if (isQ(pl)) continue;
+      const c1 = ap[pl][a.id] || 0, c2 = ap[pl][b.id] || 0;
+      if (!c1 && !c2) continue;
+      const h = 2 * c2 - c1 - ((ap[pl][TIME_PROBE]) || 0), tk = 2 * (c1 - c2) / rho;
+      if (Math.abs(h) > 1e-12 * Math.abs(c1)) pools.hour[pl] = h;
+      if (Math.abs(tk) > 1e-12 * Math.abs(c1) / rho) pools.task[pl] = tk;
+    }
+    const f = { hoursPerUnit, hour, task, uses, pools };
     const L = pr.lucky ? 'l' : 'n';
     if (src.kind === 'fight') (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range }))[L] = f;
     else {
@@ -190,14 +224,44 @@ export function snapshotOf(fs, walk = null) {
     const r = pricedColumn(real, id, prices).rent / rho;
     if (!(type in rent) || r > rent[type]) rent[type] = r;
   }
-  return { t: fs.t, finish: fs.finish, prices, walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+}
+
+/**
+ * The priced terms whose price is exact in one direction only (allocate.js "Prices": where the dual optimum is not
+ * unique the vector returned is one valid optimum): a pool with no stock, or a general row (right-hand side 0), that
+ * nothing with hours or units in the split moves. Such a row is tight with nothing behind it, the objective does not
+ * see its dual, and which value comes back depends on the basis the solve ended on. -> ['pool:<name>', 'row:<id>'],
+ * sorted. The queue's structural rows are not listed (they are in no worth). This is the test of that one place, not
+ * of every degenerate split: a price that trades against a listed one can move with it.
+ */
+export function oneSidedTerms(fs) {
+  const lp = fs && fs.lp, out = [];
+  if (!lp || !fs.prices) return out;
+  const aux = lp.aux || {}, sh = fs.shares || {}, prod = lp.production || {}, cols = aux.cols || {};
+  for (const pl in fs.prices.pool || {}) {
+    if (aux.stock && aux.stock[pl] > 0) continue;
+    const row = (aux.pools && aux.pools[pl]) || {};
+    let moved = false;
+    for (const id in row) if (row[id] && sh[id] > 0) { moved = true; break; }
+    if (!moved) for (const j in cols) if (prod[j] > 0 && cols[j].uses && cols[j].uses[pl]) { moved = true; break; }
+    if (!moved) out.push('pool:' + pl);
+  }
+  for (const q in fs.prices.row || {}) {
+    if (QUEUE_ROW.test(q)) continue;
+    const r = (aux.rows && aux.rows[q]) || {};
+    let moved = false;
+    for (const id in r.tracks || {}) if (r.tracks[id] && sh[id] > 0) { moved = true; break; }
+    if (!moved) for (const j in r.cols || {}) if (r.cols[j] && prod[j] > 0) { moved = true; break; }
+    if (!moved) out.push('row:' + q);
+  }
+  return out.sort();
 }
 
 /** The plan's prices at the account's state now, and every task's priced figures (see the header). */
-export function nowPrices(m, p, policy = {}, ctx = {}, opts = {}) {
+export function nowPrices(m, p, ctx = {}, opts = {}) {
   let walk = null;
-  const pol = { ...(policy && policy.levers ? { levers: policy.levers } : {}), ...(policy && policy.questAt ? { questAt: policy.questAt } : {}) };
-  const res = simulate(m, p, pol, ctx, {
+  const res = simulate(m, p, {}, ctx, {
     expected: false, ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}),
     firstSplit: {
       tracks: (st, p2, m2, rctx) => {
@@ -214,18 +278,30 @@ export function nowPrices(m, p, policy = {}, ctx = {}, opts = {}) {
 
 const LABEL = { xp: 'XP ', log: 'Log ', pool: 'Pool ', row: 'Row ' };
 const labelOf = k => { const i = k.indexOf(':'); return i < 0 ? (k === 'luck' ? 'Luck XP' : k === 'gold' ? 'Gold' : k) : (LABEL[k.slice(0, i)] || '') + k.slice(i + 1); };
-function result(hours, terms, rent, notes, variant, time) {
+function result(snap, hours, terms, rent, notes, variant, delta, more) {
+  const time = snap.time;
   for (const k in time) terms[k] = (terms[k] || 0) + hours * time[k];
-  let worth = 0;
+  let worth = 0, soft = 0;
   for (const k in terms) worth += terms[k];
-  const parts = Object.keys(terms).sort((a, b) => Math.abs(terms[b]) - Math.abs(terms[a])).map(k => ({ label: labelOf(k), hours: terms[k] }));
+  // the terms at a one-sided price (snapshot.oneSided): `firm` is the net without them
+  const oneSided = [];
+  for (const k of snap.oneSided || []) if (terms[k]) { soft += terms[k]; oneSided.push(k); }
+  const parts = Object.keys(terms).sort((a, b) => Math.abs(terms[b]) - Math.abs(terms[a])).map(k => ({ label: labelOf(k) + (oneSided.includes(k) ? ' (one-sided price)' : ''), hours: terms[k] }));
   parts.push({ label: 'Time', hours: -hours });
-  return { hours, worth, net: worth - hours, rent: rent == null ? null : rent, parts, terms, notes, ...(variant ? { variant } : {}) };
+  if (more && more.partFed) parts.push({ label: OPTION_NOTES.partFed(more.partFed.fed, more.partFed.units), hours: 0, note: true });
+  if (oneSided.length) notes.push(OPTION_NOTES.oneSided(oneSided.map(labelOf)));
+  const net = worth - hours;
+  return { hours, worth, net, firm: oneSided.length ? net - soft : net, oneSided, rent: rent == null ? null : rent, parts, terms, notes, delta, ...(more && more.usesGold ? { usesGold: true } : {}), ...(variant ? { variant } : {}) };
 }
-const addFig = (terms, f, units, share) => {
+// units of progress on a figure: its hours, its terms into `terms` and the pools' units it moves into `delta`; `share`
+// of a completed task's part
+const addFig = (terms, delta, f, units, share) => {
   const h = units * f.hoursPerUnit;
   for (const k in f.hour) terms[k] = (terms[k] || 0) + h * f.hour[k];
   if (share > 0) for (const k in f.task) terms[k] = (terms[k] || 0) + share * f.task[k];
+  const pl = f.pools || {};
+  for (const k in pl.hour) delta[k] = (delta[k] || 0) + h * pl.hour[k];
+  if (share > 0) for (const k in pl.task) delta[k] = (delta[k] || 0) + share * pl.task[k];
   return h;
 };
 export const OPTION_NOTES = Object.freeze({
@@ -233,13 +309,16 @@ export const OPTION_NOTES = Object.freeze({
   loot: 'not in the plan\'s model: bank trips of Barter, Plunder and Bard tasks',
   node: 'the task\'s node is not on the map: no bank trips counted',
   noWalk: 'the plan has no map: no walking counted',
+  gold: 'on the gold held when it runs (real gold while it lasts, Scrap coins after)',
+  partFed: (fed, units) => 'part-fed: ' + fed + ' of ' + units + ' on real input (the floor of the stock over the expected use per unit), the rest on Scrap; the per-task part is shared by those units. No bound on either',
+  oneSided: labels => 'one-sided price' + (labels.length === 1 ? '' : 's') + ' (exact in one direction only; left out of what picks and rerolls go by): ' + labels.join(', '),
 });
 
 /** A task option's worth under the snapshot's prices (see the header). */
 export function optionWorth(m, p, ctx, option, snap, o = {}) {
   if (!snap || snap.error || !snap.prices) return { unpriced: (snap && snap.error) || 'no plan prices yet' };
   const t = (option && option.task) || {}, lucky = t.lucky ? 'l' : 'n';
-  const terms = {}, notes = [], stock = o.stock || snap.stock;
+  const terms = {}, delta = {}, notes = [], stock = o.stock || snap.stock;
   const vigor = snap.prices.xp.vigor || 0;
   const walkOf = (px, hours) => {
     if (!(px > 0) || !snap.walk) return hours;
@@ -255,9 +334,9 @@ export function optionWorth(m, p, ctx, option, snap, o = {}) {
     if (!f) return { unpriced: 'the plan has no fight for ' + (t.taskId || 'this monster') + ' (Slay level or no safe fight)' };
     const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
     if (!(kills > 0)) return { unpriced: 'nothing left to do' };
-    const hours = walkOf(travel, addFig(terms, f, kills, 1));
+    const hours = walkOf(travel, addFig(terms, delta, f, kills, 1));
     notes.push(OPTION_NOTES.slay);
-    return result(hours, terms, snap.rent['mob:' + t.taskId], notes, null, snap.time);
+    return result(snap, hours, terms, snap.rent['mob:' + t.taskId], notes, null, delta);
   }
   if (option.kind !== 'skill' || !t.skill || !t.activityId) return { unpriced: 'not a skilling or slay task' };
   const e = snap.acts[t.skill + ':' + t.activityId];
@@ -269,8 +348,10 @@ export function optionWorth(m, p, ctx, option, snap, o = {}) {
   if (real) for (const pl in real.uses) fed = Math.min(fed, Math.max(0, Math.floor((stock[pl] || 0) / real.uses[pl])));
   if (fed < units && !scrap) return { unpriced: real ? 'not enough input for the task and no Scrap variant' : 'the plan has no track for ' + t.skill + ' ' + t.activityId };
   let hours = 0;
-  if (fed > 0) hours += addFig(terms, real, fed, fed / units);
-  if (fed < units) hours += addFig(terms, scrap, units - fed, 1 - fed / units);
+  if (fed > 0) hours += addFig(terms, delta, real, fed, fed / units);
+  if (fed < units) hours += addFig(terms, delta, scrap, units - fed, 1 - fed / units);
+  const usesGold = !!(real && real.uses[GOLD_POOL] > 0);
+  if (usesGold) notes.push(OPTION_NOTES.gold);
   // the mid-task bank trips at the option's own node, as rates.js tierWalk costs them (the fed part: Scrap fills no bag)
   let bank = 0;
   const kind = bagKind(t.skill, false);
@@ -281,7 +362,8 @@ export function optionWorth(m, p, ctx, option, snap, o = {}) {
     else bank = taskWalkPx({ m, nodes: [{ id: node, p: 1, bankPx: n.type === 'bank' ? 0 : n.nearestBankDistance || 0 }], kind, q: fed, s: t.lucky ? 1 : e.succ, itemsPerProgress: kind === 'gather' && t.lucky ? 2 : 1, B: snap.walk.B }).bank;
   }
   hours = walkOf(travel + bank, hours);
-  return result(hours, terms, snap.rent['act:' + t.skill + ':' + t.activityId], notes, fed >= units ? (real && Object.keys(real.uses).length ? 'real' : null) : fed > 0 ? 'part-fed' : 'scrap', snap.time);
+  const partFed = fed > 0 && fed < units ? { fed, units } : null;
+  return result(snap, hours, terms, snap.rent['act:' + t.skill + ':' + t.activityId], notes, fed >= units ? (real && Object.keys(real.uses).length ? 'real' : null) : fed > 0 ? 'part-fed' : 'scrap', delta, { partFed, usesGold });
 }
 
 /**
@@ -319,20 +401,28 @@ export function rollWorth(m, p, ctx, snap, type, o = {}) {
   return { hours, worth, net: worth - hours, rent };
 }
 
-// The priced outcomes of one rolled option of a lane: [{ net, pr, type }] and the mass with no priced net, per
-// snapshot and lane (the snapshot is immutable).
+// The priced outcomes of one rolled option of a lane: [{ net, firm, pr, type }] (sorted by net) and the mass with no
+// priced net, per snapshot, lane and stock (the snapshot is immutable; `stock` as optionWorth's o.stock: the pools a
+// fresh task would find, the same the kept option is priced on).
 const atomMemo = new WeakMap();
-export function rollAtoms(m, p, ctx, snap, lane) {
+const stockKey = (snap, stock) => {
+  if (!stock) return '';
+  const used = new Set();
+  for (const k in snap.acts) { const r = snap.acts[k].real; if (r) for (const L of ['n', 'l']) if (r[L]) for (const pl in r[L].uses) used.add(pl); }
+  return JSON.stringify([...used].sort().map(pl => [pl, stock[pl] || 0]));
+};
+export function rollAtoms(m, p, ctx, snap, lane, stock = null) {
   let byLane = atomMemo.get(snap);
-  if (!byLane) atomMemo.set(snap, byLane = {});
-  if (byLane[lane]) return byLane[lane];
+  if (!byLane) atomMemo.set(snap, byLane = new Map());
+  const key = lane + '|' + stockKey(snap, stock);
+  if (byLane.has(key)) return byLane.get(key);
   const draw = lane === 'slay' ? snap.queue.q : snap.queue.p;
   const atoms = [];
   let rest = 1;
   const put = (type, pr, opt, o) => {
-    const r = optionWorth(m, p, ctx, opt, snap, o);
+    const r = optionWorth(m, p, ctx, opt, snap, stock ? { ...(o || {}), stock } : o);
     if (r.unpriced) return;
-    atoms.push({ net: r.net, pr, type });
+    atoms.push({ net: r.net, firm: r.firm, pr, type });
     rest -= pr;
   };
   for (const type of Object.keys(draw).sort()) {
@@ -353,23 +443,44 @@ export function rollAtoms(m, p, ctx, snap, lane) {
     }
   }
   atoms.sort((a, b) => a.net - b.net);
-  return (byLane[lane] = { atoms, rest: Math.max(0, rest) });
+  const out = { atoms, rest: Math.max(0, rest), byFirm: null };
+  if (byLane.size >= 8) byLane.delete(byLane.keys().next().value);
+  byLane.set(key, out);
+  return out;
+}
+
+// E[max(kept, X1, X2)] over the atoms (sorted by `f`), the two draws independent, and the mass no better than kept or
+// ruled out: F the chance one draw is no better than x; E = kept F(kept)² + Σ_{x > kept} x (F(x)² − F(x⁻)²)
+function expectedBest(atoms, rest, f, kept, usable) {
+  let F = rest, out = rest;
+  const above = [];
+  for (const a of atoms) {
+    if (usable && !usable(a.type)) { F += a.pr; out += a.pr; } else if (a[f] <= kept) F += a.pr; else above.push(a);
+  }
+  let expected = kept * F * F;
+  for (const a of above) { const G = F + a.pr; expected += a[f] * (G * G - F * F); F = G; }
+  return { expected, rest: out };
 }
 
 /** Whether rerolling a row pays under the plan's prices (see the header). */
-export function rerollGain(m, p, ctx, snap, { lane = 'skills', kept, best = kept, usable = null } = {}) {
+export function rerollGain(m, p, ctx, snap, { lane = 'skills', kept, best = kept, keptFirm = kept, bestFirm = keptFirm, usable = null, stock = null } = {}) {
   if (!snap || snap.error || !snap.queue || !(kept > -Infinity) || !(best > -Infinity)) return null;
-  const { atoms, rest } = rollAtoms(m, p, ctx, snap, lane);
-  // F: the chance one draw is no better than x; E[max(kept, X1, X2)] = kept F(kept)² + Σ_{x > kept} x (F(x)² − F(x⁻)²)
-  let F = rest, expected = 0, out = rest;
-  const above = [];
-  for (const a of atoms) {
-    if (usable && !usable(a.type)) { F += a.pr; out += a.pr; } else if (a.net <= kept) F += a.pr; else above.push(a);
-  }
-  expected = kept * F * F;
-  for (const a of above) { const G = F + a.pr; expected += a.net * (G * G - F * F); F = G; }
+  const A = rollAtoms(m, p, ctx, snap, lane, stock);
   const credits = lane === 'slay' ? QUEUE.SLAY_REROLL_COST : QUEUE.REROLL_COST;
   const creditHours = (snap.prices.pool && snap.prices.pool['q:credits']) || 0;
-  const gain = expected - best;
-  return { expected, gain, credits, creditHours, pays: gain > credits * creditHours, rest: out };
+  const cost = credits * creditHours;
+  const full = expectedBest(A.atoms, A.rest, 'net', kept, usable);
+  const gain = full.expected - best;
+  // the same without the one-sided terms (optionWorth's firm): a reroll such a term alone decides is not made. The
+  // credit's own price is one of them when the credit pool is listed.
+  const soft = (snap.oneSided || []).length > 0;
+  let firm = null;
+  if (soft && (keptFirm > -Infinity) && (bestFirm > -Infinity)) {
+    if (!A.byFirm) A.byFirm = A.atoms.slice().sort((a, b) => a.firm - b.firm);
+    const e = expectedBest(A.byFirm, A.rest, 'firm', keptFirm, usable);
+    const softCredit = snap.oneSided.includes('pool:q:credits');
+    firm = { expected: e.expected, gain: e.expected - bestFirm, pays: e.expected - bestFirm > cost && !softCredit };
+  }
+  const paysFull = gain > cost;
+  return { expected: full.expected, gain, credits, creditHours, pays: paysFull && (!firm || firm.pays), paysFull, firm, rest: full.rest };
 }
