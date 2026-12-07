@@ -297,9 +297,9 @@
 // finish of everything else, the skill goals and the gated entries that could be farmed (null when anything else
 // blocks too).
 
-import { initState, toPlayer, totalLevel } from './state.js';
+import { initState, toPlayer, totalLevel, levelFor } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
-import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, NOTES as BARTER_NOTES } from './barter.js';
+import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
@@ -913,9 +913,25 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // What one panel is worth now (panelOptimal at the state and the last split's prices), or null below Barter 10
   let panelNow = null, panelSig = null, panelSigV = null;
-  function panelPer() {
+  st.barterCredits = Math.max(0, +(p0.barterRerollCredits || 0) || 0);
+  // roll every whole 10 credits held now, each panel as `v` says (its XP as a lump, its gold, its units)
+  function burstPanels(v) {
+    const n = Math.floor(st.barterCredits / 10 + 1e-9);
+    if (!(n > 0)) return;
+    st.barterCredits -= n * 10;
+    const xp = n * v.xp, gold = n * v.gold;
+    const gained = gainLump('barter', xp);
+    if (barterGold) { st.gold = Math.max(0, (st.gold || 0) + gold); syncGold(); } else if (!donating) st.gold = Math.max(0, (st.gold || 0) + gold);
+    else if (gold > 0) gainLump('alms', gold * (1 + almsBonus));
+    if (panelNow) for (const pl in panelNow.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * panelNow.pools[pl]);
+    panelTot.panels += n; panelTot.xp += gained; panelTot.gold += gold;
+    push('barterPanels', { panels: n, xp: gained, gold });
+    dirty = hard = true;
+  }
+  function panelPer(Lat) {
     const sk = st.skills.barter;
     if (!panelCat || !sk || !panelOpen(sk.level)) return null;
+    const L = Lat || sk.level;
     const charm = (st.own[CHARM_KEY] || 0) >= 0.5;
     const P = lastLp && lastLp.prices, fin = lastLp && lastLp.finish > 0 ? lastLp.finish : 0;
     const craftNeed = {};
@@ -934,7 +950,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const notes = notesCount(st.own), talent = (m.skilling.talents(p).barterPanelXp || 0);
     const gear = gearOn ? gearWorth(offers.equipment) : {};
     const xpP = !capped.has('barter') && P && P.xp ? P.xp.barter || 0 : 0;
-    const opt = { L: sk.level, notes, xpN: notes + talent, offers, info: items, gear, goldP, xpP, charm };
+    const opt = { L, notes, xpN: notes + talent, offers, info: items, gear, goldP, xpP, charm };
     // the same inputs (to 6 digits) give the same panel: kept from the last call
     const r6 = x => (typeof x === 'number' ? +x.toPrecision(6) : x);
     const sig = JSON.stringify([opt.L, notes, opt.xpN, charm, r6(goldP), r6(xpP), offers.resource.length, offers.equipment.length,
@@ -957,9 +973,36 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // The candidate tracks with their panels in them (the split counts what a Barter or slay task's credits buy): each
   // track that pays credits gets, per hour, its panels × (panel XP to Barter, net gold, net pool units).
+  // Banking (BANK_NOTE): while Barter's goal is open and a panel rolled at its last level (Lb) is worth more than one
+  // rolled now, the credits are banked: the split counts each credit's panel XP at Lb (it arrives with the burst), and
+  // nothing else of the panel; the run pays none of it until the burst (panelBank, the advance's burst event).
+  let panelBank = null; // { v: per-panel at Lb, Lb } while banking
   function withPanels(tr) {
     panelNow = panelPer();
+    panelBank = null;
     if (!panelNow) return tr;
+    const sk = st.skills.barter, g = goals.barter;
+    if (g != null && !goalDone.has('barter') && st.xpTable) {
+      const Lb = Math.max(sk.level, levelFor(g, st.xpTable) - 1);
+      if (Lb > sk.level) {
+        const late = panelPer(Lb);
+        if (late && late.v.worth > panelNow.v.worth + 1e-12) { panelBank = { v: late.v, Lb }; info(BANK_NOTE); }
+      }
+    }
+    info(PAYOUT_LEVEL_NOTE);
+    // credits held while rolling as they come (at the start, or left after a burst): rolled now, before the split
+    // reads the stock
+    if (!panelBank && st.barterCredits >= 10) burstPanels(panelNow.v);
+    if (panelBank) {
+      let out = null;
+      for (const id in tr) {
+        const t = tr[id], k = panelsOf(t);
+        if (!(k > 0) || !(panelBank.v.xp > 0)) continue;
+        const bank = k * panelBank.v.xp;
+        (out || (out = { ...tr }))[id] = { ...t, xp: { ...t.xp, barter: ((t.xp && t.xp.barter) || 0) + bank }, panels: k, panelBankXp: bank };
+      }
+      return out || tr;
+    }
     const { v, pools } = panelNow, gb = barterGold;
     let out = null;
     for (const id in tr) {
@@ -989,6 +1032,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let panels = 0;
     for (const id in shares) { const t = tracks[id]; if (shares[id] > 0 && t && t.panels > 0) panels += shares[id] * t.panels; }
     if (!(panels > 0)) return null;
+    if (panelBank) return { bank: true, panels, xp: 0, gold: 0, pools: {}, gear: {}, credits: panels * 10 };
     const { v } = panelNow, pools = {}, gear = {};
     for (const pl in panelNow.pools) pools[pl] = panels * panelNow.pools[pl];
     for (const id in v.gear) if (v.gear[id] > 0) gear[id] = panels * v.gear[id];
@@ -2036,6 +2080,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // panel sells spare bank items on its sell rows (panelSellValue) for gold and pays its XP when its charges run out
     panelRate = null;
     panelRate = panelValue(shares, active); // (its XP, gold and units are in the tracks: withPanels)
+    // banking: the panel XP the split counts arrives with the burst, not now
+    if (panelBank) for (const id in shares) { const t = active[id]; if (shares[id] > 0 && t && t.panelBankXp > 0 && xpRate.barter) xpRate.barter = Math.max(0, xpRate.barter - shares[id] * t.panelBankXp); }
+
     // the gold held (the pool Barter draws on): what the gold-paying tracks earn, less what is donated
     donGold = !donating ? 0 : donateRate === null ? goldRate : donateRate;
     goldPooled = barterGold && (matUse[GOLD_POOL] > 0 || (donating && donateRate !== null));
@@ -2677,6 +2724,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // without the stock. A net draw within round-off of 0 (the LP's pool row binding at 0 stock) is not a draw.
     for (const pl in matRate) if (matRate[pl] < -1e-9 * (matUse[pl] || 0) && st.stock[pl] > 0) consider(st.stock[pl] / -matRate[pl], { stock: pl });
     // a pool the Barter panels sell from is down to the 1 a sell keeps: the panels are priced again (panelValue)
+    // banking: the burst falls when the banked panels' XP covers what Barter still needs
+    if (panelRate && panelRate.bank && panelBank) {
+      const per = panelBank.v.xp / 10, rem = goals.barter - st.skills.barter.xp - st.barterCredits * per, gain = (xpRate.barter || 0) + panelRate.credits * per;
+      if (rem <= 0) consider(0, { burst: true }); else if (gain > 0) consider(rem / gain, { burst: true });
+    }
     if (panelRate) for (const id in panelRate.gear) if (!gearGot[id]) consider(Math.max(0, (ONE - (gearHaz[id] || 0)) / panelRate.gear[id]), { gearBuy: id });
     if (panelRate) for (const pl in panelRate.pools) { const net = -(matRate[pl] || 0); if (panelRate.pools[pl] < 0 && net > 0 && st.stock[pl] > 1) consider((st.stock[pl] - 1) / net, { panel: pl }); }
     // the bank reaching an open craft's materials (Task FA part 2): it is made then (settle)
@@ -2743,6 +2795,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const s in nextT) { const v = st.skills[s]; if (v.xp < nextT[s] && v.xp >= nextT[s] * (1 - 1e-12)) v.xp = nextT[s]; }
     if (!donating && !goldPooled) st.gold += goldRate * dt;
     if (panelRate) for (const id in panelRate.gear) gearHaz[id] = (gearHaz[id] || 0) + panelRate.gear[id] * dt;
+    if (panelRate && panelRate.bank) st.barterCredits += panelRate.credits * dt;
     if (panelRate) { panelTot.panels += panelRate.panels * dt; panelTot.xp += (capped.has('barter') ? 0 : panelRate.xp) * dt; panelTot.gold += panelRate.gold * dt; }
     // the stock moves at the split's net rates; a pool that runs out lands on 0 (and anything within round-off of it:
     // stockAfter, which reports a real overdraw)
@@ -2754,6 +2807,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (goldPooled) st.gold = st.stock[GOLD_POOL] || 0;
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     if (hit.panel) dirty = true;
+    if (hit.burst && panelBank) { burstPanels(panelBank.v); panelBank = null; }
     if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) { gearGot[hit.gearBuy] = 1; p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player; push('gear', { items: [hit.gearBuy], barter: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
     if (hit.questFree) dirty = true;
