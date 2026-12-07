@@ -563,7 +563,15 @@ function solveLP(lp, warm, pre) {
     }
     S.hintAt = S.pivots;
   }
-  return { shares, finish, production, basis: S };
+  // The pools' shadow prices (hours of the finish one more unit of stock saves: the dual's pool columns at this
+  // optimum, unscaled; a pool not in the basis is 0 and left out). Where the dual optimum is not unique (degenerate)
+  // this is one of the valid prices, so it is exact only at the margin.
+  const poolPrices = {};
+  for (let i = 0; i < N; i++) {
+    const b = basic[i];
+    if (b >= mReq && b < m && reqs[b].kind === 'pool') { const v = rhs[i] / best[b]; if (v > 0) poolPrices[reqs[b].name] = v; }
+  }
+  return { shares, finish, production, basis: S, poolPrices };
 }
 
 // The full programme's scaled rows and objective (as solveLP builds them without a presolve), for the canonical read

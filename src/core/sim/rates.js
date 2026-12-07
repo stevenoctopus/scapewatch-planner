@@ -152,14 +152,14 @@ export function materialStock(p, ctx) {
 
 // Movement potions (R.MOVEMENT_POTION_LOOKUP, R.MOVEMENT_POTION_FINISH). Finished potions are pool 'potion:<id>' (bank
 // stock and the active potion's charges left only: the sim makes none ahead of use), Jars of Sweat 'item:jar_of_sweat'
-// (bank stock only: JAR_RATE_NOTE), and an (Unf) potion is its Brew tier's product pool (made:brew:t<k>, a tier with
+// (bank stock, and fights on monsters whose loot table has them: jarsOf; Vigor's rate is unknown, JAR_RATE_NOTE), and an (Unf) potion is its Brew tier's product pool (made:brew:t<k>, a tier with
 // that one activity: T3 Swift, T6 Fleet, T9 Haste, so the pool is that item alone).
 /** The pool of finished movement potion `id`: 'potion:<id>'. */
 export const potionPool = id => 'potion:' + id;
 export const JAR_POOL = 'item:jar_of_sweat';
-export const JAR_RATE_NOTE = 'unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): potions are brewed from the banked jars only';
+export const JAR_RATE_NOTE = 'unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): jars come from the bank and from monster loot only';
 /** { itemId: pool } for the movement potions, Jars of Sweat and (Unf) movement potions (their Brew tier from ctx.ad). */
-function movementPoolsOf(ctx) {
+export function movementPoolsOf(ctx) {
   const out = { jar_of_sweat: JAR_POOL };
   const acts = (ctx && ctx.ad && ctx.ad.brew && ctx.ad.brew.activities) || [];
   for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) {
@@ -373,7 +373,7 @@ function combatFights(m, slay, optsOf, firstTied) {
  * A known track from fight f against taskId, with lucky slay tasks at slay luck chance c (Ruling F): the Slay XP and
  * the chosen skill's XP × (1 + c), Luck XP 2c (Slay + chosen XP) per kill.
  */
-function fightTrackOf(f, taskId, c) {
+function fightTrackOf(f, taskId, c, m) {
   const sm = STYLE_MAP[f.style];
   const focus = f.xpToggle === 'accuracy' ? sm.acc : sm.str;
   const xp = {};
@@ -383,16 +383,26 @@ function fightTrackOf(f, taskId, c) {
     kind: 'fight', taskId, killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
     slayTasksPerHour: f.killsPerHour / TASK_QTY.slay, // a lucky slay task takes the same kills
     taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
+    ...jarsOf(m, taskId, f.killsPerHour * (1 + 2 * (f.corrupt || 0))),
   });
+}
+// Jars of Sweat from a monster's loot table (mobs.json: weight w of the table's total W, quantity 1): w / W per loot
+// roll, rolls per hour = kills × rollsPerKill. A lucky slay task's 2× loot is not counted (JAR_LUCKY_NOTE): a lower bound.
+export const JAR_LUCKY_NOTE = 'unmodelled: Jars of Sweat from a lucky slay task\'s doubled loot (fights supply the base rate)';
+function jarsOf(m, taskId, rollsPerHour) {
+  const e = m && encounterOf(m, taskId), tbl = (e && e.lootTable) || [];
+  let W = 0, w = 0;
+  for (const x of tbl) { W += x.weight || 0; if (x.itemId === 'jar_of_sweat') w += (x.weight || 0) * (Array.isArray(x.quantity) ? (x.quantity[0] + x.quantity[1]) / 2 : (x.quantity || 1)); }
+  return W > 0 && w > 0 && rollsPerHour > 0 ? { makes: { [JAR_POOL]: rollsPerHour * w / W } } : {};
 }
 
 /** Combat tracks from the best fights per family and toggle, with lucky slay tasks (c: the slay luck chance). */
-function combatTracks(c, { best, bestId }) {
+function combatTracks(c, { best, bestId }, m) {
   const out = {};
   for (const fam of FAMILIES) {
     for (const tg of COMBAT_TOGGLES) {
       const id = 'combat:' + fam + ':' + tg, f = best[fam + ':' + tg];
-      out[id] = f ? fightTrackOf(f, bestId[fam + ':' + tg], c) : unknown(id + ': no safe fight at your Slay level and gear');
+      out[id] = f ? fightTrackOf(f, bestId[fam + ':' + tg], c, m) : unknown(id + ': no safe fight at your Slay level and gear');
     }
   }
   return out;
@@ -414,7 +424,7 @@ function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf) {
   for (const o of optsOf(taskId)) if (o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || (o.killsPerHour === f.killsPerHour && o.score > f.score))) f = o;
   if (!f) return unknown(id + ': no safe fight with your gear');
   if (firstTied) { const g = f; f = firstTied(taskId, g, o => o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score); }
-  return fightTrackOf(f, taskId, luckOf());
+  return fightTrackOf(f, taskId, luckOf(), m);
 }
 // The first encounter with a task id (m.encounters.find), by a map per encounters array.
 const encIndex = new WeakMap();
@@ -729,15 +739,16 @@ function fortifyPotionTrack(m, pp, ctx, xpBonus, id, brew, unfPool) {
   });
 }
 /**
- * The potion tracks worth building at state st (their pools have stock, or for a brew track the (Unf) pool a Brew
- * tier you can do makes): [{ id, potion, brew, unfPool }]. Brew needs level TIER_LEVELS[tier] to finish.
+ * The potion tracks worth building at state st: a banked one when its pool has stock; a brew one when Brew can finish
+ * it (level TIER_LEVELS[tier]) and its (Unf) potion has a pool (the LP drops it when nothing supplies the (Unf) pool or
+ * the jars): [{ id, potion, brew, unfPool }].
  */
 function potionTracksAt(st, ctx, brewLevel) {
   const out = [], stock = st.stock || {}, pools = movementPoolsOf(ctx);
   for (const id of Object.keys(R.MOVEMENT_POTION_LOOKUP)) {
     if (stock[potionPool(id)] > 0) out.push({ id: potionTrackId(id, false), potion: id, brew: false });
     const F = R.MOVEMENT_POTION_FINISH[id], unfPool = pools[F.unf];
-    if (unfPool && brewLevel >= R.TIER_LEVELS[F.tier] && stock[JAR_POOL] > 0) out.push({ id: potionTrackId(id, true), potion: id, brew: true, unfPool });
+    if (unfPool && brewLevel >= R.TIER_LEVELS[F.tier]) out.push({ id: potionTrackId(id, true), potion: id, brew: true, unfPool });
   }
   return out;
 }
@@ -902,7 +913,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
   if (opts && opts.nocache) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
     const optsOf = freshOptions(m, player()), slay = (player().skills.slay && player().skills.slay.level) || 1;
-    Object.assign(tracks, combatTracks(luckChanceFor(player(), 0, true, 'slay', m.items), combatFights(m, slay, optsOf)), delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
+    Object.assign(tracks, combatTracks(luckChanceFor(player(), 0, true, 'slay', m.items), combatFights(m, slay, optsOf), m), delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
     if (fortressModelled(m, ctx)) for (const v of potionTracksAt(st, ctx, (player().skills.brew && player().skills.brew.level) || 1)) tracks[v.id] = fortifyPotionTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify'), v.potion, v.brew, v.unfPool);
   } else {
@@ -937,7 +948,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const slay = lv.slay || 1;
     let gate = 0;
     for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-    Object.assign(tracks, slot('combat', gate + '|' + luckOf() + '|' + board.sig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied))));
+    Object.assign(tracks, slot('combat', gate + '|' + luckOf() + '|' + board.sig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m)));
     // The dungeons: the raid model takes its fights from the board and reads only the Slay and Delve levels and the
     // loadout ids from the player it is given (raids.js run), so that player is the base one with those two levels;
     // its last resort, combat.fight on a monster with no safe fight, gets the state's real player.
@@ -962,7 +973,7 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     if (src && src.alt) { const e = firstOf(F, src.skill, src.activityId); if (!e || ownedEntry(st, e)) delete tracks[id]; }
   }
   // movement potions in the Fortress: what the model takes as given there
-  for (const id in tracks) if (id.startsWith('fortify:')) { notes.push(FORTRESS_POTION_DRAIN_NOTE, FORTRESS_POTION_CLONE_NOTE, FORTRESS_POTION_LEFTOVER_NOTE, JAR_RATE_NOTE, POTION_FINISH_XP_NOTE); break; }
+  for (const id in tracks) if (id.startsWith('fortify:')) { notes.push(FORTRESS_POTION_DRAIN_NOTE, FORTRESS_POTION_CLONE_NOTE, FORTRESS_POTION_LEFTOVER_NOTE, JAR_RATE_NOTE, JAR_LUCKY_NOTE, POTION_FINISH_XP_NOTE); break; }
   // Quests pay fixed XP and items, but how long a quest takes isn't in the game data.
   tracks.quests = unknown('unmodelled: quests track');
   if (notes.length) {

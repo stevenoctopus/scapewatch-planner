@@ -7,7 +7,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, fortressCalFor, materialStock, potionPool, JAR_POOL, potionTrackId, CLONE_MOVE_MULT } from '../src/core/sim/rates.js';
+import { trackRates, fightTrack, fortressCalFor, materialStock, potionPool, JAR_POOL, potionTrackId, CLONE_MOVE_MULT } from '../src/core/sim/rates.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { potionDrainStart, FORTRESS } from '../src/core/fortress.js';
 import { grabObject } from '../src/core/gameScript.js';
@@ -131,4 +131,64 @@ test('the planner uses banked potions only when they shorten the run, and spends
   assert.ok(r0.finishHours > 0 && r1.finishHours > 0);
   assert.ok(r1.finishHours <= r0.finishHours + 1e-12, r1.finishHours + ' vs ' + r0.finishHours);
   assert.ok(!(r1.stock[potionPool('haste_potion')] < -1e-9));
+});
+
+// --- overworld walks (movePotions.js) and Jars of Sweat from fights ---
+import { potionWalk } from '../src/core/sim/movePotions.js';
+import { realAccount, realDataMissing } from './real-account.js';
+
+const speed = b => 10 * (1 + 0.1 + b); // a player with a 10 % move bonus
+
+test('walk: no potions held, or prices above the saving: walked at the plain speed', () => {
+  assert.deepEqual(potionWalk({ px: 1000, speed, stock: {} }), { hours: 1000 / 11 / 3600, uses: {}, stretches: [] });
+  // Swift saves (1/11 − 1/12.5)/3600 h per unit; a price above 5,000 × that keeps it in the bank
+  const save = (1 / 11 - 1 / 12.5) / 3600;
+  const r = potionWalk({ px: 1000, speed, stock: { [potionPool('swift_potion')]: 1 }, prices: { [potionPool('swift_potion')]: save * 5000 * 1.001 } });
+  assert.deepEqual(r.uses, {});
+  const r2 = potionWalk({ px: 1000, speed, stock: { [potionPool('swift_potion')]: 1 }, prices: { [potionPool('swift_potion')]: save * 5000 * 0.999 } });
+  assert.ok(rel(r2.uses[potionPool('swift_potion')], 1000 / 5000) < 1e-12);
+  assert.ok(rel(r2.hours, 1000 / 12.5 / 3600) < 1e-12);
+});
+
+test('walk: the best net saving first, stock-limited, the rest at the next option and then plain', () => {
+  // free potions: Haste (most saving) for its 1 × 1,500 units, then Fleet's 0.5 × 3,000, then plain
+  const stock = { [potionPool('haste_potion')]: 1, [potionPool('fleet_potion')]: 0.5 };
+  const r = potionWalk({ px: 4000, speed, stock });
+  assert.deepEqual(r.stretches, [{ potion: 'haste_potion', brewed: false, px: 1500 }, { potion: 'fleet_potion', brewed: false, px: 1500 }]);
+  assert.ok(rel(r.hours, (1500 / 16 + 1500 / 14 + 1000 / 11) / 3600) < 1e-12);
+  assert.deepEqual(r.uses, { [potionPool('haste_potion')]: 1, [potionPool('fleet_potion')]: 0.5 });
+});
+
+test('walk: potions finished on the way share the jars; Brew must reach the tier', () => {
+  const unfPool = { swift_potion: 'made:brew:t3', fleet_potion: 'made:brew:t6' };
+  const stock = { 'made:brew:t3': 5, 'made:brew:t6': 5, [JAR_POOL]: 1 };
+  const r = potionWalk({ px: 10000, speed, stock, brewLevel: 60, unfPool });
+  // one jar: one Fleet (3,000 units), then nothing left to finish a Swift
+  assert.deepEqual(r.stretches, [{ potion: 'fleet_potion', brewed: true, px: 3000 }]);
+  assert.deepEqual(r.uses, { 'made:brew:t6': 1, [JAR_POOL]: 1 });
+  const low = potionWalk({ px: 10000, speed, stock, brewLevel: 59, unfPool });
+  assert.deepEqual(low.stretches, [{ potion: 'swift_potion', brewed: true, px: 5000 }]);
+});
+
+test('real account: a fight on a Feeble slime makes the jar pool at kills × rolls / 52', { skip: realDataMissing() || false }, () => {
+  const { m: M, p, ctx } = realAccount();
+  const st = initState(p, M);
+  const t = fightTrack(st, p, M, ctx, 'feeble_acid_slime');
+  assert.equal(t.known, true, t.missing);
+  assert.ok(rel(t.src.makes[JAR_POOL], t.src.killsPerHour * t.src.rollsPerKill / 52) < 1e-12);
+  // a monster with no jar in its loot makes none
+  const other = M.encounters.find(e => e.isSlay !== false && !(e.lootTable || []).some(x => x.itemId === 'jar_of_sweat'));
+  const o = fightTrack(st, p, M, ctx, other.taskId);
+  assert.ok(!o.src || !o.src.makes);
+});
+
+test('real account: a quest walk uses banked Haste potions (none are worth anything else here)', { skip: realDataMissing() || false }, () => {
+  const { m: M, p, ctx } = realAccount();
+  const pb = { ...p, bank: [...p.bank, { itemId: 'haste_potion', qty: 20 }] };
+  const r = simulate(M, pb, {}, ctx, { maxSteps: 40 });
+  const ev = r.timeline.filter(e => e.kind === 'potions');
+  assert.ok(ev.length >= 1, 'a walk used potions');
+  const s = r.timeline.find(e => e.kind === 'questStart' && e.detail.id === ev[0].detail.quest);
+  assert.ok(s && s.t === ev[0].t);
+  assert.ok(ev[0].detail.uses[potionPool('haste_potion')] > 0);
 });

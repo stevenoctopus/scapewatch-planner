@@ -294,7 +294,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, isFortifyTrack, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
@@ -302,6 +302,7 @@ import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
+import { potionWalk, WALK_PRICE_NOTE } from './movePotions.js';
 import { gearPlayer, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 import { STYLE_MAP } from '../combat.js';
 
@@ -753,7 +754,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // from it) and shares (the work nodes of the next τ).
   const sTrip = ctx.scrollTrip || {};
   const travel = sTrip.pass > 0 ? sTrip.pass : 0;
-  let lastCls = null, lastShares = null;
+  let lastCls = null, lastShares = null, lastPrices = null;
   // the gated entries the last split had as requirements (logNeeds; a group's items all count)
   const EMPTY = new Set();
   let splitKeys = EMPTY;
@@ -1479,6 +1480,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       else {
         shares = a.shares;
         lpFinish = a.finish;
+        if (!quest) lastPrices = a.poolPrices || null;
         if (a.queue) { planned = a.production; converged = a.converged; }
       }
     }
@@ -1755,8 +1757,25 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (r.missing) { questWhy.set(q.id, r.missing); return null; }
     return r;
   }
+  // movement potions on the quest's walk (movePotions.js): each unit walked on the option that saves the most time net of
+  // its pools' prices in the last split, while the stock lasts; the stock is used when the walk starts
+  function potionOnWalk(r) {
+    const g = r.segs[0];
+    if (!g || g.id !== QUEST_WALK || !(g.px > 0) || !m.valuation) return null;
+    const pp = toPlayer(st, p), pools = movementPoolsOf(rctx), unfPool = {};
+    for (const id of Object.keys(R.MOVEMENT_POTION_FINISH)) if (pools[R.MOVEMENT_POTION_FINISH[id].unf]) unfPool[id] = pools[R.MOVEMENT_POTION_FINISH[id].unf];
+    const w = potionWalk({ px: g.px, speed: b => m.valuation.moveSpeed(pp, b), stock: st.stock, prices: lastPrices || {}, brewLevel: (pp.skills.brew && pp.skills.brew.level) || 1, unfPool });
+    if (!w || !w.stretches.length) return null;
+    info(WALK_PRICE_NOTE);
+    for (const pl in w.uses) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) - w.uses[pl]);
+    r.hours += w.hours - g.hours;
+    r.segs[0] = { ...g, hours: w.hours, potions: w.stretches };
+    return w;
+  }
   function questStart(q, r, detour) {
     if (!(q.id in QS.step)) QS.step[q.id] = 0;
+    const pw = potionOnWalk(r);
+    if (pw) push('potions', { quest: q.id, uses: pw.uses, stretches: pw.stretches });
     push('questStart', { id: q.id, ...(detour ? { detour } : {}), from: QS.step[q.id], hours: r.hours, px: r.px, segs: r.segs.map(g => g.id) });
     info(QUEST_NOTES.passing);
     for (const g of r.segs) { if (g.id.startsWith('fight:')) info(QUEST_NOTES.kill); else if (g.id !== QUEST_WALK) info(QUEST_NOTES.raidWalk); }

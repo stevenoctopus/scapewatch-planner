@@ -1,0 +1,61 @@
+// Movement potions on overworld walks (quest walks; the Fortress has its own tracks, rates.js fortifyPotionTrack).
+//
+// Game rules (R.MOVEMENT_POTION_LOOKUP, client getDisplayedMovementYards): a potion adds speedMultiplier to the move
+// bonus while it has charges, and walking uses one charge per map unit (step). One is active at a time; when it runs
+// out the next in the queue starts, so a walk can be cut into stretches, each at one speed.
+//
+// A walk of px map units at speed v0 (no potion) takes px / v0 s. With a potion of bonus b, a unit takes 1 / v_b s
+// (v_b = valuation.moveSpeed(p, b)), so it saves 1 / v0 − 1 / v_b s per unit and uses 1 / duration potions per unit.
+// What a potion is worth elsewhere in the plan is the last split's shadow price of its pool (allocate.js poolPrices:
+// hours of the finish one more unit of stock saves): a banked potion costs price(potion:<id>); one finished now
+// (instant: Steven) from an (Unf) potion and a Jar of Sweat costs price(unf pool) + price(jar pool) (the finish's Brew
+// XP is not credited: a lower bound on its value). So each unit walked goes to the option with the largest
+// (saving − cost / duration) when that is > 0, in that order until the stock runs out. Every term is linear in the
+// units, so this is the best use of the stock for the walk at those prices; the prices are the margin's (exact while
+// the walk's use is small next to what the plan has), noted as WALK_PRICE_NOTE.
+
+import { R } from '../rules.js';
+import { potionPool, JAR_POOL } from './rates.js';
+
+export const WALK_PRICE_NOTE = 'unmodelled: a movement potion is used on a walk when it saves more time than its shadow price in the last split (exact at the margin)';
+const H = 3600;
+
+/**
+ * The best use of movement potions on a walk of `px` map units.
+ * w = { px, speed: mult → move speed (px/s) with potion bonus mult (0: none), stock: { pool: units }, prices: { pool:
+ * hours per unit } (missing: 0), brewLevel, unfPool: { potionId: pool of its (Unf) potion } }
+ * → { hours, uses: { pool: units }, stretches: [{ potion, brewed, px }] }.
+ */
+export function potionWalk(w) {
+  const v0 = w.speed(0), px = w.px > 0 ? w.px : 0;
+  if (!(v0 > 0)) return null;
+  const price = pl => (w.prices && w.prices[pl] > 0 ? w.prices[pl] : 0), stock = w.stock || {};
+  const opts = [];
+  for (const id of Object.keys(R.MOVEMENT_POTION_LOOKUP).sort()) {
+    const P = R.MOVEMENT_POTION_LOOKUP[id], F = R.MOVEMENT_POTION_FINISH[id], v = w.speed(P.speedMultiplier);
+    const save = (1 / v0 - 1 / v) / H; // hours per unit walked
+    const have = stock[potionPool(id)] > 0 ? stock[potionPool(id)] : 0;
+    if (have > 0) opts.push({ potion: id, brewed: false, net: save - price(potionPool(id)) / P.duration, v, pools: [potionPool(id)], P });
+    const unf = w.unfPool && w.unfPool[id];
+    if (unf && (w.brewLevel || 1) >= R.TIER_LEVELS[F.tier]) {
+      if (stock[unf] > 0 && stock[JAR_POOL] > 0) opts.push({ potion: id, brewed: true, net: save - (price(unf) + price(JAR_POOL)) / P.duration, v, pools: [unf, JAR_POOL], P });
+    }
+  }
+  // best net saving per unit first; ties: the order above (potion id, banked before brewed)
+  opts.sort((a, b) => b.net - a.net);
+  let left = px, sec = 0;
+  const uses = {}, stretches = [], rem = { ...stock };
+  for (const o of opts) {
+    if (!(o.net > 0) || !(left > 0)) break;
+    // the stock left now (brewed options share the jars)
+    let n = Infinity;
+    for (const pl of o.pools) n = Math.min(n, rem[pl] > 0 ? rem[pl] : 0);
+    const d = Math.min(left, n * o.P.duration);
+    if (!(d > 0)) continue;
+    sec += d / o.v; left -= d;
+    for (const pl of o.pools) { uses[pl] = (uses[pl] || 0) + d / o.P.duration; rem[pl] -= d / o.P.duration; }
+    stretches.push({ potion: o.potion, brewed: o.brewed, px: d });
+  }
+  sec += left / v0;
+  return { hours: sec / H, uses, stretches };
+}
