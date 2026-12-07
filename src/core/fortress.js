@@ -19,8 +19,10 @@
 //  - An action inside the Fortress takes the normal action time ÷ 10. Gathering fails at the normal success chance
 //    (time lost); the bag holds 28 (lobby `bagSlots`); a failed process destroys the item.
 //  - A bag is one trip: base → gather spot (257 steps) → gather a bag → process spot (103 steps) → process it →
-//    base (257 steps) → deposit. Same distances for all five roles. Steps per second come from the lobby
-//    (`move.steps`): base 10 for you and 9 for a clone, × (1 + move bonus). Clones act at your speed.
+//    base (257 steps) → deposit. Same distances for all five roles. Steps per second are the game's
+//    totalMovementSpeed (Vigor base 10 + (v + 1)(0.1 + 0.0005 v), × (1 + move bonus)); a clone walks at
+//    GAUNTLET_CLONE_MOVE_MULT 0.9 of that (sim/rates.js fortressCalFor; the lobby's `move.steps` match it).
+//    Clones act at your speed.
 //  - Live rare odds per cleared wave = 0.0002381 × waves into the band (T1 matched waves 1–11). The game says the odds
 //    rise to a maximum and then stay; GAUNTLET_RARE_CAP_L = 64 puts that at 64 waves (1.52 %), to be confirmed by a
 //    deeper run. Recorded odds (knowledge) override the formula where they exist. A hit rolls only among the band's

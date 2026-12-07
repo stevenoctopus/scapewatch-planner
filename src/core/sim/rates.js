@@ -436,7 +436,7 @@ function freshOptions(m, p) {
 //    pets and tools (as the skill base key); Vigor (flatReduction), the Alms×Luck perk tiers, the collector share,
 //    allSkills pets and tools and every other owned unlock (baseCommon: beacons, Banners and Ledgers feed duration,
 //    success and double/save); the Fortify XP bonus (skilling.xpBonus(pp, 'fortify'): Fortify's cape tier, pets and
-//    tools, plus pieces already in the key); the walking speed and bag (fortressCalFor: valuation.moveBonus reads
+//    tools, plus pieces already in the key); the walking speed and bag (fortressCalFor: Vigor, in the key, and valuation.moveBonus, which reads
 //    telescopes, Banners, Ledgers, swift beacons, compasses, shards, slates, globes and the quest cape, all owned
 //    unlocks in `shared`, the collector share `log`, and talents from the base player; the satchel count is in
 //    `shared`); the cal's identity (steps, bag, rare odds, moveBonus and satchels at the lobby; fixed for a run). The
@@ -594,28 +594,28 @@ const fortifyOverride = ctx => { const fm = ctx.measured && ctx.measured.fortify
 export const fortressModelled = (m, ctx) => !fortifyOverride(ctx || {}) && !!(ctx && ctx.fortressCal && ctx.fortressCal.measured && m.fortress);
 const num = x => typeof x === 'number' && isFinite(x);
 /**
- * The cal for player pp: the lobby's steps and bag as pp would see them. Steps/s = base (10 you, 9 a clone) ×
- * (1 + move bonus) and a satchel adds 4 bag slots (fortress.js header, docs/mechanics.md), so relative to the lobby:
- * steps × (1 + moveBonus(pp)) / (1 + cal.moveBonus), bag + 4 × (satchels(pp) − cal.satchels). A lobby recorded
- * before the move bonus (satchel count) was kept with it leaves the steps (bag) at the lobby's value:
- * fortressCalNotes names that.
+ * The cal for player pp: steps and bag as pp would see them. Steps/s are the game's totalMovementSpeed for pp
+ * (valuation.moveSpeed: Vigor base 10 + (v + 1)(0.1 + 0.0005 v), × (1 + move bonus)), a clone's
+ * GAUNTLET_CLONE_MOVE_MULT (0.9) of that (client constants; the lobby's move.steps match it: Vigor 19 and a 0.75 %
+ * bonus give 12.28 → "12.3", a clone 11.05 → "11.1"). Movement potions are not counted. A satchel adds 4 bag slots,
+ * so relative to the lobby: bag + 4 × (satchels(pp) − cal.satchels); a lobby recorded before its satchel count was
+ * kept leaves the bag at the lobby's value (fortressCalNotes names that).
  */
+export const CLONE_MOVE_MULT = 0.9;
 export function fortressCalFor(m, pp, cal, xpBonus) {
   const out = { ...cal, xpBonus };
-  if (num(cal.moveBonus) && cal.steps) {
-    const b = m.valuation.moveBonus(pp);
-    out.steps = { you: cal.steps.you * (1 + b) / (1 + cal.moveBonus), clone: cal.steps.clone * (1 + b) / (1 + cal.moveBonus) };
-  }
+  const you = m.valuation.moveSpeed(pp);
+  out.steps = { you, clone: you * CLONE_MOVE_MULT };
   if (num(cal.satchels)) out.bag = (cal.bag || FORTRESS.BAG) + 4 * (unlockCount(pp, 'satchels') - cal.satchels);
   return out;
 }
+/** @deprecated no longer emitted: walking speed is worked out from the game's rules (fortressCalFor). */
 export const FORTRESS_STEPS_NOTE = 'unmodelled: Fortress walking speed fixed at the lobby value';
 export const FORTRESS_BAG_NOTE = 'unmodelled: Fortress bag fixed at the lobby value';
 /** Informational notes for a cal recorded before the lobby's move bonus / satchel count were kept with it. */
 export function fortressCalNotes(m, ctx) {
   if (!fortressModelled(m, ctx)) return [];
   const cal = ctx.fortressCal, out = [];
-  if (!num(cal.moveBonus)) out.push(FORTRESS_STEPS_NOTE);
   if (!num(cal.satchels)) out.push(FORTRESS_BAG_NOTE);
   return out;
 }

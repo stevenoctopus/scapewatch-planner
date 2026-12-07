@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, fortressModelled, FORTRESS_STEPS_NOTE, FORTRESS_BAG_NOTE } from '../src/core/sim/rates.js';
+import { trackRates, fortressModelled, fortressCalFor, CLONE_MOVE_MULT, FORTRESS_STEPS_NOTE, FORTRESS_BAG_NOTE } from '../src/core/sim/rates.js';
 import { trainLevels } from '../src/core/sim/optimize.js';
 import { dropRates, UNPRICED, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, unpricedLogSections, fortressKeys } from '../src/core/sim/drops.js';
 import { allocate } from '../src/core/sim/allocate.js';
@@ -40,7 +40,9 @@ test('fortify track: the best run of the exact model, Fortify XP only', () => {
   const st = initState(p, m);
   const pp = toPlayer(st, p);
   const t = trackRates(st, p, m, ctxF).fortify;
-  const best = m.fortress.best(pp, { ...cal, xpBonus: m.skilling.xpBonus(pp, 'fortify') }).xp;
+  // steps are the game's walking speed for pp (Vigor 1, no move bonus: 10 + 2 × 0.1005), a clone 0.9 of it
+  const steps = { you: 10 + 2 * (0.1 + 0.0005), clone: (10 + 2 * (0.1 + 0.0005)) * 0.9 };
+  const best = m.fortress.best(pp, { ...cal, steps, xpBonus: m.skilling.xpBonus(pp, 'fortify') }).xp;
   assert.equal(t.known, true);
   assert.deepEqual(t.xp, { fortify: best.xpPerHour });
   assert.equal(t.luckXp, 0);
@@ -57,7 +59,7 @@ test('fortify track: the best run of the exact model, Fortify XP only', () => {
   const sp = initState(pet, m), ppp = toPlayer(sp, pet);
   const bonus = m.skilling.xpBonus(ppp, 'fortify');
   assert.ok(bonus > 0);
-  assert.equal(trackRates(sp, pet, m, ctxF).fortify.xp.fortify, m.fortress.best(ppp, { ...cal, xpBonus: bonus }).xp.xpPerHour);
+  assert.equal(trackRates(sp, pet, m, ctxF).fortify.xp.fortify, m.fortress.best(ppp, { ...cal, steps, xpBonus: bonus }).xp.xpPerHour);
 });
 
 test('fortify with no lobby seen: unknown, and blocking for a Fortify goal', () => {
@@ -207,33 +209,43 @@ test('D tools are chest loot: priced, rolled by chests only, never by a Discover
   assert.deepEqual(g2.keys, ['tools:d2_a']); assert.ok(rel(g2.perHour, 6 / 1100) < 1e-12);
 });
 
-// Fix round 1: the lobby's walking speed and bag are scaled to each state. Steps/s = base × (1 + move bonus) and a
-// satchel adds 4 slots, so relative to the lobby: steps × (1 + b(pp)) / (1 + cal.moveBonus), bag + 4 × Δsatchels.
-test('walking speed and bag follow the state: steps × (1 + b) / (1 + b_lobby), bag + 4 per satchel', () => {
+// Walking speed is the game's totalMovementSpeed (client: movementSpeed(v) = 10 + (v + 1)(0.1 + 0.0005 v), × (1 + move
+// bonus)), a clone GAUNTLET_CLONE_MOVE_MULT 0.9 of it, whatever the lobby showed; a satchel adds 4 bag slots
+// relative to the lobby's count.
+test('walking speed is the game formula from Vigor and move bonus (clone × 0.9); bag + 4 per satchel', () => {
   const calM = { ...cal, moveBonus: 0, satchels: 0 };
   const ctxM = { ...ctxF, fortressCal: calM };
-  const p = player(10, { unlocks: { beacons: { beacon_swift_t1: true }, satchels: { satchel_a: true } } });
-  const st = initState(p, m), pp = toPlayer(st, p);
-  const b = m.valuation.moveBonus(pp), xb = m.skilling.xpBonus(pp, 'fortify');
-  assert.ok(Math.abs(b - 0.01) < 1e-15, 'swift beacon t1: +1% move: ' + b);
-  const t = trackRates(st, p, m, ctxM).fortify;
-  const byHand = m.fortress.best(pp, { ...calM, xpBonus: xb, steps: { you: 10 * (1 + b) / (1 + 0), clone: 9 * (1 + b) / (1 + 0) }, bag: 28 + 4 }).xp;
-  assert.equal(t.xp.fortify, byHand.xpPerHour);
-  assert.equal(t.src.waves, byHand.waves);
-  assert.deepStrictEqual(trackRates(st, p, m, ctxM, { nocache: true }).fortify, t);
-  // more move bonus, more Fortify XP per hour (the same player at the lobby's speed and bag is slower)
-  const lobby = m.fortress.best(pp, { ...calM, xpBonus: xb }).xp;
-  assert.ok(t.xp.fortify > lobby.xpPerHour, t.xp.fortify + ' vs ' + lobby.xpPerHour);
-  // a lobby seen with the same bonus and satchel: the lobby values as they are
-  const same = { ...ctxF, fortressCal: { ...cal, moveBonus: b, satchels: 1 } };
-  assert.equal(trackRates(st, p, m, same).fortify.xp.fortify, lobby.xpPerHour);
-  // a lobby recorded before the move bonus was kept: lobby values, and the simulation says so
-  const old = trackRates(st, p, m, ctxF).fortify;
-  assert.equal(old.xp.fortify, lobby.xpPerHour);
+  const base = v => 10 + (v + 1) * (0.1 + 0.0005 * v);
+  assert.equal(CLONE_MOVE_MULT, 0.9);
+  for (const v of [1, 19, 50, 99]) {
+    const p = player(10, { unlocks: { beacons: { beacon_swift_t1: true }, satchels: { satchel_a: true } } });
+    p.skills.vigor = { xp: X(v) };
+    const st = initState(p, m), pp = toPlayer(st, p);
+    const b = m.valuation.moveBonus(pp), xb = m.skilling.xpBonus(pp, 'fortify');
+    assert.ok(Math.abs(b - 0.01) < 1e-15, 'swift beacon t1: +1% move: ' + b);
+    const c = fortressCalFor(m, pp, calM, xb);
+    assert.ok(Math.abs(c.steps.you - base(v) * 1.01) < 1e-12, v + ': ' + c.steps.you);
+    assert.ok(Math.abs(c.steps.clone - base(v) * 1.01 * 0.9) < 1e-12);
+    assert.equal(c.bag, 28 + 4);
+    const t = trackRates(st, p, m, ctxM).fortify;
+    const byHand = m.fortress.best(pp, { ...calM, xpBonus: xb, steps: c.steps, bag: 32 }).xp;
+    assert.equal(t.xp.fortify, byHand.xpPerHour);
+    assert.equal(t.src.waves, byHand.waves);
+    assert.deepStrictEqual(trackRates(st, p, m, ctxM, { nocache: true }).fortify, t);
+  }
+  // Steven's lobby (7 Dec 2026): Vigor 19 and a 0.75 % bonus show "12.3" and a clone "11.1"
+  assert.equal(Math.round(base(19) * 1.0075 * 10) / 10, 12.3);
+  assert.equal(Math.round(base(19) * 1.0075 * 0.9 * 10) / 10, 11.1);
+  // higher Vigor walks faster, so more Fortify XP per hour
+  const at = v => { const p = player(30); p.skills.vigor = { xp: X(v) }; const st = initState(p, m); return trackRates(st, p, m, ctxM).fortify.xp.fortify; };
+  assert.ok(at(99) > at(1), at(99) + ' vs ' + at(1));
+  // a lobby recorded before the satchel count was kept: the lobby's bag, and the simulation says so; speed is never
+  // a lobby value now
+  const p = player(10);
   const r = simulate(m, p, {}, { ...ctxF, goals: { fortify: 1000 } });
-  assert.ok(r.unknown.includes(FORTRESS_STEPS_NOTE) && r.unknown.includes(FORTRESS_BAG_NOTE), JSON.stringify(r.unknown));
-  assert.ok(!r.blocking.includes(FORTRESS_STEPS_NOTE), 'informational only');
-  assert.ok(!simulate(m, p, {}, { ...ctxM, goals: { fortify: 1000 } }).unknown.includes(FORTRESS_STEPS_NOTE));
+  assert.ok(r.unknown.includes(FORTRESS_BAG_NOTE), JSON.stringify(r.unknown));
+  assert.ok(!r.unknown.includes(FORTRESS_STEPS_NOTE));
+  assert.ok(!r.blocking.includes(FORTRESS_BAG_NOTE), 'informational only');
 });
 
 // role skills with the run model on: activity levels, tier levels and the levels where the best party changes
@@ -246,8 +258,7 @@ test('trainLevels: Fortress role skills at the tier levels and where the best pa
   assert.equal(fish[fish.length - 1], 60);
   assert.ok(fish.length < 49, 'not every level: ' + fish);
   // every extra level is a party change: the party at L differs from the one at L − 1
-  const cal1 = { ...cal, xpBonus: 0 };
-  const party = L => { const q = toPlayer(st, p); q.skills = { ...q.skills, fish: { ...q.skills.fish, level: L } }; const r = m.fortress.bestParty(q, cal1, 'waves'); return r.role + '|' + r.clones; };
+  const party = L => { const q = toPlayer(st, p); q.skills = { ...q.skills, fish: { ...q.skills.fish, level: L } }; const r = m.fortress.bestParty(q, fortressCalFor(m, q, cal, m.skilling.xpBonus(q, 'fortify')), 'waves'); return r.role + '|' + r.clones; };
   for (const L of fish.filter(l => !TIER_LEVELS.includes(l) && l !== 60)) assert.notEqual(party(L), party(L - 1), 'level ' + L);
   // with the model off: only the last level (no activity data)
   assert.deepEqual(trainLevels(m, st, { ...ctxF, fortressCal: undefined }, { fish: X(60) }, p).fish, [60]);
