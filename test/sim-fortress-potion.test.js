@@ -179,7 +179,9 @@ test('real account: a fight on a Feeble slime makes the jar pool at kills × rol
   // a monster with no jar in its loot makes none
   const other = M.encounters.find(e => e.isSlay !== false && !(e.lootTable || []).some(x => x.itemId === 'jar_of_sweat'));
   const o = fightTrack(st, p, M, ctx, other.taskId);
-  assert.ok(!o.src || !o.src.makes);
+  assert.ok(!o.src || !o.src.makes || !o.src.makes[JAR_POOL]);
+  // gems too (Task FA part 3): the Feeble slime's rare feeble gem, 1 / 500 per loot roll
+  assert.ok(rel(t.src.makes['item:feeble_gem'], t.src.killsPerHour * t.src.rollsPerKill / 500) < 1e-12);
 });
 
 test('real account: a quest walk uses banked Haste potions (none are worth anything else here)', { skip: realDataMissing() || false }, () => {

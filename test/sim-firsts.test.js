@@ -224,13 +224,16 @@ test('simulate: a gear upgrade draws the piece it upgrades (piece pool), made by
 });
 
 const GAME = join(GAME_DATA_DIR, 'game.js.gz');
-test('real game script: the Creating section is the catalog\'s 427 entries, and 365 crafts are priced (the movement potions from the jar pool)', { skip: realDataMissing() || (existsSync(GAME) ? false : 'no game.js.gz') }, () => {
+test('real game script: the Creating section is the catalog\'s 427 entries, and 401 crafts are priced (movement potions from the jar pool, gem upgrades from fight gems)', { skip: realDataMissing() || (existsSync(GAME) ? false : 'no game.js.gz') }, () => {
   const { m, ctx } = realAccount();
   const book = recipeBookFrom(gunzipSync(readFileSync(GAME)).toString('utf8'));
   assert.equal(createEntries(m.items, book.equipment).length, CREATE_TOTAL);
   const L = craftLog(m, book, ctx, logKeyOf);
   assert.equal(L.priced.length + L.unpriced.length, CREATE_TOTAL + 17 + 3);
-  assert.equal(L.priced.length, 365);
+  assert.equal(L.priced.length, 401);
+  // a gem upgrade: the piece it upgrades and the gem; the God gem (Chaos Dungeon only) is no pool
+  assert.deepEqual(L.priced.find(c => c.id === 'feeble_starfallen_dagger').ways[0].pools, { 'piece:starfallen_dagger': 1, 'item:feeble_gem': 1 });
+  assert.ok(L.unpriced.some(c => c.id === 'god_starfallen_dagger'));
   const swift = L.priced.find(c => c.id === 'swift_potion');
   assert.deepEqual(swift && swift.ways[0].pools, { 'made:brew:t3': 1, 'item:jar_of_sweat': 1 });
   assert.deepEqual(swift.ways[0].xp, { brew: 46 });

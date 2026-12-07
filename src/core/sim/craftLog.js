@@ -23,7 +23,7 @@
 
 import { craftWays, craftPools, CRAFT_XP_BONUS_NOTE } from './crafting.js';
 import { createEntries, firstsLog } from './firsts.js';
-import { JAR_POOL } from './rates.js';
+import { JAR_POOL, itemPool, isFightMaterial, fightMaterialSources } from './rates.js';
 
 export const BLUEPRINT_NOTE = 'inferred: the Alms Path gives whetstone_blueprint_i at its Alms level (client _almsPathCache), so a whetstone needs only that Alms level';
 export const FINISH_XP_NOTE = 'inferred: a finishing recipe\'s cookXP / bardXP / discoverXP is XP to Cook / Bard / Discover on each finish';
@@ -54,6 +54,9 @@ export function craftLog(m, book, ctx, keyOf) {
   // Jars of Sweat are their own pool (rates.js JAR_POOL: bank stock, and the fights that drop them), so the movement
   // potions (unf + jar, the unf its Brew tier's product pool) are priced too.
   const poolOf = { ...craftPools(ctx, items).poolOf, jar_of_sweat: JAR_POOL };
+  // gems are fight materials (rates.js fightItemsOf: monsters' loot and rare drops), pool 'item:<id>', when some slay
+  // task drops them (the God gem comes only from the Chaos Dungeon, whose odds are unknown)
+  for (const id in items) if (isFightMaterial(items, id) && !poolOf[id] && fightMaterialSources(m, id).length) poolOf[id] = itemPool(id);
   const F = firstsLog(m, keyOf);
   const list = [];
   for (const id of createEntries(items, (book && book.equipment) || {})) list.push({ id, section: 'skilling_create' });

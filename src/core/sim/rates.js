@@ -133,13 +133,14 @@ export const PRODUCT_NOTE = 'unmodelled: processed products are counted, not use
  * (ctx.measured.recipes, 'skill:activityId' → { input, output }) of a paired skill goes to that activity's tier's pool
  * (a processing input to its gathering skill's raw pool, a processing output to its product pool, a gathering output
  * to its raw pool). 'scrap_loot' is Scrap, never a raw. The bank is p.bank ([{ itemId, qty }], or count for qty).
+ * With `items` (m.items), banked fight materials (gems: isFightMaterial) go to their 'item:<id>' pool too.
  */
-export function materialStock(p, ctx) {
+export function materialStock(p, ctx, items) {
   const out = {};
   if (!p || !Array.isArray(p.bank)) return out;
   const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
   for (const b of p.bank) {
-    const pool = b && poolOf[b.itemId], q = b && (b.qty || b.count);
+    const pool = b && (poolOf[b.itemId] || (isFightMaterial(items, b.itemId) ? itemPool(b.itemId) : null)), q = b && (b.qty || b.count);
     if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
   }
   // the movement potion being drunk (and any queued): its charges left, as a share of a potion
@@ -153,11 +154,13 @@ export function materialStock(p, ctx) {
 
 // Movement potions (R.MOVEMENT_POTION_LOOKUP, R.MOVEMENT_POTION_FINISH). Finished potions are pool 'potion:<id>' (bank
 // stock and the active potion's charges left only: the sim makes none ahead of use), Jars of Sweat 'item:jar_of_sweat'
-// (bank stock, and fights on monsters whose loot table has them: jarsOf; Vigor's rate is unknown, JAR_RATE_NOTE), and an (Unf) potion is its Brew tier's product pool (made:brew:t<k>, a tier with
+// (bank stock, and fights on monsters whose loot table has them: fightItemsOf; Vigor's rate is unknown, JAR_RATE_NOTE), and an (Unf) potion is its Brew tier's product pool (made:brew:t<k>, a tier with
 // that one activity: T3 Swift, T6 Fleet, T9 Haste, so the pool is that item alone).
 /** The pool of finished movement potion `id`: 'potion:<id>'. */
 export const potionPool = id => 'potion:' + id;
-export const JAR_POOL = 'item:jar_of_sweat';
+/** The pool of a fight material (Jar of Sweat, a gem): 'item:<itemId>'. */
+export const itemPool = id => 'item:' + id;
+export const JAR_POOL = itemPool('jar_of_sweat');
 export const JAR_RATE_NOTE = 'unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): jars come from the bank and from monster loot only';
 /** { itemId: pool } for the movement potions, Jars of Sweat and (Unf) movement potions (their Brew tier from ctx.ad). */
 export function movementPoolsOf(ctx) {
@@ -424,17 +427,37 @@ function fightTrackOf(f, taskId, c, m) {
     kind: 'fight', taskId, killsPerHour: f.killsPerHour, rollsPerKill: 1 + 2 * (f.corrupt || 0),
     slayTasksPerHour: f.killsPerHour / TASK_QTY.slay, // a lucky slay task takes the same kills
     taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
-    ...jarsOf(m, taskId, f.killsPerHour * (1 + 2 * (f.corrupt || 0))),
+    ...fightItemsOf(m, taskId, f.killsPerHour * (1 + 2 * (f.corrupt || 0))),
   });
 }
-// Jars of Sweat from a monster's loot table (mobs.json: weight w of the table's total W, quantity 1): w / W per loot
-// roll, rolls per hour = kills × rollsPerKill. A lucky slay task's 2× loot is not counted (JAR_LUCKY_NOTE): a lower bound.
-export const JAR_LUCKY_NOTE = 'unmodelled: Jars of Sweat from a lucky slay task\'s doubled loot (fights supply the base rate)';
-function jarsOf(m, taskId, rollsPerHour) {
-  const e = m && encounterOf(m, taskId), tbl = (e && e.lootTable) || [];
-  let W = 0, w = 0;
-  for (const x of tbl) { W += x.weight || 0; if (x.itemId === 'jar_of_sweat') w += (x.weight || 0) * (Array.isArray(x.quantity) ? (x.quantity[0] + x.quantity[1]) / 2 : (x.quantity || 1)); }
-  return W > 0 && w > 0 && rollsPerHour > 0 ? { makes: { [JAR_POOL]: rollsPerHour * w / W } } : {};
+// Fight materials (Task FA part 3): Jars of Sweat and gems, pools 'item:<itemId>' (itemPool). From a monster's loot
+// table (mobs.json: weight w of the table's total W, times the entry's quantity, its mean for a range): w / W per loot
+// roll; from its rare drops: quantity / oneInChance per loot roll (drops.js's reading). Rolls per hour = kills ×
+// rollsPerKill. A lucky slay task's 2× loot is not counted (JAR_LUCKY_NOTE): a lower bound.
+export const JAR_LUCKY_NOTE = 'unmodelled: Jars of Sweat and gems from a lucky slay task\'s doubled loot (fights supply the base rate)';
+/** Whether item `id` is a fight material: the Jar of Sweat or a gem (items[id].type 'gem'). */
+export const isFightMaterial = (items, id) => id === 'jar_of_sweat' || !!(items && items[id] && items[id].type === 'gem');
+function fightItemsOf(m, taskId, rollsPerHour) {
+  const e = m && encounterOf(m, taskId), items = (m && m.items) || {};
+  if (!e || !(rollsPerHour > 0)) return {};
+  const tbl = e.lootTable || [], per = {};
+  let W = 0;
+  for (const x of tbl) W += x.weight || 0;
+  const qty = x => (Array.isArray(x.quantity) ? (x.quantity[0] + x.quantity[1]) / 2 : (x.quantity || 1));
+  if (W > 0) for (const x of tbl) if (x.weight > 0 && isFightMaterial(items, x.itemId)) per[x.itemId] = (per[x.itemId] || 0) + x.weight * qty(x) / W;
+  for (const d of e.rareDrops || []) if (d.oneInChance > 0 && isFightMaterial(items, d.itemId)) per[d.itemId] = (per[d.itemId] || 0) + qty(d) / d.oneInChance;
+  const makes = {};
+  for (const id of Object.keys(per).sort()) makes[itemPool(id)] = rollsPerHour * per[id];
+  return Object.keys(makes).length ? { makes } : {};
+}
+/** The monsters (slay tasks) whose loot or rare drops hold fight material `id`, in m.encounters order. */
+export function fightMaterialSources(m, id) {
+  const out = [];
+  for (const e of (m && m.encounters) || []) {
+    if (e.isSlay === false) continue;
+    if ((e.lootTable || []).some(x => x.itemId === id && x.weight > 0) || (e.rareDrops || []).some(d => d.itemId === id && d.oneInChance > 0)) out.push(e.taskId);
+  }
+  return out;
 }
 
 /** Combat tracks from the best fights per family and toggle, with lucky slay tasks (c: the slay luck chance). */

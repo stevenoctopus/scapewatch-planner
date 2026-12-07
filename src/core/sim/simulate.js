@@ -296,7 +296,7 @@
 // blocks too).
 
 import { initState, toPlayer } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
+import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS } from './rates.js';
 import { allocate as allocateLP } from './allocate.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies } from './drops.js';
@@ -353,7 +353,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const allocate = opts.allocate || allocateLP;
   const st = initState(p, m);
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
-  st.stock = materialStock(p, ctx);
+  st.stock = materialStock(p, ctx, m.items);
   // Gear (gear.js): the base player p wears, per monster, the best sets of everything the run owns: the account's
   // equipment (p0's bank and loadouts) and every piece the run has gained since (gearGot, from log entries owned in
   // settle: a drop or a craft puts the item in the bank). A new piece makes a new base player, so every rate is read
@@ -414,6 +414,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // missing (Ruling AA), and of a farm detour on one (policy or backstop) next to the regular tracks.
   const rareMonster = new Map();
   for (const e of m.encounters || []) if (e.isSlay !== false) for (const d of e.rareDrops || []) if (d.oneInChance > 0) rareMonster.set('log:' + e.taskId + ':' + d.itemId, e.taskId);
+  // the monsters that drop a missing craft's fight materials (gems: rates.fightMaterialSources), so the split can
+  // fight them for it (Task FA part 3)
+  const craftMonsters = new Map();
+  for (const c of crafts) {
+    const ids = new Set();
+    for (const w of c.ways) for (const pl in w.pools) if (pl.startsWith('item:')) for (const id of fightMaterialSources(m, pl.slice(5))) ids.add(id);
+    if (ids.size) craftMonsters.set(c.key, [...ids]);
+  }
 
   // Λ of everything not owned for certain
   const lam = {};
@@ -820,6 +828,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       for (const k of keys) {
         const id = rareMonster.get(k);
         if (id && !seen.has(id)) { seen.add(id); ids.push(id); }
+        for (const id2 of craftMonsters.get(k) || []) if (!seen.has(id2)) { seen.add(id2); ids.push(id2); }
       }
       fightIds = { keys, ids };
       if (keys === leftNow) { leftIds = ids; leftIdsAt = st.ownRev; }
@@ -881,8 +890,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const want = new Set(left), need = {}, rates = {}, covered = new Set();
     const opt = { almsPerGold: donating ? 1 + almsBonus : 0 };
     let any = false;
+    // a track that draws on a pool with no stock and no maker among `act` can only get 0 hours (allocate.js
+    // liveTracks): its entries are not requirements yet (e.g. a Cook tier's first-action entry while its fish can't be
+    // caught), they wait until a maker opens
+    const makers = new Set();
+    for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.makes) for (const pl in t.src.makes) if (t.src.makes[pl] > 0) makers.add(pl); }
+    const dead = t => { if (!t.src || !t.src.uses) return false; for (const pl in t.src.uses) if (t.src.uses[pl] > 0 && !(st.stock[pl] > 0) && !makers.has(pl)) return true; return false; };
     for (const id of Object.keys(act).sort()) {
-      if (!act[id].known) continue;
+      if (!act[id].known || dead(act[id])) continue;
       let row = null;
       for (const d of soloDrops(id, act, opt.almsPerGold)) {
         if (!(d.perHour > 0) || d.instant) continue;
