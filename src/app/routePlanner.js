@@ -314,6 +314,9 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
     const vigorRate = c.rates.vigor;
     const vigorBack = vigorRate ? Math.min(0.9, (3600 / 500) * c.speed / vigorRate) : 0;
     const perHour = 3600 * c.speed / (1 - vigorBack);
+    // rate per hour of task, without the per-task credits (the same for every option; counting them here would feed
+    // back into what a credit is worth and grow without end)
+    const rate = o => (o.value && o.value.spend > 0 ? (o.value.hours - (o.value.credits || 0)) / o.value.spend : -Infinity);
     for (const r of rows) {
       for (const opt of r.opts) {
         let v = null;
@@ -321,9 +324,6 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
         opt.value = v;
         opt.extra = v ? -v.hours * perHour : 0;
       }
-      // rate per hour of task, without the per-task credits (the same for every option; counting them here would feed
-      // back into what a credit is worth and grow without end)
-      const rate = o => (o.value && o.value.spend > 0 ? (o.value.hours - (o.value.credits || 0)) / o.value.spend : -Infinity);
       r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
       if (knowledge && isFinite(r.bestRate)) knowledge.noteRow(r.sig, r.bestRate);
       if (knowledge && knowledge.noteOption) r.opts.forEach((o, i) => { const k2 = o.opt && o.opt.kind; if (k2 === 'skill' || k2 === 'slay') knowledge.noteOption(r.sig + ':' + i, k2, rate(o)); });
@@ -355,6 +355,8 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge }) {
         if (sel && sel.opt && sel.opt.kind === 'slay' && sel.value && !sel.value.unsafe) budget -= need(sel);
       }
     } catch (e) { /* food check is a refinement */ }
+    // a row whose best option turned out to need food you won't have is worth rerolling: rate it without that option
+    for (const r of rows) r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
     return { speed: c.speed / (1 - vigorBack), vigorBack };
   }
 
