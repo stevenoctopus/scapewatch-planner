@@ -11,8 +11,11 @@
 //  - Monster rares: 1 / oneInChance per loot roll; a corrupted kill rolls the loot 2 more times (rollsPerKill).
 //  - Dungeon rares: one roll per finished run for every rare in the dungeon at the raid model's chance.
 //  - Plunder: Thief's Gauntlets of the task's tier, 1 in 500 (T0) or 1 in 1,000 × tier per successful action.
-//  - Discover chests (one per successful action, ceil((tier + 1) / 2) loot rolls each): D1 / D2 tools at
-//    1 in (300 − 20 × tier) / (1,500 − 100 × tier) per roll, a hit giving a random D tool you don't own.
+//  - Treasure chests come from completed Treasure Scrolls, not from each Discover action (game client), so the
+//    chest-drop section stays unpriced (UNPRICED.chest) until a treasure-scroll model exists. The D1 / D2 tools
+//    (1 in (300 − 20 × tier) / (1,500 − 100 × tier) per chest loot roll, ceil((tier + 1) / 2) rolls per chest, a hit
+//    giving a random D tool you don't own) are still rolled here as if each successful Discover action opened one
+//    chest of the task's tier: an overcount of chests, kept until that model exists (see the Task 7c report).
 //  - The Fortress (track src.kind 'fortress', the exact run model's best run, core/fortress.js): per band b, hits per
 //    hour = Σ over the run's cleared waves of rareChance(w, b, cal.rare) × runs per hour, when your share of the
 //    deposits is over 5% (RARE_MIN_SHARE); a hit gives one of the band's items you're missing. Banners (team reaches
@@ -65,6 +68,46 @@ export function unpricedLogSections(m, st, fortressPriced = false) {
   }
   return out;
 }
+
+/**
+ * The collection-log entries the drop model prices and the account lacks (own < 0.5), as own keys, sorted: the ones
+ * that gate the finish when the log is required (simulate.js, ruling U). None once the log is full (count ≥ total),
+ * as unpricedLogSections. They are:
+ *  - pets and shiny pets of every skill in st.skills, the all-skills pet and its shiny, and the lucky tools of those
+ *    skills and of all skills (xpChanceKeys: chance per XP gained);
+ *  - D1 / D2 tools (missing-only groups, rolled per Discover action);
+ *  - monster rares (every encounter's rareDrops with a oneInChance), 'log:<taskId>:<itemId>';
+ *  - tiered-dungeon rares, 'log:raid_<id>:<itemId>' (the Chaos dungeon and the Fortress are not tiered dungeons: the
+ *    Chaos drops are an unpriced section, UNPRICED.chaos);
+ *  - Thief's Gauntlets, 'log:plunder_gauntlets:thiefs_gauntlets_t<tier>' for every tier the game data has;
+ *  - with fortressPriced, the Fortress entries (band rares, Banners, Ledgers; fortressLog), by their first own key.
+ * Whether some track drops an entry is not checked here: that depends on the state (levels, gear), and simulate
+ * reports an entry no known track drops by the end.
+ */
+export function pricedLogKeys(m, st, fortressPriced = false) {
+  if (st.logTotal > 0 && st.logCount >= st.logTotal) return [];
+  const keys = new Set(), items = m.items || {};
+  const x = xpChanceKeys(m, Object.keys(st.skills));
+  for (const s in x.bySkill) for (const e of x.bySkill[s]) keys.add(e.key);
+  for (const e of x.any) keys.add(e.key);
+  for (const [id, it] of Object.entries(items)) {
+    if (it && it.unlockType === 'tool' && it.dtool) keys.add('tools:' + id);
+    if (/^thiefs_gauntlets_t\d+$/.test(id)) keys.add('log:plunder_gauntlets:' + id);
+  }
+  for (const e of m.encounters || []) for (const d of e.rareDrops || []) if (d.oneInChance > 0) keys.add('log:' + e.taskId + ':' + d.itemId);
+  for (const r of (m.raids && m.raids.list) || []) {
+    if (r.id === 'chaos' || r.id === 'gauntlet' || !(r.waves && r.waves.length)) continue;
+    for (const d of (r.dropTable && r.dropTable.rare) || []) keys.add('log:raid_' + r.id + ':' + d.itemId);
+  }
+  if (fortressPriced) {
+    const f = fortressLog(m);
+    for (const e of [...f.bands.flat(), ...f.banners, ...f.ledgers]) if (!ownedEntry(st, e)) keys.add(e.keys[0]);
+  }
+  return [...keys].filter(k => !(st.own[k] >= 0.5)).sort();
+}
+
+/** The own keys of the Fortress log entries (fortressLog), the first key of each. */
+export const fortressKeys = m => { const f = fortressLog(m); return new Set([...f.bands.flat(), ...f.banners, ...f.ledgers].map(e => e.keys[0])); };
 
 /** The skill whose lucky tasks a track's Luck XP comes from: the skilling skill, or Slay for fights. */
 export const taskSkill = t => (t && t.src ? (t.src.kind === 'skill' ? t.src.skill : t.src.kind === 'fight' ? 'slay' : null) : null);

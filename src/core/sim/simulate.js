@@ -14,7 +14,8 @@
 //  - a Thank You claim (every 12 h, rules R.THANKS_REWARD_*) whose Alms XP takes Alms past one of the thresholds above;
 //  - a lever phase or a detour coming due (policy).
 // A new log entry (pet, tool, rare, cape, Alms Path reward) adds 1 to the collector count and 10 × Luck level Luck XP
-// (rules.collectionLuckXp). The run ends when every goal is met. Only training actions roll pets and lucky tools:
+// (rules.collectionLuckXp). The run ends when every goal is met (with the log required, every gated log entry too:
+// below). Only training actions roll pets and lucky tools:
 // XP lumps (log-entry Luck XP, the lucky stamp, donated gold, the Thank You reward) add XP but no chance ('unmodelled: …').
 //
 // Goals: ctx.goals ({skill: targetXp}) when given (only those skills), else m.valuation.targetXp(s) for every skill.
@@ -26,6 +27,20 @@
 // run model on (ctx.fortressCal measured; rates.js fortressModelled) the Fortress is priced entry by entry, and the
 // entries the best run at the final state still can't reach are named (drops.js fortressUnreached) and block the same
 // way; a deeper run later in the game prices them.
+//
+// Priced log entries gate the finish (ruling U): with the log required, every entry the drop model prices and the
+// account lacks (drops.js pricedLogKeys: pets, shiny pets, lucky and D tools, monster and dungeon rares, Thief's
+// Gauntlets, the Fortress entries when it is priced) must be owned (≥ 0.5) too. Before the skill goals are met they
+// come on the way (and by policy farm detours). Once the goals are met the run doesn't idle: the auto-farm takes the
+// missing entries one at a time, each as a farm detour (id 'auto:<key>', timeline detail auto: true) on its best
+// track, the entry with the fewest expected hours to its 0.5 crossing first (autoPick: need ÷ the best track's rate at
+// the current state; a missing-only group's j-th item needs Λ_group = poissonMedian(n + j)), picked again each time
+// one crosses (levels gained while farming move the rates; XP, levels, capes, Luck XP, dailies and Thank You claims go
+// on as usual). A policy detour running or coming due wins; the auto-farm picks again when it ends. Entries no known
+// track drops when nothing else is left are named 'log <key>: no known track drops it' in `blocking` and `excluded`
+// (a Fortress one by its requirement, fortressUnreached), so the finish is null and partialFinishHours is the time
+// everything else priced (the skill goals and the other entries) was done. Raids are farm tracks like any other: a
+// dungeon rare is farmed on its delve track, a Fortress rare on fortify (both exclusive, as every farm detour).
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …').
@@ -62,17 +77,18 @@
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
 //           unknown: string[], blocking: string[], excluded: string[], steps, gold }.
-// `steps` counts every event step, bounded by opts.maxSteps (default 20,000). `gold` is the gold held at the end (kept
+// `steps` counts every event step (the auto-farm's included), bounded by opts.maxSteps (default 20,000). `gold` is the gold held at the end (kept
 // when Alms is not a goal).
 // `unknown` lists everything the model can't price; entries starting 'unmodelled:' are informational. `blocking` is
 // the subset that leaves a goal (or a policy step) without a time, in which case finishHours is null. `excluded` is
-// the part of `blocking` that is unpriced log sections; partialFinishHours is the finish of everything else (null when
-// anything else blocks too).
+// the part of `blocking` that is unpriced log sections and log entries no known track drops; partialFinishHours is the
+// finish of everything else, the skill goals and the gated entries that could be farmed (null when anything else
+// blocks too).
 
 import { initState, toPlayer } from './state.js';
 import { trackRates, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached } from './drops.js';
+import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys } from './drops.js';
 import { collectionLuckXp, R } from '../rules.js';
 import { COMBAT_SKILLS } from '../combat.js';
 
@@ -117,6 +133,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   fortressCalNotes(m, ctx).forEach(info);
   const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced) : [];
   excluded.forEach(block);
+  // the priced log entries the account lacks: each must be owned (≥ 0.5) before the run is done (ruling U)
+  const gate = logRequired ? pricedLogKeys(m, st, fortressPriced) : [];
+  let unreached = []; // the gated entries no known track dropped when everything else was done
 
   // Λ of everything not owned for certain
   const lam = {};
@@ -195,7 +214,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           lam[key] = Math.max(lam[key], LN2);
           st.own[key] = 1 - Math.exp(-lam[key]);
           logEntry('own', key);
-          if (farm && farm.target === key) { push('detour', { id: farm.id, kind: 'farm', target: key, end: true }); farm = null; }
+          if (farm && farm.target === key) { farmEntry({ end: true }); farm = null; }
           again = true;
         }
       }
@@ -207,7 +226,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         got.add(key);
         st.own[key] = poissonAtLeast(g.n, g.lam);
         logEntry('own', key);
-        if (farm && farm.target === key) { push('detour', { id: farm.id, kind: 'farm', target: key, end: true }); farm = null; }
+        if (farm && farm.target === key) { farmEntry({ end: true }); farm = null; }
         again = true;
       }
     }
@@ -273,8 +292,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (farm) {
       // levels can move the best fight or activity: farm on whichever track drops the target now
       const id = farmTrack(tracks, farm.target);
-      if (!id) { block('farm ' + farm.target + ': no known track drops it any more'); push('detour', { id: farm.id, kind: 'farm', target: farm.target, end: true }); farm = null; return plan(); }
-      if (id !== farm.track) { farm.track = id; push('detour', { id: farm.id, kind: 'farm', target: farm.target, track: id }); }
+      if (!id) { block('farm ' + farm.target + ': no known track drops it any more'); farmEntry({ end: true }); farm = null; return plan(); }
+      if (id !== farm.track) { farm.track = id; farmEntry({ track: id }); }
       shares = { [farm.track]: 1 };
     }
     else if (train) {
@@ -345,9 +364,38 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     return best;
   }
+  // a timeline entry for the running farm detour (the auto-farm's carry auto: true)
+  const farmEntry = extra => push('detour', { id: farm.id, kind: 'farm', target: farm.target, ...extra, ...(farm.auto ? { auto: true } : {}) });
+  // The auto-farm's next entry among `left` (the gated entries still missing), or null when no known track drops any:
+  // the fewest expected hours to its 0.5 crossing at the current rates, on its best track (the most drops of it per
+  // hour; ties: the first id in sorted order, as farmTrack). A single item needs Λ = ln 2; the j-th missing item of a
+  // missing-only group (counting from the group's next) needs the group's Λ to reach poissonMedian(n + j); an entry
+  // certain once its track has time (instant) needs none. Ties between entries: the first key in sorted order.
+  function autoPick(left) {
+    const tr = rates(), best = new Map();
+    const offer = (key, id, perHour, need) => {
+      const b = best.get(key);
+      if (!b || perHour > b.perHour) best.set(key, { id, perHour, hours: perHour === Infinity ? 0 : Math.max(0, need) / perHour });
+    };
+    for (const id of Object.keys(tr).sort()) {
+      if (!tr[id].known) continue;
+      for (const d of dropRates(st, p, m, { [id]: 1 }, tr)) {
+        if (!(d.perHour > 0)) continue;
+        if (d.instant) offer(d.key, id, Infinity, 0);
+        else if (d.group) {
+          const g = groups[d.key] || { lam: 0, n: 0 };
+          let j = 0;
+          for (const k of d.keys) if (!got.has(k)) offer(k, id, d.perHour, poissonMedian(g.n + ++j) - g.lam);
+        } else offer(d.key, id, d.perHour, LN2 - (lam[d.key] || 0));
+      }
+    }
+    let pick = null;
+    for (const key of left) { const b = best.get(key); if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours }; }
+    return pick;
+  }
   // a detour coming due ends the running one
   function replaceActive() {
-    if (farm) { push('detour', { id: farm.id, kind: 'farm', target: farm.target, end: true, replaced: true }); farm = null; }
+    if (farm) { farmEntry({ end: true, replaced: true }); farm = null; }
     if (train) endTrain({ replaced: true });
   }
   function startTrain(d) {
@@ -464,7 +512,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let steps = 0, finishHours = null, reached = null;
   for (;;) {
     applyDue();
-    if (allMet()) { finishHours = reached = st.t; break; }
+    if (allMet()) {
+      // the skill goals are met: done once every gated log entry is owned, else the auto-farm takes the next one
+      // (a policy detour still running goes on first; the auto-farm picks again when it ends)
+      const left = gate.length ? gate.filter(k => !got.has(k)) : gate;
+      if (!left.length) { finishHours = reached = st.t; break; }
+      if (!farm && !train) {
+        const pick = autoPick(left);
+        if (!pick) { unreached = left; finishHours = reached = st.t; break; }
+        farm = { id: 'auto:' + pick.key, target: pick.key, track: pick.id, auto: true };
+        farmEntry({ track: pick.id });
+        dirty = true;
+      }
+    }
     if (dirty && !plan()) break;
     if (steps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }
 
@@ -555,8 +615,22 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // the Fortress log, priced entry by entry: what the best run at the final state still can't reach is unpriced
+  let fortressNotes = [];
   if (logRequired && fortressPriced) {
-    for (const n of fortressUnreached(m, st, rates().fortify)) { if (!excluded.includes(n)) excluded.push(n); block(n); }
+    fortressNotes = fortressUnreached(m, st, rates().fortify);
+    for (const n of fortressNotes) { if (!excluded.includes(n)) excluded.push(n); block(n); }
+  }
+  // gated entries no known track drops once everything else is done: unpriced at the final state, so they block and
+  // are excluded like the unpriced sections (partialFinishHours is the finish of the rest). A Fortress entry is named
+  // by its requirement above (fortressUnreached), or here when that names nothing.
+  if (unreached.length) {
+    const fk = fortressPriced ? fortressKeys(m) : new Set();
+    for (const k of unreached) {
+      if (fk.has(k) && fortressNotes.length) continue;
+      const n = 'log ' + k + ': no known track drops it';
+      if (!excluded.includes(n)) excluded.push(n);
+      block(n);
+    }
   }
   // goals still open for a reason the model can't price
   if (finishHours === null) for (const [name, reasons] of infeasible) if (!goalDone.has(name === 'gold' ? 'alms' : name)) reasons.forEach(block);

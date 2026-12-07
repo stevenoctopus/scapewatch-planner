@@ -276,7 +276,12 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
   assert.deepEqual(plain.excluded, []);
   const r = simulate(mI, p, empty, { ...ctx0, goals, log: true });
   assert.equal(r.finishHours, null);
-  assert.equal(r.partialFinishHours, plain.finishHours);
+  // Task 7c (was: partialFinishHours = plain.finishHours): the priced entries missing (Brew's pets, the all-skills
+  // pets, the shiny lucky tool) now gate it too, so it is when the last of them arrives, after the goal
+  const gated = ['pet:brew', 'shiny:brew', 'pet:allSkills', 'shiny:allSkills', 'tools:brew_shiny_lucky'];
+  const owns = gated.map(k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t);
+  assert.ok(r.partialFinishHours > plain.finishHours);
+  assert.equal(r.partialFinishHours, Math.max(...owns));
   for (const k of ['chest', 'fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
   // shiny skill lucky tools are priced (skill XP ÷ 5M): never an unpriced section
   assert.equal(UNPRICED.shinyTools, undefined);
