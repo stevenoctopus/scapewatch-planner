@@ -325,3 +325,125 @@ test('log requirements: a track that drops an entry gets the share the joint opt
   const r2 = allocate({ B: tr({ a: 4 }), A: tr({ a: 10 }), U: { known: false, missing: 'x' } }, need, undefined, { U: { 'pet:p': 9 }, B: { 'pet:p': 0.01 } });
   assert.equal(r2.finish, r.finish);
 });
+
+// --- Task 7f: auxiliary production columns (treasure chests) and supply rows ---
+// aux = { cols: { id: { log: {key: Λ per unit}, xp: {skill: XP per unit}, uses: {pool: units} } }, pools: { pool: {
+// trackId: units per hour } } }. The LP: min Σh s.t. Σ_i h_i rate_i[k] + Σ_j c_j G_j[k] ≥ need[k],
+// Σ_i h_i S_i[p] − Σ_j c_j U_j[p] ≥ 0, h, c ≥ 0. Result `production` is c_j per hour of the split (c_j / T).
+const chestAux = (perChest, steps = 2) => ({
+  cols: { t0: { log: { 'k': perChest }, uses: { 'scroll:t0': 1, steps } } },
+  pools: { 'scroll:t0': { B: 2 }, steps: { D: 3 } },
+});
+test('aux columns: chests need scrolls (Bard) and steps (Discover); the hand LP optimum', () => {
+  // A pays 10 a/h; B (Bard) 4 a/h and 2 scrolls/h; D (Discover) 6 a/h and 3 steps/h. A chest takes a scroll and 2
+  // steps and gives Λ 0.01 of k (needs ln 2). C = ln 2 / 0.01 chests: h_B = C/2, h_D = 2C/3, and A tops up the XP.
+  const tracks = { A: tr({ a: 10 }), B: tr({ a: 4 }), D: tr({ a: 6 }) };
+  const C = Math.LN2 / 0.01, hB = C / 2, hD = 2 * C / 3, hA = (1000 - 4 * hB - 6 * hD) / 10;
+  const need = { xp: { a: 1000 }, luck: 0, gold: 0, log: { k: Math.LN2 } };
+  const r = allocate(tracks, need, undefined, undefined, chestAux(0.01));
+  const T = hA + hB + hD;
+  near(r.finish, T); near(r.shares.A, hA / T); near(r.shares.B, hB / T); near(r.shares.D, hD / T);
+  near(r.production.t0, C / T);
+  // limits respected: chests ≤ scrolls, steps used ≤ steps made
+  assert.ok(r.production.t0 <= 2 * r.shares.B * (1 + 1e-12) && 2 * r.production.t0 <= 3 * r.shares.D * (1 + 1e-12));
+  // without the chest key nothing is produced; a pool nobody supplies makes the key infeasible
+  const r0 = allocate(tracks, { ...need, log: {} }, undefined, undefined, chestAux(0.01));
+  near(r0.finish, 100); assert.equal(r0.production.t0 || 0, 0);
+  const dead = { cols: chestAux(0.01).cols, pools: { 'scroll:t0': { B: 2 }, steps: { Z: 3 } } };
+  assert.deepEqual(allocate(tracks, need, undefined, undefined, dead).infeasible, ['k']);
+  // chest XP counts toward a skill's requirement (Discover XP from opening chests)
+  const xpAux = { cols: { t0: { xp: { a: 100 }, uses: { 'scroll:t0': 1, steps: 2 } } }, pools: chestAux(0.01).pools };
+  // a chest = 1/2 h of B (2 a) + 2/3 h of D (4 a) + 100 a, for 7/6 h: 6 + 600/7 a/h beats A
+  const rx = allocate(tracks, { xp: { a: 1000 } }, undefined, undefined, xpAux);
+  near(rx.finish, 1000 / ((2 + 4 + 100) / (7 / 6)));
+  near(rx.shares.B, (1 / 2) / (7 / 6)); near(rx.production.t0 * rx.finish, 1000 / 106);
+});
+
+test('aux columns: warm starts and key order give the same split and production', () => {
+  const tracks = { A: tr({ a: 10 }), B: tr({ a: 4 }), D: tr({ a: 6 }) };
+  const need = { xp: { a: 1000 }, log: { k: Math.LN2 } };
+  const r = allocate(tracks, need, undefined, undefined, chestAux(0.01));
+  const need2 = { xp: { a: 900 }, log: { k: Math.LN2 / 2 } };
+  const cold = allocate(tracks, need2, undefined, undefined, chestAux(0.01));
+  const warm = allocate(tracks, need2, r.basis, undefined, chestAux(0.01));
+  assert.equal(warm.basis, r.basis);
+  assert.deepEqual({ s: warm.shares, f: warm.finish, p: warm.production }, { s: cold.shares, f: cold.finish, p: cold.production });
+  const rev = allocate(reorder(tracks, ['D', 'B', 'A']), need2, undefined, undefined, chestAux(0.01));
+  assert.deepEqual({ s: rev.shares, f: rev.finish, p: rev.production }, { s: cold.shares, f: cold.finish, p: cold.production });
+  // a basis built without aux columns does not fit
+  const plain = allocate(tracks, need2, undefined, { B: { k: 0.001 } });
+  const w2 = allocate(tracks, need2, plain.basis, undefined, chestAux(0.01));
+  near(w2.finish, cold.finish);
+});
+
+// The extended LP by vertex enumeration: variables (h, c), rows A·(h, c) ≥ b (requirements, then pools with b = 0).
+function bruteForceAux(tracks, need, logRates, aux) {
+  const ids = Object.keys(tracks).filter(i => tracks[i].known).sort();
+  const cols = Object.keys(aux.cols).sort();
+  const pools = [...new Set(cols.flatMap(c => Object.keys(aux.cols[c].uses || {})))].sort();
+  const rows = [];
+  for (const s in (need.xp || {})) if (need.xp[s] > 0) rows.push({ b: need.xp[s], h: id => tracks[id].xp[s] || 0, c: j => (aux.cols[j].xp || {})[s] || 0 });
+  for (const k in (need.log || {})) if (need.log[k] > 0) rows.push({ b: need.log[k], h: id => (logRates && logRates[id] && logRates[id][k]) || 0, c: j => (aux.cols[j].log || {})[k] || 0 });
+  if (need.luck > 0) rows.push({ b: need.luck, h: id => tracks[id].luckXp || 0, c: () => 0 });
+  if (need.gold > 0) rows.push({ b: need.gold, h: id => tracks[id].gold || 0, c: () => 0 });
+  for (const p of pools) rows.push({ b: 0, h: id => (aux.pools[p] && aux.pools[p][id]) || 0, c: j => -((aux.cols[j].uses || {})[p] || 0) });
+  const R = rows.length, vars = [...ids.map(id => ({ id, v: rows.map(r => r.h(id)) })), ...cols.map(j => ({ aux: j, v: rows.map(r => r.c(j)) }))];
+  for (let i = 0; i < R; i++) vars.push({ slack: true, v: rows.map((_, k) => (i === k ? -1 : 0)) });
+  let best = Infinity;
+  const pick = (start, chosen) => {
+    if (chosen.length === R) {
+      const x = solve(chosen.map(c => c.v), rows.map(r => r.b));
+      if (!x || x.some(v => v < -1e-9)) return;
+      let T = 0; chosen.forEach((c, i) => { if (c.id) T += x[i]; });
+      best = Math.min(best, T);
+      return;
+    }
+    for (let j = start; j < vars.length; j++) pick(j + 1, [...chosen, vars[j]]);
+  };
+  if (!R) return 0;
+  pick(0, []);
+  return best;
+}
+test('aux columns: random instances match vertex enumeration, warm and cold', () => {
+  const R = rng(2024);
+  let checked = 0, used = 0, warmHits = 0;
+  for (let iter = 0; iter < 250; iter++) {
+    const tracks = {}, nt = 2 + Math.floor(R() * 3);
+    for (let t = 0; t < nt; t++) tracks['t' + t] = tr({ x: R() < 0.6 ? Math.round(R() * 100) : 0 }, R() < 0.4 ? Math.round(R() * 10) : 0);
+    const pools = { s0: {}, s1: {}, st: {} };
+    for (const id in tracks) for (const p in pools) if (R() < 0.4) pools[p][id] = 1 + Math.round(R() * 5);
+    const cols = {};
+    for (let j = 0; j < 2; j++) cols['c' + j] = { log: { k0: R() < 0.7 ? R() * 0.05 : 0, k1: R() < 0.5 ? R() * 0.05 : 0 }, xp: { x: R() < 0.5 ? Math.round(R() * 50) : 0 }, uses: { ['s' + j]: 1, st: 1 + j } };
+    const logRates = {};
+    for (const id in tracks) if (R() < 0.3) logRates[id] = { k0: R() * 0.01 };
+    const aux = { cols, pools };
+    const need = { xp: { x: Math.round(R() * 1000) - 100 }, luck: R() < 0.3 ? Math.round(R() * 50) : 0, log: { k0: R() < 0.8 ? Math.LN2 : 0, k1: R() < 0.5 ? 1 + R() : -1 } };
+    const r = allocate(tracks, need, undefined, logRates, aux);
+    const bf = bruteForceAux(tracks, need, logRates, aux);
+    if (bf === Infinity) { assert.equal(r.finish, null, 'iter ' + iter + ' ' + JSON.stringify(r)); continue; }
+    assert.ok(r.finish !== null, 'iter ' + iter + ': ' + (r.error || r.infeasible));
+    near(r.finish, bf, 'iter ' + iter);
+    if (r.production && Object.values(r.production).some(v => v > 0)) used++;
+    // feasibility of (h, c): every row holds
+    const h = id => (r.shares[id] || 0) * r.finish, c = j => ((r.production && r.production[j]) || 0) * r.finish;
+    for (const p in pools) {
+      let made = 0, usedP = 0;
+      for (const id in pools[p]) made += h(id) * pools[p][id];
+      for (const j in cols) usedP += c(j) * (cols[j].uses[p] || 0);
+      assert.ok(usedP <= made * (1 + 1e-9) + 1e-9, 'iter ' + iter + ' pool ' + p);
+    }
+    for (const k of ['k0', 'k1']) if (need.log[k] > 0) {
+      let got = 0;
+      for (const id in tracks) got += h(id) * ((logRates[id] && logRates[id][k]) || 0);
+      for (const j in cols) got += c(j) * cols[j].log[k];
+      assert.ok(got >= need.log[k] * (1 - 1e-9), 'iter ' + iter + ' ' + k);
+    }
+    const need2 = { ...need, xp: { x: need.xp.x * (0.3 + R()) }, log: { k0: need.log.k0 * R(), k1: need.log.k1 } };
+    const cold = allocate(tracks, need2, undefined, logRates, aux), warm = allocate(tracks, need2, r.basis, logRates, aux);
+    if (warm.basis === r.basis) warmHits++;
+    if (cold.finish == null) { assert.equal(warm.finish, null); continue; }
+    near(warm.finish, cold.finish, 'iter ' + iter + ' warm');
+    checked++;
+  }
+  assert.ok(checked > 100 && used > 30 && warmHits > 30, checked + ' / ' + used + ' / ' + warmHits);
+});

@@ -13,10 +13,26 @@
 // gives the rates. Λ is linear in hours exactly as XP is, so Σ_i h_i · rate_i[key] ≥ need[key] is one more row of the
 // same LP. Track ids without a logRates entry supply none.
 //
-// It solves the dual instead:  maximise Σ need[k] · y_k  subject to  Σ_k rate_i[k] · y_k ≤ 1 for every track i, y ≥ 0.
-// The origin is feasible there (all right-hand sides are 1), so one simplex phase from the slack basis is enough, and
-// the primal hours are the final basis's shadow prices (minus the slack columns' reduced costs). Pricing is Dantzig
-// (largest reduced cost) with a lexicographic ratio test, which cannot cycle (below).
+// Production columns (Task 7f, treasure chests): the fifth argument `aux` = { cols: { colId: { xp: {skill: XP per
+// unit}, log: {key: Λ per unit}, uses: {pool: units drawn per unit} } }, pools: { pool: { trackId: units per hour } } }
+// adds a variable c_j ≥ 0 per column (units made in the stretch, primal cost 0) and a supply row per pool:
+//   minimise Σ h_i  subject to  Σ_i h_i rate_i[k] + Σ_j c_j G_j[k] ≥ need[k]   (every requirement k)
+//                               Σ_i h_i S_i[p]   − Σ_j c_j U_j[p] ≥ 0         (every pool p: no more used than made)
+//                               h ≥ 0, c ≥ 0.
+// A chest of tier t is one column: it draws 1 Treasure Scroll of tier t (pool 'scroll:t<t>', made by Bard) and
+// scrollSteps(t) steps (pool 'steps', made by Discover), and gives its loot's Λ and its Discover XP (scrolls.js).
+// G, U, S ≥ 0. A column is used only when every pool it draws on has a known supplying track (otherwise it is 0 and is
+// dropped); a requirement is supplied when a track or a usable column gives it some. `production` in the result is
+// c_j per hour of the split (c_j / T): chests of tier t per hour.
+//
+// It solves the dual instead:  maximise Σ need[k] · y_k  subject to
+//   Σ_k rate_i[k] · y_k + Σ_p S_i[p] · z_p ≤ 1   for every track i,
+//   Σ_k G_j[k] · y_k   − Σ_p U_j[p] · z_p ≤ 0   for every column j,      y, z ≥ 0.
+// The origin is feasible there (every right-hand side is 1 or 0), so one simplex phase from the slack basis is still
+// enough: a column's row starts degenerate (right-hand side 0), which the lexicographic ratio test handles like any
+// tie. The pools' dual variables z_p have objective 0. The primal hours and units are the final basis's shadow prices
+// (minus the slack columns' reduced costs). Pricing is Dantzig (largest reduced cost) with a lexicographic ratio test,
+// which cannot cycle (below). Without `aux` the LP and every result are exactly the track-only ones.
 //
 // Ties (canonical split): when several splits reach the same optimal finish (e.g. Luck binds and every skilling track
 // pays the same Luck XP per hour, so the spare hours can go to any of them), the one returned is the lexicographic
@@ -28,7 +44,12 @@
 // from the slack basis on, and the ratio test breaks ties lexicographically on it (the classic lexicographic rule).
 // Every basis it visits is then feasible for the perturbed dual, so the final one is optimal for it, and its shadow
 // prices are the perturbed primal's optimum: the unique lex-max point, whatever pivots led there. The perturbation is
-// never added to any number, so the finish is the unperturbed optimum (T changes by exactly 0). Track ids and
+// never added to any number, so the finish is the unperturbed optimum (T changes by exactly 0). Production columns come
+// after the tracks in that order with cost +δ^(n+j+1) (dual right-hand side 0 + δ^(n+j+1), still ≥ 0, so the origin
+// stays feasible for the perturbed dual and its perturbation vector starts lexicographically positive): after the
+// hours, the fewest units of the first column, then of the second… So production is exactly what the requirements
+// need (a chest that serves no row is not made), never more; extra chests could only add Λ and XP, so this changes
+// nothing about the finish T, and it is the conservative reading of what the split earns. Track ids and
 // requirement keys are sorted, so object key order changes nothing. The hours are read from the final basis afresh (a
 // small dense solve over its columns of the scaled rates, in sorted order), not from the pivoted tableau, so a warm and
 // a cold solve that end on the same basis return bit-identical shares. (Two optimal bases with the same hours can
@@ -36,7 +57,8 @@
 // shares agree to round-off, not bit for bit.)
 //
 // Warm start: the dual's constraints depend only on the rates, and `need` is only its objective. So an optimal basis
-// from an earlier call with the same tracks, rates and requirement keys is still feasible; the solver recomputes the
+// from an earlier call with the same tracks, rates, requirement keys and production columns and pools (with the same
+// coefficients) is still feasible; the solver recomputes the
 // reduced costs for the new objective and carries on from there (often with no pivots at all). Pass the previous
 // result's `basis` as the third argument. The basis object is opaque and is reused in place (its buffers are
 // overwritten), and it is ignored, with a cold start, when it does not fit the call.
@@ -56,7 +78,7 @@ const REFRESH_PIVOTS = 2000; // a reused tableau is rebuilt after this many pivo
 
 class Basis {
   constructor(n, m) {
-    this.n = n; this.m = m; this.W = m + n;
+    this.n = n; this.m = m; this.W = m + n; this.tracks = n;
     this.ids = new Array(n);
     this.keys = new Array(m);
     this.A = new Float64Array(n * m); // scaled rates the tableau was built from
@@ -100,7 +122,7 @@ function candidates(need, out) {
 
 function fail(error) { return { shares: {}, finish: null, error }; }
 
-export function allocate(tracks, need, warm, logRates) {
+export function allocate(tracks, need, warm, logRates, aux) {
   const ids = Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known).sort();
   const cand = [];
   const bad = candidates(need, cand);
@@ -124,65 +146,87 @@ export function allocate(tracks, need, warm, logRates) {
     if (lr) for (const k in lr) { const j = logCol.get(k); if (j !== undefined) raw[row + j] = rate(lr[k]); }
   }
 
-  // Each candidate's best rate; drop the ones nobody supplies (infeasible if actually needed).
+  // Auxiliary production columns (Task 7f): the usable ones (every pool they draw on has a supplying track), with
+  // their requirement coefficients G (a × c) and pool uses U, and the pools' supplies S per track.
+  const X = auxColumns(aux, ids, col, logCol, c);
+  const a = X.cols.length, P = X.pools.length;
+
+  // Each candidate's best rate (tracks and usable columns); drop the ones nobody supplies (infeasible if needed).
   const reqs = [], best = [], from = [], infeasible = [];
   let anyNeed = false;
   for (let k = 0; k < c; k++) {
     let mx = 0;
     for (let i = 0; i < n; i++) if (raw[i * c + k] > mx) mx = raw[i * c + k];
+    for (let j = 0; j < a; j++) if (X.G[j * c + k] > mx) mx = X.G[j * c + k];
     if (mx > 0) { reqs.push(cand[k]); best.push(mx); from.push(k); if (cand[k].need > 0) anyNeed = true; }
     else if (cand[k].need > 0) infeasible.push(cand[k].name);
   }
   if (infeasible.length) return { shares: {}, finish: null, infeasible };
-  if (!anyNeed) return { shares: {}, finish: 0 };
-  const m = reqs.length, W = m + n;
+  if (!anyNeed) return { shares: {}, finish: 0, production: {} };
+  const mReq = reqs.length;
+  // the pools are dual columns after the requirements, objective 0, scaled by their best supply
+  for (let p = 0; p < P; p++) { reqs.push({ name: X.pools[p], key: 'p:' + X.pools[p], kind: 'pool', need: 0 }); best.push(X.bestS[p]); }
+  const m = reqs.length, N = n + a, W = m + N;
 
-  // Scaled rates: y_k = z_k / best[k], so every entry is in [0, 1] and the objective is in hours.
-  if (scratchA.length < n * m) scratchA = new Float64Array(2 * n * m);
+  // Scaled dual rows: y_k = z_k / best[k], so every track entry is in [0, 1] and the objective is in hours. Rows are
+  // the tracks, then the aux columns (right-hand side 0: their primal cost is 0); pool entries are a track's supply
+  // and minus a column's use.
+  if (scratchA.length < N * m) scratchA = new Float64Array(2 * N * m);
   const A = scratchA;
-  for (let i = 0; i < n; i++) for (let k = 0; k < m; k++) A[i * m + k] = raw[i * c + from[k]] / best[k];
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < mReq; k++) A[i * m + k] = raw[i * c + from[k]] / best[k];
+    for (let p = 0; p < P; p++) A[i * m + mReq + p] = X.S[i * P + p] / best[mReq + p];
+  }
+  for (let j = 0; j < a; j++) {
+    const r = (n + j) * m;
+    for (let k = 0; k < mReq; k++) A[r + k] = X.G[j * c + from[k]] / best[k];
+    for (let p = 0; p < P; p++) A[r + mReq + p] = -X.U[j * P + p] / best[mReq + p];
+  }
 
   // Reuse the warm basis when it was built from the same ids, keys and scaled rates.
   let S = warm instanceof Basis ? warm : null;
-  let hot = !!S && S.n === n && S.m === m && S.pivots < REFRESH_PIVOTS;
+  let hot = !!S && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
   if (hot) {
     for (let i = 0; i < n && hot; i++) if (S.ids[i] !== ids[i]) hot = false;
+    for (let j = 0; j < a && hot; j++) if (S.ids[n + j] !== AUX + X.cols[j]) hot = false;
     for (let k = 0; k < m && hot; k++) if (S.keys[k] !== reqs[k].key) hot = false;
-    for (let q = 0; q < n * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
+    for (let q = 0; q < N * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
   }
   allocateStats.solves++;
   if (!hot) {
     allocateStats.cold++;
-    if (!S || S.n !== n || S.m !== m) S = new Basis(n, m);
+    if (!S || S.n !== N || S.m !== m) S = new Basis(N, m);
+    S.tracks = n;
     for (let i = 0; i < n; i++) S.ids[i] = ids[i];
+    for (let j = 0; j < a; j++) S.ids[n + j] = AUX + X.cols[j];
     for (let k = 0; k < m; k++) S.keys[k] = reqs[k].key;
-    S.A.set(A.subarray(0, n * m));
+    S.A.set(A.subarray(0, N * m));
     const T = S.T;
     T.fill(0);
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < N; i++) {
       const row = i * W;
       for (let k = 0; k < m; k++) T[row + k] = A[i * m + k];
       T[row + m + i] = 1;
       S.basic[i] = m + i;
-      S.rhs[i] = 1;
+      S.rhs[i] = i < n ? 1 : 0;
     }
     S.pivots = 0;
   }
   const T = S.T, rhs = S.rhs, basic = S.basic, rc = S.rc;
 
-  // Reduced costs for this objective: rc_j = c_j − Σ_i c_basic(i) · T[i][j]; c is 0 on slacks.
+  // Reduced costs for this objective: rc_j = c_j − Σ_i c_basic(i) · T[i][j]; c is 0 on slacks and pools.
   let cmax = 0;
   for (let j = 0; j < W; j++) rc[j] = j < m && reqs[j].need > 0 ? reqs[j].need / best[j] : 0;
   for (let j = 0; j < m; j++) if (rc[j] > cmax) cmax = rc[j];
-  const cB = new Float64Array(n);
-  for (let i = 0; i < n; i++) cB[i] = basic[i] < m ? rc[basic[i]] : 0;
-  for (let i = 0; i < n; i++) {
+  const cB = new Float64Array(N);
+  for (let i = 0; i < N; i++) cB[i] = basic[i] < m ? rc[basic[i]] : 0;
+  for (let i = 0; i < N; i++) {
     const c = cB[i];
     if (c === 0) continue;
     const row = i * W;
     for (let j = 0; j < W; j++) rc[j] -= c * T[row + j];
   }
-  for (let i = 0; i < n; i++) rc[basic[i]] = 0;
+  for (let i = 0; i < N; i++) rc[basic[i]] = 0;
 
   const eps = 1e-12 * cmax;
   const pivTol = 1e-12;
@@ -195,18 +239,18 @@ export function allocate(tracks, need, warm, logRates) {
     if (e < 0) break;
     // Ratio test on rhs; among the tied rows, lexicographically on the perturbation columns (slack 0, 1, …).
     let minRatio = Infinity;
-    for (let i = 0; i < n; i++) { const a = T[i * W + e]; if (a > pivTol) { const r = rhs[i] / a; if (r < minRatio) minRatio = r; } }
+    for (let i = 0; i < N; i++) { const v = T[i * W + e]; if (v > pivTol) { const r = rhs[i] / v; if (r < minRatio) minRatio = r; } }
     if (minRatio === Infinity) return fail('unbounded dual (a requirement has no supplying track)');
     const tieTol = 1e-12 * Math.max(1, minRatio);
     tied.length = 0;
-    for (let i = 0; i < n; i++) { const a = T[i * W + e]; if (a > pivTol && rhs[i] / a <= minRatio + tieTol) tied.push(i); }
-    const l = tied.length > 1 ? lexMin(T, W, m, n, e, tied) : tied[0];
+    for (let i = 0; i < N; i++) { const v = T[i * W + e]; if (v > pivTol && rhs[i] / v <= minRatio + tieTol) tied.push(i); }
+    const l = tied.length > 1 ? lexMin(T, W, m, N, n, e, tied) : tied[0];
     // Pivot on (l, e).
     const pr = l * W, p = T[pr + e];
     for (let j = 0; j < W; j++) T[pr + j] /= p;
     rhs[l] /= p;
     T[pr + e] = 1;
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < N; i++) {
       if (i === l) continue;
       const row = i * W, f = T[row + e];
       if (f === 0) continue;
@@ -223,28 +267,68 @@ export function allocate(tracks, need, warm, logRates) {
     allocateStats.pivots++;
   }
 
-  // Primal hours: the final basis's shadow prices, read afresh from the scaled rates.
-  const h0 = shadowPrices(S, reqs, best, n, m);
+  // Primal hours and production: the final basis's shadow prices, read afresh from the scaled rates.
+  const h0 = shadowPrices(S, reqs, best, N, m);
   if (!h0) return fail('singular basis (numerical trouble)');
-  const hours = canonical(h0, S.A, reqs, best, n, m);
+  const x = canonical(h0, S.A, reqs, best, N, m);
   let finish = 0;
-  for (let i = 0; i < n; i++) finish += hours[i];
+  for (let i = 0; i < n; i++) finish += x[i];
   if (!(finish > 0) || !Number.isFinite(finish)) return fail('no positive finish (numerical trouble)');
-  const shares = {};
-  for (let i = 0; i < n; i++) shares[ids[i]] = hours[i] / finish;
-  return { shares, finish, basis: S };
+  const shares = {}, production = {};
+  for (let i = 0; i < n; i++) shares[ids[i]] = x[i] / finish;
+  for (let j = 0; j < a; j++) production[X.cols[j]] = x[n + j] / finish;
+  return { shares, finish, production, basis: S };
+}
+
+// Ids of the aux rows in a basis (never a track id: track ids have no NUL).
+const AUX = '\0aux:';
+
+// The usable aux columns of `aux` over the tracks `ids`: { cols: [id] sorted, pools: [id] sorted (those the usable
+// columns draw on), G (a × c: XP and Λ per unit, on the candidate columns), U (a × P), S (n × P), bestS (P) }. A column
+// is usable when each pool it draws on (use > 0) has a known track supplying it; an unusable one could only be 0.
+const NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Array(0), S: new Float64Array(0), bestS: [] };
+function auxColumns(aux, ids, col, logCol, c) {
+  if (!aux || !aux.cols) return NO_AUX;
+  const pools = aux.pools || {}, n = ids.length;
+  const supplied = p => { const s = pools[p]; if (!s) return false; for (const id of ids) if (rate(s[id]) > 0) return true; return false; };
+  const cols = [], used = new Set();
+  for (const j of Object.keys(aux.cols).sort()) {
+    const u = aux.cols[j].uses || {};
+    let ok = true;
+    for (const p in u) if (rate(u[p]) > 0 && !supplied(p)) { ok = false; break; }
+    if (!ok) continue;
+    cols.push(j);
+    for (const p in u) if (rate(u[p]) > 0) used.add(p);
+  }
+  if (!cols.length) return NO_AUX;
+  const pl = [...used].sort(), a = cols.length, P = pl.length;
+  const G = new Float64Array(a * c), U = new Float64Array(a * P), S = new Float64Array(n * P), bestS = new Array(P).fill(0);
+  for (let j = 0; j < a; j++) {
+    const cj = aux.cols[cols[j]];
+    if (cj.xp) for (const s in cj.xp) { const k = col.get(s); if (k !== undefined) G[j * c + k] = rate(cj.xp[s]); }
+    if (cj.log) for (const key in cj.log) { const k = logCol.get(key); if (k !== undefined) G[j * c + k] = rate(cj.log[key]); }
+    for (let p = 0; p < P; p++) U[j * P + p] = rate((cj.uses || {})[pl[p]]);
+  }
+  for (let i = 0; i < n; i++) for (let p = 0; p < P; p++) {
+    const v = rate(pools[pl[p]][ids[i]]);
+    S[i * P + p] = v;
+    if (v > bestS[p]) bestS[p] = v;
+  }
+  return { cols, pools: pl, G, U, S, bestS };
 }
 
 // The tied row whose perturbation vector −(B⁻¹e_0, B⁻¹e_1, …)[row] / pivot element is lexicographically smallest. Two
 // rows of B⁻¹ are never equal, so in exact arithmetic one row wins; a tie under round-off keeps the lowest row.
+// The perturbation's sign is − on a track row (right-hand side 1 − δ^(i+1)) and + on an aux row (0 + δ^(i+1)).
 const LEX_TOL = 1e-12;
-function lexMin(T, W, m, n, e, tied) {
+function lexMin(T, W, m, N, n, e, tied) {
   let cand = tied;
-  for (let j = 0; j < n && cand.length > 1; j++) {
+  for (let j = 0; j < N && cand.length > 1; j++) {
+    const sg = j < n ? -1 : 1;
     let mn = Infinity;
-    for (const i of cand) { const v = -T[i * W + m + j] / T[i * W + e]; if (v < mn) mn = v; }
+    for (const i of cand) { const v = sg * T[i * W + m + j] / T[i * W + e]; if (v < mn) mn = v; }
     const t = LEX_TOL * Math.max(1, Math.abs(mn));
-    cand = cand.filter(i => -T[i * W + m + j] / T[i * W + e] <= mn + t);
+    cand = cand.filter(i => sg * T[i * W + m + j] / T[i * W + e] <= mn + t);
   }
   return cand[0];
 }
