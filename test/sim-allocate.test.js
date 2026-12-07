@@ -138,30 +138,73 @@ function solve(columns, b) {
 }
 function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32); }
 
-test('random instances: matches brute-force optimum and stays feasible', () => {
+function randomInstance(R, skills) {
+  const tracks = {};
+  const nt = 2 + Math.floor(R() * 5);
+  for (let t = 0; t < nt; t++) {
+    const xp = {};
+    for (const s of skills) if (R() < 0.5) xp[s] = Math.round(R() * 1000);
+    tracks['t' + t] = tr(xp, R() < 0.5 ? Math.round(R() * 100) : 0, R() < 0.3 ? Math.round(R() * 5000) : 0);
+  }
+  return tracks;
+}
+function randomNeed(R, skills) {
+  const need = { xp: {}, luck: R() < 0.6 ? Math.round(R() * 1e4) : 0, gold: R() < 0.3 ? Math.round(R() * 1e5) : 0 };
+  for (const s of skills) if (R() < 0.7) need.xp[s] = Math.round(R() * 1e5) - 1e4;
+  return need;
+}
+// Warm results must match the cold one: same finish, and (being optimal) feasible.
+function sameAsCold(tracks, need, cold, warm, msg) {
+  if (!cold.finish) { assert.deepEqual({ ...warm, basis: undefined }, { ...cold, basis: undefined }, msg); return; }
+  assert.ok(warm.finish !== null, msg + ' warm failed: ' + (warm.error || warm.infeasible));
+  near(warm.finish, cold.finish, msg);
+  checkFeasible(tracks, need, warm);
+  near(Object.values(warm.shares).reduce((s, v) => s + v, 0), 1, msg);
+}
+
+test('random instances: matches brute-force optimum, cold and warm-started', () => {
   const R = rng(42), skills = ['x', 'y', 'z'];
+  let unrelated = null, warmHits = 0;
   for (let iter = 0; iter < 300; iter++) {
-    const tracks = {};
-    const nt = 2 + Math.floor(R() * 5);
-    for (let t = 0; t < nt; t++) {
-      const xp = {};
-      for (const s of skills) if (R() < 0.5) xp[s] = Math.round(R() * 1000);
-      tracks['t' + t] = tr(xp, R() < 0.5 ? Math.round(R() * 100) : 0, R() < 0.3 ? Math.round(R() * 5000) : 0);
-    }
-    const need = { xp: {}, luck: R() < 0.6 ? Math.round(R() * 1e4) : 0, gold: R() < 0.3 ? Math.round(R() * 1e5) : 0 };
-    for (const s of skills) if (R() < 0.7) need.xp[s] = Math.round(R() * 1e5) - 1e4;
+    const tracks = randomInstance(R, skills);
+    const need = randomNeed(R, skills);
     const r = allocate(tracks, need);
     const bf = bruteForce(tracks, need);
     if (bf === Infinity) {
       assert.equal(r.finish, null, 'iter ' + iter); assert.ok(r.infeasible.length > 0);
-      continue;
+    } else {
+      assert.ok(r.finish !== null, 'iter ' + iter + ' unexpectedly infeasible: ' + r.infeasible);
+      near(r.finish, bf, 'iter ' + iter);
+      checkFeasible(tracks, need, r);
     }
-    assert.ok(r.finish !== null, 'iter ' + iter + ' unexpectedly infeasible: ' + r.infeasible);
-    near(r.finish, bf, 'iter ' + iter);
-    checkFeasible(tracks, need, r);
+    // Same tracks, changed needs, warm-started from the previous instance's basis.
+    const need2 = randomNeed(R, skills);
+    need2.xp = Object.fromEntries(Object.keys(need.xp).map(s => [s, need.xp[s] * (0.2 + R())]));
+    const cold2 = allocate(tracks, need2);
+    if (r.basis) {
+      const w = allocate(tracks, need2, r.basis);
+      if (w.basis === r.basis) warmHits++;
+      sameAsCold(tracks, need2, cold2, w, 'iter ' + iter + ' warm');
+    }
+    // From an unrelated basis (another instance's): must fall back cleanly.
+    sameAsCold(tracks, need2, cold2, allocate(tracks, need2, unrelated), 'iter ' + iter + ' unrelated');
+    // Garbage in the third argument is ignored too.
+    sameAsCold(tracks, need2, cold2, allocate(tracks, need2, { T: [1] }), 'iter ' + iter + ' garbage');
+    if (cold2.basis) unrelated = cold2.basis;
+  }
+  assert.ok(warmHits > 50, 'warm basis reused only ' + warmHits + ' times');
+});
+test('non-finite needs are rejected, never finish 0', () => {
+  const tracks = { a: tr({ a: 10 }, 1, 1) };
+  for (const need of [{ xp: { a: NaN } }, { xp: { a: Infinity } }, { xp: { a: -Infinity } }, { xp: { a: 10 }, luck: NaN },
+    { xp: { a: 10 }, gold: Infinity }, { xp: { a: '5' } }]) {
+    const r = allocate(tracks, need);
+    assert.equal(r.finish, null, JSON.stringify(need));
+    assert.deepEqual(r.shares, {});
+    assert.match(r.error, /^need (a|luck|gold) is not finite$/);
   }
 });
-test('scale: 40 tracks × 32 requirements solves quickly and feasibly', () => {
+function bigInstance() {
   const R = rng(7), skills = Array.from({ length: 30 }, (_, i) => 's' + i);
   const tracks = {};
   for (let t = 0; t < 40; t++) {
@@ -171,9 +214,30 @@ test('scale: 40 tracks × 32 requirements solves quickly and feasibly', () => {
     tracks['t' + t] = tr(xp, R() * 3e3, t % 7 === 0 ? R() * 1e6 : 0);
   }
   const need = { xp: Object.fromEntries(skills.map(s => [s, R() * 1e8])), luck: 4e8, gold: 1e9 };
-  const t0 = Date.now();
+  return { tracks, need, skills };
+}
+test('scale: 40 tracks × 32 requirements is feasible', () => {
+  const { tracks, need } = bigInstance();
   const r = allocate(tracks, need);
-  assert.ok(Date.now() - t0 < 200, 'took ' + (Date.now() - t0) + ' ms');
   checkFeasible(tracks, need, r);
   near(Object.values(r.shares).reduce((s, v) => s + v, 0), 1);
+});
+test('benchmark: 3000 warm calls on 40×30 with slowly falling needs take < 300 ms', () => {
+  const { tracks, need, skills } = bigInstance();
+  for (let i = 0; i < 50; i++) allocate(tracks, need); // JIT warm-up
+  let basis, last;
+  const cur = { xp: { ...need.xp }, luck: need.luck, gold: need.gold };
+  const t0 = performance.now();
+  for (let i = 0; i < 3000; i++) {
+    for (const s of skills) cur.xp[s] *= 0.999;
+    cur.luck *= 0.999; cur.gold *= 0.9995;
+    last = allocate(tracks, cur, basis);
+    basis = last.basis;
+  }
+  const ms = performance.now() - t0;
+  console.log('# benchmark: 3000 warm calls ' + ms.toFixed(1) + ' ms (' + (ms / 3).toFixed(1) + ' µs/call)');
+  assert.ok(ms < 300, 'took ' + ms.toFixed(1) + ' ms');
+  const cold = allocate(tracks, cur);
+  near(last.finish, cold.finish);
+  checkFeasible(tracks, cur, last);
 });
