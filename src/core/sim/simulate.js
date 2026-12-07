@@ -253,7 +253,7 @@
 // the split is not the LP's }). opts.queueLocal (tests only) turns off queueSolve's enumeration of the cuts (the local
 // search alone).
 //
-// Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
+// Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }], questAt?: { questId: hours } }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned (re-chosen
 //    when the rates change: a higher skilling tier unlocked is a new track, a timeline entry with its id). When that
 //    track is a paired processing skill's, the time goes to the chain's split instead (Ruling AM), the LP over that
@@ -280,6 +280,8 @@
 // (donated as any), the unlocks (log entries, their effects on) and the quest's own log entry land; the Quest Cape once
 // every quest is done. Quests the run can't do are named ('quest <id>: <why>') in blocking and excluded.
 //  - levers: from `at`, ctx.levers merged with these.
+//  - questAt: { questId: hours }: with the log required, that quest is not started before then (the search times the
+//    quests by value; a quest not named runs as soon as it can). The time it comes free is an event.
 //
 // Result: { finishHours: number|null, partialFinishHours: number|null, timeline: [{t, kind, detail}],
 //           unknown: string[], blocking: string[], excluded: string[], steps, gold, stock, poolsUsed }.
@@ -531,6 +533,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const questAuto = logRequired && questsPriced;
   let quest = null;
   const questWhy = new Map();
+  // policy.questAt (the search's quest timing, the owner's choice of 7 Dec: "by value, chosen by the search"):
+  // { questId: hours } — the quest is not started before that time (it runs at the first chance from then on)
+  const questAt = (policy && policy.questAt) || {};
+  const questHeld = id => questAt[id] > st.t + EPS;
 
   const ownedPrefix = pre => Object.keys(st.own).some(k => k.startsWith(pre) && st.own[k] >= 0.5);
   // (ownership moves only in settle, which counts it: st.ownRev)
@@ -1824,6 +1830,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const order = [...m.quests.filter(q => q.id in QS.step), ...m.quests.filter(q => !(q.id in QS.step))];
     for (const q of order) {
       if (QS.done.has(q.id)) continue;
+      if (questHeld(q.id)) { questWhy.set(q.id, 'quest ' + q.id + ': held by the plan until ' + questAt[q.id] + ' h'); continue; }
       const r = questPlan(q);
       if (r) { questStart(q, r); if (quest) return; }
     }
@@ -2165,6 +2172,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (phaseIdx < phases.length) consider(phases[phaseIdx].at - st.t, { policy: true });
     if (detourIdx < detours.length) consider(detours[detourIdx].at - st.t, { policy: true });
     if (quest) consider(quest.end - st.t, { quest: true });
+    // a quest the plan holds comes free: an event, so it can start then
+    else if (questAuto) for (const id in questAt) if (questHeld(id) && !QS.done.has(id)) consider(questAt[id] - st.t, { questFree: id });
     // Thank You claims that move Alms: an event while anything else moves; alone, only while Alms is the one open goal
     // (then it is all that still moves; with another goal stuck the finish is null)
     const almsAlone = goals.alms != null && almsMoves && Object.keys(goals).every(s => s === 'alms' ? !goalDone.has(s) : goalDone.has(s));
@@ -2215,6 +2224,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
+    if (hit.questFree) dirty = true;
     // a craft's materials reached: each pool within round-off of its need lands on it
     if (hit.craft) for (const pl in hit.pools) { const q = hit.pools[pl]; if (st.stock[pl] < q && st.stock[pl] >= q * (1 - 1e-9)) st.stock[pl] = q; }
     for (const d of drops) {

@@ -86,3 +86,11 @@ test('real account: quests run, pay and count in the log', { skip: why || false 
   }
   assert.ok(!r.blocking.some(b => /quest time not in the game data/.test(b)));
 });
+
+test('real account: policy.questAt holds a quest until its time, then it runs at the first chance', { skip: why || false }, () => {
+  const { m: M, p, ctx } = realAccount();
+  const r = simulate(M, p, { questAt: { reefrun_stalls_short_change: 5 } }, ctx, { maxSteps: 40 });
+  const s = r.timeline.find(e => e.kind === 'questStart' && e.detail.id === 'reefrun_stalls_short_change');
+  assert.ok(s, 'started');
+  assert.ok(s.t >= 5 - 1e-9 && s.t < 5 + 3, String(s.t));
+});
