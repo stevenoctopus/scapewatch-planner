@@ -58,11 +58,13 @@ export function measuredGoldPerAction(ad, yields) {
 }
 
 /** The simulator's ctx for the live account (see the header). */
-export function simContext({ m, conn, knowledge, rewards }) {
+export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
   const ad = m.skilling && m.skilling.getActivitiesData ? m.skilling.getActivitiesData() : null;
   const cs = conn.state.customState;
   const cur = cs && cs.weights && cs.weights.skills;
   const ctx = { ad, levers: cur ? { ...cur } : {} };
+  // the game script's crafting recipes (gameScript.recipeBookFrom; sim/crafting.js), when the caller has them
+  if (recipeBook) ctx.recipeBook = recipeBook;
   if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
   const k = knowledge && knowledge.data ? knowledge.data() : null;
   ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };

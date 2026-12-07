@@ -28,6 +28,7 @@ import { createModel } from '../src/core/model.js';
 import { createConnection } from '../src/game/connection.js';
 import { createKnowledge } from '../src/app/knowledge.js';
 import { simContext, accountSnapshot } from '../src/app/simApp.js';
+import { recipeBookFrom } from '../src/core/gameScript.js';
 
 export const GAME_DATA_DIR = process.env.SW_GAME_DATA || '/mnt/project-files/data/game-data';
 export const EXPORT_FILE = process.env.SW_EXPORT || '/mnt/project-files/data/scapewatch-data-2026-12-07.json';
@@ -45,6 +46,15 @@ const readGz = name => JSON.parse(gunzipSync(readFileSync(join(GAME_DATA_DIR, na
 /** The game's data files, parsed: { items, mobs, nodes, paths, quests, raids, 'raid-trees', skills, 'xp-table' }. */
 export function loadGameFiles() {
   return Object.fromEntries(GAME_FILES.map(f => [f, readGz(f)]));
+}
+
+/**
+ * The crafting recipes out of the game script (game.js.gz in the same folder; gameScript.recipeBookFrom), or null when
+ * the script isn't there.
+ */
+export function loadRecipeBook() {
+  const f = join(GAME_DATA_DIR, 'game.js.gz');
+  return existsSync(f) ? recipeBookFrom(gunzipSync(readFileSync(f)).toString('utf8')) : null;
 }
 
 /** The export file, parsed. */
@@ -106,7 +116,7 @@ export function realAccount(opts = {}) {
   if (cs) packets.push({ type: 'custom_state', data: cs });
   const conn = replayConnection(packets);
   const knowledge = knowledgeFrom(conn, exported.knowledge);
-  const ctx = simContext({ m, conn, knowledge, rewards: null });
+  const ctx = simContext({ m, conn, knowledge, rewards: null, recipeBook: loadRecipeBook() });
   if (typeof opts.thanksInHours === 'number') ctx.thanksInHours = opts.thanksInHours;
   const p = accountSnapshot(conn.state.player);
   return { m, p, ctx, xpTable, conn, knowledge, files, exported };
