@@ -301,7 +301,7 @@ import { initState, toPlayer, totalLevel, levelFor } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
-import { allocateQueued, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
+import { allocateQueued, allocateLevered, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote } from './firsts.js';
@@ -362,6 +362,7 @@ const QUEUE_POLICIES = rowPolicies({ maxS: 12, maxC: 6 });
 const QUEUE_POLICIES_FOURTH = rowPolicies({ maxS: 12, maxC: 6, fourth: QUEUE.FOURTH_OPTION_CHANCE });
 export const QUEST_DRAW_NOTE = 'unmodelled: Quests draws (a task at a quest visit node) run no track: they are spill rows, and the Quests share is in the draw while any quest is left';
 export const COMBAT_CHOICE_NOTE = 'unmodelled: a rolled mob is fought only as its own fight track (best kills per hour) or as a combat family track whose best mob it is; other loadout and toggle choices per mob are not offered';
+import { settingOf, settingKey, totalCost, individualCost } from './levers.js';
 const p0Credits = p => (p && typeof p.rerollCredits === 'number' ? p.rerollCredits : 0);
 
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
@@ -376,6 +377,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const QC = ctx.taskQueue || null;
   st.rerollCredits = QC ? Math.max(0, (p0Credits(p)) || 0) : 0;
   let creditRate = 0, lastQueue = null, lpQueue = null;
+  // Lever planning (levers.js): with the skill-credit ledger (credits.js: ctx.leverBudget, the shared pool's earned
+  // credits, and ctx.skillCredits, each skill's) the Task Weights weight levers are chosen at every LP split from what
+  // the pools can pay then (leverBudgetNow). LV.settings are the settings the last main split played (they stay
+  // affordable: the pools only grow), the next split's starting columns; ctx.taskQueue.planLevers false turns it off.
+  const LV = QC && QC.planLevers !== false && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null } : null;
   const cutPool = new Map(); // taskQueue.allocateQueued's cuts, by draws
   let queueNoStock = 0; // > 0 while pricing farms: steady rates, so no credits held are spent
   const allocate = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
@@ -1110,7 +1116,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const pool = cfg.isChaos ? [...new Set(Object.values(sdata.tierEncounters || {}).flat())] : ((sdata.tierEncounters || {})[master] || []);
     const slay = lv.slay || 1;
     const encs = new Map((m.encounters || []).map(e => [e.taskId, e]));
-    const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W, canFight: id => { const e = encs.get(id); return !!e && (e.slayRequired || 0) <= slay; } });
+    const canFight = id => { const e = encs.get(id); return !!e && (e.slayRequired || 0) <= slay; };
+    const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W, canFight });
     const typeOf = {}, rowsPerHour = {}, combat = new Set(), discovery = {};
     // the daily tools, once their quest unlocks are owned (taskQueue dailyCols): the Master's Writ writes any skilling
     // task at quantity lever LEVER_MAX (WRIT_NOTE), r = its size ÷ the track's own task size; the Bounty Seal doubles one
@@ -1135,7 +1142,23 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
       writ: hasWrit ? { ratio } : null, seal, stampOf, discovery,
       creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
+      ...(LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W, mobs: pool, chaos: !!cfg.isChaos, canFight }, budget: leverBudgetNow(), settings: LV.settings } } : {}),
     };
+  }
+  // the pools' value for the planned levers now (levers.js): the shared pool's earned credits less the Quests and Luck
+  // levers in effect (held, not planned); each skill's earned credits less its quantity and node levers (held: at full
+  // cost, as credits.js counts them earned, so what is left is exactly its unspent credits plus its weight levers' cost)
+  function leverBudgetNow() {
+    const lev = rctx.levers || {}, W = QC.weights || {};
+    const total = sharedPool() - totalCost(lev.quests || 0) - totalCost(lev.luck || 0);
+    const individual = {};
+    for (const [k, v] of Object.entries(st.skillCredits || {})) {
+      let held = 0;
+      for (const a of Object.values((W.activities || {})[k] || {})) held += individualCost((a && a.quantity) || 0);
+      for (const n of Object.values((W.nodes || {})[k] || {})) held += individualCost(n || 0);
+      individual[k] = Math.max(0, v - held);
+    }
+    return { total: Math.max(0, total), individual };
   }
   function queueAllocate(tr, need, warm, lr, aux, o) {
     const spec = queueSpec(tr);
@@ -1147,7 +1170,17 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const t = spec.typeOf[id];
       if (!(spec.p[t] > 0) && !(spec.q[t] > 0)) { if (use === tr) use = { ...tr }; delete use[id]; delete spec.typeOf[id]; }
     }
-    const r = allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
+    // lever planning: the main split searches for settings; a farm's pricing split (no stock) plays the last ones
+    if (spec.levers && noStock) spec.levers = { ...spec.levers, maxSettings: spec.levers.settings.length };
+    const r = spec.levers ? allocateLevered(allocBase, use, need, warm, lr, aux, o, spec) : allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
+    if (r && r.taskQueue && r.taskQueue.levers && !noStock) {
+      const used = r.taskQueue.levers.settings.filter(x => x.share > 1e-9);
+      if (used.length) LV.settings = used.map(x => x.setting);
+      LV.last = r.taskQueue.levers;
+      // the timeline holds each change of the levers played (the app follows it: setting and its share of the rows)
+      const key = JSON.stringify(used.map(x => [settingKey(x.setting), Math.round(x.share * 1000)]));
+      if (used.length && key !== LV.pushed) { LV.pushed = key; push('levers', { settings: used.map(x => ({ setting: x.setting, share: x.share })) }); }
+    }
     if (r && r.production) {
       const prod = {};
       for (const k in r.production) if (!k.startsWith('q:')) prod[k] = r.production[k];
@@ -3020,5 +3053,5 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   } else if (!median && opts.expected !== false && reached !== null) expected = { rowHours: reached, hours: reached, lo: reached, hi: reached, err: 0, bodyErr: 0, tailErr: 0, body: reached, tail: 0, pAllByEnd: 1, certainHours: reached, entries: 0, left: 0, goalsOpen: 0 };
   const expectedFinishHours = expected && finishHours !== null ? expected.hours : null;
   const expectedPartialFinishHours = expected && partialFinishHours !== null ? expected.hours : null;
-  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), credits: { shared: sharedBase !== null ? sharedPool() : null, skills: st.skillCredits }, ...(panelTot.panels > 0 ? { barterPanels: panelTot } : {}), ...(QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {}) };
+  return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), credits: { shared: sharedBase !== null ? sharedPool() : null, skills: st.skillCredits }, ...(panelTot.panels > 0 ? { barterPanels: panelTot } : {}), ...(QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares, ...(LV ? { levers: { last: LV.last, budget: leverBudgetNow() } } : {}) } } : {}) };
 }
