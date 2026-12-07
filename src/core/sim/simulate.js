@@ -36,7 +36,7 @@
 //
 // Priced log entries gate the finish (ruling U): with the log required, every entry the drop model prices and the
 // account lacks (drops.pricedLogKeys: pets, shiny pets, lucky tools, monster and dungeon rares, Thief's Gauntlets, the
-// Fortress entries when it is priced) must be owned (≥ 0.5) too. They are requirements of the time split next to the
+// chest section and the first scroll of each tier, the Fortress entries when it is priced) must be owned (≥ 0.5) too. They are requirements of the time split next to the
 // skill goals (Ruling AA, Task 7e; logNeeds): an entry's chance intensity Λ grows linearly with each track's hours, so
 // "owned at P ≥ 0.5" is the linear row Σ_i h_i · rate_i ≥ ln 2 − Λ(now) of the same LP (allocate.js), and a missing-
 // only group (a Fortress band) is one row, Λ_group ≥ poissonMedian(j_max) − Λ_group(now) for its last missing item.
@@ -48,6 +48,13 @@
 // it at the next solve). Warm starts: the requirement keys are the entries some candidate track drops; when one
 // crosses it leaves the keys and that solve starts cold (dropping a row whose need is ≤ 0 changes neither the
 // feasible set nor the optimum, so it is the same split).
+// Treasure chests (Task 7f; scrolls.js, chestAux): the split also chooses how many chests of each tier to make per hour,
+// as production columns of the same LP (allocate.js `aux`): a chest of tier t takes a tier-t Treasure Scroll (made by
+// the Bard track) and ceil((t + 1) / 2) scroll steps (made by the Discover track), pays (t + 1) × 250 Discover XP
+// (toward the Discover goal, and rolling its pets) and its loot's Λ (the chest log: unlocks, the extender / reducer
+// family's lowest missing tier, the D-tool groups, the first chest of each tier). The chests the split makes are part of
+// its drop rates (dropRates opts.chests) and of Discover's XP rate between events; a farm or train detour makes none.
+// It is an expected-value flow model of the scroll queue (docs/mechanics.md).
 // The auto-farm is now only the backstop for entries the split can't serve, once the skill goals are met and the
 // split serves none of the entries left: those certain at once (Banners and Ledgers, instant: no time) and those only
 // the Thank You claims roll (the Alms pets with no gold donated: waited for on the first known track). It takes them
@@ -78,7 +85,8 @@
 // that claim. Nothing else re-plans on a claim: the donated XP lowers the Alms need, which the split sees at its next
 // solve. When nothing else moves, the claims are an event only while Alms is the one open goal (with another goal
 // stuck the finish is null). opts.thanksEachClaim (tests only) makes every claim its own event instead: the reference
-// the closed form is checked against. opts.onSplit(t, shares) (tests only) is called with every split as it is made.
+// the closed form is checked against. opts.onSplit(t, shares, production) (tests only) is called with every split as
+// it is made (production: chests per hour by column id, scrolls.chestCol).
 //
 // Policy = { detours: [{ id, kind: 'quest'|'farm'|'train', target, level?, at }], levers: [{ at, levers }] }.
 //  - farm: from `at`, all time goes to the track that drops `target` (an own key) fastest, until it is owned.
@@ -106,7 +114,8 @@
 import { initState, toPlayer } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes } from './rates.js';
 import { allocate } from './allocate.js';
-import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys } from './drops.js';
+import { dropRates, XP_CAP, isUnpriced, unpricedLogSections, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf } from './drops.js';
+import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
@@ -297,6 +306,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // --- rates and split ---
   let dirty = true, tracks = null, active = null, shares = {}, basis, drops = [];
+  let chestRate = {}; // treasure chests of tier t opened per hour under the split (its production; Task 7f)
   // the gated entries the last split had as requirements (logNeeds; a group's items all count)
   const EMPTY = new Set();
   let splitKeys = EMPTY;
@@ -384,6 +394,47 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return any ? { need, rates, covered } : null;
   }
 
+  // Treasure chests (Task 7f; scrolls.js): the split's production columns (allocate.js `aux`). Pools: the Treasure
+  // Scrolls of each tier the Bard tracks make (src.scrollsPerHour) and the steps the Discover tracks complete
+  // (src.stepsPerHour). One column per scroll tier made, drawing 1 scroll of its tier and scrollSteps(t) steps, giving
+  // chestCompletionXP(t) Discover XP (while Discover is under the cap) and its loot's Λ for the gated entries still
+  // missing among `left` (scrolls.chestYield: singles need ln 2 − Λ, a D-tool group poissonMedian(j_max) − Λ_group,
+  // the same bookkeeping as the crossings), added to `lr` (logNeeds' result, or a new one). Null when no Discover track
+  // makes steps or the chests would serve nothing (no Discover goal, no entry): then nothing is produced.
+  function chestAux(act, left, lr) {
+    const pools = {}, steps = {};
+    let anySteps = false;
+    for (const id of Object.keys(act)) {
+      const t = act[id];
+      if (!t.known || !t.src || t.src.kind !== 'skill') continue;
+      if (t.src.stepsPerHour > 0) { steps[id] = t.src.stepsPerHour; anySteps = true; }
+      if (t.src.scrollsPerHour) t.src.scrollsPerHour.forEach((v, j) => { if (v > 0) (pools[scrollPool(j)] || (pools[scrollPool(j)] = {}))[id] = v; });
+    }
+    if (!anySteps) return { aux: null, lr };
+    pools[STEPS_POOL] = steps;
+    const xpOn = goals.discover != null && !!st.skills.discover && !capped.has('discover');
+    const want = new Set(left), L = chestLogOf(m), own = e => e.keys.some(k => st.own[k] >= 0.5);
+    const cols = {};
+    let out = lr, any = false;
+    const put = (key, need, k) => { if (!out) out = { need: {}, rates: {}, covered: new Set() }; out.need[key] = need; k.forEach(x => out.covered.add(x)); };
+    for (const j of TIERS) {
+      if (!pools[scrollPool(j)]) continue;
+      const log = {}, y = chestYield(L, j, own);
+      for (const e of y.singles) if (want.has(e.key)) { log[e.key] = e.perUnit; put(e.key, LN2 - (lam[e.key] || 0), [e.key]); }
+      for (const g of y.groups) {
+        const miss = g.keys.filter(k => want.has(k));
+        if (!miss.length) continue;
+        const gg = groups[g.key] || { lam: 0, n: 0 };
+        log[g.key] = g.perUnit;
+        put(g.key, poissonMedian(gg.n + g.keys.length) - gg.lam, miss);
+      }
+      if (!xpOn && !Object.keys(log).length) continue;
+      cols[chestCol(j)] = { uses: { [scrollPool(j)]: 1, [STEPS_POOL]: scrollSteps(j) }, xp: xpOn ? { discover: chestCompletionXP(j) } : {}, log };
+      any = true;
+    }
+    return { aux: any ? { cols, pools } : null, lr: out };
+  }
+
   // pre: the tracks at this state, when the caller has them already (autoPick, the same step)
   function plan(pre) {
     tracks = pre || rates();
@@ -396,6 +447,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const left = gateLeft();
     active = withFights(tracks, farm ? [...left, farm.target] : left);
     splitKeys = EMPTY;
+    chestRate = {};
     if (farm) {
       // levels can move the best fight or activity: farm on whichever track drops the target now
       const ft = farmTrack(active, farm.target);
@@ -418,19 +470,24 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         else need.xp[s] = left;
       }
       // the gated log entries still missing that some candidate track drops: requirements on their Λ (Ruling AA)
-      const lr = logNeeds(active, left);
+      // and the chests the split can make from Bard's scrolls and Discover's steps (Task 7f)
+      const { aux, lr } = chestAux(active, left, logNeeds(active, left));
       if (lr) { need.log = lr.need; splitKeys = lr.covered; }
-      let a = allocate(active, need, basis, lr && lr.rates);
+      let a = allocate(active, need, basis, lr && lr.rates, aux);
       if (a.infeasible) {
         for (const name of a.infeasible) {
           infeasible.set(name, explain(name));
           if (name === 'luck') need.luck = 0; else if (name === 'gold') need.gold = 0; else delete need.xp[name];
         }
-        a = allocate(active, need, basis, lr && lr.rates);
+        a = allocate(active, need, basis, lr && lr.rates, aux);
       }
       if (a.error) { block('error: ' + a.error); return false; }
       if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, explain(n)); shares = {}; }
-      else { shares = a.shares; if (a.basis) basis = a.basis; }
+      else {
+        shares = a.shares;
+        if (a.basis) basis = a.basis;
+        for (const c in a.production || {}) if (a.production[c] > 0) chestRate[+c.slice(1)] = a.production[c];
+      }
     }
     xpRate = {}; goldRate = 0;
     for (const id in shares) {
@@ -440,11 +497,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
-    if (opts.onSplit) opts.onSplit(st.t, shares);
+    // chests opened pay Discover XP (scrolls.chestCompletionXP), while Discover is under the cap
+    if (st.skills.discover && !capped.has('discover')) for (const t in chestRate) xpRate.discover = (xpRate.discover || 0) + chestRate[t] * chestCompletionXP(+t);
+    if (opts.onSplit) opts.onSplit(st.t, shares, Object.fromEntries(Object.entries(chestRate).map(([t, v]) => [chestCol(+t), v])));
     almsXpRate = donating && !capped.has('alms') ? goldRate * (1 + almsBonus) : 0;
     if (almsXpRate > 0) xpRate.alms = (xpRate.alms || 0) + almsXpRate;
     // donated gold is Alms XP, and rolls as any (Ruling X)
-    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: almsXpRate > 0 ? 1 + almsBonus : 0 });
+    drops = dropRates(st, p, m, shares, active, { notes: dropNotes, almsPerGold: almsXpRate > 0 ? 1 + almsBonus : 0, chests: chestRate });
     for (const d of drops) if (d.group) groupOf(d).keys = d.keys;
     // unpriced log sections matter only when the log is a goal, and then they already block from the start
     for (const n of dropNotes) if (!isUnpriced(n)) info(n);

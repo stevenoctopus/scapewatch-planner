@@ -36,6 +36,8 @@
 // Drops are left to the drop model (drops.js `dropRates`), so `drops` is empty here. Known tracks carry a `src` with
 // what the drop model and the daily lucky stamp need:
 //  - skill:  { kind: 'skill', skill, tier, successPerHour (successful actions, a lucky action counted twice), taskLuckXp }
+//    plus, for Bard, scrollsPerHour [Treasure Scrolls of tier 0..10 per hour] and, for Discover, successActionsPerHour
+//    (a lucky action counted once) and stepsPerHour (scroll steps completed per hour; scrolls.js)
 //  - combat, fight: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times),
 //    taskLuckXp }
 //  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
@@ -50,6 +52,7 @@ import { luckChanceFor, R, unlockCount } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
 import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
+import { TIERS, scrollChance, scrollStepChance } from './scrolls.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -95,10 +98,16 @@ function skillTrack(m, pp, skill, ctx, notes, b = skillBase(m, pp, skill, ctx)) 
     if (gpa > 0) gold = gpa / succ * successPerHour;
     else notes.push(key + ': record gold per action');
   }
-  return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * l.xp * perH, gold, {
-    kind: 'skill', skill, tier: best.activity.tier || 0, successPerHour,
-    taskLuckXp: qty ? l.xp : null,
-  });
+  const src = { kind: 'skill', skill, tier: best.activity.tier || 0, successPerHour, taskLuckXp: qty ? l.xp : null };
+  // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a
+  // lucky action twice: "2x rewards"); Discover completes a step at scrollStepChance(Discover level) per successful
+  // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
+  if (skill === 'bard') src.scrollsPerHour = TIERS.map(j => successPerHour * scrollChance(src.tier, j));
+  else if (skill === 'discover') {
+    src.successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH;
+    src.stepsPerHour = src.successActionsPerHour * scrollStepChance((pp.skills.discover && pp.skills.discover.level) || 1);
+  }
+  return known({ [skill]: ((1 - c) * n.xp + c * l.xp) * perH }, c * l.xp * perH, gold, src);
 }
 
 // Monsters your Slay level allows.

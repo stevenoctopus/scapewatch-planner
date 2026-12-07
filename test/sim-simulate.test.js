@@ -219,7 +219,8 @@ test('smoke: the fixture account simulates fast', () => {
   assert.equal(r.finishHours, null);
   assert.ok(r.unknown.includes('vigor: no activity data'));
   // default goals: the whole log is required, so its unpriced sections block and are listed
-  assert.ok(r.excluded.includes(UNPRICED.fortress) && r.excluded.includes(UNPRICED.chest), JSON.stringify(r.excluded));
+  // (the chest section is priced since Task 7f: no longer an unpriced section)
+  assert.ok(r.excluded.includes(UNPRICED.fortress) && r.excluded.includes(UNPRICED.firsts) && UNPRICED.chest === undefined, JSON.stringify(r.excluded));
   assert.ok(r.excluded.every(e => r.blocking.includes(e)));
   assert.equal(r.partialFinishHours, null); // vigor blocks too
   assert.ok(r.timeline.filter(e => e.kind === 'daily').length === 0, 'no daily item, no daily entries');
@@ -282,7 +283,9 @@ test('ruling J: unpriced log sections block, partialFinishHours is the finish of
   const owns = gated.map(k => r.timeline.find(e => e.kind === 'own' && e.detail.key === k).t);
   assert.ok(r.partialFinishHours > plain.finishHours);
   assert.equal(r.partialFinishHours, Math.max(...owns));
-  for (const k of ['chest', 'fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
+  // (Task 7f: the chest section is priced, no longer among them)
+  for (const k of ['fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) assert.ok(r.excluded.includes(UNPRICED[k]), k);
+  assert.ok(!('chest' in UNPRICED) && !r.excluded.some(e => /chest/i.test(e)), JSON.stringify(r.excluded));
   // shiny skill lucky tools are priced (skill XP ÷ 5M): never an unpriced section
   assert.equal(UNPRICED.shinyTools, undefined);
   assert.ok(!r.excluded.some(e => /shiny/.test(e)), JSON.stringify(r.excluded));

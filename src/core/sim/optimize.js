@@ -16,7 +16,8 @@
 //    missing monster rare's fight track, so a farm detour is mostly redundant now: it is kept as a cheap candidate
 //    (all time on one entry can still win when, say, it levels a skill that speeds everything; the split is myopic
 //    about rates that rise with levels). Entries arrive on the plan's timeline like any other, so the search can still
-//    move each one earlier as a farm detour of its own. 'quest' detours are never proposed: quest times are not in
+//    move each one earlier as a farm detour of its own (not chest loot, Task 7f: chests are the split's production from
+//    Bard's scrolls and Discover's steps, no single track drops them). 'quest' detours are never proposed: quest times are not in
 //    the game data, so they block;
 //  - add a 'train' detour (all time on one skill until it reaches a level; simulate.js), at t = 0 or at a random event
 //    time, for a skill not yet in a train detour, to its first candidate level or to its last (its goal or cap);
@@ -71,7 +72,7 @@ import { COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
 import { trackRates, fightTrack, fortressModelled, fortressCalFor } from './rates.js';
 import { ROLE_SKILLS, TIER_LEVELS } from '../fortress.js';
 import { toPlayer } from './state.js';
-import { dropRates } from './drops.js';
+import { dropRates, chestKeySet } from './drops.js';
 import { leverCost, LEVER_MIN, LEVER_MAX } from '../points.js';
 
 /** Levers the simulation reads (rates.js: ctx.levers.luck). */
@@ -284,7 +285,8 @@ function neighbours(state, cur) {
   const later = [];
   for (const e of cur.result.timeline || []) {
     const k = e.kind === 'own' && e.detail && e.detail.key;
-    if (k && !k.startsWith(NOT_FARMABLE) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later.includes(k)) later.push(k);
+    // chest loot (Task 7f) comes from the split's chest production, never from one track: no farm detour serves it
+    if (k && !k.startsWith(NOT_FARMABLE) && !state.chestKeys.has(k) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later.includes(k)) later.push(k);
   }
   for (const target of [...state.farmKeys, ...later]) {
     if (targeted.has(target)) continue;
@@ -334,6 +336,7 @@ function init(m, p, ctx = {}, opts = {}) {
   // farm candidates: missing own keys some known track drops at the starting state
   const st = initState(p, m);
   state.ownedAtStart = new Set(Object.keys(st.own).filter(k => st.own[k] >= 0.5));
+  state.chestKeys = chestKeySet(m);
   const rctx = { ad: ctx.ad, levers: { ...(ctx.levers || {}) }, measured: ctx.measured, fortressCal: ctx.fortressCal }; // rates.js writes notes on its ctx
   const tracks = trackRates(st, p, m, rctx);
   const keys = new Set();

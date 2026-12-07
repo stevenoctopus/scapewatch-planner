@@ -177,9 +177,9 @@ test('fortressUnreached: what a run reaches is priced, what it does not is named
   assert.ok(!dropRates(st, p, m, { fortify: 1 }, { fortify: low }).some(x => x.group));
 });
 
-// Task 7d (Ruling Y): a chest comes from a completed Treasure Scroll, not from each Discover action, so the D1 / D2
-// tools (chest loot rolls) are in the unpriced chest section until a treasure-scroll model exists: Discover rolls none.
-test('D tools are listed under the unpriced chest section: not priced, not rolled by Discover', () => {
+// Task 7d (Ruling Y): a chest comes from a completed Treasure Scroll, not from each Discover action. Task 7f prices the
+// D1 / D2 tools as chest loot (scrolls.js): a Discover track alone still rolls none of them (no Bard, no scrolls).
+test('D tools are chest loot: priced, rolled by chests only, never by a Discover action', () => {
   const TL = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99];
   const tools = { d1_b: { unlockType: 'tool', unlockSkill: 'fish', dtool: 1 }, d1_a: { unlockType: 'tool', unlockSkill: 'mine', dtool: 1 }, d1_c: { unlockType: 'tool', unlockSkill: 'cook', dtool: 1 }, d2_a: { unlockType: 'tool', unlockSkill: 'farm', dtool: 2 } };
   const ad = { discover: { type: 'gathering', activities: TL.map((level, tier) => ({ id: 'd' + tier, tier, level, successXP: 10 + tier })) } };
@@ -190,10 +190,15 @@ test('D tools are listed under the unpriced chest section: not priced, not rolle
   const notes = [];
   const d = dropRates(st, p, mD, { 'skill:discover': 1 }, tr, { notes });
   assert.ok(!d.some(x => x.group || x.key.startsWith('tools:d')), JSON.stringify(d.map(x => x.key)));
-  assert.deepEqual(notes, [UNPRICED.chest]);
-  assert.ok(/D1\/D2 tools/.test(UNPRICED.chest) && /Treasure Scroll/.test(UNPRICED.chest), UNPRICED.chest);
-  assert.ok(!pricedLogKeys(mD, st).some(k => k.startsWith('tools:d')), JSON.stringify(pricedLogKeys(mD, st)));
-  assert.ok(unpricedLogSections(mD, st).includes(UNPRICED.chest));
+  assert.deepEqual(notes, []);
+  assert.equal(UNPRICED.chest, undefined);
+  assert.deepEqual(pricedLogKeys(mD, st).filter(k => k.startsWith('tools:d')), ['tools:d1_a', 'tools:d1_b', 'tools:d2_a']);
+  assert.ok(!unpricedLogSections(mD, st).some(n => /chest/i.test(n)));
+  // two T4 chests an hour (3 loot rolls each): D1 hits 6/220 per hour over the missing D1 tools, D2 6/1100
+  const c = dropRates(st, p, mD, {}, tr, { chests: { 4: 2 } });
+  const g1 = c.find(x => x.key === 'group:chest_d1'), g2 = c.find(x => x.key === 'group:chest_d2');
+  assert.deepEqual(g1.keys, ['tools:d1_a', 'tools:d1_b']); assert.ok(rel(g1.perHour, 6 / 220) < 1e-12);
+  assert.deepEqual(g2.keys, ['tools:d2_a']); assert.ok(rel(g2.perHour, 6 / 1100) < 1e-12);
 });
 
 // Fix round 1: the lobby's walking speed and bag are scaled to each state. Steps/s = base × (1 + move bonus) and a

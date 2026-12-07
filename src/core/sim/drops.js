@@ -11,17 +11,12 @@
 //  - Monster rares: 1 / oneInChance per loot roll; a corrupted kill rolls the loot 2 more times (rollsPerKill).
 //  - Dungeon rares: one roll per finished run for every rare in the dungeon at the raid model's chance.
 //  - Plunder: Thief's Gauntlets of the task's tier, 1 in 500 (T0) or 1 in 1,000 × tier per successful action.
-//  - Treasure chests come only from completed Treasure Scrolls (game client: "Jar of Dirt from Discover actions; a
-//    chest when you complete a Treasure Scroll"), not from each Discover action, so the chest section, its D1 / D2
-//    tools included (Ruling Y), stays unpriced (UNPRICED.chest) until a treasure-scroll model exists. Discover rolls
-//    none of it here. The sourced constants, for that model (t = the chest's tier):
-//      chestDToolOneIn(t, 1 | 2) = 300 − 20t | 1500 − 100t per loot roll (a hit gives a random D tool you don't own,
-//        the lantern at half weight);
-//      chestUnlockOneIn(t) = 100 + 50t per loot roll for enchanted_compass_t / coin_purse_t / looters_sack_t /
-//        wayfarer_wrap_t, and on even tiers also extender_ / reducer_<t1..t5, c> at 300 − 20t ("a hit fills the
-//        family from its lowest unowned tier");
-//      loot rolls per chest = scrollSteps(t) = ceil((t + 1) / 2); scrollStepChance(lv) = .02 + (lv − 1) / 98 × .08;
-//      chestCompletionXP(t) = (t + 1) × 250; discovery potions add chestBonusRolls 0 / 1 / 2.
+//  - Treasure Scrolls and chests (scrolls.js, Task 7f): a Bard track rolls the first scroll of each tier (skilling_gather
+//    scroll_t<j>, Λ = scrolls of tier j made) and Barding Notes (certain once Bard has time, like a Banner). Chests are
+//    not a track's: they are the split's production (allocate.js columns, chests of tier t per hour in opts.chests),
+//    from Bard's scrolls and Discover's steps. Each chest opened gives (t + 1) × 250 Discover XP (rolling as any XP)
+//    and its loot (scrolls.chestYield): the first chest of its tier, its tier's four unlocks, the lowest missing
+//    extender / reducer its tier reaches, and hits of the two D-tool groups.
 //  - The Fortress (track src.kind 'fortress', the exact run model's best run, core/fortress.js): per band b, hits per
 //    hour = Σ over the run's cleared waves of rareChance(w, b, cal.rare) × runs per hour, when your share of the
 //    deposits is over 5% (RARE_MIN_SHARE); a hit gives one of the band's items you're missing. Banners (team reaches
@@ -41,6 +36,7 @@
 
 import { FORTRESS, rareChance } from '../fortress.js';
 import { BUCKETS } from '../endState.js';
+import { chestLog, chestKeys, chestYield, chestCompletionXP } from './scrolls.js';
 
 /** Hard XP cap per skill (docs/mechanics.md). */
 export const XP_CAP = 500e6;
@@ -50,7 +46,6 @@ export const XP_CAP = 500e6;
  * dropRates' notes, simulate's `blocking` and its `excluded`.
  */
 export const UNPRICED = Object.freeze({
-  chest: 'chest drops and chest D1/D2 tools: model Treasure Scroll completions (a chest comes from a completed Treasure Scroll, not from each Discover action)',
   fortress: 'fortress log: open the Fortress lobby once (the run model needs your walking speed and bag)',
   chaos: 'chaos dungeon drops: record the odds from a Chaos run',
   almanacs: 'almanacs: add what triggers an almanac roll to the game rules',
@@ -59,6 +54,8 @@ export const UNPRICED = Object.freeze({
   firsts: 'first gather/process/create entries: model one action of every activity',
 });
 const UNPRICED_SET = new Set(Object.values(UNPRICED));
+/** Informational: what the chest model leaves out (scrolls.js). */
+export const SCROLL_NODE_NOTE = 'unmodelled: Treasure Scroll steps completed by passing their nodes while travelling (the server picks the nodes; chests would only come sooner)';
 /** Fortress log entries no run reaches yet are unpriced too, one note per requirement (fortressUnreached). */
 export const FORTRESS_NOTE = 'fortress: ';
 export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsWith(FORTRESS_NOTE);
@@ -72,7 +69,7 @@ export const isUnpriced = note => UNPRICED_SET.has(note) || String(note).startsW
 export function unpricedLogSections(m, st, fortressPriced = false) {
   const out = [];
   if (!(st.logTotal > 0 && st.logCount >= st.logTotal)) {
-    for (const k of ['chest', 'fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
+    for (const k of ['fortress', 'chaos', 'almanacs', 'relics', 'quests', 'firsts']) if (k !== 'fortress' || !fortressPriced) out.push(UNPRICED[k]);
   }
   return out;
 }
@@ -89,7 +86,8 @@ export function unpricedLogSections(m, st, fortressPriced = false) {
  *    Chaos drops are an unpriced section, UNPRICED.chaos);
  *  - Thief's Gauntlets, 'log:plunder_gauntlets:thiefs_gauntlets_t<tier>' for every tier the game data has;
  *  - with fortressPriced, the Fortress entries (band rares, Banners, Ledgers; fortressLog), by their first own key.
- * D1 / D2 tools are chest loot: in the unpriced chest section (UNPRICED.chest, Ruling Y), not here.
+ *  - the chest log (scrolls.chestLog, Task 7f): each tier's unlocks, the extender and reducer families, the D1 / D2
+ *    tools, the first chest of each tier and the first Treasure Scroll of each tier, and Barding Notes;
  * Whether some track drops an entry is not checked here: that depends on the state (levels, gear), and simulate
  * reports an entry no known track drops by the end.
  */
@@ -107,6 +105,8 @@ export function pricedLogKeys(m, st, fortressPriced = false) {
     if (r.id === 'chaos' || r.id === 'gauntlet' || !(r.waves && r.waves.length)) continue;
     for (const d of (r.dropTable && r.dropTable.rare) || []) keys.add('log:raid_' + r.id + ':' + d.itemId);
   }
+  const L = chestLogOf(m);
+  for (const e of [...L.unlocks.flat(), ...L.families.extender, ...L.families.reducer, ...L.d[1], ...L.d[2], ...L.chests, ...L.scrolls, L.notes]) if (e && !ownedEntry(st, e)) keys.add(e.keys[0]);
   if (fortressPriced) {
     const f = fortressLog(m);
     for (const e of [...f.bands.flat(), ...f.banners, ...f.ledgers]) if (!ownedEntry(st, e)) keys.add(e.keys[0]);
@@ -171,6 +171,10 @@ export function poissonMedian(j) {
 
 /** The own key of a log item: '<bucket>:<id>' for an unlock (endState.BUCKETS), else 'log:<source>:<id>'. */
 const keyOf = (m, id, source) => { const it = m.items && m.items[id], b = it && BUCKETS[it.unlockType]; return b ? b + ':' + id : 'log:' + source + ':' + id; };
+/** The chest and scroll log entries (scrolls.chestLog) with this module's own keys. */
+export const chestLogOf = m => chestLog(m, keyOf);
+/** The own keys of the chest log entries: the split's chest production gives them, no single track drops them. */
+export const chestKeySet = m => chestKeys(m, keyOf);
 /**
  * The Fortress log from the game data: { bands: [[{ id, keys }] by id] per band, banners: [{ id, keys, wave }],
  * ledgers: [{ id, keys, points }] }. keys[0] is the entry's own key; an entry recorded in the collection
@@ -233,7 +237,8 @@ export function fortressUnreached(m, st, t) {
  * Expected drops per hour of everything not yet owned (own < 0.5) under the time split `shares`. `log` marks a
  * collection-log entry. Only skills in st.skills and under the 500M cap count, as in simulate. opts.notes: an array
  * that collects what the model can't price (deduplicated). opts.almsPerGold: Alms XP per gold earned when the gold is
- * donated (0 or absent: kept, no Alms XP).
+ * donated (0 or absent: kept, no Alms XP). opts.chests: { [tier]: treasure chests opened per hour } (the split's
+ * production, allocate.js), whose Discover XP and loot count too.
  */
 export function dropRates(st, p, m, shares, tracks, opts = {}) {
   const notes = opts.notes || [];
@@ -263,6 +268,10 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     if (apg && t.gold > 0 && live('alms')) { const v = s * t.gold * apg; xp.alms = (xp.alms || 0) + v; total += v; }
   }
 
+  // chests opened (opts.chests: chests of tier t per hour, the split's production): Discover XP, rolling as any XP
+  const chests = opts.chests || null;
+  if (chests && live('discover')) for (const t in chests) { const v = chests[t] * chestCompletionXP(+t); if (v > 0) { xp.discover = (xp.discover || 0) + v; total += v; } }
+
   const keys = xpChanceKeys(m, Object.keys(st.skills));
   for (const s in keys.bySkill) if (xp[s] > 0) for (const e of keys.bySkill[s]) add(e.key, xp[s] / e.div);
   if (total > 0) for (const e of keys.any) add(e.key, total / e.div);
@@ -286,9 +295,11 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
     } else if (src.kind === 'skill' && src.skill === 'plunder') {
       const gid = 'thiefs_gauntlets_t' + src.tier;
       if (m.items && m.items[gid]) add('log:plunder_gauntlets:' + gid, s * src.successPerHour / (src.tier === 0 ? 500 : 1000 * src.tier));
-    } else if (src.kind === 'skill' && src.skill === 'discover') {
-      // chests (and their D tools) come from completed Treasure Scrolls: unpriced (see the header)
-      note(UNPRICED.chest);
+    } else if (src.kind === 'skill' && src.skill === 'bard') {
+      // the first Treasure Scroll of each tier, and Barding Notes (certain once Bard has time)
+      const L = chestLogOf(m);
+      (src.scrollsPerHour || []).forEach((v, j) => { const e = L.scrolls[j]; if (e && !ownedEntry(st, e)) add(e.keys[0], s * v); });
+      if (L.notes && !ownedEntry(st, L.notes)) instant.add(L.notes.keys[0]);
     } else if (src.kind === 'fortress') {
       const f = fortressLog(m), runs = s * src.runsPerHour;
       f.bands.forEach((band, b) => {
@@ -298,6 +309,20 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       for (const e of f.banners) if (src.waves >= e.wave && !ownedEntry(st, e)) instant.add(e.keys[0]);
       for (const e of f.ledgers) if (src.deposits >= e.points && !ownedEntry(st, e)) instant.add(e.keys[0]);
     }
+  }
+  // the chests' loot (scrolls.chestYield): Λ per chest × chests per hour
+  if (chests) {
+    const L = chestLogOf(m), own = e => ownedEntry(st, e);
+    let any = false;
+    for (const t in chests) {
+      const c = chests[t];
+      if (!(c > 0)) continue;
+      any = true;
+      const y = chestYield(L, +t, own);
+      for (const e of y.singles) add(e.key, c * e.perUnit);
+      for (const g of y.groups) addGroup(g.key.slice('group:'.length), g.keys, c * g.perUnit);
+    }
+    if (any) note(SCROLL_NODE_NOTE);
   }
   const out = [];
   for (const [key, perHour] of acc) out.push({ key, perHour, log: true });
