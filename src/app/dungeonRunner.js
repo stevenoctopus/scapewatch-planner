@@ -8,20 +8,24 @@
 //   raid_get_state {} · raid_create_lobby { difficulty } · raid_set_open { visibility: 'closed', open: false } ·
 //   raid_add_clone {} · raid_set_loadout { loadoutStyle } · raid_set_clone_loadout { slotId, loadoutStyle } ·
 //   raid_start {} · raid_leave {}; equip_item / unequip_item { loadoutStyle, slot, itemId? } ·
-//   set_food_eligibility { itemId, enabled } · set_combat_potion_use { combat }.
-// The loadout messages are read from the client's code (the lobby's loadout pickers); the rest were sent in the
-// recorded run of 8 Dec 2026.
+//   set_food_eligibility { itemId, enabled } · set_combat_potion_use { raid } (the potions panel's raid switch; the
+//   solo one is { combat }).
 //
-// Seen in that one run (one account, a wipe; an observation, not a rule): the lobby opens with you alone, open to
-// all; raid_start is answered by a raid_state with status 'in-raid' 0.3 s later, with no countdown; the wipe came as
-// combat_ended { reason: 'wipe', raid: true }, a state_update with the Delve XP, raid_instance_ended { reason:
-// 'wipe' } and then a raid_state back in 'lobby' with all five members, all in the same instant. The potions in effect lost one attack per swing of the host during the run, so a
-// run uses them unless the switch stops that.
-// Not seen yet, and handled either way: whether the next raid_start from the same lobby is accepted (the plan's
-// runs are back to back: dungeon.js RUN_OVERHEAD; when it is not, every run gets a lobby of its own: `refused`); whether a run that finishes ends the same way; whether combat
-// potions off keeps the potions in effect out of a run; whether a clone wears your loadout of the style it is set
-// to. stats() keeps what the runs paid next to what the plan expects, so the first session answers the first of
-// these and checks the plan's Delve XP per hour.
+// Seen on the owner's account (the recorded run and the two-run check of 8 Dec 2026; observations, not rules):
+//  - the lobby opens with you alone, open to all; raid_start is answered by a raid_state with status 'in-raid' at
+//    once, with no countdown;
+//  - a wipe comes as combat_ended { reason: 'wipe', raid: true }, a state_update with the Delve XP,
+//    raid_instance_ended { reason: 'wipe' } and then a raid_state back in 'lobby' with all five members, all in the
+//    same instant (most messages come inside 'batch' packets, which the connection unpacks);
+//  - a second raid_start from the same lobby starts the next run;
+//  - a clone set to a loadout wears your gear of that loadout (same weapon, same attack interval), and the lobby
+//    takes a loadout change between two runs;
+//  - with the raid potion switch off a melee potion in effect lost no attack in a melee run (1,413 before and
+//    after); with it on, the potion in effect lost one attack per swing of the host;
+//  - with no ammunition worn the swings report ammoQty 0 and the run goes on.
+// Not seen yet, and handled either way: a run that finishes (raid_run_complete), and a refusal of the next start
+// (every run then gets a lobby of its own: `refused`). stats() keeps what the runs paid next to what the plan
+// expects.
 //
 // Raids stop the task queue, so overnight mode pauses while the runner is on (app/autoMode.js).
 
@@ -199,10 +203,11 @@ export function createDungeonRunner({ win, conn, cfg, sim, getModel, status = ()
       (p.disabledFoods || (p.disabledFoods = {}))[f.itemId] = true;
       u.foods.push(f.itemId);
     }
-    if (!(p.combatPotionUse && p.combatPotionUse.combat === false)) {
+    // (the raid's own switch: the client's combatPotionUse is { combat, raid }, each sent alone)
+    if (!(p.combatPotionUse && p.combatPotionUse.raid === false)) {
       await paced();
-      send('set_combat_potion_use', { combat: false });
-      p.combatPotionUse = { ...(p.combatPotionUse || {}), combat: false };
+      send('set_combat_potion_use', { raid: false });
+      p.combatPotionUse = { ...(p.combatPotionUse || {}), raid: false };
       u.potions = true;
     }
     for (const c of ses.lo.changes) { await paced(); wear(ses.lo.lid, c.slot, c.to); u.gear.push({ slot: c.slot, to: c.from }); }
@@ -216,7 +221,7 @@ export function createDungeonRunner({ win, conn, cfg, sim, getModel, status = ()
     const p = S.player, u = ses.undo;
     for (const c of u.gear) { await paced(); wear(ses.lo.lid, c.slot, c.to); }
     for (const id of u.foods) { await paced(); send('set_food_eligibility', { itemId: id, enabled: true }); if (p.disabledFoods) delete p.disabledFoods[id]; }
-    if (u.potions) { await paced(); send('set_combat_potion_use', { combat: true }); p.combatPotionUse = { ...(p.combatPotionUse || {}), combat: true }; }
+    if (u.potions) { await paced(); send('set_combat_potion_use', { raid: true }); p.combatPotionUse = { ...(p.combatPotionUse || {}), raid: true }; }
     ses.undo = { foods: [], potions: false, gear: [] };
   }
 

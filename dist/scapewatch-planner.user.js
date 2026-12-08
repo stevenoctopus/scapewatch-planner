@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.24
+// @version      0.51.25
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.24" : "dev";
+  var VERSION = true ? "0.51.25" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -13287,10 +13287,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         (p.disabledFoods || (p.disabledFoods = {}))[f.itemId] = true;
         u.foods.push(f.itemId);
       }
-      if (!(p.combatPotionUse && p.combatPotionUse.combat === false)) {
+      if (!(p.combatPotionUse && p.combatPotionUse.raid === false)) {
         await paced();
-        send("set_combat_potion_use", { combat: false });
-        p.combatPotionUse = { ...p.combatPotionUse || {}, combat: false };
+        send("set_combat_potion_use", { raid: false });
+        p.combatPotionUse = { ...p.combatPotionUse || {}, raid: false };
         u.potions = true;
       }
       for (const c of ses.lo.changes) {
@@ -13318,8 +13318,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (u.potions) {
         await paced();
-        send("set_combat_potion_use", { combat: true });
-        p.combatPotionUse = { ...p.combatPotionUse || {}, combat: true };
+        send("set_combat_potion_use", { raid: true });
+        p.combatPotionUse = { ...p.combatPotionUse || {}, raid: true };
       }
       ses.undo = { foods: [], potions: false, gear: [] };
     }
@@ -20631,7 +20631,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.24" : "dev";
+  var VERSION = true ? "0.51.25" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

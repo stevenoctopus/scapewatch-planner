@@ -15,7 +15,7 @@ function game(over = {}) {
     skills: { delve: { xp: 100, level: 1 } },
     bank: [{ itemId: 'perch', qty: 30 }, { itemId: 'trout', qty: 5 }, { itemId: 'cloth_hat', qty: 1 }, { itemId: 'air_missile', qty: 900 }],
     disabledFoods: { trout: true },
-    combatPotionUse: { combat: true },
+    combatPotionUse: { combat: false, raid: true },
     equipmentLoadouts: { magic_1: { mainhand: 'oak_wand', ammo: 'air_missile', head: null, body: 'robe' }, magic_2: { mainhand: 'ash_wand', head: 'cloth_hat' }, melee_1: { mainhand: 'iron_sword' } },
     ...over,
   };
@@ -93,12 +93,12 @@ test('a session: foods and potions off, the set on, a closed lobby of five on th
   const pre = g.sent.slice(0, g.types().indexOf('raid_get_state'));
   assert.deepEqual(pre, [
     ['set_food_eligibility', { itemId: 'perch', enabled: false }],
-    ['set_combat_potion_use', { combat: false }],
+    ['set_combat_potion_use', { raid: false }],
     ['equip_item', { loadoutStyle: 'magic_1', slot: 'head', itemId: 'cloth_hat' }],
     ['unequip_item', { loadoutStyle: 'magic_1', slot: 'body' }],
   ]);
   assert.deepEqual(g.player.disabledFoods, { trout: true, perch: true });
-  assert.equal(g.player.combatPotionUse.combat, false);
+  assert.deepEqual(g.player.combatPotionUse, { combat: false, raid: false }); // (the solo switch is left alone)
   assert.equal(g.player.equipmentLoadouts.magic_1.head, 'cloth_hat');
   // the lobby: created for the dungeon, closed, four clones, all five on the loadout, started
   const lob = g.sent.slice(g.types().indexOf('raid_create_lobby'));
@@ -129,10 +129,10 @@ test('a session: foods and potions off, the set on, a closed lobby of five on th
     ['unequip_item', { loadoutStyle: 'magic_1', slot: 'head' }],
     ['equip_item', { loadoutStyle: 'magic_1', slot: 'body', itemId: 'robe' }],
     ['set_food_eligibility', { itemId: 'perch', enabled: true }],
-    ['set_combat_potion_use', { combat: true }],
+    ['set_combat_potion_use', { raid: true }],
   ]);
   assert.deepEqual(g.player.disabledFoods, { trout: true });
-  assert.equal(g.player.combatPotionUse.combat, true);
+  assert.equal(g.player.combatPotionUse.raid, true);
   assert.deepEqual(g.player.equipmentLoadouts.magic_1, { mainhand: 'oak_wand', ammo: 'air_missile', head: null, body: 'robe' });
   // what was seen: two runs, both wipes, their Delve XP and the plan's rate next to the measured one
   const s = r.stats();
@@ -169,7 +169,7 @@ test('stop: when this run ends, or now; a set that is not owned does not start',
   await sleep(40);
   assert.equal(b.r.isActive(), false);
   assert.equal(g2.lobby(), null);
-  assert.equal(g2.player.combatPotionUse.combat, true);
+  assert.equal(g2.player.combatPotionUse.raid, true);
   // blocked: nothing is sent
   const g3 = game();
   const c = runner(g3, [entry({ set: { ...SET, neck: 'amulet' } })]);
@@ -251,7 +251,7 @@ test('the game starts no run at all any more: the session ends and everything is
   g.wipe(10);
   await sleep(700);
   assert.equal(r.isActive(), false);
-  assert.equal(g.player.combatPotionUse.combat, true);
+  assert.equal(g.player.combatPotionUse.raid, true);
   assert.deepEqual(g.player.disabledFoods, { trout: true });
   assert.match(r.log()[0], /could not set the party up again: The game did not start the run/);
 });
