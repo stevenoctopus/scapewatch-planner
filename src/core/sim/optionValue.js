@@ -98,6 +98,7 @@ import { toPlayer } from './state.js';
 import { dropChance } from './boosts.js';
 import { activityNodes, bagKind, taskWalkPx, walkVigorXp } from './walking.js';
 import { QUEUE } from './taskQueue.js';
+import { stageOf, stagePrices } from './stages.js';
 
 /** The task queue's structural rows (taskQueue.queueAux): not part of an offered option's worth (see the header). */
 // (with lever planning, taskQueue.allocateLevered: 'q:t:<type>' and each setting's 'q:k<n>:rows' and 'q:k<n>:cut<c>')
@@ -234,7 +235,7 @@ export function snapshotOf(fs, walk = null) {
     const t = real.tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
     if (sh > 0 && src && src.kind === 'fight' && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
   }
-  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
 }
 
 /**
@@ -271,7 +272,11 @@ export function oneSidedTerms(fs) {
 /** The plan's prices at the account's state now, and every task's priced figures (see the header). */
 export function nowPrices(m, p, ctx = {}, opts = {}) {
   let walk = null;
-  const res = simulate(m, p, {}, ctx, {
+  // opts.staged (stages.js): the programme is today's stage (every skill to its next tier, nothing later) when the
+  // account has one and the goals are the default ones
+  const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
+  const c = stage ? { ...ctx, goals: stage.goals, log: false } : ctx;
+  const res = simulate(m, p, {}, c, {
     expected: false, ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}), ...(opts.planLevers ? { planLevers: true } : {}),
     firstSplit: {
       tracks: (st, p2, m2, rctx) => {
@@ -285,12 +290,27 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
   // the Task Weights levers the split plays (opts.planLevers; levers.js): { current, settings: [{ setting, share }], budget }
   if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
   if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += ' (' + res.blocking[0] + ')';
+  if (stage && !snap.error) {
+    // the stage's skills no track trains today (dropped from the programme): their tier is not reached in it
+    const left = Object.keys(stage.goals).filter(s => snap.infeasible.includes(s));
+    snap.stage = { levels: stage.levels, hours: snap.finish, left, next: null };
+    // XP beyond the stage's needs is XP the next stage does not have to make: its price there (stages.js)
+    const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left);
+    if (nx) {
+      const priced = [];
+      for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) { snap.prices.xp[s] = nx.prices[s]; priced.push(s); }
+      snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+    }
+  }
   return snap;
 }
 
-/** The solve of today's state for an account, at its points as they are: { finish, rolls } (boosts.js); null with none. */
-export function nowBoosted(m, p, ctx = {}) {
-  const s = nowPrices(m, p, ctx);
+/**
+ * The solve of today's state for an account, at its points as they are: { finish, rolls } (boosts.js); null with none.
+ * opts.staged as nowPrices (the same stage's programme, without the next stage's prices: only the finish is read).
+ */
+export function nowBoosted(m, p, ctx = {}, opts = {}) {
+  const s = nowPrices(m, p, ctx, { ...(opts.staged ? { staged: true, stageNext: false } : {}) });
   return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
 }
 

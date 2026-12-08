@@ -123,7 +123,7 @@ test('the Plan tab lists the boosts with what a drop now saves, and says so whil
   assert.equal(boostsHtml(null), '');
   assert.match(boostsHtml({ busy: true, list: [] }), /Working out/);
   assert.match(boostsHtml({ at: new Date(), list: [], valued: 0 }), /No monster you can fight now drops a boost/);
-  assert.match(boostsHtml({ at: new Date(), list: [], valued: 3 }), /would shorten the finish/);
+  assert.match(boostsHtml({ at: new Date(), list: [], valued: 3 }), /would shorten the solve/);
   assert.match(boostsHtml({ error: 'x', list: [] }), /Could not be worked out: x/);
   const h = boostsHtml({ at: new Date(), valued: 1, list: [{ name: '[T1] Lantern', itemId: 'lantern', taskId: 'rage_slime', oneIn: 500, worth: 491944, lossPerHour: 0.0935, hoursUntil: 78.3, dropWorth: 7.32 }, { name: 'Rod', itemId: 'rod', taskId: 'zombie', oneIn: 100, worth: 5332, lossPerHour: 0.001, hoursUntil: null, dropWorth: 0.0066 }] });
   assert.match(h, /<td>\[T1\] Lantern<\/td><td>rage slime<\/td><td class="r">1 in 500<\/td><td class="r">492k h<\/td><td class="r">2\.2 h<\/td><td class="r">78\.3 h<\/td><td class="r chg">7\.3 h<\/td>/);

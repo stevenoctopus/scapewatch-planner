@@ -45,6 +45,7 @@ export const BOOST_NOTES = Object.freeze({
   scope: 'unmodelled: only a monster\'s unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)',
   levers: 'unmodelled: the solve\'s weight points do not chase a boost yet; the boost is in the worth of each task offered and of each reroll',
   points: 'a boost\'s worth is solved at the account\'s points as they are, not at the points the solve would set',
+  stage: 'with a staged solve (stages.js) a boost\'s worth is what it saves of today\'s stage only: what it saves in later stages is not counted, so the worth is a lower bound',
   loss: 'a missing boost\'s loss per hour is its worth over the finish: exact for the solve\'s own mix when the same requirements bind with and without it, an upper bound otherwise; every option is charged that rate per hour, whatever it makes',
 });
 

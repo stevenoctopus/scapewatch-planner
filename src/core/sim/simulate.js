@@ -2154,11 +2154,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // a stock too small for what only it can feed (allocate.js stockShort; every real-input tier has its Scrap twin,
       // so this is not expected here)
       const why = (r, name) => (r.stockShort ? [name + ': the stock of ' + r.stockShort.join(', ') + ' is too small and nothing makes more'] : explain(name));
-      if (a.infeasible) {
+      // (the ray names the requirements it prices, not every one that cannot be met: each round drops those it names
+      // and solves again, until the rest can be met or a round drops nothing)
+      for (let round = 0; a.infeasible && round < 64; round++) {
+        let dropped = 0;
         for (const name of a.infeasible) {
           infeasible.set(name, why(a, name));
-          if (name === 'luck') need.luck = 0; else if (name === 'gold') need.gold = 0; else delete need.xp[name];
+          // (a log row only unfed tracks give, allocate.js liveTracks: left unserved, as an entry no candidate drops is)
+          if (name === 'luck') { if (need.luck > 0) dropped++; need.luck = 0; }
+          else if (name === 'gold') { if (need.gold > 0) dropped++; need.gold = 0; }
+          else if (need.log && name in need.log) { delete need.log[name]; if (lr && lr.need) delete lr.need[name]; dropped++; }
+          else if (name in need.xp) { delete need.xp[name]; dropped++; }
         }
+        if (!dropped) break;
         a = solve();
       }
       if (a.error) { block('error: ' + a.error); return false; }
@@ -2782,6 +2790,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const out = {
       t: st.t, before: timeline.map(e => ({ kind: e.kind, ...(e.detail && e.detail.key ? { key: e.detail.key } : {}) })),
       finish: lpRes.finish, prices: lpRes.prices, shares: lpRes.shares,
+      // the requirements nothing could meet (dropped from the programme: plan)
+      infeasible: [...infeasible.keys()],
       lp: real && { tracks: real.tracks, need: real.need, logRates: real.logRates, aux: real.aux, production: real.raw.production || {} },
       // the stock the split was given (the gold held too, whatever it donates once it has planned)
       probes: null, stock: { ...st.stock, ...(real && real.aux && real.aux.stock) }, rerollCredits: st.rerollCredits, almsPerGold: donating ? 1 + almsBonus : 0, queue: null,

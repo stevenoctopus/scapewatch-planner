@@ -312,7 +312,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       const t0 = now(), at = new Date();
       const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
       let snap = null;
-      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true }); }
+      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true, staged: true }); }
       catch (e) { snap = { error: String((e && e.message) || e) }; }
       // a failure leaves no prices: the last ones were another state's, so the planner goes back to the old estimate
       // and nowError says why
@@ -361,7 +361,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     const t0 = now();
     try {
       const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs, rolls: snap.rolls || {} } };
-      const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, q => nowBoosted(m, q, ctx));
+      const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, q => nowBoosted(m, q, ctx, { staged: true }));
       if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, ms: now() - t0 }; boostError = null; }
       else boostError = (r && r.error) || 'the worker gave no boost values';
       attachBoosts();

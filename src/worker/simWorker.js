@@ -63,7 +63,7 @@ async function now(d) {
   try {
     const m = await getModel();
     syncModel(m, d.ctx, d.modelState);
-    post({ t: 'now', nid: d.nid, val: nowPrices(m, d.p, d.ctx, { planLevers: true }) });
+    post({ t: 'now', nid: d.nid, val: nowPrices(m, d.p, d.ctx, { planLevers: true, staged: true }) });
   } catch (e) { post({ t: 'now', nid: d.nid, error: msgOf(e) }); }
 }
 
@@ -77,7 +77,7 @@ async function boosts(d) {
   try {
     const m = await getModel();
     const pause = () => new Promise((res, rej) => setTimeout(() => (my === boostGen ? res() : rej(new Error('superseded'))), 0));
-    const finish = q => { syncModel(m, d.ctx, d.modelState); return nowBoosted(m, q, d.ctx); };
+    const finish = q => { syncModel(m, d.ctx, d.modelState); return nowBoosted(m, q, d.ctx, { staged: true }); };
     const val = await boostWorths(m, d.p, d.snap, finish, { pause });
     if (my === boostGen) post({ t: 'boosts', bid: d.bid, val });
   } catch (e) { post({ t: 'boosts', bid: d.bid, error: msgOf(e) }); }

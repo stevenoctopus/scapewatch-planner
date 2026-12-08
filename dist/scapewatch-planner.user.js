@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.12
+// @version      0.51.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.12" : "dev";
+  var VERSION = true ? "0.51.0" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -10050,7 +10050,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/app/solvePoints.js
-  var SOLVE_POINTS_AUTO = false;
+  var SOLVE_POINTS_AUTO = true;
   function mainSetting(lv) {
     if (!lv || !lv.settings || !lv.settings.length) return null;
     return lv.settings.slice().sort((a, b) => b.share - a.share)[0];
@@ -15958,13 +15958,26 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         let a = solve();
         lpEval = { cand, lr, aux, spec, mat, log: need.log, split };
         const why = (r, name) => r.stockShort ? [name + ": the stock of " + r.stockShort.join(", ") + " is too small and nothing makes more"] : explain(name);
-        if (a.infeasible) {
+        for (let round = 0; a.infeasible && round < 64; round++) {
+          let dropped = 0;
           for (const name of a.infeasible) {
             infeasible.set(name, why(a, name));
-            if (name === "luck") need.luck = 0;
-            else if (name === "gold") need.gold = 0;
-            else delete need.xp[name];
+            if (name === "luck") {
+              if (need.luck > 0) dropped++;
+              need.luck = 0;
+            } else if (name === "gold") {
+              if (need.gold > 0) dropped++;
+              need.gold = 0;
+            } else if (need.log && name in need.log) {
+              delete need.log[name];
+              if (lr && lr.need) delete lr.need[name];
+              dropped++;
+            } else if (name in need.xp) {
+              delete need.xp[name];
+              dropped++;
+            }
           }
+          if (!dropped) break;
           a = solve();
         }
         if (a.error) {
@@ -16688,6 +16701,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         finish: lpRes.finish,
         prices: lpRes.prices,
         shares: lpRes.shares,
+        // the requirements nothing could meet (dropped from the programme: plan)
+        infeasible: [...infeasible.keys()],
         lp: real && { tracks: real.tracks, need: real.need, logRates: real.logRates, aux: real.aux, production: real.raw.production || {} },
         // the stock the split was given (the gold held too, whatever it donates once it has planned)
         probes: null,
@@ -17552,6 +17567,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
     levers: "unmodelled: the solve's weight points do not chase a boost yet; the boost is in the worth of each task offered and of each reroll",
     points: "a boost's worth is solved at the account's points as they are, not at the points the solve would set",
+    stage: "with a staged solve (stages.js) a boost's worth is what it saves of today's stage only: what it saves in later stages is not counted, so the worth is a lower bound",
     loss: "a missing boost's loss per hour is its worth over the finish: exact for the solve's own mix when the same requirements bind with and without it, an upper bound otherwise; every option is charged that rate per hour, whatever it makes"
   });
   var hasUnlock = (p, bucket, id) => !!(p && p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
@@ -17620,6 +17636,47 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (each) each(e, i, cands.length);
     }
     return { base, list };
+  }
+
+  // src/core/sim/stages.js
+  var STAGE_LATER = Object.freeze(["luck", "alms"]);
+  var STAGE_NOTES = Object.freeze({
+    later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (their late-game cost is not priced yet)",
+    bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it"
+  });
+  var TIERS3 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
+  var nextTier = (level) => {
+    for (const t of TIERS3) if (t > level) return t;
+    return null;
+  };
+  function stageOf(m, p) {
+    const X = m && m.xpTable && m.xpTable.xpForLevel;
+    if (!X || !p || !p.skills) return null;
+    const goals = {}, levels = {};
+    for (const s of Object.keys(p.skills).sort()) {
+      if (STAGE_LATER.includes(s)) continue;
+      const v = p.skills[s] || {}, t = nextTier(v.level || 1);
+      if (t == null || !(X[t] > (v.xp || 0))) continue;
+      goals[s] = X[t];
+      levels[s] = t;
+    }
+    return Object.keys(goals).length ? { goals, levels } : null;
+  }
+  function stageEnd(p, stage, left = []) {
+    const skills = { ...p.skills };
+    for (const s in stage.goals) if (!left.includes(s)) skills[s] = { ...skills[s], xp: stage.goals[s], level: stage.levels[s] };
+    return { ...p, skills };
+  }
+  function stagePrices(m, p, ctx, stage, left = []) {
+    const q = stageEnd(p, stage, left), next = stageOf(m, q);
+    if (!next) return null;
+    const goals = {};
+    for (const s in next.goals) if (!left.includes(s)) goals[s] = next.goals[s];
+    if (!Object.keys(goals).length) return null;
+    const res = simulate(m, q, {}, { ...ctx, goals, log: false }, { expected: false, firstSplit: {} });
+    const fs = res.firstSplit;
+    if (!fs || !(fs.finish > 0)) return null;
+    return { hours: fs.finish, prices: { ...fs.prices && fs.prices.xp || {} }, levels: next.levels };
   }
 
   // src/core/sim/optionValue.js
@@ -17745,7 +17802,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const t = real.tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
       if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
     }
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -17787,7 +17844,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function nowPrices(m, p, ctx = {}, opts = {}) {
     let walk = null;
-    const res = simulate(m, p, {}, ctx, {
+    const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
+    const c = stage ? { ...ctx, goals: stage.goals, log: false } : ctx;
+    const res = simulate(m, p, {}, c, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
       ...opts.planLevers ? { planLevers: true } : {},
@@ -17802,10 +17861,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const snap = snapshotOf(res.firstSplit, walk);
     if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
+    if (stage && !snap.error) {
+      const left = Object.keys(stage.goals).filter((s) => snap.infeasible.includes(s));
+      snap.stage = { levels: stage.levels, hours: snap.finish, left, next: null };
+      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left);
+      if (nx) {
+        const priced = [];
+        for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) {
+          snap.prices.xp[s] = nx.prices[s];
+          priced.push(s);
+        }
+        snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+      }
+    }
     return snap;
   }
-  function nowBoosted(m, p, ctx = {}) {
-    const s = nowPrices(m, p, ctx);
+  function nowBoosted(m, p, ctx = {}, opts = {}) {
+    const s = nowPrices(m, p, ctx, { ...opts.staged ? { staged: true, stageNext: false } : {} });
     return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
   }
   var LABEL = { xp: "XP ", log: "Log ", pool: "Pool ", row: "Row ", boost: "Boost " };
@@ -18246,7 +18318,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
         let snap = null;
         try {
-          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true });
+          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true, staged: true });
         } catch (e) {
           snap = { error: String(e && e.message || e) };
         }
@@ -18316,7 +18388,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const t0 = now();
       try {
         const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs, rolls: snap.rolls || {} } };
-        const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, (q) => nowBoosted(m, q, ctx));
+        const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, (q) => nowBoosted(m, q, ctx, { staged: true }));
         if (r && !r.error) {
           boostState = { sig, at: /* @__PURE__ */ new Date(), base: r.base, list: r.list, ms: now() - t0 };
           boostError = null;
@@ -18798,24 +18870,33 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     let h = \`<div class="sec">Weight points by today's solve <span class="help">(new)</span></div>\`;
-    const sw = paused ? \`<div class="help"><b>Automatic mode does not set these for now.</b> The solve prices everything at today's rates, and on an early account that makes Luck XP look far more valuable than it is, so these points lean toward Luck XP today. This is being fixed. The button still applies them if you want them.</div>\` : '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? "checked" : "") + ">Keep these applied in automatic mode" + (auto && autoOn ? " (on now)" : "") + \`</label><div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table's Apply.</div>\`;
+    const sw = paused ? '<div class="help"><b>Automatic mode does not set these for now.</b> The solve behind them is being reworked, so they are not applied on their own. The button still applies them if you want them.</div>' : '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? "checked" : "") + ">Keep these applied in automatic mode" + (auto && autoOn ? " (on now)" : "") + \`</label><div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table's Apply.</div>\`;
     if (!rows.length) return h + \`<div class="help">Your weight points already match what the solve of today's state would set.</div>\` + sw;
     h += '<table class="lv"><tr><th>Point</th><th>Kind</th><th class="r">Now</th><th class="r">Solve</th></tr>' + rows.map((r) => \`<tr><td>\${esc(r[0])}</td><td>\${esc(r[1])}</td><td class="r">\${r[2]}</td><td class="r chg">\${r[3]}</td></tr>\`).join("") + "</table>";
     h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Levers you locked in the Points table stay as they are.' + (lv.settings.length > 1 ? " The solve mixes " + lv.settings.length + " settings; this is the one it plays on " + Math.round(main.share * 100) + "% of the rows." : "") + (lv.settings.length === 1 && lv.finishNow > 0 && lv.finishSolve > 0 && lv.finishSolve < lv.finishNow ? " In the solve these points finish " + (100 * (1 - lv.finishSolve / lv.finishNow)).toFixed(2) + "% sooner than your points now." : "") + "</div>";
     h += '<div class="btns"><button class="go sl-apply" ' + (stale || busy ? "disabled" : "") + ">" + (busy ? "Setting weight points\\u2026" : stale ? "Your points changed; solving again\\u2026" : "Apply " + rows.length + " weight point" + (rows.length === 1 ? "" : "s")) + "</button></div>";
     return h + sw;
   }
+  function stageHtml(st) {
+    if (!st || !(st.hours > 0)) return "";
+    const hrs = (v) => (v >= 100 ? fmt(Math.round(v)) : v.toFixed(1)) + " hours";
+    const name = (id) => String(id).replace(/_/g, " ");
+    let h = \`<div class="sec">Today's stage</div><div class="help">The solve plans every skill to its next tier: about \` + hrs(st.hours) + " at today's rates. Each tier makes a skill faster, so after that it solves again at the new rates" + (st.next && st.next.hours > 0 ? " (the stage after is about " + hrs(st.next.hours) + ")" : "") + ".</div>";
+    h += \`<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today's values, so the solve no longer chases Luck XP at today's rate. Their late-game cost is not priced yet.</div>\`;
+    if (st.left && st.left.length) h += '<div class="help">Nothing trains ' + esc(st.left.map(name).join(", ")) + " today, so " + (st.left.length === 1 ? "it stays" : "they stay") + " out of this stage.</div>";
+    return h;
+  }
   function boostsHtml(b) {
     if (!b) return "";
     let h = '<div class="sec">Missing boosts</div>';
     if (b.error) return h + '<div class="help">Could not be worked out: ' + esc(b.error) + "</div>";
     if (!b.at) return h + '<div class="help">Working out what each missing boost is worth\\u2026</div>';
-    if (!b.list.length) return h + '<div class="help">' + (b.valued ? "No missing boost of a monster you can fight now would shorten the finish." : "No monster you can fight now drops a boost you are missing.") + "</div>";
+    if (!b.list.length) return h + '<div class="help">' + (b.valued ? "No missing boost of a monster you can fight now would shorten the solve." : "No monster you can fight now drops a boost you are missing.") + "</div>";
     const big = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1e4 ? Math.round(v / 1e3) + "k" : fmt(v);
     const span = (v) => v >= 100 ? big(v) + " h" : v >= 1 ? v.toFixed(1) + " h" : v >= 1 / 60 ? Math.round(v * 60) + " min" : Math.round(v * 3600) + " s";
     const name = (id) => String(id).replace(/_/g, " ");
-    h += \`<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game's published drop rate per loot roll">Odds</th><th class="r" title="Hours its effect saves if it is on from now to the end">Worth</th><th class="r" title="What each day of play without it loses">Lost per day</th><th class="r" title="Expected hours of play until it drops anyway, at the solve's own mix of tasks">Drops in</th><th class="r" title="What a drop right now saves: the loss until it would have dropped anyway. This is what a task's worth counts.">A drop now saves</th></tr>\` + b.list.map((x) => \`<tr><td>\${esc(x.name || name(x.itemId))}</td><td>\${esc(name(x.taskId))}</td><td class="r">1 in \${fmt(x.oneIn)}</td><td class="r">\${big(x.worth)} h</td><td class="r">\${span((x.lossPerHour || 0) * 24)}</td><td class="r">\${x.hoursUntil != null ? span(x.hoursUntil) : "never"}</td><td class="r chg">\${span(x.dropWorth || 0)}</td></tr>\`).join("") + "</table>";
-    h += \`<div class="help">Each boost is solved exactly: the finish of today's solve with its effect on, against the finish without it, at your points as they are. A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task's worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet.\` + (b.busy ? " Updating\\u2026" : "") + "</div>";
+    h += \`<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game's published drop rate per loot roll">Odds</th><th class="r" title="Hours of the solve its effect saves if it is on from now">Worth</th><th class="r" title="What each day of play without it loses">Lost per day</th><th class="r" title="Expected hours of play until it drops anyway, at the solve's own mix of tasks">Drops in</th><th class="r" title="What a drop right now saves: the loss until it would have dropped anyway. This is what a task's worth counts.">A drop now saves</th></tr>\` + b.list.map((x) => \`<tr><td>\${esc(x.name || name(x.itemId))}</td><td>\${esc(name(x.taskId))}</td><td class="r">1 in \${fmt(x.oneIn)}</td><td class="r">\${big(x.worth)} h</td><td class="r">\${span((x.lossPerHour || 0) * 24)}</td><td class="r">\${x.hoursUntil != null ? span(x.hoursUntil) : "never"}</td><td class="r chg">\${span(x.dropWorth || 0)}</td></tr>\`).join("") + "</table>";
+    h += \`<div class="help">Each boost is solved exactly: the hours of today's stage with its effect on, against the hours without it, at your points as they are. What it saves in later stages is not counted yet, so the worth is a floor. A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task's worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet.\` + (b.busy ? " Updating\\u2026" : "") + "</div>";
     return h;
   }
   function simPlanHtml(plan, st, m, manual = false) {
@@ -18972,6 +19053,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const sg = lazy("levers", () => levers.suggest(m));
       let h = wholeGameHtml(m);
       const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
+      h += stageHtml(np && np.snap && np.snap.stage);
       h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
       const lvNow = np && np.snap && np.snap.levers;
       h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });
@@ -19624,7 +19706,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.12" : "dev";
+  var VERSION = true ? "0.51.0" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -29988,13 +30070,26 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         let a = solve();
         lpEval = { cand, lr, aux, spec, mat, log: need.log, split };
         const why = (r, name) => r.stockShort ? [name + ": the stock of " + r.stockShort.join(", ") + " is too small and nothing makes more"] : explain(name);
-        if (a.infeasible) {
+        for (let round = 0; a.infeasible && round < 64; round++) {
+          let dropped = 0;
           for (const name of a.infeasible) {
             infeasible.set(name, why(a, name));
-            if (name === "luck") need.luck = 0;
-            else if (name === "gold") need.gold = 0;
-            else delete need.xp[name];
+            if (name === "luck") {
+              if (need.luck > 0) dropped++;
+              need.luck = 0;
+            } else if (name === "gold") {
+              if (need.gold > 0) dropped++;
+              need.gold = 0;
+            } else if (need.log && name in need.log) {
+              delete need.log[name];
+              if (lr && lr.need) delete lr.need[name];
+              dropped++;
+            } else if (name in need.xp) {
+              delete need.xp[name];
+              dropped++;
+            }
           }
+          if (!dropped) break;
           a = solve();
         }
         if (a.error) {
@@ -30718,6 +30813,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         finish: lpRes.finish,
         prices: lpRes.prices,
         shares: lpRes.shares,
+        // the requirements nothing could meet (dropped from the programme: plan)
+        infeasible: [...infeasible.keys()],
         lp: real && { tracks: real.tracks, need: real.need, logRates: real.logRates, aux: real.aux, production: real.raw.production || {} },
         // the stock the split was given (the gold held too, whatever it donates once it has planned)
         probes: null,
@@ -31582,6 +31679,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
     levers: "unmodelled: the solve's weight points do not chase a boost yet; the boost is in the worth of each task offered and of each reroll",
     points: "a boost's worth is solved at the account's points as they are, not at the points the solve would set",
+    stage: "with a staged solve (stages.js) a boost's worth is what it saves of today's stage only: what it saves in later stages is not counted, so the worth is a lower bound",
     loss: "a missing boost's loss per hour is its worth over the finish: exact for the solve's own mix when the same requirements bind with and without it, an upper bound otherwise; every option is charged that rate per hour, whatever it makes"
   });
   var hasUnlock = (p, bucket, id) => !!(p && p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
@@ -31638,6 +31736,47 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (each) each(e, i, cands.length);
     }
     return { base, list };
+  }
+
+  // src/core/sim/stages.js
+  var STAGE_LATER = Object.freeze(["luck", "alms"]);
+  var STAGE_NOTES = Object.freeze({
+    later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (their late-game cost is not priced yet)",
+    bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it"
+  });
+  var TIERS2 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
+  var nextTier = (level) => {
+    for (const t of TIERS2) if (t > level) return t;
+    return null;
+  };
+  function stageOf(m, p) {
+    const X = m && m.xpTable && m.xpTable.xpForLevel;
+    if (!X || !p || !p.skills) return null;
+    const goals = {}, levels = {};
+    for (const s of Object.keys(p.skills).sort()) {
+      if (STAGE_LATER.includes(s)) continue;
+      const v = p.skills[s] || {}, t = nextTier(v.level || 1);
+      if (t == null || !(X[t] > (v.xp || 0))) continue;
+      goals[s] = X[t];
+      levels[s] = t;
+    }
+    return Object.keys(goals).length ? { goals, levels } : null;
+  }
+  function stageEnd(p, stage, left = []) {
+    const skills = { ...p.skills };
+    for (const s in stage.goals) if (!left.includes(s)) skills[s] = { ...skills[s], xp: stage.goals[s], level: stage.levels[s] };
+    return { ...p, skills };
+  }
+  function stagePrices(m, p, ctx, stage, left = []) {
+    const q = stageEnd(p, stage, left), next = stageOf(m, q);
+    if (!next) return null;
+    const goals = {};
+    for (const s in next.goals) if (!left.includes(s)) goals[s] = next.goals[s];
+    if (!Object.keys(goals).length) return null;
+    const res = simulate(m, q, {}, { ...ctx, goals, log: false }, { expected: false, firstSplit: {} });
+    const fs = res.firstSplit;
+    if (!fs || !(fs.finish > 0)) return null;
+    return { hours: fs.finish, prices: { ...fs.prices && fs.prices.xp || {} }, levels: next.levels };
   }
 
   // src/core/sim/optionValue.js
@@ -31763,7 +31902,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const t = real.tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
       if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
     }
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -31805,7 +31944,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function nowPrices(m, p, ctx = {}, opts = {}) {
     let walk = null;
-    const res = simulate(m, p, {}, ctx, {
+    const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
+    const c = stage ? { ...ctx, goals: stage.goals, log: false } : ctx;
+    const res = simulate(m, p, {}, c, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
       ...opts.planLevers ? { planLevers: true } : {},
@@ -31820,10 +31961,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const snap = snapshotOf(res.firstSplit, walk);
     if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
+    if (stage && !snap.error) {
+      const left = Object.keys(stage.goals).filter((s) => snap.infeasible.includes(s));
+      snap.stage = { levels: stage.levels, hours: snap.finish, left, next: null };
+      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left);
+      if (nx) {
+        const priced = [];
+        for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) {
+          snap.prices.xp[s] = nx.prices[s];
+          priced.push(s);
+        }
+        snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+      }
+    }
     return snap;
   }
-  function nowBoosted(m, p, ctx = {}) {
-    const s = nowPrices(m, p, ctx);
+  function nowBoosted(m, p, ctx = {}, opts = {}) {
+    const s = nowPrices(m, p, ctx, { ...opts.staged ? { staged: true, stageNext: false } : {} });
     return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
   }
   var OPTION_NOTES = Object.freeze({
@@ -31896,7 +32050,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     try {
       const m = await getModel();
       syncModel(m, d.ctx, d.modelState);
-      post({ t: "now", nid: d.nid, val: nowPrices(m, d.p, d.ctx, { planLevers: true }) });
+      post({ t: "now", nid: d.nid, val: nowPrices(m, d.p, d.ctx, { planLevers: true, staged: true }) });
     } catch (e) {
       post({ t: "now", nid: d.nid, error: msgOf(e) });
     }
@@ -31909,7 +32063,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pause = () => new Promise((res, rej) => setTimeout(() => my === boostGen ? res() : rej(new Error("superseded")), 0));
       const finish = (q) => {
         syncModel(m, d.ctx, d.modelState);
-        return nowBoosted(m, q, d.ctx);
+        return nowBoosted(m, q, d.ctx, { staged: true });
       };
       const val = await boostWorths(m, d.p, d.snap, finish, { pause });
       if (my === boostGen) post({ t: "boosts", bid: d.bid, val });

@@ -15,11 +15,11 @@
 
 import { settingOf, settingKey } from '../core/sim/levers.js';
 
-// Automatic mode's use of the solve's weight points is paused (8 Dec 2026): the solve of today's state prices every
-// requirement at today's rates. On an early account that puts nearly all of the price on Luck XP (400M needed at
-// today's lucky chance, which the finished account makes about a thousand times faster), and the points follow it.
-// The Plan tab's button still applies them when pressed. Set to true once the solve prices later work at later rates.
-export const SOLVE_POINTS_AUTO = false;
+// Whether automatic mode may go by the solve's weight points. Off from v0.50.12 while the solve priced every
+// requirement at today's rates (on an early account nearly all of the price landed on Luck XP, and the points followed
+// it); on again from v0.51.0, where the solve is today's stage (sim/stages.js). With it off the Plan tab's button
+// still applies the points when pressed and says why automatic mode does not.
+export const SOLVE_POINTS_AUTO = true;
 import { leverCost, innerCost } from '../core/points.js';
 
 /** The setting of the solve to apply: the one with the largest share of the rows; null with none. */

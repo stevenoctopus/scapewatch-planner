@@ -30,7 +30,7 @@ export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, a
   let h = '<div class="sec">Weight points by today\'s solve <span class="help">(new)</span></div>';
   // the switch for automatic mode (app/autoMode.js): shown with or without changes
   const sw = paused
-    ? '<div class="help"><b>Automatic mode does not set these for now.</b> The solve prices everything at today\'s rates, and on an early account that makes Luck XP look far more valuable than it is, so these points lean toward Luck XP today. This is being fixed. The button still applies them if you want them.</div>'
+    ? '<div class="help"><b>Automatic mode does not set these for now.</b> The solve behind them is being reworked, so they are not applied on their own. The button still applies them if you want them.</div>'
     : '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? 'checked' : '') + '>Keep these applied in automatic mode' + (auto && autoOn ? ' (on now)' : '') + '</label>' +
     '<div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table\'s Apply.</div>';
   if (!rows.length) return h + '<div class="help">Your weight points already match what the solve of today\'s state would set.</div>' + sw;
@@ -44,6 +44,21 @@ export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, a
 }
 
 /**
+ * The Plan tab's stage (sim/stages.js; the snapshot's `stage`: { levels, hours, left, next }): what today's solve
+ * plans to and what it leaves for later. Read-only.
+ */
+export function stageHtml(st) {
+  if (!st || !(st.hours > 0)) return '';
+  const hrs = v => (v >= 100 ? fmt(Math.round(v)) : v.toFixed(1)) + ' hours';
+  const name = id => String(id).replace(/_/g, ' ');
+  let h = '<div class="sec">Today\'s stage</div><div class="help">The solve plans every skill to its next tier: about ' + hrs(st.hours) + ' at today\'s rates. Each tier makes a skill faster, so after that it solves again at the new rates' +
+    (st.next && st.next.hours > 0 ? ' (the stage after is about ' + hrs(st.next.hours) + ')' : '') + '.</div>';
+  h += '<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today\'s values, so the solve no longer chases Luck XP at today\'s rate. Their late-game cost is not priced yet.</div>';
+  if (st.left && st.left.length) h += '<div class="help">Nothing trains ' + esc(st.left.map(name).join(', ')) + ' today, so ' + (st.left.length === 1 ? 'it stays' : 'they stay') + ' out of this stage.</div>';
+  return h;
+}
+
+/**
  * The Plan tab's boosts (app/simApp.js getBoosts; sim/boosts.js): the unlock drops still missing of the monsters you
  * can fight, by what a drop now saves. Read-only.
  */
@@ -52,14 +67,14 @@ export function boostsHtml(b) {
   let h = '<div class="sec">Missing boosts</div>';
   if (b.error) return h + '<div class="help">Could not be worked out: ' + esc(b.error) + '</div>';
   if (!b.at) return h + '<div class="help">Working out what each missing boost is worth…</div>';
-  if (!b.list.length) return h + '<div class="help">' + (b.valued ? 'No missing boost of a monster you can fight now would shorten the finish.' : 'No monster you can fight now drops a boost you are missing.') + '</div>';
+  if (!b.list.length) return h + '<div class="help">' + (b.valued ? 'No missing boost of a monster you can fight now would shorten the solve.' : 'No monster you can fight now drops a boost you are missing.') + '</div>';
   const big = v => (v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'k' : fmt(v));
   // hours as hours, minutes or seconds, whichever reads best
   const span = v => (v >= 100 ? big(v) + ' h' : v >= 1 ? v.toFixed(1) + ' h' : v >= 1 / 60 ? Math.round(v * 60) + ' min' : Math.round(v * 3600) + ' s');
   const name = id => String(id).replace(/_/g, ' ');
-  h += '<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game\'s published drop rate per loot roll">Odds</th><th class="r" title="Hours its effect saves if it is on from now to the end">Worth</th><th class="r" title="What each day of play without it loses">Lost per day</th><th class="r" title="Expected hours of play until it drops anyway, at the solve\'s own mix of tasks">Drops in</th><th class="r" title="What a drop right now saves: the loss until it would have dropped anyway. This is what a task\'s worth counts.">A drop now saves</th></tr>' +
+  h += '<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game\'s published drop rate per loot roll">Odds</th><th class="r" title="Hours of the solve its effect saves if it is on from now">Worth</th><th class="r" title="What each day of play without it loses">Lost per day</th><th class="r" title="Expected hours of play until it drops anyway, at the solve\'s own mix of tasks">Drops in</th><th class="r" title="What a drop right now saves: the loss until it would have dropped anyway. This is what a task\'s worth counts.">A drop now saves</th></tr>' +
     b.list.map(x => `<tr><td>${esc(x.name || name(x.itemId))}</td><td>${esc(name(x.taskId))}</td><td class="r">1 in ${fmt(x.oneIn)}</td><td class="r">${big(x.worth)} h</td><td class="r">${span((x.lossPerHour || 0) * 24)}</td><td class="r">${x.hoursUntil != null ? span(x.hoursUntil) : 'never'}</td><td class="r chg">${span(x.dropWorth || 0)}</td></tr>`).join('') + '</table>';
-  h += '<div class="help">Each boost is solved exactly: the finish of today\'s solve with its effect on, against the finish without it, at your points as they are. A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task\'s worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet.' + (b.busy ? ' Updating…' : '') + '</div>';
+  h += '<div class="help">Each boost is solved exactly: the hours of today\'s stage with its effect on, against the hours without it, at your points as they are. What it saves in later stages is not counted yet, so the worth is a floor. A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task\'s worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet.' + (b.busy ? ' Updating…' : '') + '</div>';
   return h;
 }
 
@@ -217,6 +232,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const sg = lazy('levers', () => levers.suggest(m));
     let h = wholeGameHtml(m);
     const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
+    h += stageHtml(np && np.snap && np.snap.stage);
     h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
     const lvNow = np && np.snap && np.snap.levers;
     h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });

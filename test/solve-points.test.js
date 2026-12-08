@@ -101,12 +101,14 @@ test('active only with the setting on and the solve running', () => {
   assert.equal(rig({ nowOn: false }).sp.active(), false);
 });
 
-test('automatic use is paused by default: the button still applies, automatic mode does not', async () => {
-  const r = rig({ autoReady: null });
+test('with automatic use paused the button still applies and automatic mode does not; it is not paused by default', async () => {
+  const r = rig({ autoReady: false });
   assert.equal(r.sp.paused, true);
   assert.equal(r.sp.active(), false);
   assert.ok(await r.sp.apply() > 0);
-  assert.equal(rig().sp.paused, false);
+  const d = rig({ autoReady: null });
+  assert.equal(d.sp.paused, false);
+  assert.equal(d.sp.active(), true);
 });
 
 function autoRig(r) {
