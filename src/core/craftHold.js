@@ -63,3 +63,71 @@ export function plannedCrafts(planned, recipeOf, avail, take, prices = {}) {
   }
   return out;
 }
+
+/**
+ * The ammunition the plan makes as it goes, as crafts the bank covers now (the Automator's crafting step with the
+ * plan's prices on). made: the solve's ammoMade [{ id, pieces (in all over the split's hours) }]; recipeOf(id) -> the
+ * game's open recipe { skill, materials: [{ itemId, qty }], xpPerCraft } or null; batchOf(id): the pieces one craft
+ * makes; avail / take as plannedCrafts.
+ * A craft makes a whole batch, so the plan's pieces are rounded up to whole crafts, and as many are made as the
+ * materials go. They are made to be fired (hold: false: never kept back inside a level).
+ * -> [{ id, skill, count, xp, materials, hold: false }] in the plan's order.
+ */
+export function plannedAmmo(made, recipeOf, batchOf, avail, take) {
+  const out = [];
+  for (const a of made || []) {
+    const r = recipeOf(a.id), batch = batchOf(a.id) || 1;
+    if (!r || !r.materials || !r.materials.length || !(a.pieces > 0)) continue;
+    const n = Math.min(Math.ceil(a.pieces / batch - 1e-9), ...r.materials.map(x => Math.floor(avail(x.itemId) / (x.qty || 1))));
+    if (!(n > 0)) continue;
+    for (const x of r.materials) take(x.itemId, n * (x.qty || 1));
+    out.push({ id: a.id, skill: r.skill, count: n, xp: n * (r.xpPerCraft || 0), materials: r.materials, hold: false });
+  }
+  return out;
+}
+
+/**
+ * The plan's potion finishes the bank covers now (the Automator's potion steps with the plan's prices on).
+ * list: [{ id: the potion, count: whole finishes wanted }]; recipesOf(id) -> the game's open finishing recipes that
+ * make it [{ unfPotionId, rawId, procId, resultId, xp }] (one potion can have several: a Life Soup is finished from
+ * any unfinished potion); avail / take as plannedCrafts. A finish is instant, so each potion is finished as often
+ * as asked, as far as the ingredients go, recipe by recipe in the order given.
+ * -> [{ recipe, count, xp }].
+ */
+export function plannedFinishes(list, recipesOf, avail, take) {
+  const out = [];
+  for (const c of list || []) {
+    let want = Math.floor((c.count || 0) + 1e-9);
+    for (const r of recipesOf(c.id) || []) {
+      if (!(want > 0)) break;
+      const parts = [r.unfPotionId, r.rawId, r.procId].filter(Boolean);
+      if (!parts.length) continue;
+      const n = Math.min(want, ...parts.map(id => Math.floor(avail(id))));
+      if (!(n > 0)) continue;
+      for (const id of parts) take(id, n);
+      want -= n;
+      out.push({ recipe: r, count: n, xp: n * (r.xp || 0) });
+    }
+  }
+  return out;
+}
+
+/**
+ * The plan's gear pieces the bank can make now (the Automator's gear step with the plan's prices on).
+ * now: the pieces the solve made at once from the bank at its stage's start (snapshot stage.gear.now, in the solve's
+ * order: stages.js); recipeOf(id) -> the game's open recipe { skill, materials: [{ itemId, qty }] } or null;
+ * owned(id): the account holds one; avail / take as plannedCrafts. One of each piece not owned, while the materials
+ * go (a piece earlier in the list takes its materials first, as in the solve).
+ * -> [{ id, skill, materials }].
+ */
+export function plannedGear(now, recipeOf, owned, avail, take) {
+  const out = [];
+  for (const id of now || []) {
+    const r = recipeOf(id);
+    if (!r || !r.materials || !r.materials.length || owned(id)) continue;
+    if (!r.materials.every(x => avail(x.itemId) >= (x.qty || 1))) continue;
+    for (const x of r.materials) take(x.itemId, x.qty || 1);
+    out.push({ id, skill: r.skill || (r.skills && r.skills[0]) || null, materials: r.materials });
+  }
+  return out;
+}

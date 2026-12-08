@@ -70,7 +70,8 @@ test('a variant drinks tasks ÷ charges potions per hour, earns +1 reroll credit
   assert.ok(tasks > 0);
   near(v.src.uses[potionPool('potion_of_discovery_t5')], tasks / 4); // 2 charges × 2.2 = 4 tasks
   assert.deepEqual(v.xp, base.xp);
-  assert.deepEqual(v.src.discovery, { potion: 'potion_of_discovery_t5', brewed: false, bonus: 1 });
+  assert.deepEqual(v.src.discovery, { potion: 'potion_of_discovery_t5', brewed: false, bonus: 1, perHour: v.src.discovery.perHour });
+  assert.ok(v.src.discovery.perHour > 0);
   assert.equal(discoveryTrack(v, o, alms), null); // one potion per variant
   assert.equal(discoveryId('skill:fish:t10', o), 'skill:fish:t10:disc:potion_of_discovery_t5');
   // reroll credits per task: 1 on a plain skilling task, 2 with the potion; combat 0 → 1

@@ -250,7 +250,8 @@ export function snapshotOf(fs, walk = null) {
     const [id, skill] = j.slice(XPC.length).split(':');
     xpCrafts.push({ id, skill, crafts: n, uses: { ...col.uses }, xp: { ...col.xp } });
   }
-  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, need: fs.need || {}, xpCrafts, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+  const ammoMade = ammoMadeOf(fs), potionsMade = potionsMadeOf(fs);
+  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, need: fs.need || {}, xpCrafts, ammoMade, potionsMade, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
 }
 
 /**
@@ -282,6 +283,40 @@ export function oneSidedTerms(fs) {
     if (!moved) out.push('row:' + q);
   }
   return out.sort();
+}
+
+/**
+ * The ammunition the split makes as it goes: its fight and dungeon tracks that fire made pieces (src.ammo.made;
+ * rates.js fightAmmoChoices), in pieces over the split's hours (the attacks or swings that fire × the pieces one
+ * uses), for the Automator's crafting step. -> [{ id, pieces }] by id.
+ */
+export function ammoMadeOf(fs) {
+  const tracks = (fs && fs.lp && fs.lp.tracks) || {}, by = {};
+  if (!fs || !(fs.finish > 0)) return [];
+  for (const id in fs.shares || {}) {
+    const a = tracks[id] && tracks[id].src && tracks[id].src.ammo;
+    if (a && a.made && fs.shares[id] > 0) by[a.id] = (by[a.id] || 0) + fs.shares[id] * fs.finish * a.perHour * (a.use == null ? 1 : a.use);
+  }
+  return Object.keys(by).sort().filter(id => by[id] > 1e-9).map(id => ({ id, pieces: by[id] }));
+}
+
+/**
+ * The potions the split finishes as it goes and drinks: its fight tracks' brewed potions (src.potions), its task
+ * tracks' brewed Potions of Discovery (src.discovery) and the Fortress track's brewed movement potion, in potions
+ * over the split's hours, for the Automator's potion step. -> [{ id, potions }] by id.
+ */
+export function potionsMadeOf(fs) {
+  const tracks = (fs && fs.lp && fs.lp.tracks) || {}, by = {};
+  if (!fs || !(fs.finish > 0)) return [];
+  const add = (id, perHour, h) => { if (id && perHour > 0) by[id] = (by[id] || 0) + perHour * h; };
+  for (const id in fs.shares || {}) {
+    const src = tracks[id] && tracks[id].src, h = fs.shares[id] * fs.finish;
+    if (!src || !(h > 0)) continue;
+    for (const q in src.potions || {}) if (src.potions[q].brewed) add(src.potions[q].potion, src.potions[q].perHour, h);
+    if (src.discovery && src.discovery.brewed) add(src.discovery.potion, src.discovery.perHour, h);
+    if (src.kind === 'fortress' && src.potionBrewed) add(src.potion, src.potionsPerHour, h);
+  }
+  return Object.keys(by).sort().filter(id => by[id] > 1e-9).map(id => ({ id, potions: by[id] }));
 }
 
 /**

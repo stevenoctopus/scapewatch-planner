@@ -111,7 +111,7 @@ for (const [name, alms, unlocks] of [['no saver', 1, {}], ['Alms 31 and an Encha
       assert.deepEqual(Object.keys(t.src.uses), ['item:' + ammo]);
       assert.ok(rel(t.src.uses['item:' + ammo], f.attacksPerKill * f.killsPerHour * (1 - save[fam])) < 1e-12);
       assert.ok(rel(t.src.ammo.perHour, f.attacksPerKill * f.killsPerHour) < 1e-12);
-      assert.deepEqual(t.src.ammo, { id: ammo, made: false, perHour: t.src.ammo.perHour });
+      assert.deepEqual(t.src.ammo, { id: ammo, made: false, perHour: t.src.ammo.perHour, use: 1 - save[fam] });
       // the plain track is the fight with the slot empty: slower, and it draws on nothing
       assert.ok(plain.known && plain.src.score < t.src.score && !plain.src.uses);
     }

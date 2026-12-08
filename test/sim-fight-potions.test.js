@@ -57,7 +57,8 @@ test('a banked combat potion gives a variant track drawing attacks ÷ duration p
   assert.ok(t.src.killsPerHour > r['combat:magic:strength'].src.killsPerHour);
   const alms = (pp.skills.alms && pp.skills.alms.level) || 1;
   assert.ok(rel(t.src.uses[potionPool('mystic_potion_t2')], b.f.attacksPerKill * b.f.killsPerHour / potionDuration('mystic_potion_t2', alms)) < 1e-12);
-  assert.deepEqual(t.src.potions, { magic: { potion: 'mystic_potion_t2', brewed: false } });
+  assert.deepEqual(t.src.potions, { magic: { potion: 'mystic_potion_t2', brewed: false, perHour: t.src.potions.magic.perHour } });
+  assert.ok(Math.abs(t.src.potions.magic.perHour - t.src.uses[Object.keys(t.src.uses)[0]]) < 1e-9); // (a held potion: one of its pool per potion)
   // the held missiles' track has the potion variant too: both supplies drawn, each per attack
   const ammo = p.equipmentLoadouts.magic_1.ammo, ta = r['combat:magic:strength:ammo:' + ammo + ':pot:magic=mystic_potion_t2'], ba = bestMagic(m, pp, 'strength', { magic: 'mystic_potion_t2' }, ammo);
   assert.ok(ta && ta.known && st.stock['item:' + ammo] > 0);

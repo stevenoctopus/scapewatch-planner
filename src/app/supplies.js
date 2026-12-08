@@ -1,6 +1,8 @@
 // Food and potion settings: work out whether combat potions pay for themselves and which foods to let auto-eat use,
 // and apply the changes (same messages as the game's food / potion filters).
 
+import { plannedFinishes } from '../core/craftHold.js';
+
 export function createSupplies({ conn, cfg, planner, levers, crafting, status }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -130,6 +132,34 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     return { taskId, family, combatLeft, slots: out };
   }
 
+  // With the plan's prices on (planner.livePricer(): the solve of today's state) the finishes are the plan's own:
+  // the potions its split finishes as it goes and drinks (snapshot potionsMade, whole potions rounded up) and the
+  // finishes it makes for XP alone (snapshot xpCrafts under Brew, as often as the split makes them), each as far as
+  // the bank's ingredients go (a finish is instant). -> { drink: [{ recipe, count, xp }], xp: [...] } or null
+  // (no plan prices, or the finishing recipes are not loaded: the old estimate below).
+  function planFinishes() {
+    const pr = planner.livePricer ? planner.livePricer() : null, snap = pr && pr.snap;
+    const fin = crafting && crafting.finishingRecipes();
+    const p = S.player;
+    if (!snap || !Array.isArray(snap.potionsMade) || !Array.isArray(snap.xpCrafts) || !fin || !p) return null;
+    const brewLv = (p.skills.brew && p.skills.brew.level) || 1, left = {};
+    const bank = id => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+    const avail = id => (id in left ? left[id] : (left[id] = bank(id))), take = (id, n) => { left[id] = avail(id) - n; };
+    const recipesOf = id => fin.filter(r => r.resultId === id && r.unfPotionId && brewLv >= (TIER_LEVELS[r.tier] || 1));
+    // (the potions to drink first: the fights wait for them; the finishes for XP take what is left)
+    const drink = plannedFinishes(snap.potionsMade.map(x => ({ id: x.id, count: Math.ceil(x.potions - 1e-9) })), recipesOf, avail, take);
+    const xp = plannedFinishes(snap.xpCrafts.filter(c => c.skill === 'brew').map(c => ({ id: c.id, count: c.crafts })), recipesOf, avail, take);
+    return { drink, xp };
+  }
+  async function finishSend(r, count, what) {
+    await pace(); status('Finishing ' + count + '× ' + r.resultId + what + '…');
+    let reply = null;
+    const off = conn.onMessage((type, d) => { if (type === 'finish_result' || type === 'finish_all_result') reply = d || {}; });
+    conn.send('potion_finish', { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count });
+    try { await conn.waitFor(() => reply, 8000, 'no answer'); } catch (e) { /* the caller keeps its own count */ } finally { if (typeof off === 'function') off(); }
+    return reply;
+  }
+
   /**
    * Brewing goals: make enough of each planned potion for ALL the combat you still have to do (every combat skill to
    * 99, Slay, the collection log). Brew has to reach 99 anyway, so those potions come out of training you need
@@ -161,7 +191,16 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     const have = id => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0); // finishing uses the bank
     const adjust = (id, d) => { const b = (p.bank || []).find(e => e && e.itemId === id); if (b) b.qty = Math.max(0, (b.qty || 0) + d); else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d }); };
     let n = 0;
-    for (const x of Object.values((pl && pl.slots) || {})) {
+    const planned = planFinishes();
+    if (planned) {
+      // the plan's own potions (see planFinishes): the old estimate's slots below are not used
+      for (const x of planned.drink) {
+        const r = x.recipe, reply = await finishSend(r, x.count, ' for the plan\'s fights');
+        if (!(reply && (reply.bank || reply.bankDelta))) { adjust(r.unfPotionId, -x.count); if (r.rawId) adjust(r.rawId, -x.count); if (r.procId) adjust(r.procId, -x.count); adjust(r.resultId, x.count); }
+        n++;
+      }
+    }
+    for (const x of planned ? [] : Object.values((pl && pl.slots) || {})) {
       const r = x.recipe;
       const stock = Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
       const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, stock - have(r.resultId)), 200);
@@ -205,6 +244,9 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     const ctx = planner.valueContext(m);
     const p = S.player;
     if (!fin || !ctx || !p) return [];
+    // (with the plan's prices on: the finishes its split makes for XP alone)
+    const planned = planFinishes();
+    if (planned) return planned.xp.map(x => ({ recipe: x.recipe, count: x.count, xp: x.xp, plan: true }));
     const brewLv = (p.skills.brew && p.skills.brew.level) || 1;
     const rate = ctx.rates.brew;
     if (!rate || ((p.skills.brew && p.skills.brew.xp) || 0) >= m.valuation.targetXp('brew')) return [];
@@ -278,5 +320,5 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     return { [best.id]: { need, unit: make * 2 }, [best.raw]: { need, unit: make } };
   }
 
-  return { advise, apply, potionGoals, foodGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
+  return { advise, apply, potionGoals, foodGoals, potionPlan, planFinishes, applyPotions, xpFinishes, applyXpFinishes };
 }

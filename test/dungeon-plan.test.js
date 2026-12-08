@@ -2,7 +2,7 @@
 // dungeon tracks with time, each with its gear set, its hours and the Delve XP the account has when they are done.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { raidsOf, raidTargets } from '../src/core/sim/optionValue.js';
+import { raidsOf, raidTargets, ammoMadeOf, potionsMadeOf } from '../src/core/sim/optionValue.js';
 
 const set = { mainhand: 'oak_wand', ammo: 'air_missile', head: null };
 const track = (xp, src) => ({ known: true, hours: 1, xp: { delve: xp }, src: { kind: 'raid', ...src } });
@@ -40,4 +40,34 @@ test('raidTargets: each planned dungeon is done at the Delve XP the account has 
   assert.ok(Math.abs(r[1].untilXp - (250 + 1.2 * 3000 + 0.2 * 2000)) < 1e-9);
   // an account that never ran a dungeon has no Delve XP
   assert.equal(raidTargets(raidsOf(fs), { skills: {} })[0].untilXp, 3600);
+});
+
+test('ammoMadeOf: the pieces the split\'s fights and dungeon runs fire that it makes as it goes, over its hours', () => {
+  const src = (ammo, kind = 'fight') => ({ known: true, hours: 1, xp: {}, src: { kind, ammo } });
+  const f = { finish: 10, shares: { a: 0.5, b: 0.2, c: 0.1, d: 0.1, e: 0 }, lp: { tracks: {
+    a: src({ id: 'dim_missile', made: true, perHour: 1000, use: 0.9 }),            // 5 h × 1000 × 0.9
+    b: src({ id: 'dim_missile', made: true, perHour: 6000, perRun: 120, use: 0.9 }, 'raid'), // 2 h × 6000 × 0.9
+    c: src({ id: 'linen_arrow', made: false, perHour: 800, use: 1 }),              // held: not made
+    d: src({ id: 'air_missile', made: true, perHour: 300 }),                       // (no saver given: every attack)
+    e: src({ id: 'pale_missile', made: true, perHour: 900, use: 1 }),              // no time
+  } } };
+  assert.deepEqual(ammoMadeOf(f), [{ id: 'air_missile', pieces: 300 }, { id: 'dim_missile', pieces: 4500 + 10800 }]);
+  assert.deepEqual(ammoMadeOf({ finish: null, shares: f.shares, lp: f.lp }), []);
+  assert.deepEqual(ammoMadeOf({ finish: 10, shares: f.shares }), []);
+});
+
+test('potionsMadeOf: the potions the split finishes as it goes and drinks, over its hours', () => {
+  const tr = src => ({ known: true, hours: 1, xp: {}, src });
+  const f = { finish: 20, shares: { a: 0.5, b: 0.25, c: 0.1, d: 0.05, e: 0 }, lp: { tracks: {
+    // a fight on a brewed style potion and a held defensive one: 10 h × 0.4
+    a: tr({ kind: 'fight', potions: { magic: { potion: 'mystic_potion_t1', brewed: true, perHour: 0.4 }, defensive: { potion: 'shell_potion_t0', brewed: false, perHour: 2 } } }),
+    // a task track on a brewed Potion of Discovery: 5 h × 1.5
+    b: tr({ kind: 'skill', discovery: { potion: 'potion_of_discovery_t2', brewed: true, bonus: 1, perHour: 1.5 } }),
+    // the Fortress on a brewed movement potion: 2 h × 3; and on a held one
+    c: tr({ kind: 'fortress', potion: 'swift_potion_t1', potionBrewed: true, potionsPerHour: 3 }),
+    d: tr({ kind: 'fortress', potion: 'swift_potion_t0', potionBrewed: false, potionsPerHour: 3 }),
+    e: tr({ kind: 'fight', potions: { magic: { potion: 'mystic_potion_t2', brewed: true, perHour: 9 } } }),
+  } } };
+  assert.deepEqual(potionsMadeOf(f), [{ id: 'mystic_potion_t1', potions: 4 }, { id: 'potion_of_discovery_t2', potions: 7.5 }, { id: 'swift_potion_t1', potions: 6 }]);
+  assert.deepEqual(potionsMadeOf({ finish: 0, shares: f.shares, lp: f.lp }), []);
 });

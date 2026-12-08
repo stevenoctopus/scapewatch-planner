@@ -358,7 +358,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     else if (!cr.length) h += '<div class="help">Nothing worth crafting with what you have right now. Gem upgrades and new gear are suggested when the faster training (or XP / log item) is worth more than the materials — gems count at the combat XP you would get from using them instead.</div>';
     else {
       const nm = id => esc((m.items[id] && m.items[id].name) || id);
-      h += '<div class="help">' + cr.map(c => '<b>' + nm(c.id) + '</b> from ' + c.materials.map(x => x.qty + '× ' + nm(x.itemId)).join(' + ') + ' — gains ' + c.gain.toFixed(1) + ' h' + (c.faster ? ' (' + (c.faster * 100).toFixed(1) + '% faster combat training)' : '') + ' vs materials ' + c.cost.toFixed(1) + ' h').join('<br>') + '</div>';
+      h += '<div class="help">' + cr.map(c => '<b>' + nm(c.id) + '</b> from ' + c.materials.map(x => x.qty + '× ' + nm(x.itemId)).join(' + ') + (c.plan ? ' — a piece today\'s stage makes at once (the plan)' : ' — gains ' + c.gain.toFixed(1) + ' h' + (c.faster ? ' (' + (c.faster * 100).toFixed(1) + '% faster combat training)' : '') + ' vs materials ' + c.cost.toFixed(1) + ' h')).join('<br>') + '</div>';
       h += `<div class="btns"><button class="go cr-apply">Craft ${cr.length} item${cr.length === 1 ? '' : 's'}</button></div>`;
     }
     const rv = crafting && crafting.reservations ? lazy('reserve', () => crafting.reservations(m), 60000) : null;
@@ -385,7 +385,10 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map(x => '<b>' + esc(x.slot) + '</b>: ' + esc(x.recipe.resultId) + ' (+' + (x.recipe.tier + 1) * 2 + ' acc/str) — net ' + x.net.toFixed(3) + ' h per combat hour, ' + x.potsPerHour.toFixed(2) + ' potions/h; need ' + fmt(x.need) + ' for the rest of the game (brewing goal), have ' + fmt(x.have) + '; finishes enough for the next ' + (cfg.potionStockHours || 20) + ' h of fighting at a time').join('<br>') : 'Potions don\'t pay for themselves on your current fights.') + '</div>';
       const xf = supplies.xpFinishes ? lazy('xpfin', () => supplies.xpFinishes(m), 60000) || [] : [];
       if (xf.length) h += '<div class="help">Spare unfinished potions worth finishing for Brew XP (instant; XP beats the ore and bar they use): ' + xf.map(x => x.count + '× ' + esc(x.recipe.resultId) + ' (' + fmt(x.xp) + ' XP)').join(', ') + '.</div>';
-      if (sl.length || xf.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink potions</button></div>';
+      // (with the plan's prices on: the potions its fights drink that it finishes as it goes, as far as the bank goes now)
+      const pf = supplies.planFinishes ? supplies.planFinishes() : null;
+      if (pf && pf.drink.length) h += '<div class="help">The plan finishes these for its fights as it goes; the bank covers now: ' + pf.drink.map(x => x.count + '× ' + esc(x.recipe.resultId)).join(', ') + '.</div>';
+      if (sl.length || xf.length || (pf && pf.drink.length)) h += '<div class="btns"><button class="go pot-apply">Finish / drink potions</button></div>';
     }
     const su = supplies ? lazy('supplies', () => supplies.advise(m), 60000) : null;
     if (su) {

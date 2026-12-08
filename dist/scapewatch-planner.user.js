@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.31
+// @version      0.51.32
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.31" : "dev";
+  var VERSION = true ? "0.51.32" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -8726,7 +8726,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
     const t = fightTrackOf(f, taskId, c, m, true, purse);
-    const uses = {}, xp = { ...t.xp };
+    const uses = {}, xp = { ...t.xp }, potions = {};
     for (const q in set.opts) {
       const o = set.opts[q], d = potionDuration(o.potion, alms);
       const per = q === "spirit" ? f.spiritChargesPerKill : q === "defensive" ? f.mobAttacksPerKill : f.attacksPerKill;
@@ -8734,9 +8734,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(n > 0)) return null;
       for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
       for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
+      potions[q] = { potion: o.potion, brewed: o.brewed, perHour: n };
     }
-    const potions = {};
-    for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
     return { ...t, xp, src: { ...t.src, uses, potions } };
   }
   function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1, ammo = NO_AMMO) {
@@ -8793,7 +8792,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const n = tasks / d, uses = { ...src.uses || {} }, xp = { ...t.xp };
     for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
     for (const k in o.xp) xp[k] = (xp[k] || 0) + o.xp[k] * n;
-    return { ...t, xp, src: { ...src, uses, discovery: { potion: o.potion, brewed: o.brewed, bonus: R.DISCOVERY_TASK_BONUS } } };
+    return { ...t, xp, src: { ...src, uses, discovery: { potion: o.potion, brewed: o.brewed, bonus: R.DISCOVERY_TASK_BONUS, perHour: n } } };
   }
   var discoveryId = (id, o) => id + ":disc:" + o.potion + (o.brewed ? ":brew" : "");
   function makersOf(tracks) {
@@ -8850,11 +8849,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const has2 = (pl2) => stock[pl2] > 0 || makers.has(pl2);
     let pl = null;
     const use = (id) => 1 - ammoSaver(pl || (pl = playerOf()), items[id].ammoType);
-    for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, per: { [itemPool(id)]: use(id) }, xp: {} }];
+    for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, use: use(id), per: { [itemPool(id)]: use(id) }, xp: {} }];
     for (const w of ammoWays(ctx, items)) {
       if (levelOf2(w.skill) < w.level || !has2(w.pool) || out[w.id] && out[w.id].some((o) => o.made)) continue;
       const u = use(w.id);
-      (out[w.id] || (out[w.id] = [])).push({ made: true, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
+      (out[w.id] || (out[w.id] = [])).push({ made: true, use: u, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
     }
     return out;
   }
@@ -8870,7 +8869,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const uses = { ...x.src.uses || {} }, xp = { ...x.xp };
       for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
       for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
-      return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n } } };
+      return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n, use: o.use } } };
     };
     const out = add(t);
     if (out.src.stamp && out.src.stamp.known && out.src.stamp.src) out.src.stamp = add(out.src.stamp);
@@ -9252,6 +9251,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       clones: r.clones,
       rare: ctx.fortressCal.rare || null,
       potion: id,
+      potionBrewed: !!brew,
       potionsPerHour,
       potionCharges: r.potionCharges,
       uses: brew ? { [unfPool]: potionsPerHour, [JAR_POOL]: potionsPerHour } : { [potionPool(id)]: potionsPerHour }
@@ -11252,6 +11252,92 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { plan, apply, active, isBusy: () => busy, paused: !autoReady };
   }
 
+  // src/core/craftHold.js
+  function craftsToMake(crafts, skills, xpForLevel) {
+    const bySkill = {};
+    for (const c of crafts) if (c.hold !== false && c.count > 0 && c.xp > 0) bySkill[c.skill] = (bySkill[c.skill] || 0) + c.xp;
+    const budget = {};
+    for (const sk in bySkill) {
+      const s = skills && skills[sk] || {}, level = s.level || 1, xp = s.xp || 0;
+      if (!xpForLevel || xpForLevel[level + 1] == null || typeof s.xp !== "number") {
+        budget[sk] = Infinity;
+        continue;
+      }
+      let L = level;
+      while (xpForLevel[L + 1] != null && xpForLevel[L + 1] - xp <= bySkill[sk]) L++;
+      budget[sk] = L > level ? xpForLevel[L] - xp : 0;
+    }
+    const out = [];
+    for (const c of crafts) {
+      if (!(c.count > 0)) continue;
+      if (c.hold === false || !(c.xp > 0)) {
+        out.push(c);
+        continue;
+      }
+      const left = budget[c.skill];
+      if (!(left > 0)) continue;
+      const each = c.xp / c.count, n = Math.min(c.count, Math.ceil(left / each - 1e-9));
+      budget[c.skill] = left === Infinity ? Infinity : left - n * each;
+      out.push(n === c.count ? c : { ...c, count: n, xp: n * each });
+    }
+    return out;
+  }
+  function plannedCrafts(planned, recipeOf, avail, take, prices = {}) {
+    const out = [];
+    for (const c of planned || []) {
+      const r = recipeOf(c.id, c.skill);
+      if (!r || !(r.xpPerCraft > 0) || !r.materials || !r.materials.length) continue;
+      const n = Math.min(Math.floor(c.crafts + 1e-9), ...r.materials.map((x) => Math.floor(avail(x.itemId) / (x.qty || 1))));
+      if (!(n > 0)) continue;
+      for (const x of r.materials) take(x.itemId, n * (x.qty || 1));
+      let each = 0;
+      for (const k in c.xp || {}) each += c.xp[k] * (prices.xp && prices.xp[k] || 0);
+      for (const pl in c.uses || {}) each -= c.uses[pl] * (prices.pool && prices.pool[pl] || 0);
+      out.push({ id: c.id, skill: c.skill, count: n, xp: n * r.xpPerCraft, materials: r.materials, each });
+    }
+    return out;
+  }
+  function plannedAmmo(made, recipeOf, batchOf, avail, take) {
+    const out = [];
+    for (const a of made || []) {
+      const r = recipeOf(a.id), batch = batchOf(a.id) || 1;
+      if (!r || !r.materials || !r.materials.length || !(a.pieces > 0)) continue;
+      const n = Math.min(Math.ceil(a.pieces / batch - 1e-9), ...r.materials.map((x) => Math.floor(avail(x.itemId) / (x.qty || 1))));
+      if (!(n > 0)) continue;
+      for (const x of r.materials) take(x.itemId, n * (x.qty || 1));
+      out.push({ id: a.id, skill: r.skill, count: n, xp: n * (r.xpPerCraft || 0), materials: r.materials, hold: false });
+    }
+    return out;
+  }
+  function plannedFinishes(list, recipesOf, avail, take) {
+    const out = [];
+    for (const c of list || []) {
+      let want = Math.floor((c.count || 0) + 1e-9);
+      for (const r of recipesOf(c.id) || []) {
+        if (!(want > 0)) break;
+        const parts = [r.unfPotionId, r.rawId, r.procId].filter(Boolean);
+        if (!parts.length) continue;
+        const n = Math.min(want, ...parts.map((id) => Math.floor(avail(id))));
+        if (!(n > 0)) continue;
+        for (const id of parts) take(id, n);
+        want -= n;
+        out.push({ recipe: r, count: n, xp: n * (r.xp || 0) });
+      }
+    }
+    return out;
+  }
+  function plannedGear(now2, recipeOf, owned, avail, take) {
+    const out = [];
+    for (const id of now2 || []) {
+      const r = recipeOf(id);
+      if (!r || !r.materials || !r.materials.length || owned(id)) continue;
+      if (!r.materials.every((x) => avail(x.itemId) >= (x.qty || 1))) continue;
+      for (const x of r.materials) take(x.itemId, x.qty || 1);
+      out.push({ id, skill: r.skill || r.skills && r.skills[0] || null, materials: r.materials });
+    }
+    return out;
+  }
+
   // src/app/supplies.js
   function createSupplies({ conn, cfg, planner, levers, crafting, status }) {
     const S = conn.state;
@@ -11374,6 +11460,37 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return { taskId, family, combatLeft, slots: out };
     }
+    function planFinishes() {
+      const pr = planner.livePricer ? planner.livePricer() : null, snap = pr && pr.snap;
+      const fin = crafting && crafting.finishingRecipes();
+      const p = S.player;
+      if (!snap || !Array.isArray(snap.potionsMade) || !Array.isArray(snap.xpCrafts) || !fin || !p) return null;
+      const brewLv = p.skills.brew && p.skills.brew.level || 1, left = {};
+      const bank = (id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+      const avail = (id) => id in left ? left[id] : left[id] = bank(id), take = (id, n) => {
+        left[id] = avail(id) - n;
+      };
+      const recipesOf = (id) => fin.filter((r) => r.resultId === id && r.unfPotionId && brewLv >= (TIER_LEVELS3[r.tier] || 1));
+      const drink = plannedFinishes(snap.potionsMade.map((x) => ({ id: x.id, count: Math.ceil(x.potions - 1e-9) })), recipesOf, avail, take);
+      const xp = plannedFinishes(snap.xpCrafts.filter((c) => c.skill === "brew").map((c) => ({ id: c.id, count: c.crafts })), recipesOf, avail, take);
+      return { drink, xp };
+    }
+    async function finishSend(r, count2, what) {
+      await pace();
+      status("Finishing " + count2 + "\\xD7 " + r.resultId + what + "\\u2026");
+      let reply = null;
+      const off = conn.onMessage((type, d) => {
+        if (type === "finish_result" || type === "finish_all_result") reply = d || {};
+      });
+      conn.send("potion_finish", { unfPotionId: r.unfPotionId, rawId: r.rawId, procId: r.procId, resultId: r.resultId, count: count2 });
+      try {
+        await conn.waitFor(() => reply, 8e3, "no answer");
+      } catch (e) {
+      } finally {
+        if (typeof off === "function") off();
+      }
+      return reply;
+    }
     function potionGoals(m) {
       const pl = potionPlan(m);
       const map = {};
@@ -11405,7 +11522,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d });
       };
       let n = 0;
-      for (const x of Object.values(pl && pl.slots || {})) {
+      const planned = planFinishes();
+      if (planned) {
+        for (const x of planned.drink) {
+          const r = x.recipe, reply = await finishSend(r, x.count, " for the plan's fights");
+          if (!(reply && (reply.bank || reply.bankDelta))) {
+            adjust(r.unfPotionId, -x.count);
+            if (r.rawId) adjust(r.rawId, -x.count);
+            if (r.procId) adjust(r.procId, -x.count);
+            adjust(r.resultId, x.count);
+          }
+          n++;
+        }
+      }
+      for (const x of planned ? [] : Object.values(pl && pl.slots || {})) {
         const r = x.recipe;
         const stock = Math.ceil(x.potsPerHour * (cfg.potionStockHours || 20));
         const can = Math.min(have(r.unfPotionId), r.rawId ? have(r.rawId) : Infinity, r.procId ? have(r.procId) : Infinity, Math.max(0, stock - have(r.resultId)), 200);
@@ -11462,6 +11592,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const ctx = planner.valueContext(m);
       const p = S.player;
       if (!fin || !ctx || !p) return [];
+      const planned = planFinishes();
+      if (planned) return planned.xp.map((x) => ({ recipe: x.recipe, count: x.count, xp: x.xp, plan: true }));
       const brewLv = p.skills.brew && p.skills.brew.level || 1;
       const rate2 = ctx.rates.brew;
       if (!rate2 || (p.skills.brew && p.skills.brew.xp || 0) >= m.valuation.targetXp("brew")) return [];
@@ -11533,7 +11665,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (healHave >= need * best.heal) return {};
       return { [best.id]: { need, unit: make * 2 }, [best.raw]: { need, unit: make } };
     }
-    return { advise, apply, potionGoals, foodGoals, potionPlan, applyPotions, xpFinishes, applyXpFinishes };
+    return { advise, apply, potionGoals, foodGoals, potionPlan, planFinishes, applyPotions, xpFinishes, applyXpFinishes };
   }
 
   // src/core/gear.js
@@ -11813,52 +11945,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return new Function("return " + src)();
   }
 
-  // src/core/craftHold.js
-  function craftsToMake(crafts, skills, xpForLevel) {
-    const bySkill = {};
-    for (const c of crafts) if (c.hold !== false && c.count > 0 && c.xp > 0) bySkill[c.skill] = (bySkill[c.skill] || 0) + c.xp;
-    const budget = {};
-    for (const sk in bySkill) {
-      const s = skills && skills[sk] || {}, level = s.level || 1, xp = s.xp || 0;
-      if (!xpForLevel || xpForLevel[level + 1] == null || typeof s.xp !== "number") {
-        budget[sk] = Infinity;
-        continue;
-      }
-      let L = level;
-      while (xpForLevel[L + 1] != null && xpForLevel[L + 1] - xp <= bySkill[sk]) L++;
-      budget[sk] = L > level ? xpForLevel[L] - xp : 0;
-    }
-    const out = [];
-    for (const c of crafts) {
-      if (!(c.count > 0)) continue;
-      if (c.hold === false || !(c.xp > 0)) {
-        out.push(c);
-        continue;
-      }
-      const left = budget[c.skill];
-      if (!(left > 0)) continue;
-      const each = c.xp / c.count, n = Math.min(c.count, Math.ceil(left / each - 1e-9));
-      budget[c.skill] = left === Infinity ? Infinity : left - n * each;
-      out.push(n === c.count ? c : { ...c, count: n, xp: n * each });
-    }
-    return out;
-  }
-  function plannedCrafts(planned, recipeOf, avail, take, prices = {}) {
-    const out = [];
-    for (const c of planned || []) {
-      const r = recipeOf(c.id, c.skill);
-      if (!r || !(r.xpPerCraft > 0) || !r.materials || !r.materials.length) continue;
-      const n = Math.min(Math.floor(c.crafts + 1e-9), ...r.materials.map((x) => Math.floor(avail(x.itemId) / (x.qty || 1))));
-      if (!(n > 0)) continue;
-      for (const x of r.materials) take(x.itemId, n * (x.qty || 1));
-      let each = 0;
-      for (const k in c.xp || {}) each += c.xp[k] * (prices.xp && prices.xp[k] || 0);
-      for (const pl in c.uses || {}) each -= c.uses[pl] * (prices.pool && prices.pool[pl] || 0);
-      out.push({ id: c.id, skill: c.skill, count: n, xp: n * r.xpPerCraft, materials: r.materials, each });
-    }
-    return out;
-  }
-
   // src/app/crafting.js
   function createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status }) {
     const S = conn.state;
@@ -11954,6 +12040,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       feedCurve(m);
       const p = S.player;
+      const pr = planner.livePricer ? planner.livePricer() : null, sg = pr && pr.snap && pr.snap.stage && pr.snap.stage.gear;
+      if (p && sg && Array.isArray(sg.now)) {
+        const left2 = {}, avail = (id) => id in left2 ? left2[id] : left2[id] = qty(p, id);
+        const open = (id) => {
+          const r = recipes[id], it = m.items[id];
+          return r && it && r.materials && !r.requiresTrimmedCape && levelOk(p, r, it, id) ? r : null;
+        };
+        return plannedGear(sg.now, open, (id) => ownedAny(p, id), avail, (id, n) => {
+          left2[id] -= n;
+        }).map((c) => ({ ...c, name: m.items[c.id] && m.items[c.id].name || c.id, gain: 0, cost: 0, faster: 0, plan: true }));
+      }
       const ctx = planner.valueContext(m);
       const g = gear && gear.suggest(m);
       if (!p || !ctx || !g) return null;
@@ -12256,6 +12353,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const cands = [];
       const pr = planner.livePricer ? planner.livePricer() : null;
       const planned = pr && pr.snap && Array.isArray(pr.snap.xpCrafts) ? pr.snap.xpCrafts : null;
+      const plannedAmmoList = planned && Array.isArray(pr.snap.ammoMade) ? pr.snap.ammoMade : null;
       if (planned) {
         const open = (id, skill) => {
           const r = recipes[id], it = m.items[id];
@@ -12265,6 +12363,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             return !mi || mi.slot || /_gem$/.test(x.itemId);
           }) ? null : r;
         };
+        const ammoOpen = (id) => {
+          const r = recipes[id];
+          return r && r.skill ? open(id, r.skill) && r : null;
+        };
+        if (plannedAmmoList) for (const c of plannedAmmo(plannedAmmoList, ammoOpen, (id) => m.items[id] && m.items[id].batchSize || 1, avail, (id, n) => {
+          left[id] -= n;
+        })) out.push({ ...c, name: m.items[c.id] && m.items[c.id].name || c.id, net: 0, plan: true });
         for (const c of plannedCrafts(planned, open, avail, (id, n) => {
           left[id] -= n;
         }, pr.snap.prices || {})) out.push({ ...c, name: m.items[c.id] && m.items[c.id].name || c.id, net: c.count * c.each, plan: true });
@@ -12273,7 +12378,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const it = m.items[id];
         const sk = r.skill;
         if (!it || !(r.xpPerCraft > 0) || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !sk) continue;
-        if (planned && !((it.batchSize || 1) > 1 || it.slot === "ammo")) continue;
+        if (planned && (plannedAmmoList || !((it.batchSize || 1) > 1 || it.slot === "ammo"))) continue;
         if ((p.skills[sk] && p.skills[sk].xp || 0) >= m.valuation.targetXp(sk) || !ctx.rates[sk]) continue;
         if (!levelOk(p, r, it, id)) continue;
         if (r.materials.some((x) => {
@@ -19747,7 +19852,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const [id, skill] = j.slice(XPC.length).split(":");
       xpCrafts.push({ id, skill, crafts: n, uses: { ...col.uses }, xp: { ...col.xp } });
     }
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, need: fs.need || {}, xpCrafts, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    const ammoMade = ammoMadeOf(fs), potionsMade = potionsMadeOf(fs);
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, need: fs.need || {}, xpCrafts, ammoMade, potionsMade, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -19786,6 +19892,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!moved) out.push("row:" + q);
     }
     return out.sort();
+  }
+  function ammoMadeOf(fs) {
+    const tracks = fs && fs.lp && fs.lp.tracks || {}, by = {};
+    if (!fs || !(fs.finish > 0)) return [];
+    for (const id in fs.shares || {}) {
+      const a = tracks[id] && tracks[id].src && tracks[id].src.ammo;
+      if (a && a.made && fs.shares[id] > 0) by[a.id] = (by[a.id] || 0) + fs.shares[id] * fs.finish * a.perHour * (a.use == null ? 1 : a.use);
+    }
+    return Object.keys(by).sort().filter((id) => by[id] > 1e-9).map((id) => ({ id, pieces: by[id] }));
+  }
+  function potionsMadeOf(fs) {
+    const tracks = fs && fs.lp && fs.lp.tracks || {}, by = {};
+    if (!fs || !(fs.finish > 0)) return [];
+    const add = (id, perHour, h) => {
+      if (id && perHour > 0) by[id] = (by[id] || 0) + perHour * h;
+    };
+    for (const id in fs.shares || {}) {
+      const src = tracks[id] && tracks[id].src, h = fs.shares[id] * fs.finish;
+      if (!src || !(h > 0)) continue;
+      for (const q in src.potions || {}) if (src.potions[q].brewed) add(src.potions[q].potion, src.potions[q].perHour, h);
+      if (src.discovery && src.discovery.brewed) add(src.discovery.potion, src.discovery.perHour, h);
+      if (src.kind === "fortress" && src.potionBrewed) add(src.potion, src.potionsPerHour, h);
+    }
+    return Object.keys(by).sort().filter((id) => by[id] > 1e-9).map((id) => ({ id, potions: by[id] }));
   }
   function raidsOf(fs) {
     const out = [], tracks = fs && fs.lp && fs.lp.tracks || {}, sh = fs && fs.shares || {};
@@ -20894,7 +21024,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       else if (!cr.length) h += '<div class="help">Nothing worth crafting with what you have right now. Gem upgrades and new gear are suggested when the faster training (or XP / log item) is worth more than the materials \\u2014 gems count at the combat XP you would get from using them instead.</div>';
       else {
         const nm = (id) => esc(m.items[id] && m.items[id].name || id);
-        h += '<div class="help">' + cr.map((c) => "<b>" + nm(c.id) + "</b> from " + c.materials.map((x) => x.qty + "\\xD7 " + nm(x.itemId)).join(" + ") + " \\u2014 gains " + c.gain.toFixed(1) + " h" + (c.faster ? " (" + (c.faster * 100).toFixed(1) + "% faster combat training)" : "") + " vs materials " + c.cost.toFixed(1) + " h").join("<br>") + "</div>";
+        h += '<div class="help">' + cr.map((c) => "<b>" + nm(c.id) + "</b> from " + c.materials.map((x) => x.qty + "\\xD7 " + nm(x.itemId)).join(" + ") + (c.plan ? " \\u2014 a piece today's stage makes at once (the plan)" : " \\u2014 gains " + c.gain.toFixed(1) + " h" + (c.faster ? " (" + (c.faster * 100).toFixed(1) + "% faster combat training)" : "") + " vs materials " + c.cost.toFixed(1) + " h")).join("<br>") + "</div>";
         h += \`<div class="btns"><button class="go cr-apply">Craft \${cr.length} item\${cr.length === 1 ? "" : "s"}</button></div>\`;
       }
       const rv = crafting && crafting.reservations ? lazy("reserve", () => crafting.reservations(m), 6e4) : null;
@@ -20921,7 +21051,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         h += '<div class="sec">Potion plan</div><div class="help">' + (sl.length ? sl.map((x) => "<b>" + esc(x.slot) + "</b>: " + esc(x.recipe.resultId) + " (+" + (x.recipe.tier + 1) * 2 + " acc/str) \\u2014 net " + x.net.toFixed(3) + " h per combat hour, " + x.potsPerHour.toFixed(2) + " potions/h; need " + fmt(x.need) + " for the rest of the game (brewing goal), have " + fmt(x.have) + "; finishes enough for the next " + (cfg.potionStockHours || 20) + " h of fighting at a time").join("<br>") : "Potions don't pay for themselves on your current fights.") + "</div>";
         const xf = supplies.xpFinishes ? lazy("xpfin", () => supplies.xpFinishes(m), 6e4) || [] : [];
         if (xf.length) h += '<div class="help">Spare unfinished potions worth finishing for Brew XP (instant; XP beats the ore and bar they use): ' + xf.map((x) => x.count + "\\xD7 " + esc(x.recipe.resultId) + " (" + fmt(x.xp) + " XP)").join(", ") + ".</div>";
-        if (sl.length || xf.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink potions</button></div>';
+        const pf = supplies.planFinishes ? supplies.planFinishes() : null;
+        if (pf && pf.drink.length) h += '<div class="help">The plan finishes these for its fights as it goes; the bank covers now: ' + pf.drink.map((x) => x.count + "\\xD7 " + esc(x.recipe.resultId)).join(", ") + ".</div>";
+        if (sl.length || xf.length || pf && pf.drink.length) h += '<div class="btns"><button class="go pot-apply">Finish / drink potions</button></div>';
       }
       const su = supplies ? lazy("supplies", () => supplies.advise(m), 6e4) : null;
       if (su) {
@@ -21450,7 +21582,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.31" : "dev";
+  var VERSION = true ? "0.51.32" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -28393,7 +28525,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
     const t = fightTrackOf(f, taskId, c, m, true, purse);
-    const uses = {}, xp = { ...t.xp };
+    const uses = {}, xp = { ...t.xp }, potions = {};
     for (const q in set.opts) {
       const o = set.opts[q], d = potionDuration(o.potion, alms);
       const per = q === "spirit" ? f.spiritChargesPerKill : q === "defensive" ? f.mobAttacksPerKill : f.attacksPerKill;
@@ -28401,9 +28533,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(n > 0)) return null;
       for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
       for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
+      potions[q] = { potion: o.potion, brewed: o.brewed, perHour: n };
     }
-    const potions = {};
-    for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
     return { ...t, xp, src: { ...t.src, uses, potions } };
   }
   function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1, ammo = NO_AMMO) {
@@ -28460,7 +28591,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const n = tasks / d, uses = { ...src.uses || {} }, xp = { ...t.xp };
     for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
     for (const k in o.xp) xp[k] = (xp[k] || 0) + o.xp[k] * n;
-    return { ...t, xp, src: { ...src, uses, discovery: { potion: o.potion, brewed: o.brewed, bonus: R.DISCOVERY_TASK_BONUS } } };
+    return { ...t, xp, src: { ...src, uses, discovery: { potion: o.potion, brewed: o.brewed, bonus: R.DISCOVERY_TASK_BONUS, perHour: n } } };
   }
   var discoveryId = (id, o) => id + ":disc:" + o.potion + (o.brewed ? ":brew" : "");
   function makersOf(tracks) {
@@ -28517,11 +28648,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const has2 = (pl2) => stock[pl2] > 0 || makers.has(pl2);
     let pl = null;
     const use = (id) => 1 - ammoSaver(pl || (pl = playerOf()), items[id].ammoType);
-    for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, per: { [itemPool(id)]: use(id) }, xp: {} }];
+    for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, use: use(id), per: { [itemPool(id)]: use(id) }, xp: {} }];
     for (const w of ammoWays(ctx, items)) {
       if (levelOf2(w.skill) < w.level || !has2(w.pool) || out[w.id] && out[w.id].some((o) => o.made)) continue;
       const u = use(w.id);
-      (out[w.id] || (out[w.id] = [])).push({ made: true, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
+      (out[w.id] || (out[w.id] = [])).push({ made: true, use: u, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
     }
     return out;
   }
@@ -28537,7 +28668,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const uses = { ...x.src.uses || {} }, xp = { ...x.xp };
       for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
       for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
-      return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n } } };
+      return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n, use: o.use } } };
     };
     const out = add(t);
     if (out.src.stamp && out.src.stamp.known && out.src.stamp.src) out.src.stamp = add(out.src.stamp);
@@ -28919,6 +29050,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       clones: r.clones,
       rare: ctx.fortressCal.rare || null,
       potion: id,
+      potionBrewed: !!brew,
       potionsPerHour,
       potionCharges: r.potionCharges,
       uses: brew ? { [unfPool]: potionsPerHour, [JAR_POOL]: potionsPerHour } : { [potionPool(id)]: potionsPerHour }
@@ -34907,7 +35039,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const [id, skill] = j.slice(XPC.length).split(":");
       xpCrafts.push({ id, skill, crafts: n, uses: { ...col.uses }, xp: { ...col.xp } });
     }
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, need: fs.need || {}, xpCrafts, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    const ammoMade = ammoMadeOf(fs), potionsMade = potionsMadeOf(fs);
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, need: fs.need || {}, xpCrafts, ammoMade, potionsMade, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -34946,6 +35079,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!moved) out.push("row:" + q);
     }
     return out.sort();
+  }
+  function ammoMadeOf(fs) {
+    const tracks = fs && fs.lp && fs.lp.tracks || {}, by = {};
+    if (!fs || !(fs.finish > 0)) return [];
+    for (const id in fs.shares || {}) {
+      const a = tracks[id] && tracks[id].src && tracks[id].src.ammo;
+      if (a && a.made && fs.shares[id] > 0) by[a.id] = (by[a.id] || 0) + fs.shares[id] * fs.finish * a.perHour * (a.use == null ? 1 : a.use);
+    }
+    return Object.keys(by).sort().filter((id) => by[id] > 1e-9).map((id) => ({ id, pieces: by[id] }));
+  }
+  function potionsMadeOf(fs) {
+    const tracks = fs && fs.lp && fs.lp.tracks || {}, by = {};
+    if (!fs || !(fs.finish > 0)) return [];
+    const add = (id, perHour, h) => {
+      if (id && perHour > 0) by[id] = (by[id] || 0) + perHour * h;
+    };
+    for (const id in fs.shares || {}) {
+      const src = tracks[id] && tracks[id].src, h = fs.shares[id] * fs.finish;
+      if (!src || !(h > 0)) continue;
+      for (const q in src.potions || {}) if (src.potions[q].brewed) add(src.potions[q].potion, src.potions[q].perHour, h);
+      if (src.discovery && src.discovery.brewed) add(src.discovery.potion, src.discovery.perHour, h);
+      if (src.kind === "fortress" && src.potionBrewed) add(src.potion, src.potionsPerHour, h);
+    }
+    return Object.keys(by).sort().filter((id) => by[id] > 1e-9).map((id) => ({ id, potions: by[id] }));
   }
   function raidsOf(fs) {
     const out = [], tracks = fs && fs.lp && fs.lp.tracks || {}, sh = fs && fs.shares || {};

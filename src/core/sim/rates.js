@@ -837,7 +837,7 @@ function potionSets(fam, choices) {
  */
 export function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
   const t = fightTrackOf(f, taskId, c, m, true, purse);
-  const uses = {}, xp = { ...t.xp };
+  const uses = {}, xp = { ...t.xp }, potions = {};
   for (const q in set.opts) {
     const o = set.opts[q], d = potionDuration(o.potion, alms);
     const per = q === 'spirit' ? f.spiritChargesPerKill : q === 'defensive' ? f.mobAttacksPerKill : f.attacksPerKill;
@@ -845,9 +845,9 @@ export function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
     if (!(n > 0)) return null;
     for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
     for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
+    // (perHour: the potions an hour of the track drinks)
+    potions[q] = { potion: o.potion, brewed: o.brewed, perHour: n };
   }
-  const potions = {};
-  for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
   return { ...t, xp, src: { ...t.src, uses, potions } };
 }
 /**
@@ -918,7 +918,7 @@ export function discoveryTrack(t, o, alms) {
   const n = tasks / d, uses = { ...(src.uses || {}) }, xp = { ...t.xp };
   for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
   for (const k in o.xp) xp[k] = (xp[k] || 0) + o.xp[k] * n;
-  return { ...t, xp, src: { ...src, uses, discovery: { potion: o.potion, brewed: o.brewed, bonus: R.DISCOVERY_TASK_BONUS } } };
+  return { ...t, xp, src: { ...src, uses, discovery: { potion: o.potion, brewed: o.brewed, bonus: R.DISCOVERY_TASK_BONUS, perHour: n } } };
 }
 /** The id of track id's variant on a Potion of Discovery: '<id>:disc:<potion>' (':brew' when finished as it goes). */
 export const discoveryId = (id, o) => id + ':disc:' + o.potion + (o.brewed ? ':brew' : '');
@@ -991,8 +991,8 @@ function ammoWays(ctx, items) {
 }
 const NO_AMMO_WAYS = [];
 /**
- * The ammunition the plan can supply at state st: { itemId: [{ made, per: { pool: units per attack }, xp: { skill: XP
- * per attack } }] } — held (its stack: pool 'item:<id>' has stock) and / or made as it goes (the first way whose
+ * The ammunition the plan can supply at state st: { itemId: [{ made, use (pieces per attack: 1 − saver), per: { pool:
+ * units per attack }, xp: { skill: XP per attack } }] } — held (its stack: pool 'item:<id>' has stock) and / or made as it goes (the first way whose
  * skill level is reached and whose material has stock or a track making it). An attack uses 1 − saver of a piece
  * in expectation (ammoSaver of the player at the state, playerOf(): asked for only when there is a choice).
  * levelOf(skill) gives the level; makers: the pools some track makes. Without stock (ctx.noStock is the caller's:
@@ -1003,11 +1003,11 @@ export function fightAmmoChoices(st, ctx, items, levelOf, makers, playerOf) {
   const has = pl => stock[pl] > 0 || makers.has(pl);
   let pl = null;
   const use = id => 1 - ammoSaver(pl || (pl = playerOf()), items[id].ammoType);
-  for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, per: { [itemPool(id)]: use(id) }, xp: {} }];
+  for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, use: use(id), per: { [itemPool(id)]: use(id) }, xp: {} }];
   for (const w of ammoWays(ctx, items)) {
     if (levelOf(w.skill) < w.level || !has(w.pool) || (out[w.id] && out[w.id].some(o => o.made))) continue;
     const u = use(w.id);
-    (out[w.id] || (out[w.id] = [])).push({ made: true, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
+    (out[w.id] || (out[w.id] = [])).push({ made: true, use: u, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
   }
   return out;
 }
@@ -1023,7 +1023,7 @@ export function planAmmoIds(st, ctx, items, held = []) {
 }
 /**
  * Fight track t (of fight f) firing ammunition `id` supplied as option o (fightAmmoChoices): its draw and XP per hour.
- * src.ammo: { id, made, perHour: the attacks an hour that fire it (the pieces used are fewer by the saver: src.uses) }.
+ * src.ammo: { id, made, perHour: the attacks an hour that fire it, use: the pieces an attack uses (1 − saver) }.
  */
 function ammoFightTrack(t, f, id, o) {
   const n = f.attacksPerKill > 0 && isFinite(f.attacksPerKill) ? f.attacksPerKill * f.killsPerHour : 0;
@@ -1032,7 +1032,7 @@ function ammoFightTrack(t, f, id, o) {
     const uses = { ...(x.src.uses || {}) }, xp = { ...x.xp };
     for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
     for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
-    return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n } } };
+    return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n, use: o.use } } };
   };
   const out = add(t);
   // (the stamped tasks are the same kills: the same attacks)
@@ -1506,7 +1506,7 @@ function fortifyPotionTrack(m, pp, ctx, xpBonus, id, brew, unfPool) {
   return known(xp, 0, 0, {
     kind: 'fortress', runsPerHour, seconds: r.seconds, waves: r.waves, clears: r.clears.slice(),
     deposits: r.deposits, rareShare: r.rareShare, banners: r.banners, ledgers: r.ledgers, role: r.role, clones: r.clones,
-    rare: ctx.fortressCal.rare || null, potion: id, potionsPerHour, potionCharges: r.potionCharges,
+    rare: ctx.fortressCal.rare || null, potion: id, potionBrewed: !!brew, potionsPerHour, potionCharges: r.potionCharges,
     uses: brew ? { [unfPool]: potionsPerHour, [JAR_POOL]: potionsPerHour } : { [potionPool(id)]: potionsPerHour },
   });
 }
