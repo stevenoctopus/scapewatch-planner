@@ -99,12 +99,12 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
         (plan.pricesLater.before.length ? ': the simulator first does what the bank already allows (' + esc(plan.pricesLater.before.slice(0, 4).map(e => e.kind + (e.key ? ' ' + e.key : '')).join(', ')) + (plan.pricesLater.before.length > 4 ? ', …' : '') + ')' : '') + '.' : '';
       const err = sim && sim.nowError ? sim.nowError() : null;
       const src = plan.source === 'plan'
-        ? 'Picks by the whole-game plan\'s prices' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ' (experimental: they do not yet include future speed-ups): the hours of the plan each task saves (what it gives at the plan\'s prices, minus the hours it takes).' + later +
+        ? 'Picks by the prices of the solve of today\'s state' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ' (experimental: they do not yet include future speed-ups): the hours each task saves the rest of the game at today\'s rates (what it gives at those prices, minus the hours it takes).' + later +
           (plan.pricedByEstimate ? ' ' + plan.pricedByEstimate + ' option' + (plan.pricedByEstimate === 1 ? '' : 's') + ' the plan can\'t price ' + (plan.pricedByEstimate === 1 ? 'keeps' : 'keep') + ' the old estimate.' : '') +
           (cfg.allowRerolls ? (cfg.planRerolls ? ' Rerolls by the plan\'s prices too.' : ' Rerolls by the old rule.') : '')
         : 'Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes.' +
           (plan.planOff ? ' Plan prices are on but not used: ' + esc(plan.planOff + (err ? ' (' + err + ')' : '')) + '.' : '') +
-          (plan.planShown ? ' Each option\'s tooltip also shows its value at the whole-game plan\'s prices' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ' (experimental, not used).' + later : '');
+          (plan.planShown ? ' Each option\'s tooltip also shows its value at the prices of the solve of today\'s state' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ' (experimental, not used).' + later : '');
       return 'Walking <b>' + min(plan.walkNow) + '</b> → <b>' + min(plan.walk) + '</b> · task value <b>' + h(plan.valueHoursNow) + '</b> → <b>' + h(plan.valueHours) + '</b>' + est +
         (plan.teleports || plan.teleportsNow ? '<br>Teleport charges used: <b>' + plan.teleportsNow + '</b> → <b>' + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + ' of walking, what it saves on an average far trip, so only longer trips are worth one)</span>' : '') +
         '<br><span class="help">' + src + '</span>' + orderTxt;
@@ -130,7 +130,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     if (v.plan && v.estimate != null) tip += '\nOld estimate: ' + sign(v.estimate);
     // under the old estimate: the plan's value beside it (used for nothing)
     const pn = v.planNet;
-    if (pn) tip += '\n\nAt the whole-game plan\'s prices (' + EXP + '; not used for the pick):\n' + (pn.unpriced ? 'not priced: ' + pn.unpriced
+    if (pn) tip += '\n\nAt the prices of the solve of today\'s state (' + EXP + '; not used for the pick):\n' + (pn.unpriced ? 'not priced: ' + pn.unpriced
       : sign(pn.net) + (pn.variant ? ' (' + pn.variant + ' input)' : '') + (pn.oneSided && pn.oneSided.length ? ', ' + sign(pn.firm) + ' without the one-sided prices' : '') + (pn.goldUnknown ? ' (on the gold held now; the pending Alms donation is not known)' : '') + '\n' + partLines(pn.parts).join('\n') + (pn.notes && pn.notes.length ? '\n(' + pn.notes.join('; ') + ')' : ''));
     return tip;
   }
@@ -182,7 +182,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   }
   function lazyReset() { for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0; }
 
-  function wholeGameHtml(m) { return sim ? simPlanHtml(sim.getPlan(), sim.status(), m, !!sim.manual) : ''; }
+  // (no block at all when the app never runs the whole-game search: sim.noSearch)
+  function wholeGameHtml(m) { return sim && !sim.noSearch ? simPlanHtml(sim.getPlan(), sim.status(), m, !!sim.manual) : ''; }
 
   function planTabHtml(m) {
     if (!m || !levers) return '<div class="help">Loading…</div>';
@@ -457,7 +458,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
         <label title="Collection log: every trimmed cape too — 100M XP per skill, level 120 (400M XP) in Slay, Delve, Fortify, Luck and Alms. Level 99: stop at 50M XP per skill.">Goal <select data-s="goal"><option value="log" ${cfg.goal !== '99' ? 'selected' : ''}>Collection log</option><option value="99" ${cfg.goal === '99' ? 'selected' : ''}>Level 99</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" ${cfg.lockScrolls ? 'checked' : ''}>Lock treasure scrolls</label>
         <label title="In Value mode, Run rerolls rows whose best option is worth much less than your other rows (keeps ${cfg.rerollReserve} credits; never rows with locks, pins or quest/scroll steps)"><input type="checkbox" data-k="allowRerolls" ${cfg.allowRerolls ? 'checked' : ''}>Reroll weak rows</label>
-        <label title="Experimental. In Value mode, pick each row's option by the whole-game plan's prices (Plan tab) instead of the old estimate. The plan's values do not yet include future speed-ups: a level or a log entry that makes later play faster counts only for its own XP, so gold and by-products look dearer than they are. Off: the old estimate picks, and each option's tooltip shows the plan's value beside it."><input type="checkbox" data-k="planPrices" ${cfg.planPrices ? 'checked' : ''}>Pick by plan prices (experimental: no future speed-ups yet)</label>
+        <label title="Experimental. In Value mode, pick each row's option by the prices of the solve of today's state instead of the old estimate. The plan's values do not yet include future speed-ups: a level or a log entry that makes later play faster counts only for its own XP, so gold and by-products look dearer than they are. Off: the old estimate picks, and each option's tooltip shows the plan's value beside it."><input type="checkbox" data-k="planPrices" ${cfg.planPrices ? 'checked' : ''}>Pick by plan prices (experimental: no future speed-ups yet)</label>
         <label title="Experimental, only with 'Pick by plan prices' and 'Reroll weak rows': decide rerolls by the plan's prices too (a reroll's expected best option against its credits at the plan's price of a credit). The same values, so the same caveat: no future speed-ups yet. Credits spent do not come back. Off: the old reroll rule."><input type="checkbox" data-k="planRerolls" ${cfg.planRerolls ? 'checked' : ''} ${cfg.planPrices ? '' : 'disabled'}>Reroll by plan prices (experimental: no future speed-ups yet)</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="${cfg.paceMin}">–<input type="number" step="0.1" min="0" data-n="paceMax" value="${cfg.paceMax}"> s</div>
       </div>` + rowsHtml + `

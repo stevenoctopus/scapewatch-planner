@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.7
+// @version      0.50.8
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.7" : "dev";
+  var VERSION = true ? "0.50.8" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -17856,8 +17856,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return p;
   }
   var now = () => typeof performance !== "undefined" ? performance.now() : Date.now();
-  function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5e3, pollMs = 6e4, sliceMs = 30, manual = false, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3e3, nowInline = false }) {
-    let armed = !manual;
+  function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5e3, pollMs = 6e4, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3e3, nowInline = false }) {
+    let armed = search && !manual;
     let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null, lastBank = {};
     let debounce = null, starting = 0, waiting = "Waiting for the game data\\u2026";
     const listeners = [];
@@ -18162,6 +18162,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       },
       /** Restart the search now (no debounce); resolves once its first plan is published (or it can't start yet). */
       solveNow: () => {
+        if (!search) return Promise.resolve(null);
         armed = true;
         return start();
       },
@@ -18186,6 +18187,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       },
       manual,
+      /** true when this app never runs the whole-game search (search: false). */
+      noSearch: !search,
       /** Restart when the measured context changed since the last start (or nothing is planned yet). */
       poll,
       /** Resolves when no search is running or pending. */
@@ -18193,7 +18196,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const chk = () => busy() ? setTimeout(chk, 5) : res();
         chk();
       }),
-      status: () => manual && !cur && !armed ? "idle" : waiting ? waiting : cur && !cur.st.done ? "searching" : cur && cur.stopped ? "stopped" : cur && cur.error ? "Search stopped: " + (cur.error.message || cur.error) : "done",
+      status: () => !search || manual && !cur && !armed ? "idle" : waiting ? waiting : cur && !cur.st.done ? "searching" : cur && cur.stopped ? "stopped" : cur && cur.error ? "Search stopped: " + (cur.error.message || cur.error) : "done",
       stop() {
         gen++;
         if (debounce) {
@@ -18536,7 +18539,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const est = plan.valueHoursEstimate != null ? ' <span class="help">(rows on the old estimate, apart: ' + h(plan.valueHoursEstimateNow) + " \\u2192 " + h(plan.valueHoursEstimate) + ")</span>" : "";
         const later = plan.pricesLater ? " <b>These are the prices of a later state</b>" + (plan.pricesLater.t > 0 ? ", " + plan.pricesLater.t.toFixed(2) + " h ahead" : "") + (plan.pricesLater.before.length ? ": the simulator first does what the bank already allows (" + esc(plan.pricesLater.before.slice(0, 4).map((e) => e.kind + (e.key ? " " + e.key : "")).join(", ")) + (plan.pricesLater.before.length > 4 ? ", \\u2026" : "") + ")" : "") + "." : "";
         const err = sim && sim.nowError ? sim.nowError() : null;
-        const src = plan.source === "plan" ? "Picks by the whole-game plan's prices" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental: they do not yet include future speed-ups): the hours of the plan each task saves (what it gives at the plan's prices, minus the hours it takes)." + later + (plan.pricedByEstimate ? " " + plan.pricedByEstimate + " option" + (plan.pricedByEstimate === 1 ? "" : "s") + " the plan can't price " + (plan.pricedByEstimate === 1 ? "keeps" : "keep") + " the old estimate." : "") + (cfg.allowRerolls ? cfg.planRerolls ? " Rerolls by the plan's prices too." : " Rerolls by the old rule." : "") : "Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes." + (plan.planOff ? " Plan prices are on but not used: " + esc(plan.planOff + (err ? " (" + err + ")" : "")) + "." : "") + (plan.planShown ? " Each option's tooltip also shows its value at the whole-game plan's prices" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental, not used)." + later : "");
+        const src = plan.source === "plan" ? "Picks by the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental: they do not yet include future speed-ups): the hours each task saves the rest of the game at today's rates (what it gives at those prices, minus the hours it takes)." + later + (plan.pricedByEstimate ? " " + plan.pricedByEstimate + " option" + (plan.pricedByEstimate === 1 ? "" : "s") + " the plan can't price " + (plan.pricedByEstimate === 1 ? "keeps" : "keep") + " the old estimate." : "") + (cfg.allowRerolls ? cfg.planRerolls ? " Rerolls by the plan's prices too." : " Rerolls by the old rule." : "") : "Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes." + (plan.planOff ? " Plan prices are on but not used: " + esc(plan.planOff + (err ? " (" + err + ")" : "")) + "." : "") + (plan.planShown ? " Each option's tooltip also shows its value at the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental, not used)." + later : "");
         return "Walking <b>" + min(plan.walkNow) + "</b> \\u2192 <b>" + min(plan.walk) + "</b> \\xB7 task value <b>" + h(plan.valueHoursNow) + "</b> \\u2192 <b>" + h(plan.valueHours) + "</b>" + est + (plan.teleports || plan.teleportsNow ? "<br>Teleport charges used: <b>" + plan.teleportsNow + "</b> \\u2192 <b>" + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + " of walking, what it saves on an average far trip, so only longer trips are worth one)</span>" : "") + '<br><span class="help">' + src + "</span>" + orderTxt;
       }
       const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) \\u2014 used distance for now.</span><br>' : "";
@@ -18554,7 +18557,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (v.plan && v.oneSided && v.oneSided.length) tip += "\\nWith the one-sided prices: " + sign(v.net) + "; the pick goes by " + sign(v.hours) + " without them.";
       if (v.plan && v.estimate != null) tip += "\\nOld estimate: " + sign(v.estimate);
       const pn = v.planNet;
-      if (pn) tip += "\\n\\nAt the whole-game plan's prices (" + EXP + "; not used for the pick):\\n" + (pn.unpriced ? "not priced: " + pn.unpriced : sign(pn.net) + (pn.variant ? " (" + pn.variant + " input)" : "") + (pn.oneSided && pn.oneSided.length ? ", " + sign(pn.firm) + " without the one-sided prices" : "") + (pn.goldUnknown ? " (on the gold held now; the pending Alms donation is not known)" : "") + "\\n" + partLines(pn.parts).join("\\n") + (pn.notes && pn.notes.length ? "\\n(" + pn.notes.join("; ") + ")" : ""));
+      if (pn) tip += "\\n\\nAt the prices of the solve of today's state (" + EXP + "; not used for the pick):\\n" + (pn.unpriced ? "not priced: " + pn.unpriced : sign(pn.net) + (pn.variant ? " (" + pn.variant + " input)" : "") + (pn.oneSided && pn.oneSided.length ? ", " + sign(pn.firm) + " without the one-sided prices" : "") + (pn.goldUnknown ? " (on the gold held now; the pending Alms donation is not known)" : "") + "\\n" + partLines(pn.parts).join("\\n") + (pn.notes && pn.notes.length ? "\\n(" + pn.notes.join("; ") + ")" : ""));
       return tip;
     }
     function ownPointsHtml(m, sg) {
@@ -18624,7 +18627,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0;
     }
     function wholeGameHtml(m) {
-      return sim ? simPlanHtml(sim.getPlan(), sim.status(), m, !!sim.manual) : "";
+      return sim && !sim.noSearch ? simPlanHtml(sim.getPlan(), sim.status(), m, !!sim.manual) : "";
     }
     function planTabHtml(m) {
       if (!m || !levers) return '<div class="help">Loading\\u2026</div>';
@@ -18893,7 +18896,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         <label title="Collection log: every trimmed cape too \\u2014 100M XP per skill, level 120 (400M XP) in Slay, Delve, Fortify, Luck and Alms. Level 99: stop at 50M XP per skill.">Goal <select data-s="goal"><option value="log" \${cfg.goal !== "99" ? "selected" : ""}>Collection log</option><option value="99" \${cfg.goal === "99" ? "selected" : ""}>Level 99</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" \${cfg.lockScrolls ? "checked" : ""}>Lock treasure scrolls</label>
         <label title="In Value mode, Run rerolls rows whose best option is worth much less than your other rows (keeps \${cfg.rerollReserve} credits; never rows with locks, pins or quest/scroll steps)"><input type="checkbox" data-k="allowRerolls" \${cfg.allowRerolls ? "checked" : ""}>Reroll weak rows</label>
-        <label title="Experimental. In Value mode, pick each row's option by the whole-game plan's prices (Plan tab) instead of the old estimate. The plan's values do not yet include future speed-ups: a level or a log entry that makes later play faster counts only for its own XP, so gold and by-products look dearer than they are. Off: the old estimate picks, and each option's tooltip shows the plan's value beside it."><input type="checkbox" data-k="planPrices" \${cfg.planPrices ? "checked" : ""}>Pick by plan prices (experimental: no future speed-ups yet)</label>
+        <label title="Experimental. In Value mode, pick each row's option by the prices of the solve of today's state instead of the old estimate. The plan's values do not yet include future speed-ups: a level or a log entry that makes later play faster counts only for its own XP, so gold and by-products look dearer than they are. Off: the old estimate picks, and each option's tooltip shows the plan's value beside it."><input type="checkbox" data-k="planPrices" \${cfg.planPrices ? "checked" : ""}>Pick by plan prices (experimental: no future speed-ups yet)</label>
         <label title="Experimental, only with 'Pick by plan prices' and 'Reroll weak rows': decide rerolls by the plan's prices too (a reroll's expected best option against its credits at the plan's price of a credit). The same values, so the same caveat: no future speed-ups yet. Credits spent do not come back. Off: the old reroll rule."><input type="checkbox" data-k="planRerolls" \${cfg.planRerolls ? "checked" : ""} \${cfg.planPrices ? "" : "disabled"}>Reroll by plan prices (experimental: no future speed-ups yet)</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="\${cfg.paceMin}">\\u2013<input type="number" step="0.1" min="0" data-n="paceMax" value="\${cfg.paceMax}"> s</div>
       </div>\` + rowsHtml + \`
@@ -19279,7 +19282,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.7" : "dev";
+  var VERSION = true ? "0.50.8" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -31512,7 +31515,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       console.warn("Whole-game plan worker could not start; the search runs here when asked:", e);
       engine = null;
     }
-    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value" });
+    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value" });
     simRef = sim;
     sim.onChange(() => panel && panel.scheduleRender());
     sim.onNowPrices(() => {

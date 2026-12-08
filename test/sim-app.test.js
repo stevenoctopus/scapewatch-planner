@@ -506,3 +506,21 @@ test('live prices need the search\'s worker: without one nothing is worked out o
     assert.equal(app.pricer(), null);
   } finally { app.stop(); }
 });
+
+// v0.50.8 (Steven, 8 Dec 2026: no finish date in the tool): the tool's app never runs the whole-game search
+test('search: false: no whole-game search even when asked, game events start none, and the Plan tab has no block for it', async () => {
+  const { app, conn } = setup({ search: false, manual: true, debounceMs: 1 });
+  try {
+    assert.equal(app.noSearch, true);
+    assert.equal(await app.solveNow(), null);
+    conn.emit('level_up', {});
+    app.poll();
+    await new Promise(r => setTimeout(r, 30));
+    await app.idle();
+    assert.equal(app.getPlan(), null);
+    assert.equal(app.status(), 'idle');
+  } finally { app.stop(); }
+  // the default app still searches (the tests' tool)
+  const d = setup();
+  try { assert.equal(d.app.noSearch, false); } finally { d.app.stop(); }
+});

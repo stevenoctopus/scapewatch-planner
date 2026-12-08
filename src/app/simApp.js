@@ -148,11 +148,14 @@ export function accountSnapshot(player) {
 }
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3000, nowInline = false }) {
+export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3000, nowInline = false }) {
   // manual (v0.45.4 hotfix): nothing starts on its own; solveNow() starts a search and later game events / polls
   // restart it only while `armed` (from solveNow until stop or the search finishing). A realistic simulation blocks
   // its thread for seconds, so an always-on search starved everything else in the worker.
-  let armed = !manual;
+  // search false (v0.50.8, Steven 8 Dec 2026: no finish date in the tool): the whole-game search never runs here, not
+  // even when asked. The tool decides from the solve of today's state (the live prices below); the whole-game run
+  // stays in the repository as a test tool only.
+  let armed = search && !manual;
   let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null, lastBank = {};
   let debounce = null, starting = 0, waiting = 'Waiting for the game data…';
   const listeners = [];
@@ -382,7 +385,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       };
     },
     /** Restart the search now (no debounce); resolves once its first plan is published (or it can't start yet). */
-    solveNow: () => { armed = true; return start(); },
+    solveNow: () => { if (!search) return Promise.resolve(null); armed = true; return start(); },
     /** Stop the running search (manual mode: until the next solveNow); the last plan stays. */
     cancel() {
       gen++;
@@ -393,11 +396,13 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       for (const fn of listeners) { try { fn(plan); } catch (e) { /* a listener's problem */ } }
     },
     manual,
+    /** true when this app never runs the whole-game search (search: false). */
+    noSearch: !search,
     /** Restart when the measured context changed since the last start (or nothing is planned yet). */
     poll,
     /** Resolves when no search is running or pending. */
     idle: () => new Promise(res => { const chk = () => (busy() ? setTimeout(chk, 5) : res()); chk(); }),
-    status: () => (manual && !cur && !armed ? 'idle' : waiting ? waiting : cur && !cur.st.done ? 'searching' : cur && cur.stopped ? 'stopped' : cur && cur.error ? 'Search stopped: ' + (cur.error.message || cur.error) : 'done'),
+    status: () => (!search || (manual && !cur && !armed) ? 'idle' : waiting ? waiting : cur && !cur.st.done ? 'searching' : cur && cur.stopped ? 'stopped' : cur && cur.error ? 'Search stopped: ' + (cur.error.message || cur.error) : 'done'),
     stop() {
       gen++;
       if (debounce) { clearTimeout(debounce); debounce = null; }
