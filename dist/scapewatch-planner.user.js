@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.2
+// @version      0.51.3
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.2" : "dev";
+  var VERSION = true ? "0.51.3" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -3259,6 +3259,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return BARD_SCROLL_WEIGHT_PER_TIER / (BARD_NON_SCROLL_WEIGHT_TOTAL + (top + 1) * BARD_SCROLL_WEIGHT_PER_TIER);
   }
   var bardGoldChance = (t) => 195 / (BARD_NON_SCROLL_WEIGHT_TOTAL + (bardScrollMaxTier(t) + 1) * BARD_SCROLL_WEIGHT_PER_TIER);
+  var BARD_MISC_WEIGHT = 30;
+  var BARD_MISC_WEIGHTS = Object.freeze({ lowerRaw: 5, lowerProcessed: 3, sameRaw: 1.5, sameProcessed: 0.5, jarOfSweat: 0, bardingNotes: 4, lifeSoup: 0.5 });
+  function bardNotesChance(t) {
+    let sum = 0;
+    for (const k in BARD_MISC_WEIGHTS) sum += BARD_MISC_WEIGHTS[k];
+    return BARD_MISC_WEIGHT / (BARD_NON_SCROLL_WEIGHT_TOTAL + (bardScrollMaxTier(t) + 1) * BARD_SCROLL_WEIGHT_PER_TIER) * BARD_MISC_WEIGHTS.bardingNotes / sum;
+  }
   var scrollSteps = (t) => Math.ceil((t + 1) / 2);
   var scrollStepChance = (lv) => 0.02 + (Math.min(99, Math.max(1, lv || 1)) - 1) / 98 * 0.08;
   var chestCompletionXP = (t) => (t + 1) * 250;
@@ -7306,6 +7313,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var PLUNDER_GOLD2 = Object.freeze({ weight: 101, common: 50, jackpot: 1, commonT0: 7.5, commonT10: 145, jackpotT0: 250, jackpotT10: 4e3 });
   var PLUNDER_TIER_NOTE = "unmodelled: Plunder's gold amounts are published for T0 and T10 only; the tiers between are a straight line by tier";
   var PLUNDER_MEAN_NOTE = "unmodelled: a Plunder gold roll pays the middle of its published range (how the server spreads it is not published)";
+  var BARD_NOTES_NOTE = "a lower bound: Bard actions give Barding Notes at the published weights (misc 30 of the table, notes 4 of the misc 14.5), counted as one note a drop with every misc entry in the roll; which misc entries a tier has and how many notes a drop gives are not published";
   var BARD_GOLD_NOTE = "unmodelled: what a Bard gold roll pays is not published; Bard gold counts as 0 (a lower bound)";
   function plunderGoldPerSuccess(t) {
     const G = PLUNDER_GOLD2, x = Math.max(0, Math.min(10, t || 0)) / 10;
@@ -7631,6 +7639,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       notes.push(NOTES3.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES3.luckyCost, NOTES3.stallLog);
     }
     if (jar > 0) src.makes = { ...src.makes || {}, [itemPool(JAR_SKILLS[skill])]: jar };
+    if (skill === "bard" && !scrap) {
+      src.makes = { ...src.makes || {}, [itemPool("barding_notes")]: successPerHour * bardNotesChance(tier) };
+      notes.push(BARD_NOTES_NOTE);
+    }
     if (skill === "bard") src.scrollsPerHour = TIERS.map((j) => successPerHour * scrollChance(tier, j));
     else if (skill === "discover") {
       src.stepsPerHour = src.successActionsPerHour * scrollStepChance(b.lv);
@@ -7852,7 +7864,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out;
   }
   var DISCOVERY_INPUTS = /* @__PURE__ */ new Set(["barding_notes", "jar_of_dirt"]);
-  var DISCOVERY_INPUT_NOTE = "unmodelled: Barding Notes for Potions of Discovery come from the bank only (their share of Bard's loot table is not published in what was checked); Jars of Dirt come from Discover actions at the published chance";
+  var DISCOVERY_INPUT_NOTE = "Barding Notes for Potions of Discovery come from the bank and from Bard actions at the published weights (a lower bound: BARD_NOTES_NOTE); Jars of Dirt come from Discover actions at the published chance";
   function discoveryChoices(st, ctx, brewLevel, makers = /* @__PURE__ */ new Set()) {
     const stock = st.stock || {}, out = [], has = (pl) => stock[pl] > 0 || makers.has(pl);
     const ids = Object.keys(R.DISCOVERY_POTION_LOOKUP).sort((a, b) => R.DISCOVERY_POTION_LOOKUP[b].tier - R.DISCOVERY_POTION_LOOKUP[a].tier);
@@ -19780,7 +19792,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.2" : "dev";
+  var VERSION = true ? "0.51.3" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -22655,6 +22667,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!(j >= 0 && j <= top)) return 0;
     return BARD_SCROLL_WEIGHT_PER_TIER / (BARD_NON_SCROLL_WEIGHT_TOTAL + (top + 1) * BARD_SCROLL_WEIGHT_PER_TIER);
   }
+  var BARD_MISC_WEIGHT = 30;
+  var BARD_MISC_WEIGHTS = Object.freeze({ lowerRaw: 5, lowerProcessed: 3, sameRaw: 1.5, sameProcessed: 0.5, jarOfSweat: 0, bardingNotes: 4, lifeSoup: 0.5 });
+  function bardNotesChance(t) {
+    let sum = 0;
+    for (const k in BARD_MISC_WEIGHTS) sum += BARD_MISC_WEIGHTS[k];
+    return BARD_MISC_WEIGHT / (BARD_NON_SCROLL_WEIGHT_TOTAL + (bardScrollMaxTier(t) + 1) * BARD_SCROLL_WEIGHT_PER_TIER) * BARD_MISC_WEIGHTS.bardingNotes / sum;
+  }
   var scrollSteps = (t) => Math.ceil((t + 1) / 2);
   var scrollStepChance = (lv) => 0.02 + (Math.min(99, Math.max(1, lv || 1)) - 1) / 98 * 0.08;
   var chestCompletionXP = (t) => (t + 1) * 250;
@@ -25354,6 +25373,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var PLUNDER_GOLD = Object.freeze({ weight: 101, common: 50, jackpot: 1, commonT0: 7.5, commonT10: 145, jackpotT0: 250, jackpotT10: 4e3 });
   var PLUNDER_TIER_NOTE = "unmodelled: Plunder's gold amounts are published for T0 and T10 only; the tiers between are a straight line by tier";
   var PLUNDER_MEAN_NOTE = "unmodelled: a Plunder gold roll pays the middle of its published range (how the server spreads it is not published)";
+  var BARD_NOTES_NOTE = "a lower bound: Bard actions give Barding Notes at the published weights (misc 30 of the table, notes 4 of the misc 14.5), counted as one note a drop with every misc entry in the roll; which misc entries a tier has and how many notes a drop gives are not published";
   var BARD_GOLD_NOTE = "unmodelled: what a Bard gold roll pays is not published; Bard gold counts as 0 (a lower bound)";
   function plunderGoldPerSuccess(t) {
     const G = PLUNDER_GOLD, x = Math.max(0, Math.min(10, t || 0)) / 10;
@@ -25679,6 +25699,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       notes.push(NOTES3.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES3.luckyCost, NOTES3.stallLog);
     }
     if (jar > 0) src.makes = { ...src.makes || {}, [itemPool(JAR_SKILLS[skill])]: jar };
+    if (skill === "bard" && !scrap) {
+      src.makes = { ...src.makes || {}, [itemPool("barding_notes")]: successPerHour * bardNotesChance(tier) };
+      notes.push(BARD_NOTES_NOTE);
+    }
     if (skill === "bard") src.scrollsPerHour = TIERS.map((j) => successPerHour * scrollChance(tier, j));
     else if (skill === "discover") {
       src.stepsPerHour = src.successActionsPerHour * scrollStepChance(b.lv);
@@ -25900,7 +25924,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out;
   }
   var DISCOVERY_INPUTS = /* @__PURE__ */ new Set(["barding_notes", "jar_of_dirt"]);
-  var DISCOVERY_INPUT_NOTE = "unmodelled: Barding Notes for Potions of Discovery come from the bank only (their share of Bard's loot table is not published in what was checked); Jars of Dirt come from Discover actions at the published chance";
+  var DISCOVERY_INPUT_NOTE = "Barding Notes for Potions of Discovery come from the bank and from Bard actions at the published weights (a lower bound: BARD_NOTES_NOTE); Jars of Dirt come from Discover actions at the published chance";
   function discoveryChoices(st, ctx, brewLevel, makers = /* @__PURE__ */ new Set()) {
     const stock = st.stock || {}, out = [], has = (pl) => stock[pl] > 0 || makers.has(pl);
     const ids = Object.keys(R.DISCOVERY_POTION_LOOKUP).sort((a, b) => R.DISCOVERY_POTION_LOOKUP[b].tier - R.DISCOVERY_POTION_LOOKUP[a].tier);

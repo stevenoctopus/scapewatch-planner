@@ -80,6 +80,23 @@ export function scrollChance(t, j) {
 }
 /** P(gold | a successful Bard action of activity tier t): 195 of the whole table (297 + the scroll tiers). */
 export const bardGoldChance = t => 195 / (BARD_NON_SCROLL_WEIGHT_TOTAL + (bardScrollMaxTier(t) + 1) * BARD_SCROLL_WEIGHT_PER_TIER);
+// The misc entry of Bard's table (client constants, game.js): BARD_MISC_WEIGHT 30 of the table, and inside it
+// BARD_MISC_LOWER_RAW_WEIGHT 5, LOWER_PROCESSED 3, SAME_RAW 1.5, SAME_PROCESSED 0.5, JAR_OF_SWEAT 0, BARDING_NOTES 4,
+// LIFE_SOUP 0.5 (14.5 in all). scapewatchatlas.com/systems/bard (read 8 Dec 2026) lists the same weights from
+// Constants.js and says each action rolls the weighted table. Not published: which misc entries a tier has (a tier 0
+// activity has no lower tier) and how many notes a drop gives.
+export const BARD_MISC_WEIGHT = 30;
+export const BARD_MISC_WEIGHTS = Object.freeze({ lowerRaw: 5, lowerProcessed: 3, sameRaw: 1.5, sameProcessed: 0.5, jarOfSweat: 0, bardingNotes: 4, lifeSoup: 0.5 });
+/**
+ * P(Barding Notes | a successful Bard action of activity tier t), at least: the misc entry's share of the table times
+ * the notes' share of the misc weights with every misc entry in it (an entry a tier does not have only raises the
+ * notes' share).
+ */
+export function bardNotesChance(t) {
+  let sum = 0;
+  for (const k in BARD_MISC_WEIGHTS) sum += BARD_MISC_WEIGHTS[k];
+  return BARD_MISC_WEIGHT / (BARD_NON_SCROLL_WEIGHT_TOTAL + (bardScrollMaxTier(t) + 1) * BARD_SCROLL_WEIGHT_PER_TIER) * BARD_MISC_WEIGHTS.bardingNotes / sum;
+}
 export const scrollSteps = t => Math.ceil((t + 1) / 2);
 export const scrollStepChance = lv => 0.02 + (Math.min(99, Math.max(1, lv || 1)) - 1) / 98 * 0.08;
 export const chestCompletionXP = t => (t + 1) * 250;

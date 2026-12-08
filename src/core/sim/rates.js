@@ -66,7 +66,7 @@ import { luckChanceFor, R, unlockCount } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
 import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
-import { TIERS, scrollChance, scrollStepChance } from './scrolls.js';
+import { TIERS, scrollChance, scrollStepChance, bardNotesChance } from './scrolls.js';
 import { firstsLogOf, ownedEntry } from './drops.js';
 import { firstOf, SKILL_YIELDS, JAR_SKILLS, jarChance, JAR_PUBLISHED_NOTE } from './firsts.js';
 import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
@@ -96,6 +96,7 @@ const GOLD_SKILLS = new Set(['plunder', 'bard']);
 export const PLUNDER_GOLD = Object.freeze({ weight: 101, common: 50, jackpot: 1, commonT0: 7.5, commonT10: 145, jackpotT0: 250, jackpotT10: 4000 });
 export const PLUNDER_TIER_NOTE = "unmodelled: Plunder's gold amounts are published for T0 and T10 only; the tiers between are a straight line by tier";
 export const PLUNDER_MEAN_NOTE = "unmodelled: a Plunder gold roll pays the middle of its published range (how the server spreads it is not published)";
+export const BARD_NOTES_NOTE = 'a lower bound: Bard actions give Barding Notes at the published weights (misc 30 of the table, notes 4 of the misc 14.5), counted as one note a drop with every misc entry in the roll; which misc entries a tier has and how many notes a drop gives are not published';
 export const BARD_GOLD_NOTE = "unmodelled: what a Bard gold roll pays is not published; Bard gold counts as 0 (a lower bound)";
 /** Mean gold of a successful Plunder action of tier `t` (0–10), before Coin Purses. */
 export function plunderGoldPerSuccess(t) {
@@ -544,6 +545,12 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
     notes.push(BARTER_NOTES.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), BARTER_NOTES.luckyCost, BARTER_NOTES.stallLog);
   }
   if (jar > 0) src.makes = { ...(src.makes || {}), [itemPool(JAR_SKILLS[skill])]: jar };
+  // Barding Notes (scrolls.js bardNotesChance): Bard's loot rolls them per successful action (a lucky action twice),
+  // at least one note a drop (BARD_NOTES_NOTE): a supply of the Potion of Discovery's input next to the bank's
+  if (skill === 'bard' && !scrap) {
+    src.makes = { ...(src.makes || {}), [itemPool('barding_notes')]: successPerHour * bardNotesChance(tier) };
+    notes.push(BARD_NOTES_NOTE);
+  }
   // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a
   // lucky action twice: "2x rewards"); Discover completes a step at scrollStepChance(Discover level) per successful
   // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
@@ -812,7 +819,7 @@ function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
 // Potions of Discovery (rules.js DISCOVERY_POTION_LOOKUP): banked ('potion:<id>') or finished as they go from Barding
 // Notes + a Jar of Dirt ('item:barding_notes', 'item:jar_of_dirt': bank stock only, DISCOVERY_INPUT_NOTE).
 export const DISCOVERY_INPUTS = new Set(['barding_notes', 'jar_of_dirt']);
-export const DISCOVERY_INPUT_NOTE = 'unmodelled: Barding Notes for Potions of Discovery come from the bank only (their share of Bard\'s loot table is not published in what was checked); Jars of Dirt come from Discover actions at the published chance';
+export const DISCOVERY_INPUT_NOTE = 'Barding Notes for Potions of Discovery come from the bank and from Bard actions at the published weights (a lower bound: BARD_NOTES_NOTE); Jars of Dirt come from Discover actions at the published chance';
 /**
  * The Potion of Discovery options at state st: [{ potion, brewed, per: { pool: units per potion }, xp: { skill: XP per
  * potion } }]: the highest tier held, and the highest tier Brew can finish (FINISHING_RECIPES, level TIER_LEVELS[tier])

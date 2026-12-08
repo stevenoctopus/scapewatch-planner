@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
-import { trackRates, xpBonusAt, fightTrack, fightTracks, lootGoldPerRoll, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE } from '../src/core/sim/rates.js';
+import { trackRates, xpBonusAt, fightTrack, fightTracks, lootGoldPerRoll, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE, BARD_NOTES_NOTE } from '../src/core/sim/rates.js';
+import { bardNotesChance } from '../src/core/sim/scrolls.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { STYLE_MAP } from '../src/core/combat.js';
 
@@ -147,10 +148,25 @@ test("Bard gold counts as 0 with a note: the amount of a Bard gold roll is not p
   const t = trackRates(initState(pB, mB), pB, mB, g)['skill:bard:t0'];
   assert.equal(t.known, true);
   assert.equal(t.gold, 0);
-  assert.deepEqual(g.unknownGold, [BARD_GOLD_NOTE]);
+  assert.deepEqual(g.unknownGold, [BARD_GOLD_NOTE, BARD_NOTES_NOTE]);
   // a cached second call still reports it, once
   trackRates(initState(pB, mB), pB, mB, g);
-  assert.deepEqual(g.unknownGold, [BARD_GOLD_NOTE]);
+  assert.deepEqual(g.unknownGold, [BARD_GOLD_NOTE, BARD_NOTES_NOTE]);
+});
+
+test('Bard actions make Barding Notes at the published weights: misc 30 of the table, notes 4 of the misc 14.5', () => {
+  // tier 0 rolls scrolls of tiers 0 and 1: the table is 297 + 2
+  assert.ok(Math.abs(bardNotesChance(0) - (30 / 299) * (4 / 14.5)) < 1e-15);
+  // tier 9 and 10 roll scrolls of tiers 0 to 10: 297 + 11
+  assert.ok(Math.abs(bardNotesChance(9) - (30 / 308) * (4 / 14.5)) < 1e-15);
+  assert.equal(bardNotesChance(10), bardNotesChance(9));
+  const adB = { bard: { activities: [{ id: 'talk', tier: 0, level: 1, successXP: 9 }] } };
+  const mB = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: adB });
+  const pB = { ...fx.player, skills: { ...fx.player.skills, bard: { level: 5, xp: 400 } } };
+  const t = trackRates(initState(pB, mB), pB, mB, { ad: adB, levers: {} })['skill:bard:t0'];
+  // one roll per successful action (a lucky action twice): the track's successes per hour times the chance
+  assert.ok(t.src.successPerHour > 0);
+  assert.ok(Math.abs(t.src.makes['item:barding_notes'] - t.src.successPerHour * bardNotesChance(0)) <= 1e-12 * t.src.makes['item:barding_notes']);
 });
 
 // Combat and Delve, from the combat fixture and a one-dungeon raids file (as in raids.test.js).
