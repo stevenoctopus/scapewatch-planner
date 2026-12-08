@@ -135,3 +135,17 @@ test('dungeonStats: the same seed gives the same figures; targets are one of the
   for (let k = 0; k < 4000; k++) { const run = createRun(party()); run.spawn(0, [mobOf(), mobOf()]); const f = run.livingMobs(); if (f[Math.floor(rnd() * f.length)].j === 0) first++; }
   assert.ok(Math.abs(first / 4000 - 0.5) < 0.03);
 });
+
+test('dungeonSetup: noAmmo asks every duel for the fight without ammunition (the plan\'s dungeon runs: rates.js DUNGEON_PLAN_NOTE)', async () => {
+  const { dungeonSetup } = await import('../src/core/dungeon.js');
+  const seen = [];
+  const side = [[{ interval: 3 }]];
+  const combat = { encById: { a: {}, x_boss: {} }, duel: (p, id, o) => { seen.push(o); return { playerHP: 30, maxSpirit: 10, spiritOnKill: 3, player: side, mob: side, mobHP: 10, mobSpirit: 0 }; } };
+  const raid = { waves: [['a', 'a', 'a', 'a', 'a']], bossWave: ['a', 'a', 'x_boss', 'a', 'a'] };
+  const setup = dungeonSetup(combat, {}, {}, raid, { loadoutId: 'magic_g1', noAmmo: true });
+  assert.equal(setup.waves.length, 2);
+  assert.ok(seen.length > 0 && seen.every(o => o.noAmmo === true && o.loadoutId === 'magic_g1'));
+  seen.length = 0;
+  dungeonSetup(combat, {}, {}, raid, { loadoutId: 'magic_g1' });
+  assert.ok(seen.length > 0 && seen.every(o => !('noAmmo' in o)));
+});

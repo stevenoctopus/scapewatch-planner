@@ -265,6 +265,31 @@ export function oneSidedTerms(fs) {
   return out.sort();
 }
 
+/**
+ * The dungeon runs the split gives time (the Automator's dungeon runner plays them: app/dungeonRunner.js):
+ * [{ id (the track), raidId, loadoutId, set ({ slot: itemId }: the gear set all five wear, rates.js dungeonTracks),
+ *    hours (the split's hours on the track), xpPerHour (its Delve XP per hour), attemptsPerHour, clearChance }],
+ * most hours first.
+ */
+export function raidsOf(fs) {
+  const out = [], tracks = (fs && fs.lp && fs.lp.tracks) || {}, sh = (fs && fs.shares) || {};
+  if (!fs || !(fs.finish > 0)) return out;
+  for (const id in tracks) {
+    const t = tracks[id], src = t && t.src;
+    if (!src || src.kind !== 'raid' || !(sh[id] > 0)) continue;
+    out.push({ id, raidId: src.raidId, loadoutId: src.loadoutId, set: src.set || null, hours: sh[id] * fs.finish, xpPerHour: (t.xp && t.xp.delve) || 0, attemptsPerHour: src.attemptsPerHour, clearChance: src.clearChance });
+  }
+  return out.sort((a, b) => b.hours - a.hours || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+/**
+ * raidsOf's runs with the Delve XP at which each is done (untilXp): the account's Delve XP at the solve plus the XP
+ * of its hours and of the ones before it. A run's length is random, so the runner plays to the XP, not to the hours.
+ */
+export function raidTargets(raids, p) {
+  let xp = (p && p.skills && p.skills.delve && p.skills.delve.xp) || 0;
+  return raids.map(r => { xp += r.hours * r.xpPerHour; return { ...r, untilXp: xp }; });
+}
+
 /** The plan's prices at the account's state now, and every task's priced figures (see the header). */
 export function nowPrices(m, p, ctx = {}, opts = {}) {
   // opts.food: the food rows (food.js) in this solve and the stage solves it makes (as ctx.food)
@@ -287,6 +312,8 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
     },
   });
   const snap = snapshotOf(res.firstSplit, walk);
+  // the dungeon runs the split plans, for the Automator's runner (raidsOf)
+  if (!snap.error) { const raids = raidTargets(raidsOf(res.firstSplit), p); if (raids.length) snap.raids = raids; }
   // the Task Weights levers the split plays (opts.planLevers; levers.js): { current, settings: [{ setting, share }], budget }
   if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
   if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += ' (' + res.blocking[0] + ')';

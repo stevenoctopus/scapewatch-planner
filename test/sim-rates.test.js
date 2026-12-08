@@ -244,7 +244,7 @@ test('monsters above your Slay level are left out', () => {
 // the track's figures, worked out again from the engine: the final pass of the loadout the track names
 const delveOf = (mX, pp, t) => {
   const bonus = 1 + mX.skilling.xpBonus(pp, 'delve');
-  const setup = dungeonSetup(mX.combat, mX.mobTypes, pp, mX.raids.list[0], { loadoutId: t.src.loadoutId, spirit: 0, potions: {}, xpMult: DELVE_MULT.feeble * bonus });
+  const setup = dungeonSetup(mX.combat, mX.mobTypes, pp, mX.raids.list[0], { loadoutId: t.src.loadoutId, spirit: 0, potions: {}, noAmmo: true, xpMult: DELVE_MULT.feeble * bonus });
   const s = dungeonStats(setup, { runs: DUNGEON_RUNS.final, seed: DUNGEON_RUNS.seed + 2, overhead: RUN_OVERHEAD });
   return { s, per: 3600 / (s.seconds + RUN_OVERHEAD), done: DELVE_DONE.feeble * bonus };
 };
@@ -253,6 +253,10 @@ test('delve track: Delve XP per hour of dungeon runs back to back, wipes and all
   const t = trackRates(stC, pC, mC, ctxC)['delve:feeble'];
   assert.equal(t.known, true);
   assert.ok(mC.combat.loadoutIds(pp).includes(t.src.loadoutId));
+  // the gear set the five wear, for the Automator's runner
+  // (without its ammunition: DUNGEON_PLAN_NOTE)
+  assert.deepEqual(t.src.set, { ...pp.equipmentLoadouts[t.src.loadoutId], ammo: null });
+  assert.ok(t.src.set.mainhand);
   const { s, per, done } = delveOf(mC, pp, t);
   near(t.xp.delve, s.xpPerHour + done * s.clearChance * per);
   near(t.src.attemptsPerHour, per); near(t.src.runsPerHour, s.clearChance * per);

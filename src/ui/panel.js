@@ -94,7 +94,37 @@ export function boostsHtml(b) {
   return h;
 }
 
-export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
+/**
+ * The Plan tab's dungeon runs (app/dungeonRunner.js): what the solve plans (the snapshot's `raids`), whether the
+ * runner can play them (want()'s answer), the session's figures (stats()) and its log.
+ * o: { raids, want, stats, log, on (a session is running), auto (cfg.autoDungeon), autoOn (overnight mode) }
+ */
+export function dungeonHtml(o = {}) {
+  const raids = o.raids || [], st = o.stats || null, lg = o.log || [];
+  if (!raids.length && !o.on && !st && !lg.length) return '';
+  const name = id => String(id).replace(/_/g, ' ');
+  const hrs = v => (v >= 10 ? Math.round(v) : v.toFixed(1)) + ' hours';
+  let h = '<div class="sec">Dungeon runs</div>';
+  for (const r of raids) {
+    h += '<div class="help">The solve plans about ' + hrs(r.hours) + ' of the ' + esc(name(r.raidId)) + ' dungeon, to ' + fmt(Math.round(r.untilXp)) + ' Delve XP: about ' + fmt(Math.round(r.hours * r.attemptsPerHour)) + ' runs with four clones at ' + fmt(Math.round(r.xpPerHour)) + ' Delve XP an hour' +
+      (r.clearChance > 0 ? ', ' + (r.clearChance * 100).toFixed(r.clearChance < 0.1 ? 1 : 0) + '% of them finished' : ', every one a wipe (a wipe pays the XP of your hits and costs nothing)') + '.</div>';
+  }
+  const w = o.want;
+  if (o.on && st) {
+    h += '<div class="help"><b>Running</b> on ' + esc(st.lid) + ': ' + st.runs + ' run' + (st.runs === 1 ? '' : 's') + ' done, ' + fmt(Math.round(st.xp)) + ' Delve XP' + (st.runs ? ', ' + fmt(Math.round(st.xpPerHour)) + ' an hour against the plan\'s ' + fmt(Math.round(st.planned)) : '') + '. Food and combat potions are off and the plan\'s gear set is on until it stops; then everything is put back.</div>';
+    h += '<div class="btns"><button class="dg-stop">Leave when this run ends</button> <button class="dg-stopnow">Stop now</button></div>';
+  } else {
+    if (w && w.blocked) h += '<div class="help"><b>Waiting:</b> ' + esc(w.blocked) + '.' + (/last try failed/.test(w.blocked) ? ' <button class="dg-retry">Try again now</button>' : '') + '</div>';
+    else if (w) h += '<div class="help">The runner plays them in the plan\'s gear set on ' + esc(w.lo.lid) + (w.lo.changes.length ? ' (' + w.lo.changes.length + ' piece' + (w.lo.changes.length === 1 ? '' : 's') + ' to change)' : '') + ', with food and combat potions off, from one closed lobby, and puts everything back when the Delve XP is reached. Raids stop the task queue while they run.</div>';
+    h += '<label class="blk"><input type="checkbox" data-k="autoDungeon" ' + (o.auto ? 'checked' : '') + '>Automatic mode starts them on its own' + (o.auto && !o.autoOn ? ' (automatic mode is off)' : '') + '</label>';
+    if (w && !w.blocked) h += '<div class="btns"><button class="go dg-start">Run them now</button></div>';
+    if (st && st.runs) h += '<div class="help">Last session: ' + st.runs + ' run' + (st.runs === 1 ? '' : 's') + ' (' + st.wipes + ' wiped, ' + st.finished + ' finished), ' + fmt(Math.round(st.xp)) + ' Delve XP, ' + fmt(Math.round(st.xpPerHour)) + ' an hour against the plan\'s ' + fmt(Math.round(st.planned)) + (st.gap != null ? '; ' + st.gap.toFixed(1) + ' s between two runs (the plan counts 0.5 s)' : '') + '.</div>';
+  }
+  if (lg.length) h += '<div class="help log">' + lg.slice(0, 8).map(esc).join('<br>') + '</div>';
+  return h;
+}
+
+export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, dungeon = null, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let renderTimer = null, mounted = false;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -212,6 +242,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
     const bo = sim && sim.getBoosts ? sim.getBoosts() : null;
     h += stageHtml(np && np.snap && np.snap.stage, bo && bo.later);
+    if (dungeon) h += dungeonHtml({ raids: np && np.snap && np.snap.raids, want: dungeon.want(), stats: dungeon.stats(), log: dungeon.log(), on: dungeon.isActive(), auto: cfg.autoDungeon !== false, autoOn: !!cfg.autoRun });
     h += boostsHtml(bo);
     const lvNow = np && np.snap && np.snap.levers;
     h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });
@@ -531,6 +562,10 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       if (g.kind === 'item' && !g.itemId) return status('Pick a Fortress log entry first.', true);
       return fortress.start(g).finally(() => render(true));
     }
+    if (has('dg-start') && dungeon) { dungeon.retry(); return dungeon.start(dungeon.want()).finally(() => render(true)); }
+    // (a stop by hand also takes the runs out of automatic mode, or its next tick would start them again)
+    if ((has('dg-stop') || has('dg-stopnow')) && dungeon) { cfg.autoDungeon = false; cfg.save(); dungeon.stop(has('dg-stopnow')); return render(true); }
+    if (has('dg-retry') && dungeon) { dungeon.retry(); return render(true); }
     if (has('fo-stop') && fortress) { fortress.stop(false); return render(true); }
     if (has('fo-stopnow') && fortress) { fortress.stop(true); return render(true); }
     if (!m) return;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.23
+// @version      0.51.24
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.23" : "dev";
+  var VERSION = true ? "0.51.24" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -3364,7 +3364,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     fortGoalKind: "level",
     fortGoalLevel: 10,
     fortGoalItem: "",
-    fortGoalRuns: 1
+    fortGoalRuns: 1,
+    // automatic mode plays the dungeon runs the solve of today's state plans (app/dungeonRunner.js)
+    autoDungeon: true
   };
   function loadSettings(storage) {
     let saved = {};
@@ -5872,7 +5874,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const { id, scale } of w) {
         if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
         const k = id + "|" + scale;
-        if (!duels.has(k)) duels.set(k, combat.duel(p, id, opts.potions ? { scale, loadoutId: opts.loadoutId, potions: opts.potions } : { scale, loadoutId: opts.loadoutId }));
+        if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {} }));
         const d = duels.get(k);
         if (!d) return null;
         if (!party) {
@@ -8573,7 +8575,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return r;
   }
   var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
-  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect and every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet), and the missiles a ranged or magic party fires (one a swing of any member) are not counted, as in every fight";
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (the plan does not count ammunition yet, and in a dungeon every swing of the five uses one of yours: a ranged or magic set is planned at the game's halved accuracy and max hit without it)";
   var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
   function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     const out = {};
@@ -8591,7 +8593,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         v.clears = s.clearChance * v.per;
       };
       for (const lo of loadoutIds) {
-        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, xpMult: mult });
+        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
         if (!setup) continue;
         const v = { lo, setup };
         stats(v, N.pilot, N.seed);
@@ -8611,6 +8613,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           kind: "raid",
           raidId: raid.id,
           loadoutId: v.lo,
+          set: { ...(pl.equipmentLoadouts || {})[v.lo] || {}, ammo: null },
           runsPerHour: v.clears,
           attemptsPerHour: v.per,
           clearChance: s.clearChance,
@@ -10556,7 +10559,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     "cape_unlock",
     "scroll_complete"
   ]);
-  function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = null, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = null, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, dungeon = null, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false;
     const note = (msg) => {
@@ -10600,6 +10603,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     async function tick() {
       if (running || !cfg.autoRun || !conn.state.initialized || planner.isRunning()) return;
       if (fortress && fortress.isActive()) return;
+      if (dungeon && dungeon.isActive()) return;
       running = true;
       try {
         const m = await getModel();
@@ -10664,6 +10668,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           }
           if (qsig() !== lastSig) await replan();
         }
+        if (dungeon && cfg.autoDungeon !== false && !planner.isRunning()) {
+          const w = dungeon.want();
+          if (w && !w.blocked) {
+            note("Dungeon runs: " + w.entry.raidId + ", to " + Math.round(w.entry.untilXp) + " Delve XP");
+            await dungeon.start(w);
+          }
+        }
       } catch (e) {
         note("Error: " + (e.message || e));
         status(e.message || String(e), true);
@@ -10703,7 +10714,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const talentsReady = () => {
       talentDue = true;
     };
-    return { sync, log: () => log.slice(), tick, markDirty, solved, talentsReady };
+    const runsEnded = () => {
+      dirty = true;
+      dirtyAt = 0;
+      why = "dungeon runs";
+    };
+    return { sync, log: () => log.slice(), tick, markDirty, solved, talentsReady, runsEnded };
   }
 
   // src/app/solvePoints.js
@@ -13083,6 +13099,359 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       runsDone: () => runsDone,
       log: () => log.slice(),
       describe
+    };
+  }
+
+  // src/app/dungeonRunner.js
+  var SLOT_ORDER = ["mainhand", "offhand", "ammo", "head", "cape", "neck", "body", "hands", "belt", "ring1", "legs", "ring2", "special"];
+  var slotsOf = (set) => [.../* @__PURE__ */ new Set([...SLOT_ORDER.filter((s) => s in set), ...Object.keys(set)])];
+  var setSig = (set) => slotsOf(set || {}).filter((s) => set[s]).sort().map((s) => s + "=" + set[s]).join("|");
+  function missingItems(p, set) {
+    const have = /* @__PURE__ */ new Set();
+    for (const b of p && p.bank || []) if (b && (b.qty || b.count) > 0) have.add(b.itemId);
+    for (const lo of Object.values(p && p.equipmentLoadouts || {})) for (const id of Object.values(lo || {})) if (id) have.add(id);
+    return [...new Set(Object.values(set || {}).filter((id) => id && !have.has(id)))];
+  }
+  function loadoutFor(p, loadoutId, set) {
+    const fam = String(loadoutId || "").split("_")[0];
+    const lids = Object.keys(p && p.equipmentLoadouts || {}).filter((l) => new RegExp("^" + fam + "_\\\\d+$").test(l)).sort();
+    let best = null;
+    for (const lid of lids) {
+      const cur = p.equipmentLoadouts[lid] || {}, changes = [];
+      for (const slot of [.../* @__PURE__ */ new Set([...slotsOf(set), ...slotsOf(cur)])]) {
+        const from = cur[slot] || null, to = set[slot] || null;
+        if (from !== to) changes.push({ slot, from, to });
+      }
+      if (!best || changes.length < best.changes.length) best = { lid, changes };
+    }
+    return best;
+  }
+  function createDungeonRunner({ win, conn, cfg, sim, getModel, status = () => {
+  }, onChange = null, gap = 400, pace = null, watchdogMs = 1e4, pokeMs = 1500, retryMs = 10 * 60 * 1e3, waitMs = 1 }) {
+    const S = conn.state;
+    const log = [];
+    const note = (msg) => {
+      log.unshift((/* @__PURE__ */ new Date()).toLocaleTimeString() + " " + msg);
+      log.length = Math.min(log.length, 30);
+      if (onChange) onChange();
+    };
+    const sleep = (ms) => new Promise((r) => win.setTimeout(r, ms));
+    const paced = pace || (() => sleep(1e3 * (Math.min(cfg.paceMin || 1, cfg.paceMax || 2) + Math.random() * Math.abs((cfg.paceMax || 2) - (cfg.paceMin || 1)))));
+    const send = (type, data) => conn.send(type, data || {});
+    const wait = (test, ms, msg) => new Promise((res, rej) => {
+      const t0 = Date.now();
+      const tick = () => {
+        if (test()) return res();
+        if (Date.now() - t0 > ms) return rej(new Error(msg));
+        win.setTimeout(tick, Math.min(200, Math.max(1, gap)));
+      };
+      tick();
+    });
+    const delveXp = () => S.player && S.player.skills && S.player.skills.delve && S.player.skills.delve.xp || 0;
+    const isClone = (x) => !!x && (x.isClone || String(x.playerId).indexOf("clone:") === 0);
+    let lobby = null, seen = 0, ses = null, phase = null, last = null, timer = null;
+    let cool = null;
+    const doneFns = [];
+    function planned() {
+      const s = sim && sim();
+      const np = s && s.getNowPrices ? s.getNowPrices() : null;
+      return np && np.snap && np.snap.raids || null;
+    }
+    function want() {
+      const raids = planned(), p = S.player;
+      if (!raids || !p) return null;
+      for (const e of raids) {
+        if (!(delveXp() < e.untilXp)) continue;
+        if (cool && Date.now() < cool.until) return { entry: e, blocked: "the last try failed (" + cool.why + "); trying again at " + new Date(cool.until).toLocaleTimeString() };
+        if (!e.set || !e.set.mainhand) return { entry: e, blocked: "the plan names no gear set for it" };
+        const miss = missingItems(p, e.set);
+        if (miss.length) return { entry: e, blocked: "its gear set needs " + miss.join(", ") + ", which you do not hold yet" };
+        const lo = loadoutFor(p, e.loadoutId, e.set);
+        if (!lo) return { entry: e, blocked: "you have no " + String(e.loadoutId).split("_")[0] + " loadout to wear its gear set on" };
+        return { entry: e, lo };
+      }
+      return null;
+    }
+    function keepGoing() {
+      if (!ses || ses.stopping) return false;
+      const e = (planned() || []).find((x) => x.id === ses.entry.id);
+      return !!e && setSig(e.set) === ses.sig && delveXp() < e.untilXp;
+    }
+    function beginRun() {
+      if (timer) {
+        win.clearTimeout(timer);
+        timer = null;
+      }
+      const now2 = Date.now(), xp = delveXp();
+      if (ses.lastEnd != null) ses.gaps.push((now2 - ses.lastEnd) / 1e3);
+      ses.run = { t0: now2, xp0: xp };
+      if (ses.firstRunAt == null) ses.firstRunAt = now2;
+      phase = "running";
+      note("Run " + (ses.runs.length + 1) + " started");
+    }
+    function endRun(reason) {
+      const now2 = Date.now(), r = ses.run;
+      ses.run = null;
+      ses.lastEnd = now2;
+      ses.runs.push({ seconds: (now2 - r.t0) / 1e3, reason, xp: delveXp() - r.xp0 });
+      note("Run " + ses.runs.length + " ended (" + reason + ", " + Math.round(delveXp() - r.xp0) + " Delve XP in " + Math.round((now2 - r.t0) / 1e3) + " s)");
+    }
+    function kick() {
+      if (phase !== "between" || !lobby) return;
+      if (lobby.status === "in-raid") {
+        if (seen > ses.endSeen) beginRun();
+        return;
+      }
+      if (lobby.status === "lobby" && !ses.asked) {
+        ses.asked = true;
+        try {
+          send("raid_start");
+        } catch (e) {
+        }
+      }
+    }
+    function between() {
+      phase = "between";
+      ses.asked = false;
+      ses.endSeen = seen;
+      const at = seen;
+      win.setTimeout(() => {
+        if (phase === "between" && ses && !ses.asked && seen === at) {
+          try {
+            send("raid_get_state");
+          } catch (e) {
+          }
+        }
+      }, pokeMs);
+      if (timer) win.clearTimeout(timer);
+      timer = win.setTimeout(() => {
+        timer = null;
+        if (phase === "between") refused("the game did not start the next run");
+      }, watchdogMs);
+      if (ses.fresh) return again();
+      if (!lobby) return again();
+      kick();
+    }
+    function refused(why) {
+      if (ses.fresh) return finish(why, true);
+      ses.fresh = true;
+      note("No next run from the same lobby (" + why + "): a new lobby for every run from now on");
+      again();
+    }
+    function again() {
+      phase = "setup";
+      if (timer) {
+        win.clearTimeout(timer);
+        timer = null;
+      }
+      (async () => {
+        const before = seen;
+        send("raid_get_state");
+        await wait(() => seen !== before, 3e3 * waitMs, "").catch(() => {
+        });
+        if (lobby && lobby.status !== "in-raid") {
+          send("raid_leave");
+          await wait(() => !lobby, 8e3 * waitMs, "The game did not close the lobby.");
+          await sleep(gap);
+        }
+        await party();
+      })().catch((e) => finish("could not set the party up again: " + (e.message || e), true));
+    }
+    conn.onMessage((type, d) => {
+      if (type === "raid_state") {
+        lobby = d && d.lobby ? d.lobby : null;
+        seen++;
+      }
+      if (type === "raid_left" || type === "raid_lobby_left") lobby = null;
+      if (!ses || phase === "ending" || phase === "setup" || phase === null) return;
+      if (type === "raid_instance_ended" || type === "raid_run_complete") {
+        if (phase !== "running") return;
+        endRun(type === "raid_run_complete" ? "finished" : d && d.reason || "ended");
+        if (keepGoing()) between();
+        else finish(ses.stopping ? "stopped by you" : "the plan's Delve XP is reached, or the plan moved on");
+        return;
+      }
+      if (type === "raid_state") return kick();
+      if (type === "raid_error" && phase === "between" && ses.asked) return refused(d && (d.message || d.error) || "the game refused");
+      if ((type === "raid_left" || type === "raid_lobby_left") && (phase === "running" || phase === "between")) {
+        if (phase === "running") endRun("the lobby closed");
+        if (keepGoing()) again();
+        else finish("the lobby closed");
+      }
+    });
+    async function prepare() {
+      const m = await getModel(), p = S.player, u = ses.undo;
+      for (const f of m.combat && m.combat.foods ? m.combat.foods(p) : []) {
+        await paced();
+        send("set_food_eligibility", { itemId: f.itemId, enabled: false });
+        (p.disabledFoods || (p.disabledFoods = {}))[f.itemId] = true;
+        u.foods.push(f.itemId);
+      }
+      if (!(p.combatPotionUse && p.combatPotionUse.combat === false)) {
+        await paced();
+        send("set_combat_potion_use", { combat: false });
+        p.combatPotionUse = { ...p.combatPotionUse || {}, combat: false };
+        u.potions = true;
+      }
+      for (const c of ses.lo.changes) {
+        await paced();
+        wear(ses.lo.lid, c.slot, c.to);
+        u.gear.push({ slot: c.slot, to: c.from });
+      }
+    }
+    function wear(lid, slot, itemId) {
+      if (itemId) send("equip_item", { loadoutStyle: lid, slot, itemId });
+      else send("unequip_item", { loadoutStyle: lid, slot });
+      const lo = S.player.equipmentLoadouts[lid] || (S.player.equipmentLoadouts[lid] = {});
+      lo[slot] = itemId || null;
+    }
+    async function restore() {
+      const p = S.player, u = ses.undo;
+      for (const c of u.gear) {
+        await paced();
+        wear(ses.lo.lid, c.slot, c.to);
+      }
+      for (const id of u.foods) {
+        await paced();
+        send("set_food_eligibility", { itemId: id, enabled: true });
+        if (p.disabledFoods) delete p.disabledFoods[id];
+      }
+      if (u.potions) {
+        await paced();
+        send("set_combat_potion_use", { combat: true });
+        p.combatPotionUse = { ...p.combatPotionUse || {}, combat: true };
+      }
+      ses.undo = { foods: [], potions: false, gear: [] };
+    }
+    async function party() {
+      const raidId = ses.entry.raidId, lid = ses.lo.lid;
+      const before = seen;
+      send("raid_get_state");
+      await wait(() => seen !== before, 3e3 * waitMs, "").catch(() => {
+      });
+      if (lobby && lobby.kind !== "dungeon") throw new Error("You are in another raid lobby; leave it first.");
+      if (lobby && lobby.difficulty !== raidId) {
+        send("raid_leave");
+        await wait(() => !lobby, 8e3 * waitMs, "The game did not close the other dungeon lobby.");
+      }
+      if (!lobby) {
+        send("raid_create_lobby", { difficulty: raidId });
+        await wait(() => lobby && lobby.kind === "dungeon", 8e3 * waitMs, "The game did not open a dungeon lobby.");
+      }
+      if (lobby.status !== "in-raid") {
+        if (lobby.visibility !== "closed" || lobby.open) {
+          await sleep(gap);
+          send("raid_set_open", { visibility: "closed", open: false });
+          await wait(() => lobby && lobby.visibility === "closed", 5e3 * waitMs, "The game did not close the lobby to others.");
+        }
+        while (lobby.members.length < 5) {
+          const n = lobby.members.length;
+          await sleep(gap);
+          send("raid_add_clone");
+          await wait(() => lobby && lobby.members.length > n, 5e3 * waitMs, "The game did not add a clone.");
+        }
+        for (const x of lobby.members.slice()) {
+          if (x.loadoutStyle === lid) continue;
+          await sleep(gap);
+          if (isClone(x)) send("raid_set_clone_loadout", { slotId: x.playerId, loadoutStyle: lid });
+          else send("raid_set_loadout", { loadoutStyle: lid });
+        }
+        await wait(() => lobby && lobby.members.every((x) => x.loadoutStyle === lid), 5e3 * waitMs, "The game did not set the party's loadout.");
+        await sleep(gap);
+        send("raid_start");
+        await wait(() => lobby && lobby.status === "in-raid", 8e3 * waitMs, "The game did not start the run.");
+      }
+      if (ses && phase === "setup") beginRun();
+    }
+    async function start(w) {
+      if (ses || !w || !w.entry) return;
+      if (w.blocked) {
+        status("Dungeon runs wait: " + w.blocked + ".");
+        return;
+      }
+      ses = { entry: w.entry, sig: setSig(w.entry.set), lo: w.lo, undo: { foods: [], potions: false, gear: [] }, runs: [], gaps: [], run: null, firstRunAt: null, lastEnd: null, asked: false, fresh: false, stopping: false, t0: Date.now(), xp0: delveXp() };
+      phase = "setup";
+      status("Dungeon runs: setting up the party\\u2026");
+      note("Session: " + w.entry.raidId + " dungeon on " + w.lo.lid + ", to " + Math.round(w.entry.untilXp) + " Delve XP (now " + Math.round(ses.xp0) + "; the plan expects " + Math.round(w.entry.xpPerHour) + " an hour)");
+      try {
+        await prepare();
+        await party();
+        status("Dungeon runs on.");
+      } catch (e) {
+        await finish("could not start: " + (e.message || e), true);
+      }
+    }
+    async function finish(why, failed = false) {
+      if (!ses || phase === "ending") return;
+      cool = failed ? { until: Date.now() + retryMs, why } : null;
+      const midRun = phase === "running";
+      phase = "ending";
+      if (timer) {
+        win.clearTimeout(timer);
+        timer = null;
+      }
+      if (midRun && ses.run) endRun("left");
+      try {
+        if (lobby || midRun) send("raid_leave");
+      } catch (e) {
+      }
+      try {
+        await restore();
+      } catch (e) {
+        note("Could not put everything back: " + (e.message || e) + " (the next full update sets food and gear again)");
+      }
+      last = summary();
+      note("Stopped: " + why + (last.runs ? " \\u2014 " + last.runs + " run(s), " + Math.round(last.xp) + " Delve XP, " + Math.round(last.xpPerHour) + " an hour against the plan's " + Math.round(last.planned) : ""));
+      status("Dungeon runs stopped: " + why + ".");
+      ses = null;
+      phase = null;
+      for (const fn of doneFns) {
+        try {
+          fn(last);
+        } catch (e) {
+        }
+      }
+    }
+    function summary() {
+      if (!ses) return last;
+      const wall = (Date.now() - ses.t0) / 1e3, fight = ses.runs.reduce((a, r) => a + r.seconds, 0), xp = delveXp() - ses.xp0;
+      const span = ses.firstRunAt != null ? (Date.now() - ses.firstRunAt) / 1e3 : 0;
+      return {
+        raidId: ses.entry.raidId,
+        lid: ses.lo.lid,
+        runs: ses.runs.length,
+        wipes: ses.runs.filter((r) => r.reason === "wipe").length,
+        finished: ses.runs.filter((r) => r.reason === "finished").length,
+        seconds: fight,
+        wall,
+        xp,
+        xpPerHour: span > 0 ? xp / span * 3600 : 0,
+        planned: ses.entry.xpPerHour,
+        untilXp: ses.entry.untilXp,
+        gap: ses.gaps.length ? ses.gaps.reduce((a, b) => a + b, 0) / ses.gaps.length : null
+      };
+    }
+    return {
+      want,
+      start,
+      /** Forget the wait after a failed session (the Plan tab's button). */
+      retry() {
+        cool = null;
+      },
+      /** Stop: when the run in progress ends (now false), or at once. */
+      stop(now2) {
+        if (!ses) return;
+        ses.stopping = true;
+        if (now2 || phase === "between") finish("stopped by you");
+        else note("Leaving when this run ends");
+      },
+      isActive: () => !!ses,
+      /** The session's figures so far, or the last session's: { raidId, lid, runs, wipes, finished, seconds, wall, xp, xpPerHour, planned, untilXp, gap } | null. */
+      stats: summary,
+      log: () => log.slice(),
+      onDone(fn) {
+        doneFns.push(fn);
+      }
     };
   }
 
@@ -18633,6 +19002,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out.sort();
   }
+  function raidsOf(fs) {
+    const out = [], tracks = fs && fs.lp && fs.lp.tracks || {}, sh = fs && fs.shares || {};
+    if (!fs || !(fs.finish > 0)) return out;
+    for (const id in tracks) {
+      const t = tracks[id], src = t && t.src;
+      if (!src || src.kind !== "raid" || !(sh[id] > 0)) continue;
+      out.push({ id, raidId: src.raidId, loadoutId: src.loadoutId, set: src.set || null, hours: sh[id] * fs.finish, xpPerHour: t.xp && t.xp.delve || 0, attemptsPerHour: src.attemptsPerHour, clearChance: src.clearChance });
+    }
+    return out.sort((a, b) => b.hours - a.hours || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+  function raidTargets(raids, p) {
+    let xp = p && p.skills && p.skills.delve && p.skills.delve.xp || 0;
+    return raids.map((r) => {
+      xp += r.hours * r.xpPerHour;
+      return { ...r, untilXp: xp };
+    });
+  }
   function nowPrices(m, p, ctx = {}, opts = {}) {
     if (opts.food && !ctx.food) ctx = { ...ctx, food: true };
     let walk = null;
@@ -18652,6 +19038,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     });
     const snap = snapshotOf(res.firstSplit, walk);
+    if (!snap.error) {
+      const raids = raidTargets(raidsOf(res.firstSplit), p);
+      if (raids.length) snap.raids = raids;
+    }
     if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
     if (stage && !snap.error) {
@@ -19423,7 +19813,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     h += '<div class="help">Each boost is solved exactly: the hours of ' + (st > 1 ? "today's stage and the " + (st === 2 ? "one" : st - 1) + " after it" : "today's solve") + " with its effect on, against the hours without it, at your points as they are." + (st > 1 ? " What it saves after those stages is not counted, so the worth is a floor." : "") + " A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task's worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet." + (b.busy ? " Updating\\u2026" : "") + "</div>";
     return h;
   }
-  function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
+  function dungeonHtml(o = {}) {
+    const raids = o.raids || [], st = o.stats || null, lg = o.log || [];
+    if (!raids.length && !o.on && !st && !lg.length) return "";
+    const name = (id) => String(id).replace(/_/g, " ");
+    const hrs = (v) => (v >= 10 ? Math.round(v) : v.toFixed(1)) + " hours";
+    let h = '<div class="sec">Dungeon runs</div>';
+    for (const r of raids) {
+      h += '<div class="help">The solve plans about ' + hrs(r.hours) + " of the " + esc(name(r.raidId)) + " dungeon, to " + fmt(Math.round(r.untilXp)) + " Delve XP: about " + fmt(Math.round(r.hours * r.attemptsPerHour)) + " runs with four clones at " + fmt(Math.round(r.xpPerHour)) + " Delve XP an hour" + (r.clearChance > 0 ? ", " + (r.clearChance * 100).toFixed(r.clearChance < 0.1 ? 1 : 0) + "% of them finished" : ", every one a wipe (a wipe pays the XP of your hits and costs nothing)") + ".</div>";
+    }
+    const w = o.want;
+    if (o.on && st) {
+      h += '<div class="help"><b>Running</b> on ' + esc(st.lid) + ": " + st.runs + " run" + (st.runs === 1 ? "" : "s") + " done, " + fmt(Math.round(st.xp)) + " Delve XP" + (st.runs ? ", " + fmt(Math.round(st.xpPerHour)) + " an hour against the plan's " + fmt(Math.round(st.planned)) : "") + ". Food and combat potions are off and the plan's gear set is on until it stops; then everything is put back.</div>";
+      h += '<div class="btns"><button class="dg-stop">Leave when this run ends</button> <button class="dg-stopnow">Stop now</button></div>';
+    } else {
+      if (w && w.blocked) h += '<div class="help"><b>Waiting:</b> ' + esc(w.blocked) + "." + (/last try failed/.test(w.blocked) ? ' <button class="dg-retry">Try again now</button>' : "") + "</div>";
+      else if (w) h += \`<div class="help">The runner plays them in the plan's gear set on \` + esc(w.lo.lid) + (w.lo.changes.length ? " (" + w.lo.changes.length + " piece" + (w.lo.changes.length === 1 ? "" : "s") + " to change)" : "") + ", with food and combat potions off, from one closed lobby, and puts everything back when the Delve XP is reached. Raids stop the task queue while they run.</div>";
+      h += '<label class="blk"><input type="checkbox" data-k="autoDungeon" ' + (o.auto ? "checked" : "") + ">Automatic mode starts them on its own" + (o.auto && !o.autoOn ? " (automatic mode is off)" : "") + "</label>";
+      if (w && !w.blocked) h += '<div class="btns"><button class="go dg-start">Run them now</button></div>';
+      if (st && st.runs) h += '<div class="help">Last session: ' + st.runs + " run" + (st.runs === 1 ? "" : "s") + " (" + st.wipes + " wiped, " + st.finished + " finished), " + fmt(Math.round(st.xp)) + " Delve XP, " + fmt(Math.round(st.xpPerHour)) + " an hour against the plan's " + fmt(Math.round(st.planned)) + (st.gap != null ? "; " + st.gap.toFixed(1) + " s between two runs (the plan counts 0.5 s)" : "") + ".</div>";
+    }
+    if (lg.length) h += '<div class="help log">' + lg.slice(0, 8).map(esc).join("<br>") + "</div>";
+    return h;
+  }
+  function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, dungeon = null, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let renderTimer = null, mounted = false;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -19547,6 +19960,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
       const bo = sim && sim.getBoosts ? sim.getBoosts() : null;
       h += stageHtml(np && np.snap && np.snap.stage, bo && bo.later);
+      if (dungeon) h += dungeonHtml({ raids: np && np.snap && np.snap.raids, want: dungeon.want(), stats: dungeon.stats(), log: dungeon.log(), on: dungeon.isActive(), auto: cfg.autoDungeon !== false, autoOn: !!cfg.autoRun });
       h += boostsHtml(bo);
       const lvNow = np && np.snap && np.snap.levers;
       h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });
@@ -19911,6 +20325,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (g.kind === "item" && !g.itemId) return status("Pick a Fortress log entry first.", true);
         return fortress.start(g).finally(() => render(true));
       }
+      if (has2("dg-start") && dungeon) {
+        dungeon.retry();
+        return dungeon.start(dungeon.want()).finally(() => render(true));
+      }
+      if ((has2("dg-stop") || has2("dg-stopnow")) && dungeon) {
+        cfg.autoDungeon = false;
+        cfg.save();
+        dungeon.stop(has2("dg-stopnow"));
+        return render(true);
+      }
+      if (has2("dg-retry") && dungeon) {
+        dungeon.retry();
+        return render(true);
+      }
       if (has2("fo-stop") && fortress) {
         fortress.stop(false);
         return render(true);
@@ -20203,7 +20631,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.23" : "dev";
+  var VERSION = true ? "0.51.24" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -20274,8 +20702,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const dailyTools = createDailyTools({ conn, cfg, planner, status });
     const barterPanel = createBarterPanel({ conn, cfg, planner, status });
     const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
+    const dungeon = createDungeonRunner({ win, conn, cfg, sim: () => simRef, getModel, status, onChange: () => panel && panel.scheduleRender() });
     const solvePoints = createSolvePoints({ conn, cfg, sim: () => simRef, status });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, dungeon, getModel, status });
+    dungeon.onDone(() => auto.runsEnded());
     let engine = null;
     try {
       if (typeof Worker !== "undefined" && true && win.location && win.location.origin) {
@@ -23606,7 +24036,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const { id, scale } of w) {
         if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
         const k = id + "|" + scale;
-        if (!duels.has(k)) duels.set(k, combat.duel(p, id, opts.potions ? { scale, loadoutId: opts.loadoutId, potions: opts.potions } : { scale, loadoutId: opts.loadoutId }));
+        if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {} }));
         const d = duels.get(k);
         if (!d) return null;
         if (!party) {
@@ -27049,7 +27479,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return r;
   }
   var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
-  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect and every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet), and the missiles a ranged or magic party fires (one a swing of any member) are not counted, as in every fight";
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (the plan does not count ammunition yet, and in a dungeon every swing of the five uses one of yours: a ranged or magic set is planned at the game's halved accuracy and max hit without it)";
   var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
   function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     const out = {};
@@ -27067,7 +27497,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         v.clears = s.clearChance * v.per;
       };
       for (const lo of loadoutIds) {
-        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, xpMult: mult });
+        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
         if (!setup) continue;
         const v = { lo, setup };
         stats(v, N.pilot, N.seed);
@@ -27087,6 +27517,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           kind: "raid",
           raidId: raid.id,
           loadoutId: v.lo,
+          set: { ...(pl.equipmentLoadouts || {})[v.lo] || {}, ammo: null },
           runsPerHour: v.clears,
           attemptsPerHour: v.per,
           clearChance: s.clearChance,
@@ -33146,6 +33577,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out.sort();
   }
+  function raidsOf(fs) {
+    const out = [], tracks = fs && fs.lp && fs.lp.tracks || {}, sh = fs && fs.shares || {};
+    if (!fs || !(fs.finish > 0)) return out;
+    for (const id in tracks) {
+      const t = tracks[id], src = t && t.src;
+      if (!src || src.kind !== "raid" || !(sh[id] > 0)) continue;
+      out.push({ id, raidId: src.raidId, loadoutId: src.loadoutId, set: src.set || null, hours: sh[id] * fs.finish, xpPerHour: t.xp && t.xp.delve || 0, attemptsPerHour: src.attemptsPerHour, clearChance: src.clearChance });
+    }
+    return out.sort((a, b) => b.hours - a.hours || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+  function raidTargets(raids, p) {
+    let xp = p && p.skills && p.skills.delve && p.skills.delve.xp || 0;
+    return raids.map((r) => {
+      xp += r.hours * r.xpPerHour;
+      return { ...r, untilXp: xp };
+    });
+  }
   function nowPrices(m, p, ctx = {}, opts = {}) {
     if (opts.food && !ctx.food) ctx = { ...ctx, food: true };
     let walk = null;
@@ -33165,6 +33613,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     });
     const snap = snapshotOf(res.firstSplit, walk);
+    if (!snap.error) {
+      const raids = raidTargets(raidsOf(res.firstSplit), p);
+      if (raids.length) snap.raids = raids;
+    }
     if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
     if (stage && !snap.error) {
@@ -33536,6 +33988,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       alms,
       auto,
       fortress,
+      dungeon,
       slayLane,
       consumables,
       sim,

@@ -973,7 +973,8 @@ function raidRespawnReduction(st, alms) {
  * differ only in Delve XP per hour and finished runs per hour: per open tiered dungeon the tracks are
  *   'delve:<raid>'        the loadout with the most Delve XP per hour, and
  *   'delve:<raid>:clear'  the one with the most finished runs per hour, when that is another loadout.
- * The runs are made with no potion in effect and every food switched off (DUNGEON_PLAN_NOTE), from full HP and no
+ * The runs are made with no potion in effect, every food switched off and no ammunition worn (DUNGEON_PLAN_NOTE:
+ * src.set has no ammo, and a ranged or magic set fights at the game's penalty for that), from full HP and no
  * Spirit (DUNGEON_NOTES.between). Their figures are sampled (DUNGEON_NOTES.sampled), in three passes (DUNGEON_RUNS):
  * `pilot` seeded runs of every loadout; `short` more of the `keep` best by each of the two measures; then `final`
  * fresh runs of the one best by each, which are the figures the track carries (fresh, so picking the best of many
@@ -982,12 +983,12 @@ function raidRespawnReduction(st, alms) {
  *  pl: the player at the state; loadoutIds: the loadouts to try; lv: { slay, delve }; rr: the host's respawn
  *  reduction (null: combat.respawnReduction(pl)); N: the passes' sizes (DUNGEON_RUNS; a test's own in ctx.dungeonRuns or
  *  on the model, m.dungeonRuns).
- * src: { kind: 'raid', raidId, loadoutId, runsPerHour (finished runs), attemptsPerHour, clearChance, seconds (mean,
+ * src: { kind: 'raid', raidId, loadoutId, set ({ slot: itemId }: the loadout's gear, for the Automator), runsPerHour (finished runs), attemptsPerHour, clearChance, seconds (mean,
  *        of the fight), clearTimes: [the sampled finished runs' seconds, ascending], sampled (runs behind the
  *        figures), swingsPerHour (the party's: DUNGEON_PLAN_NOTE), rares: [{ itemId, p }], se: { xpPerHour, clearChance } }
  */
 export const DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2000, seed: 1 });
-export const DUNGEON_PLAN_NOTE = 'unmodelled: dungeon runs are planned with no potion in effect and every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet), and the missiles a ranged or magic party fires (one a swing of any member) are not counted, as in every fight';
+export const DUNGEON_PLAN_NOTE = 'unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (the plan does not count ammunition yet, and in a dungeon every swing of the five uses one of yours: a ranged or magic set is planned at the game\'s halved accuracy and max hit without it)';
 export const DUNGEON_PICK_NOTE = 'a dungeon\'s loadout is the best of sampled means over your gear sets (' + DUNGEON_RUNS.pilot + ' runs each, then ' + DUNGEON_RUNS.short + ' of the best ' + DUNGEON_RUNS.keep + '): another set may be better by about that pass\'s standard error, a few percent of the Delve XP per hour at most';
 function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
   const out = {};
@@ -1004,7 +1005,7 @@ function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
       v.s = s; v.per = 3600 / (s.seconds + RUN_OVERHEAD); v.xp = s.xpPerHour + done * s.clearChance * v.per; v.clears = s.clearChance * v.per;
     };
     for (const lo of loadoutIds) {
-      const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, xpMult: mult });
+      const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
       if (!setup) continue;
       const v = { lo, setup };
       stats(v, N.pilot, N.seed);
@@ -1022,7 +1023,7 @@ function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
       stats(v, N.final, N.seed + 2);
       const s = v.s;
       out[id] = known({ delve: v.xp }, 0, 0, {
-        kind: 'raid', raidId: raid.id, loadoutId: v.lo, runsPerHour: v.clears, attemptsPerHour: v.per, clearChance: s.clearChance, seconds: s.seconds,
+        kind: 'raid', raidId: raid.id, loadoutId: v.lo, set: { ...((pl.equipmentLoadouts || {})[v.lo] || {}), ammo: null }, runsPerHour: v.clears, attemptsPerHour: v.per, clearChance: s.clearChance, seconds: s.seconds,
         clearTimes: s.clearTimes, sampled: s.runs, swingsPerHour: s.swings * v.per, rares,
         se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance },
       });

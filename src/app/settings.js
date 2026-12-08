@@ -17,6 +17,8 @@ export const DEFAULTS = {
   collapsed: false, x: 16, y: 120,
   lastClientBuild: null,
   fortGoalKind: 'level', fortGoalLevel: 10, fortGoalItem: '', fortGoalRuns: 1,
+  // automatic mode plays the dungeon runs the solve of today's state plans (app/dungeonRunner.js)
+  autoDungeon: true,
 };
 
 export function loadSettings(storage) {

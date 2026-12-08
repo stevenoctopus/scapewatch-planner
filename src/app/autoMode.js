@@ -6,7 +6,7 @@
 export const AUTO_TRIGGERS = Object.freeze(['task_complete', 'slay_task_complete', 'level_up', 'collection_unlocked', 'chest_opened', 'quest_step_complete',
   'quest_reward_claimed', 'unlocks_update', 'bank_update', 'raid_run_complete', 'chaos_run_complete', 'gauntlet_ended', 'cape_unlock', 'scroll_complete']);
 
-export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = null, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
+export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = null, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, dungeon = null, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
@@ -45,6 +45,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
   async function tick() {
     if (running || !cfg.autoRun || !conn.state.initialized || planner.isRunning()) return;
     if (fortress && fortress.isActive()) return; // a Fortress run holds the task queue; pick up again when it stops
+    if (dungeon && dungeon.isActive()) return; // and so do the plan's dungeon runs (app/dungeonRunner.js)
     running = true;
     try {
       const m = await getModel();
@@ -98,6 +99,12 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
         if (talentDue) { talentDue = false; if (talents) await talentStep(m); }
         if (qsig() !== lastSig) await replan();
       }
+      // the dungeon runs the solve plans (the snapshot's raids): started once everything else is up to date; the
+      // runner holds the queue until the plan's Delve XP is reached, then the next tick updates everything again
+      if (dungeon && cfg.autoDungeon !== false && !planner.isRunning()) {
+        const w = dungeon.want();
+        if (w && !w.blocked) { note('Dungeon runs: ' + w.entry.raidId + ', to ' + Math.round(w.entry.untilXp) + ' Delve XP'); await dungeon.start(w); }
+      }
     } catch (e) { note('Error: ' + (e.message || e)); status(e.message || String(e), true); }
     finally { running = false; }
   }
@@ -118,5 +125,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
   const solved = () => { solveDue = true; };
   /** The talent plan asked of the solve is in (main.js, sim.onTalents). */
   const talentsReady = () => { talentDue = true; };
-  return { sync, log: () => log.slice(), tick, markDirty, solved, talentsReady };
+  /** A dungeon session ended (main.js, dungeon.onDone): everything is updated again at the next tick. */
+  const runsEnded = () => { dirty = true; dirtyAt = 0; why = 'dungeon runs'; };
+  return { sync, log: () => log.slice(), tick, markDirty, solved, talentsReady, runsEnded };
 }

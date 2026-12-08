@@ -21,6 +21,7 @@ import { createBarterPanel } from '../app/barterPanel.js';
 import { createTalentApp } from '../app/talentApp.js';
 import { createAlms } from '../app/alms.js';
 import { createFortressRunner } from '../app/fortressRunner.js';
+import { createDungeonRunner } from '../app/dungeonRunner.js';
 import { createSimApp } from '../app/simApp.js';
 import { createSimEngine } from '../app/simEngine.js';
 import { exportData } from '../app/exportData.js';
@@ -91,9 +92,12 @@ export function startWorker(win, ui) {
   const dailyTools = createDailyTools({ conn, cfg, planner, status });
   const barterPanel = createBarterPanel({ conn, cfg, planner, status });
   const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
+  // the dungeon runs the solve of today's state plans, played by automatic mode or the Plan tab's button
+  const dungeon = createDungeonRunner({ win, conn, cfg, sim: () => simRef, getModel, status, onChange: () => panel && panel.scheduleRender() });
   // the weight points of the solve of today's state, applied by the Plan tab's button or by automatic mode
   const solvePoints = createSolvePoints({ conn, cfg, sim: () => simRef, status });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, dungeon, getModel, status });
+  dungeon.onDone(() => auto.runsEnded());
   // The solve of today's state (app/simApp.js): the prices the picks go by, the boosts' worth and the talent plan.
   // One solve blocks its thread for a second or more, so it runs in its own worker (worker/simWorker.js); where a
   // worker can't start, there is no solve and the picks go by the old estimate.
@@ -114,7 +118,7 @@ export function startWorker(win, ui) {
   // the talent plan asked of the solve: shown on the Plan tab, and applied by overnight mode at its next tick
   sim.onTalents(() => { auto.talentsReady(); if (panel) panel.scheduleRender(); });
   panel = createPanel({
-    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints, getModel, peekModel: () => model, version: VERSION,
+    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, dungeon, slayLane, consumables, sim, solvePoints, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, ui, telemetry, knowledge }),
   });
