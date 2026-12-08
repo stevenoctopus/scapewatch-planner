@@ -74,7 +74,8 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null, loc
   const ad = m.skilling && m.skilling.getActivitiesData ? m.skilling.getActivitiesData() : null;
   const cs = conn.state.customState;
   const cur = cs && cs.weights && cs.weights.skills;
-  const ctx = { ad, levers: cur ? { ...cur } : {} };
+  // food: the plan's fights eat (sim/food.js; the food rows of every LP split)
+  const ctx = { ad, levers: cur ? { ...cur } : {}, food: true };
   // the node levers ({ skill: { nodeId: lever } }): which node a task is at (sim/walking.js node odds)
   if (cs && cs.weights && cs.weights.nodes) ctx.nodeLevers = cs.weights.nodes;
   // the game script's crafting recipes (gameScript.recipeBookFrom; sim/crafting.js), when the caller has them

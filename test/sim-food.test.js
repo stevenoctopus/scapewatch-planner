@@ -51,7 +51,7 @@ const skill = (succ, tasks, xp = {}) => ({ known: true, xp, luckXp: 0, gold: 0, 
 test('foodRows: fights draw their damage, food and refills give it back', () => {
   const p = { autoEatSettings: { hpThreshold: 0.75, maxWaste: 0.1 }, skills: { alms: { level: 1 } } };
   const tracks = { 'combat:melee:accuracy': fight(240, 1.5), 'skill:fish:t0': skill(300, 5), 'skill:plunder:t2': { ...skill(200, 4), src: { ...skill(200, 4).src, failDamagePerHour: 260 } } };
-  const F = foodRows(tracks, [{ pool: 'item:life_soup_t1', heal: 6 }], p);
+  const F = foodRows(tracks, [{ pool: 'item:life_soup_t1', heal: 6 }], p, 0, { refill: true });
   assert.equal(F.maxHP, 36);
   assert.equal(F.rows[HEAL_ROW].tracks['combat:melee:accuracy'], -360);
   assert.equal(F.rows[HEAL_ROW].tracks['skill:plunder:t2'], -60, 'Plunder loses 260 − 200 HP an hour');
@@ -70,7 +70,7 @@ test('foodRows in the split: a fight gets only the hours its food and refills co
   const p = { autoEatSettings: { hpThreshold: 0.75, maxWaste: 0.1 }, skills: { alms: { level: 1 } } };
   // Slay XP only from the fight (100/h); the fight takes 360 HP an hour, a soup gives 6, 60 soups held.
   const tracks = { 'combat:melee:accuracy': fight(240, 1.5), 'skill:fish:t0': skill(300, 5, { fish: 50 }) };
-  const F = foodRows(tracks, [{ pool: 'item:life_soup_t1', heal: 6 }], p);
+  const F = foodRows(tracks, [{ pool: 'item:life_soup_t1', heal: 6 }], p, 0, { refill: true });
   const aux = { cols: F.cols, rows: F.rows, pools: { 'item:life_soup_t1': {} }, stock: { 'item:life_soup_t1': 60 } };
   // 1 hour of fighting needs 360 HP: 60 soups give exactly that with no refill
   const a = allocate(tracks, { xp: { slay: 100 } }, null, null, aux);
@@ -88,4 +88,17 @@ test('foodRows in the split: a fight gets only the hours its food and refills co
   // with no food at all and no skilling the fight cannot run
   const c = allocate({ 'combat:melee:accuracy': fight(240, 1.5) }, { xp: { slay: 100 } }, null, null, { cols: {}, rows: foodRows({ 'combat:melee:accuracy': fight(240, 1.5) }, [], p).rows });
   assert.ok(c.infeasible);
+});
+
+test('foodRows without refills (the split\'s): one row, every HP of damage eaten', () => {
+  const p = { autoEatSettings: { hpThreshold: 0.75, maxWaste: 0.1 }, skills: { alms: { level: 10 } } };
+  const tracks = { 'combat:melee:accuracy': fight(240, 1.5), 'skill:fish:t0': skill(300, 5, { fish: 50 }), 'skill:plunder:t2': { ...skill(200, 4), src: { ...skill(200, 4).src, failDamagePerHour: 260 } } };
+  const F = foodRows(tracks, [{ pool: 'made:cook:t0', heal: 6 }], p);
+  assert.deepEqual(Object.keys(F.rows), [HEAL_ROW]);
+  assert.deepEqual(Object.keys(F.cols), [eatCol('made:cook:t0')]);
+  // Alms 10: Food Saver 2%, so a food covers 6 / 0.98 HP
+  assert.deepEqual(F.rows[HEAL_ROW], { tracks: { 'combat:melee:accuracy': -360, 'skill:plunder:t2': -60 }, cols: { [eatCol('made:cook:t0')]: 6 / 0.98 } });
+  // 60 foods cover 360 / 0.98 HP: the fight's 100 Slay XP takes 1 hour and eats 58.8 of them
+  const a = allocate({ 'combat:melee:accuracy': tracks['combat:melee:accuracy'] }, { xp: { slay: 100 } }, null, null, { cols: F.cols, rows: { [HEAL_ROW]: { tracks: { 'combat:melee:accuracy': -360 }, cols: F.rows[HEAL_ROW].cols } }, pools: { 'made:cook:t0': {} }, stock: { 'made:cook:t0': 60 } });
+  assert.ok(Math.abs(a.finish - 1) < 1e-9 && Math.abs(a.production[eatCol('made:cook:t0')] - 58.8) < 1e-9, JSON.stringify([a.finish, a.production]));
 });

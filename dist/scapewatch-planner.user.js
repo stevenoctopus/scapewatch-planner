@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.14
+// @version      0.51.15
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.14" : "dev";
+  var VERSION = true ? "0.51.15" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1450,6 +1450,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     FOOD_AUTO_EAT_COOLDOWN_S: 5
   };
   var RESPAWN_REDUCTION_ALMS = Object.freeze(C.RESPAWN_REDUCTION_ALMS.slice());
+  var LIFE_HP_MULT = C.LIFE_HP_MULT;
   var STYLE_MAP = {
     stab: { acc: "strike", str: "heft", accBonus: "stabAttack", defBonus: "stabDefense", strBonus: "meleeStrength", potion: "melee" },
     slash: { acc: "strike", str: "heft", accBonus: "slashAttack", defBonus: "slashDefense", strBonus: "meleeStrength", potion: "melee" },
@@ -4617,8 +4618,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       sizes[i]++;
       if (all[id]) rares[i]++;
     }
-    const count = (pre) => keys.filter((kk) => all[pre + kk]).length;
-    return { rares, sizes, banners: count("gauntlet_banner_"), ledgers: count("gauntlet_ledger_"), bannersTotal: FORTRESS.BANNERS.length, ledgersTotal: FORTRESS.LEDGERS.length };
+    const count2 = (pre) => keys.filter((kk) => all[pre + kk]).length;
+    return { rares, sizes, banners: count2("gauntlet_banner_"), ledgers: count2("gauntlet_ledger_"), bannersTotal: FORTRESS.BANNERS.length, ledgersTotal: FORTRESS.LEDGERS.length };
   }
 
   // src/app/logCost.js
@@ -6463,6 +6464,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
     });
   }
+  function chainSets(lossOf, p, q) {
+    const order = Object.keys(lossOf).filter((k) => p[k] > 0 || q[k] > 0).sort((a, b) => lossOf[a] - lossOf[b] || (a < b ? -1 : 1));
+    const out = [];
+    let PS = 0, QS = 0;
+    for (let i = 0; i < order.length - 1; i++) {
+      const k = order[i];
+      if (p[k] > 0) PS = Math.min(1, PS + p[k]);
+      else QS = Math.min(1, QS + q[k]);
+      out.push({ S: order.slice(0, i + 1), gap: 0, PS, QS });
+    }
+    return out;
+  }
   function topViolated(x, w, p, q, policies, k = 8, tol = 0) {
     const best = mostViolated(x, w, p, q, policies);
     if (!(best.gap > tol) || best.gap === Infinity || k <= 1) return best.gap > tol ? [best] : [];
@@ -6623,6 +6636,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   };
   var drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map((k) => [k, p[k]]), Object.keys(q).sort().map((k) => [k, q[k]])]);
   var MAX_POOL = 400;
+  var SEED_AFTER = 1;
   var sharedCutPool = /* @__PURE__ */ new Map();
   var MAX_SIGS = 32;
   function poolFor(cutPool, sig) {
@@ -6772,6 +6786,36 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (have.has(k2)) continue;
         have.add(k2);
         cuts.push(ct);
+      }
+      if (k >= SEED_AFTER && res.prices) {
+        const A = mergeAux(aux, qa), y = res.prices, lossOf = {};
+        for (const id in qa.rowT) {
+          const t = spec.typeOf[id], tr = tracks[id];
+          if (!t || !tr || !tr.known) continue;
+          let v = (tr.luckXp || 0) * (y.luck || 0) + (tr.gold || 0) * (y.gold || 0);
+          for (const sk in tr.xp) v += tr.xp[sk] * (y.xp && y.xp[sk] || 0);
+          const lr = logRates && logRates[id];
+          if (lr && y.log) for (const e in lr) v += lr[e] * (y.log[e] || 0);
+          for (const pl in y.pool || {}) {
+            const c = A.pools && A.pools[pl] && A.pools[pl][id];
+            if (c) v += c * y.pool[pl];
+          }
+          for (const r in y.row || {}) {
+            if (r.startsWith("q:")) continue;
+            const c = A.rows && A.rows[r] && A.rows[r].tracks && A.rows[r].tracks[id];
+            if (c) v += c * y.row[r];
+          }
+          const loss = (1 - v) / qa.rowT[id];
+          if (!(lossOf[t] <= loss)) lossOf[t] = loss;
+        }
+        if (p[UNT_S] > 0) lossOf[UNT_S] = 0;
+        if (q[UNT_C] > 0) lossOf[UNT_C] = 0;
+        for (const ct of chainSets(lossOf, p, q)) {
+          const k2 = cutKey(ct);
+          if (have.has(k2)) continue;
+          have.add(k2);
+          cuts.push(ct);
+        }
       }
     }
     res.taskQueue = info;
@@ -7365,6 +7409,125 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     startCredits: um3("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
   });
 
+  // src/core/sim/food.js
+  var FOOD = Object.freeze({
+    HP_PER_SUCCESS: 1,
+    EAT_BELOW: 0.75,
+    MAX_WASTE: 0.25,
+    HEAL_BONUS_MAX: 20,
+    SAVER_ALMS_LEVELS: Object.freeze([10, 35, 45, 55, 80]),
+    SAVER_PER_LEVEL: 0.02,
+    SAVER_MAX: 0.35
+  });
+  var plunderFailDamage = (tier) => tier + 1;
+  var HEAL_ROW = "food:heal";
+  var REGEN_ROW = "food:regen";
+  var TASKS_ROW = "food:tasks";
+  var capRow = (id) => "food:cap:" + id;
+  var eatCol = (pool) => "eat:" + pool;
+  var refillCol = (id) => "refill:" + id;
+  var um4 = (x) => "unmodelled: " + x;
+  var BITE_NOTE = um4("a bite is taken at exactly the HP its rule names (HP falls a hit at a time, so a bite comes up to one hit later and wastes up to that much less)");
+  var MEAN_NOTE = um4("the damage of a fight task is its kills \\xD7 the mean damage per kill (the spread of hits is not counted; no bound)");
+  var SIZE_NOTE = um4("a refill needs its skilling task to give at least the HP missing (true while tasks are longer than the HP above Eat below)");
+  var PLUNDER_NOTE = um4("a Plunder tier that loses HP eats the whole difference (the full bar it may start on is not counted: it never needs less food than counted)");
+  var EAT_BELOW_NOTE = um4("Eat below and the waste limit are taken as set in the game (a lower Eat below eats less food and risks more; choosing it needs the chance of dying, not modelled)");
+  var FARM_FOOD_NOTE = um4("a fight given all the time on its own (a farm detour, a train) and dungeon runs eat no food");
+  var NO_SAVING_NOTE = um4("a fight task that starts above the HP it eats at eats that much less; the plan counts none of it (at most that many HP of food too much per fight task, never too little)");
+  var FOOD_NOTES = Object.freeze([BITE_NOTE, MEAN_NOTE, NO_SAVING_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
+  var has = (o, k) => !!(o && o[k]);
+  var count = (o, k) => o && o[k] >= 1 ? 1 : 0;
+  function healBonus(p, talentFoodHeal = 0) {
+    const pets = p && p.pets || {}, capes = p && p.capes || {};
+    const n = count(pets.life, "normal") + count(pets.life, "shiny") + (has(capes.life, "skillCape") ? 1 : 0) + (has(capes.life, "trimmedCape") ? 1 : 0) + (capes.maxCape ? 1 : 0) + (capes.trimmedMaxCape ? 1 : 0) + count(pets.allSkills, "normal") + count(pets.allSkills, "shiny") + (talentFoodHeal || 0);
+    return Math.min(n, FOOD.HEAL_BONUS_MAX);
+  }
+  function healPerBite(healHP, p, talentFoodHeal = 0) {
+    return Math.floor((healHP + healBonus(p, talentFoodHeal)) * (1 + unlockCount(p, "spices") * R.SPICE_FOOD_HEAL_BONUS) + 1e-9);
+  }
+  function foodSaver(p) {
+    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
+    return Math.min(FOOD.SAVER_MAX, FOOD.SAVER_ALMS_LEVELS.filter((l) => alms >= l).length * FOOD.SAVER_PER_LEVEL + unlockCount(p, "sweets") * R.SWEET_SAVE);
+  }
+  function eatSettings(p) {
+    const s = p && p.autoEatSettings || {};
+    return { below: typeof s.hpThreshold === "number" ? s.hpThreshold : FOOD.EAT_BELOW, waste: typeof s.maxWaste === "number" ? s.maxWaste : FOOD.MAX_WASTE };
+  }
+  function biteRule(e, M, { below, waste }) {
+    const trigger = Math.max(M - Math.floor(below * M + 1e-9), Math.ceil(e * (1 - waste) - 1e-9), 1);
+    return { trigger, gain: Math.min(e, trigger) };
+  }
+  var bites = (D, { trigger, gain }) => D < trigger ? 0 : Math.floor((D - trigger) / gain + 1e-9) + 1;
+  var saving = (D, rule) => D - rule.gain * bites(D, rule);
+  function refillSaving(dmgPerKill, min, max, rule) {
+    if (!(dmgPerKill > 0) || !(max >= min)) return 0;
+    let s = 0;
+    for (let k = min; k <= max; k++) s += saving(k * dmgPerKill, rule);
+    return s / (max - min + 1);
+  }
+  var killRange = (b) => ({ min: Math.round(b / 2), max: Math.round(b * 1.5) });
+  function foodRows(tracks, foods, p, maxHP = 0, opts = null) {
+    const refill = !!(opts && opts.refill);
+    const set = eatSettings(p), saver = foodSaver(p);
+    const heal = {}, regen = {}, tasks = {}, rows = {}, cols = {};
+    let any = false, M = maxHP;
+    for (const id in tracks) {
+      const s = tracks[id] && tracks[id].known && tracks[id].src;
+      if (s && s.kind === "fight" && s.playerHP > 0) {
+        M = s.playerHP;
+        break;
+      }
+    }
+    if (!(M > 0)) return null;
+    const rules = foods.map((f) => ({ ...f, rule: biteRule(f.heal, M, set) })).filter((f) => f.heal > 0);
+    const biteRules = rules.length ? rules.map((f) => f.rule) : [biteRule(1, M, set)];
+    for (const id of Object.keys(tracks).sort()) {
+      const t = tracks[id], s = t && t.known && t.src;
+      if (!s) continue;
+      if (s.kind === "fight" && s.dmgPerKill > 0 && s.killsPerHour > 0) {
+        any = true;
+        heal[id] = -s.dmgPerKill * s.killsPerHour;
+        if (!refill || s.probe || !(s.slayTasksPerHour > 0)) continue;
+        const r = killRange(s.taskSize || s.killsPerHour / s.slayTasksPerHour);
+        const A = Math.min(...biteRules.map((b) => refillSaving(s.dmgPerKill, r.min, r.max, b)));
+        if (!(A > 0)) continue;
+        cols[refillCol(id)] = {};
+        rows[capRow(id)] = { tracks: { [id]: s.slayTasksPerHour }, cols: { [refillCol(id)]: -1 } };
+        (heal.cols || (heal.cols = {}))[refillCol(id)] = A;
+        (regen.cols || (regen.cols = {}))[refillCol(id)] = -A;
+        (tasks.cols || (tasks.cols = {}))[refillCol(id)] = -1;
+      } else if (s.kind === "skill" && s.successActionsPerHour > 0) {
+        const net = s.successActionsPerHour * FOOD.HP_PER_SUCCESS - (s.failDamagePerHour || 0);
+        if (net < 0) {
+          any = true;
+          heal[id] = net;
+          continue;
+        }
+        if (!refill) continue;
+        regen[id] = net;
+        if (s.tasksPerHour > 0) tasks[id] = s.tasksPerHour;
+      }
+    }
+    if (!any) return null;
+    const split = (o) => {
+      const { cols: c, ...tr } = o;
+      return { tracks: tr, cols: c || {} };
+    };
+    const H2 = split(heal), G = split(regen), T = split(tasks);
+    const pools = [];
+    for (const f of rules) {
+      cols[eatCol(f.pool)] = { uses: { [f.pool]: 1 } };
+      H2.cols[eatCol(f.pool)] = f.rule.gain / (1 - saver);
+      pools.push(f.pool);
+    }
+    rows[HEAL_ROW] = H2;
+    if (Object.keys(G.cols).length) {
+      rows[REGEN_ROW] = G;
+      rows[TASKS_ROW] = T;
+    }
+    return { rows, cols, pools, maxHP: M };
+  }
+
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
   var GOLD_SKILLS = /* @__PURE__ */ new Set(["plunder", "bard"]);
@@ -7441,7 +7604,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!p || !Array.isArray(p.bank)) return out;
     const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
     for (const b of p.bank) {
-      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null)), q = b && (b.qty || b.count);
+      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
       if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
     }
     for (const q of ["melee", "ranged", "magic", "defensive", "spirit", "discovery"]) {
@@ -7532,6 +7695,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } else if (GATHER_PAIRS[skill] && r.output) poolOf[r.output] = rawPool(skill, t);
     }
     return poolOf;
+  }
+  function foodPoolOf(items, ctx, poolOf, id) {
+    const it = items && items[id];
+    if (!it || !(it.healHP > 0)) return null;
+    if (poolOf[id]) return poolOf[id].startsWith("made:cook:") ? poolOf[id] : null;
+    const a = it.skill === "cook" && ctx && ctx.ad && ctx.ad.cook && (ctx.ad.cook.activities || []).find((x) => x.id === id);
+    return a ? madePool("cook", a.tier || 0) : itemPool(id);
+  }
+  function foodPools(p, ctx, items) {
+    const poolOf = poolOfItems(ctx), off = p && p.disabledFoods || {}, by = {};
+    for (const id of Object.keys(items || {}).sort()) {
+      if (off[id]) continue;
+      const pool = foodPoolOf(items, ctx, poolOf, id);
+      if (pool) by[pool] = by[pool] == null ? items[id].healHP : Math.min(by[pool], items[id].healHP);
+    }
+    return Object.keys(by).sort().map((pool) => ({ pool, healHP: by[pool] }));
   }
   var skillTrackId = (s, t) => "skill:" + s + ":t" + t;
   var altTrackId = (s, t, activityId) => skillTrackId(s, t) + ":act:" + activityId;
@@ -7667,6 +7846,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     } else if (skill === "bard") notes.push(BARD_GOLD_NOTE);
     const src = { kind: "skill", skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
     src.successActionsPerHour = successActionsPerHour;
+    if (skill === "plunder") src.failDamagePerHour = (1 - c) * (1 - succ) * n.actions * perH * plunderFailDamage(tier);
     const sy = SKILL_YIELDS[skill] && ctx.measured && ctx.measured.skillYields && ctx.measured.skillYields[skill];
     if (sy) {
       const failPerHour = (1 - c) * (1 - succ) * n.actions * perH;
@@ -7774,6 +7954,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       killsPerHour: f.killsPerHour,
       score: f.score,
       rollsPerKill: 1 + 2 * (f.corrupt || 0),
+      // the food rows (food.js): the monster's mean damage per kill and the player's max HP
+      dmgPerKill: f.dmgPerKill,
+      playerHP: f.playerHP,
       slayTasksPerHour: f.killsPerHour / TASK_QTY.slay,
       // a lucky slay task takes the same kills
       taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
@@ -7843,7 +8026,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var SPIRIT_IDS = Object.keys(R.SPIRIT_POTION_LOOKUP).sort((a, b) => R.SPIRIT_POTION_LOOKUP[b].tier - R.SPIRIT_POTION_LOOKUP[a].tier);
   function fightPotionChoices(st, ctx, items, brewLevel, makers) {
     const stock = st.stock || {}, pools = activityPoolsOf(ctx), book = ctx.recipeBook, out = {};
-    const has = (pl) => stock[pl] > 0 || makers.has(pl);
+    const has2 = (pl) => stock[pl] > 0 || makers.has(pl);
     for (const q of ["melee", "ranged", "magic", "defensive"]) {
       const ids = combatPotionsOf(q).reverse(), L = [];
       const held = ids.find((id) => stock[potionPool(id)] > 0);
@@ -7855,7 +8038,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         let ok = true;
         for (const u of r.uses) {
           const pl = pools[u.itemId] || (isFightMaterial(items, u.itemId) ? itemPool(u.itemId) : null);
-          if (!pl || !has(pl)) {
+          if (!pl || !has2(pl)) {
             ok = false;
             break;
           }
@@ -7870,7 +8053,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     for (const id of SPIRIT_IDS) {
       const pl = potionPoolOf(id, ctx);
-      if (has(pl)) {
+      if (has2(pl)) {
         out.spirit = [{ potion: id, brewed: false, per: { [pl]: 1 }, xp: {} }];
         break;
       }
@@ -7932,7 +8115,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var DISCOVERY_INPUTS = /* @__PURE__ */ new Set(["barding_notes", "jar_of_dirt"]);
   var DISCOVERY_INPUT_NOTE = "Barding Notes for Potions of Discovery come from the bank and from Bard actions at the published weights (a lower bound: BARD_NOTES_NOTE); Jars of Dirt come from Discover actions at the published chance";
   function discoveryChoices(st, ctx, brewLevel, makers = /* @__PURE__ */ new Set()) {
-    const stock = st.stock || {}, out = [], has = (pl) => stock[pl] > 0 || makers.has(pl);
+    const stock = st.stock || {}, out = [], has2 = (pl) => stock[pl] > 0 || makers.has(pl);
     const ids = Object.keys(R.DISCOVERY_POTION_LOOKUP).sort((a, b) => R.DISCOVERY_POTION_LOOKUP[b].tier - R.DISCOVERY_POTION_LOOKUP[a].tier);
     const held = ids.find((id) => stock[potionPool(id)] > 0);
     if (held) out.push({ potion: held, brewed: false, per: { [potionPool(held)]: 1 }, xp: {} });
@@ -7943,7 +8126,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!r.uses.every((u) => {
         const pl = itemPool(u.itemId);
         per[pl] = (per[pl] || 0) + u.qty;
-        return has(pl);
+        return has2(pl);
       })) continue;
       out.push({ potion: id, brewed: true, per, xp: r.xp });
       break;
@@ -8297,8 +8480,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function fightBoard(m, p, st, get, parts, player, pot = null) {
     const C2 = m.combat, plan = loadoutPlan(m, p);
     const potions = pot ? pot.potions : NO_POTIONS, psig = pot ? "|p:" + pot.sig : "";
-    const total = st.logTotal, count = st.logCount || 0;
-    const share = total > 0 ? count / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count / total)) : 0;
+    const total = st.logTotal, count2 = st.logCount || 0;
+    const share = total > 0 ? count2 / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count2 / total)) : 0;
     const kf = C2.getKillFactor ? C2.getKillFactor() : 1;
     const famOf = /* @__PURE__ */ new Map();
     const setup = (i) => get("fset|" + i + "|" + (famOf.get(i) || famKeyOf(i)) + psig, () => C2.fightSetup(player(), plan.ids[i], potions));
@@ -10258,12 +10441,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function referenceMonster(m, p) {
       const st = S.slayTask || {};
       if (st.active && st.active.taskId && m.combat.encById[st.active.taskId]) return st.active.taskId;
-      const count = {};
+      const count2 = {};
       for (const row of st.queue || []) {
         const o = (row.options || [])[row.selectedIndex != null ? row.selectedIndex : 0];
-        if (o && o.taskId && m.combat.encById[o.taskId]) count[o.taskId] = (count[o.taskId] || 0) + 1;
+        if (o && o.taskId && m.combat.encById[o.taskId]) count2[o.taskId] = (count2[o.taskId] || 0) + 1;
       }
-      const top = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+      const top = Object.entries(count2).sort((a, b) => b[1] - a[1])[0];
       if (top) return top[0];
       const auto = Object.keys(p.autoLoadouts || {}).find((id) => m.combat.encById[id]);
       if (auto) return auto;
@@ -10817,10 +11000,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const skills = r.skills || (r.skill ? [r.skill] : []);
       return skills.every((sk) => (p.skills[sk] && p.skills[sk].level || 1) >= need) && (tier < 12 || skills.every((sk) => p.capes && p.capes[sk] && p.capes[sk].trimmedCape));
     }
-    const has = (p, id) => qty(p, id) + bagQty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some((lo) => lo && Object.values(lo).includes(id));
+    const has2 = (p, id) => qty(p, id) + bagQty(p, id) > 0 || [p.raidLoadout].concat(Object.values(p.equipmentLoadouts || {})).some((lo) => lo && Object.values(lo).includes(id));
     let upgradesOf = null;
     const ownedAny = (p, id, depth = 0) => {
-      if (has(p, id)) return true;
+      if (has2(p, id)) return true;
       if (!recipes || depth > 6) return false;
       if (!upgradesOf) {
         upgradesOf = {};
@@ -12029,7 +12212,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!a) return 0;
       let n = 0, unconfirmed = 0;
       const ms = cfg.talentConfirmMs || 3e3;
-      const has = (t, id) => {
+      const has2 = (t, id) => {
         const tr = S.player && S.player.raidTrees && S.player.raidTrees[t];
         return !!(tr && (tr.allocated || []).includes(id));
       };
@@ -12045,7 +12228,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         status(msg + " " + t + " talent " + id + "\\u2026");
         conn.send(type, { tree: t, nodeId: id });
         try {
-          await conn.waitFor(() => has(t, id) === want, ms, "timeout");
+          await conn.waitFor(() => has2(t, id) === want, ms, "timeout");
         } catch (e) {
           unconfirmed++;
           local(t, id, want);
@@ -14813,6 +14996,45 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       };
     }
+    function foodMat(mat, act) {
+      if (!FOOD_ON) return mat;
+      const pp = toPlayer(st, p, true);
+      const tf = m.skilling && m.skilling.talents && m.skilling.talents(pp).foodHeal || 0;
+      const madeIn = (pl) => {
+        for (const id in act) {
+          const t = act[id];
+          if (t.known && t.src && t.src.makes && t.src.makes[pl] > 0) return true;
+        }
+        return false;
+      };
+      const foods = foodPools(pp, ctx, m.items).filter((f) => avail(f.pool) > 0 || madeIn(f.pool)).map((f) => ({ pool: f.pool, heal: healPerBite(f.healHP, pp, tf) }));
+      const life = pp.skills && pp.skills.life && pp.skills.life.level || 1;
+      const fr = foodRows(act, foods, pp, LIFE_HP_MULT * (life + (m.combat && m.combat.combatBonus ? m.combat.combatBonus(pp, "life") : 0)));
+      if (!fr) return mat;
+      for (const n of FOOD_NOTES) info(n);
+      for (const id in act) {
+        const t = act[id];
+        if (t.known && t.src && t.src.kind === "skill" && t.src.failDamagePerHour > t.src.successActionsPerHour) {
+          info(PLUNDER_NOTE);
+          break;
+        }
+      }
+      const pools = { ...mat ? mat.pools : {} }, stock = { ...mat ? mat.stock : {} };
+      for (const pl of fr.pools) {
+        if (!pools[pl]) {
+          const row = {};
+          for (const id in act) {
+            const t = act[id];
+            if (!t.known || !t.src) continue;
+            const v = (t.src.makes && t.src.makes[pl] || 0) - (t.src.uses && t.src.uses[pl] || 0);
+            if (v) row[id] = v;
+          }
+          pools[pl] = row;
+        }
+        stock[pl] = Math.max(0, avail(pl));
+      }
+      return { ...mat || {}, pools, stock, cols: { ...mat && mat.cols || {}, ...fr.cols }, rows: { ...mat && mat.rows || {}, ...fr.rows } };
+    }
     function settle() {
       for (let again = true; again; ) {
         again = false;
@@ -14934,6 +15156,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let splitKeys = EMPTY;
     let xpRate = {}, rollRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
     let donateRate = null, donGold = 0, goldPooled = false, reserveGold = 0;
+    const FOOD_ON = !!(opts.food || ctx.food);
+    let eatRate = null;
     let panelRate = null;
     const panelTot = { panels: 0, xp: 0, gold: 0 };
     const panelCat = m.items ? panelCatalog(m.items, ctx.recipeBook || null) : null;
@@ -15764,7 +15988,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let last = null, lastQ = null, prev = null;
       const run = (c) => {
         const sig = sigOf(c);
-        const a = allocate2(cand, need, bases.get(sig), rates2, { ...mat || {}, cols: { ...aux.cols, ...mat && mat.cols }, rows: queueRows(spec, c) });
+        const a = allocate2(cand, need, bases.get(sig), rates2, { ...mat || {}, cols: { ...aux.cols, ...mat && mat.cols }, rows: { ...mat && mat.rows, ...queueRows(spec, c) } });
         if (a.basis) {
           if (bases.size > 64) bases.clear();
           bases.set(sig, a.basis);
@@ -15833,7 +16057,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           for (const id in spec.scrolls) if (spec.scrolls[id][t] > 0) pools[scrollPool(t)][id] = spec.scrolls[id][t];
           cols[chestCol(t)] = { ...aux.cols[chestCol(t)], uses: { [scrollPool(t)]: 1, [STEPS_POOL]: scrollSteps(t) } };
         }
-        relaxed = allocate2(cand, need, bases.get("relaxed"), rates2, mat ? { cols: { ...cols, ...mat.cols }, pools: { ...pools, ...mat.pools }, stock: mat.stock } : { cols, pools });
+        relaxed = allocate2(cand, need, bases.get("relaxed"), rates2, mat ? { cols: { ...cols, ...mat.cols }, pools: { ...pools, ...mat.pools }, stock: mat.stock, ...mat.rows ? { rows: mat.rows } : {} } : { cols, pools });
         if (relaxed.basis) bases.set("relaxed", relaxed.basis);
         return relaxed;
       };
@@ -15961,7 +16185,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         e.push(pl, v);
         if (v < 0) draws.add(id);
       }
-      const poolCoef = (id, pl) => mat.pools[pl][id] || 0;
+      const ROW = "row\\0";
+      if (mat && mat.rows) for (const k in mat.rows) for (const id in mat.rows[k].tracks || {}) {
+        const v = mat.rows[k].tracks[id];
+        if (!v) continue;
+        let e = poolsOf.get(id);
+        if (!e) poolsOf.set(id, e = []);
+        e.push(ROW + k, v);
+        if (v < 0) draws.add(id);
+      }
+      const poolCoef = (id, pl) => (pl.startsWith(ROW) ? (mat.rows[pl.slice(ROW.length)].tracks || {})[id] : mat.pools[pl][id]) || 0;
       const rowsOf = (id, live) => {
         const t = act[id], kind = [], key = [], val = [];
         const put = (k, name, x) => {
@@ -16028,6 +16261,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           for (let q = 0; q < pe.length; q += 2) if (pe[q + 1] < 0) live.add(pe[q]);
         }
         if (mat.cols) for (const j in mat.cols) for (const pl in mat.cols[j].uses || {}) live.add(pl);
+        if (mat.rows) for (const k in mat.rows) live.add(ROW + k);
         pass(true, live);
       }
       return out || act;
@@ -16140,7 +16374,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (keep && stamped) active = withStamps(active);
       chestRate = {};
       let planned = null, converged = null, lpFinish = null;
-      if (!keep) donateRate = null;
+      if (!keep) {
+        donateRate = null;
+        eatRate = null;
+      }
       if (keep) shares = lastShares;
       else if (quest) shares = { [quest.segs[quest.i].id]: 1 };
       else if (farm) {
@@ -16195,7 +16432,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           need.log = { ...need.log || {}, ...cr.need };
           splitKeys = /* @__PURE__ */ new Set([...splitKeys, ...cr.covered]);
         }
-        let mat = cr ? cr.mat(mat0) : mat0;
+        let mat = foodMat(cr ? cr.mat(mat0) : mat0, active);
         if (split && mat && mat.pools && mat.pools[GOLD_POOL]) {
           const col = { xp: capped.has("alms") ? {} : { alms: 1 + almsBonus }, uses: { [GOLD_POOL]: 1 } };
           const cl = ln && ln.cols && ln.cols[DONATE_COL];
@@ -16212,7 +16449,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         };
         let a = solve();
         lpEval = { cand, lr, aux, spec, mat, log: need.log, split };
-        const why = (r, name) => r.stockShort ? [name + ": the stock of " + r.stockShort.join(", ") + " is too small and nothing makes more"] : explain(name);
+        const why = (r, name) => r.foodShort ? [name + ": there is not enough food to eat for the fights that give it, and nothing makes more"] : r.stockShort ? [name + ": the stock of " + r.stockShort.join(", ") + " is too small and nothing makes more"] : explain(name);
         for (let round = 0; a.infeasible && round < 64; round++) {
           let dropped = 0;
           for (const name of a.infeasible) {
@@ -16248,6 +16485,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           lpRes = a;
           lpBefore = { shares: lastShares, prices: lastPrices, lp: lastLp, active: lastActive };
           donateRate = split ? a.production && a.production[DONATE_COL] || 0 : null;
+          eatRate = null;
+          if (FOOD_ON && a.production) {
+            for (const j in a.production) if (j.startsWith("eat:") && a.production[j] > 0) (eatRate || (eatRate = {}))[j.slice(4)] = a.production[j];
+          }
           if (!quest) {
             lastPrices = a.poolPrices || null;
             lastLp = a.prices ? { prices: a.prices, finish: a.finish } : null;
@@ -16321,6 +16562,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
         goldRate += s * (t.gold || 0);
+      }
+      if (eatRate) for (const pl in eatRate) {
+        matRate[pl] = (matRate[pl] || 0) - eatRate[pl];
+        matUse[pl] = (matUse[pl] || 0) + eatRate[pl];
+        poolsUsed.add(pl);
       }
       panelRate = null;
       panelRate = panelValue(shares, active);
@@ -18266,6 +18512,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out.sort();
   }
   function nowPrices(m, p, ctx = {}, opts = {}) {
+    if (opts.food && !ctx.food) ctx = { ...ctx, food: true };
     let walk = null;
     const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
     const gear = stage ? stageGear(m, p, ctx) : [];
@@ -18520,7 +18767,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const ad = m.skilling && m.skilling.getActivitiesData ? m.skilling.getActivitiesData() : null;
     const cs = conn.state.customState;
     const cur = cs && cs.weights && cs.weights.skills;
-    const ctx = { ad, levers: cur ? { ...cur } : {} };
+    const ctx = { ad, levers: cur ? { ...cur } : {}, food: true };
     if (cs && cs.weights && cs.weights.nodes) ctx.nodeLevers = cs.weights.nodes;
     if (recipeBook) ctx.recipeBook = recipeBook;
     if (cs && cs.weights && cs.slayData) ctx.taskQueue = { weights: cs.weights, slayData: cs.slayData || null, master: conn.state.player && conn.state.player.queueMaster || "tier1" };
@@ -19786,7 +20033,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function handleUi(ev) {
       const m = lastModel;
       const d = ev.data || {};
-      const has = (c) => (ev.cls || []).includes(c);
+      const has2 = (c) => (ev.cls || []).includes(c);
       const rerender = () => {
         cfg.save();
         lastPlan = null;
@@ -19846,37 +20093,37 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         else cfg.pins[d.pin] = true;
         return rerender();
       }
-      if (has("chk")) return go(false);
-      if (has("run")) return go(true);
-      if (has("clr")) {
+      if (has2("chk")) return go(false);
+      if (has2("run")) return go(true);
+      if (has2("clr")) {
         cfg.locks = {};
         cfg.pins = {};
         return rerender();
       }
-      if (has("exp")) return onExport().catch(fail2);
-      if (has("ack")) {
+      if (has2("exp")) return onExport().catch(fail2);
+      if (has2("ack")) {
         cfg.lastClientBuild = S.clientBuild;
         cfg.save();
         return render();
       }
-      if (has("fo-start") && fortress) {
+      if (has2("fo-start") && fortress) {
         const g = cfg.fortGoalKind === "item" ? { kind: "item", itemId: cfg.fortGoalItem } : cfg.fortGoalKind === "runs" ? { kind: "runs", n: Math.max(1, Math.round(cfg.fortGoalRuns)) } : { kind: "level", skill: "fortify", level: Math.round(cfg.fortGoalLevel) };
         if (g.kind === "item" && !g.itemId) return status("Pick a Fortress log entry first.", true);
         return fortress.start(g).finally(() => render(true));
       }
-      if (has("sim-go") && sim) {
+      if (has2("sim-go") && sim) {
         sim.solveNow().finally(() => render(true));
         return render(true);
       }
-      if (has("sim-stop") && sim) {
+      if (has2("sim-stop") && sim) {
         sim.cancel();
         return render(true);
       }
-      if (has("fo-stop") && fortress) {
+      if (has2("fo-stop") && fortress) {
         fortress.stop(false);
         return render(true);
       }
-      if (has("fo-stopnow") && fortress) {
+      if (has2("fo-stopnow") && fortress) {
         fortress.stop(true);
         return render(true);
       }
@@ -19894,7 +20141,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         "lv-apply": () => levers.apply(m),
         "sl-apply": () => solvePoints.apply()
       };
-      for (const [c, fn] of Object.entries(acts)) if (has(c)) return fn().catch(fail2).finally(done);
+      for (const [c, fn] of Object.entries(acts)) if (has2(c)) return fn().catch(fail2).finally(done);
     }
     function setShell(patch) {
       Object.assign(cfg, patch);
@@ -20161,7 +20408,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.14" : "dev";
+  var VERSION = true ? "0.51.15" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -21177,6 +21424,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     FOOD_AUTO_EAT_COOLDOWN_S: 5
   };
   var RESPAWN_REDUCTION_ALMS = Object.freeze(C.RESPAWN_REDUCTION_ALMS.slice());
+  var LIFE_HP_MULT = C.LIFE_HP_MULT;
   var STYLE_MAP = {
     stab: { acc: "strike", str: "heft", accBonus: "stabAttack", defBonus: "stabDefense", strBonus: "meleeStrength", potion: "melee" },
     slash: { acc: "strike", str: "heft", accBonus: "slashAttack", defBonus: "slashDefense", strBonus: "meleeStrength", potion: "melee" },
@@ -24925,6 +25173,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
     });
   }
+  function chainSets(lossOf, p, q) {
+    const order = Object.keys(lossOf).filter((k) => p[k] > 0 || q[k] > 0).sort((a, b) => lossOf[a] - lossOf[b] || (a < b ? -1 : 1));
+    const out = [];
+    let PS = 0, QS = 0;
+    for (let i = 0; i < order.length - 1; i++) {
+      const k = order[i];
+      if (p[k] > 0) PS = Math.min(1, PS + p[k]);
+      else QS = Math.min(1, QS + q[k]);
+      out.push({ S: order.slice(0, i + 1), gap: 0, PS, QS });
+    }
+    return out;
+  }
   function topViolated(x, w, p, q, policies, k = 8, tol = 0) {
     const best = mostViolated(x, w, p, q, policies);
     if (!(best.gap > tol) || best.gap === Infinity || k <= 1) return best.gap > tol ? [best] : [];
@@ -25085,6 +25345,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   };
   var drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map((k) => [k, p[k]]), Object.keys(q).sort().map((k) => [k, q[k]])]);
   var MAX_POOL = 400;
+  var SEED_AFTER = 1;
   var sharedCutPool = /* @__PURE__ */ new Map();
   var MAX_SIGS = 32;
   function poolFor(cutPool, sig) {
@@ -25234,6 +25495,36 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (have.has(k2)) continue;
         have.add(k2);
         cuts.push(ct);
+      }
+      if (k >= SEED_AFTER && res.prices) {
+        const A = mergeAux(aux, qa), y = res.prices, lossOf = {};
+        for (const id in qa.rowT) {
+          const t = spec.typeOf[id], tr = tracks[id];
+          if (!t || !tr || !tr.known) continue;
+          let v = (tr.luckXp || 0) * (y.luck || 0) + (tr.gold || 0) * (y.gold || 0);
+          for (const sk in tr.xp) v += tr.xp[sk] * (y.xp && y.xp[sk] || 0);
+          const lr = logRates && logRates[id];
+          if (lr && y.log) for (const e in lr) v += lr[e] * (y.log[e] || 0);
+          for (const pl in y.pool || {}) {
+            const c = A.pools && A.pools[pl] && A.pools[pl][id];
+            if (c) v += c * y.pool[pl];
+          }
+          for (const r in y.row || {}) {
+            if (r.startsWith("q:")) continue;
+            const c = A.rows && A.rows[r] && A.rows[r].tracks && A.rows[r].tracks[id];
+            if (c) v += c * y.row[r];
+          }
+          const loss = (1 - v) / qa.rowT[id];
+          if (!(lossOf[t] <= loss)) lossOf[t] = loss;
+        }
+        if (p[UNT_S] > 0) lossOf[UNT_S] = 0;
+        if (q[UNT_C] > 0) lossOf[UNT_C] = 0;
+        for (const ct of chainSets(lossOf, p, q)) {
+          const k2 = cutKey(ct);
+          if (have.has(k2)) continue;
+          have.add(k2);
+          cuts.push(ct);
+        }
       }
     }
     res.taskQueue = info;
@@ -25799,6 +26090,125 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     startCredits: um3("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
   });
 
+  // src/core/sim/food.js
+  var FOOD = Object.freeze({
+    HP_PER_SUCCESS: 1,
+    EAT_BELOW: 0.75,
+    MAX_WASTE: 0.25,
+    HEAL_BONUS_MAX: 20,
+    SAVER_ALMS_LEVELS: Object.freeze([10, 35, 45, 55, 80]),
+    SAVER_PER_LEVEL: 0.02,
+    SAVER_MAX: 0.35
+  });
+  var plunderFailDamage = (tier) => tier + 1;
+  var HEAL_ROW = "food:heal";
+  var REGEN_ROW = "food:regen";
+  var TASKS_ROW = "food:tasks";
+  var capRow = (id) => "food:cap:" + id;
+  var eatCol = (pool) => "eat:" + pool;
+  var refillCol = (id) => "refill:" + id;
+  var um4 = (x) => "unmodelled: " + x;
+  var BITE_NOTE = um4("a bite is taken at exactly the HP its rule names (HP falls a hit at a time, so a bite comes up to one hit later and wastes up to that much less)");
+  var MEAN_NOTE = um4("the damage of a fight task is its kills \\\\xD7 the mean damage per kill (the spread of hits is not counted; no bound)");
+  var SIZE_NOTE = um4("a refill needs its skilling task to give at least the HP missing (true while tasks are longer than the HP above Eat below)");
+  var PLUNDER_NOTE = um4("a Plunder tier that loses HP eats the whole difference (the full bar it may start on is not counted: it never needs less food than counted)");
+  var EAT_BELOW_NOTE = um4("Eat below and the waste limit are taken as set in the game (a lower Eat below eats less food and risks more; choosing it needs the chance of dying, not modelled)");
+  var FARM_FOOD_NOTE = um4("a fight given all the time on its own (a farm detour, a train) and dungeon runs eat no food");
+  var NO_SAVING_NOTE = um4("a fight task that starts above the HP it eats at eats that much less; the plan counts none of it (at most that many HP of food too much per fight task, never too little)");
+  var FOOD_NOTES = Object.freeze([BITE_NOTE, MEAN_NOTE, NO_SAVING_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
+  var has = (o, k) => !!(o && o[k]);
+  var count = (o, k) => o && o[k] >= 1 ? 1 : 0;
+  function healBonus(p, talentFoodHeal = 0) {
+    const pets = p && p.pets || {}, capes = p && p.capes || {};
+    const n = count(pets.life, "normal") + count(pets.life, "shiny") + (has(capes.life, "skillCape") ? 1 : 0) + (has(capes.life, "trimmedCape") ? 1 : 0) + (capes.maxCape ? 1 : 0) + (capes.trimmedMaxCape ? 1 : 0) + count(pets.allSkills, "normal") + count(pets.allSkills, "shiny") + (talentFoodHeal || 0);
+    return Math.min(n, FOOD.HEAL_BONUS_MAX);
+  }
+  function healPerBite(healHP, p, talentFoodHeal = 0) {
+    return Math.floor((healHP + healBonus(p, talentFoodHeal)) * (1 + unlockCount(p, "spices") * R.SPICE_FOOD_HEAL_BONUS) + 1e-9);
+  }
+  function foodSaver(p) {
+    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
+    return Math.min(FOOD.SAVER_MAX, FOOD.SAVER_ALMS_LEVELS.filter((l) => alms >= l).length * FOOD.SAVER_PER_LEVEL + unlockCount(p, "sweets") * R.SWEET_SAVE);
+  }
+  function eatSettings(p) {
+    const s = p && p.autoEatSettings || {};
+    return { below: typeof s.hpThreshold === "number" ? s.hpThreshold : FOOD.EAT_BELOW, waste: typeof s.maxWaste === "number" ? s.maxWaste : FOOD.MAX_WASTE };
+  }
+  function biteRule(e, M, { below, waste }) {
+    const trigger = Math.max(M - Math.floor(below * M + 1e-9), Math.ceil(e * (1 - waste) - 1e-9), 1);
+    return { trigger, gain: Math.min(e, trigger) };
+  }
+  var bites = (D, { trigger, gain }) => D < trigger ? 0 : Math.floor((D - trigger) / gain + 1e-9) + 1;
+  var saving = (D, rule) => D - rule.gain * bites(D, rule);
+  function refillSaving(dmgPerKill, min, max, rule) {
+    if (!(dmgPerKill > 0) || !(max >= min)) return 0;
+    let s = 0;
+    for (let k = min; k <= max; k++) s += saving(k * dmgPerKill, rule);
+    return s / (max - min + 1);
+  }
+  var killRange = (b) => ({ min: Math.round(b / 2), max: Math.round(b * 1.5) });
+  function foodRows(tracks, foods, p, maxHP = 0, opts = null) {
+    const refill = !!(opts && opts.refill);
+    const set = eatSettings(p), saver = foodSaver(p);
+    const heal = {}, regen = {}, tasks = {}, rows = {}, cols = {};
+    let any = false, M = maxHP;
+    for (const id in tracks) {
+      const s = tracks[id] && tracks[id].known && tracks[id].src;
+      if (s && s.kind === "fight" && s.playerHP > 0) {
+        M = s.playerHP;
+        break;
+      }
+    }
+    if (!(M > 0)) return null;
+    const rules = foods.map((f) => ({ ...f, rule: biteRule(f.heal, M, set) })).filter((f) => f.heal > 0);
+    const biteRules = rules.length ? rules.map((f) => f.rule) : [biteRule(1, M, set)];
+    for (const id of Object.keys(tracks).sort()) {
+      const t = tracks[id], s = t && t.known && t.src;
+      if (!s) continue;
+      if (s.kind === "fight" && s.dmgPerKill > 0 && s.killsPerHour > 0) {
+        any = true;
+        heal[id] = -s.dmgPerKill * s.killsPerHour;
+        if (!refill || s.probe || !(s.slayTasksPerHour > 0)) continue;
+        const r = killRange(s.taskSize || s.killsPerHour / s.slayTasksPerHour);
+        const A = Math.min(...biteRules.map((b) => refillSaving(s.dmgPerKill, r.min, r.max, b)));
+        if (!(A > 0)) continue;
+        cols[refillCol(id)] = {};
+        rows[capRow(id)] = { tracks: { [id]: s.slayTasksPerHour }, cols: { [refillCol(id)]: -1 } };
+        (heal.cols || (heal.cols = {}))[refillCol(id)] = A;
+        (regen.cols || (regen.cols = {}))[refillCol(id)] = -A;
+        (tasks.cols || (tasks.cols = {}))[refillCol(id)] = -1;
+      } else if (s.kind === "skill" && s.successActionsPerHour > 0) {
+        const net = s.successActionsPerHour * FOOD.HP_PER_SUCCESS - (s.failDamagePerHour || 0);
+        if (net < 0) {
+          any = true;
+          heal[id] = net;
+          continue;
+        }
+        if (!refill) continue;
+        regen[id] = net;
+        if (s.tasksPerHour > 0) tasks[id] = s.tasksPerHour;
+      }
+    }
+    if (!any) return null;
+    const split = (o) => {
+      const { cols: c, ...tr } = o;
+      return { tracks: tr, cols: c || {} };
+    };
+    const H2 = split(heal), G = split(regen), T = split(tasks);
+    const pools = [];
+    for (const f of rules) {
+      cols[eatCol(f.pool)] = { uses: { [f.pool]: 1 } };
+      H2.cols[eatCol(f.pool)] = f.rule.gain / (1 - saver);
+      pools.push(f.pool);
+    }
+    rows[HEAL_ROW] = H2;
+    if (Object.keys(G.cols).length) {
+      rows[REGEN_ROW] = G;
+      rows[TASKS_ROW] = T;
+    }
+    return { rows, cols, pools, maxHP: M };
+  }
+
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
   var GOLD_SKILLS = /* @__PURE__ */ new Set(["plunder", "bard"]);
@@ -25875,7 +26285,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!p || !Array.isArray(p.bank)) return out;
     const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
     for (const b of p.bank) {
-      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null)), q = b && (b.qty || b.count);
+      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
       if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
     }
     for (const q of ["melee", "ranged", "magic", "defensive", "spirit", "discovery"]) {
@@ -25966,6 +26376,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } else if (GATHER_PAIRS[skill] && r.output) poolOf[r.output] = rawPool(skill, t);
     }
     return poolOf;
+  }
+  function foodPoolOf(items, ctx, poolOf, id) {
+    const it = items && items[id];
+    if (!it || !(it.healHP > 0)) return null;
+    if (poolOf[id]) return poolOf[id].startsWith("made:cook:") ? poolOf[id] : null;
+    const a = it.skill === "cook" && ctx && ctx.ad && ctx.ad.cook && (ctx.ad.cook.activities || []).find((x) => x.id === id);
+    return a ? madePool("cook", a.tier || 0) : itemPool(id);
+  }
+  function foodPools(p, ctx, items) {
+    const poolOf = poolOfItems(ctx), off = p && p.disabledFoods || {}, by = {};
+    for (const id of Object.keys(items || {}).sort()) {
+      if (off[id]) continue;
+      const pool = foodPoolOf(items, ctx, poolOf, id);
+      if (pool) by[pool] = by[pool] == null ? items[id].healHP : Math.min(by[pool], items[id].healHP);
+    }
+    return Object.keys(by).sort().map((pool) => ({ pool, healHP: by[pool] }));
   }
   var skillTrackId = (s, t) => "skill:" + s + ":t" + t;
   var altTrackId = (s, t, activityId) => skillTrackId(s, t) + ":act:" + activityId;
@@ -26101,6 +26527,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     } else if (skill === "bard") notes.push(BARD_GOLD_NOTE);
     const src = { kind: "skill", skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
     src.successActionsPerHour = successActionsPerHour;
+    if (skill === "plunder") src.failDamagePerHour = (1 - c) * (1 - succ) * n.actions * perH * plunderFailDamage(tier);
     const sy = SKILL_YIELDS[skill] && ctx.measured && ctx.measured.skillYields && ctx.measured.skillYields[skill];
     if (sy) {
       const failPerHour = (1 - c) * (1 - succ) * n.actions * perH;
@@ -26208,6 +26635,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       killsPerHour: f.killsPerHour,
       score: f.score,
       rollsPerKill: 1 + 2 * (f.corrupt || 0),
+      // the food rows (food.js): the monster's mean damage per kill and the player's max HP
+      dmgPerKill: f.dmgPerKill,
+      playerHP: f.playerHP,
       slayTasksPerHour: f.killsPerHour / TASK_QTY.slay,
       // a lucky slay task takes the same kills
       taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
@@ -26277,7 +26707,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var SPIRIT_IDS = Object.keys(R.SPIRIT_POTION_LOOKUP).sort((a, b) => R.SPIRIT_POTION_LOOKUP[b].tier - R.SPIRIT_POTION_LOOKUP[a].tier);
   function fightPotionChoices(st, ctx, items, brewLevel, makers) {
     const stock = st.stock || {}, pools = activityPoolsOf(ctx), book = ctx.recipeBook, out = {};
-    const has = (pl) => stock[pl] > 0 || makers.has(pl);
+    const has2 = (pl) => stock[pl] > 0 || makers.has(pl);
     for (const q of ["melee", "ranged", "magic", "defensive"]) {
       const ids = combatPotionsOf(q).reverse(), L = [];
       const held = ids.find((id) => stock[potionPool(id)] > 0);
@@ -26289,7 +26719,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         let ok = true;
         for (const u of r.uses) {
           const pl = pools[u.itemId] || (isFightMaterial(items, u.itemId) ? itemPool(u.itemId) : null);
-          if (!pl || !has(pl)) {
+          if (!pl || !has2(pl)) {
             ok = false;
             break;
           }
@@ -26304,7 +26734,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     for (const id of SPIRIT_IDS) {
       const pl = potionPoolOf(id, ctx);
-      if (has(pl)) {
+      if (has2(pl)) {
         out.spirit = [{ potion: id, brewed: false, per: { [pl]: 1 }, xp: {} }];
         break;
       }
@@ -26366,7 +26796,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var DISCOVERY_INPUTS = /* @__PURE__ */ new Set(["barding_notes", "jar_of_dirt"]);
   var DISCOVERY_INPUT_NOTE = "Barding Notes for Potions of Discovery come from the bank and from Bard actions at the published weights (a lower bound: BARD_NOTES_NOTE); Jars of Dirt come from Discover actions at the published chance";
   function discoveryChoices(st, ctx, brewLevel, makers = /* @__PURE__ */ new Set()) {
-    const stock = st.stock || {}, out = [], has = (pl) => stock[pl] > 0 || makers.has(pl);
+    const stock = st.stock || {}, out = [], has2 = (pl) => stock[pl] > 0 || makers.has(pl);
     const ids = Object.keys(R.DISCOVERY_POTION_LOOKUP).sort((a, b) => R.DISCOVERY_POTION_LOOKUP[b].tier - R.DISCOVERY_POTION_LOOKUP[a].tier);
     const held = ids.find((id) => stock[potionPool(id)] > 0);
     if (held) out.push({ potion: held, brewed: false, per: { [potionPool(held)]: 1 }, xp: {} });
@@ -26377,7 +26807,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!r.uses.every((u) => {
         const pl = itemPool(u.itemId);
         per[pl] = (per[pl] || 0) + u.qty;
-        return has(pl);
+        return has2(pl);
       })) continue;
       out.push({ potion: id, brewed: true, per, xp: r.xp });
       break;
@@ -26731,8 +27161,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function fightBoard(m, p, st, get, parts, player, pot = null) {
     const C2 = m.combat, plan = loadoutPlan(m, p);
     const potions = pot ? pot.potions : NO_POTIONS, psig = pot ? "|p:" + pot.sig : "";
-    const total = st.logTotal, count = st.logCount || 0;
-    const share = total > 0 ? count / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count / total)) : 0;
+    const total = st.logTotal, count2 = st.logCount || 0;
+    const share = total > 0 ? count2 / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count2 / total)) : 0;
     const kf = C2.getKillFactor ? C2.getKillFactor() : 1;
     const famOf = /* @__PURE__ */ new Map();
     const setup = (i) => get("fset|" + i + "|" + (famOf.get(i) || famKeyOf(i)) + psig, () => C2.fightSetup(player(), plan.ids[i], potions));
@@ -29413,6 +29843,45 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       };
     }
+    function foodMat(mat, act) {
+      if (!FOOD_ON) return mat;
+      const pp = toPlayer(st, p, true);
+      const tf = m.skilling && m.skilling.talents && m.skilling.talents(pp).foodHeal || 0;
+      const madeIn = (pl) => {
+        for (const id in act) {
+          const t = act[id];
+          if (t.known && t.src && t.src.makes && t.src.makes[pl] > 0) return true;
+        }
+        return false;
+      };
+      const foods = foodPools(pp, ctx, m.items).filter((f) => avail(f.pool) > 0 || madeIn(f.pool)).map((f) => ({ pool: f.pool, heal: healPerBite(f.healHP, pp, tf) }));
+      const life = pp.skills && pp.skills.life && pp.skills.life.level || 1;
+      const fr = foodRows(act, foods, pp, LIFE_HP_MULT * (life + (m.combat && m.combat.combatBonus ? m.combat.combatBonus(pp, "life") : 0)));
+      if (!fr) return mat;
+      for (const n of FOOD_NOTES) info(n);
+      for (const id in act) {
+        const t = act[id];
+        if (t.known && t.src && t.src.kind === "skill" && t.src.failDamagePerHour > t.src.successActionsPerHour) {
+          info(PLUNDER_NOTE);
+          break;
+        }
+      }
+      const pools = { ...mat ? mat.pools : {} }, stock = { ...mat ? mat.stock : {} };
+      for (const pl of fr.pools) {
+        if (!pools[pl]) {
+          const row = {};
+          for (const id in act) {
+            const t = act[id];
+            if (!t.known || !t.src) continue;
+            const v = (t.src.makes && t.src.makes[pl] || 0) - (t.src.uses && t.src.uses[pl] || 0);
+            if (v) row[id] = v;
+          }
+          pools[pl] = row;
+        }
+        stock[pl] = Math.max(0, avail(pl));
+      }
+      return { ...mat || {}, pools, stock, cols: { ...mat && mat.cols || {}, ...fr.cols }, rows: { ...mat && mat.rows || {}, ...fr.rows } };
+    }
     function settle() {
       for (let again = true; again; ) {
         again = false;
@@ -29534,6 +30003,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let splitKeys = EMPTY;
     let xpRate = {}, rollRate = {}, goldRate = 0, almsXpRate = 0, almsBonus = 0, items = null;
     let donateRate = null, donGold = 0, goldPooled = false, reserveGold = 0;
+    const FOOD_ON = !!(opts.food || ctx.food);
+    let eatRate = null;
     let panelRate = null;
     const panelTot = { panels: 0, xp: 0, gold: 0 };
     const panelCat = m.items ? panelCatalog(m.items, ctx.recipeBook || null) : null;
@@ -30364,7 +30835,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let last = null, lastQ = null, prev = null;
       const run2 = (c) => {
         const sig = sigOf(c);
-        const a = allocate2(cand, need, bases.get(sig), rates2, { ...mat || {}, cols: { ...aux.cols, ...mat && mat.cols }, rows: queueRows(spec, c) });
+        const a = allocate2(cand, need, bases.get(sig), rates2, { ...mat || {}, cols: { ...aux.cols, ...mat && mat.cols }, rows: { ...mat && mat.rows, ...queueRows(spec, c) } });
         if (a.basis) {
           if (bases.size > 64) bases.clear();
           bases.set(sig, a.basis);
@@ -30433,7 +30904,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           for (const id in spec.scrolls) if (spec.scrolls[id][t] > 0) pools[scrollPool(t)][id] = spec.scrolls[id][t];
           cols[chestCol(t)] = { ...aux.cols[chestCol(t)], uses: { [scrollPool(t)]: 1, [STEPS_POOL]: scrollSteps(t) } };
         }
-        relaxed = allocate2(cand, need, bases.get("relaxed"), rates2, mat ? { cols: { ...cols, ...mat.cols }, pools: { ...pools, ...mat.pools }, stock: mat.stock } : { cols, pools });
+        relaxed = allocate2(cand, need, bases.get("relaxed"), rates2, mat ? { cols: { ...cols, ...mat.cols }, pools: { ...pools, ...mat.pools }, stock: mat.stock, ...mat.rows ? { rows: mat.rows } : {} } : { cols, pools });
         if (relaxed.basis) bases.set("relaxed", relaxed.basis);
         return relaxed;
       };
@@ -30561,7 +31032,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         e.push(pl, v);
         if (v < 0) draws.add(id);
       }
-      const poolCoef = (id, pl) => mat.pools[pl][id] || 0;
+      const ROW = "row\\\\0";
+      if (mat && mat.rows) for (const k in mat.rows) for (const id in mat.rows[k].tracks || {}) {
+        const v = mat.rows[k].tracks[id];
+        if (!v) continue;
+        let e = poolsOf.get(id);
+        if (!e) poolsOf.set(id, e = []);
+        e.push(ROW + k, v);
+        if (v < 0) draws.add(id);
+      }
+      const poolCoef = (id, pl) => (pl.startsWith(ROW) ? (mat.rows[pl.slice(ROW.length)].tracks || {})[id] : mat.pools[pl][id]) || 0;
       const rowsOf = (id, live) => {
         const t = act[id], kind = [], key = [], val = [];
         const put = (k, name, x) => {
@@ -30628,6 +31108,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           for (let q = 0; q < pe.length; q += 2) if (pe[q + 1] < 0) live.add(pe[q]);
         }
         if (mat.cols) for (const j in mat.cols) for (const pl in mat.cols[j].uses || {}) live.add(pl);
+        if (mat.rows) for (const k in mat.rows) live.add(ROW + k);
         pass(true, live);
       }
       return out || act;
@@ -30740,7 +31221,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (keep && stamped) active = withStamps(active);
       chestRate = {};
       let planned = null, converged = null, lpFinish = null;
-      if (!keep) donateRate = null;
+      if (!keep) {
+        donateRate = null;
+        eatRate = null;
+      }
       if (keep) shares = lastShares;
       else if (quest) shares = { [quest.segs[quest.i].id]: 1 };
       else if (farm) {
@@ -30795,7 +31279,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           need.log = { ...need.log || {}, ...cr.need };
           splitKeys = /* @__PURE__ */ new Set([...splitKeys, ...cr.covered]);
         }
-        let mat = cr ? cr.mat(mat0) : mat0;
+        let mat = foodMat(cr ? cr.mat(mat0) : mat0, active);
         if (split && mat && mat.pools && mat.pools[GOLD_POOL]) {
           const col = { xp: capped.has("alms") ? {} : { alms: 1 + almsBonus }, uses: { [GOLD_POOL]: 1 } };
           const cl = ln && ln.cols && ln.cols[DONATE_COL];
@@ -30812,7 +31296,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         };
         let a = solve();
         lpEval = { cand, lr, aux, spec, mat, log: need.log, split };
-        const why = (r, name) => r.stockShort ? [name + ": the stock of " + r.stockShort.join(", ") + " is too small and nothing makes more"] : explain(name);
+        const why = (r, name) => r.foodShort ? [name + ": there is not enough food to eat for the fights that give it, and nothing makes more"] : r.stockShort ? [name + ": the stock of " + r.stockShort.join(", ") + " is too small and nothing makes more"] : explain(name);
         for (let round = 0; a.infeasible && round < 64; round++) {
           let dropped = 0;
           for (const name of a.infeasible) {
@@ -30848,6 +31332,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           lpRes = a;
           lpBefore = { shares: lastShares, prices: lastPrices, lp: lastLp, active: lastActive };
           donateRate = split ? a.production && a.production[DONATE_COL] || 0 : null;
+          eatRate = null;
+          if (FOOD_ON && a.production) {
+            for (const j in a.production) if (j.startsWith("eat:") && a.production[j] > 0) (eatRate || (eatRate = {}))[j.slice(4)] = a.production[j];
+          }
           if (!quest) {
             lastPrices = a.poolPrices || null;
             lastLp = a.prices ? { prices: a.prices, finish: a.finish } : null;
@@ -30921,6 +31409,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
         goldRate += s * (t.gold || 0);
+      }
+      if (eatRate) for (const pl in eatRate) {
+        matRate[pl] = (matRate[pl] || 0) - eatRate[pl];
+        matUse[pl] = (matUse[pl] || 0) + eatRate[pl];
+        poolsUsed.add(pl);
       }
       panelRate = null;
       panelRate = panelValue(shares, active);
@@ -32854,6 +33347,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out.sort();
   }
   function nowPrices(m, p, ctx = {}, opts = {}) {
+    if (opts.food && !ctx.food) ctx = { ...ctx, food: true };
     let walk = null;
     const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
     const gear = stage ? stageGear(m, p, ctx) : [];

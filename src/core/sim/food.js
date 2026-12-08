@@ -5,7 +5,8 @@
 // The game (client bundle build bb1d2538 and scapewatchatlas.com/systems/food-healing, combat-styles; read 8 Dec 2026):
 //  - Max HP is LIFE_HP_MULT (2) × the effective Life level. HP comes back two ways only: PASSIVE_HP_REGEN 1 per
 //    successful skilling action ("Each successful skilling action also restores 1 HP"), and food. Nothing in the
-//    client or the Atlas refills HP between tasks (REFILL_NOTE).
+//    client or the Atlas refills HP between tasks, and the game's owner of this account confirms it (Steven, 8 Dec
+//    2026: "health does not regen between slay tasks").
 //  - Auto-eat (the Auto-eat column's own hints): "Eat below: When your HP is at or below this, auto-eat one food.
 //    Above it, never eat." (hpThreshold, default FOOD_AUTO_EAT_HP_THRESHOLD 0.75, 5% to 100%) and "Acceptable heal
 //    waste: When eating, pick the food that heals closest to full without wasting more than this share of its heal"
@@ -45,25 +46,31 @@
 // gains gives the spare to food:regen (its own HP stays full, so nothing more is counted: PLUNDER_NOTE).
 // Every row is a necessary condition of play, so the plan never needs less food than the rows say; the order of
 // tasks that reaches it is the tool's (a skilling task between two fights). SIZE_NOTE names the one gap.
+// The split uses food:heal and the eat columns only (foodRows without opts.refill; NO_SAVING_NOTE): every HP of
+// damage is eaten. What that leaves out is the saving of the tasks that start above the eating point, under `trigger`
+// HP per fight task, so the plan's food is never too little and at most that much too much.
 import { R, unlockCount } from '../rules.js';
 
 export const FOOD = Object.freeze({
   HP_PER_SUCCESS: 1, EAT_BELOW: 0.75, MAX_WASTE: 0.25, HEAL_BONUS_MAX: 20,
   SAVER_ALMS_LEVELS: Object.freeze([10, 35, 45, 55, 80]), SAVER_PER_LEVEL: 0.02, SAVER_MAX: 0.35,
 });
+// client: plunderFailDamage(e){return e+1}
+export const plunderFailDamage = tier => tier + 1;
 export const HEAL_ROW = 'food:heal', REGEN_ROW = 'food:regen', TASKS_ROW = 'food:tasks';
 export const capRow = id => 'food:cap:' + id;
 export const eatCol = pool => 'eat:' + pool;
 export const refillCol = id => 'refill:' + id;
 const um = x => 'unmodelled: ' + x;
-export const REFILL_NOTE = 'unknown: whether HP refills when a fight task starts (the client and the Atlas name only food and 1 HP per successful skilling action; read as no refill)';
 export const BITE_NOTE = um('a bite is taken at exactly the HP its rule names (HP falls a hit at a time, so a bite comes up to one hit later and wastes up to that much less)');
 export const MEAN_NOTE = um('the damage of a fight task is its kills × the mean damage per kill (the spread of hits is not counted; no bound)');
 export const SIZE_NOTE = um('a refill needs its skilling task to give at least the HP missing (true while tasks are longer than the HP above Eat below)');
 export const PLUNDER_NOTE = um('a Plunder tier that loses HP eats the whole difference (the full bar it may start on is not counted: it never needs less food than counted)');
 export const EAT_BELOW_NOTE = um('Eat below and the waste limit are taken as set in the game (a lower Eat below eats less food and risks more; choosing it needs the chance of dying, not modelled)');
 export const FARM_FOOD_NOTE = um('a fight given all the time on its own (a farm detour, a train) and dungeon runs eat no food');
-export const FOOD_NOTES = Object.freeze([REFILL_NOTE, BITE_NOTE, MEAN_NOTE, SIZE_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
+export const NO_SAVING_NOTE = um('a fight task that starts above the HP it eats at eats that much less; the plan counts none of it (at most that many HP of food too much per fight task, never too little)');
+// (the split's notes; SIZE_NOTE goes with opts.refill)
+export const FOOD_NOTES = Object.freeze([BITE_NOTE, MEAN_NOTE, NO_SAVING_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
 
 const has = (o, k) => !!(o && o[k]);
 const count = (o, k) => (o && o[k] >= 1 ? 1 : 0);
@@ -121,9 +128,14 @@ export const killRange = b => ({ min: Math.round(b / 2), max: Math.round(b * 1.5
  * Returns null when no track takes damage, else { rows, cols, pools: [the pools the eat columns draw on], maxHP }. A
  * refill's saving is the least over the foods (which one is being eaten when the task ends is the game's pick, so the
  * plan never counts more saving than any of them gives).
- * A probe track (src.probe) gets its coefficients and no refill column: optionValue.js gives a rolled task its own.
+ * A probe track (src.probe) gets its coefficients and no refill column.
+ * opts.refill: the refill columns and their rows (food:regen, food:tasks, food:cap:<id>). Off by default (NO_SAVING_NOTE):
+ * the split then eats every HP of damage, at most one eating point of HP per fight task too much. With them the split
+ * takes a little of every skilling task type to earn refills, and the task queue's cut loop needs hundreds of solves
+ * (real account, third stage: 424 solves and 33 s against 7 and 2.5 s) for a credit of under 3% of the food.
  */
-export function foodRows(tracks, foods, p, maxHP = 0) {
+export function foodRows(tracks, foods, p, maxHP = 0, opts = null) {
+  const refill = !!(opts && opts.refill);
   const set = eatSettings(p), saver = foodSaver(p);
   const heal = {}, regen = {}, tasks = {}, rows = {}, cols = {};
   let any = false, M = maxHP;
@@ -137,7 +149,7 @@ export function foodRows(tracks, foods, p, maxHP = 0) {
     if (s.kind === 'fight' && s.dmgPerKill > 0 && s.killsPerHour > 0) {
       any = true;
       heal[id] = -s.dmgPerKill * s.killsPerHour;
-      if (s.probe || !(s.slayTasksPerHour > 0)) continue;
+      if (!refill || s.probe || !(s.slayTasksPerHour > 0)) continue;
       const r = killRange(s.taskSize || s.killsPerHour / s.slayTasksPerHour);
       const A = Math.min(...biteRules.map(b => refillSaving(s.dmgPerKill, r.min, r.max, b)));
       if (!(A > 0)) continue;
@@ -149,6 +161,7 @@ export function foodRows(tracks, foods, p, maxHP = 0) {
     } else if (s.kind === 'skill' && s.successActionsPerHour > 0) {
       const net = s.successActionsPerHour * FOOD.HP_PER_SUCCESS - (s.failDamagePerHour || 0);
       if (net < 0) { any = true; heal[id] = net; continue; }
+      if (!refill) continue;
       regen[id] = net;
       if (s.tasksPerHour > 0) tasks[id] = s.tasksPerHour;
     }

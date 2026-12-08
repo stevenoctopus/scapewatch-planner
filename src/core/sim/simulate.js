@@ -315,7 +315,7 @@
 // blocks too).
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
-import { trackRates, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
+import { trackRates, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
@@ -328,12 +328,13 @@ import { collectionLuckXp, R } from '../rules.js';
 import { questStateOf, questMissing, questSegments, questRewards, questKey, unlockKey, walkTrack, QUEST_WALK, QUEST_CAPE_KEY, MAX_ACTIVE_QUESTS, NOTES as QUEST_NOTES } from './quests.js';
 import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
+import { foodRows, healPerBite, FOOD_NOTES, PLUNDER_NOTE } from './food.js';
 import { sharedCost, SKILL_CREDITS, SKILL_POOL_NOTE } from './credits.js';
 import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, TELEPORT_TIER_NOTE, QUEUE_ORDER_NOTE, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
-import { STYLE_MAP } from '../combat.js';
+import { STYLE_MAP, LIFE_HP_MULT } from '../combat.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
 const SKILL_CAPE_XP = 50e6, TRIM_XP = 100e6, TRIM_EXT_XP = 400e6;
@@ -818,6 +819,37 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       },
     };
   }
+  // Food (FOOD_ON; food.js): `mat` (materialAux's with the craft columns, or null) with the split's food rows, the eat
+  // columns of the pools that hold or are made something to eat, their pool rows (the makers' made − used per hour, the
+  // stock now) and the refill columns added; `mat` itself when no track of `act` takes damage. The foods heal at the
+  // player's now (heal bonus, Chef's Spices), the settings are the game's (EAT_BELOW_NOTE).
+  function foodMat(mat, act) {
+    if (!FOOD_ON) return mat;
+    const pp = toPlayer(st, p, true);
+    const tf = (m.skilling && m.skilling.talents && m.skilling.talents(pp).foodHeal) || 0;
+    const madeIn = pl => { for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.makes && t.src.makes[pl] > 0) return true; } return false; };
+    const foods = foodPools(pp, ctx, m.items).filter(f => avail(f.pool) > 0 || madeIn(f.pool)).map(f => ({ pool: f.pool, heal: healPerBite(f.healHP, pp, tf) }));
+    const life = (pp.skills && pp.skills.life && pp.skills.life.level) || 1;
+    const fr = foodRows(act, foods, pp, LIFE_HP_MULT * (life + (m.combat && m.combat.combatBonus ? m.combat.combatBonus(pp, 'life') : 0)));
+    if (!fr) return mat;
+    for (const n of FOOD_NOTES) info(n);
+    for (const id in act) { const t = act[id]; if (t.known && t.src && t.src.kind === 'skill' && t.src.failDamagePerHour > t.src.successActionsPerHour) { info(PLUNDER_NOTE); break; } }
+    const pools = { ...(mat ? mat.pools : {}) }, stock = { ...(mat ? mat.stock : {}) };
+    for (const pl of fr.pools) {
+      if (!pools[pl]) {
+        const row = {};
+        for (const id in act) {
+          const t = act[id];
+          if (!t.known || !t.src) continue;
+          const v = ((t.src.makes && t.src.makes[pl]) || 0) - ((t.src.uses && t.src.uses[pl]) || 0);
+          if (v) row[id] = v;
+        }
+        pools[pl] = row;
+      }
+      stock[pl] = Math.max(0, avail(pl));
+    }
+    return { ...(mat || {}), pools, stock, cols: { ...((mat && mat.cols) || {}), ...fr.cols }, rows: { ...((mat && mat.rows) || {}), ...fr.rows } };
+  }
   // levels, capes, Alms Path rewards, max capes, goals; repeats while Luck XP from new entries moves things on
   function settle() {
     for (let again = true; again;) {
@@ -917,6 +949,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the gold split (syncGold's note): gold donated per hour (null: all earned), the gold donated under the split now,
   // whether the gold held moves with the pool, and the gold kept back at the start for the gem scraps
   let donateRate = null, donGold = 0, goldPooled = false, reserveGold = 0;
+  // Food (food.js): opts.food or ctx.food puts the food rows in every LP split (foodMat). Off by default: the
+  // whole-game runs and their tests keep their numbers; the app's context sets it (simApp.simContext).
+  const FOOD_ON = !!(opts.food || ctx.food);
+  let eatRate = null; // { pool: units eaten per hour } under the last LP split
   // Barter panels per hour and what they pay (panelValue), the item each single-item resource pool holds
   let panelRate = null;
   const panelTot = { panels: 0, xp: 0, gold: 0 }; // what the panels paid over the run (result.barterPanels)
@@ -1722,7 +1758,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let last = null, lastQ = null, prev = null;
     const run = c => {
       const sig = sigOf(c);
-      const a = allocate(cand, need, bases.get(sig), rates, { ...(mat || {}), cols: { ...aux.cols, ...(mat && mat.cols) }, rows: queueRows(spec, c) });
+      const a = allocate(cand, need, bases.get(sig), rates, { ...(mat || {}), cols: { ...aux.cols, ...(mat && mat.cols) }, rows: { ...(mat && mat.rows), ...queueRows(spec, c) } });
       if (a.basis) { if (bases.size > 64) bases.clear(); bases.set(sig, a.basis); }
       return a;
     };
@@ -1794,7 +1830,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         for (const id in spec.scrolls) if (spec.scrolls[id][t] > 0) pools[scrollPool(t)][id] = spec.scrolls[id][t];
         cols[chestCol(t)] = { ...aux.cols[chestCol(t)], uses: { [scrollPool(t)]: 1, [STEPS_POOL]: scrollSteps(t) } };
       }
-      relaxed = allocate(cand, need, bases.get('relaxed'), rates, mat ? { cols: { ...cols, ...mat.cols }, pools: { ...pools, ...mat.pools }, stock: mat.stock } : { cols, pools });
+      relaxed = allocate(cand, need, bases.get('relaxed'), rates, mat ? { cols: { ...cols, ...mat.cols }, pools: { ...pools, ...mat.pools }, stock: mat.stock, ...(mat.rows ? { rows: mat.rows } : {}) } : { cols, pools });
       if (relaxed.basis) bases.set('relaxed', relaxed.basis);
       return relaxed;
     };
@@ -1935,7 +1971,17 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       e.push(pl, v);
       if (v < 0) draws.add(id);
     }
-    const poolCoef = (id, pl) => mat.pools[pl][id] || 0;
+    // (a general row of `mat` (the food rows, food.js) is a pool here: a positive coefficient is something made, a
+    // negative one a draw; its key is 'row\0<id>', which is no pool's)
+    const ROW = 'row\0';
+    if (mat && mat.rows) for (const k in mat.rows) for (const id in mat.rows[k].tracks || {}) {
+      const v = mat.rows[k].tracks[id];
+      if (!v) continue;
+      let e = poolsOf.get(id); if (!e) poolsOf.set(id, e = []);
+      e.push(ROW + k, v);
+      if (v < 0) draws.add(id);
+    }
+    const poolCoef = (id, pl) => (pl.startsWith(ROW) ? (mat.rows[pl.slice(ROW.length)].tracks || {})[id] : mat.pools[pl][id]) || 0;
     // a track's nonzero rows: kinds (0 XP, 1 Luck, 2 gold, 3 log entry, 4 a material pool's raws made: of the pools in
     // `live`, or all), keys and values
     const rowsOf = (id, live) => {
@@ -1986,6 +2032,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       for (const id of draws) if (!out || out[id]) { const pe = poolsOf.get(id); for (let q = 0; q < pe.length; q += 2) if (pe[q + 1] < 0) live.add(pe[q]); }
       // a pool a craft column draws on (Task FA part 2) is a row too
       if (mat.cols) for (const j in mat.cols) for (const pl in mat.cols[j].uses || {}) live.add(pl);
+      // (and every general row: a column of its own draws on it)
+      if (mat.rows) for (const k in mat.rows) live.add(ROW + k);
       pass(true, live);
     }
     return out || act;
@@ -2102,7 +2150,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (keep && stamped) active = withStamps(active);
     chestRate = {};
     let planned = null, converged = null, lpFinish = null;
-    if (!keep) donateRate = null;
+    if (!keep) { donateRate = null; eatRate = null; }
     if (keep) shares = lastShares;
     else if (quest) shares = { [quest.segs[quest.i].id]: 1 };
     else if (farm) {
@@ -2142,7 +2190,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // the crafts the split makes the materials for (Task FA part 2): their columns, rows and requirements
       const cr = craftCols(active, left);
       if (cr) { need.log = { ...(need.log || {}), ...cr.need }; splitKeys = new Set([...splitKeys, ...cr.covered]); }
-      let mat = cr ? cr.mat(mat0) : mat0;
+      let mat = foodMat(cr ? cr.mat(mat0) : mat0, active);
       if (split && mat && mat.pools && mat.pools[GOLD_POOL]) {
         const col = { xp: capped.has('alms') ? {} : { alms: 1 + almsBonus }, uses: { [GOLD_POOL]: 1 } };
         const cl = ln && ln.cols && ln.cols[DONATE_COL];
@@ -2162,7 +2210,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       lpEval = { cand, lr, aux, spec, mat, log: need.log, split };
       // a stock too small for what only it can feed (allocate.js stockShort; every real-input tier has its Scrap twin,
       // so this is not expected here)
-      const why = (r, name) => (r.stockShort ? [name + ': the stock of ' + r.stockShort.join(', ') + ' is too small and nothing makes more'] : explain(name));
+      const why = (r, name) => (r.foodShort ? [name + ': there is not enough food to eat for the fights that give it, and nothing makes more'] : r.stockShort ? [name + ': the stock of ' + r.stockShort.join(', ') + ' is too small and nothing makes more'] : explain(name));
       // (the ray names the requirements it prices, not every one that cannot be met: each round drops those it names
       // and solves again, until the rest can be met or a round drops nothing)
       for (let round = 0; a.infeasible && round < 64; round++) {
@@ -2184,6 +2232,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         shares = a.shares;
         lpFinish = a.finish; lpRes = a; lpBefore = { shares: lastShares, prices: lastPrices, lp: lastLp, active: lastActive };
         donateRate = split ? (a.production && a.production[DONATE_COL]) || 0 : null;
+        eatRate = null;
+        if (FOOD_ON && a.production) for (const j in a.production) if (j.startsWith('eat:') && a.production[j] > 0) (eatRate || (eatRate = {}))[j.slice(4)] = a.production[j];
         if (!quest) { lastPrices = a.poolPrices || null; lastLp = a.prices ? { prices: a.prices, finish: a.finish } : null; }
         if (a.taskQueue) { lpQueue = a.taskQueue; lpQueue.finish = a.finish; }
         if (a.queue) { planned = a.production; converged = a.converged; }
@@ -2237,6 +2287,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
     }
+    // the food the split eats (FOOD_ON: the eat columns' units per hour)
+    if (eatRate) for (const pl in eatRate) { matRate[pl] = (matRate[pl] || 0) - eatRate[pl]; matUse[pl] = (matUse[pl] || 0) + eatRate[pl]; poolsUsed.add(pl); }
     // Barter panels (barter.js, odds by UNIFORM_NOTE): each Barter task pays 2 reroll credits, 10 roll a panel; each
     // panel sells spare bank items on its sell rows (panelSellValue) for gold and pays its XP when its charges run out
     panelRate = null;

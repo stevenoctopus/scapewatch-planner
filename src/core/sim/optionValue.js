@@ -267,6 +267,8 @@ export function oneSidedTerms(fs) {
 
 /** The plan's prices at the account's state now, and every task's priced figures (see the header). */
 export function nowPrices(m, p, ctx = {}, opts = {}) {
+  // opts.food: the food rows (food.js) in this solve and the stage solves it makes (as ctx.food)
+  if (opts.food && !ctx.food) ctx = { ...ctx, food: true };
   let walk = null;
   // opts.staged (stages.js): the programme is today's stage (every skill to its next tier, nothing later) when the
   // account has one and the goals are the default ones

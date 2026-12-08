@@ -19,6 +19,8 @@ const C = {
 
 /** Alms levels at which the respawn time drops one step (fight respawn). */
 export const RESPAWN_REDUCTION_ALMS = Object.freeze(C.RESPAWN_REDUCTION_ALMS.slice());
+/** Max HP per effective Life level (Constants.LIFE_HP_MULT). */
+export const LIFE_HP_MULT = C.LIFE_HP_MULT;
 
 export const STYLE_MAP = {
   stab: { acc: 'strike', str: 'heft', accBonus: 'stabAttack', defBonus: 'stabDefense', strBonus: 'meleeStrength', potion: 'melee' },

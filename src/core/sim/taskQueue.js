@@ -253,6 +253,23 @@ export function violatedSets(x, w, p, q, policies, tol) {
 }
 
 /**
+ * The prefixes of every type of `lossOf` ({ typeId: hours a row of it loses }) in ascending loss (ties by id), as
+ * sets of the queue: [{ S, gap: 0, PS, QS }] (PS, QS: the set's skilling and combat draw mass). The full set is left
+ * out (its row is the queue's own).
+ */
+export function chainSets(lossOf, p, q) {
+  const order = Object.keys(lossOf).filter(k => p[k] > 0 || q[k] > 0).sort((a, b) => lossOf[a] - lossOf[b] || (a < b ? -1 : 1));
+  const out = [];
+  let PS = 0, QS = 0;
+  for (let i = 0; i < order.length - 1; i++) {
+    const k = order[i];
+    if (p[k] > 0) PS = Math.min(1, PS + p[k]); else QS = Math.min(1, QS + q[k]);
+    out.push({ S: order.slice(0, i + 1), gap: 0, PS, QS });
+  }
+  return out;
+}
+
+/**
  * mostViolated's k most violated prefix pairs (each a valid cut: x(S) ≤ Σ w f(S) holds for every S of a reachable
  * mix), best first, gap > tol only. The first is mostViolated's set.
  */
@@ -617,6 +634,8 @@ const cutKeys = new WeakMap();
 const cutKey = ct => { let k = cutKeys.get(ct); if (k === undefined) cutKeys.set(ct, k = ct.S.slice().sort().join(',')); return k; };
 const drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map(k => [k, p[k]]), Object.keys(q).sort().map(k => [k, q[k]])]);
 const MAX_POOL = 400;
+// allocateQueued's priority chain: the solves before it is added
+const SEED_AFTER = 1;
 // The cuts kept between solves, by the draws' signature (simulate.js uses it unless ctx.cutPool is given). A cut is a
 // set of types with its masses: a valid inequality of the queue with those draws whatever the tracks, rates and
 // needs are, so the cuts one programme ended on are valid in the next, and a solve of an account that was solved a
@@ -737,6 +756,35 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
       if (have.has(k2)) continue;
       have.add(k2);
       cuts.push(ct);
+    }
+    // The priority chain. A split that is choosy about its tasks ends its other rows on the least bad type seen, so it
+    // uses a little of every type: a priority order over all of them, whose tight sets are the order's prefixes. The
+    // separation above finds that order one type a solve (a cut on the types in use sends a little to the next type
+    // outside it). From SEED_AFTER solves on, each solve also adds the prefixes of all the types ordered by the hours a
+    // row of each loses at this solve's prices (chainSets; an untracked row loses none). Every set is a valid cut, so
+    // the split the loop converges to is the same one (the canonical optimum of the queue's whole region).
+    if (k >= SEED_AFTER && res.prices) {
+      const A = mergeAux(aux, qa), y = res.prices, lossOf = {};
+      for (const id in qa.rowT) {
+        const t = spec.typeOf[id], tr = tracks[id];
+        if (!t || !tr || !tr.known) continue;
+        let v = (tr.luckXp || 0) * (y.luck || 0) + (tr.gold || 0) * (y.gold || 0);
+        for (const sk in tr.xp) v += tr.xp[sk] * ((y.xp && y.xp[sk]) || 0);
+        const lr = logRates && logRates[id];
+        if (lr && y.log) for (const e in lr) v += lr[e] * (y.log[e] || 0);
+        for (const pl in y.pool || {}) { const c = A.pools && A.pools[pl] && A.pools[pl][id]; if (c) v += c * y.pool[pl]; }
+        for (const r in y.row || {}) { if (r.startsWith('q:')) continue; const c = A.rows && A.rows[r] && A.rows[r].tracks && A.rows[r].tracks[id]; if (c) v += c * y.row[r]; }
+        const loss = (1 - v) / qa.rowT[id];
+        if (!(lossOf[t] <= loss)) lossOf[t] = loss;
+      }
+      if (p[UNT_S] > 0) lossOf[UNT_S] = 0;
+      if (q[UNT_C] > 0) lossOf[UNT_C] = 0;
+      for (const ct of chainSets(lossOf, p, q)) {
+        const k2 = cutKey(ct);
+        if (have.has(k2)) continue;
+        have.add(k2);
+        cuts.push(ct);
+      }
     }
   }
   res.taskQueue = info;

@@ -73,6 +73,7 @@ import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES }
 import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
 import { potionDuration, potionEfficiency, almsOf, potionKind, potionRecipes, combatPotionsOf, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE } from './potions.js';
 import { stallGoldPerItem, NOTES as BARTER_NOTES } from './barter.js';
+import { plunderFailDamage } from './food.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -210,14 +211,15 @@ export const PRODUCT_NOTE = 'unmodelled: processed products are counted, not use
  * (ctx.measured.recipes, 'skill:activityId' → { input, output }) of a paired skill goes to that activity's tier's pool
  * (a processing input to its gathering skill's raw pool, a processing output to its product pool, a gathering output
  * to its raw pool). 'scrap_loot' is Scrap, never a raw. The bank is p.bank ([{ itemId, qty }], or count for qty).
- * With `items` (m.items), banked fight materials (gems: isFightMaterial) go to their 'item:<id>' pool too.
+ * With `items` (m.items), banked fight materials (gems: isFightMaterial) go to their 'item:<id>' pool too, and so does
+ * banked food to the pool it is eaten from (foodPools: a cooked fish to its Cook tier's, a Life Soup to its own).
  */
 export function materialStock(p, ctx, items) {
   const out = {};
   if (!p || !Array.isArray(p.bank)) return out;
   const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
   for (const b of p.bank) {
-    const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null)), q = b && (b.qty || b.count);
+    const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
     if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
   }
   // the combat, spirit and discovery potions being drunk (and queued behind them): their attacks / charges / tasks
@@ -341,6 +343,34 @@ export function poolOfItems(ctx) {
     } else if (GATHER_PAIRS[skill] && r.output) poolOf[r.output] = rawPool(skill, t);
   }
   return poolOf;
+}
+
+// Food (food.js): an item with healHP (items.json). A cooked fish is its Cook tier's product, 'made:cook:t<k>': by
+// the recorded recipe, else by the game's own data (the Cook activity of the same id, ctx.ad.cook.activities, and the
+// item's skill 'cook': the two recorded recipes, shrimp and perch, both make the item their activity is named for).
+// Any other food no recipe makes (Life Soups from chests, Plunder and Bard) is its own 'item:<id>' pool. A food a
+// recipe puts in another skill's product pool (shared with that tier's other products) is left out: the plan then
+// eats less than the bank holds, never more.
+function foodPoolOf(items, ctx, poolOf, id) {
+  const it = items && items[id];
+  if (!it || !(it.healHP > 0)) return null;
+  if (poolOf[id]) return poolOf[id].startsWith('made:cook:') ? poolOf[id] : null;
+  const a = it.skill === 'cook' && ctx && ctx.ad && ctx.ad.cook && (ctx.ad.cook.activities || []).find(x => x.id === id);
+  return a ? madePool('cook', a.tier || 0) : itemPool(id);
+}
+/**
+ * The pools that hold something to eat: [{ pool, healHP }] in pool order, over every item with healHP the player has
+ * not switched off in the game's food list (p.disabledFoods, { itemId: true }). Two foods in one pool count at the
+ * smaller heal.
+ */
+export function foodPools(p, ctx, items) {
+  const poolOf = poolOfItems(ctx), off = (p && p.disabledFoods) || {}, by = {};
+  for (const id of Object.keys(items || {}).sort()) {
+    if (off[id]) continue;
+    const pool = foodPoolOf(items, ctx, poolOf, id);
+    if (pool) by[pool] = by[pool] == null ? items[id].healHP : Math.min(by[pool], items[id].healHP);
+  }
+  return Object.keys(by).sort().map(pool => ({ pool, healHP: by[pool] }));
 }
 
 /** The track id of skill s at activity tier t (Ruling AC): 'skill:<s>:t<t>'. */
@@ -508,6 +538,8 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
   // no default size (a 1-action task is not the game's task)
   const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
   src.successActionsPerHour = successActionsPerHour;
+  // Plunder's failed actions deal plunderFailDamage(tier) each (food.js; a lucky action is a success)
+  if (skill === 'plunder') src.failDamagePerHour = (1 - c) * (1 - succ) * n.actions * perH * plunderFailDamage(tier);
   // the first gold / Jar of Sweat / Jar of Dirt (firsts.js SKILL_YIELDS): actions per hour that give one, at the measured
   // chance (ctx.measured.skillYields, firsts.skillYieldRates): per successful and failed action apart where recorded,
   // else per action (a lucky action counted once)
@@ -650,6 +682,8 @@ function fightTrackOf(f, taskId, c, m, stampable = true, purse = 1) {
   const gold = f.killsPerHour * (1 + 2 * (f.corrupt || 0)) * lootGoldPerRoll(m, taskId) * purse;
   return known(xp, luckXp, gold, {
     kind: 'fight', taskId, killsPerHour: f.killsPerHour, score: f.score, rollsPerKill: 1 + 2 * (f.corrupt || 0),
+    // the food rows (food.js): the monster's mean damage per kill and the player's max HP
+    dmgPerKill: f.dmgPerKill, playerHP: f.playerHP,
     slayTasksPerHour: f.killsPerHour / TASK_QTY.slay, // a lucky slay task takes the same kills
     taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
     // the Lucky Stamp on a slay task ("2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both"): the
