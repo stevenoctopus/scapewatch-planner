@@ -301,7 +301,7 @@ import { initState, toPlayer, totalLevel, levelFor } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
-import { allocateQueued, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE } from './taskQueue.js';
+import { allocateQueued, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote } from './firsts.js';
@@ -381,6 +381,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const allocate = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
   st.stock = materialStock(p, ctx, m.items);
+  // chests are opened while the best Potion of Discovery the account holds or can brew is active (chestBonus): its
+  // chestBonusRolls more loot rolls per chest, no charge spent (scrolls.chestRolls; CHEST_BONUS_NOTE)
+  const chestBonus = () => {
+    if (opts.noDiscovery) return 0;
+    const pp = toPlayer(st, p, true);
+    let b = 0;
+    for (const o of discoveryChoices(st, ctx, (pp.skills.brew && pp.skills.brew.level) || 1, new Set())) b = Math.max(b, R.DISCOVERY_POTION_LOOKUP[o.potion].chestBonusRolls || 0);
+    return b;
+  };
+  st.chestBonus = chestBonus();
   // Gear (gear.js): the base player p wears, per monster, the best sets of everything the run owns: the account's
   // equipment (p0's bank and loadouts) and every piece the run has gained since (gearGot, from log entries owned in
   // settle: a drop or a craft puts the item in the bank). A new piece makes a new base player, so every rate is read
@@ -496,7 +506,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const trueGoals = { ...goals }; // the XP goals as asked (goals: the folded ones, below)
   if (!median) {
     const gated = new Set(gate);
-    for (const f of parallelFamilies(m, skills)) {
+    for (const f of parallelFamilies(m, skills, st.chestBonus)) {
       const miss = f.members.filter(e => !(e.keys || [e.key]).some(k => st.own[k] >= 0.5));
       if (miss.length < 2 && !(miss.length && f.id.startsWith('xp:'))) continue;
       miss.sort((a, b) => b.p - a.p || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -1425,6 +1435,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // more reroll credits (taskQueue creditPerTask) and task automater / telescope rolls (drops.js). The split picks
   // the tracks that drink: the queue holds potions only while those tasks run. Main split only, like withWalkPotions.
   function withDiscovery(act) {
+    st.chestBonus = chestBonus();
+    if (st.chestBonus > 0) info(CHEST_BONUS_NOTE);
     if (opts.noDiscovery) return act;
     const pp = toPlayer(st, p, true);
     const opt = discoveryChoices(st, ctx, (pp.skills.brew && pp.skills.brew.level) || 1, makersOf(act));
@@ -1543,7 +1555,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const cover = k => { if (!out) out = { need: {}, rates: {}, covered: new Set() }; out.covered.add(k); };
     const put = (key, need, k) => { k.forEach(cover); out.need[key] = need; };
     for (const j of spec.tiers) {
-      const log = {}, y = chestYield(L, j, own);
+      const log = {}, y = chestYield(L, j, own, st.chestBonus || 0);
       for (const e of y.singles) if (want.has(e.key)) {
         // one row per family (the tier's first chest and unlocks): its last arrival's, as logNeeds
         const f = famOf.get(e.key);
@@ -2514,7 +2526,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const { itemId, quantity: n } of list) {
       const c = /^treasure_chest_t(\d+)$/.exec(itemId);
       if (c && n > 0) {
-        const t = +c[1], L = chestLogOf(m), y = chestYield(L, t, e => ownedEntry(st, e) || e.keys.some(k => got.has(k)));
+        const t = +c[1], L = chestLogOf(m), y = chestYield(L, t, e => ownedEntry(st, e) || e.keys.some(k => got.has(k)), st.chestBonus || 0);
         (out.chests || (out.chests = {}))[t] = ((out.chests && out.chests[t]) || 0) + n;
         if (st.skills.discover) gainLump('discover', n * chestCompletionXP(t), true);
         for (const e of y.singles) {
@@ -2978,7 +2990,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       let v = own === un && best.has(key) ? best.get(key).perHour : 0;
       const owned = e => ownedEntry({ own }, e);
       for (const t in cFarm) {
-        const y = chestYield(CL, +t, owned);
+        const y = chestYield(CL, +t, owned, st.chestBonus || 0);
         for (const e of y.singles) if (e.key === key) v = Math.max(v, cFarm[t] * e.perUnit);
         for (const g of y.groups) if (g.key === key) v = Math.max(v, cFarm[t] * g.perUnit);
       }

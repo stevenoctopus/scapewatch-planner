@@ -18,13 +18,13 @@
 // What the client does not say (the server runs it), flagged where used:
 //  - POTION_ATTACK_NOTE: which attacks spend a combat potion's charges. Steven (7 Dec 2026): a style potion is spent by
 //    attacks of its style (your own: the fight's loadout is one style), a defend potion by the monster's attacks on you
-//    ("being attacked"); read as every attack, hit or miss.
+//    ("being attacked"), dodged attacks included (Steven).
 //  - SPIRIT_POTION_NOTE: when exactly a spirit charge fires (below 10% of max Spirit, checked after each Spirit change).
 //  - POTION_EFFICIENCY_NOTE: Potion Efficiency is applied at the Alms level when the potion is drunk.
 
 import { R } from '../rules.js';
 
-export const POTION_ATTACK_NOTE = 'unknown: whether a monster\'s missed attack spends a defend potion charge (Steven: being attacked spends them; read as every attack) and that style potions count only your own attacks of their style (Steven; server-side)';
+export const POTION_ATTACK_NOTE = 'unknown (server-side, per Steven): style potions count only your own attacks of their style; a defend potion every monster attack on you, dodged ones included';
 export const SPIRIT_POTION_NOTE = 'unknown: exactly when a spirit potion charge fires (server-side; tooltip: below 10% Spirit in combat)';
 export const POTION_EFFICIENCY_NOTE = 'unmodelled: Potion Efficiency counted at the Alms level when the potion is used (the server applies it when one is drunk)';
 
