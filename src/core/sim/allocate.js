@@ -163,6 +163,11 @@ const MAX_PIVOTS = 10000;
 /** Counters for benchmarks (never read by the solver): solves, cold starts, pivots and tableau rebuilds since the last reset. */
 export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0 };
 const SINGULAR = /^singular basis/;
+// (Measured 8 Dec 2026 on the real account's fourth stage, skills at 40 to 60, 463 rows: the first solve takes a
+// pivot of 1.8e-12 from a tableau just rebuilt, in a column whose largest entry is 4e4. That element is the rebuild's
+// own round-off, 1e-16 of the column, read as positive by the fixed 1e-12, and the tableau is garbage (entries of
+// 1e16) from there. The careful solve gets through in about a minute, nearly all of it in its 400 rebuilds. Reading
+// an entry against its column's largest instead was tried and was slower still: not understood yet.)
 const CAREFUL_EVERY = 256; // pivots between rebuilds, at most, on the careful second solve (allocate)
 const CAREFUL_DOUBT = 1e-4; // its doubt: a pivot element below this of its column's largest is re-derived first, and the tableau rebuilt after it
 let careful = 0; // > 0 while that solve runs
