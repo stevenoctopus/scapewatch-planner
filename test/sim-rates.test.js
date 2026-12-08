@@ -441,3 +441,20 @@ test("a tool owned under its monster's log key rates as the tool owned", () => {
   assert.ok(viaLog.xp.brew > base.xp.brew, viaLog.xp.brew + ' vs ' + base.xp.brew);
   assert.equal(xpBonusAt(sLog, fx.player, mT, 'brew'), xpBonusAt(sTool, fx.player, mT, 'brew'));
 });
+
+test('a monster\'s raw and processed loot goes to its tier\'s material pool, at its weight share and mean quantity per loot roll', () => {
+  // the first monster's table gets 11 more weight of a T0 ore, 2 to 4 at a time: 11 of (W + 11) × 3 per loot roll
+  const items = { ...cfx.items, loot_ore: { type: 'raw', skill: 'mine', tier: 0 }, loot_bar: { type: 'processed', skill: 'smith', tier: 0 } };
+  const encounters = cfx.encounters.map(e => e.taskId !== A ? e : { ...e,
+    lootTable: [...(e.lootTable || []), { itemId: 'loot_ore', weight: 11, quantity: [2, 4] }],
+    rareDrops: [...(e.rareDrops || []), { itemId: 'loot_bar', oneInChance: 50, quantity: [1, 1] }] });
+  const mL = createModel({ nodes: [], paths: [], encounters, mobTypes: cfx.mobTypes, items, xpTable, raids });
+  const sL = initState(pC, mL);
+  const base = fightTrack(stC, pC, mC, ctxC, A), t = fightTrack(sL, pC, mL, ctxC, A);
+  const W = cfx.encounters.find(e => e.taskId === A).lootTable.reduce((s, x) => s + (x.weight || 0), 0);
+  const f = mL.combat.fight(toPlayer(sL, pC), A, { loadoutId: base.src.loadoutId, xpToggle: base.src.xpToggle, potions: {} });
+  const rolls = f.killsPerHour * (1 + 2 * (f.corrupt || 0));
+  near(t.src.makes['raw:mine:t0'], rolls * 11 / (W + 11) * 3);
+  near(t.src.makes['made:smith:t0'], rolls / 50);
+  assert.equal((base.src.makes || {})['raw:mine:t0'], undefined);
+});

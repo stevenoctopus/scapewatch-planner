@@ -655,7 +655,8 @@ export function purseOf(pp) {
   for (const id in b) if (b[id]) n++;
   return 1 + R.COIN_PURSE_GOLD_BONUS_PER * n;
 }
-// Fight materials (Task FA part 3): Jars of Sweat and gems, pools 'item:<itemId>' (itemPool). From a monster's loot
+// Fight materials (Task FA part 3): Jars of Sweat and gems, pools 'item:<itemId>' (itemPool), and the monster's other
+// loot that has a material pool (below). From a monster's loot
 // table (mobs.json: weight w of the table's total W, times the entry's quantity, its mean for a range): w / W per loot
 // roll; from its rare drops: quantity / oneInChance per loot roll (drops.js's reading). Rolls per hour = kills ×
 // rollsPerKill. A lucky slay task's 2× loot is not counted (JAR_LUCKY_NOTE): a lower bound.
@@ -673,6 +674,15 @@ function fightItemsOf(m, taskId, rollsPerHour) {
   for (const d of e.rareDrops || []) if (d.oneInChance > 0 && isFightMaterial(items, d.itemId)) per[d.itemId] = (per[d.itemId] || 0) + qty(d) / d.oneInChance;
   const makes = {};
   for (const id of Object.keys(per).sort()) makes[itemPool(id)] = rollsPerHour * per[id];
+  // Loot that is a raw of a gathering skill or a product of a processing skill (ore, essence, cloth, bars…) goes to
+  // its tier's material pool, as a stall's items do (stallPools: the item's own skill and tier in m.items), at the
+  // same reading of the loot table and the rares. The split can then process it, or sell it on the Barter panel when
+  // a sell row for it comes up (simulate.js panelPer: limited by the rows shown, the charges and the Barter credits).
+  const mats = {};
+  if (W > 0) for (const x of tbl) if (x.weight > 0 && x.itemId && x.itemId !== 'gold' && !isFightMaterial(items, x.itemId)) mats[x.itemId] = (mats[x.itemId] || 0) + x.weight * qty(x) / W;
+  for (const d of e.rareDrops || []) if (d.oneInChance > 0 && d.itemId && !isFightMaterial(items, d.itemId)) mats[d.itemId] = (mats[d.itemId] || 0) + qty(d) / d.oneInChance;
+  const pooled = stallPools(items, mats);
+  for (const pl of Object.keys(pooled).sort()) makes[pl] = (makes[pl] || 0) + rollsPerHour * pooled[pl];
   return Object.keys(makes).length ? { makes } : {};
 }
 /** The monsters (slay tasks) whose loot or rare drops hold fight material `id`, in m.encounters order. */

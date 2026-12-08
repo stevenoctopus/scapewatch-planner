@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.0
+// @version      0.50.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.0" : "dev";
+  var VERSION = true ? "0.50.1" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7252,6 +7252,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const d of e.rareDrops || []) if (d.oneInChance > 0 && isFightMaterial(items, d.itemId)) per[d.itemId] = (per[d.itemId] || 0) + qty(d) / d.oneInChance;
     const makes = {};
     for (const id of Object.keys(per).sort()) makes[itemPool(id)] = rollsPerHour * per[id];
+    const mats = {};
+    if (W3 > 0) {
+      for (const x of tbl) if (x.weight > 0 && x.itemId && x.itemId !== "gold" && !isFightMaterial(items, x.itemId)) mats[x.itemId] = (mats[x.itemId] || 0) + x.weight * qty(x) / W3;
+    }
+    for (const d of e.rareDrops || []) if (d.oneInChance > 0 && d.itemId && !isFightMaterial(items, d.itemId)) mats[d.itemId] = (mats[d.itemId] || 0) + qty(d) / d.oneInChance;
+    const pooled = stallPools(items, mats);
+    for (const pl of Object.keys(pooled).sort()) makes[pl] = (makes[pl] || 0) + rollsPerHour * pooled[pl];
     return Object.keys(makes).length ? { makes } : {};
   }
   function fightMaterialSources(m, id) {
@@ -18701,7 +18708,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.0" : "dev";
+  var VERSION = true ? "0.50.1" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -24223,6 +24230,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const d of e.rareDrops || []) if (d.oneInChance > 0 && isFightMaterial(items, d.itemId)) per[d.itemId] = (per[d.itemId] || 0) + qty(d) / d.oneInChance;
     const makes = {};
     for (const id of Object.keys(per).sort()) makes[itemPool(id)] = rollsPerHour * per[id];
+    const mats = {};
+    if (W2 > 0) {
+      for (const x of tbl) if (x.weight > 0 && x.itemId && x.itemId !== "gold" && !isFightMaterial(items, x.itemId)) mats[x.itemId] = (mats[x.itemId] || 0) + x.weight * qty(x) / W2;
+    }
+    for (const d of e.rareDrops || []) if (d.oneInChance > 0 && d.itemId && !isFightMaterial(items, d.itemId)) mats[d.itemId] = (mats[d.itemId] || 0) + qty(d) / d.oneInChance;
+    const pooled = stallPools(items, mats);
+    for (const pl of Object.keys(pooled).sort()) makes[pl] = (makes[pl] || 0) + rollsPerHour * pooled[pl];
     return Object.keys(makes).length ? { makes } : {};
   }
   function fightMaterialSources(m, id) {

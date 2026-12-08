@@ -34,7 +34,7 @@ test('real account: the model and the account come from the game data and the ex
   // the context is the export's custom state and knowledge
   assert.equal(ctx.ad, exported.customState.activitiesData);
   assert.deepEqual(ctx.levers, exported.customState.weights.skills);
-  assert.ok(ctx.measured && ctx.measured.goldPerAction, 'measured gold per action');
+  assert.ok(ctx.measured && !ctx.measured.goldPerAction, 'no recorded gold: gold comes from published figures');
   // the Fortress walking speed and bag worked out from the game's rules shows as the lobby did (one decimal)
   const lobby = exported.knowledge && exported.knowledge.fortress && exported.knowledge.fortress.lobby;
   if (lobby && lobby.you) {
