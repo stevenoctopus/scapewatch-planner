@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.9
+// @version      0.51.10
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.9" : "dev";
+  var VERSION = true ? "0.51.10" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -14482,7 +14482,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const cutPool = ctx.cutPool || sharedCutPool;
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
-    st.stock = materialStock(p, ctx, m.items);
+    st.stock = ctx.noStock ? {} : materialStock(p, ctx, m.items);
     const chestBonus = () => {
       if (opts.noDiscovery) return 0;
       const pp = toPlayer(st, p, true);
@@ -14533,8 +14533,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const fortressPriced = fortressModelled(m, ctx);
     fortressCalNotes(m, ctx).forEach(info);
     const questsPriced = (m.quests || []).length > 0;
-    const craft = logRequired && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
-    const crafts = craft ? craft.priced.filter((c) => !ownedEntry(st, c)).map((c) => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
+    const craftOnly = !logRequired && ctx.craftOnly && ctx.craftOnly.length ? new Set(ctx.craftOnly) : null;
+    const craft = (logRequired || craftOnly) && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
+    const crafts = craft ? craft.priced.filter((c) => !ownedEntry(st, c) && (!craftOnly || craftOnly.has(c.id))).map((c) => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
     const craftKeys = new Set(crafts.map((c) => c.key));
     if (craft) {
       const ps = pieceStock(craft, p0);
@@ -14578,7 +14579,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft, skillYields) : [];
     excluded.forEach(block);
-    const gate = logRequired ? [...pricedLogKeys(m, st, fortressPriced), ...craftKeys, ...yieldKeys].sort() : [];
+    const gate = logRequired ? [...pricedLogKeys(m, st, fortressPriced), ...craftKeys, ...yieldKeys].sort() : [...craftKeys].sort();
     let unreached = [];
     const donating = donatesGold(goals, ctx) && !!st.skills.alms;
     const rareMonster = /* @__PURE__ */ new Map();
@@ -17945,7 +17946,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var STAGE_LATER = Object.freeze(["luck", "alms"]);
   var STAGE_NOTES = Object.freeze({
     later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log's late-game cost is not priced yet)",
-    bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it"
+    bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it",
+    gear: "a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (measured on Steven's account, 8 Dec 2026: the first three stages take 747 hours with the gear against 783 without)"
   });
   var TIERS3 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
   var nextTier = (level) => {
@@ -17965,10 +17967,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return Object.keys(goals).length ? { goals, levels } : null;
   }
-  function stageEnd(p, stage, left = []) {
+  function stageEnd(p, stage, left = [], gear = stage.gear || []) {
     const skills = { ...p.skills };
     for (const s in stage.goals) if (!left.includes(s)) skills[s] = { ...skills[s], xp: stage.goals[s], level: stage.levels[s] };
-    return { ...p, skills };
+    if (!gear.length) return { ...p, skills };
+    const collections = { ...p.collections || {} }, bank = [...p.bank || []];
+    for (const g of gear) {
+      const src = g.key.slice(4, g.key.length - g.id.length - 1);
+      collections[src] = { ...collections[src] || {}, [g.id]: 1 };
+      if (!bank.some((b) => b && b.itemId === g.id && (b.qty || b.count) > 0)) bank.push({ itemId: g.id, qty: 1 });
+    }
+    return { ...p, skills, collections, bank };
   }
   function splitRolls(fs) {
     const rolls = {}, tracks = fs && fs.lp && fs.lp.tracks || {};
@@ -17977,6 +17986,29 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
     }
     return rolls;
+  }
+  var PLAIN_POOL = /^(raw|made):/;
+  function stageGear(m, q, ctx) {
+    if (!ctx || !ctx.recipeBook || !m || !m.items) return [];
+    const L = craftLog(m, ctx.recipeBook, ctx, logKeyOf), st = initState(q, m);
+    const lv = (s) => st.skills[s] && st.skills[s].level || 1;
+    const out = [];
+    for (const c of L.priced) {
+      if (!(m.items[c.id] && m.items[c.id].slot) || ownedEntry(st, c)) continue;
+      const w = openWay(c, lv, () => false);
+      if (w && Object.keys(w.pools).every((pl) => PLAIN_POOL.test(pl))) out.push({ id: c.id, key: c.keys[0] });
+    }
+    return out;
+  }
+  function stageCtx(m, q, ctx, stage, opts = null) {
+    const gear = opts && opts.gear || stageGear(m, q, ctx);
+    return { ...ctx, goals: stage.goals, log: false, ...gear.length ? { craftOnly: gear.map((g) => g.id) } : {}, ...opts && opts.later ? { noStock: true } : {} };
+  }
+  function gearMade(fs, gear) {
+    if (!fs || !gear || !gear.length) return [];
+    const at = new Set((fs.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
+    const prod = fs.lp && fs.lp.production || {};
+    return gear.filter((g) => at.has(g.key) || prod["craft:" + g.key] * fs.finish >= 1 - 1e-6);
   }
   var masterOf = (ctx) => ctx && ctx.taskQueue && ctx.taskQueue.master || "tier1";
   var withMaster = (ctx, k) => masterOf(ctx) === k ? ctx : { ...ctx, taskQueue: { ...ctx.taskQueue, master: k } };
@@ -17990,14 +18022,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function solveStage(m, q, ctx, opts = null) {
     const stage = stageOf(m, q);
     if (!stage) return null;
+    const gear = stageGear(m, q, ctx), later2 = !!(opts && opts.later);
     const at = (c) => {
-      const res = simulate(m, q, {}, { ...c, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
+      const res = simulate(m, q, {}, stageCtx(m, q, c, stage, { gear, later: later2 }), { expected: false, firstSplit: {} });
       const fs = res.firstSplit;
       if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
       const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear) };
     };
-    const all = mastersOf(ctx, q), list = opts && opts.pickMaster ? all : all.slice(0, 1);
+    const all = mastersOf(ctx, q), list = later2 ? all : all.slice(0, 1);
     if (!list.length) return at(ctx);
     let best = null;
     const tried = [];
@@ -18012,15 +18045,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { ...best, masters: tried };
   }
-  function stagePrices(m, p, ctx, stage, left = []) {
-    const r = solveStage(m, stageEnd(p, stage, left), ctx, { pickMaster: true });
+  function stagePrices(m, p, ctx, stage, left = [], gear = []) {
+    const r = solveStage(m, stageEnd(p, stage, left, gear), ctx, { later: true });
     return r && !r.error ? r : null;
   }
   async function stageChain(m, p, ctx, opts = {}) {
     const max = opts.max || 16, stages = [];
     let q = p, c = ctx, hours = 0, stopped = null, complete = false;
     for (let k = 0; k < max; k++) {
-      const r = solveStage(m, q, c, { pickMaster: k > 0 });
+      const r = solveStage(m, q, c, { later: k > 0 });
       if (!r) {
         complete = true;
         break;
@@ -18031,7 +18064,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       stages.push(r);
       hours += r.hours;
-      q = stageEnd(q, r, r.left);
+      q = stageEnd(q, r, r.left, r.gear);
       if (r.master) c = withMaster(c, r.master);
       if (opts.pause) await opts.pause();
     }
@@ -18085,7 +18118,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const stage = stageOf(m, p), b = bounds || {};
     const L = b.luck > 0 ? b.luck : 0, G = b.gold > 0 ? b.gold : 0;
     if (!stage || !(L || G)) return null;
-    const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit);
+    const sc = stageCtx(m, p, ctx, stage);
+    const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, sc, { expected: false, firstSplit: {} }).firstSplit);
     const A = split(0, 0);
     if (!A || !(A.finish > 0)) return null;
     const mA = madeOf(A), cost = (fs, md, l, g) => fs.finish * (1 - l * md.luck - g * md.gold);
@@ -18265,7 +18299,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function nowPrices(m, p, ctx = {}, opts = {}) {
     let walk = null;
     const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
-    const c = stage ? { ...ctx, goals: stage.goals, log: false } : ctx;
+    const gear = stage ? stageGear(m, p, ctx) : [];
+    const c = stage ? stageCtx(m, p, ctx, stage, { gear }) : ctx;
     const res = simulate(m, p, {}, c, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
@@ -18284,7 +18319,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (stage && !snap.error) {
       const left = Object.keys(stage.goals).filter((s) => snap.infeasible.includes(s));
       snap.stage = { levels: stage.levels, hours: snap.finish, left, next: null };
-      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left);
+      const made = gearMade(res.firstSplit, gear);
+      if (gear.length) {
+        const now2 = new Set((res.firstSplit && res.firstSplit.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
+        snap.stage.gear = { open: gear.map((g) => g.id), made: made.map((g) => g.id), now: gear.filter((g) => now2.has(g.key)).map((g) => g.id) };
+      }
+      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made);
       if (nx) {
         const priced = [];
         for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) {
@@ -19323,6 +19363,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (later2.gold) parts.push("an hour for every " + per(later2.gold.price) + " gold");
       h += '<div class="help">Checked: the stage was solved again with ' + (later2.luck && later2.gold ? "Luck XP and gold" : later2.luck ? "Luck XP" : "gold") + " worth anything up to the most " + (it === "them" ? "they" : "it") + " can be worth late in the game (" + parts.join(", ") + ": the best rates with every skill at 99 and what you have today). " + (later2.moved > 0 ? "The plan would differ in " + (later2.moved * 100 < 0.1 ? "under 0.1" : (later2.moved * 100).toFixed(1)) + "% of its hours, and leaving " + it + " out costs at most " + hrs(later2.cost) + " of this stage." : "The plan comes out the same at every such price, so leaving " + it + " out costs nothing today.") + " The log entries' late-game cost is not priced yet.</div>";
     }
+    const g = st.gear;
+    if (g && g.made && g.made.length) {
+      const list = (ids) => esc(ids.slice(0, 8).map(name).join(", ")) + (ids.length > 8 ? " and " + (ids.length - 8) + " more" : "");
+      h += '<div class="help">Gear: this stage also makes the ' + (g.made.length === 1 ? "piece" : g.made.length + " pieces") + " your crafting levels open (" + list(g.made) + "). Their materials are in the stage's hours, and the stage after fights in them." + (g.now && g.now.length ? " <b>You can craft " + list(g.now) + " right now</b> from the bank, and the plan already fights with " + (g.now.length === 1 ? "it" : "them") + "." : "") + "</div>";
+    }
     if (st.left && st.left.length) h += '<div class="help">Nothing trains ' + esc(st.left.map(name).join(", ")) + " today, so " + (st.left.length === 1 ? "it stays" : "they stay") + " out of this stage.</div>";
     return h;
   }
@@ -20150,7 +20195,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.9" : "dev";
+  var VERSION = true ? "0.51.10" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -29028,7 +29073,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const cutPool = ctx.cutPool || sharedCutPool;
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
-    st.stock = materialStock(p, ctx, m.items);
+    st.stock = ctx.noStock ? {} : materialStock(p, ctx, m.items);
     const chestBonus = () => {
       if (opts.noDiscovery) return 0;
       const pp = toPlayer(st, p, true);
@@ -29079,8 +29124,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const fortressPriced = fortressModelled(m, ctx);
     fortressCalNotes(m, ctx).forEach(info);
     const questsPriced = (m.quests || []).length > 0;
-    const craft = logRequired && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
-    const crafts = craft ? craft.priced.filter((c) => !ownedEntry(st, c)).map((c) => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
+    const craftOnly = !logRequired && ctx.craftOnly && ctx.craftOnly.length ? new Set(ctx.craftOnly) : null;
+    const craft = (logRequired || craftOnly) && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
+    const crafts = craft ? craft.priced.filter((c) => !ownedEntry(st, c) && (!craftOnly || craftOnly.has(c.id))).map((c) => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
     const craftKeys = new Set(crafts.map((c) => c.key));
     if (craft) {
       const ps = pieceStock(craft, p0);
@@ -29124,7 +29170,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft, skillYields) : [];
     excluded.forEach(block);
-    const gate = logRequired ? [...pricedLogKeys(m, st, fortressPriced), ...craftKeys, ...yieldKeys].sort() : [];
+    const gate = logRequired ? [...pricedLogKeys(m, st, fortressPriced), ...craftKeys, ...yieldKeys].sort() : [...craftKeys].sort();
     let unreached = [];
     const donating = donatesGold(goals, ctx) && !!st.skills.alms;
     const rareMonster = /* @__PURE__ */ new Map();
@@ -32479,7 +32525,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var STAGE_LATER = Object.freeze(["luck", "alms"]);
   var STAGE_NOTES = Object.freeze({
     later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log's late-game cost is not priced yet)",
-    bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it"
+    bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it",
+    gear: "a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (measured on Steven's account, 8 Dec 2026: the first three stages take 747 hours with the gear against 783 without)"
   });
   var TIERS2 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
   var nextTier = (level) => {
@@ -32499,10 +32546,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return Object.keys(goals).length ? { goals, levels } : null;
   }
-  function stageEnd(p, stage, left = []) {
+  function stageEnd(p, stage, left = [], gear = stage.gear || []) {
     const skills = { ...p.skills };
     for (const s in stage.goals) if (!left.includes(s)) skills[s] = { ...skills[s], xp: stage.goals[s], level: stage.levels[s] };
-    return { ...p, skills };
+    if (!gear.length) return { ...p, skills };
+    const collections = { ...p.collections || {} }, bank = [...p.bank || []];
+    for (const g of gear) {
+      const src = g.key.slice(4, g.key.length - g.id.length - 1);
+      collections[src] = { ...collections[src] || {}, [g.id]: 1 };
+      if (!bank.some((b) => b && b.itemId === g.id && (b.qty || b.count) > 0)) bank.push({ itemId: g.id, qty: 1 });
+    }
+    return { ...p, skills, collections, bank };
   }
   function splitRolls(fs) {
     const rolls = {}, tracks = fs && fs.lp && fs.lp.tracks || {};
@@ -32511,6 +32565,29 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
     }
     return rolls;
+  }
+  var PLAIN_POOL = /^(raw|made):/;
+  function stageGear(m, q, ctx) {
+    if (!ctx || !ctx.recipeBook || !m || !m.items) return [];
+    const L = craftLog(m, ctx.recipeBook, ctx, logKeyOf), st = initState(q, m);
+    const lv = (s) => st.skills[s] && st.skills[s].level || 1;
+    const out = [];
+    for (const c of L.priced) {
+      if (!(m.items[c.id] && m.items[c.id].slot) || ownedEntry(st, c)) continue;
+      const w = openWay(c, lv, () => false);
+      if (w && Object.keys(w.pools).every((pl) => PLAIN_POOL.test(pl))) out.push({ id: c.id, key: c.keys[0] });
+    }
+    return out;
+  }
+  function stageCtx(m, q, ctx, stage, opts = null) {
+    const gear = opts && opts.gear || stageGear(m, q, ctx);
+    return { ...ctx, goals: stage.goals, log: false, ...gear.length ? { craftOnly: gear.map((g) => g.id) } : {}, ...opts && opts.later ? { noStock: true } : {} };
+  }
+  function gearMade(fs, gear) {
+    if (!fs || !gear || !gear.length) return [];
+    const at = new Set((fs.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
+    const prod = fs.lp && fs.lp.production || {};
+    return gear.filter((g) => at.has(g.key) || prod["craft:" + g.key] * fs.finish >= 1 - 1e-6);
   }
   var masterOf = (ctx) => ctx && ctx.taskQueue && ctx.taskQueue.master || "tier1";
   var withMaster = (ctx, k) => masterOf(ctx) === k ? ctx : { ...ctx, taskQueue: { ...ctx.taskQueue, master: k } };
@@ -32524,14 +32601,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function solveStage(m, q, ctx, opts = null) {
     const stage = stageOf(m, q);
     if (!stage) return null;
+    const gear = stageGear(m, q, ctx), later2 = !!(opts && opts.later);
     const at = (c) => {
-      const res = simulate(m, q, {}, { ...c, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
+      const res = simulate(m, q, {}, stageCtx(m, q, c, stage, { gear, later: later2 }), { expected: false, firstSplit: {} });
       const fs = res.firstSplit;
       if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
       const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear) };
     };
-    const all = mastersOf(ctx, q), list = opts && opts.pickMaster ? all : all.slice(0, 1);
+    const all = mastersOf(ctx, q), list = later2 ? all : all.slice(0, 1);
     if (!list.length) return at(ctx);
     let best = null;
     const tried = [];
@@ -32546,15 +32624,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { ...best, masters: tried };
   }
-  function stagePrices(m, p, ctx, stage, left = []) {
-    const r = solveStage(m, stageEnd(p, stage, left), ctx, { pickMaster: true });
+  function stagePrices(m, p, ctx, stage, left = [], gear = []) {
+    const r = solveStage(m, stageEnd(p, stage, left, gear), ctx, { later: true });
     return r && !r.error ? r : null;
   }
   async function stageChain(m, p, ctx, opts = {}) {
     const max = opts.max || 16, stages = [];
     let q = p, c = ctx, hours = 0, stopped = null, complete = false;
     for (let k = 0; k < max; k++) {
-      const r = solveStage(m, q, c, { pickMaster: k > 0 });
+      const r = solveStage(m, q, c, { later: k > 0 });
       if (!r) {
         complete = true;
         break;
@@ -32565,7 +32643,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       stages.push(r);
       hours += r.hours;
-      q = stageEnd(q, r, r.left);
+      q = stageEnd(q, r, r.left, r.gear);
       if (r.master) c = withMaster(c, r.master);
       if (opts.pause) await opts.pause();
     }
@@ -32619,7 +32697,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const stage = stageOf(m, p), b = bounds || {};
     const L = b.luck > 0 ? b.luck : 0, G = b.gold > 0 ? b.gold : 0;
     if (!stage || !(L || G)) return null;
-    const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit);
+    const sc = stageCtx(m, p, ctx, stage);
+    const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, sc, { expected: false, firstSplit: {} }).firstSplit);
     const A = split(0, 0);
     if (!A || !(A.finish > 0)) return null;
     const mA = madeOf(A), cost = (fs, md, l, g) => fs.finish * (1 - l * md.luck - g * md.gold);
@@ -32799,7 +32878,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function nowPrices(m, p, ctx = {}, opts = {}) {
     let walk = null;
     const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
-    const c = stage ? { ...ctx, goals: stage.goals, log: false } : ctx;
+    const gear = stage ? stageGear(m, p, ctx) : [];
+    const c = stage ? stageCtx(m, p, ctx, stage, { gear }) : ctx;
     const res = simulate(m, p, {}, c, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
@@ -32818,7 +32898,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (stage && !snap.error) {
       const left = Object.keys(stage.goals).filter((s) => snap.infeasible.includes(s));
       snap.stage = { levels: stage.levels, hours: snap.finish, left, next: null };
-      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left);
+      const made = gearMade(res.firstSplit, gear);
+      if (gear.length) {
+        const now2 = new Set((res.firstSplit && res.firstSplit.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
+        snap.stage.gear = { open: gear.map((g) => g.id), made: made.map((g) => g.id), now: gear.filter((g) => now2.has(g.key)).map((g) => g.id) };
+      }
+      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made);
       if (nx) {
         const priced = [];
         for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) {

@@ -53,6 +53,18 @@
 // The Chaos master (levelMin 75: every tier's monsters, 2x loot, 2x corruption chance, 2x task weightings) is not
 // offered: its doubled loot and corruption are not modelled.
 //
+// Gear (stageGear, stageCtx, gearMade). A stage also makes the gear its start opens: every crafted gear piece
+// (craftLog.js: a log entry the goal needs anyway) the account lacks, whose crafting level is met at the stage's
+// start and whose materials are plain raws and products. The simulator's own crafting does it (ctx.craftOnly): a
+// piece the bank already holds the materials of is made at once and worn from the stage's start; each other one is a
+// requirement of the stage's programme, which makes its materials (so the stage's hours hold the gear's cost), and
+// it is worn from the next stage on (within its own stage a piece made mid-way is not worn: the conservative side).
+// Left to the log's end game: upgrades that use up another piece or gems, and pieces behind a trimmed cape.
+// A stage after today's starts without the bank's materials and potions (ctx.noStock): the stages before may have
+// used them, and leaving stock unused is always playable, so the stages' sum stays a plan the account can play.
+// Making a piece in the stage that opens it is a rule, not a solved choice: a piece could wait for a later stage's
+// faster rates. Both are plans the account can play; which is shorter is measured, not proven (STAGE_NOTES.gear).
+//
 // Not staged (STAGE_LATER): Luck (its XP is a by-product of every task, never trained for itself) and Alms (gold
 // donated; a sink, not a rate). A skill at tier 99 or above has no next tier: with every staged skill there, there is
 // no stage and the solve is the whole goal at today's rates, which are then the last rates.
@@ -61,6 +73,9 @@ import { R } from '../rules.js';
 import { simulate } from './simulate.js';
 import { withLater } from './allocate.js';
 import { GOLD_POOL } from './rates.js';
+import { craftLog, openWay } from './craftLog.js';
+import { logKeyOf, ownedEntry } from './drops.js';
+import { initState } from './state.js';
 
 /** The skills no stage trains (see the header). */
 export const STAGE_LATER = Object.freeze(['luck', 'alms']);
@@ -68,6 +83,7 @@ export const STAGE_LATER = Object.freeze(['luck', 'alms']);
 export const STAGE_NOTES = Object.freeze({
   later: 'today\'s solve plans every skill to its next tier at today\'s rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today\'s values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log\'s late-game cost is not priced yet)',
   bound: 'the stages\' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it',
+  gear: 'a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (measured on Steven\'s account, 8 Dec 2026: the first three stages take 747 hours with the gear against 783 without)',
 });
 
 const TIERS = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
@@ -92,11 +108,23 @@ export function stageOf(m, p) {
   return Object.keys(goals).length ? { goals, levels } : null;
 }
 
-/** Account p at the end of `stage`: each of its skills at its tier, but for those in `left` (no track trains them). */
-export function stageEnd(p, stage, left = []) {
+/**
+ * Account p at the end of `stage`: each of its skills at its tier, but for those in `left` (no track trains them),
+ * and holding the gear the stage made (`gear`: gearMade's; default the stage's own): one of each in the bank, and
+ * logged.
+ */
+export function stageEnd(p, stage, left = [], gear = stage.gear || []) {
   const skills = { ...p.skills };
   for (const s in stage.goals) if (!left.includes(s)) skills[s] = { ...skills[s], xp: stage.goals[s], level: stage.levels[s] };
-  return { ...p, skills };
+  if (!gear.length) return { ...p, skills };
+  const collections = { ...(p.collections || {}) }, bank = [...(p.bank || [])];
+  for (const g of gear) {
+    // key: 'log:<source>:<item>'
+    const src = g.key.slice(4, g.key.length - g.id.length - 1);
+    collections[src] = { ...(collections[src] || {}), [g.id]: 1 };
+    if (!bank.some(b => b && b.itemId === g.id && (b.qty || b.count) > 0)) bank.push({ itemId: g.id, qty: 1 });
+  }
+  return { ...p, skills, collections, bank };
 }
 
 /** Each monster's loot rolls per hour under a split's shares (its fight tracks' kills × rolls per kill). */
@@ -107,6 +135,47 @@ export function splitRolls(fs) {
     if (sh > 0 && src && src.kind === 'fight' && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
   }
   return rolls;
+}
+
+const PLAIN_POOL = /^(raw|made):/;
+
+/**
+ * The gear account q's stage makes (see the header): [{ id, key }] of the crafted gear pieces q lacks whose first
+ * way without a trimmed cape is open at q's levels and uses only raws and products. [] without a recipe book.
+ */
+export function stageGear(m, q, ctx) {
+  if (!ctx || !ctx.recipeBook || !m || !m.items) return [];
+  const L = craftLog(m, ctx.recipeBook, ctx, logKeyOf), st = initState(q, m);
+  const lv = s => (st.skills[s] && st.skills[s].level) || 1;
+  const out = [];
+  for (const c of L.priced) {
+    if (!(m.items[c.id] && m.items[c.id].slot) || ownedEntry(st, c)) continue;
+    const w = openWay(c, lv, () => false);
+    if (w && Object.keys(w.pools).every(pl => PLAIN_POOL.test(pl))) out.push({ id: c.id, key: c.keys[0] });
+  }
+  return out;
+}
+
+/**
+ * The context a stage of account q is solved in: the stage's goals, no log, its gear to make (stageGear), and for a
+ * stage after today's (opts.later) no bank stock. `gear` (stageGear's, worked out once) may be handed in.
+ */
+export function stageCtx(m, q, ctx, stage, opts = null) {
+  const gear = (opts && opts.gear) || stageGear(m, q, ctx);
+  return { ...ctx, goals: stage.goals, log: false, ...(gear.length ? { craftOnly: gear.map(g => g.id) } : {}), ...(opts && opts.later ? { noStock: true } : {}) };
+}
+
+/**
+ * The pieces of `gear` (stageGear's) a stage's first split has made by its end: the ones made at once before it
+ * (fs.before) and the ones its programme makes (its craft columns' production, at least one of each by the end;
+ * the programme may make more of a piece for the crafting XP). -> [{ id, key }].
+ */
+export function gearMade(fs, gear) {
+  if (!fs || !gear || !gear.length) return [];
+  const at = new Set(((fs.before || [])).filter(b => b && b.kind === 'own').map(b => b.key));
+  const prod = (fs.lp && fs.lp.production) || {};
+  // (production is per hour of the split, held for fs.finish hours)
+  return gear.filter(g => at.has(g.key) || prod['craft:' + g.key] * fs.finish >= 1 - 1e-6);
 }
 
 const masterOf = ctx => (ctx && ctx.taskQueue && ctx.taskQueue.master) || 'tier1';
@@ -129,21 +198,24 @@ export function mastersOf(ctx, q) {
  * -> null when q has no stage (every staged skill at its last tier);
  *    { error } when the stage has no split (nothing trains any of its skills, or the programme failed);
  *    { levels, goals, hours, left: [skills nothing trains], prices: { skill: hours per XP }, rolls: { monster: loot
- *      rolls per hour } } otherwise, and with a task queue: master (the slay master it is solved on) and masters
- *      ([{ id, hours, left (count) } | { id, error }], each one tried).
- * opts.pickMaster: solved on every slay master q can choose, the best taken (see the header); without it, on ctx's.
+ *      rolls per hour }, gear: [{ id, key }] (the gear pieces it has made by its end) } otherwise, and with a task
+ *      queue: master (the slay master it is solved on) and masters ([{ id, hours, left (count) } | { id, error }],
+ *      each one tried).
+ * opts.later (a stage after today's): solved on every slay master q can choose, the best taken, and without the
+ * bank's stock (see the header); without it, on ctx's master and with the bank as it is.
  */
 export function solveStage(m, q, ctx, opts = null) {
   const stage = stageOf(m, q);
   if (!stage) return null;
+  const gear = stageGear(m, q, ctx), later = !!(opts && opts.later);
   const at = c => {
-    const res = simulate(m, q, {}, { ...c, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
+    const res = simulate(m, q, {}, stageCtx(m, q, c, stage, { gear, later }), { expected: false, firstSplit: {} });
     const fs = res.firstSplit;
     if (!fs || !(fs.finish > 0)) return { error: (res.blocking && res.blocking.find(b => b.startsWith('error:'))) || 'no split' };
     const left = Object.keys(stage.goals).filter(s => (fs.infeasible || []).includes(s));
-    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs) };
+    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs), gear: gearMade(fs, gear) };
   };
-  const all = mastersOf(ctx, q), list = opts && opts.pickMaster ? all : all.slice(0, 1);
+  const all = mastersOf(ctx, q), list = later ? all : all.slice(0, 1);
   if (!list.length) return at(ctx);
   // each master open: the fewest skills left, then the least hours; the first (the one in use) on a tie
   let best = null;
@@ -161,8 +233,8 @@ export function solveStage(m, q, ctx, opts = null) {
  * The stage after `stage` (stage 2 when `stage` is today's): what a unit of each skill's XP is worth there.
  * -> { hours, prices, levels, left } or null (no further stage, or it has no split).
  */
-export function stagePrices(m, p, ctx, stage, left = []) {
-  const r = solveStage(m, stageEnd(p, stage, left), ctx, { pickMaster: true });
+export function stagePrices(m, p, ctx, stage, left = [], gear = []) {
+  const r = solveStage(m, stageEnd(p, stage, left, gear), ctx, { later: true });
   return r && !r.error ? r : null;
 }
 
@@ -177,11 +249,11 @@ export async function stageChain(m, p, ctx, opts = {}) {
   let q = p, c = ctx, hours = 0, stopped = null, complete = false;
   for (let k = 0; k < max; k++) {
     // today's stage on the account's slay master, each later one on the best it can choose (see the header)
-    const r = solveStage(m, q, c, { pickMaster: k > 0 });
+    const r = solveStage(m, q, c, { later: k > 0 });
     if (!r) { complete = true; break; }
     if (r.error) { stopped = r.error; break; }
     stages.push(r); hours += r.hours;
-    q = stageEnd(q, r, r.left);
+    q = stageEnd(q, r, r.left, r.gear);
     if (r.master) c = withMaster(c, r.master);
     if (opts.pause) await opts.pause();
   }
@@ -261,7 +333,8 @@ export function stageLater(m, p, ctx, bounds) {
   const stage = stageOf(m, p), b = bounds || {};
   const L = b.luck > 0 ? b.luck : 0, G = b.gold > 0 ? b.gold : 0;
   if (!stage || !(L || G)) return null;
-  const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit);
+  const sc = stageCtx(m, p, ctx, stage);
+  const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, sc, { expected: false, firstSplit: {} }).firstSplit);
   const A = split(0, 0);
   if (!A || !(A.finish > 0)) return null;
   const mA = madeOf(A), cost = (fs, md, l, g) => fs.finish * (1 - l * md.luck - g * md.gold);

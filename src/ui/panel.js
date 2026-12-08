@@ -64,6 +64,13 @@ export function stageHtml(st, later = null) {
       (later.moved > 0 ? 'The plan would differ in ' + (later.moved * 100 < 0.1 ? 'under 0.1' : (later.moved * 100).toFixed(1)) + '% of its hours, and leaving ' + it + ' out costs at most ' + hrs(later.cost) + ' of this stage.' : 'The plan comes out the same at every such price, so leaving ' + it + ' out costs nothing today.') +
       ' The log entries\' late-game cost is not priced yet.</div>';
   }
+  // the gear the stage makes (stages.js stageGear; optionValue nowPrices: st.gear { open, made, now })
+  const g = st.gear;
+  if (g && g.made && g.made.length) {
+    const list = ids => esc(ids.slice(0, 8).map(name).join(', ')) + (ids.length > 8 ? ' and ' + (ids.length - 8) + ' more' : '');
+    h += '<div class="help">Gear: this stage also makes the ' + (g.made.length === 1 ? 'piece' : g.made.length + ' pieces') + ' your crafting levels open (' + list(g.made) + '). Their materials are in the stage\'s hours, and the stage after fights in them.' +
+      (g.now && g.now.length ? ' <b>You can craft ' + list(g.now) + ' right now</b> from the bank, and the plan already fights with ' + (g.now.length === 1 ? 'it' : 'them') + '.' : '') + '</div>';
+  }
   if (st.left && st.left.length) h += '<div class="help">Nothing trains ' + esc(st.left.map(name).join(', ')) + ' today, so ' + (st.left.length === 1 ? 'it stays' : 'they stay') + ' out of this stage.</div>';
   return h;
 }

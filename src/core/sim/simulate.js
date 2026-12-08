@@ -422,7 +422,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let queueNoStock = 0; // > 0 while pricing farms: steady rates, so no credits held are spent
   const allocate = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
-  st.stock = materialStock(p, ctx, m.items);
+  // ctx.noStock (stages.js: a stage after today's): the bank's materials and potions are not counted, since the
+  // stages before may have used them (leaving them unused is always playable)
+  st.stock = ctx.noStock ? {} : materialStock(p, ctx, m.items);
   // chests are opened while the best Potion of Discovery the account holds or can brew is active (chestBonus): its
   // chestBonusRolls more loot rolls per chest, no charge spent (scrolls.chestRolls; CHEST_BONUS_NOTE)
   const chestBonus = () => {
@@ -475,8 +477,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const questsPriced = (m.quests || []).length > 0;
   // the crafted first-action entries (Task FA part 2, craftLog.js) are priced when the recipe book is known
   // (ctx.recipeBook: gameScript.recipeBookFrom's); crafts: the ones the account lacks, each { key, ways }
-  const craft = logRequired && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
-  const crafts = craft ? craft.priced.filter(c => !ownedEntry(st, c)).map(c => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
+  // ctx.craftOnly (stages.js stageGear: item ids): without the log, these crafted entries alone are required (a
+  // stage makes the gear its levels open); with the log they are all required anyway
+  const craftOnly = !logRequired && ctx.craftOnly && ctx.craftOnly.length ? new Set(ctx.craftOnly) : null;
+  const craft = (logRequired || craftOnly) && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
+  const crafts = craft ? craft.priced.filter(c => !ownedEntry(st, c) && (!craftOnly || craftOnly.has(c.id))).map(c => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
   const craftKeys = new Set(crafts.map(c => c.key));
   // gear pieces an upgrade draws on (craftLog.piecePool): the ones held now
   if (craft) { const ps = pieceStock(craft, p0); if (Object.keys(ps).length) { Object.assign(st.stock, ps); info(PIECE_HELD_NOTE); } }
@@ -510,7 +515,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft, skillYields) : [];
   excluded.forEach(block);
   // the priced log entries the account lacks: each must be owned before the run is done (ruling U)
-  const gate = logRequired ? [...pricedLogKeys(m, st, fortressPriced), ...craftKeys, ...yieldKeys].sort() : [];
+  const gate = logRequired ? [...pricedLogKeys(m, st, fortressPriced), ...craftKeys, ...yieldKeys].sort() : [...craftKeys].sort();
   let unreached = []; // the gated entries no known track dropped when everything else was done
   // gold is donated as it is earned (Alms XP = gold × (1 + Alms XP bonus)) when Alms is a goal, or when the log is
   // required (the Alms pets need Alms XP, and donated gold and Thank You claims are Alms's only XP); else it is kept

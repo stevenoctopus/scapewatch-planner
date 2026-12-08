@@ -108,10 +108,11 @@ test('real account: the staged solve plans to the next tiers and no longer price
   }
   // an early account reaches its next tiers in weeks of play, not the millions of hours of every goal at today's rates
   assert.ok(snap.finish > 1 && snap.finish < 5000, 'stage hours ' + snap.finish);
-  // nothing in the stage needs Luck XP, gold or a log entry
+  // nothing in the stage needs Luck XP or gold, and the only log entries it needs are the gear pieces it makes
   assert.ok(!(snap.prices.luck > 0));
   assert.ok(!(snap.prices.gold > 0));
-  assert.equal(Object.values(snap.prices.log || {}).filter(v => v > 0).length, 0);
+  const gearKeys = stageGear(m, p, ctx).map(g => g.key);
+  for (const k in snap.prices.log || {}) if (snap.prices.log[k] > 0) assert.ok(gearKeys.includes(k), k + ' is a gear piece of the stage');
   // the skills it trains have a price; a skill nothing trains is listed and has none
   const priced = Object.keys(snap.prices.xp).filter(s => snap.prices.xp[s] > 0);
   assert.ok(priced.length >= 10);
@@ -218,7 +219,7 @@ test('real account: with combat at 50 on the first master, the stage trains comb
   const fighting = ['slay', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'life', 'defend', 'dodge', 'spirit'].filter(s => p.skills[s]);
   const q = { ...p, skills: { ...p.skills, ...Object.fromEntries(fighting.map(s => [s, { ...p.skills[s], level: 50, xp: xpTable.xpForLevel[50] }])) } };
   const stage = stageOf(m, q);
-  const fs = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+  const fs = simulate(m, q, {}, stageCtx(m, q, ctx, stage), { expected: false, firstSplit: {} }).firstSplit;
   assert.ok(fs && fs.finish > 0);
   for (const s of fighting) assert.ok(!fs.infeasible.includes(s), s + ' is trained');
   const mobs = Object.values(fs.lp.tracks).filter(t => t.known && t.src && t.src.kind === 'fight').map(t => t.src.taskId);
@@ -236,10 +237,11 @@ test('real account: a later stage is solved on each slay master open and takes t
   const own = solveStage(m, q, ctx);
   assert.equal(own.master, 'tier1');
   assert.deepEqual(own.masters.map(x => x.id), ['tier1']);
-  const r = solveStage(m, q, ctx, { pickMaster: true });
+  const r = solveStage(m, q, ctx, { later: true });
   assert.deepEqual(r.masters.map(x => x.id), ['tier1', 'tier2']);
   const [t1, t2] = r.masters;
-  assert.ok(Math.abs(t1.hours - own.hours) <= 1e-9 * own.hours); // (the second solve starts from the first one's cuts)
+  // (as a later stage it starts without the bank's stock, so it is no shorter than the same stage with it)
+  assert.ok(own.hours <= t1.hours * (1 + 1e-9));
   // the fewest skills left wins, then the least hours
   const want = t2.left < t1.left || (t2.left === t1.left && t2.hours < t1.hours) ? 'tier2' : 'tier1';
   assert.equal(r.master, want);
@@ -248,4 +250,74 @@ test('real account: a later stage is solved on each slay master open and takes t
   // leaves every combat skill and the first master stays
   assert.equal(r.master, 'tier1');
   assert.ok(t2.left > t1.left);
+});
+
+// --- the gear a stage makes ------------------------------------------------------------------------------------------
+import { stageGear, stageCtx, gearMade, stagePrices } from '../src/core/sim/stages.js';
+
+test('stageEnd: the gear the stage made is in the bank and logged; nothing else of the account moves', () => {
+  const p = { skills: { cook: sk(13) }, bank: [{ itemId: 'tin_bar', qty: 5 }], collections: { skilling_create: { copper_axe: 1 } } };
+  const stage = { goals: { cook: X[20] }, levels: { cook: 20 }, gear: [{ id: 'tin_shield', key: 'log:skilling_create:tin_shield' }] };
+  const q = stageEnd(p, stage);
+  assert.deepEqual(q.bank, [{ itemId: 'tin_bar', qty: 5 }, { itemId: 'tin_shield', qty: 1 }]);
+  assert.deepEqual(q.collections, { skilling_create: { copper_axe: 1, tin_shield: 1 } });
+  assert.deepEqual(p.bank, [{ itemId: 'tin_bar', qty: 5 }]);
+  assert.deepEqual(p.collections, { skilling_create: { copper_axe: 1 } });
+  // handed in (today's stage: optionValue.nowPrices), and a piece already held is not added twice
+  const q2 = stageEnd({ ...p, bank: [{ itemId: 'tin_shield', qty: 1 }] }, { goals: stage.goals, levels: stage.levels }, [], stage.gear);
+  assert.deepEqual(q2.bank, [{ itemId: 'tin_shield', qty: 1 }]);
+  assert.equal(q2.collections.skilling_create.tin_shield, 1);
+  // none made: the account's own bank and log objects
+  const q3 = stageEnd(p, { goals: stage.goals, levels: stage.levels });
+  assert.equal(q3.bank, p.bank); assert.equal(q3.collections, p.collections);
+});
+
+test('gearMade: the pieces made at once and the ones the programme makes at least one of by its end', () => {
+  const gear = ['a', 'b', 'c', 'd'].map(id => ({ id, key: 'log:x:' + id }));
+  const fs = { finish: 50, before: [{ kind: 'own', key: 'log:x:a' }, { kind: 'gear' }], lp: { production: { 'craft:log:x:b': 0.02, 'craft:log:x:c': 0.5, 'craft:log:x:d': 0.0199 } } };
+  assert.deepEqual(gearMade(fs, gear).map(g => g.id), ['a', 'b', 'c']);
+  assert.deepEqual(gearMade(null, gear), []); assert.deepEqual(gearMade(fs, []), []);
+});
+
+test('stageHtml: the gear the stage makes, and what can be crafted right now', () => {
+  const st = { levels: { cook: 20 }, hours: 94.1, left: [], next: null, gear: { open: ['tin_shield', 'tin_gloves'], made: ['tin_shield', 'tin_gloves'], now: ['tin_shield'] } };
+  const h = stageHtml(st);
+  assert.match(h, /Gear: this stage also makes the 2 pieces your crafting levels open \(tin shield, tin gloves\)/);
+  assert.match(h, /You can craft tin shield right now<\/b> from the bank, and the plan already fights with it/);
+  assert.doesNotMatch(stageHtml({ ...st, gear: { open: ['tin_shield'], made: ['tin_shield'], now: [] } }), /right now/);
+  assert.doesNotMatch(stageHtml({ ...st, gear: { open: ['tin_shield'], made: [], now: [] } }), /Gear:/);
+});
+
+test('real account: today\'s stage makes the gear its levels open, and the stage after holds it', { skip: missing || false }, () => {
+  const { m, p, ctx } = realAccount();
+  const gear = stageGear(m, p, ctx);
+  assert.ok(gear.length > 0);
+  for (const g of gear) { assert.ok(m.items[g.id].slot, g.id + ' is equipment'); assert.equal(g.key.slice(-g.id.length), g.id); }
+  const stage = stageOf(m, p);
+  const sc = stageCtx(m, p, ctx, stage);
+  assert.deepEqual(sc.craftOnly, gear.map(g => g.id)); assert.equal(sc.log, false); assert.equal(sc.noStock, undefined);
+  assert.equal(stageCtx(m, p, ctx, stage, { later: true }).noStock, true);
+  // only those pieces are crafts of the programme, and each has a column or was made at once
+  const fs = simulate(m, p, {}, sc, { expected: false, firstSplit: {} }).firstSplit;
+  const cols = Object.keys(fs.lp.aux.cols || {}).filter(k => k.startsWith('craft:')).map(k => k.slice(6));
+  const atOnce = fs.before.filter(b => b.kind === 'own').map(b => b.key);
+  for (const k of [...cols, ...atOnce]) assert.ok(gear.some(g => g.key === k), k + ' is one of the stage\'s pieces');
+  const made = gearMade(fs, gear);
+  assert.deepEqual(made.map(g => g.key).sort(), [...new Set([...cols, ...atOnce])].sort());
+  // the snapshot the Plan tab reads says the same, and the stage after starts with the pieces and without the bank's stock
+  const snap = nowPrices(m, p, ctx, { staged: true });
+  assert.ok(Math.abs(snap.finish - fs.finish) <= 1e-9 * fs.finish);
+  assert.deepEqual(snap.stage.gear.open, gear.map(g => g.id));
+  assert.deepEqual(snap.stage.gear.made, made.map(g => g.id));
+  assert.deepEqual(snap.stage.gear.now, gear.filter(g => atOnce.includes(g.key)).map(g => g.id));
+  const q = stageEnd(p, { ...stage, gear: made }, snap.stage.left);
+  const after = stageGear(m, q, ctx);
+  for (const g of made) assert.ok(!after.some(x => x.id === g.id), g.id + ' is not made twice');
+  const nx = stagePrices(m, p, ctx, stage, snap.stage.left, made);
+  assert.ok(Math.abs(nx.hours - snap.stage.next.hours) <= 1e-9 * nx.hours);
+  const later = simulate(m, q, {}, stageCtx(m, q, ctx, stageOf(m, q), { later: true }), { expected: false, firstSplit: {} }).firstSplit;
+  for (const pl in later.stock) if (/^(raw|made|potion):/.test(pl)) assert.ok(!(later.stock[pl] > 0), pl + ': the bank\'s stock is not counted after today\'s stage');
+  // measured 8 Dec 2026 (STAGE_NOTES.gear): with the gear today's stage is the shorter plan
+  const plain = simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+  assert.ok(fs.finish < plain.finish, fs.finish + ' < ' + plain.finish);
 });

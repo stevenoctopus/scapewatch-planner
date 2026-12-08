@@ -98,7 +98,7 @@ import { toPlayer } from './state.js';
 import { dropChance } from './boosts.js';
 import { activityNodes, bagKind, taskWalkPx, walkVigorXp } from './walking.js';
 import { QUEUE } from './taskQueue.js';
-import { stageOf, stagePrices, splitRolls, chainFinish } from './stages.js';
+import { stageOf, stagePrices, splitRolls, chainFinish, stageGear, stageCtx, gearMade } from './stages.js';
 
 /** The task queue's structural rows (taskQueue.queueAux): not part of an offered option's worth (see the header). */
 // (with lever planning, taskQueue.allocateLevered: 'q:t:<type>' and each setting's 'q:k<n>:rows' and 'q:k<n>:cut<c>')
@@ -271,7 +271,9 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
   // opts.staged (stages.js): the programme is today's stage (every skill to its next tier, nothing later) when the
   // account has one and the goals are the default ones
   const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
-  const c = stage ? { ...ctx, goals: stage.goals, log: false } : ctx;
+  // (stages.js stageCtx: the stage's goals, no log, and the gear the stage makes)
+  const gear = stage ? stageGear(m, p, ctx) : [];
+  const c = stage ? stageCtx(m, p, ctx, stage, { gear }) : ctx;
   const res = simulate(m, p, {}, c, {
     expected: false, ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}), ...(opts.planLevers ? { planLevers: true } : {}),
     firstSplit: {
@@ -291,7 +293,14 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
     const left = Object.keys(stage.goals).filter(s => snap.infeasible.includes(s));
     snap.stage = { levels: stage.levels, hours: snap.finish, left, next: null };
     // XP beyond the stage's needs is XP the next stage does not have to make: its price there (stages.js)
-    const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left);
+    // the gear the stage makes (stages.js): worn in the stage after
+    const made = gearMade(res.firstSplit, gear);
+    // { open: the pieces the stage's levels open, made: the ones it has by its end, now: the ones the bank can make at once }
+    if (gear.length) {
+      const now = new Set(((res.firstSplit && res.firstSplit.before) || []).filter(b => b && b.kind === 'own').map(b => b.key));
+      snap.stage.gear = { open: gear.map(g => g.id), made: made.map(g => g.id), now: gear.filter(g => now.has(g.key)).map(g => g.id) };
+    }
+    const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made);
     if (nx) {
       const priced = [];
       for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) { snap.prices.xp[s] = nx.prices[s]; priced.push(s); }
