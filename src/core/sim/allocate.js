@@ -39,7 +39,9 @@
 // skill ids in the canonical tie-break), so nothing here changes for them. The pools carry the material flow (Task 7i: raws made by gathering and used by processing, stock the bank's;
 // simulate.js materialAux) next to them, and simulate's last-resort chest relaxation.
 // G, U ≥ 0. A column is used only when every pool it draws on has stock or a live supplying track (otherwise it is 0 and
-// is dropped); a column in aux.rows only is always used. A requirement is supplied when a track or a usable column gives
+// is dropped); a column in aux.rows only is always used. A general row with a live track's coefficient is kept even when
+// no column is usable (food.js: a fight with nothing to eat is held at 0 by its row; an unbounded dual that prices a
+// 'food:' row names the requirement as `infeasible` with `foodShort`). A requirement is supplied when a track or a usable column gives
 // it some (a row that pins a column to 0 can then leave the LP infeasible: `error`). `production` in the result is c_j
 // per hour of the split (c_j / T): chests of tier t per hour.
 //
@@ -925,13 +927,16 @@ function unbounded(S, reqs, m, N, W, e, pivTol) {
   if (e < m) ray[e] = 1;
   for (let i = 0; i < N; i++) { const b = S.basic[i]; if (b < m) { const v = -S.T[i * W + e]; if (v > pivTol) ray[b] = v; } }
   const names = [], short = [];
+  let food = false;
   for (let k = 0; k < m; k++) {
     if (!(ray[k] > 0)) continue;
     const r = reqs[k];
-    if (r.kind === 'pool') { if (r.need < 0 && r.key.startsWith('p:')) short.push(r.name); } else if (r.need > 0) names.push(r.name);
+    if (r.kind === 'pool') { if (r.need < 0 && r.key.startsWith('p:')) short.push(r.name); else if (r.name.startsWith('r:food:')) food = true; } else if (r.need > 0) names.push(r.name);
   }
-  if (!short.length || !names.length) return fail('unbounded dual (the requirements cannot all be met)');
-  return { shares: {}, finish: null, infeasible: names, stockShort: short };
+  // (the food rows, food.js: a requirement only fights give, with nothing to eat and no refill, is one that cannot be
+  // met, like a pool too small; `foodShort` says so)
+  if ((!short.length && !food) || !names.length) return fail('unbounded dual (the requirements cannot all be met)');
+  return { shares: {}, finish: null, infeasible: names, stockShort: short, ...(food ? { foodShort: true } : {}) };
 }
 
 // Ids of the aux rows in a basis (never a track id: track ids have no NUL).
@@ -950,7 +955,7 @@ const NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Arra
 const sgn = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const stockOf = (aux, p) => rate(aux.stock && aux.stock[p]);
 function auxColumns(aux, ids, col, logCol, c) {
-  if (!aux || (!aux.cols && !aux.pools)) return NO_AUX;
+  if (!aux || (!aux.cols && !aux.pools && !aux.rows)) return NO_AUX;
   const auxCols = aux.cols || {}, pools = aux.pools || {}, rows = aux.rows || {}, n = ids.length;
   const index = new Map();
   for (let i = 0; i < n; i++) index.set(ids[i], i);
@@ -965,7 +970,10 @@ function auxColumns(aux, ids, col, logCol, c) {
     for (const p in u) if (rate(u[p]) > 0) used.add(p);
   }
   for (const p in pools) for (const id in pools[p]) if (index.has(id) && sgn(pools[p][id]) < 0) { used.add(p); break; }
-  if (!used.size && !cols.length) return NO_AUX;
+  // (a general row binds its tracks even when no column is usable: the food rows hold a fight with nothing to eat at 0)
+  let trackRows = false;
+  for (const k in rows) { for (const id in rows[k].tracks || {}) if (index.has(id) && sgn(rows[k].tracks[id])) { trackRows = true; break; } if (trackRows) break; }
+  if (!used.size && !cols.length && !trackRows) return NO_AUX;
   // the rows: pools (Σ h (made − used) − Σ c use ≥ −stock), then aux.rows (Σ h coef + Σ c coef ≥ 0, or = 0: two rows,
   // ± itself)
   const spec = [];
@@ -976,7 +984,7 @@ function auxColumns(aux, ids, col, logCol, c) {
     spec.push({ key: p, tr, cl, pool: true, stock: stockOf(aux, p) });
   }
   const colSet = new Set(cols);
-  if (cols.length) for (const k of Object.keys(rows).sort()) {
+  if (cols.length || trackRows) for (const k of Object.keys(rows).sort()) {
     const r = rows[k], tr = {}, cl = {};
     for (const id in r.tracks || {}) { const v = sgn(r.tracks[id]); if (v && index.has(id)) tr[id] = v; }
     for (const j in r.cols || {}) { const v = sgn(r.cols[j]); if (v && colSet.has(j)) cl[j] = v; }

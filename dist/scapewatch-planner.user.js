@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.13
+// @version      0.51.14
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.13" : "dev";
+  var VERSION = true ? "0.51.14" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -13125,22 +13125,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     const names = [], short = [];
+    let food = false;
     for (let k = 0; k < m; k++) {
       if (!(ray[k] > 0)) continue;
       const r = reqs[k];
       if (r.kind === "pool") {
         if (r.need < 0 && r.key.startsWith("p:")) short.push(r.name);
+        else if (r.name.startsWith("r:food:")) food = true;
       } else if (r.need > 0) names.push(r.name);
     }
-    if (!short.length || !names.length) return fail("unbounded dual (the requirements cannot all be met)");
-    return { shares: {}, finish: null, infeasible: names, stockShort: short };
+    if (!short.length && !food || !names.length) return fail("unbounded dual (the requirements cannot all be met)");
+    return { shares: {}, finish: null, infeasible: names, stockShort: short, ...food ? { foodShort: true } : {} };
   }
   var AUX = "\\0aux:";
   var NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Array(0), S: new Float64Array(0), bestS: [], stock: [], rowId: [], rowSign: [] };
   var sgn = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
   var stockOf = (aux, p) => rate(aux.stock && aux.stock[p]);
   function auxColumns(aux, ids, col, logCol, c) {
-    if (!aux || !aux.cols && !aux.pools) return NO_AUX;
+    if (!aux || !aux.cols && !aux.pools && !aux.rows) return NO_AUX;
     const auxCols = aux.cols || {}, pools = aux.pools || {}, rows = aux.rows || {}, n = ids.length;
     const index = /* @__PURE__ */ new Map();
     for (let i = 0; i < n; i++) index.set(ids[i], i);
@@ -13167,7 +13169,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       used.add(p);
       break;
     }
-    if (!used.size && !cols.length) return NO_AUX;
+    let trackRows = false;
+    for (const k in rows) {
+      for (const id in rows[k].tracks || {}) if (index.has(id) && sgn(rows[k].tracks[id])) {
+        trackRows = true;
+        break;
+      }
+      if (trackRows) break;
+    }
+    if (!used.size && !cols.length && !trackRows) return NO_AUX;
     const spec = [];
     for (const p of [...used].sort()) {
       const tr = {}, cl = {};
@@ -13182,7 +13192,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       spec.push({ key: p, tr, cl, pool: true, stock: stockOf(aux, p) });
     }
     const colSet = new Set(cols);
-    if (cols.length) for (const k of Object.keys(rows).sort()) {
+    if (cols.length || trackRows) for (const k of Object.keys(rows).sort()) {
       const r = rows[k], tr = {}, cl = {};
       for (const id in r.tracks || {}) {
         const v = sgn(r.tracks[id]);
@@ -20151,7 +20161,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.13" : "dev";
+  var VERSION = true ? "0.51.14" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -27696,22 +27706,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     const names = [], short = [];
+    let food = false;
     for (let k = 0; k < m; k++) {
       if (!(ray[k] > 0)) continue;
       const r = reqs[k];
       if (r.kind === "pool") {
         if (r.need < 0 && r.key.startsWith("p:")) short.push(r.name);
+        else if (r.name.startsWith("r:food:")) food = true;
       } else if (r.need > 0) names.push(r.name);
     }
-    if (!short.length || !names.length) return fail("unbounded dual (the requirements cannot all be met)");
-    return { shares: {}, finish: null, infeasible: names, stockShort: short };
+    if (!short.length && !food || !names.length) return fail("unbounded dual (the requirements cannot all be met)");
+    return { shares: {}, finish: null, infeasible: names, stockShort: short, ...food ? { foodShort: true } : {} };
   }
   var AUX = "\\\\0aux:";
   var NO_AUX = { cols: [], pools: [], G: new Float64Array(0), U: new Float64Array(0), S: new Float64Array(0), bestS: [], stock: [], rowId: [], rowSign: [] };
   var sgn = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
   var stockOf = (aux, p) => rate(aux.stock && aux.stock[p]);
   function auxColumns(aux, ids, col, logCol, c) {
-    if (!aux || !aux.cols && !aux.pools) return NO_AUX;
+    if (!aux || !aux.cols && !aux.pools && !aux.rows) return NO_AUX;
     const auxCols = aux.cols || {}, pools = aux.pools || {}, rows = aux.rows || {}, n = ids.length;
     const index = /* @__PURE__ */ new Map();
     for (let i = 0; i < n; i++) index.set(ids[i], i);
@@ -27738,7 +27750,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       used.add(p);
       break;
     }
-    if (!used.size && !cols.length) return NO_AUX;
+    let trackRows = false;
+    for (const k in rows) {
+      for (const id in rows[k].tracks || {}) if (index.has(id) && sgn(rows[k].tracks[id])) {
+        trackRows = true;
+        break;
+      }
+      if (trackRows) break;
+    }
+    if (!used.size && !cols.length && !trackRows) return NO_AUX;
     const spec = [];
     for (const p of [...used].sort()) {
       const tr = {}, cl = {};
@@ -27753,7 +27773,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       spec.push({ key: p, tr, cl, pool: true, stock: stockOf(aux, p) });
     }
     const colSet = new Set(cols);
-    if (cols.length) for (const k of Object.keys(rows).sort()) {
+    if (cols.length || trackRows) for (const k of Object.keys(rows).sort()) {
       const r = rows[k], tr = {}, cl = {};
       for (const id in r.tracks || {}) {
         const v = sgn(r.tracks[id]);
