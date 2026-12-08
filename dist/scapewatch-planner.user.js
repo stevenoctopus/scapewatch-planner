@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.11
+// @version      0.50.12
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.11" : "dev";
+  var VERSION = true ? "0.50.12" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -10050,6 +10050,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/app/solvePoints.js
+  var SOLVE_POINTS_AUTO = false;
   function mainSetting(lv) {
     if (!lv || !lv.settings || !lv.settings.length) return null;
     return lv.settings.slice().sort((a, b) => b.share - a.share)[0];
@@ -10083,7 +10084,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     act.sort((x, y) => innerCost(y.from) - innerCost(y.to) - (innerCost(x.from) - innerCost(x.to)));
     return { moves: [...skill, ...act], skipped, stale: false, share: main.share };
   }
-  function createSolvePoints({ conn, cfg, sim, status, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  function createSolvePoints({ conn, cfg, sim, status, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), autoReady = SOLVE_POINTS_AUTO }) {
     const S = conn.state;
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
     let busy = false;
@@ -10131,9 +10132,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const active = () => {
       const s = sim();
-      return cfg.solvePoints !== false && !!(s && s.nowOn && s.nowOn());
+      return autoReady && cfg.solvePoints !== false && !!(s && s.nowOn && s.nowOn());
     };
-    return { plan, apply, active, isBusy: () => busy };
+    return { plan, apply, active, isBusy: () => busy, paused: !autoReady };
   }
 
   // src/app/supplies.js
@@ -18780,7 +18781,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function leverPlanHtml(lv, { stale = false, busy = false, auto = false, autoOn = false } = {}) {
+  function leverPlanHtml(lv, { stale = false, busy = false, auto = false, autoOn = false, paused = false } = {}) {
     if (!lv || !lv.settings || !lv.settings.length) return "";
     const main = lv.settings.slice().sort((a, b) => b.share - a.share)[0], cur = lv.current || { skills: {}, acts: {} }, to = main.setting;
     const name = (id) => String(id).replace(/_/g, " ");
@@ -18797,7 +18798,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     let h = \`<div class="sec">Weight points by today's solve <span class="help">(new)</span></div>\`;
-    const sw = '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? "checked" : "") + ">Keep these applied in automatic mode" + (auto && autoOn ? " (on now)" : "") + \`</label><div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table's Apply.</div>\`;
+    const sw = paused ? \`<div class="help"><b>Automatic mode does not set these for now.</b> The solve prices everything at today's rates, and on an early account that makes Luck XP look far more valuable than it is, so these points lean toward Luck XP today. This is being fixed. The button still applies them if you want them.</div>\` : '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? "checked" : "") + ">Keep these applied in automatic mode" + (auto && autoOn ? " (on now)" : "") + \`</label><div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table's Apply.</div>\`;
     if (!rows.length) return h + \`<div class="help">Your weight points already match what the solve of today's state would set.</div>\` + sw;
     h += '<table class="lv"><tr><th>Point</th><th>Kind</th><th class="r">Now</th><th class="r">Solve</th></tr>' + rows.map((r) => \`<tr><td>\${esc(r[0])}</td><td>\${esc(r[1])}</td><td class="r">\${r[2]}</td><td class="r chg">\${r[3]}</td></tr>\`).join("") + "</table>";
     h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Levers you locked in the Points table stay as they are.' + (lv.settings.length > 1 ? " The solve mixes " + lv.settings.length + " settings; this is the one it plays on " + Math.round(main.share * 100) + "% of the rows." : "") + (lv.settings.length === 1 && lv.finishNow > 0 && lv.finishSolve > 0 && lv.finishSolve < lv.finishNow ? " In the solve these points finish " + (100 * (1 - lv.finishSolve / lv.finishNow)).toFixed(2) + "% sooner than your points now." : "") + "</div>";
@@ -18973,7 +18974,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
       h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
       const lvNow = np && np.snap && np.snap.levers;
-      h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun });
+      h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });
       if (!sg) h += '<div class="help">' + (S.customState ? "Working out the plan\\u2026" : "Waiting for your point settings from the game (arrives a few seconds after login).") + "</div>";
       else {
         const rows = Object.keys(sg.current).map((k) => {
@@ -19623,7 +19624,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.11" : "dev";
+  var VERSION = true ? "0.50.12" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

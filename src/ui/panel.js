@@ -11,7 +11,7 @@ const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;'
  * The Task Weights points the solve of today's state plays (core/sim/levers.js through the live prices' snapshot:
  * { current, settings: [{ setting, share }], budget }): the changes from the account's own points. Read-only.
  */
-export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, autoOn = false } = {}) {
+export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, autoOn = false, paused = false } = {}) {
   if (!lv || !lv.settings || !lv.settings.length) return '';
   const main = lv.settings.slice().sort((a, b) => b.share - a.share)[0], cur = lv.current || { skills: {}, acts: {} }, to = main.setting;
   const name = id => String(id).replace(/_/g, ' ');
@@ -29,7 +29,9 @@ export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, a
   }
   let h = '<div class="sec">Weight points by today\'s solve <span class="help">(new)</span></div>';
   // the switch for automatic mode (app/autoMode.js): shown with or without changes
-  const sw = '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? 'checked' : '') + '>Keep these applied in automatic mode' + (auto && autoOn ? ' (on now)' : '') + '</label>' +
+  const sw = paused
+    ? '<div class="help"><b>Automatic mode does not set these for now.</b> The solve prices everything at today\'s rates, and on an early account that makes Luck XP look far more valuable than it is, so these points lean toward Luck XP today. This is being fixed. The button still applies them if you want them.</div>'
+    : '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? 'checked' : '') + '>Keep these applied in automatic mode' + (auto && autoOn ? ' (on now)' : '') + '</label>' +
     '<div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table\'s Apply.</div>';
   if (!rows.length) return h + '<div class="help">Your weight points already match what the solve of today\'s state would set.</div>' + sw;
   h += '<table class="lv"><tr><th>Point</th><th>Kind</th><th class="r">Now</th><th class="r">Solve</th></tr>' +
@@ -217,7 +219,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
     h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
     const lvNow = np && np.snap && np.snap.levers;
-    h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun });
+    h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });
     if (!sg) h += '<div class="help">' + (S.customState ? 'Working out the plan…' : 'Waiting for your point settings from the game (arrives a few seconds after login).') + '</div>';
     else {
       const rows = Object.keys(sg.current).map(k => {

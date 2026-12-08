@@ -48,7 +48,7 @@ test('stale: the account\'s points moved since the solve, so nothing is sent', (
   assert.deepEqual(solvePointMoves(null, w2), { moves: [], skipped: 0, stale: false, share: 0 });
 });
 
-function rig({ solvePoints = true, nowOn = true } = {}) {
+function rig({ solvePoints = true, nowOn = true, autoReady = true } = {}) {
   const w = weights(), sent = [], said = [];
   const conn = {
     state: { customState: { weights: w }, initialized: true },
@@ -63,7 +63,7 @@ function rig({ solvePoints = true, nowOn = true } = {}) {
   let asked = 0, lv = lvOf(w);
   const sim = { getNowPrices: () => ({ snap: { levers: lv } }), requestNow: () => { asked++; }, nowOn: () => nowOn };
   const cfg = { paceMin: 0, paceMax: 0, solvePoints, save() {} };
-  const sp = createSolvePoints({ conn, cfg, sim: () => sim, status: (msg, err) => said.push([msg, !!err]), sleep: async () => {} });
+  const sp = createSolvePoints({ conn, cfg, sim: () => sim, status: (msg, err) => said.push([msg, !!err]), sleep: async () => {}, ...(autoReady == null ? {} : { autoReady }) });
   return { w, sent, said, conn, cfg, sp, sim, asked: () => asked, setLv: x => { lv = x; } };
 }
 
@@ -99,6 +99,14 @@ test('active only with the setting on and the solve running', () => {
   assert.equal(rig().sp.active(), true);
   assert.equal(rig({ solvePoints: false }).sp.active(), false);
   assert.equal(rig({ nowOn: false }).sp.active(), false);
+});
+
+test('automatic use is paused by default: the button still applies, automatic mode does not', async () => {
+  const r = rig({ autoReady: null });
+  assert.equal(r.sp.paused, true);
+  assert.equal(r.sp.active(), false);
+  assert.ok(await r.sp.apply() > 0);
+  assert.equal(rig().sp.paused, false);
 });
 
 function autoRig(r) {

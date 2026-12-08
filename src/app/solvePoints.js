@@ -14,6 +14,12 @@
 //  - Locked levers never appear: the solve holds them (simApp.js lockSpec).
 
 import { settingOf, settingKey } from '../core/sim/levers.js';
+
+// Automatic mode's use of the solve's weight points is paused (8 Dec 2026): the solve of today's state prices every
+// requirement at today's rates. On an early account that puts nearly all of the price on Luck XP (400M needed at
+// today's lucky chance, which the finished account makes about a thousand times faster), and the points follow it.
+// The Plan tab's button still applies them when pressed. Set to true once the solve prices later work at later rates.
+export const SOLVE_POINTS_AUTO = false;
 import { leverCost, innerCost } from '../core/points.js';
 
 /** The setting of the solve to apply: the one with the largest share of the rows; null with none. */
@@ -51,7 +57,7 @@ export function solvePointMoves(lv, weights) {
   return { moves: [...skill, ...act], skipped, stale: false, share: main.share };
 }
 
-export function createSolvePoints({ conn, cfg, sim, status, sleep = ms => new Promise(r => setTimeout(r, ms)) }) {
+export function createSolvePoints({ conn, cfg, sim, status, sleep = ms => new Promise(r => setTimeout(r, ms)), autoReady = SOLVE_POINTS_AUTO }) {
   const S = conn.state;
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
   let busy = false;
@@ -91,7 +97,7 @@ export function createSolvePoints({ conn, cfg, sim, status, sleep = ms => new Pr
    * While it does, automatic mode leaves the Points table's plan alone: two planners on the same pools would undo
    * each other.
    */
-  const active = () => { const s = sim(); return cfg.solvePoints !== false && !!(s && s.nowOn && s.nowOn()); };
+  const active = () => { const s = sim(); return autoReady && cfg.solvePoints !== false && !!(s && s.nowOn && s.nowOn()); };
 
-  return { plan, apply, active, isBusy: () => busy };
+  return { plan, apply, active, isBusy: () => busy, paused: !autoReady };
 }
