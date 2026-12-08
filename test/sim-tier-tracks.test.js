@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, gameTaskSize } from '../src/core/sim/rates.js';
+import { trackRates, gameTaskSize, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE } from '../src/core/sim/rates.js';
 import { dropRates } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { luckChanceFor } from '../src/core/rules.js';
@@ -71,14 +71,14 @@ test('per-tier tracks: one per unlocked activity tier, each with that tier\'s ta
           near(t.src.successActionsPerHour, e.successActionsPerHour, tag);
           near(t.src.stepsPerHour, e.successActionsPerHour * scrollStepChance(L), tag + ' steps');
         }
-        // gold: measured gold per action of that tier ÷ success chance × successes; unmeasured tiers pay none (noted)
-        if (s === 'plunder') near(t.gold, a.tier === 3 ? 40 / e.succ * e.successPerHour : 0, tag + ' gold');
+        // gold: Plunder's published gold per successful action of that tier × successes (a recording is never read)
+        if (s === 'plunder') near(t.gold, plunderGoldPerSuccess(a.tier) * e.successPerHour, tag + ' gold');
         else assert.equal(t.gold, 0);
       }
     }
     assert.ok(!('skill:fish' in tr), 'no best-activity track any more');
-    // the unmeasured Plunder tiers are named
-    assert.deepEqual(c.unknownGold.filter(x => x.startsWith('plunder')), ['plunder:0', 'plunder:1', 'plunder:2', 'plunder:4'].map(k => k + ': record gold per action'));
+    // what the gold takes as given is noted
+    for (const n of [PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE]) assert.ok(c.unknownGold.includes(n), n);
   }
 });
 

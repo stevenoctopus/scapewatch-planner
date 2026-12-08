@@ -30,7 +30,7 @@
 // search, so they can lag by one candidate's simulation (seconds) on top of their own.
 //
 // The context (simContext): the activity data, the current skill levers and the shared-pool credits they and the
-// unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measured gold per action per
+// unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measurements per
 // gold-skill tier (knowledge's action yields), the Fortress run model once the lobby has been seen (raidRates.
 // fortressCal; never ctx.measured.fortify, a test-only override), the measured Treasure Scroll step completions
 // (knowledge.scrollSteps, ctx.measured.scrollSteps: a check only since Task 7h2, the simulator costs scroll steps from
@@ -50,31 +50,7 @@ import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS, GOLD_POOL } from '../c
 import { nowPrices, optionWorth, rerollGain } from '../core/sim/optionValue.js';
 import { AUTO_TRIGGERS } from './autoMode.js';
 
-/** Fewest recorded actions of one gold-skill tier before its gold per action is used. */
-export const MIN_GOLD_ACTIONS = 20;
 const TRIGGERS = new Set(['level_up', 'collection_unlocked', 'unlocks_update', 'cape_unlock', 'game_init']);
-
-/**
- * Measured gold per action ('skill:tier' → gold per action, failed actions included, as rates.js reads it) from the
- * knowledge's action yields ('skill:activityId' → { n, items: { gold } }), tiers looked up in the activity data.
- */
-export function measuredGoldPerAction(ad, yields) {
-  const sum = {};
-  for (const [id, y] of Object.entries(yields || {})) {
-    const gold = y && y.items && y.items.gold;
-    if (!(gold > 0) || !(y.n > 0)) continue;
-    const i = id.indexOf(':');
-    const skill = id.slice(0, i), act = id.slice(i + 1);
-    const a = ad && ad[skill] && (ad[skill].activities || []).find(x => x.id === act);
-    if (!a) continue;
-    const key = skill + ':' + (a.tier || 0);
-    const s = sum[key] || (sum[key] = { n: 0, gold: 0 });
-    s.n += y.n; s.gold += gold;
-  }
-  const out = {};
-  for (const [k, s] of Object.entries(sum)) if (s.n >= MIN_GOLD_ACTIONS) out[k] = s.gold / s.n;
-  return out;
-}
 
 /** The simulator's ctx for the live account (see the header). */
 export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
@@ -93,7 +69,8 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
   const sk = skillEarned(cs);
   if (sk) ctx.skillCredits = sk;
   const k = knowledge && knowledge.data ? knowledge.data() : null;
-  ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };
+  // (gold is never read from the recordings: sim/rates.js takes the game's published figures)
+  ctx.measured = {};
   // the first gold, Jar of Sweat and Jar of Dirt: their measured chance per action (sim/firsts.js skillYieldRates)
   const sy = skillYieldRates(k && k.yields);
   if (Object.keys(sy).length) ctx.measured.skillYields = sy;
@@ -123,14 +100,13 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
 
 // What a restart depends on besides levels and unlocks (those come as game messages): the measurements, points and
 // bank materials. A measurement that drifts with every action or minute would restart the search all the time, so the
-// signature holds gold per action to 2 significant figures and, of the scroll steps, only the count of completions per
+// signature holds, of the scroll steps, only the count of completions per
 // tier (a new completion is a new measurement; held hours passing is not). The inputs per action count only per class
 // rates.js uses (MIN_INPUT_ACTIONS actions), to 2 significant figures. The bank (Task 7i fix 1, M5; coarse since fix 2,
 // N4) is not in this signature: bankSig below.
 const sig2 = v => (typeof v === 'number' && v > 0 ? Number(v.toPrecision(2)) : v);
 function ctxSig(ctx) {
   const c = ctx.fortressCal, me = ctx.measured || {};
-  const gold = Object.fromEntries(Object.entries(me.goldPerAction || {}).map(([k, v]) => [k, sig2(v)]));
   const steps = Object.fromEntries(Object.entries(me.scrollSteps || {}).map(([k, v]) => [k, v && v.n]));
   const recipes = Object.keys(me.recipes || {}).length;
   const yields = Object.fromEntries(Object.entries(me.skillYields || {}).map(([k, v]) => [k, sig2(v.p)]));
@@ -140,7 +116,7 @@ function ctxSig(ctx) {
   }).filter(x => x[1] != null || x[2] != null);
   // a stall's mix restarts the search when its item count first passes the minimum and then per 2 significant figures
   const stalls = Object.fromEntries(Object.entries(me.barterStalls || {}).map(([k, v]) => [k, sig2(v.items)]));
-  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, ctx.skillCredits || null, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
+  return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, ctx.skillCredits || null, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
 }
 // The bank's raws and products the simulator reads (sim/rates.js materialStock), by pool, each bucketed by powers of 2
 // (⌊log2 count⌋; null for none): { pool: bucket }. Task 7i fix 2 (N4): at 2 significant figures a pool of a few

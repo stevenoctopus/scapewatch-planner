@@ -169,9 +169,9 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
 });
 
 test('the gold split: Alms and Barter share the gold earned; never slower than donating it all, never below 0 gold', () => {
-  // Plunder pays gold (measured per action); Barter's fish stall spends it; Alms needs donated gold
+  // Plunder pays gold (its published figure); Barter's fish stall spends it; Alms needs donated gold
   const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
-  const goals = { barter: X(30), alms: X(20), plunder: X(20) };
+  const goals = { barter: X(30), alms: X(20), plunder: X(40) };
   const base = (stalls, gold = 0) => ({ ad, levers: {}, goals, log: false, measured: { goldPerAction: { 'plunder:0': 40 }, ...(stalls ? { barterStalls: { fish_stall: stall } } : {}) } });
   const p = { ...player({ barter: 17, plunder: 10, alms: 10 }), gold: 500 };
   const run = c => { const sp = [], pr = []; const r = simulate(m, p, { detours: [], levers: [] }, c, { noGear: true, expected: false, onSplit: (t, sh, prod) => { sp.push(sh); pr.push(prod); } }); return { r, sp }; };

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
-import { trackRates, xpBonusAt, fightTrack, fightTracks } from '../src/core/sim/rates.js';
+import { trackRates, xpBonusAt, fightTrack, fightTracks, lootGoldPerRoll, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE } from '../src/core/sim/rates.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { STYLE_MAP } from '../src/core/combat.js';
 
@@ -104,32 +104,53 @@ const mG = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTabl
 const pG = { ...fx.player, skills: { ...fx.player.skills, plunder: { level: 5, xp: 400 } } };
 const stG = initState(pG, mG);
 
-test('gold per hour comes only from a measured gold per action', () => {
-  const g = { ad: adG, levers: {}, measured: { goldPerAction: { 'plunder:2': 12 } } };
+test("Plunder gold is the game's published loot table: 50 common and 1 jackpot roll in 101 per successful action", () => {
+  // the published ends (changelog, halved from v0.7.7): T0 2.5–12.5 and jackpot 250, T10 77.5–212.5 and jackpot 4,000
+  near(plunderGoldPerSuccess(0), (50 * 7.5 + 250) / 101);
+  near(plunderGoldPerSuccess(10), (50 * 145 + 4000) / 101);
+  // a straight line by tier between them
+  near(plunderGoldPerSuccess(2), (50 * (7.5 + 0.2 * 137.5) + (250 + 0.2 * 3750)) / 101);
+  const g = { ad: adG, levers: {}, measured: { goldPerAction: { 'plunder:2': 12 } } }; // a recording is never read
   const t = trackRates(stG, toPlayer(stG, pG), mG, g)['skill:plunder:t2'];
   const pp = toPlayer(stG, pG);
   const c = luckChanceFor(pp, 0, false, 'plunder', mG.items);
-  // gold per successful action = gold per action ÷ success; a lucky action pays twice and never fails
+  // a lucky action pays twice and never fails
   const task = { skill: 'plunder', activityId: 'pick', quantity: 60 }, opt = { req: 1, successXP: 20 };
   const n = mG.skilling.taskRates(pp, task, opt), l = mG.skilling.taskRates(pp, { ...task, lucky: true }, opt);
   const den = (1 - c) * n.seconds + c * l.seconds;
-  near(t.gold, 12 / n.success * 3600 * ((1 - c) * n.success * n.actions + c * 2 * l.actions) / den);
-  near(t.src.successPerHour * 12 / n.success, t.gold);
-  // with no lucky tasks it is gold per action × actions per hour
-  const dur = mG.skilling.durationFor(pp, 'plunder', 1);
-  near(12 * 3600 / n.seconds * n.actions, 12 * 3600 / dur);
-  assert.equal(g.unknownGold, undefined);
+  near(t.gold, plunderGoldPerSuccess(2) * 3600 * ((1 - c) * n.success * n.actions + c * 2 * l.actions) / den);
+  near(t.src.successPerHour * plunderGoldPerSuccess(2), t.gold);
+  assert.deepEqual(g.unknownGold, [PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE]);
+  near(trackRates(stG, toPlayer(stG, pG), mG, { ad: adG, levers: {}, measured: {} })['skill:plunder:t2'].gold, t.gold);
 });
-test('a gold skill with no measurement gives gold 0 and is listed in ctx.unknownGold', () => {
+test('gold per successful action is fixed: a higher success chance pays more gold per hour, a Coin Purse 1% more', () => {
   const g = { ad: adG, levers: {}, measured: {} };
-  const t = trackRates(stG, toPlayer(stG, pG), mG, g)['skill:plunder:t2'];
+  const base = trackRates(stG, pG, mG, g)['skill:plunder:t2'];
+  const s0 = mG.skilling.successChance(pG, 'plunder', 1);
+  // the same account 30 levels on
+  const up = { ...stG, skills: { ...stG.skills, plunder: { xp: 14e3, level: 35 } } };
+  const t = trackRates(up, pG, mG, g)['skill:plunder:t2'];
+  const s1 = mG.skilling.successChance(toPlayer(up, pG), 'plunder', 1);
+  assert.ok(s1 > s0, s1 + ' vs ' + s0);
+  near(t.gold / t.src.successPerHour, base.gold / base.src.successPerHour);
+  assert.ok(t.gold > base.gold);
+  // a Coin Purse
+  const pur = { ...stG, own: { ...stG.own, 'coinPurses:coin_purse_t0': 1 } };
+  near(trackRates(pur, pG, mG, g)['skill:plunder:t2'].gold, base.gold * 1.01);
+  near(trackRates(pur, pG, mG, g, { nocache: true })['skill:plunder:t2'].gold, base.gold * 1.01);
+});
+test("Bard gold counts as 0 with a note: the amount of a Bard gold roll is not published", () => {
+  const adB = { bard: { activities: [{ id: 'talk', tier: 0, level: 1, successXP: 9 }] } };
+  const mB = createModel({ nodes: [], paths: [], encounters: [], items: {}, xpTable, activitiesData: adB });
+  const pB = { ...fx.player, skills: { ...fx.player.skills, bard: { level: 5, xp: 400 } } };
+  const g = { ad: adB, levers: {}, measured: { goldPerAction: { 'bard:0': 3 } } };
+  const t = trackRates(initState(pB, mB), pB, mB, g)['skill:bard:t0'];
   assert.equal(t.known, true);
   assert.equal(t.gold, 0);
-  assert.deepEqual(g.unknownGold, ['plunder:2: record gold per action']);
+  assert.deepEqual(g.unknownGold, [BARD_GOLD_NOTE]);
   // a cached second call still reports it, once
-  const g2 = { ad: adG, levers: {}, measured: {}, unknownGold: ['plunder:2: record gold per action'] };
-  trackRates(stG, toPlayer(stG, pG), mG, g2);
-  assert.deepEqual(g2.unknownGold, ['plunder:2: record gold per action']);
+  trackRates(initState(pB, mB), pB, mB, g);
+  assert.deepEqual(g.unknownGold, [BARD_GOLD_NOTE]);
 });
 
 // Combat and Delve, from the combat fixture and a one-dungeon raids file (as in raids.test.js).
@@ -162,8 +183,15 @@ test('combat tracks: best safe fight per style family and XP toggle, lucky slay 
     // doubled slay XP per kill"
     near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
     near(t.src.taskLuckXp, 40 * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]));
-    assert.equal(t.gold, 0);
+    // the monster's gold: its loot table's gold row, 30 of 44 by weight × 2 (the mean of 1 to 3), per loot roll
+    near(t.gold, f.killsPerHour * (1 + 2 * (f.corrupt || 0)) * (30 / 44) * 2);
+    near(lootGoldPerRoll(mC, A), (30 / 44) * 2);
   }
+  // a Coin Purse adds 1% to it
+  const sP = { ...stC, own: { ...stC.own, 'coinPurses:coin_purse_t0': 1, 'coinPurses:coin_purse_t1': 1 } };
+  near(trackRates(sP, pC, mC, ctxC)['combat:magic:strength'].gold, r['combat:magic:strength'].gold * 1.02);
+  near(trackRates(sP, pC, mC, ctxC, { nocache: true })['combat:magic:strength'].gold, r['combat:magic:strength'].gold * 1.02);
+  near(fightTrack(sP, pC, mC, ctxC, A).gold, fightTrack(stC, pC, mC, ctxC, A).gold * 1.02);
   // no melee or range loadout: those families have no safe fight, with either toggle
   for (const id of ['combat:melee:accuracy', 'combat:melee:strength', 'combat:range:accuracy', 'combat:range:strength']) {
     assert.equal(r[id].known, false);

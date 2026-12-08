@@ -45,7 +45,7 @@ test('getPlan is null before the first solve; after solveNow it has a finish dat
   } finally { app.stop(); }
 });
 
-test('simContext: levers, lever budget, measured gold per action, Thank You timing; no Fortify override, no goals', () => {
+test('simContext: levers, lever budget, no recorded gold, Thank You timing; no Fortify override, no goals', () => {
   const R = realisticAccount();
   const conn = fakeConn(R.p, { weights: { skills: { luck: 3, fish: -2, cook: 0 } }, totalSkillCredits: 40 });
   const sst = { 3: { travelPerHeldHour: 0.5, discoverSteps: 4, n: 6, heldHours: 4 } };
@@ -53,7 +53,7 @@ test('simContext: levers, lever budget, measured gold per action, Thank You timi
   const ctx = simContext({ m: R.m, conn, knowledge, rewards: { status: () => ({ thanksReady: false, thanksIn: 5 }) } });
   assert.deepEqual(ctx.levers, { luck: 3, fish: -2, cook: 0 });
   assert.equal(ctx.leverBudget, leverCost(3) + leverCost(-2) + leverCost(0) + 40);
-  assert.deepEqual(ctx.measured.goldPerAction, { 'plunder:10': 50 }); // too few actions on tier 3 to count
+  assert.equal(ctx.measured.goldPerAction, undefined); // gold is never read from the recordings (rates.js: published figures)
   assert.equal(ctx.measured.fortify, undefined);
   assert.deepEqual(ctx.measured.scrollSteps, sst); // passed through for a later task (the simulator ignores it today)
   assert.equal(ctx.fortressCal, null); // no lobby recorded
@@ -154,7 +154,13 @@ test('a new measurement restarts the search when polled', async () => {
     app.poll(); // nothing changed
     await sleep(20); await app.idle();
     assert.equal(app.getPlan().search, n0);
+    // recorded gold is not a measurement the plan reads (rates.js: the game's published figures)
     knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 80, items: { gold: 6000 } } } });
+    app.poll();
+    await sleep(20); await app.idle();
+    assert.equal(app.getPlan().search, n0);
+    // a newly learned recipe is
+    knowledge.data = () => ({ yields: {}, recipes: { 'cook:shrimp': { input: 'raw_shrimp', output: 'shrimp' } } });
     app.poll();
     await sleep(20); await app.idle();
     assert.equal(app.getPlan().search, n0 + 1);

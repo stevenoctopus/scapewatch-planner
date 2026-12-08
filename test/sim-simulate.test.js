@@ -608,7 +608,7 @@ test('Thank You claims in closed form give the one-claim-per-event result', () =
   const cases = [
     ['Alms not a goal', m, player({ brew: { xp: X(5) }, alms: { xp: 0 } }), { ...ctx0, goals: { brew: X(70) } }],
     ['Alms not a goal, gold kept', mA, { ...pA, skills: { ...pA.skills, alms: { xp: X(55) } } }, { ...ctxA, thanksInHours: 7.25, goals: { brew: X(70), plunder: X(60) } }],
-    ['Alms a goal, gold donated', mA, pA, { ...ctxA, goals: { alms: X(60), plunder: X(50), brew: X(40) } }],
+    ['Alms a goal, gold donated', mA, pA, { ...ctxA, goals: { alms: X(80), plunder: X(50), brew: X(40) } }],
     ['Alms a goal, claims and donations alone', mA, pA, { ...ctxA, thanksInHours: 0, goals: { alms: X(75) } }],
     ['Alms the one open goal, claims alone', m, player({ brew: { xp: X(5) }, alms: { xp: 0 } }), { ...ctx0, goals: { alms: X(50), brew: X(20) } }],
   ];

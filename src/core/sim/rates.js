@@ -31,8 +31,8 @@
 //      skill XP/h = ((1−c) X_n + c X_l) / ((1−c) τ_n + c τ_l)       (× 3600 s/h, as every rate below)
 //      Luck XP/h  = c X_l / ((1−c) τ_n + c τ_l)                      (optionValue: xp.luck = r.xp of the lucky task)
 //      successful actions/h = ((1−c) s A_n + c · 2 A_l) / ((1−c) τ_n + c τ_l)   (a lucky action's rewards count twice)
-//      gold/h = gold per successful action (measured gold per action of the tier, '<skill>:<tier>', ÷ s: a failed
-//      action pays none) × that; an unmeasured tier pays 0 and adds '<skill>:<tier>: record gold per action'.
+//      gold/h = gold per successful action × that: the published figure of the tier (plunderGoldPerSuccess; Bard's
+//      amount is not published and counts as 0), the same at every success chance.
 //    A normal task's XP includes the fails' XP (max(1, ⌊XP/10⌋) each), as taskRates counts it.
 //  - slay (combat): c is the slay chance (3% cap, no lever). As optionValue counts it (Ruling F), a lucky slay task takes
 //    the same kills, doubles the Slay XP and the XP of the trained skill, and gives Luck both doubled amounts
@@ -77,8 +77,32 @@ import { stallGoldPerItem, NOTES as BARTER_NOTES } from './barter.js';
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
 const NOT_SKILLING = new Set([...COMBAT_SKILLS, 'slay', 'luck', 'alms', 'delve', 'fortify']);
-// Skills whose actions pay gold (Plunder, and Bard on some rolls). Their gold per hour needs a measurement.
+// Skills whose actions pay gold (Plunder, and Bard on some rolls).
 const GOLD_SKILLS = new Set(['plunder', 'bard']);
+// Gold of a successful action, from what the game publishes and never from recordings (Steven, 7 Dec 2026: "ALWAYS use
+// the game's published rates"; the recorder's old "gold per action" counted each gold drop as 1 gold):
+//  - Plunder: the game wiki's loot table (scapewatch.com/wiki/activities/plunder/<activity>.html and
+//    wiki/items/gold.html, read 7 Dec 2026), the same weights at every tier: Gold 50 (the common roll, "49.5%") and
+//    Gold 1 (the jackpot, "1.0%") of 101 per successful action. Amounts, from the client's changelog (v0.7.7 "Common
+//    gold drops scale 5x (e.g. Highwaymen 1-5 to 5-25, Syndicate Bosses 31-85 to 155-425)", "Rare jackpot gold drops
+//    scale 5x (e.g. Highwaymen 100 to 500, Syndicate Bosses 1600 to 8000)", then "Plunder coin payouts halved across
+//    all 11 tiers - both common gold rolls and rare jackpots"): common T0 2.5–12.5 and T10 77.5–212.5, jackpot T0 250
+//    and T10 4,000. A range pays its mean (PLUNDER_MEAN_NOTE). Tiers 1–9 are not published: a straight line by tier
+//    between the two ends (Steven's choice, 7 Dec 2026; the first figures, 1–5 and 31–85, are 1 + 3t to 5 + 8t at
+//    both ends): PLUNDER_TIER_NOTE on a tier between.
+//  - Bard: a gold roll's chance is the client's (scrolls.bardGoldChance), but what a roll pays is published nowhere
+//    (wiki, client, changelog): 0, a lower bound (BARD_GOLD_NOTE).
+// Coin Purses add 1% each (purseOf), and a lucky action's rewards count twice (successPerHour).
+export const PLUNDER_GOLD = Object.freeze({ weight: 101, common: 50, jackpot: 1, commonT0: 7.5, commonT10: 145, jackpotT0: 250, jackpotT10: 4000 });
+export const PLUNDER_TIER_NOTE = "unmodelled: Plunder's gold amounts are published for T0 and T10 only; the tiers between are a straight line by tier";
+export const PLUNDER_MEAN_NOTE = "unmodelled: a Plunder gold roll pays the middle of its published range (how the server spreads it is not published)";
+export const BARD_GOLD_NOTE = "unmodelled: what a Bard gold roll pays is not published; Bard gold counts as 0 (a lower bound)";
+/** Mean gold of a successful Plunder action of tier `t` (0–10), before Coin Purses. */
+export function plunderGoldPerSuccess(t) {
+  const G = PLUNDER_GOLD, x = Math.max(0, Math.min(10, t || 0)) / 10;
+  const common = G.commonT0 + (G.commonT10 - G.commonT0) * x, jackpot = G.jackpotT0 + (G.jackpotT10 - G.jackpotT0) * x;
+  return (G.common * common + G.jackpot * jackpot) / G.weight;
+}
 const FAMILY = { strike: 'melee', sight: 'range', focus: 'magic' };
 const FAMILIES = ['melee', 'range', 'magic'];
 
@@ -340,7 +364,12 @@ function skillBases(m, pp, skill, ctx) {
   if (!(ctx.ad && ctx.ad[skill])) return { track: unknown(skill + ': no activity data') };
   let total = 0;
   for (const s in pp.skills || {}) total += pp.skills[s].level || 0;
-  return skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx, total);
+  return pursed(skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx, total), skill, purseOf(pp));
+}
+// the Coin Purse multiplier of the player the bases are for, on a gold skill's bases (tierTrack reads b.purse)
+function pursed(bases, skill, purse) {
+  if (GOLD_SKILLS.has(skill) && Array.isArray(bases)) for (const b of bases) b.purse = purse;
+  return bases;
 }
 // skillBases from the skill's kit (skilling.skillKit: what the rate functions read from the player but the collector
 // share) at collector share `share`: the cached path keeps the kit while only the log count moves (Task S1).
@@ -469,12 +498,11 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
   const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
   const successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH; // a lucky action counted once
   let gold = 0;
-  if (GOLD_SKILLS.has(skill)) {
-    const key = skill + ':' + tier;
-    const gpa = ctx.measured && ctx.measured.goldPerAction && ctx.measured.goldPerAction[key];
-    if (gpa > 0) gold = gpa / succ * successPerHour;
-    else notes.push(key + ': record gold per action');
-  }
+  if (skill === 'plunder') {
+    gold = plunderGoldPerSuccess(tier) * (b.purse || 1) * successPerHour;
+    notes.push(PLUNDER_MEAN_NOTE);
+    if (tier > 0 && tier < 10) notes.push(PLUNDER_TIER_NOTE);
+  } else if (skill === 'bard') notes.push(BARD_GOLD_NOTE);
   // tasks completed per hour (Task 7g: relics and telescopes roll per task), at the default size; null when the skill has
   // no default size (a 1-action task is not the game's task)
   const src = { kind: 'skill', skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
@@ -584,21 +612,48 @@ function combatFights(m, slay, optsOf, firstTied) {
  * A known track from fight f against taskId, with lucky slay tasks at slay luck chance c (Ruling F): the Slay XP and
  * the chosen skill's XP × (1 + c), Luck XP 2c (Slay + chosen XP) per kill.
  */
-function fightTrackOf(f, taskId, c, m, stampable = true) {
+function fightTrackOf(f, taskId, c, m, stampable = true, purse = 1) {
   const sm = STYLE_MAP[f.style];
   const focus = f.xpToggle === 'accuracy' ? sm.acc : sm.str;
   const xp = {};
   for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === 'slay' || s === focus ? 1 + c : 1);
   const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
-  return known(xp, luckXp, 0, {
+  // the gold of the monster's loot table (lootGoldPerRoll), per loot roll, with the Coin Purses' bonus
+  const gold = f.killsPerHour * (1 + 2 * (f.corrupt || 0)) * lootGoldPerRoll(m, taskId) * purse;
+  return known(xp, luckXp, gold, {
     kind: 'fight', taskId, killsPerHour: f.killsPerHour, score: f.score, rollsPerKill: 1 + 2 * (f.corrupt || 0),
     slayTasksPerHour: f.killsPerHour / TASK_QTY.slay, // a lucky slay task takes the same kills
     taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
     // the Lucky Stamp on a slay task ("2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both"): the
     // same fight with every slay task lucky (simulate withStamps)
-    ...(stampable ? { stamp: fightTrackOf(f, taskId, 1, m, false) } : {}),
+    ...(stampable ? { stamp: fightTrackOf(f, taskId, 1, m, false, purse) } : {}),
     ...fightItemsOf(m, taskId, f.killsPerHour * (1 + 2 * (f.corrupt || 0))),
   });
+}
+// A monster's gold (mobs.json lootTable: { itemId: 'gold', weight, quantity: n or [lo, hi] }): per loot roll, the gold
+// rows' weight share of the table × their quantity (a range's mean, as fightItemsOf reads every quantity). Coin Purses
+// add COIN_PURSE_GOLD_BONUS_PER each ("+1% gold each from plunder, bard, chests, barter, raids & mob drops", client
+// perk row): purseOf. A lucky slay task's loot is not doubled here (JAR_LUCKY_NOTE's reading: a lower bound), and how
+// the server rounds the purse bonus on a small drop is not in the client (PURSE_ROUND_NOTE).
+export const PURSE_ROUND_NOTE = "unmodelled: the Coin Purse bonus is taken on the mean gold (the server's rounding of a single drop is not in the client)";
+const lootGoldMemo = new WeakMap();
+export function lootGoldPerRoll(m, taskId) {
+  const e = m && encounterOf(m, taskId);
+  if (!e) return 0;
+  let g = lootGoldMemo.get(e);
+  if (g === undefined) {
+    let W = 0, sum = 0;
+    for (const x of e.lootTable || []) { W += x.weight || 0; if (x.itemId === 'gold' && x.weight > 0) sum += x.weight * (Array.isArray(x.quantity) ? (x.quantity[0] + x.quantity[1]) / 2 : (x.quantity || 1)); }
+    lootGoldMemo.set(e, g = W > 0 ? sum / W : 0);
+  }
+  return g;
+}
+/** The gold multiplier of the Coin Purses player `pp` owns: 1 + COIN_PURSE_GOLD_BONUS_PER each. */
+export function purseOf(pp) {
+  let n = 0;
+  const b = (pp && pp.unlocks && pp.unlocks.coinPurses) || {};
+  for (const id in b) if (b[id]) n++;
+  return 1 + R.COIN_PURSE_GOLD_BONUS_PER * n;
 }
 // Fight materials (Task FA part 3): Jars of Sweat and gems, pools 'item:<itemId>' (itemPool). From a monster's loot
 // table (mobs.json: weight w of the table's total W, times the entry's quantity, its mean for a range): w / W per loot
@@ -701,8 +756,8 @@ function potionSets(fam, choices) {
  * A fight track with potions: fightTrackOf's, plus the potions' draw on their pools and their finishes' XP per hour;
  * null when one of the potions is never used (Spirit doesn't run short: the set without it is the same fight).
  */
-export function potionFightTrack(f, taskId, c, m, set, alms) {
-  const t = fightTrackOf(f, taskId, c, m);
+export function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
+  const t = fightTrackOf(f, taskId, c, m, true, purse);
   const uses = {}, xp = { ...t.xp };
   for (const q in set.opts) {
     const o = set.opts[q], d = potionDuration(o.potion, alms);
@@ -722,7 +777,7 @@ export function potionFightTrack(f, taskId, c, m, set, alms) {
  * per hour; otherwise the potions only cost). fightsWith(set, fam) → combatFights' { best, bestId } for that family
  * with those potions in effect.
  */
-function fightPotionTracks(plain, choices, c, m, alms, fightsWith) {
+function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
   const out = {};
   for (const fam of FAMILIES) {
     for (const set of potionSets(fam, choices)) {
@@ -731,7 +786,7 @@ function fightPotionTracks(plain, choices, c, m, alms, fightsWith) {
         const k = fam + ':' + tg, f = best[k], base = plain['combat:' + k];
         if (!f) continue;
         if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) continue;
-        const t = potionFightTrack(f, bestId[k], c, m, set, alms);
+        const t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
         if (t) out['combat:' + k + ':pot:' + set.sig] = t;
       }
     }
@@ -788,12 +843,12 @@ export function makersOf(tracks) {
 }
 
 /** Combat tracks from the best fights per family and toggle, with lucky slay tasks (c: the slay luck chance). */
-function combatTracks(c, { best, bestId }, m) {
+function combatTracks(c, { best, bestId }, m, purse = 1) {
   const out = {};
   for (const fam of FAMILIES) {
     for (const tg of COMBAT_TOGGLES) {
       const id = 'combat:' + fam + ':' + tg, f = best[fam + ':' + tg];
-      out[id] = f ? fightTrackOf(f, bestId[fam + ':' + tg], c, m) : unknown(id + ': no safe fight at your Slay level and gear');
+      out[id] = f ? fightTrackOf(f, bestId[fam + ':' + tg], c, m, true, purse) : unknown(id + ': no safe fight at your Slay level and gear');
     }
   }
   return out;
@@ -806,7 +861,7 @@ function combatTracks(c, { best, bestId }, m) {
  * a slay task, your Slay level (`slay`) is below its requirement, or no fight is safe. optsOf and firstTied as
  * combatFights'; luckOf() gives the slay luck chance.
  */
-function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf) {
+function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1) {
   const id = 'fight:' + taskId, e = encounterOf(m, taskId);
   if (!e) return unknown(id + ': no such monster');
   if (e.isSlay === false) return unknown(id + ': not a slay task');
@@ -815,7 +870,7 @@ function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf) {
   for (const o of optsOf(taskId)) if (o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || (o.killsPerHour === f.killsPerHour && o.score > f.score))) f = o;
   if (!f) return unknown(id + ': no safe fight with your gear');
   if (firstTied) { const g = f; f = firstTied(taskId, g, o => o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score); }
-  return fightTrackOf(f, taskId, luckOf(), m);
+  return fightTrackOf(f, taskId, luckOf(), m, true, purse);
 }
 // The first encounter with a task id (m.encounters.find), by a map per encounters array.
 const encIndex = new WeakMap();
@@ -943,16 +998,15 @@ function ownerOf(key, items) {
   mp.set(key, o);
   return o;
 }
-// What skillTracks reads from ctx: the Luck lever and the measured gold per action (memoised per ctx, which is fixed).
+// What skillTracks reads from ctx: the Luck lever and the measurements (memoised per ctx, which is fixed).
 const ctxParts = new WeakMap();
 function ctxPart(ctx) {
   let c = ctxParts.get(ctx);
   if (!c) {
-    const g = ctx.measured && ctx.measured.goldPerAction, iu = ctx.measured && ctx.measured.inputUse;
+    const iu = ctx.measured && ctx.measured.inputUse;
     const exact = (k, v) => (typeof v === 'number' ? 'n' + String(v) : v);
     ctxParts.set(ctx, c = {
       luck: String((ctx.levers && ctx.levers.luck) || 0),
-      gold: JSON.stringify(g || null, exact),
       input: iu ? JSON.stringify(Object.keys(iu).sort().map(k => [k, iu[k]]), exact) : '',
       barter: JSON.stringify((ctx.measured && ctx.measured.barterStalls) || null, exact),
       walk: ctx.noWalk ? 'x' : '',
@@ -997,7 +1051,7 @@ function stateParts(st, p, m, ids) {
     lv[s] = st.xpTable ? fastLevel(v.xp, st.xpTable, s) : v.level;
     cape[s] = capeTier(v.xp);
   }
-  const { shared, per } = ownParts(st, m, ids);
+  const { shared, per, purse } = ownParts(st, m, ids);
   const luck = lv.luck || 1, alms = lv.alms || 1;
   let perk = '';
   R.ALMS_LUCK_PERK_XP_TIERS.forEach((t, i) => { if (luck >= t.level && alms >= t.level) perk += i + '.'; });
@@ -1008,7 +1062,7 @@ function stateParts(st, p, m, ids) {
   const common = '|' + lv.vigor + ',' + lv.spirit + ',' + lv.dodge + ',' + lv.defend + ',' + lv.life + '|' + respawn + '|' + perk + '|' + fcapes + '|' + fown;
   const fam = {};
   for (const F of FAMILIES) fam[F] = lv[FAMILY_SKILLS[F].accuracy] + ',' + lv[FAMILY_SKILLS[F].strength] + common;
-  return { lv, cape, shared, per, log: st.logCount + '/' + st.logTotal, perk, fam };
+  return { lv, cape, shared, per, purse, log: st.logCount + '/' + st.logTotal, perk, fam };
 }
 // The owned keys of a state (at >= 0.5, log entries left out) by owner, interned: { shared, per: { owner: id } }.
 // simulate.js counts every change of the owned set in st.ownRev (it adds a key as its ownership reaches 0.5, in
@@ -1022,6 +1076,7 @@ function ownParts(st, m, ids) {
   if (e && e.rev === rev && e.own === st.own) return e;
   const id = str => { let i = ids.get(str); if (i === undefined) ids.set(str, i = ids.size); return i; };
   const shared = [], perList = {};
+  let purses = 0;
   const items = m.items || NO_AD;
   for (let k of Object.keys(st.own)) {
     if (!(st.own[k] >= 0.5)) continue;
@@ -1030,12 +1085,13 @@ function ownParts(st, m, ids) {
       k = unlockKeyOf(k, m.items);
       if (k === null || st.own[k] >= 0.5) continue;
     }
+    if (k.startsWith('coinPurses:')) purses++;
     const o = ownerOf(k, items);
     if (o === null) shared.push(k); else (perList[o] || (perList[o] = [])).push(k);
   }
   const per = {};
   for (const o in perList) per[o] = id(perList[o].sort().join(','));
-  e = { rev, own: st.own, shared: id(shared.sort().join(',')), per };
+  e = { rev, own: st.own, shared: id(shared.sort().join(',')), per, purse: 1 + R.COIN_PURSE_GOLD_BONUS_PER * purses };
   if (rev !== undefined) { if (!byIds) ownMemo.set(st, byIds = new Map()); byIds.set(ids, e); }
   return e;
 }
@@ -1294,7 +1350,7 @@ export function fightTracks(st, p, m, ctx, taskIds, opts) {
   const out = {};
   if (opts && opts.nocache) {
     const pp = toPlayer(st, p), optsOf = freshOptions(m, pp), slay = (pp.skills.slay && pp.skills.slay.level) || 1;
-    for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay, taskId, optsOf, null, () => luckChanceFor(pp, 0, true, 'slay', m.items));
+    for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay, taskId, optsOf, null, () => luckChanceFor(pp, 0, true, 'slay', m.items), purseOf(pp));
     return sizedTracks(out, st, p, ctx);
   }
   const cache = cacheFor(m, p, ctx.ad);
@@ -1309,16 +1365,16 @@ export function fightTracks(st, p, m, ctx, taskIds, opts) {
   for (const taskId of taskIds) {
     const e = encounterOf(m, taskId);
     const ok = e ? (slayOk(e, slay) ? 1 : 0) : -1;
-    out[taskId] = slot('ft|' + taskId, ok + '|' + luckOf() + '|' + board.sig, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf));
+    out[taskId] = slot('ft|' + taskId, ok + '|' + luckOf() + '|' + board.sig + '|' + parts.purse, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse));
   }
   return sizedTracks(out, st, p, ctx);
 }
 
 /**
  * Rates for every track at state `st`. `p` is the base player (gear, bank, loadouts); `st` supplies levels and
- * ownership. ctx = { ad, levers: { luck }, fortressCal?, measured: { goldPerAction: {'skill:tier': n}, fortify?: { xpPerHour } } }
+ * ownership. ctx = { ad, levers: { luck }, fortressCal?, measured: { fortify?: { xpPerHour }, … } }
  * (measured.fortify: test-only override, see fortifyTrack).
- * Gold skills with no measured gold per action add a note to ctx.unknownGold. Tracks are shared between calls:
+ * What the tracks take as given (the notes) is listed in ctx.unknownGold. Tracks are shared between calls:
  * treat them as read-only. opts.nocache (tests) works every track out afresh and leaves the cache alone.
  */
 export function trackRates(st, p, m, ctx = {}, opts) {
@@ -1328,11 +1384,11 @@ export function trackRates(st, p, m, ctx = {}, opts) {
   if (opts && opts.nocache) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
     const optsOf = freshOptions(m, player()), slay = (player().skills.slay && player().skills.slay.level) || 1;
-    const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m);
+    const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m, purseOf(player()));
     Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
     const choices = fightPotionChoices(st, ctx, m.items, (player().skills.brew && player().skills.brew.level) || 1, makersOf(tracks));
     const famOpts = (set, fam) => { const o = freshOptions(m, player(), set.potions); return id => o(id).filter(f => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam); };
-    const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)));
+    const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)), purseOf(player()));
     Object.assign(tracks, pots);
     if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
@@ -1360,10 +1416,10 @@ export function trackRates(st, p, m, ctx = {}, opts) {
       const kitKey = 'kit:' + s + '|' + lv[s] + '|' + cape[s] + '|' + own(s) + '|' + kitCommon;
       // the walk (walkEnv) reads the move speed (Vigor, in kitCommon; the move bonus: owned unlocks in `shared`, the
       // collector share xpShare, talents of the base player), the satchels (in `shared`) and the skill's node levers
-      const hit = slot('skill|' + s, luckCommon + '|' + (GOLD_SKILLS.has(s) ? cp.gold : '') + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + (s === 'barter' ? cp.barter : '') + '|' + kitKey + '|' + xpShare + '|' + cp.walk + (cp.nodes[s] || '') + (ctx.queueAll ? '|Q' : '') + '|' + sizeKey(s), () => {
+      const hit = slot('skill|' + s, luckCommon + '|' + (PROCESS_PAIRS[s] ? cp.input : '') + (s === 'barter' ? cp.barter : '') + '|' + kitKey + '|' + xpShare + '|' + cp.walk + (cp.nodes[s] || '') + (ctx.queueAll ? '|Q' : '') + '|' + sizeKey(s), () => {
         const n = [];
         if (!(ctx.ad && ctx.ad[s])) return { tracks: skillTracksOf(s, ctx, n, { track: unknown(s + ': no activity data') }, 0), notes: n };
-        const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv);
+        const bases = pursed(skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv), s, parts.purse);
         const c = bases.track ? 0 : get('luckc|' + s + '|' + own(s) + '|' + luckCommon, () => luckChanceFor(player(), (ctx.levers && ctx.levers.luck) || 0, false, s, m.items));
         return { tracks: skillTracksOf(s, ctx, n, bases, c, bases.track ? null : walkEnv(m, player(), ctx, s)), notes: n };
       });
@@ -1374,15 +1430,15 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const slay = lv.slay || 1;
     let gate = 0;
     for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-    const plain = slot('combat', gate + '|' + luckOf() + '|' + board.sig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m));
+    const plain = slot('combat', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m, parts.purse));
     Object.assign(tracks, plain);
     // potion variants (fightPotionTracks): keyed on the plain key, the potion choices and Potion Efficiency
     const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
     const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
-    const pots = slot('combat|pot', gate + '|' + luckOf() + '|' + board.sig + '|' + csig + '|' + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
+    const pots = slot('combat|pot', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse + '|' + csig + '|' + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
       const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
       return combatFights(m, slay, b.optsOf, b.firstTied);
-    }));
+    }, parts.purse));
     Object.assign(tracks, pots);
     if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
     // The dungeons: the raid model takes its fights from the board and reads only the Slay and Delve levels and the
@@ -1456,7 +1512,7 @@ export function taskProbes(st, p, m, ctx = {}) {
     const kit = m.skilling.skillKit(pp, s);
     const chance = luckChanceFor(pp, (ctx.levers && ctx.levers.luck) || 0, false, s, m.items);
     for (const mult of PROBE_MULTS) {
-      const bases = skillBasesAt(m, kit, share, s, all, total, mult);
+      const bases = pursed(skillBasesAt(m, kit, share, s, all, total, mult), s, purseOf(pp));
       if (bases.track) break;
       for (const b of bases) {
         if (b.track || !b.qty) continue;
@@ -1481,7 +1537,7 @@ export function taskProbes(st, p, m, ctx = {}) {
     if (!e.taskId || !slayOk(e, slay)) continue;
     const range = gameTaskRange('slay', e.taskId, total, taskWeightsOf(ctx));
     for (const lucky of [0, 1]) {
-      const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky);
+      const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
       if (!t.known) continue;
       for (const mult of PROBE_MULTS) {
         // the per-task figures at `mult` times the default size, as sizedTrack scales them

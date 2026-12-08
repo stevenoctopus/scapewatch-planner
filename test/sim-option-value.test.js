@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, taskProbes, probeId, gameTaskRange } from '../src/core/sim/rates.js';
+import { trackRates, taskProbes, probeId, gameTaskRange, plunderGoldPerSuccess } from '../src/core/sim/rates.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { nowPrices, optionWorth, rollWorth, pricedColumn, snapshotOf, rerollGain, rollAtoms, oneSidedTerms } from '../src/core/sim/optionValue.js';
 import { allocate } from '../src/core/sim/allocate.js';
@@ -371,14 +371,14 @@ test('a gold goal: gold priced at 1 / (gold per hour); the split is the account\
   assert.ok(!r.timeline.some(e => e.kind === 'donate'));
   const st = initState(p, mG), pp = toPlayer(st, p);
   near(snap.finish, ((5000 - 100) / (1 + mG.skilling.xpBonus(pp, 'alms')) - 700) / tr.gold, 1e-9, 'finish');
-  // a task's gold: 40 a successful action, by hand from the task's own figures
+  // a task's gold: the published gold of a successful action, by hand from the task's own figures
   const task = { skill: 'plunder', activityId: 'plunder0', quantity: 40 };
   const k = mG.skilling.taskRates(pp, task, { req: 1, successXP: adG.plunder.activities[0].successXP });
   const w = optionWorth(mG, p, ctx, { kind: 'skill', task }, snap);
   assert.deepEqual(Object.keys(w.terms), ['gold']);
   assert.ok(w.terms.gold > 0);
   near(w.hours, k.seconds / 3600, 1e-12);
-  near(w.terms.gold, 40 * k.actions * snap.prices.gold, 1e-9, '40 gold an action (failed ones too) at the dual');
+  near(w.terms.gold, plunderGoldPerSuccess(0) * k.success * k.actions * snap.prices.gold, 1e-9, "Plunder's published gold per successful action at the dual");
   // a fishing task earns nothing the plan wants
   near(optionWorth(mG, p, ctx, fishOpt(0, 40), snap).worth, 0, 1e-12);
 });
