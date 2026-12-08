@@ -6228,7 +6228,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const [j, d] of Object.entries(daily.cols)) if (d.n && set.has(spec.typeOf[d.track])) cc[j] = -d.n;
       if (set.has(UNT_S)) cc["q:spillS"] = -1;
       if (set.has(UNT_C)) cc["q:spillC"] = -1;
-      rows["q:cut" + k] = { tracks: tr, cols: cc };
+      rows["q:cut:" + cutKey(ct)] = { tracks: tr, cols: cc };
     });
     const day = 1 / QUEUE.DAILY_TOOL_HOURS;
     for (const [tool, list] of Object.entries(daily.byTool)) {
@@ -6410,6 +6410,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         keep(xs, info.w);
         break;
       }
+      const basicKeys = res.basis && res.basis.hint;
       const Fw = (ct) => {
         const fs = coverOf(ct, spec.policies);
         let v = 0;
@@ -6424,7 +6425,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (dropped.has(k2)) continue;
         let xS = 0;
         for (const t of ct.S) xS += xs[t] || 0;
-        if (xS - Fw(ct) < -1e-7) {
+        if (xS - Fw(ct) < -1e-7 && !(basicKeys && basicKeys.has("r:q:cut:" + k2))) {
           dropped.add(k2);
           have.delete(k2);
           cuts.splice(c, 1);
@@ -11696,7 +11697,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/sim/allocate.js
   var MAX_PIVOTS = 1e4;
-  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0 };
+  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0 };
   var DOUBT = 1e-7;
   var REFRESH_PIVOTS = 2e3;
   var Basis = class {
@@ -12025,6 +12026,65 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (let j = 0; j < a && hot; j++) if (S.ids[n + j] !== AUX + X.cols[j]) hot = false;
         for (let k = 0; k < m && hot; k++) if (S.keys[k] !== reqs[k].key) hot = false;
         for (let q = 0; q < N * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
+      }
+      if (!hot && S && S.n === N && S.tracks === n && S.m !== void 0 && S.pivots < REFRESH_PIVOTS) {
+        let ok = true;
+        for (let i = 0; i < n && ok; i++) if (S.ids[i] !== ids[i]) ok = false;
+        for (let j = 0; j < a && ok; j++) if (S.ids[n + j] !== AUX + X.cols[j]) ok = false;
+        if (ok) {
+          const om = S.m, oW = om + N, at = /* @__PURE__ */ new Map();
+          for (let k = 0; k < om; k++) at.set(S.keys[k], k);
+          const map = new Int32Array(m), back = new Int32Array(om).fill(-1);
+          let shared = 0;
+          for (let k = 0; k < m && ok; k++) {
+            const o = at.get(reqs[k].key);
+            map[k] = o === void 0 ? -1 : o;
+            if (o === void 0) continue;
+            back[o] = k;
+            shared++;
+            for (let i = 0; i < N; i++) if (S.A[i * om + o] !== A[i * m + k]) {
+              ok = false;
+              break;
+            }
+          }
+          for (let i = 0; i < N && ok; i++) {
+            const b = S.basic[i];
+            if (b < om && back[b] < 0) ok = false;
+          }
+          if (ok && shared) {
+            const G = new Basis(N, m), oT = S.T, T2 = G.T;
+            G.tracks = n;
+            for (let i = 0; i < N; i++) G.ids[i] = S.ids[i];
+            for (let k = 0; k < m; k++) G.keys[k] = reqs[k].key;
+            G.A.set(A.subarray(0, N * m));
+            for (let i = 0; i < N; i++) {
+              const row = i * W3, orow = i * oW;
+              for (let k = 0; k < m; k++) {
+                if (map[k] >= 0) {
+                  T2[row + k] = oT[orow + map[k]];
+                  continue;
+                }
+                let v = 0;
+                for (let r = 0; r < N; r++) {
+                  const inv = oT[orow + om + r];
+                  if (inv !== 0) v += inv * A[r * m + k];
+                }
+                T2[row + k] = v;
+              }
+              for (let r = 0; r < N; r++) T2[row + m + r] = oT[orow + om + r];
+              const b = S.basic[i];
+              G.basic[i] = b < om ? back[b] : m + (b - om);
+              G.rhs[i] = S.rhs[i];
+            }
+            G.pivots = S.pivots;
+            G.cleanAt = S.cleanAt;
+            G.hint = S.hint ? new Set(S.hint) : null;
+            G.hintAt = -1;
+            S = G;
+            hot = true;
+            allocateStats.grown++;
+          }
+        }
       }
     }
     allocateStats.solves++;
@@ -16762,7 +16822,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/optionValue.js
-  var QUEUE_ROW = /^q:(rows$|cut\\d+$|n:|nl:)/;
+  var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:)/;
   var isQ = (id) => id.startsWith("q:");
   function pricedColumn(call, id, prices2) {
     const t = call.tracks[id], terms = {};
@@ -23130,7 +23190,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const [j, d] of Object.entries(daily.cols)) if (d.n && set.has(spec.typeOf[d.track])) cc[j] = -d.n;
       if (set.has(UNT_S)) cc["q:spillS"] = -1;
       if (set.has(UNT_C)) cc["q:spillC"] = -1;
-      rows["q:cut" + k] = { tracks: tr, cols: cc };
+      rows["q:cut:" + cutKey(ct)] = { tracks: tr, cols: cc };
     });
     const day = 1 / QUEUE.DAILY_TOOL_HOURS;
     for (const [tool, list] of Object.entries(daily.byTool)) {
@@ -23312,6 +23372,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         keep(xs, info.w);
         break;
       }
+      const basicKeys = res.basis && res.basis.hint;
       const Fw = (ct) => {
         const fs = coverOf(ct, spec.policies);
         let v = 0;
@@ -23326,7 +23387,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (dropped.has(k2)) continue;
         let xS = 0;
         for (const t of ct.S) xS += xs[t] || 0;
-        if (xS - Fw(ct) < -1e-7) {
+        if (xS - Fw(ct) < -1e-7 && !(basicKeys && basicKeys.has("r:q:cut:" + k2))) {
           dropped.add(k2);
           have.delete(k2);
           cuts.splice(c, 1);
@@ -24795,7 +24856,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/sim/allocate.js
   var MAX_PIVOTS = 1e4;
-  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0 };
+  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0 };
   var DOUBT = 1e-7;
   var REFRESH_PIVOTS = 2e3;
   var Basis = class {
@@ -25124,6 +25185,65 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (let j = 0; j < a && hot; j++) if (S.ids[n + j] !== AUX + X.cols[j]) hot = false;
         for (let k = 0; k < m && hot; k++) if (S.keys[k] !== reqs[k].key) hot = false;
         for (let q = 0; q < N * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
+      }
+      if (!hot && S && S.n === N && S.tracks === n && S.m !== void 0 && S.pivots < REFRESH_PIVOTS) {
+        let ok = true;
+        for (let i = 0; i < n && ok; i++) if (S.ids[i] !== ids[i]) ok = false;
+        for (let j = 0; j < a && ok; j++) if (S.ids[n + j] !== AUX + X.cols[j]) ok = false;
+        if (ok) {
+          const om = S.m, oW = om + N, at = /* @__PURE__ */ new Map();
+          for (let k = 0; k < om; k++) at.set(S.keys[k], k);
+          const map = new Int32Array(m), back = new Int32Array(om).fill(-1);
+          let shared = 0;
+          for (let k = 0; k < m && ok; k++) {
+            const o = at.get(reqs[k].key);
+            map[k] = o === void 0 ? -1 : o;
+            if (o === void 0) continue;
+            back[o] = k;
+            shared++;
+            for (let i = 0; i < N; i++) if (S.A[i * om + o] !== A[i * m + k]) {
+              ok = false;
+              break;
+            }
+          }
+          for (let i = 0; i < N && ok; i++) {
+            const b = S.basic[i];
+            if (b < om && back[b] < 0) ok = false;
+          }
+          if (ok && shared) {
+            const G = new Basis(N, m), oT = S.T, T2 = G.T;
+            G.tracks = n;
+            for (let i = 0; i < N; i++) G.ids[i] = S.ids[i];
+            for (let k = 0; k < m; k++) G.keys[k] = reqs[k].key;
+            G.A.set(A.subarray(0, N * m));
+            for (let i = 0; i < N; i++) {
+              const row = i * W2, orow = i * oW;
+              for (let k = 0; k < m; k++) {
+                if (map[k] >= 0) {
+                  T2[row + k] = oT[orow + map[k]];
+                  continue;
+                }
+                let v = 0;
+                for (let r = 0; r < N; r++) {
+                  const inv = oT[orow + om + r];
+                  if (inv !== 0) v += inv * A[r * m + k];
+                }
+                T2[row + k] = v;
+              }
+              for (let r = 0; r < N; r++) T2[row + m + r] = oT[orow + om + r];
+              const b = S.basic[i];
+              G.basic[i] = b < om ? back[b] : m + (b - om);
+              G.rhs[i] = S.rhs[i];
+            }
+            G.pivots = S.pivots;
+            G.cleanAt = S.cleanAt;
+            G.hint = S.hint ? new Set(S.hint) : null;
+            G.hintAt = -1;
+            S = G;
+            hot = true;
+            allocateStats.grown++;
+          }
+        }
       }
     }
     allocateStats.solves++;
@@ -29880,7 +30000,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/optionValue.js
-  var QUEUE_ROW = /^q:(rows$|cut\\\\d+$|n:|nl:)/;
+  var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:)/;
   var isQ = (id) => id.startsWith("q:");
   function pricedColumn(call, id, prices2) {
     const t = call.tracks[id], terms = {};
