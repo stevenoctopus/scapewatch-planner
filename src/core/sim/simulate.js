@@ -916,6 +916,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // The hours each offered piece would save the split (GEAR_BUY_NOTE): for each piece on a Pareto front of the owned
   // gear (wearable), the last split's programme solved again with the fights it runs re-rated wearing it.
   let gearWorthKey = null, gearWorthVal = {};
+  const gearBase = new Map(); // piece id -> { key: the gear got, pG: the base player wearing it }
   function gearWorth(offers) {
     const want = wearable(offers);
     const fights = [];
@@ -927,17 +928,26 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (!want.size || !fights.length || !lpEval) return gearWorthVal;
     const base = lpFinishWith(null);
     if (base == null) return gearWorthVal;
+    const sameRepl = new Map();
     for (const g of want) {
-      const pG = gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player;
+      // the base player wearing it, one object per piece while the gear got stays the same: the rates' cache is kept
+      // by base player (rates.js cacheFor), so the piece's tracks are worked out afresh only where the state moved
+      const gk = JSON.stringify(gearGot);
+      let e = gearBase.get(g);
+      if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player });
+      const pG = e.pG;
       // the fights re-rated wearing it: the combat training tracks (trackRates) and the monster tracks (fightTracks)
-      const pp = toPlayer(st, pG), tr = fights.some(id => !id.startsWith('fight:')) ? trackRates(st, pp, m, rctx) : {};
+      const pp = pG, tr = fights.some(id => !id.startsWith('fight:')) ? trackRates(st, pp, m, rctx, { noDelve: true }) : {};
       const mon = fights.filter(id => id.startsWith('fight:')), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map(id => active[id].src.taskId)) : {};
       const repl = {};
       for (const id of fights) {
         const t = id.startsWith('fight:') ? ft[active[id].src.taskId] : tr[id];
         if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
       }
-      const f = lpFinishWith(repl);
+      // pieces that re-rate the fights to the same tracks (most armour of a tier does) are one programme: solved once
+      const rk = JSON.stringify(Object.keys(repl).sort().map(id => [id, repl[id]]));
+      let f = sameRepl.get(rk);
+      if (f === undefined) sameRepl.set(rk, f = lpFinishWith(repl));
       if (f != null && f < base - 1e-9) gearWorthVal[g] = base - f;
     }
     return gearWorthVal;
@@ -1387,6 +1397,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // a forced drain (src.drain, not src.uses: no choice for the LP); the stretch ends when a pool runs out (the stock
   // event), and the next plan walks on the tiers left.
   const tourMemo = new Map();
+  // the walk functions (walking.pairTravel keeps each pair's answer), one per set of tiers held (and tier counted)
+  const pairFns = new Map();
+  const pairOf = (held, only) => { const k = [...held].sort().join('') + '|' + (only || ''); let f = pairFns.get(k); if (!f) pairFns.set(k, f = pairTravel(m, held, only)); return f; };
   function withTravel(act) {
     if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
     const prev = taskMixNodes(lastShares, lastActive, trackNodes);
@@ -1407,9 +1420,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let tour = tourMemo.get(key);
     if (!tour) { tour = nodeTour(m, ids); if (tourMemo.size > 64) tourMemo.clear(); tourMemo.set(key, tour); }
     const rows = queueRowCount(totalLevel(st, p), (st.own[unlockKey(m, 'auditors_docket')] || 0) >= 0.5);
-    const ord = batchOrderTravel(m, prev, rows, pairTravel(m, held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+    const ord = batchOrderTravel(m, prev, rows, pairOf(held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
     // each tier's charges under the chosen order (the same policy, counting the walks that tier fires on)
-    const byTier = [...held].map(k => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), px => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
+    const byTier = [...held].map(k => [k, batchOrderTravel(m, prev, rows, pairOf(held, k), px => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
     let out = null;
     for (const id of Object.keys(nodesOf)) {
       const t = act[id], ns = nodesOf[id];

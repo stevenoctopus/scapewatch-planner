@@ -464,12 +464,21 @@ export function firingTier(d, held) {
  */
 export function pairTravel(m, held, only) {
   const h = held instanceof Set ? held : new Set(held ? [held] : []);
+  // a walk's answer depends on the two nodes alone (the map, the tiers held and `only` are fixed here), so each pair
+  // is worked out once per function: the caller may keep the function (simulate.js withTravel) to keep the answers
+  const memo = new Map();
+  const ZERO = [0, 0];
   return (a, b) => {
-    if (a === b) return [0, 0];
+    if (a === b) return ZERO;
+    let row = memo.get(a);
+    if (!row) memo.set(a, row = new Map());
+    let v = row.get(b);
+    if (v !== undefined) return v;
     const d = m.dist(a, b), k = firingTier(d, h);
-    if (only) return [k === only ? 1 : 0, 0];
-    if (!k) return [d, 0];
-    const n = m.nodesById[b];
-    return [k === 3 ? 0 : k === 2 ? (n.type === 'bank' ? 0 : n.nearestBankDistance || 0) : meanFromBanks(m, b), 1];
+    if (only) v = [k === only ? 1 : 0, 0];
+    else if (!k) v = [d, 0];
+    else { const n = m.nodesById[b]; v = [k === 3 ? 0 : k === 2 ? (n.type === 'bank' ? 0 : n.nearestBankDistance || 0) : meanFromBanks(m, b), 1]; }
+    row.set(b, v);
+    return v;
   };
 }

@@ -1383,7 +1383,8 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     // The dungeons: the raid model takes its fights from the board and reads only the Slay and Delve levels and the
     // loadout ids from the player it is given (raids.js run), so that player is the base one with those two levels;
     // its last resort, combat.fight on a monster with no safe fight, gets the state's real player.
-    if (m.raids && m.raids.list && m.raids.list.length) {
+    // opts.noDelve: the caller reads the fight tracks only (simulate.js gearWorth), so the dungeons are left out
+    if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
       const rr = raidRespawnReduction(st, lv.alms || 1);
       Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + rr + '|' + board.sig, () => {
         const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };

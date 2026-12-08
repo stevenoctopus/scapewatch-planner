@@ -231,6 +231,27 @@ export function mostViolated(x, w, p, q, policies) {
   return { S: [...os.slice(0, best.i), ...oc.slice(0, best.j)], gap: best.gap, PS: ps.ds[best.i], QS: pc.ds[best.j] };
 }
 
+/**
+ * Every prefix pair that is the most violated of its row or of its column (for each skilling prefix the best combat
+ * prefix, and the other way round), with gap > tol, most violated first: the sets mostViolated passes over on the way
+ * to its one. Each is a valid inequality of the queue (any set is), so adding them all changes no optimum; it only
+ * spares solves (allocateQueued).
+ */
+export function violatedSets(x, w, p, q, policies, tol) {
+  const pols = policies.filter(pl => (w[pl.id] || 0) > 0);
+  const F = (PS, QS) => pols.reduce((s, pl) => s + w[pl.id] * coverage(pl, PS, QS), 0);
+  const order = d => Object.keys(x).filter(k => x[k] > 0 && d[k] > 0).sort((a, b) => x[b] / d[b] - x[a] / d[a] || (a < b ? -1 : 1));
+  const os = order(p), oc = order(q);
+  const pre = (o, d) => { const xs = [0], ds = [0]; for (const k of o) { xs.push(xs[xs.length - 1] + x[k]); ds.push(Math.min(1, ds[ds.length - 1] + d[k])); } return { xs, ds }; };
+  const ps = pre(os, p), pc = pre(oc, q);
+  const nI = os.length + 1, nJ = oc.length + 1, G = new Float64Array(nI * nJ);
+  for (let i = 0; i < nI; i++) for (let j = 0; j < nJ; j++) G[i * nJ + j] = !i && !j ? -Infinity : ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
+  const pick = new Map();
+  for (let i = 0; i < nI; i++) { let bj = -1, bg = tol; for (let j = 0; j < nJ; j++) if (G[i * nJ + j] > bg) { bg = G[i * nJ + j]; bj = j; } if (bj >= 0) pick.set(i * nJ + bj, bg); }
+  for (let j = 0; j < nJ; j++) { let bi = -1, bg = tol; for (let i = 0; i < nI; i++) if (G[i * nJ + j] > bg) { bg = G[i * nJ + j]; bi = i; } if (bi >= 0) pick.set(bi * nJ + j, bg); }
+  return [...pick].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => { const i = Math.floor(k / nJ), j = k % nJ; return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] }; });
+}
+
 /** P(S), Q(S) of a set. */
 export function massOf(S, p, q) {
   let PS = 0, QS = 0;
@@ -566,11 +587,25 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
   const sig = drawSig(p, q);
   const pool = spec.cutPool ? (spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig)) : [];
   const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
+  // what is kept for the next call with these draws: the cuts tight at this call's split (keep), written when it
+  // converges. A cut with slack there is left out: if a later split breaks it the separation finds it again (it is
+  // exact over every set), so which cuts a solve starts from changes how many solves it takes, never its split (the
+  // converged split is the canonical optimum of the queue's whole region: it is in the region, the region's optimal
+  // face is inside the relaxation's, and allocate's canonical point of the larger face lies in the smaller).
+  const keep = (xs, w) => {
+    if (!spec.cutPool) return;
+    const F = ct => spec.policies.reduce((s2, pl) => s2 + (w[pl.id] || 0) * coverage(pl, ct.PS, ct.QS), 0);
+    const tight = cuts.filter(ct => { let xS = 0; for (const t of ct.S) xS += xs[t] || 0; return xS - F(ct) >= -1e-7; });
+    pool.length = 0;
+    for (const ct of tight.slice(0, MAX_POOL)) pool.push(ct);
+  };
   spec.bound = new Set();
   let res = null, info = null;
   for (let k = 0; k <= maxCuts; k++) {
     const qa = queueAux(tracks, spec, cuts);
-    res = alloc(tracks, need, undefined, logRates, mergeAux(aux, qa), opts);
+    // warm: the caller's basis for the first solve, then each solve's own (allocate reuses a basis only when the
+    // programme is the one it was built from, and otherwise starts from its optimum's columns as a hint: exact either way)
+    res = alloc(tracks, need, res && res.basis ? res.basis : warm, logRates, mergeAux(aux, qa), opts);
     if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
     const prod = res.production || {};
     let rows = 0;
@@ -614,14 +649,18 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     for (const t in x) xs[t] = x[t] / rows;
     const mv = mostViolated(xs, info.w, p, q, spec.policies);
     info.gap = mv.gap;
-    if (!(mv.gap > tol)) { info.converged = true; break; }
+    if (!(mv.gap > tol)) { info.converged = true; keep(xs, info.w); break; }
     if (mv.gap === Infinity) throw new Error('allocateQueued: a track runs a type the queue never offers: ' + mv.S.join(', '));
     // a set already cut and still violated is the LP's own round-off (allocate solves to its scaled tolerance): stop
     const key = cutKey(mv);
-    if (have.has(key)) { info.converged = true; info.roundOff = mv.gap; break; }
-    have.add(key);
-    cuts.push(mv);
-    if (spec.cutPool && pool.length < MAX_POOL) pool.push(mv);
+    if (have.has(key)) { info.converged = true; info.roundOff = mv.gap; keep(xs, info.w); break; }
+    // the most violated set and the other violated sets the separation passed over (violatedSets): all valid, fewer solves
+    for (const ct of [mv, ...violatedSets(xs, info.w, p, q, spec.policies, tol)]) {
+      const k2 = cutKey(ct);
+      if (have.has(k2)) continue;
+      have.add(k2);
+      cuts.push(ct);
+    }
   }
   res.taskQueue = info;
   return res;
