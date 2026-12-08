@@ -23,6 +23,7 @@
 //  - with the raid potion switch off a melee potion in effect lost no attack in a melee run (1,413 before and
 //    after); with it on, the potion in effect lost one attack per swing of the host;
 //  - with no ammunition worn the swings report ammoQty 0 and the run goes on.
+//  - raid_leave is answered by raid_left {} (no raid_state follows it).
 // Not seen yet, and handled either way: a run that finishes (raid_run_complete), and a refusal of the next start
 // (every run then gets a lobby of its own: `refused`). stats() keeps what the runs paid next to what the plan
 // expects.

@@ -47,3 +47,12 @@ test('duel: a scaled monster (a corrupted dungeon slot) has its levels times the
   assert.ok(s.player[0][0].hit <= d.player[0][0].hit + 1e-12);
   assert.equal(combat.duel(fx.player, 'no_such_monster'), null);
 });
+
+test('duel: noAmmo is the penalty of a style that takes ammunition; a melee set swings the same with it', () => {
+  // (seen on the owner's account, 8 Dec 2026: a melee dungeon run with nothing in the ammunition slot swung at its
+  // full max hit, 13 on every one of 180 swings; the client halves the scores only for a ranged or magic weapon)
+  const p = { ...fx.player, equipmentLoadouts: { ...fx.player.equipmentLoadouts, melee_1: {} } };
+  assert.deepEqual(combat.duel(p, 'feeble_acid_slime', { loadoutId: 'melee_1', noAmmo: true }), combat.duel(p, 'feeble_acid_slime', { loadoutId: 'melee_1' }));
+  const withAmmo = combat.duel(p, 'feeble_acid_slime', { loadoutId: 'magic_1' }), without = combat.duel(p, 'feeble_acid_slime', { loadoutId: 'magic_1', noAmmo: true });
+  assert.ok(without.player[1][0].maxHit < withAmmo.player[1][0].maxHit);
+});

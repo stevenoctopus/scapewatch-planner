@@ -395,7 +395,8 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const crit = critSources(p);
     const sh = shardEffects(p), gl = globeBonuses(p); // slates: crit; Globes of Skills: min/max hit, crit damage
     const ammoQty = bankQty(p, ls.ammo);
-    const hasAmmo = !noAmmo && (!sm.ammo || (ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0));
+    // (noAmmo: the fight with the ammunition slot empty. Only a style that takes ammunition has the penalty.)
+    const hasAmmo = !sm.ammo || (!noAmmo && !!(ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0));
     // Spirit modifier (game: spiritModifier): 1 + min(40%, 10% + 2.5% per source) while you have Spirit. Sources: Spirit
     // pet, shiny pet, cape, trimmed cape, max cape, trimmed max cape, all-skills pet and its shiny.
     const sp = (p.pets && p.pets.spirit) || {}, sc = (p.capes && p.capes.spirit) || {}, ap = (p.pets && p.pets.allSkills) || {};

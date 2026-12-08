@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.25
+// @version      0.51.26
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.25" : "dev";
+  var VERSION = true ? "0.51.26" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1804,7 +1804,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const crit = critSources(p);
       const sh = shardEffects(p), gl = globeBonuses(p);
       const ammoQty = bankQty(p, ls.ammo);
-      const hasAmmo = !noAmmo && (!sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
+      const hasAmmo = !sm.ammo || !noAmmo && !!(ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
       const sp = p.pets && p.pets.spirit || {}, sc = p.capes && p.capes.spirit || {}, ap = p.pets && p.pets.allSkills || {};
       const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
       const spiritOn = 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources);
@@ -20631,7 +20631,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.25" : "dev";
+  var VERSION = true ? "0.51.26" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -22003,7 +22003,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const crit = critSources(p);
       const sh = shardEffects(p), gl = globeBonuses(p);
       const ammoQty = bankQty(p, ls.ammo);
-      const hasAmmo = !noAmmo && (!sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
+      const hasAmmo = !sm.ammo || !noAmmo && !!(ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
       const sp = p.pets && p.pets.spirit || {}, sc = p.capes && p.capes.spirit || {}, ap = p.pets && p.pets.allSkills || {};
       const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
       const spiritOn = 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources);
