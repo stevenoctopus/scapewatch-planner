@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.4
+// @version      0.51.5
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.4" : "dev";
+  var VERSION = true ? "0.51.5" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -740,9 +740,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return c;
     };
     const canPlace = (s, mask) => {
-      const pos = popc(mask);
-      if (pinAt[pos] !== -1 && pinAt[pos] !== s) return false;
-      if (slots[s].pinnedAt != null && slots[s].pinnedAt !== pos) return false;
+      const pos2 = popc(mask);
+      if (pinAt[pos2] !== -1 && pinAt[pos2] !== s) return false;
+      if (slots[s].pinnedAt != null && slots[s].pinnedAt !== pos2) return false;
       return (predMask[s] & mask) === predMask[s];
     };
     for (let s = 0; s < n; s++) {
@@ -5064,8 +5064,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return t;
   }
   function batchOrderTravel(m, mix, R2, pair, score, tour, extra, fix) {
-    const pos = new Map((tour || nodeTour(m, [.../* @__PURE__ */ new Set([...mix.map((x) => x.id), ...extra || []])].sort())).map((id, i) => [id, i]));
-    const xs = mix.filter((x) => x.p > 0 && pos.has(x.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+    const pos2 = new Map((tour || nodeTour(m, [.../* @__PURE__ */ new Set([...mix.map((x) => x.id), ...extra || []])].sort())).map((id, i) => [id, i]));
+    const xs = mix.filter((x) => x.p > 0 && pos2.has(x.id)).sort((a, b) => pos2.get(a.id) - pos2.get(b.id));
     const N = xs.length, p = xs.map((x) => x.p), P = new Float64Array(N + 1);
     for (let i = 0; i < N; i++) P[i + 1] = P[i] + p[i];
     const tot = P[N];
@@ -5154,10 +5154,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const H2 = best.H, pw = (x, k) => k === 0 ? 1 : x > 0 ? Math.pow(x, k) : 0;
     const minP = xs.map((_, j) => pw(1 - P[j], H2) - pw(1 - P[j] - p[j], H2)), maxP = xs.map((_, j) => pw(P[j] + p[j], H2) - pw(P[j], H2));
     for (const id of extra || []) {
-      if (at.has(id) || !pos.has(id)) continue;
-      const k = pos.get(id);
+      if (at.has(id) || !pos2.has(id)) continue;
+      const k = pos2.get(id);
       let b = 0;
-      while (b < N && pos.get(xs[b].id) < k) b++;
+      while (b < N && pos2.get(xs[b].id) < k) b++;
       const Px = P[b], c = (i) => pair(xs[i].id, id);
       const fromLast = (w) => {
         let a = 0, z = 0;
@@ -8961,7 +8961,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         r.estRate = Math.max(...(r.estOpts || r.opts).map(estRate));
       }
       const snap = live ? live.snap : null;
-      const later = snap && (snap.t > 0 || snap.before && snap.before.length) ? { t: snap.t || 0, before: snap.before || [] } : null;
+      const later2 = snap && (snap.t > 0 || snap.before && snap.before.length) ? { t: snap.t || 0, before: snap.before || [] } : null;
       return {
         speed: perHour / 3600,
         vigorBack,
@@ -8971,7 +8971,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         fellBack,
         shown,
         pricesAt: live ? live.at : null,
-        later,
+        later: later2,
         // why the picks are not by the plan though the setting asks for it
         planOff: cfg.planPrices === true && !byPlan ? !live ? "no plan prices yet" : "walking pays for itself at the plan's prices, so pixels can't be the route's unit" : null
       };
@@ -9497,7 +9497,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const ad = ctx.ad || {};
     const T = m.valuation.targetXp;
     const xpOf = (s) => p.skills[s] && p.skills[s].xp || 0;
-    const at99 = (s) => ({ ...p, skills: { ...p.skills, [s]: { ...p.skills[s] || {}, level: 99 } } });
+    const at992 = (s) => ({ ...p, skills: { ...p.skills, [s]: { ...p.skills[s] || {}, level: 99 } } });
     const pe = endPlayer(m, p);
     const endRate = (s) => (ad[s] ? m.valuation.rateAt(pe, s, 99, ad) : m.valuation.rateAfter(p, s, ad, 1)) || ctx.rates[s] || 0;
     let petH = 0, missing = 0;
@@ -9519,7 +9519,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (let t = 0; t <= 10; t++) {
       if (col.plunder_gauntlets && col.plunder_gauntlets["thiefs_gauntlets_t" + t]) continue;
       const a = pl.find((x) => (x.tier || 0) === t);
-      const r = a && m.skilling.activityRate(at99("plunder"), "plunder", a);
+      const r = a && m.skilling.activityRate(at992("plunder"), "plunder", a);
       if (!r) continue;
       const need = t === 0 ? 500 : 1e3 * t;
       const lo = Math.max(xpOf("plunder"), tbl[TL[t]] || 0), hi = t < 10 ? tbl[TL[t + 1]] || 0 : T("plunder");
@@ -12425,7 +12425,51 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function fail(error) {
     return { shares: {}, finish: null, error };
   }
+  var LATER_LUCK = "later:luck";
+  var LATER_HOURS = "later:hours";
+  var LATER_GOLD = "later:gold";
+  var later = null;
+  function withLater(credit, fn) {
+    const was = later;
+    later = credit && (credit.luck > 0 || credit.gold > 0) ? credit : null;
+    try {
+      return fn();
+    } finally {
+      later = was;
+    }
+  }
   function allocate(tracks, need, warm, logRates, aux, opts) {
+    if (!later) return allocateOne(tracks, need, warm, logRates, aux, opts);
+    const L = later.luck > 0 ? later.luck : 0, G = later.gold > 0 && later.goldPool ? later.gold : 0;
+    for (let size2 = later.size || 1e4; ; size2 *= 16) {
+      const t2 = { ...tracks }, n2 = { ...need, xp: { ...need && need.xp || {} } };
+      let a2 = aux;
+      if (L) {
+        t2[LATER_LUCK] = { known: true, hours: 1, xp: {}, luckXp: 1 / L, gold: 0, drops: [] };
+        n2.luck = (need && need.luck > 0 ? need.luck : 0) + size2 / L;
+      }
+      if (G) {
+        t2[LATER_HOURS] = { known: true, hours: 1, xp: { [LATER_GOLD]: 1 }, luckXp: 0, gold: 0, drops: [] };
+        n2.xp[LATER_GOLD] = size2;
+        a2 = { ...aux || {}, cols: { ...aux && aux.cols || {}, [LATER_GOLD]: { xp: { [LATER_GOLD]: G }, uses: { [later.goldPool]: 1 } } } };
+      }
+      const r = allocateOne(t2, n2, warm, logRates, a2, opts);
+      if (!r || typeof r.finish !== "number" || !(r.finish > 0)) return r;
+      const sL = L ? r.shares[LATER_LUCK] || 0 : 0, sG = G ? r.shares[LATER_HOURS] || 0 : 0;
+      if ((L && !(sL > 0) || G && !(sG > 0)) && size2 < 1e12) {
+        warm = r.basis || warm;
+        continue;
+      }
+      const real = 1 - sL - sG, F = r.finish * real;
+      const shares = {}, production = {};
+      for (const id in r.shares) if (id !== LATER_LUCK && id !== LATER_HOURS) shares[id] = real > 0 ? r.shares[id] / real : 0;
+      for (const j in r.production) if (j !== LATER_GOLD) production[j] = real > 0 ? r.production[j] / real : 0;
+      const prices2 = { ...r.prices, xp: { ...r.prices.xp } };
+      delete prices2.xp[LATER_GOLD];
+      return { ...r, shares, production, prices: prices2, finish: F, net: r.finish - (L ? size2 : 0) - (G ? size2 : 0), later: { luckHours: sL * r.finish, goldHours: sG * r.finish, size: size2 } };
+    }
+  }
+  function allocateOne(tracks, need, warm, logRates, aux, opts) {
     const ids = liveTracks(Object.keys(tracks || {}).filter((id) => tracks[id] && tracks[id].known).sort(), aux);
     const cand = [];
     const bad = candidates(need, cand);
@@ -13323,8 +13367,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rs[j] = sum;
       }
       I.B = { XR, rs, cm, rho, pos: null };
-      const pos = I.B.pos = new Int32Array(N).fill(-1);
-      for (let j = 0; j < k; j++) pos[P[j]] = j;
+      const pos2 = I.B.pos = new Int32Array(N).fill(-1);
+      for (let j = 0; j < k; j++) pos2[P[j]] = j;
     }
     const B = I.B;
     if (!(B.rho < 1)) return Infinity;
@@ -16857,6 +16901,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         shares: lpRes.shares,
         // the requirements nothing could meet (dropped from the programme: plan)
         infeasible: [...infeasible.keys()],
+        // the later credit's hours in that programme (allocate.js withLater), when one was set
+        later: real && real.raw.later || null,
         lp: real && { tracks: real.tracks, need: real.need, logRates: real.logRates, aux: real.aux, production: real.raw.production || {} },
         // the stock the split was given (the gold held too, whatever it donates once it has planned)
         probes: null,
@@ -17470,12 +17516,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     const targeted = new Set(P.detours.filter((d) => d.kind !== "train").map((d) => d.target));
-    const later = [];
+    const later2 = [];
     for (const e of cur.result.timeline || []) {
       const k = e.kind === "own" && e.detail && e.detail.key;
-      if (k && !k.startsWith(NOT_FARMABLE) && !state.chestKeys.has(k) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later.includes(k)) later.push(k);
+      if (k && !k.startsWith(NOT_FARMABLE) && !state.chestKeys.has(k) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later2.includes(k)) later2.push(k);
     }
-    for (const target of [...state.farmKeys, ...later]) {
+    for (const target of [...state.farmKeys, ...later2]) {
       if (targeted.has(target)) continue;
       for (const at of [0, pick(state, anchors)]) add({ detours: [...P.detours, { id: "farm:" + target, kind: "farm", target, at }], levers: P.levers });
     }
@@ -17811,7 +17857,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/stages.js
   var STAGE_LATER = Object.freeze(["luck", "alms"]);
   var STAGE_NOTES = Object.freeze({
-    later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (their late-game cost is not priced yet)",
+    later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log's late-game cost is not priced yet)",
     bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it"
   });
   var TIERS3 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
@@ -17883,6 +17929,65 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const c = await stageChain(m, p, ctx, { max: n, pause });
     if (!c.stages.length) return null;
     return { finish: c.stages[0].hours, rolls: c.stages[0].rolls, stages: c.stages.map((x) => ({ hours: x.hours, rolls: x.rolls })) };
+  }
+  var pos = (v) => typeof v === "number" && v > 0 && v < Infinity ? v : 0;
+  function at99(m, p) {
+    const X = m.xpTable.xpForLevel, skills = { ...p.skills };
+    for (const s in skills) if (!STAGE_LATER.includes(s) && !((skills[s].xp || 0) >= X[99])) skills[s] = { ...skills[s], xp: X[99], level: 99 };
+    return { ...p, skills };
+  }
+  function laterBounds(m, p, ctx) {
+    const X = m && m.xpTable && m.xpTable.xpForLevel;
+    if (!X || !p || !p.skills) return null;
+    const q = at99(m, p), own = {};
+    for (const s in q.skills) own[s] = q.skills[s].xp || 0;
+    const price = (skill, read) => {
+      const goal = m.valuation.targetXp(skill);
+      if (!(goal > (own[skill] || 0))) return 0;
+      const fs = simulate(m, q, {}, { ...ctx, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+      const v = fs && fs.finish > 0 ? read(fs.prices || {}) : null;
+      return v > 0 ? v : null;
+    };
+    const luck = price("luck", (pr) => pr.luck), gold = price("alms", (pr) => (pr.pool || {})[GOLD_POOL]);
+    return { luck, gold, luckPerHour: luck > 0 ? 1 / luck : null, goldPerHour: gold > 0 ? 1 / gold : null };
+  }
+  function madeOf(fs) {
+    const lp = fs && fs.lp || {}, aux = lp.aux || {}, gp = (aux.pools || {})[GOLD_POOL] || {}, cols = aux.cols || {};
+    let luck = 0, gold = 0;
+    for (const id in fs.shares) {
+      const sh = fs.shares[id], t = (lp.tracks || {})[id];
+      if (!(sh > 0) || !t) continue;
+      luck += sh * pos(t.luckXp);
+      gold += sh * (gp[id] || 0);
+    }
+    for (const j in lp.production || {}) {
+      const v = lp.production[j], c = cols[j];
+      if (!(v > 0) || !c) continue;
+      luck += v * pos(c.luck);
+      gold -= v * pos((c.uses || {})[GOLD_POOL]);
+    }
+    return { luck, gold };
+  }
+  function stageLater(m, p, ctx, bounds) {
+    const stage = stageOf(m, p), b = bounds || {};
+    const L = b.luck > 0 ? b.luck : 0, G = b.gold > 0 ? b.gold : 0;
+    if (!stage || !(L || G)) return null;
+    const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit);
+    const A = split(0, 0);
+    if (!A || !(A.finish > 0)) return null;
+    const mA = madeOf(A), cost = (fs, md, l, g) => fs.finish * (1 - l * md.luck - g * md.gold);
+    let moved = 0, loss = 0;
+    for (const [l, g] of [[L, 0], [0, G], [L, G]]) {
+      if (!(l || g) || l && g && !(L && G)) continue;
+      const C2 = split(l, g);
+      if (!C2 || !(C2.finish > 0)) return null;
+      let d = 0;
+      for (const id of /* @__PURE__ */ new Set([...Object.keys(A.shares), ...Object.keys(C2.shares)])) d += Math.abs((A.shares[id] || 0) * A.finish - (C2.shares[id] || 0) * C2.finish);
+      moved = Math.max(moved, d / 2 / A.finish);
+      loss = Math.max(loss, cost(A, mA, l, g) - cost(C2, madeOf(C2), l, g));
+    }
+    const same = moved <= 1e-9;
+    return { luck: L ? { price: L, perHour: mA.luck } : null, gold: G ? { price: G, perHour: mA.gold } : null, moved: same ? 0 : moved, cost: same ? 0 : Math.max(0, loss) };
   }
 
   // src/core/sim/optionValue.js
@@ -18596,8 +18701,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       try {
         const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs, rolls: snap.rolls || {} } };
         const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, (q) => nowBoostedStages(m, q, ctx));
+        if (!engine && r && !r.error && !ctx.goals) {
+          try {
+            r.later = stageLater(m, job.p, ctx, laterBounds(m, job.p, ctx));
+          } catch (e) {
+            r.later = null;
+          }
+        }
         if (r && !r.error) {
-          boostState = { sig, at: /* @__PURE__ */ new Date(), base: r.base, list: r.list, ms: now() - t0 };
+          boostState = { sig, at: /* @__PURE__ */ new Date(), base: r.base, list: r.list, later: r.later || null, ms: now() - t0 };
           boostError = null;
         } else boostError = r && r.error || "the worker gave no boost values";
         attachBoosts();
@@ -18704,7 +18816,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return computeNow();
       },
       /** The missing unlock drops' worth at today's state (sim/boosts.js): { at, base, list (best per hour first), busy, error } or null before the first pass. */
-      getBoosts: () => boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null,
+      getBoosts: () => boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, later: boostState && boostState.later || null, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null,
       onBoosts(fn) {
         boostListeners.push(fn);
         return () => {
@@ -18988,7 +19100,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           }
         });
       },
-      /** boosts({ p, ctx, modelState, snap: { mobs } }) -> Promise of { base, list } (sim/boosts.js boostWorths). A newer call ends an older one. */
+      /** boosts({ p, ctx, modelState, snap: { mobs } }) -> Promise of { base, list, later } (sim/boosts.js boostWorths; later: sim/stages.js stageLater). A newer call ends an older one. */
       boosts(job) {
         const my = ++bid;
         for (const [k, w] of boosts) {
@@ -19084,12 +19196,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     h += '<div class="btns"><button class="go sl-apply" ' + (stale || busy ? "disabled" : "") + ">" + (busy ? "Setting weight points\\u2026" : stale ? "Your points changed; solving again\\u2026" : "Apply " + rows.length + " weight point" + (rows.length === 1 ? "" : "s")) + "</button></div>";
     return h + sw;
   }
-  function stageHtml(st) {
+  function stageHtml(st, later2 = null) {
     if (!st || !(st.hours > 0)) return "";
     const hrs = (v) => (v >= 100 ? fmt(Math.round(v)) : v.toFixed(1)) + " hours";
     const name = (id) => String(id).replace(/_/g, " ");
     let h = \`<div class="sec">Today's stage</div><div class="help">The solve plans every skill to its next tier: about \` + hrs(st.hours) + " at today's rates. Each tier makes a skill faster, so after that it solves again at the new rates" + (st.next && st.next.hours > 0 ? " (the stage after is about " + hrs(st.next.hours) + ")" : "") + ".</div>";
-    h += \`<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today's values, so the solve no longer chases Luck XP at today's rate. Their late-game cost is not priced yet.</div>\`;
+    h += \`<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today's values, so the solve no longer chases Luck XP at today's rate.\` + (later2 ? "" : " Their late-game cost is not priced yet.") + "</div>";
+    if (later2) {
+      const per = (v) => fmt(Math.round(1 / v)), parts = [], it = later2.luck && later2.gold ? "them" : "it";
+      if (later2.luck) parts.push("an hour for every " + per(later2.luck.price) + " Luck XP");
+      if (later2.gold) parts.push("an hour for every " + per(later2.gold.price) + " gold");
+      h += '<div class="help">Checked: the stage was solved again with ' + (later2.luck && later2.gold ? "Luck XP and gold" : later2.luck ? "Luck XP" : "gold") + " worth anything up to the most " + (it === "them" ? "they" : "it") + " can be worth late in the game (" + parts.join(", ") + ": the best rates with every skill at 99 and what you have today). " + (later2.moved > 0 ? "The plan would differ in " + (later2.moved * 100 < 0.1 ? "under 0.1" : (later2.moved * 100).toFixed(1)) + "% of its hours, and leaving " + it + " out costs at most " + hrs(later2.cost) + " of this stage." : "The plan comes out the same at every such price, so leaving " + it + " out costs nothing today.") + " The log entries' late-game cost is not priced yet.</div>";
+    }
     if (st.left && st.left.length) h += '<div class="help">Nothing trains ' + esc(st.left.map(name).join(", ")) + " today, so " + (st.left.length === 1 ? "it stays" : "they stay") + " out of this stage.</div>";
     return h;
   }
@@ -19164,9 +19282,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const min = (px) => (px / plan.speed / 60).toFixed(1) + " min";
         const h = (v) => (v >= 0 ? "+" : "") + v.toFixed(2) + " h";
         const est = plan.valueHoursEstimate != null ? ' <span class="help">(rows on the old estimate, apart: ' + h(plan.valueHoursEstimateNow) + " \\u2192 " + h(plan.valueHoursEstimate) + ")</span>" : "";
-        const later = plan.pricesLater ? " <b>These are the prices of a later state</b>" + (plan.pricesLater.t > 0 ? ", " + plan.pricesLater.t.toFixed(2) + " h ahead" : "") + (plan.pricesLater.before.length ? ": the simulator first does what the bank already allows (" + esc(plan.pricesLater.before.slice(0, 4).map((e) => e.kind + (e.key ? " " + e.key : "")).join(", ")) + (plan.pricesLater.before.length > 4 ? ", \\u2026" : "") + ")" : "") + "." : "";
+        const later2 = plan.pricesLater ? " <b>These are the prices of a later state</b>" + (plan.pricesLater.t > 0 ? ", " + plan.pricesLater.t.toFixed(2) + " h ahead" : "") + (plan.pricesLater.before.length ? ": the simulator first does what the bank already allows (" + esc(plan.pricesLater.before.slice(0, 4).map((e) => e.kind + (e.key ? " " + e.key : "")).join(", ")) + (plan.pricesLater.before.length > 4 ? ", \\u2026" : "") + ")" : "") + "." : "";
         const err = sim && sim.nowError ? sim.nowError() : null;
-        const src = plan.source === "plan" ? "Picks by the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental: they do not yet include future speed-ups): the hours each task saves the rest of the game at today's rates (what it gives at those prices, minus the hours it takes)." + later + (plan.pricedByEstimate ? " " + plan.pricedByEstimate + " option" + (plan.pricedByEstimate === 1 ? "" : "s") + " the plan can't price " + (plan.pricedByEstimate === 1 ? "keeps" : "keep") + " the old estimate." : "") + (cfg.allowRerolls ? cfg.planRerolls ? " Rerolls by the plan's prices too." : " Rerolls by the old rule." : "") : "Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes." + (plan.planOff ? " Plan prices are on but not used: " + esc(plan.planOff + (err ? " (" + err + ")" : "")) + "." : "") + (plan.planShown ? " Each option's tooltip also shows its value at the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental, not used)." + later : "");
+        const src = plan.source === "plan" ? "Picks by the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental: they do not yet include future speed-ups): the hours each task saves the rest of the game at today's rates (what it gives at those prices, minus the hours it takes)." + later2 + (plan.pricedByEstimate ? " " + plan.pricedByEstimate + " option" + (plan.pricedByEstimate === 1 ? "" : "s") + " the plan can't price " + (plan.pricedByEstimate === 1 ? "keeps" : "keep") + " the old estimate." : "") + (cfg.allowRerolls ? cfg.planRerolls ? " Rerolls by the plan's prices too." : " Rerolls by the old rule." : "") : "Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes." + (plan.planOff ? " Plan prices are on but not used: " + esc(plan.planOff + (err ? " (" + err + ")" : "")) + "." : "") + (plan.planShown ? " Each option's tooltip also shows its value at the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental, not used)." + later2 : "");
         return "Walking <b>" + min(plan.walkNow) + "</b> \\u2192 <b>" + min(plan.walk) + "</b> \\xB7 task value <b>" + h(plan.valueHoursNow) + "</b> \\u2192 <b>" + h(plan.valueHours) + "</b>" + est + (plan.teleports || plan.teleportsNow ? "<br>Teleport charges used: <b>" + plan.teleportsNow + "</b> \\u2192 <b>" + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + " of walking, what it saves on an average far trip, so only longer trips are worth one)</span>" : "") + '<br><span class="help">' + src + "</span>" + orderTxt;
       }
       const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) \\u2014 used distance for now.</span><br>' : "";
@@ -19261,8 +19379,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const sg = lazy("levers", () => levers.suggest(m));
       let h = wholeGameHtml(m);
       const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
-      h += stageHtml(np && np.snap && np.snap.stage);
-      h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
+      const bo = sim && sim.getBoosts ? sim.getBoosts() : null;
+      h += stageHtml(np && np.snap && np.snap.stage, bo && bo.later);
+      h += boostsHtml(bo);
       const lvNow = np && np.snap && np.snap.levers;
       h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });
       if (!sg) h += '<div class="help">' + (S.customState ? "Working out the plan\\u2026" : "Waiting for your point settings from the game (arrives a few seconds after login).") + "</div>";
@@ -19914,7 +20033,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.4" : "dev";
+  var VERSION = true ? "0.51.5" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -20222,9 +20341,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return c;
     };
     const canPlace = (s, mask) => {
-      const pos = popc(mask);
-      if (pinAt[pos] !== -1 && pinAt[pos] !== s) return false;
-      if (slots[s].pinnedAt != null && slots[s].pinnedAt !== pos) return false;
+      const pos2 = popc(mask);
+      if (pinAt[pos2] !== -1 && pinAt[pos2] !== s) return false;
+      if (slots[s].pinnedAt != null && slots[s].pinnedAt !== pos2) return false;
       return (predMask[s] & mask) === predMask[s];
     };
     for (let s = 0; s < n; s++) {
@@ -24082,8 +24201,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return t;
   }
   function batchOrderTravel(m, mix, R2, pair, score, tour, extra, fix) {
-    const pos = new Map((tour || nodeTour(m, [.../* @__PURE__ */ new Set([...mix.map((x) => x.id), ...extra || []])].sort())).map((id, i) => [id, i]));
-    const xs = mix.filter((x) => x.p > 0 && pos.has(x.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+    const pos2 = new Map((tour || nodeTour(m, [.../* @__PURE__ */ new Set([...mix.map((x) => x.id), ...extra || []])].sort())).map((id, i) => [id, i]));
+    const xs = mix.filter((x) => x.p > 0 && pos2.has(x.id)).sort((a, b) => pos2.get(a.id) - pos2.get(b.id));
     const N = xs.length, p = xs.map((x) => x.p), P = new Float64Array(N + 1);
     for (let i = 0; i < N; i++) P[i + 1] = P[i] + p[i];
     const tot = P[N];
@@ -24172,10 +24291,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const H2 = best.H, pw = (x, k) => k === 0 ? 1 : x > 0 ? Math.pow(x, k) : 0;
     const minP = xs.map((_, j) => pw(1 - P[j], H2) - pw(1 - P[j] - p[j], H2)), maxP = xs.map((_, j) => pw(P[j] + p[j], H2) - pw(P[j], H2));
     for (const id of extra || []) {
-      if (at.has(id) || !pos.has(id)) continue;
-      const k = pos.get(id);
+      if (at.has(id) || !pos2.has(id)) continue;
+      const k = pos2.get(id);
       let b = 0;
-      while (b < N && pos.get(xs[b].id) < k) b++;
+      while (b < N && pos2.get(xs[b].id) < k) b++;
       const Px = P[b], c = (i) => pair(xs[i].id, id);
       const fromLast = (w) => {
         let a = 0, z = 0;
@@ -26726,7 +26845,51 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function fail(error) {
     return { shares: {}, finish: null, error };
   }
+  var LATER_LUCK = "later:luck";
+  var LATER_HOURS = "later:hours";
+  var LATER_GOLD = "later:gold";
+  var later = null;
+  function withLater(credit, fn) {
+    const was = later;
+    later = credit && (credit.luck > 0 || credit.gold > 0) ? credit : null;
+    try {
+      return fn();
+    } finally {
+      later = was;
+    }
+  }
   function allocate(tracks, need, warm, logRates, aux, opts) {
+    if (!later) return allocateOne(tracks, need, warm, logRates, aux, opts);
+    const L = later.luck > 0 ? later.luck : 0, G = later.gold > 0 && later.goldPool ? later.gold : 0;
+    for (let size2 = later.size || 1e4; ; size2 *= 16) {
+      const t2 = { ...tracks }, n2 = { ...need, xp: { ...need && need.xp || {} } };
+      let a2 = aux;
+      if (L) {
+        t2[LATER_LUCK] = { known: true, hours: 1, xp: {}, luckXp: 1 / L, gold: 0, drops: [] };
+        n2.luck = (need && need.luck > 0 ? need.luck : 0) + size2 / L;
+      }
+      if (G) {
+        t2[LATER_HOURS] = { known: true, hours: 1, xp: { [LATER_GOLD]: 1 }, luckXp: 0, gold: 0, drops: [] };
+        n2.xp[LATER_GOLD] = size2;
+        a2 = { ...aux || {}, cols: { ...aux && aux.cols || {}, [LATER_GOLD]: { xp: { [LATER_GOLD]: G }, uses: { [later.goldPool]: 1 } } } };
+      }
+      const r = allocateOne(t2, n2, warm, logRates, a2, opts);
+      if (!r || typeof r.finish !== "number" || !(r.finish > 0)) return r;
+      const sL = L ? r.shares[LATER_LUCK] || 0 : 0, sG = G ? r.shares[LATER_HOURS] || 0 : 0;
+      if ((L && !(sL > 0) || G && !(sG > 0)) && size2 < 1e12) {
+        warm = r.basis || warm;
+        continue;
+      }
+      const real = 1 - sL - sG, F = r.finish * real;
+      const shares = {}, production = {};
+      for (const id in r.shares) if (id !== LATER_LUCK && id !== LATER_HOURS) shares[id] = real > 0 ? r.shares[id] / real : 0;
+      for (const j in r.production) if (j !== LATER_GOLD) production[j] = real > 0 ? r.production[j] / real : 0;
+      const prices2 = { ...r.prices, xp: { ...r.prices.xp } };
+      delete prices2.xp[LATER_GOLD];
+      return { ...r, shares, production, prices: prices2, finish: F, net: r.finish - (L ? size2 : 0) - (G ? size2 : 0), later: { luckHours: sL * r.finish, goldHours: sG * r.finish, size: size2 } };
+    }
+  }
+  function allocateOne(tracks, need, warm, logRates, aux, opts) {
     const ids = liveTracks(Object.keys(tracks || {}).filter((id) => tracks[id] && tracks[id].known).sort(), aux);
     const cand = [];
     const bad = candidates(need, cand);
@@ -27624,8 +27787,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         rs[j] = sum;
       }
       I.B = { XR, rs, cm, rho, pos: null };
-      const pos = I.B.pos = new Int32Array(N).fill(-1);
-      for (let j = 0; j < k; j++) pos[P[j]] = j;
+      const pos2 = I.B.pos = new Int32Array(N).fill(-1);
+      for (let j = 0; j < k; j++) pos2[P[j]] = j;
     }
     const B = I.B;
     if (!(B.rho < 1)) return Infinity;
@@ -31177,6 +31340,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         shares: lpRes.shares,
         // the requirements nothing could meet (dropped from the programme: plan)
         infeasible: [...infeasible.keys()],
+        // the later credit's hours in that programme (allocate.js withLater), when one was set
+        later: real && real.raw.later || null,
         lp: real && { tracks: real.tracks, need: real.need, logRates: real.logRates, aux: real.aux, production: real.raw.production || {} },
         // the stock the split was given (the gold held too, whatever it donates once it has planned)
         probes: null,
@@ -31790,12 +31955,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     const targeted = new Set(P.detours.filter((d) => d.kind !== "train").map((d) => d.target));
-    const later = [];
+    const later2 = [];
     for (const e of cur.result.timeline || []) {
       const k = e.kind === "own" && e.detail && e.detail.key;
-      if (k && !k.startsWith(NOT_FARMABLE) && !state.chestKeys.has(k) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later.includes(k)) later.push(k);
+      if (k && !k.startsWith(NOT_FARMABLE) && !state.chestKeys.has(k) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later2.includes(k)) later2.push(k);
     }
-    for (const target of [...state.farmKeys, ...later]) {
+    for (const target of [...state.farmKeys, ...later2]) {
       if (targeted.has(target)) continue;
       for (const at of [0, pick(state, anchors)]) add({ detours: [...P.detours, { id: "farm:" + target, kind: "farm", target, at }], levers: P.levers });
     }
@@ -32119,7 +32284,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/stages.js
   var STAGE_LATER = Object.freeze(["luck", "alms"]);
   var STAGE_NOTES = Object.freeze({
-    later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (their late-game cost is not priced yet)",
+    later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log's late-game cost is not priced yet)",
     bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it"
   });
   var TIERS2 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
@@ -32191,6 +32356,65 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const c = await stageChain(m, p, ctx, { max: n, pause });
     if (!c.stages.length) return null;
     return { finish: c.stages[0].hours, rolls: c.stages[0].rolls, stages: c.stages.map((x) => ({ hours: x.hours, rolls: x.rolls })) };
+  }
+  var pos = (v) => typeof v === "number" && v > 0 && v < Infinity ? v : 0;
+  function at99(m, p) {
+    const X = m.xpTable.xpForLevel, skills = { ...p.skills };
+    for (const s in skills) if (!STAGE_LATER.includes(s) && !((skills[s].xp || 0) >= X[99])) skills[s] = { ...skills[s], xp: X[99], level: 99 };
+    return { ...p, skills };
+  }
+  function laterBounds(m, p, ctx) {
+    const X = m && m.xpTable && m.xpTable.xpForLevel;
+    if (!X || !p || !p.skills) return null;
+    const q = at99(m, p), own = {};
+    for (const s in q.skills) own[s] = q.skills[s].xp || 0;
+    const price = (skill, read) => {
+      const goal = m.valuation.targetXp(skill);
+      if (!(goal > (own[skill] || 0))) return 0;
+      const fs = simulate(m, q, {}, { ...ctx, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+      const v = fs && fs.finish > 0 ? read(fs.prices || {}) : null;
+      return v > 0 ? v : null;
+    };
+    const luck = price("luck", (pr) => pr.luck), gold = price("alms", (pr) => (pr.pool || {})[GOLD_POOL]);
+    return { luck, gold, luckPerHour: luck > 0 ? 1 / luck : null, goldPerHour: gold > 0 ? 1 / gold : null };
+  }
+  function madeOf(fs) {
+    const lp = fs && fs.lp || {}, aux = lp.aux || {}, gp = (aux.pools || {})[GOLD_POOL] || {}, cols = aux.cols || {};
+    let luck = 0, gold = 0;
+    for (const id in fs.shares) {
+      const sh = fs.shares[id], t = (lp.tracks || {})[id];
+      if (!(sh > 0) || !t) continue;
+      luck += sh * pos(t.luckXp);
+      gold += sh * (gp[id] || 0);
+    }
+    for (const j in lp.production || {}) {
+      const v = lp.production[j], c = cols[j];
+      if (!(v > 0) || !c) continue;
+      luck += v * pos(c.luck);
+      gold -= v * pos((c.uses || {})[GOLD_POOL]);
+    }
+    return { luck, gold };
+  }
+  function stageLater(m, p, ctx, bounds) {
+    const stage = stageOf(m, p), b = bounds || {};
+    const L = b.luck > 0 ? b.luck : 0, G = b.gold > 0 ? b.gold : 0;
+    if (!stage || !(L || G)) return null;
+    const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit);
+    const A = split(0, 0);
+    if (!A || !(A.finish > 0)) return null;
+    const mA = madeOf(A), cost = (fs, md, l, g) => fs.finish * (1 - l * md.luck - g * md.gold);
+    let moved = 0, loss = 0;
+    for (const [l, g] of [[L, 0], [0, G], [L, G]]) {
+      if (!(l || g) || l && g && !(L && G)) continue;
+      const C2 = split(l, g);
+      if (!C2 || !(C2.finish > 0)) return null;
+      let d = 0;
+      for (const id of /* @__PURE__ */ new Set([...Object.keys(A.shares), ...Object.keys(C2.shares)])) d += Math.abs((A.shares[id] || 0) * A.finish - (C2.shares[id] || 0) * C2.finish);
+      moved = Math.max(moved, d / 2 / A.finish);
+      loss = Math.max(loss, cost(A, mA, l, g) - cost(C2, madeOf(C2), l, g));
+    }
+    const same = moved <= 1e-9;
+    return { luck: L ? { price: L, perHour: mA.luck } : null, gold: G ? { price: G, perHour: mA.gold } : null, moved: same ? 0 : moved, cost: same ? 0 : Math.max(0, loss) };
   }
 
   // src/core/sim/optionValue.js
@@ -32485,6 +32709,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         });
       };
       const val = await boostWorths(m, d.p, d.snap, finish, { pause });
+      val.later = null;
+      if (!d.ctx.goals) {
+        await pause();
+        sync();
+        let bounds = null;
+        try {
+          bounds = laterBounds(m, d.p, d.ctx);
+        } catch (e) {
+          bounds = null;
+        }
+        await pause();
+        sync();
+        try {
+          val.later = bounds ? stageLater(m, d.p, d.ctx, bounds) : null;
+        } catch (e) {
+          val.later = null;
+        }
+      }
       if (my === boostGen) post({ t: "boosts", bid: d.bid, val });
     } catch (e) {
       post({ t: "boosts", bid: d.bid, error: msgOf(e) });

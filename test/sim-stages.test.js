@@ -2,8 +2,10 @@
 // the real account when its data is there (test/real-account.js; skipped otherwise).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextTier, stageOf, stageEnd, stageChain, chainFinish, STAGE_LATER } from '../src/core/sim/stages.js';
-import { allocateStats } from '../src/core/sim/allocate.js';
+import { nextTier, stageOf, stageEnd, stageChain, chainFinish, laterBounds, stageLater, madeOf, STAGE_LATER } from '../src/core/sim/stages.js';
+import { allocateStats, withLater } from '../src/core/sim/allocate.js';
+import { simulate } from '../src/core/sim/simulate.js';
+import { GOLD_POOL } from '../src/core/sim/rates.js';
 import { nowPrices, nowBoosted } from '../src/core/sim/optionValue.js';
 import { stageHtml } from '../src/ui/panel.js';
 import { realAccount, realDataMissing } from './real-account.js';
@@ -54,7 +56,41 @@ test('stageHtml: the stage\'s hours, the stage after, what is left for later and
   assert.match(h, /Nothing trains delve today, so it stays out of this stage/);
 });
 
+test('stageHtml: what leaving Luck XP and gold out can cost, when the check has been made', () => {
+  const st = { levels: { cook: 20 }, hours: 97.24, left: [], next: null };
+  assert.match(stageHtml(st), /Their late-game cost is not priced yet/);
+  const same = stageHtml(st, { luck: { price: 1 / 3205, perHour: 77 }, gold: { price: 1 / 32946, perHour: 302 }, moved: 0, cost: 0 });
+  assert.match(same, /an hour for every 3,205 Luck XP, an hour for every 32,946 gold/);
+  assert.match(same, /The plan comes out the same at every such price, so leaving them out costs nothing today/);
+  assert.match(same, /The log entries' late-game cost is not priced yet/);
+  assert.doesNotMatch(same, /Their late-game cost is not priced yet/);
+  const moved = stageHtml(st, { luck: { price: 1 / 3205, perHour: 77 }, gold: null, moved: 0.0312, cost: 1.26 });
+  assert.match(moved, /solved again with Luck XP worth anything up to the most it can be worth/);
+  assert.match(moved, /The plan would differ in 3\.1% of its hours, and leaving it out costs at most 1\.3 hours of this stage/);
+});
+
 const missing = realDataMissing();
+
+test('real account: Luck XP and gold at any late-game price up to their bound leave today\'s stage as it is', { skip: missing || false }, () => {
+  const { m, p, ctx } = realAccount();
+  const b = laterBounds(m, p, ctx);
+  // the bounds: the best rates with every skill at 99, far above today's
+  assert.ok(b.luckPerHour > 1000 && b.goldPerHour > 10000, JSON.stringify(b));
+  const r = stageLater(m, p, ctx, b);
+  assert.equal(r.moved, 0);
+  assert.equal(r.cost, 0);
+  assert.ok(r.luck.perHour > 0 && r.luck.perHour * b.luck < 0.05, 'the stage\'s Luck XP is worth under 5% of its hours at most');
+  assert.ok(r.gold.perHour * b.gold < 0.05, 'and its gold');
+  // madeOf's bookkeeping against the programme's own: with both credited, the hours the credit's two tracks are
+  // spared are the Luck XP made and the gold left (the gold held included) at their prices
+  const stage = stageOf(m, p);
+  const fs = withLater({ luck: b.luck, gold: b.gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit);
+  const md = madeOf(fs), held = (fs.lp.aux.stock || {})[GOLD_POOL] || 0;
+  const near = (a, e, msg) => assert.ok(Math.abs(a - e) <= 1e-6 * Math.max(1, Math.abs(e)), msg + ': ' + a + ' vs ' + e);
+  near(b.luck * md.luck * fs.finish, fs.later.size - fs.later.luckHours, 'Luck XP made');
+  near(b.gold * (held + md.gold * fs.finish), fs.later.size - fs.later.goldHours, 'gold left');
+  assert.equal(stageLater(m, p, ctx, { luck: null, gold: null }), null);
+});
 
 test('real account: the staged solve plans to the next tiers and no longer prices Luck XP', { skip: missing || false }, () => {
   const { m, p, ctx } = realAccount();

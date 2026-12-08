@@ -236,7 +236,55 @@ function candidates(need, out) {
 
 function fail(error) { return { shares: {}, finish: null, error }; }
 
+// Later credit (stages.js): what a unit made in this programme and not needed by it is worth afterwards, in hours.
+//   { luck: hours per Luck XP, gold: hours per gold, goldPool: the gold pool's name }
+// While it is set (withLater), every programme solved is the same programme with two more ways to meet two more needs:
+//   Luck XP:  need.luck is raised by N and a track LATER_LUCK makes 1 / luck Luck XP an hour (nothing else), so Luck
+//             XP made by the real tracks replaces that track's hours at `luck` hours each;
+//   gold:     a need LATER_GOLD of H is met by the track LATER_HOURS (1 an hour) or by the column LATER_GOLD, which
+//             turns 1 gold of the pool into `gold` of it, so gold left in the pool replaces hours at `gold` each.
+// The optimum then minimises (real hours − luck · Luck XP made − gold · gold left), exactly, as long as both tracks
+// get hours (N and H are larger than what the real tracks can cover: checked on the result, and raised 16-fold and
+// solved again when not). The result is given for the real tracks alone: finish is their hours, shares and
+// production are per hour of them, the two tracks and the need are taken out, and `net` is the objective less the
+// constants (real hours − the credits: what to compare between two programmes).
+export const LATER_LUCK = 'later:luck', LATER_HOURS = 'later:hours', LATER_GOLD = 'later:gold';
+let later = null;
+/** Runs fn with the later credit set (null: none). */
+export function withLater(credit, fn) {
+  const was = later;
+  later = credit && (credit.luck > 0 || credit.gold > 0) ? credit : null;
+  try { return fn(); } finally { later = was; }
+}
+
 export function allocate(tracks, need, warm, logRates, aux, opts) {
+  if (!later) return allocateOne(tracks, need, warm, logRates, aux, opts);
+  const L = later.luck > 0 ? later.luck : 0, G = later.gold > 0 && later.goldPool ? later.gold : 0;
+  for (let size = later.size || 1e4; ; size *= 16) {
+    // N and H: `size` hours of each track
+    const t2 = { ...tracks }, n2 = { ...need, xp: { ...((need && need.xp) || {}) } };
+    let a2 = aux;
+    if (L) { t2[LATER_LUCK] = { known: true, hours: 1, xp: {}, luckXp: 1 / L, gold: 0, drops: [] }; n2.luck = (need && need.luck > 0 ? need.luck : 0) + size / L; }
+    if (G) {
+      t2[LATER_HOURS] = { known: true, hours: 1, xp: { [LATER_GOLD]: 1 }, luckXp: 0, gold: 0, drops: [] };
+      n2.xp[LATER_GOLD] = size;
+      a2 = { ...(aux || {}), cols: { ...((aux && aux.cols) || {}), [LATER_GOLD]: { xp: { [LATER_GOLD]: G }, uses: { [later.goldPool]: 1 } } } };
+    }
+    const r = allocateOne(t2, n2, warm, logRates, a2, opts);
+    if (!r || typeof r.finish !== 'number' || !(r.finish > 0)) return r;
+    const sL = L ? r.shares[LATER_LUCK] || 0 : 0, sG = G ? r.shares[LATER_HOURS] || 0 : 0;
+    if (((L && !(sL > 0)) || (G && !(sG > 0))) && size < 1e12) { warm = r.basis || warm; continue; }
+    const real = 1 - sL - sG, F = r.finish * real;
+    const shares = {}, production = {};
+    for (const id in r.shares) if (id !== LATER_LUCK && id !== LATER_HOURS) shares[id] = real > 0 ? r.shares[id] / real : 0;
+    for (const j in r.production) if (j !== LATER_GOLD) production[j] = real > 0 ? r.production[j] / real : 0;
+    const prices = { ...r.prices, xp: { ...r.prices.xp } };
+    delete prices.xp[LATER_GOLD];
+    return { ...r, shares, production, prices, finish: F, net: r.finish - (L ? size : 0) - (G ? size : 0), later: { luckHours: sL * r.finish, goldHours: sG * r.finish, size } };
+  }
+}
+
+function allocateOne(tracks, need, warm, logRates, aux, opts) {
   const ids = liveTracks(Object.keys(tracks || {}).filter(id => tracks[id] && tracks[id].known).sort(), aux);
   const cand = [];
   const bad = candidates(need, cand);

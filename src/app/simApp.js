@@ -49,6 +49,7 @@ import { fortressCal } from './raidRates.js';
 import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS, GOLD_POOL } from '../core/sim/rates.js';
 import { nowPrices, nowBoostedStages, optionWorth, rerollGain } from '../core/sim/optionValue.js';
 import { boostWorths, boostTable, boostCandidates } from '../core/sim/boosts.js';
+import { laterBounds, stageLater } from '../core/sim/stages.js';
 import { AUTO_TRIGGERS } from './autoMode.js';
 
 const TRIGGERS = new Set(['level_up', 'collection_unlocked', 'unlocks_update', 'cape_unlock', 'game_init']);
@@ -362,7 +363,9 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     try {
       const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs, rolls: snap.rolls || {} } };
       const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, q => nowBoostedStages(m, q, ctx));
-      if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, ms: now() - t0 }; boostError = null; }
+      // (without the worker: the same check the worker adds to its answer, stages.js stageLater)
+      if (!engine && r && !r.error && !ctx.goals) { try { r.later = stageLater(m, job.p, ctx, laterBounds(m, job.p, ctx)); } catch (e) { r.later = null; } }
+      if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, later: r.later || null, ms: now() - t0 }; boostError = null; }
       else boostError = (r && r.error) || 'the worker gave no boost values';
       attachBoosts();
       for (const fn of boostListeners) { try { fn(boostState); } catch (e) { /* a listener's problem */ } }
@@ -437,7 +440,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     /** Work them out now (no debounce); resolves when done. */
     refreshNow: () => { if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; } nowFailed = null; return computeNow(); },
     /** The missing unlock drops' worth at today's state (sim/boosts.js): { at, base, list (best per hour first), busy, error } or null before the first pass. */
-    getBoosts: () => (boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null),
+    getBoosts: () => (boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, later: (boostState && boostState.later) || null, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null),
     onBoosts(fn) { boostListeners.push(fn); return () => { const i = boostListeners.indexOf(fn); if (i >= 0) boostListeners.splice(i, 1); }; },
     onNowPrices(fn) { nowListeners.push(fn); return () => { const i = nowListeners.indexOf(fn); if (i >= 0) nowListeners.splice(i, 1); }; },
     /**

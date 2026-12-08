@@ -2792,6 +2792,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       finish: lpRes.finish, prices: lpRes.prices, shares: lpRes.shares,
       // the requirements nothing could meet (dropped from the programme: plan)
       infeasible: [...infeasible.keys()],
+      // the later credit's hours in that programme (allocate.js withLater), when one was set
+      later: (real && real.raw.later) || null,
       lp: real && { tracks: real.tracks, need: real.need, logRates: real.logRates, aux: real.aux, production: real.raw.production || {} },
       // the stock the split was given (the gold held too, whatever it donates once it has planned)
       probes: null, stock: { ...st.stock, ...(real && real.aux && real.aux.stock) }, rerollCredits: st.rerollCredits, almsPerGold: donating ? 1 + almsBonus : 0, queue: null,

@@ -23,8 +23,23 @@
 //    XP stage 2 no longer has to make, so it is worth stage 2's price for that skill (stagePrices);
 //  - Luck XP, gold for Alms, collection log entries: nothing in stage 1 or 2 needs them, so they count for 0 here.
 //    That is the conservative side (a plan that throws them away is still a plan): their true worth today is what
-//    they cost late in the game, which is small for Luck XP and gold and is not priced yet for log entries
-//    (STAGE_NOTES.later).
+//    they cost late in the game, which is not priced yet for log entries (STAGE_NOTES.later). For Luck XP and gold
+//    it is bounded, and the bound is checked against the plan (below).
+//
+// Luck XP and gold made today (laterBounds, stageLater). A Luck XP made today is one the end of the game no longer
+// has to make, so it is worth the hours a Luck XP costs there: at most 1 / (the best Luck XP an hour at the last
+// state), and at least 0 (the other goals' lucky tasks may make all of it on the way). The last state is not known,
+// but it has every skill at 99 or more and everything the account has today, and rates never fall as the account
+// grows (the assumption the stages already rest on), so its best rate is at least the best rate of today's account
+// with every skill at 99: the price is in [0, luck], luck = that solve's hours per Luck XP. Gold the same, with the
+// solve for Alms alone (its price of the gold pool). Measured on Steven's account, 8 Dec 2026: 3,205 Luck XP and
+// 32,946 gold an hour there, against 115 and 4,008 at best today.
+// The stage's programme with both credited (allocate.js withLater) minimises hours − luck · Luck XP made − gold · gold
+// left. Its optimal value V is concave in the two prices (a minimum of functions linear in them) and a plan's own
+// cost is linear in them, so a plan that is optimal at the four corners of the box [0, luck] × [0, gold] is optimal
+// at every price in it, and in general the most a plan can lose to the optimum over the box is lost at a corner
+// (linear − concave is convex). stageLater solves the corners: when the split is the same at all four, today's plan
+// is optimal whatever the late prices are; when not, the largest corner loss is the most it can cost.
 //
 // Not staged (STAGE_LATER): Luck (its XP is a by-product of every task, never trained for itself) and Alms (gold
 // donated; a sink, not a rate). A skill at tier 99 or above has no next tier: with every staged skill there, there is
@@ -32,12 +47,14 @@
 
 import { R } from '../rules.js';
 import { simulate } from './simulate.js';
+import { withLater } from './allocate.js';
+import { GOLD_POOL } from './rates.js';
 
 /** The skills no stage trains (see the header). */
 export const STAGE_LATER = Object.freeze(['luck', 'alms']);
 
 export const STAGE_NOTES = Object.freeze({
-  later: 'today\'s solve plans every skill to its next tier at today\'s rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today\'s values (their late-game cost is not priced yet)',
+  later: 'today\'s solve plans every skill to its next tier at today\'s rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today\'s values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log\'s late-game cost is not priced yet)',
   bound: 'the stages\' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it',
 });
 
@@ -135,4 +152,84 @@ export async function chainFinish(m, p, ctx, n, pause = null) {
   const c = await stageChain(m, p, ctx, { max: n, pause });
   if (!c.stages.length) return null;
   return { finish: c.stages[0].hours, rolls: c.stages[0].rolls, stages: c.stages.map(x => ({ hours: x.hours, rolls: x.rolls })) };
+}
+
+const pos = v => (typeof v === 'number' && v > 0 && v < Infinity ? v : 0);
+
+/** Account p with every staged skill at level 99 at least (its other skills and everything else as they are). */
+function at99(m, p) {
+  const X = m.xpTable.xpForLevel, skills = { ...p.skills };
+  for (const s in skills) if (!STAGE_LATER.includes(s) && !((skills[s].xp || 0) >= X[99])) skills[s] = { ...skills[s], xp: X[99], level: 99 };
+  return { ...p, skills };
+}
+
+/**
+ * The most a Luck XP and a gold made today can be worth, in hours (see the header): their price in the solve of
+ * today's account with every skill at 99, for Luck alone and for Alms alone.
+ * -> { luck, gold (hours per unit; 0 when that goal is met; null when that solve has no split), luckPerHour,
+ *      goldPerHour (1 / the prices) }.
+ */
+export function laterBounds(m, p, ctx) {
+  const X = m && m.xpTable && m.xpTable.xpForLevel;
+  if (!X || !p || !p.skills) return null;
+  const q = at99(m, p), own = {};
+  for (const s in q.skills) own[s] = q.skills[s].xp || 0;
+  const price = (skill, read) => {
+    const goal = m.valuation.targetXp(skill);
+    if (!(goal > (own[skill] || 0))) return 0;
+    const fs = simulate(m, q, {}, { ...ctx, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+    const v = fs && fs.finish > 0 ? read(fs.prices || {}) : null;
+    return v > 0 ? v : null;
+  };
+  const luck = price('luck', pr => pr.luck), gold = price('alms', pr => (pr.pool || {})[GOLD_POOL]);
+  return { luck, gold, luckPerHour: luck > 0 ? 1 / luck : null, goldPerHour: gold > 0 ? 1 / gold : null };
+}
+
+/** A split's Luck XP and net gold per hour (tracks and columns; the gold held is not in it). */
+export function madeOf(fs) {
+  const lp = (fs && fs.lp) || {}, aux = lp.aux || {}, gp = (aux.pools || {})[GOLD_POOL] || {}, cols = aux.cols || {};
+  let luck = 0, gold = 0;
+  for (const id in fs.shares) {
+    const sh = fs.shares[id], t = (lp.tracks || {})[id];
+    if (!(sh > 0) || !t) continue;
+    luck += sh * pos(t.luckXp);
+    gold += sh * (gp[id] || 0);
+  }
+  for (const j in lp.production || {}) {
+    const v = lp.production[j], c = cols[j];
+    if (!(v > 0) || !c) continue;
+    luck += v * pos(c.luck);
+    gold -= v * pos((c.uses || {})[GOLD_POOL]);
+  }
+  return { luck, gold };
+}
+
+/**
+ * Does today's stage lose anything by counting Luck XP and gold for nothing (see the header)? The stage's programme
+ * at the corners of the price box of `bounds` (laterBounds).
+ * -> null when the account has no stage, the stage has no split, or neither bound is known;
+ *    { luck: { price, perHour (the stage's own) } | null, gold: the same | null,
+ *      moved: the largest share of the stage's hours that sits elsewhere at a corner (0: the same split at all),
+ *      cost: hours, the most the stage's split can lose to the optimum at any price in the box (0 when moved is 0) }.
+ */
+export function stageLater(m, p, ctx, bounds) {
+  const stage = stageOf(m, p), b = bounds || {};
+  const L = b.luck > 0 ? b.luck : 0, G = b.gold > 0 ? b.gold : 0;
+  if (!stage || !(L || G)) return null;
+  const split = (luck, gold) => withLater({ luck, gold, goldPool: GOLD_POOL }, () => simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit);
+  const A = split(0, 0);
+  if (!A || !(A.finish > 0)) return null;
+  const mA = madeOf(A), cost = (fs, md, l, g) => fs.finish * (1 - l * md.luck - g * md.gold);
+  let moved = 0, loss = 0;
+  for (const [l, g] of [[L, 0], [0, G], [L, G]]) {
+    if (!(l || g) || (l && g && !(L && G))) continue;
+    const C = split(l, g);
+    if (!C || !(C.finish > 0)) return null;
+    let d = 0;
+    for (const id of new Set([...Object.keys(A.shares), ...Object.keys(C.shares)])) d += Math.abs((A.shares[id] || 0) * A.finish - (C.shares[id] || 0) * C.finish);
+    moved = Math.max(moved, d / 2 / A.finish);
+    loss = Math.max(loss, cost(A, mA, l, g) - cost(C, madeOf(C), l, g));
+  }
+  const same = moved <= 1e-9;
+  return { luck: L ? { price: L, perHour: mA.luck } : null, gold: G ? { price: G, perHour: mA.gold } : null, moved: same ? 0 : moved, cost: same ? 0 : Math.max(0, loss) };
 }

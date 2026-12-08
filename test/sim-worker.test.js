@@ -65,5 +65,6 @@ test('boosts: answered by its id; nothing to value where no monster drops an unl
   send({ t: 'boosts', bid: 4, p, ctx, snap: { mobs: {} } });
   const r = await new Promise(res => { const chk = () => { const x = out.find(y => y.t === 'boosts' && y.bid === 4); if (x) res(x); else waiters.push(chk); }; chk(); });
   assert.equal(r.error, undefined);
-  assert.deepEqual(r.val, { base: null, list: [] });
+  // (later: stages.js stageLater, null here: the account has no stage to check)
+  assert.deepEqual(r.val, { base: null, list: [], later: null });
 });

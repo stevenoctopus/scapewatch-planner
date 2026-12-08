@@ -6,6 +6,7 @@ import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
 import { nowPrices, nowBoostedStages } from '../core/sim/optionValue.js';
 import { boostWorths } from '../core/sim/boosts.js';
+import { laterBounds, stageLater } from '../core/sim/stages.js';
 
 let origin = null, modelP = null, gen = 0, run = null;
 const post = x => self.postMessage(x);
@@ -81,6 +82,17 @@ async function boosts(d) {
     const sync = () => syncModel(m, d.ctx, d.modelState);
     const finish = q => { sync(); return nowBoostedStages(m, q, d.ctx, async () => { await pause(); sync(); }); };
     const val = await boostWorths(m, d.p, d.snap, finish, { pause });
+    // what leaving Luck XP and gold out of today's values can cost (stages.js stageLater): two solves, then three
+    // (not with goals of the user's own: the solve is then not a stage)
+    val.later = null;
+    if (!d.ctx.goals) {
+      await pause(); sync();
+      // (a failure of the check leaves the boosts' answer as it is: the Plan tab then says the cost is not priced)
+      let bounds = null;
+      try { bounds = laterBounds(m, d.p, d.ctx); } catch (e) { bounds = null; }
+      await pause(); sync();
+      try { val.later = bounds ? stageLater(m, d.p, d.ctx, bounds) : null; } catch (e) { val.later = null; }
+    }
     if (my === boostGen) post({ t: 'boosts', bid: d.bid, val });
   } catch (e) { post({ t: 'boosts', bid: d.bid, error: msgOf(e) }); }
 }

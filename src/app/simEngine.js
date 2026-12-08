@@ -60,7 +60,7 @@ export function createSimEngine(worker, origin) {
         catch (e) { nows.delete(my); reject(new Error('could not send the account to the search worker (' + (e.message || e) + ')')); }
       });
     },
-    /** boosts({ p, ctx, modelState, snap: { mobs } }) -> Promise of { base, list } (sim/boosts.js boostWorths). A newer call ends an older one. */
+    /** boosts({ p, ctx, modelState, snap: { mobs } }) -> Promise of { base, list, later } (sim/boosts.js boostWorths; later: sim/stages.js stageLater). A newer call ends an older one. */
     boosts(job) {
       const my = ++bid;
       for (const [k, w] of boosts) { boosts.delete(k); w.reject(new Error('superseded')); }

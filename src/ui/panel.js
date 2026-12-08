@@ -45,15 +45,25 @@ export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, a
 
 /**
  * The Plan tab's stage (sim/stages.js; the snapshot's `stage`: { levels, hours, left, next }): what today's solve
- * plans to and what it leaves for later. Read-only.
+ * plans to and what it leaves for later. `later` (optional; sim/stages.js stageLater, from the boosts pass): what
+ * leaving Luck XP and gold out can cost. Read-only.
  */
-export function stageHtml(st) {
+export function stageHtml(st, later = null) {
   if (!st || !(st.hours > 0)) return '';
   const hrs = v => (v >= 100 ? fmt(Math.round(v)) : v.toFixed(1)) + ' hours';
   const name = id => String(id).replace(/_/g, ' ');
   let h = '<div class="sec">Today\'s stage</div><div class="help">The solve plans every skill to its next tier: about ' + hrs(st.hours) + ' at today\'s rates. Each tier makes a skill faster, so after that it solves again at the new rates' +
     (st.next && st.next.hours > 0 ? ' (the stage after is about ' + hrs(st.next.hours) + ')' : '') + '.</div>';
-  h += '<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today\'s values, so the solve no longer chases Luck XP at today\'s rate. Their late-game cost is not priced yet.</div>';
+  h += '<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today\'s values, so the solve no longer chases Luck XP at today\'s rate.' + (later ? '' : ' Their late-game cost is not priced yet.') + '</div>';
+  if (later) {
+    // (stages.js stageLater: the stage solved again with Luck XP and gold at up to their highest possible late price)
+    const per = v => fmt(Math.round(1 / v)), parts = [], it = later.luck && later.gold ? 'them' : 'it';
+    if (later.luck) parts.push('an hour for every ' + per(later.luck.price) + ' Luck XP');
+    if (later.gold) parts.push('an hour for every ' + per(later.gold.price) + ' gold');
+    h += '<div class="help">Checked: the stage was solved again with ' + (later.luck && later.gold ? 'Luck XP and gold' : later.luck ? 'Luck XP' : 'gold') + ' worth anything up to the most ' + (it === 'them' ? 'they' : 'it') + ' can be worth late in the game (' + parts.join(', ') + ': the best rates with every skill at 99 and what you have today). ' +
+      (later.moved > 0 ? 'The plan would differ in ' + (later.moved * 100 < 0.1 ? 'under 0.1' : (later.moved * 100).toFixed(1)) + '% of its hours, and leaving ' + it + ' out costs at most ' + hrs(later.cost) + ' of this stage.' : 'The plan comes out the same at every such price, so leaving ' + it + ' out costs nothing today.') +
+      ' The log entries\' late-game cost is not priced yet.</div>';
+  }
   if (st.left && st.left.length) h += '<div class="help">Nothing trains ' + esc(st.left.map(name).join(', ')) + ' today, so ' + (st.left.length === 1 ? 'it stays' : 'they stay') + ' out of this stage.</div>';
   return h;
 }
@@ -233,8 +243,9 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const sg = lazy('levers', () => levers.suggest(m));
     let h = wholeGameHtml(m);
     const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
-    h += stageHtml(np && np.snap && np.snap.stage);
-    h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
+    const bo = sim && sim.getBoosts ? sim.getBoosts() : null;
+    h += stageHtml(np && np.snap && np.snap.stage, bo && bo.later);
+    h += boostsHtml(bo);
     const lvNow = np && np.snap && np.snap.levers;
     h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun, paused: !!(solvePoints && solvePoints.paused) });
     if (!sg) h += '<div class="help">' + (S.customState ? 'Working out the plan…' : 'Waiting for your point settings from the game (arrives a few seconds after login).') + '</div>';
