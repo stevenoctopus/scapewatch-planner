@@ -104,17 +104,17 @@ export function startWorker(win, ui) {
       engine = createSimEngine(new Worker(URL.createObjectURL(new Blob([__SIM_WORKER_CODE__], { type: 'text/javascript' }))), win.location.origin);
     }
   } catch (e) { console.warn('Whole-game plan worker could not start; the search runs here when asked:', e); engine = null; }
-  // the plan's prices at the current state, in value mode: shown beside the old value, and what the picks go by with
-  // the planPrices setting (only with the search's own worker: one first split takes seconds)
+  // the plan's prices at the current state: what value mode's picks and rerolls go by (only with the search's own
+  // worker: one first split takes seconds)
   // search false (v0.50.8): no whole-game search and no finish date in the tool (Steven, 8 Dec 2026). The worker only
   // works out the solve of today's state: the prices the picks go by and the weight points it would set.
   const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value', locks: () => cfg });
   simRef = sim;
   sim.onChange(() => panel && panel.scheduleRender());
-  // (new prices re-plan the queue only when the picks go by them)
-  sim.onNowPrices(() => { if (cfg.planPrices) auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
+  // (new prices re-plan the queue when the picks go by them: value mode)
+  sim.onNowPrices(() => { if (cfg.mode === 'value') auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
   // new boost values: shown on the Plan tab, and the queue is planned again when the picks go by the solve's prices
-  sim.onBoosts(() => { if (cfg.planPrices) auto.markDirty('boost values'); if (panel) panel.scheduleRender(); });
+  sim.onBoosts(() => { if (cfg.mode === 'value') auto.markDirty('boost values'); if (panel) panel.scheduleRender(); });
   panel = createPanel({
     ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints, getModel, peekModel: () => model, version: VERSION,
     telemetry,

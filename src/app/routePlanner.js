@@ -10,32 +10,27 @@ import { endPlayer } from '../core/endState.js';
 import { walkVigorXp } from '../core/sim/walking.js';
 import { GOLD_POOL } from '../core/sim/rates.js';
 
-// Value mode prices the options two ways (Task LP):
-//  - by the old estimate (source 'heuristic'): valuation.optionValue with the settings' guesses. This is the default.
-//    When the whole-game plan has prices for the current state (planPrices(): app/simApp.js's pricer), each option's
-//    worth at them is worked out too and shown in its tooltip beside the old value (value.planNet); it changes no
-//    pick and no reroll.
-//  - by the plan (source 'plan'), with the setting cfg.planPrices (off by default; experimental: the plan's prices are
-//    one stretch's, they do not yet include what a level or a log entry speeds up later): an option's value is
-//    core/sim/optionValue.js optionWorth's net, the hours of the plan it saves (its worth at the plan's prices minus
-//    its own hours), and a pixel of walking costs its time at the plan's move speed less what that time and its Vigor
-//    XP are worth at the same prices. The pick goes by `firm`: the net without the terms at a one-sided price
-//    (optionValue.oneSidedTerms), so such a term alone decides nothing; both figures are shown.
-//    An option the plan can't price (value.fallback says why: a quest visit, no track, a slay task whose safety check
-//    could not run, a task on gold when the gold left after the pending Alms donation is not known) keeps the old
-//    estimate's value as it is, and is only chosen in a row where no option has a plan price. The two scales are
-//    never added or weighed against each other: a row's options are all on one scale, each scale turns its hours
-//    into walking pixels at its own price of a pixel, and the plan's totals are kept apart (valueHours: the
-//    plan-priced rows; valueHoursEstimate: the others). A slay task the old estimate finds unsafe (no safe loadout,
-//    not enough food) stays unsafe: the plan's model has no food.
-//    The bank is threaded through the queue as the food budget is: each row is priced on the bank left by the
-//    current task and the picked options of the rows before it (optionWorth's delta: what a task uses and makes), in
-//    the queue's order now. Gold: with Alms donations on, the gold left after the donation alms.js is about to make
-//    (goldLeft()); with them off, the gold held.
-//  - Rerolls stay on the old rule (the row histories of the old estimate) unless cfg.planRerolls is on too. Then a
-//    reroll is made when its expected best net (optionValue.rerollGain, from the queue's own odds, the fresh draws
-//    priced on the same bank as the row) beats the row's best net by more than its credits cost at the plan's price
-//    of a credit, with and without the one-sided terms.
+// Value mode prices the options by the solve of today's state (planPrices(): app/simApp.js's pricer; Task LP). The
+// old tool's estimate (valuation.optionValue) no longer prices picks or rerolls (Steven, 8 Dec 2026).
+//  - An option's value is core/sim/optionValue.js optionWorth's net, the hours of the plan it saves (its worth at the
+//    plan's prices minus its own hours), and a pixel of walking costs its time at the plan's move speed less what
+//    that time and its Vigor XP are worth at the same prices. The pick goes by `firm`: the net without the terms at a
+//    one-sided price (optionValue.oneSidedTerms), so such a term alone decides nothing; both figures are shown.
+//  - An option the plan can't price (value.unpriced says why: a quest visit, no track, a slay task whose safety check
+//    could not run, a task on gold when the gold left after the pending Alms donation is not known) has no value of
+//    its own and is chosen only in a row where no option has a plan price (then by the walk alone).
+//  - A slay task is priced only when the combat model's safety check passes (slayCheck: a safe loadout, and food for
+//    its kills); one that fails is unsafe. The plan's model has no food. The slay tasks picked share the food held
+//    (the optimizer's budget).
+//  - The bank is threaded through the queue: each row is priced on the bank left by the current task and the picked
+//    options of the rows before it (optionWorth's delta: what a task uses and makes), in the queue's order now.
+//    Gold: with Alms donations on, the gold left after the donation alms.js is about to make (goldLeft()); with
+//    them off, the gold held.
+//  - Rerolls: a reroll is made when its expected best net (optionValue.rerollGain, from the queue's own odds, the
+//    fresh draws priced on the same bank as the row) beats the row's best net by more than its credits cost at the
+//    plan's price of a credit, with and without the one-sided terms.
+//  - With no solve of today's state yet (it takes a second or two after the game data arrives) the plan goes by
+//    distance, makes no reroll, and says so (plan.planOff).
 export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, planPrices = null, goldLeft = null }) {
   const unlockValuer = createUnlockValuer({ cfg, knowledge });
   const S = conn.state;
@@ -366,84 +361,73 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     return { stock, goldKnown };
   }
 
+  // A slay task's safety, from the combat model alone (core/combat.js bestFight): { ok: true } when a safe loadout
+  // finishes it on the food held, the unsafe value when none does, null when the check can't run (no fight data).
+  function slayCheck(m, p, t) {
+    try {
+      if (!m.combat || !m.combat.encById || !m.combat.encById[t.taskId]) return null;
+      const f = m.combat.bestFight(p, t.taskId);
+      if (!f) return { hours: -1e3, spend: 0, unsafe: true, parts: [{ label: 'No safe loadout', hours: -1e3 }] };
+      const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+      // Food: a slay task you can't finish without dying is worse than useless (you die, respawn far away and walk back).
+      if (kills > (f.maxKills ?? Infinity)) return { hours: -50, spend: 0, unsafe: true, noFood: true, parts: [{ label: 'Not enough food: you would die after ~' + f.maxKills + ' of ' + kills + ' kills', hours: -50 }] };
+      return { ok: true };
+    } catch (e) { return null; }
+  }
+
+  // Value mode: every option at the prices of the solve of today's state (app/simApp.js pricer()), in hours, turned
+  // into walking pixels for the optimizer. false when there is no solve yet (the plan then goes by distance, and
+  // lastOff says why). The old tool's estimate is gone (Steven, 8 Dec 2026): an option the plan can't price has no
+  // value of its own, and a row takes one only when it has no priced option.
+  let lastOff = null;
   function valueOptions(m, rows) {
-    const c = valueContext(m);
-    const live = cfg.mode === 'value' ? livePricer() : null;
-    const pxHours = live ? planPxHours(live.snap) : null;
-    const byPlan = !!(live && cfg.planPrices === true && pxHours); // the picks go by the plan's prices
-    if (!c && !byPlan) return false;
-    // Walking also gives Vigor XP (1 per 500 px), which makes each pixel a little cheaper.
-    const vigorRate = c ? c.rates.vigor : 0;
-    const vigorBack = !vigorRate ? 0 : Math.min(0.9, (3600 / 500) * c.speed / vigorRate);
-    // pixels per hour of value, on each scale
-    const estPerHour = c ? 3600 * c.speed / (1 - vigorBack) : 0, planPerHour = pxHours ? 1 / pxHours : 0;
-    const perHour = byPlan ? planPerHour : estPerHour;
-    let priced = 0, fellBack = 0, shown = 0;
-    // rate per hour of task, without the per-task credits (the same for every option; counting them here would feed
-    // back into what a credit is worth and grow without end)
-    const rate = o => (o.value && o.value.spend > 0 ? (o.value.hours - (o.value.credits || 0)) / o.value.spend : -Infinity);
-    // the old estimate's rate of an option, whichever way it is priced now (the old reroll rule and the histories)
-    const estRate = o => (o.value && o.value.noFood ? -Infinity : rate({ value: o.estimate }));
+    lastOff = null;
+    if (cfg.mode !== 'value') return false;
+    const live = livePricer();
+    if (!live) { lastOff = 'no solve of today\'s state yet'; return false; }
+    const pxHours = planPxHours(live.snap);
+    if (!pxHours) { lastOff = 'walking pays for itself at the plan\'s prices, so pixels can\'t be the route\'s unit'; return false; }
+    const perHour = 1 / pxHours; // pixels per hour of value
+    const p = S.player;
+    let priced = 0, unpriced = 0;
     // the bank, threaded through the queue: the current task first
     const worthOf = (opt, o) => { try { return live.worth(opt, o); } catch (e) { return { unpriced: 'the plan could not price it (' + (e.message || e) + ')' }; } };
-    let stock = null, goldKnown = true;
     const thread = w => { if (w && !w.unpriced && w.delta) for (const pl in w.delta) stock[pl] = Math.max(0, (stock[pl] || 0) + w.delta[pl]); };
-    if (live) {
-      ({ stock, goldKnown } = startStock(live));
-      const h = headOption();
-      if (h) thread(worthOf(h, { stock }));
-    }
+    const { stock, goldKnown } = startStock(live);
+    const h = headOption();
+    if (h) thread(worthOf(h, { stock }));
     for (const r of rows) {
-      r.stockAt = stock ? { ...stock } : null;
+      r.stockAt = { ...stock };
       for (const opt of r.opts) {
-        let v = null;
-        try { v = c ? m.valuation.optionValue(c.p, opt.opt, c.o) : null; } catch (e) { v = null; }
-        opt.estimate = v; // the old estimate, kept for the histories below
-        // the plan's worth of it on the bank at this row. A slay task is not plan-priced when the old safety check
-        // could not run (no old estimate of it at all): the plan's model has no food.
-        const noCheck = opt.slay && !v;
-        const w = !live ? null : noCheck ? { unpriced: 'the safety check of a slay task could not run' }
-          : worthOf(opt.opt, { node: opt.node || undefined, stock });
-        opt.planWorth = w;
-        const goldOff = w && !w.unpriced && w.usesGold && !goldKnown;
-        if (byPlan && !(v && v.unsafe)) {
-          if (w && !w.unpriced && !goldOff) {
+        // a slay task is priced only when the safety check ran and passed: the plan's model has no food
+        const safe = opt.slay ? slayCheck(m, p, (opt.opt && opt.opt.task) || {}) : { ok: true };
+        let v;
+        if (safe && safe.unsafe) { v = safe; opt.planWorth = null; }
+        else {
+          const w = !safe ? { unpriced: 'the safety check of a slay task could not run' } : worthOf(opt.opt, { node: opt.node || undefined, stock });
+          opt.planWorth = w;
+          const goldOff = !w.unpriced && w.usesGold && !goldKnown;
+          if (!w.unpriced && !goldOff) {
             // hours: what the pick goes by, the plan's hours saved by doing the task (its worth at the plan's prices
             // minus its own hours) without the one-sided terms; net: with them
-            v = { hours: w.firm, net: w.net, spend: w.hours, credits: 0, worth: w.worth, rent: w.rent, parts: w.parts, notes: w.notes, variant: w.variant, oneSided: w.oneSided, plan: true, estimate: v ? v.hours : null };
+            v = { hours: w.firm, net: w.net, spend: w.hours, credits: 0, worth: w.worth, rent: w.rent, parts: w.parts, notes: w.notes, variant: w.variant, oneSided: w.oneSided, plan: true };
             priced++;
-          } else if (v) {
-            // not priced by the plan: the old estimate's value as it is (already a net: its parts hold the time)
-            v = { ...v, fallback: goldOff ? 'depends on the gold held when it runs, and the pending Alms donation is not known' : (w && w.unpriced) || 'no plan price' };
-            fellBack++;
+          } else {
+            v = { hours: 0, spend: 0, parts: [], unpriced: goldOff ? 'depends on the gold held when it runs, and the pending Alms donation is not known' : w.unpriced };
+            unpriced++;
           }
-        } else if (v && w && !v.unsafe) {
-          // shown beside the old value, used for nothing
-          v = { ...v, planNet: w.unpriced ? { unpriced: w.unpriced } : { net: w.net, firm: w.firm, hours: w.hours, parts: w.parts, notes: w.notes, variant: w.variant, oneSided: w.oneSided, ...(goldOff ? { goldUnknown: true } : {}) } };
-          if (!w.unpriced) shown++;
         }
         opt.value = v;
-        opt.extra = v ? -v.hours * (v.plan ? planPerHour : estPerHour) : 0;
+        opt.extra = v.hours ? -v.hours * perHour : 0;
       }
-      // the old rule's rate of the row: the best allowed option by the old estimate (before the plan narrows the row)
-      const allowed0 = r.allowed || r.opts;
-      // The old estimate's hours are not on the plan's scale (it counts XP the plan gives no price), so the two are never
-      // weighed against each other: a row with a plan-priced option to choose takes one of those (or stays off an
-      // unsafe one), and only a row with none is chosen by the old estimate.
-      if (byPlan && r.allowed) {
+      // a row with a priced option to choose takes one of those (and stays off an unsafe one)
+      if (r.allowed) {
         const planned = r.allowed.filter(o => o.value && o.value.plan);
         if (planned.length) r.allowed = planned;
       }
-      r.estOpts = allowed0;
-      r.bestRate = Math.max(...(r.allowed || r.opts).map(rate));
-      // the row and option histories (the old reroll rule, the lane choice) hold the old estimate's rates, whichever
-      // way the options are priced now: they are compared with each other only
-      const est = Math.max(...allowed0.map(estRate));
-      if (knowledge && isFinite(est)) knowledge.noteRow(r.sig, est);
-      if (knowledge && knowledge.noteOption) r.opts.forEach((o, i) => { const k2 = o.opt && o.opt.kind; if (k2 === 'skill' || k2 === 'slay') knowledge.noteOption(r.sig + ':' + i, k2, rate({ value: o.estimate })); });
       // the next row finds the bank this row's picked option leaves
       const sel = r.opts.find(o => o.selected);
-      if (stock && sel) thread(sel.planWorth);
+      if (sel) thread(sel.planWorth);
     }
     // Food: every slay task picked eats from the same stock (you start each task at full HP, so a task needs its
     // kills' damage less 90% of your HP in healing). Each slay option's need is kept (o.foodNeed) and the optimizer
@@ -452,7 +436,6 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     // held (the HP now is not known here). An option that alone needs more than is left is marked unsafe.
     let food = null;
     try {
-      const p = c ? c.p : S.player;
       let budget = m.combat.foods(p).reduce((a, f) => a + f.qty * f.heal, 0);
       const fightOf = t => { const f = t && t.taskId ? m.combat.bestFight(p, t.taskId) : null; return f && f.dmgPerKill >= 0 ? f : null; };
       const killsOf = t => Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
@@ -470,15 +453,11 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
       }
       food = { budget };
     } catch (e) { food = null; /* without the fights' figures there is no food rule */ }
-    // a row whose best option turned out to need food you won't have is worth rerolling: rate it without that option
-    for (const r of rows) { r.bestRate = Math.max(...(r.allowed || r.opts).map(rate)); r.estRate = Math.max(...(r.estOpts || r.opts).map(estRate)); }
-    const snap = live ? live.snap : null;
+    const snap = live.snap;
     // the prices are those of a later state when the simulator did something first (snap.before: crafts the bank can
     // already make, capes due) or time had passed (snap.t)
-    const later = snap && (snap.t > 0 || (snap.before && snap.before.length)) ? { t: snap.t || 0, before: snap.before || [] } : null;
-    return { speed: perHour / 3600, vigorBack, source: byPlan ? 'plan' : 'heuristic', pricer: live, priced, fellBack, shown, pricesAt: live ? live.at : null, later, food,
-      // why the picks are not by the plan though the setting asks for it
-      planOff: cfg.planPrices === true && !byPlan ? (!live ? 'no plan prices yet' : 'walking pays for itself at the plan\'s prices, so pixels can\'t be the route\'s unit') : null };
+    const later = snap.t > 0 || (snap.before && snap.before.length) ? { t: snap.t || 0, before: snap.before || [] } : null;
+    return { speed: perHour / 3600, source: 'plan', pricer: live, priced, unpriced, pricesAt: live.at, later, food };
   }
 
   function buildPlan(m) {
@@ -527,22 +506,16 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
       return { px, tp };
     };
     const legsPlan = legs(res.order, res.pick), legsNow = legs(rows.map((r, i) => i), curPick);
-    // the picked options' values, summed per scale: under plan prices the plan-priced rows, and the rows on the old
-    // estimate apart (never one total of both)
-    const byPlan = !!val && val.source === 'plan';
-    const total = (pk, plan) => rows.reduce((h, r, i) => { const op = r.opts.find(x => x.k === pk[i]); return h + ((op && op.value && !!op.value.plan === plan && op.value.hours) || 0); }, 0);
-    const hours = pk => (val ? total(pk, byPlan) : null);
-    const mixed = byPlan && rows.some(r => r.opts.some(o => (r.allowed || r.opts).includes(o) && o.value && !o.value.plan));
+    // the picked options' values (the options the plan priced)
+    const hours = pk => (val ? rows.reduce((h, r, i) => { const op = r.opts.find(x => x.k === pk[i]); return h + ((op && op.value && op.value.plan && op.value.hours) || 0); }, 0) : null);
     return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey(), food,
       mode: val ? 'value' : 'distance', walk: legsPlan.px, walkNow: legsNow.px, teleports: legsPlan.tp, teleportsNow: legsNow.tp, chargeWorth: m.teleportTier && m.teleportTier() && m.chargeWorth ? m.chargeWorth(m.teleportTier()) : 0, speed: val ? val.speed : null, valueHours: hours(res.pick), valueHoursNow: hours(curPick),
-      valueHoursEstimate: mixed ? total(res.pick, false) : null, valueHoursEstimateNow: mixed ? total(curPick, false) : null,
       valueFallback: cfg.mode === 'value' && !val,
-      // where the picks' values came from: 'plan' (the whole-game plan's prices at the current state; the setting
-      // planPrices), 'heuristic' (the old estimate) or 'distance'. pricesLater: the plan's prices are those of a later
-      // state ({ t, before }); planShown: options whose plan worth is shown beside the old value; planOff: why the
-      // picks are not by the plan though the setting asks for it.
-      source: val ? val.source : 'distance', pricesAt: val ? val.pricesAt : null, pricedByPlan: val ? val.priced : 0, pricedByEstimate: val ? val.fellBack : 0,
-      pricesLater: val ? val.later : null, planShown: val ? val.shown : 0, planOff: val ? val.planOff : null };
+      // where the picks' values came from: 'plan' (the prices of the solve of today's state) or 'distance'.
+      // pricesLater: the plan's prices are those of a later state ({ t, before }); unpriced: options the plan could
+      // not price; planOff: why value mode went by distance (no solve yet).
+      source: val ? val.source : 'distance', pricesAt: val ? val.pricesAt : null, pricedByPlan: val ? val.priced : 0, unpriced: val ? val.unpriced : 0,
+      pricesLater: val ? val.later : null, planOff: cfg.mode === 'value' && !val ? lastOff : null };
   }
 
   // ---- applying ----
@@ -633,10 +606,10 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     return { credits, creditsNow, questCredits, share, threshold: q, mean, samples: sorted.length, tasksLeft, creditHours };
   }
 
-  // Rerolls by the plan's prices (the header; core/sim/optionValue.js rerollGain; only with cfg.planRerolls). A reroll keeps the picked option and
+  // Rerolls by the plan's prices (the header; core/sim/optionValue.js rerollGain). A reroll keeps the picked option and
   // rolls two new ones from the lane you are on, so the kept net is the picked option's and the row is skipped when
   // that one has no plan price (the next plan picks the row's best first). A monster you could not finish at its
-  // largest task size (the old estimate's food check) counts as no better than the kept option. Rows are taken
+  // largest task size (the combat model's food check) counts as no better than the kept option. Rows are taken
   // largest gain first while the credits above the reserve last. -> [{ index, best, typical, gain, cost, plan }]
   function planRerolls(m, rows, pricer) {
     const p = S.player, lane = (p && p.queueLane) || 'skills';
@@ -675,22 +648,9 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
   function rerollCandidates(m, rows) {
     if (cfg.mode !== 'value' || !cfg.allowRerolls) return [];
     const val = valueOptions(m, rows);
-    if (!val) return [];
-    // the plan's rule only when asked for (cfg.planRerolls, with plan-priced picks): then no reroll when the plan has
-    // no queue model to give the odds. Otherwise the old rule, on the old estimate's rates whichever way the picks
-    // are priced (credits spent do not come back).
-    if (val.source === 'plan' && cfg.planRerolls === true) return val.pricer.snap.queue ? planRerolls(m, rows, val.pricer) : [];
-    const best = rows.map(r => r.estRate);
-    const pol = rerollPolicy(m);
-    if (pol.threshold == null) return []; // need 8 rows of history first
-    const out = [];
-    rows.forEach((r, i) => {
-      if (r.user || r.pinned || r.chainOpts || r.opts.some(o => o.quests.length || o.scrolls.length)) return;
-      if (best[i] < pol.threshold) out.push({ index: i, best: best[i], typical: pol.mean });
-    });
-    out.sort((a, b) => a.best - b.best);
-    const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.creditsNow - cfg.rerollReserve) / 5)));
-    return out.slice(0, allowedN);
+    // by the plan's rule alone: no reroll without a solve, or when it has no queue model to give the odds
+    if (!val || !val.pricer.snap.queue) return [];
+    return planRerolls(m, rows, val.pricer);
   }
 
   async function doRerolls(m) {
@@ -703,9 +663,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
       const idx = filledSlots().map(sl => m.slotSig(sl)).indexOf(sig);
       if (idx < 0) continue;
       await pace();
-      status(c.plan
-        ? 'Rerolling row ' + (idx + 2) + ' (best option ' + c.best.toFixed(2) + ' h against the plan, a new roll is expected to reach ' + c.typical.toFixed(2) + ' h; its ' + c.credits + ' credits are worth ' + c.cost.toFixed(2) + ' h)…'
-        : 'Rerolling row ' + (idx + 2) + ' (best option worth ' + c.best.toFixed(2) + ' h per hour, typical row ' + c.typical.toFixed(2) + ')…');
+      status('Rerolling row ' + (idx + 2) + ' (best option ' + c.best.toFixed(2) + ' h against the plan, a new roll is expected to reach ' + c.typical.toFixed(2) + ' h; its ' + c.credits + ' credits are worth ' + c.cost.toFixed(2) + ' h)…');
       conn.send('task_queue_reroll', { slotIndex: idx });
       try { await conn.waitFor(() => { const q = S.taskQueue || []; return q[idx] && m.slotSig(q[idx]) !== sig; }, 5000); n++; } catch (e) { break; }
     }

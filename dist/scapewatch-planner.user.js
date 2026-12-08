@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.10
+// @version      0.51.11
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.10" : "dev";
+  var VERSION = true ? "0.51.11" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -3252,11 +3252,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     tab: "queue",
     paceMin: 0.4,
     paceMax: 1.2,
-    // experimental (app/routePlanner.js): value mode picks the queue's options by the whole-game plan's prices when it
-    // has them (planPrices), and decides rerolls by them too (planRerolls, only with planPrices). Off: the old estimate
-    // picks and rerolls; the plan's worth of each option is still shown in its tooltip.
-    planPrices: false,
-    planRerolls: false,
     // automatic mode sets the weight points of the solve of today's state (app/solvePoints.js) and leaves the Points
     // table's plan alone (Steven, 8 Dec 2026: lever planning applied by a button or continuously in automatic mode)
     solvePoints: true,
@@ -8930,19 +8925,35 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return { stock, goldKnown };
     }
+    function slayCheck(m, p, t) {
+      try {
+        if (!m.combat || !m.combat.encById || !m.combat.encById[t.taskId]) return null;
+        const f = m.combat.bestFight(p, t.taskId);
+        if (!f) return { hours: -1e3, spend: 0, unsafe: true, parts: [{ label: "No safe loadout", hours: -1e3 }] };
+        const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+        if (kills > (f.maxKills ?? Infinity)) return { hours: -50, spend: 0, unsafe: true, noFood: true, parts: [{ label: "Not enough food: you would die after ~" + f.maxKills + " of " + kills + " kills", hours: -50 }] };
+        return { ok: true };
+      } catch (e) {
+        return null;
+      }
+    }
+    let lastOff = null;
     function valueOptions(m, rows) {
-      const c = valueContext(m);
-      const live = cfg.mode === "value" ? livePricer() : null;
-      const pxHours = live ? planPxHours(live.snap) : null;
-      const byPlan = !!(live && cfg.planPrices === true && pxHours);
-      if (!c && !byPlan) return false;
-      const vigorRate = c ? c.rates.vigor : 0;
-      const vigorBack = !vigorRate ? 0 : Math.min(0.9, 3600 / 500 * c.speed / vigorRate);
-      const estPerHour = c ? 3600 * c.speed / (1 - vigorBack) : 0, planPerHour = pxHours ? 1 / pxHours : 0;
-      const perHour = byPlan ? planPerHour : estPerHour;
-      let priced = 0, fellBack = 0, shown = 0;
-      const rate2 = (o) => o.value && o.value.spend > 0 ? (o.value.hours - (o.value.credits || 0)) / o.value.spend : -Infinity;
-      const estRate = (o) => o.value && o.value.noFood ? -Infinity : rate2({ value: o.estimate });
+      lastOff = null;
+      if (cfg.mode !== "value") return false;
+      const live = livePricer();
+      if (!live) {
+        lastOff = "no solve of today's state yet";
+        return false;
+      }
+      const pxHours = planPxHours(live.snap);
+      if (!pxHours) {
+        lastOff = "walking pays for itself at the plan's prices, so pixels can't be the route's unit";
+        return false;
+      }
+      const perHour = 1 / pxHours;
+      const p = S.player;
+      let priced = 0, unpriced = 0;
       const worthOf = (opt, o) => {
         try {
           return live.worth(opt, o);
@@ -8950,63 +8961,44 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           return { unpriced: "the plan could not price it (" + (e.message || e) + ")" };
         }
       };
-      let stock = null, goldKnown = true;
       const thread = (w) => {
         if (w && !w.unpriced && w.delta) for (const pl in w.delta) stock[pl] = Math.max(0, (stock[pl] || 0) + w.delta[pl]);
       };
-      if (live) {
-        ({ stock, goldKnown } = startStock(live));
-        const h = headOption();
-        if (h) thread(worthOf(h, { stock }));
-      }
+      const { stock, goldKnown } = startStock(live);
+      const h = headOption();
+      if (h) thread(worthOf(h, { stock }));
       for (const r of rows) {
-        r.stockAt = stock ? { ...stock } : null;
+        r.stockAt = { ...stock };
         for (const opt of r.opts) {
-          let v = null;
-          try {
-            v = c ? m.valuation.optionValue(c.p, opt.opt, c.o) : null;
-          } catch (e) {
-            v = null;
-          }
-          opt.estimate = v;
-          const noCheck = opt.slay && !v;
-          const w = !live ? null : noCheck ? { unpriced: "the safety check of a slay task could not run" } : worthOf(opt.opt, { node: opt.node || void 0, stock });
-          opt.planWorth = w;
-          const goldOff = w && !w.unpriced && w.usesGold && !goldKnown;
-          if (byPlan && !(v && v.unsafe)) {
-            if (w && !w.unpriced && !goldOff) {
-              v = { hours: w.firm, net: w.net, spend: w.hours, credits: 0, worth: w.worth, rent: w.rent, parts: w.parts, notes: w.notes, variant: w.variant, oneSided: w.oneSided, plan: true, estimate: v ? v.hours : null };
+          const safe = opt.slay ? slayCheck(m, p, opt.opt && opt.opt.task || {}) : { ok: true };
+          let v;
+          if (safe && safe.unsafe) {
+            v = safe;
+            opt.planWorth = null;
+          } else {
+            const w = !safe ? { unpriced: "the safety check of a slay task could not run" } : worthOf(opt.opt, { node: opt.node || void 0, stock });
+            opt.planWorth = w;
+            const goldOff = !w.unpriced && w.usesGold && !goldKnown;
+            if (!w.unpriced && !goldOff) {
+              v = { hours: w.firm, net: w.net, spend: w.hours, credits: 0, worth: w.worth, rent: w.rent, parts: w.parts, notes: w.notes, variant: w.variant, oneSided: w.oneSided, plan: true };
               priced++;
-            } else if (v) {
-              v = { ...v, fallback: goldOff ? "depends on the gold held when it runs, and the pending Alms donation is not known" : w && w.unpriced || "no plan price" };
-              fellBack++;
+            } else {
+              v = { hours: 0, spend: 0, parts: [], unpriced: goldOff ? "depends on the gold held when it runs, and the pending Alms donation is not known" : w.unpriced };
+              unpriced++;
             }
-          } else if (v && w && !v.unsafe) {
-            v = { ...v, planNet: w.unpriced ? { unpriced: w.unpriced } : { net: w.net, firm: w.firm, hours: w.hours, parts: w.parts, notes: w.notes, variant: w.variant, oneSided: w.oneSided, ...goldOff ? { goldUnknown: true } : {} } };
-            if (!w.unpriced) shown++;
           }
           opt.value = v;
-          opt.extra = v ? -v.hours * (v.plan ? planPerHour : estPerHour) : 0;
+          opt.extra = v.hours ? -v.hours * perHour : 0;
         }
-        const allowed0 = r.allowed || r.opts;
-        if (byPlan && r.allowed) {
+        if (r.allowed) {
           const planned = r.allowed.filter((o) => o.value && o.value.plan);
           if (planned.length) r.allowed = planned;
         }
-        r.estOpts = allowed0;
-        r.bestRate = Math.max(...(r.allowed || r.opts).map(rate2));
-        const est = Math.max(...allowed0.map(estRate));
-        if (knowledge && isFinite(est)) knowledge.noteRow(r.sig, est);
-        if (knowledge && knowledge.noteOption) r.opts.forEach((o, i) => {
-          const k2 = o.opt && o.opt.kind;
-          if (k2 === "skill" || k2 === "slay") knowledge.noteOption(r.sig + ":" + i, k2, rate2({ value: o.estimate }));
-        });
         const sel = r.opts.find((o) => o.selected);
-        if (stock && sel) thread(sel.planWorth);
+        if (sel) thread(sel.planWorth);
       }
       let food = null;
       try {
-        const p = c ? c.p : S.player;
         let budget = m.combat.foods(p).reduce((a, f) => a + f.qty * f.heal, 0);
         const fightOf = (t) => {
           const f = t && t.taskId ? m.combat.bestFight(p, t.taskId) : null;
@@ -9032,26 +9024,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } catch (e) {
         food = null;
       }
-      for (const r of rows) {
-        r.bestRate = Math.max(...(r.allowed || r.opts).map(rate2));
-        r.estRate = Math.max(...(r.estOpts || r.opts).map(estRate));
-      }
-      const snap = live ? live.snap : null;
-      const later2 = snap && (snap.t > 0 || snap.before && snap.before.length) ? { t: snap.t || 0, before: snap.before || [] } : null;
-      return {
-        speed: perHour / 3600,
-        vigorBack,
-        source: byPlan ? "plan" : "heuristic",
-        pricer: live,
-        priced,
-        fellBack,
-        shown,
-        pricesAt: live ? live.at : null,
-        later: later2,
-        food,
-        // why the picks are not by the plan though the setting asks for it
-        planOff: cfg.planPrices === true && !byPlan ? !live ? "no plan prices yet" : "walking pays for itself at the plan's prices, so pixels can't be the route's unit" : null
-      };
+      const snap = live.snap;
+      const later2 = snap.t > 0 || snap.before && snap.before.length ? { t: snap.t || 0, before: snap.before || [] } : null;
+      return { speed: perHour / 3600, source: "plan", pricer: live, priced, unpriced, pricesAt: live.at, later: later2, food };
     }
     function buildPlan(m) {
       const rows = analyse(m);
@@ -9101,13 +9076,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return { px, tp };
       };
       const legsPlan = legs(res.order, res.pick), legsNow = legs(rows.map((r, i) => i), curPick);
-      const byPlan = !!val && val.source === "plan";
-      const total = (pk, plan) => rows.reduce((h, r, i) => {
+      const hours = (pk) => val ? rows.reduce((h, r, i) => {
         const op = r.opts.find((x) => x.k === pk[i]);
-        return h + (op && op.value && !!op.value.plan === plan && op.value.hours || 0);
-      }, 0);
-      const hours = (pk) => val ? total(pk, byPlan) : null;
-      const mixed = byPlan && rows.some((r) => r.opts.some((o) => (r.allowed || r.opts).includes(o) && o.value && !o.value.plan));
+        return h + (op && op.value && op.value.plan && op.value.hours || 0);
+      }, 0) : null;
       return {
         rows,
         start,
@@ -9128,20 +9100,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         speed: val ? val.speed : null,
         valueHours: hours(res.pick),
         valueHoursNow: hours(curPick),
-        valueHoursEstimate: mixed ? total(res.pick, false) : null,
-        valueHoursEstimateNow: mixed ? total(curPick, false) : null,
         valueFallback: cfg.mode === "value" && !val,
-        // where the picks' values came from: 'plan' (the whole-game plan's prices at the current state; the setting
-        // planPrices), 'heuristic' (the old estimate) or 'distance'. pricesLater: the plan's prices are those of a later
-        // state ({ t, before }); planShown: options whose plan worth is shown beside the old value; planOff: why the
-        // picks are not by the plan though the setting asks for it.
+        // where the picks' values came from: 'plan' (the prices of the solve of today's state) or 'distance'.
+        // pricesLater: the plan's prices are those of a later state ({ t, before }); unpriced: options the plan could
+        // not price; planOff: why value mode went by distance (no solve yet).
         source: val ? val.source : "distance",
         pricesAt: val ? val.pricesAt : null,
         pricedByPlan: val ? val.priced : 0,
-        pricedByEstimate: val ? val.fellBack : 0,
+        unpriced: val ? val.unpriced : 0,
         pricesLater: val ? val.later : null,
-        planShown: val ? val.shown : 0,
-        planOff: val ? val.planOff : null
+        planOff: cfg.mode === "value" && !val ? lastOff : null
       };
     }
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -9266,19 +9234,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function rerollCandidates(m, rows) {
       if (cfg.mode !== "value" || !cfg.allowRerolls) return [];
       const val = valueOptions(m, rows);
-      if (!val) return [];
-      if (val.source === "plan" && cfg.planRerolls === true) return val.pricer.snap.queue ? planRerolls(m, rows, val.pricer) : [];
-      const best = rows.map((r) => r.estRate);
-      const pol = rerollPolicy(m);
-      if (pol.threshold == null) return [];
-      const out = [];
-      rows.forEach((r, i) => {
-        if (r.user || r.pinned || r.chainOpts || r.opts.some((o) => o.quests.length || o.scrolls.length)) return;
-        if (best[i] < pol.threshold) out.push({ index: i, best: best[i], typical: pol.mean });
-      });
-      out.sort((a, b) => a.best - b.best);
-      const allowedN = Math.max(0, Math.min(cfg.maxRerolls, Math.floor((pol.creditsNow - cfg.rerollReserve) / 5)));
-      return out.slice(0, allowedN);
+      if (!val || !val.pricer.snap.queue) return [];
+      return planRerolls(m, rows, val.pricer);
     }
     async function doRerolls(m) {
       const rows = analyse(m);
@@ -9290,7 +9247,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const idx = filledSlots().map((sl) => m.slotSig(sl)).indexOf(sig);
         if (idx < 0) continue;
         await pace();
-        status(c.plan ? "Rerolling row " + (idx + 2) + " (best option " + c.best.toFixed(2) + " h against the plan, a new roll is expected to reach " + c.typical.toFixed(2) + " h; its " + c.credits + " credits are worth " + c.cost.toFixed(2) + " h)\\u2026" : "Rerolling row " + (idx + 2) + " (best option worth " + c.best.toFixed(2) + " h per hour, typical row " + c.typical.toFixed(2) + ")\\u2026");
+        status("Rerolling row " + (idx + 2) + " (best option " + c.best.toFixed(2) + " h against the plan, a new roll is expected to reach " + c.typical.toFixed(2) + " h; its " + c.credits + " credits are worth " + c.cost.toFixed(2) + " h)\\u2026");
         conn.send("task_queue_reroll", { slotIndex: idx });
         try {
           await conn.waitFor(() => {
@@ -10058,7 +10015,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (!plan.error && !plan.same) {
             await planner.execute(true, () => {
             });
-            note("Queue re-planned" + (plan.mode === "value" ? " (value " + plan.valueHours.toFixed(2) + " h" + (plan.source === "plan" ? ", by the plan's prices" : ", by the old estimate") + ")" : " (route " + Math.round(plan.cost) + ")"));
+            note("Queue re-planned" + (plan.mode === "value" ? " (value " + plan.valueHours.toFixed(2) + " h, by the plan's prices)" : " (route " + Math.round(plan.cost) + ")"));
           }
           lastSig = qsig();
         };
@@ -19443,13 +19400,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (plan.mode === "value") {
         const min = (px) => (px / plan.speed / 60).toFixed(1) + " min";
         const h = (v) => (v >= 0 ? "+" : "") + v.toFixed(2) + " h";
-        const est = plan.valueHoursEstimate != null ? ' <span class="help">(rows on the old estimate, apart: ' + h(plan.valueHoursEstimateNow) + " \\u2192 " + h(plan.valueHoursEstimate) + ")</span>" : "";
         const later2 = plan.pricesLater ? " <b>These are the prices of a later state</b>" + (plan.pricesLater.t > 0 ? ", " + plan.pricesLater.t.toFixed(2) + " h ahead" : "") + (plan.pricesLater.before.length ? ": the simulator first does what the bank already allows (" + esc(plan.pricesLater.before.slice(0, 4).map((e) => e.kind + (e.key ? " " + e.key : "")).join(", ")) + (plan.pricesLater.before.length > 4 ? ", \\u2026" : "") + ")" : "") + "." : "";
-        const err = sim && sim.nowError ? sim.nowError() : null;
-        const src = plan.source === "plan" ? "Picks by the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental: they do not yet include future speed-ups): the hours each task saves the rest of the game at today's rates (what it gives at those prices, minus the hours it takes)." + later2 + (plan.pricedByEstimate ? " " + plan.pricedByEstimate + " option" + (plan.pricedByEstimate === 1 ? "" : "s") + " the plan can't price " + (plan.pricedByEstimate === 1 ? "keeps" : "keep") + " the old estimate." : "") + (cfg.allowRerolls ? cfg.planRerolls ? " Rerolls by the plan's prices too." : " Rerolls by the old rule." : "") : "Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes." + (plan.planOff ? " Plan prices are on but not used: " + esc(plan.planOff + (err ? " (" + err + ")" : "")) + "." : "") + (plan.planShown ? " Each option's tooltip also shows its value at the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental, not used)." + later2 : "");
-        return "Walking <b>" + min(plan.walkNow) + "</b> \\u2192 <b>" + min(plan.walk) + "</b> \\xB7 task value <b>" + h(plan.valueHoursNow) + "</b> \\u2192 <b>" + h(plan.valueHours) + "</b>" + est + (plan.teleports || plan.teleportsNow ? "<br>Teleport charges used: <b>" + plan.teleportsNow + "</b> \\u2192 <b>" + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + " of walking, what it saves on an average far trip, so only longer trips are worth one)</span>" : "") + '<br><span class="help">' + src + "</span>" + foodTxt + orderTxt;
+        const src = "Picks by the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + ": the hours each task saves today's stage (what it gives at those prices, minus the hours it takes)." + later2 + (plan.unpriced ? " " + plan.unpriced + " option" + (plan.unpriced === 1 ? "" : "s") + " the plan can't price " + (plan.unpriced === 1 ? "has" : "have") + " no value and " + (plan.unpriced === 1 ? "is" : "are") + " picked only where a row has nothing else." : "") + (cfg.allowRerolls ? " Rerolls by the same prices." : "");
+        return "Walking <b>" + min(plan.walkNow) + "</b> \\u2192 <b>" + min(plan.walk) + "</b> \\xB7 task value <b>" + h(plan.valueHoursNow) + "</b> \\u2192 <b>" + h(plan.valueHours) + "</b>" + (plan.teleports || plan.teleportsNow ? "<br>Teleport charges used: <b>" + plan.teleportsNow + "</b> \\u2192 <b>" + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + " of walking, what it saves on an average far trip, so only longer trips are worth one)</span>" : "") + '<br><span class="help">' + src + "</span>" + foodTxt + orderTxt;
       }
-      const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) \\u2014 used distance for now.</span><br>' : "";
+      const err = sim && sim.nowError ? sim.nowError() : null;
+      const fb = plan.valueFallback ? \`<span class="help">Value mode goes by the solve of today's state, and there is none yet (\` + esc((plan.planOff || "it is being worked out") + (err ? ": " + err : "")) + "). Used distance for now; no reroll is made.</span><br>" : "";
       const gain = plan.currentCost - plan.cost;
       return fb + "Route now <b>" + fmt(plan.currentCost) + "</b> \\u2192 best <b>" + fmt(plan.cost) + "</b>" + (gain > 0.5 ? " (\\u2212" + fmt(gain) + ")" : gain < -0.5 ? " (+" + fmt(-gain) + " to respect your locks)" : "") + orderTxt;
     }
@@ -19457,14 +19413,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (v.unsafe) return v.noFood && v.parts && v.parts[0] ? v.parts[0].label + "." : "No loadout can do this safely with your current gear and food.";
       const sign = (x) => (x >= 0 ? "+" : "") + x.toFixed(3) + " h";
       const partLines = (parts) => (parts || []).slice().sort((x, y) => Math.abs(y.hours) - Math.abs(x.hours)).map((x) => x.note ? x.label : sign(x.hours) + "  " + x.label);
-      const EXP = "experimental: without future speed-ups";
-      const src = v.plan ? "By the plan's prices (" + EXP + (v.variant ? "; " + v.variant + " input" : "") + "):" : v.fallback ? "By the old estimate (" + v.fallback + "):" : "";
+      if (v.unpriced) return "Not priced by the plan: " + v.unpriced + ". Picked only where the row has no priced option.";
+      const src = v.plan ? "By the plan's prices" + (v.variant ? " (" + v.variant + " input)" : "") + ":" : "";
       const xp = Object.entries(v.xp || {}).map(([s, x]) => s + " " + fmt(x)).join(", ");
       let tip = (src ? src + "\\n" : "") + (v.plan ? "Hours of the plan saved:\\n" : "Value in hours of progress:\\n") + partLines(v.parts).join("\\n") + (v.notes && v.notes.length ? "\\n(" + v.notes.join("; ") + ")" : "") + (xp ? "\\nXP: " + xp : "") + (v.scrapShare ? "\\nNot enough inputs: " + Math.round(v.scrapShare * 100) + "% done with Scrap at half XP." : "") + (v.loadout ? "\\nBest loadout: " + v.loadout : "");
       if (v.plan && v.oneSided && v.oneSided.length) tip += "\\nWith the one-sided prices: " + sign(v.net) + "; the pick goes by " + sign(v.hours) + " without them.";
-      if (v.plan && v.estimate != null) tip += "\\nOld estimate: " + sign(v.estimate);
-      const pn = v.planNet;
-      if (pn) tip += "\\n\\nAt the prices of the solve of today's state (" + EXP + "; not used for the pick):\\n" + (pn.unpriced ? "not priced: " + pn.unpriced : sign(pn.net) + (pn.variant ? " (" + pn.variant + " input)" : "") + (pn.oneSided && pn.oneSided.length ? ", " + sign(pn.firm) + " without the one-sided prices" : "") + (pn.goldUnknown ? " (on the gold held now; the pending Alms donation is not known)" : "") + "\\n" + partLines(pn.parts).join("\\n") + (pn.notes && pn.notes.length ? "\\n(" + pn.notes.join("; ") + ")" : ""));
       return tip;
     }
     function ownPointsHtml(m, sg) {
@@ -19807,8 +19760,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         <label title="Collection log: every trimmed cape too \\u2014 100M XP per skill, level 120 (400M XP) in Slay, Delve, Fortify, Luck and Alms. Level 99: stop at 50M XP per skill.">Goal <select data-s="goal"><option value="log" \${cfg.goal !== "99" ? "selected" : ""}>Collection log</option><option value="99" \${cfg.goal === "99" ? "selected" : ""}>Level 99</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" \${cfg.lockScrolls ? "checked" : ""}>Lock treasure scrolls</label>
         <label title="In Value mode, Run rerolls rows whose best option is worth much less than your other rows (keeps \${cfg.rerollReserve} credits; never rows with locks, pins or quest/scroll steps)"><input type="checkbox" data-k="allowRerolls" \${cfg.allowRerolls ? "checked" : ""}>Reroll weak rows</label>
-        <label title="Experimental. In Value mode, pick each row's option by the values of the solve of today's stage instead of the old estimate: the XP toward each skill's next tier, at today's rates, plus what a missing boost saves over the next stages when a task's kills can drop it. Luck XP, gold for Alms and log entries count for nothing in these values yet. Off: the old estimate picks, and each option's tooltip shows the solve's value beside it."><input type="checkbox" data-k="planPrices" \${cfg.planPrices ? "checked" : ""}>Pick by today's solve (experimental)</label>
-        <label title="Experimental, only with 'Pick by today's solve' and 'Reroll weak rows': decide rerolls by the solve's values too (a reroll's expected best option against its credits at the solve's price of a credit). The same values, so the same caveat. Credits spent do not come back. Off: the old reroll rule."><input type="checkbox" data-k="planRerolls" \${cfg.planRerolls ? "checked" : ""} \${cfg.planPrices ? "" : "disabled"}>Reroll by today's solve (experimental)</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="\${cfg.paceMin}">\\u2013<input type="number" step="0.1" min="0" data-n="paceMax" value="\${cfg.paceMax}"> s</div>
       </div>\` + rowsHtml + \`
       <div class="btns"><button class="chk" \${running ? "disabled" : ""} title="Work out the best route without changing anything">Check</button><button class="go run">\${running ? "Stop" : "Run"}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
@@ -19853,7 +19804,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         if (d.k) {
           cfg[d.k] = ev.checked;
-          if ((d.k === "planPrices" || d.k === "planRerolls") && auto && auto.markDirty) auto.markDirty("plan prices setting");
           return rerender();
         }
         if (d.s) {
@@ -20195,7 +20145,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.10" : "dev";
+  var VERSION = true ? "0.51.11" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -33084,12 +33034,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     simRef = sim;
     sim.onChange(() => panel && panel.scheduleRender());
     sim.onNowPrices(() => {
-      if (cfg.planPrices) auto.markDirty("plan prices");
+      if (cfg.mode === "value") auto.markDirty("plan prices");
       auto.solved();
       if (panel) panel.scheduleRender();
     });
     sim.onBoosts(() => {
-      if (cfg.planPrices) auto.markDirty("boost values");
+      if (cfg.mode === "value") auto.markDirty("boost values");
       if (panel) panel.scheduleRender();
     });
     panel = createPanel({

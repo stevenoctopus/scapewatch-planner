@@ -49,7 +49,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
         const plan = planner.buildPlan(m);
         if (!plan.error && !plan.same) {
           await planner.execute(true, () => {});
-          note('Queue re-planned' + (plan.mode === 'value' ? ' (value ' + plan.valueHours.toFixed(2) + ' h' + (plan.source === 'plan' ? ', by the plan\'s prices' : ', by the old estimate') + ')' : ' (route ' + Math.round(plan.cost) + ')'));
+          note('Queue re-planned' + (plan.mode === 'value' ? ' (value ' + plan.valueHours.toFixed(2) + ' h' + ', by the plan\'s prices)' : ' (route ' + Math.round(plan.cost) + ')'));
         }
         lastSig = qsig();
       };

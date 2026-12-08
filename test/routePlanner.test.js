@@ -87,7 +87,7 @@ const stubPricer = (nets, { vigor = 0, time = {}, v = 10, queue = null, reroll =
 function planPlanner(stateOverrides, pricer, cfgOverrides = {}) {
   const state = { initialized: true, currentTask: opt('a').task, slayTask: null, scrolls: {}, quests: { active: {}, completed: [] }, player: { skills: {} }, ...stateOverrides };
   const { goldLeft = null, ...over } = cfgOverrides;
-  const cfg = { ...DEFAULTS, locks: {}, pins: {}, mode: 'value', planPrices: true, ...over, save() {} };
+  const cfg = { ...DEFAULTS, locks: {}, pins: {}, mode: 'value', ...over, save() {} };
   return createRoutePlanner({ conn: { state }, cfg, getModel: async () => model, status() {}, planPrices: () => pricer, goldLeft });
 }
 
@@ -97,7 +97,7 @@ test('value mode, plan prices: each row takes the option with the largest net, a
   const plan = planner.buildPlan(model);
   assert.equal(plan.mode, 'value');
   assert.equal(plan.source, 'plan');
-  assert.equal(plan.pricedByPlan, 4); assert.equal(plan.pricedByEstimate, 0);
+  assert.equal(plan.pricedByPlan, 4); assert.equal(plan.unpriced, 0); assert.equal(plan.planOff, null);
   assert.equal(plan.rows[0].opts[plan.pick[0]].node, 'd');
   assert.equal(plan.rows[1].opts[plan.pick[1]].node, 'c');
   const v = plan.rows[0].opts[1].value;
@@ -122,21 +122,31 @@ test('value mode, plan prices: walking is cheaper by what its time and Vigor XP 
   assert.notEqual(free.source, 'plan');
 });
 
-test('value mode without plan prices: the old valuation (here: none, so distance), and the plan says so', () => {
+test('value mode without a solve: distance, and the plan says why; an option the plan can\'t price has no value', () => {
   const none = planPlanner({ taskQueue: [slot('b', 'd')] }, null).buildPlan(model);
-  assert.equal(none.source, 'distance'); // this model has no valuation data: value mode falls back to distance, as before
+  assert.equal(none.source, 'distance');
   assert.equal(none.valueFallback, true);
+  assert.match(none.planOff, /no solve of today's state yet/);
   assert.equal(none.rows[0].opts[none.pick[0]].node, 'b');
-  // a planner made without planPrices is the planner as it was
+  // a planner made without a pricer: the same
   const old = makePlanner({ taskQueue: [slot('b', 'd')], quests: { active: {}, completed: [] } }, { mode: 'value' }).buildPlan(model);
   assert.equal(old.source, 'distance');
   assert.deepEqual(old.pick, none.pick);
-  // an option the plan can't price has no value of its own here (no old estimate either): it is not preferred
-  const part = planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ d: 1 })).buildPlan(model);
+  // distance mode: nothing is priced and nothing is said to be missing
+  const dist = planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ b: -0.3, d: 2 }), { mode: 'distance' }).buildPlan(model);
+  assert.equal(dist.source, 'distance'); assert.equal(dist.valueFallback, false); assert.equal(dist.planOff, null);
+  assert.equal(dist.rows[0].opts[dist.pick[0]].node, 'b');
+  // an option the plan can't price has no value of its own: it is not preferred to a priced one, even a losing one
+  const part = planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ d: -1 })).buildPlan(model);
   assert.equal(part.source, 'plan');
-  assert.equal(part.pricedByPlan, 1);
-  assert.equal(part.rows[0].opts[0].value, null);
+  assert.equal(part.pricedByPlan, 1); assert.equal(part.unpriced, 1);
+  assert.equal(part.rows[0].opts[0].value.hours, 0); assert.equal(part.rows[0].opts[0].value.plan, undefined);
+  assert.match(part.rows[0].opts[0].value.unpriced, /no track/);
   assert.equal(part.rows[0].opts[part.pick[0]].node, 'd');
+  // a row with no priced option at all goes by the walk
+  const blind = planPlanner({ taskQueue: [slot('d', 'b')] }, stubPricer({})).buildPlan(model);
+  assert.equal(blind.source, 'plan'); assert.equal(blind.unpriced, 2);
+  assert.equal(blind.rows[0].opts[blind.pick[0]].node, 'b');
 });
 
 test('rerolls by the plan: a row is rerolled when the expected best net of a new roll beats its best by more than the credits cost', () => {
@@ -146,7 +156,7 @@ test('rerolls by the plan: a row is rerolled when the expected best net of a new
   // row 1: the picked option 'b' is the best (gain 1 > 0.5): rerolled. row 2: the picked 'e' is 0.8 under the best
   // 'c' (gain 0.2): not. row 3 has a user lock: never.
   const mk = (credits, extra = {}) => planPlanner({ taskQueue: [slot('b', 'd'), slot('e', 'c'), slot('f', 'g')], player: { skills: {}, rerollCredits: credits, queueLane: 'skills' } },
-    stubPricer({ b: 0.2, d: -1, e: -0.5, c: 0.3, f: 0, g: 0 }, { queue, reroll }), { allowRerolls: true, planRerolls: true, rerollReserve: 10, maxRerolls: 3, ...extra });
+    stubPricer({ b: 0.2, d: -1, e: -0.5, c: 0.3, f: 0, g: 0 }, { queue, reroll }), { allowRerolls: true, rerollReserve: 10, maxRerolls: 3, ...extra });
   const planner = mk(15);
   const m = model;
   const rows = planner.analyse(m);
@@ -162,22 +172,19 @@ test('rerolls by the plan: a row is rerolled when the expected best net of a new
   // credits: 5 above the reserve buys one reroll, 4 buys none; without the queue model in the plan there is no rule
   assert.equal(mk(15).rerollCandidates(m, rows).length >= 1, true);
   assert.equal(mk(14).rerollCandidates(m, mk(14).analyse(m)).length, 0);
-  const noQueue = planPlanner({ taskQueue: [slot('b', 'd')], player: { skills: {}, rerollCredits: 99 } }, stubPricer({ b: 0.2, d: -1 }, { reroll }), { allowRerolls: true, planRerolls: true });
+  const noQueue = planPlanner({ taskQueue: [slot('b', 'd')], player: { skills: {}, rerollCredits: 99 } }, stubPricer({ b: 0.2, d: -1 }, { reroll }), { allowRerolls: true });
   assert.deepEqual(noQueue.rerollCandidates(m, noQueue.analyse(m)), []);
-  // planRerolls off (the default): the plan's rule is never asked, the old rule decides (here: no row history, none)
+  // rerolls off, or no solve: the rule is never asked
   calls.length = 0;
-  const off = mk(99, { planRerolls: false });
+  const off = mk(99, { allowRerolls: false });
   assert.deepEqual(off.rerollCandidates(m, off.analyse(m)), []);
+  const blind = planPlanner({ taskQueue: [slot('b', 'd')], player: { skills: {}, rerollCredits: 99 } }, null, { allowRerolls: true });
+  assert.deepEqual(blind.rerollCandidates(m, blind.analyse(m)), []);
   assert.equal(calls.length, 0);
 });
 
-test('plan prices off (the default): the plan prices nothing here, and the setting is off out of the box', () => {
-  assert.equal(DEFAULTS.planPrices, false); assert.equal(DEFAULTS.planRerolls, false);
-  // (this model has no old estimate, so value mode is distance; the pricer is there and is not used for the pick)
-  const planner = planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ b: -0.3, d: 2 }), { planPrices: false });
-  const plan = planner.buildPlan(model);
-  assert.equal(plan.source, 'distance');
-  assert.equal(plan.rows[0].opts[plan.pick[0]].node, 'b');
+test('the experimental switches are gone: value mode is the plan\'s prices', () => {
+  assert.equal('planPrices' in DEFAULTS, false); assert.equal('planRerolls' in DEFAULTS, false);
 });
 
 test('plan prices: the bank is threaded through the queue (the current task, then each row\'s picked option)', () => {
@@ -213,9 +220,10 @@ test('plan prices: a task on gold is priced on the gold left after the pending A
   assert.deepEqual(after.rows[0].stockAt, { [G]: 40 });
   assert.equal(after.rows[0].opts[0].value.hours, -0.1);
   assert.equal(after.rows[0].opts[after.pick[0]].node, 'b');
-  // not known: the option is not plan-priced (no old estimate here either: no value), the other is chosen
+  // not known: the option is not plan-priced (no value), the other is chosen
   const unknown = mk(() => null);
-  assert.equal(unknown.rows[0].opts[0].value, null);
+  assert.equal(unknown.rows[0].opts[0].value.hours, 0);
+  assert.match(unknown.rows[0].opts[0].value.unpriced, /pending Alms donation is not known/);
   assert.equal(unknown.pricedByPlan, 1);
   assert.equal(unknown.rows[0].opts[unknown.pick[0]].node, 'd');
   // no goldLeft given (a planner made without Alms): the gold held
@@ -233,7 +241,7 @@ test('plan prices: a one-sided term alone decides no pick; a later state is said
   assert.deepEqual(plan.pricesLater, { t: 0, before: [{ kind: 'own', key: 'log:x' }] });
   assert.deepEqual(planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ b: 0, d: 1 }, { snap: { t: 0.4 } })).buildPlan(model).pricesLater, { t: 0.4, before: [] });
   assert.equal(planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ b: 0, d: 1 })).buildPlan(model).pricesLater, null);
-  // review M4: no old estimate, so the slay safety check could not run: the slay option is not plan-priced
+  // review M4: no fight data, so the slay safety check could not run: the slay option is not plan-priced
   const slayOpt = { kind: 'slay', task: { taskId: 'nope', killTarget: 5, nodeId: 'd' } };
   const asked = [];
   const pr = stubPricer({ b: 0, d: 5 });
@@ -241,7 +249,8 @@ test('plan prices: a one-sided term alone decides no pick; a later state is said
   pr.worth = (o, x) => { asked.push(o.kind); return worth(o, x); };
   const sp = planPlanner({ taskQueue: [{ options: [opt('b'), slayOpt], selectedIndex: 0 }], currentTask: null }, pr).buildPlan(model);
   assert.ok(!asked.includes('slay'));
-  assert.equal(sp.rows[0].opts[1].value, null);
+  assert.equal(sp.rows[0].opts[1].value.plan, undefined);
+  assert.match(sp.rows[0].opts[1].value.unpriced, /safety check/);
   assert.match(sp.rows[0].opts[1].planWorth.unpriced, /safety check/);
   assert.equal(sp.pricedByPlan, 1);
 });
@@ -265,11 +274,11 @@ test('the live pick follows the plan: simApp\'s prices choose the tier the split
   const sim = createSimApp({ conn, getModel: async () => mm, knowledge: null, pollMs: 0, livePrices: () => true, nowInline: true });
   assert.equal(sim.getNowPrices(), null);
   assert.equal(sim.pricer(), null);
-  const cfg = { ...DEFAULTS, locks: {}, pins: {}, mode: 'value', planPrices: true, save() {} };
+  const cfg = { ...DEFAULTS, locks: {}, pins: {}, mode: 'value', save() {} };
   const planner = createRoutePlanner({ conn, cfg, getModel: async () => mm, status() {}, planPrices: () => sim.pricer() });
   const before = planner.buildPlan(mm);
-  assert.equal(before.source, 'heuristic'); // no prices yet: the old way, and it says so
-  assert.equal(before.planOff, 'no plan prices yet');
+  assert.equal(before.source, 'distance'); // no solve yet: by distance, and it says so
+  assert.equal(before.planOff, 'no solve of today\'s state yet');
   await sim.refreshNow();
   const np = sim.getNowPrices();
   assert.ok(np && np.source === 'plan' && np.prices && np.finishHours > 0 && np.at instanceof Date, sim.nowError());
@@ -284,44 +293,14 @@ test('the live pick follows the plan: simApp\'s prices choose the tier the split
   assert.ok(nets[1] > nets[0]);
   // the prices are the account's now: no time passed, nothing done first
   assert.equal(np.t, 0); assert.deepEqual(np.before, []); assert.equal(plan.pricesLater, null);
-  // beside each plan value, the old estimate's
-  assert.equal(typeof plan.rows[0].opts[0].value.estimate, 'number');
-  assert.equal(plan.rows[0].opts[0].value.estimate, plan.rows[0].opts[0].estimate.hours);
-
-  // --- the default: planPrices off. The old estimate picks; the plan's worth is shown beside it and decides nothing
-  cfg.planPrices = false;
-  const offPlan = planner.buildPlan(mm);
-  assert.equal(offPlan.source, 'heuristic');
-  assert.equal(offPlan.pricedByPlan, 0); assert.equal(offPlan.planShown, 4); assert.equal(offPlan.planOff, null);
-  assert.deepEqual(offPlan.pick, before.pick, 'the picks of the old estimate, as without any prices');
-  assert.equal(offPlan.valueHours, before.valueHours);
-  for (const r of offPlan.rows) for (const o of r.opts) {
-    assert.equal(o.value.plan, undefined);
-    assert.equal(o.value.hours, o.estimate.hours); assert.equal(o.extra, before.rows[r.index].opts[o.k].extra);
-    assert.equal(typeof o.value.planNet.net, 'number');
-  }
-  assert.equal(offPlan.rows[0].opts[1].value.planNet.net, plan.rows[0].opts[1].value.net);
-  cfg.planPrices = true;
-
-  // --- an option the plan can't price keeps the old estimate's value as it is (review I1: its time is in it once)
-  state.taskQueue.push({ options: [fish(7, 'near')], selectedIndex: 0 }); // tier 7 needs level 70: no track
-  const fb = planner.buildPlan(mm).rows[2].opts[0];
-  assert.match(fb.value.fallback, /no track/);
-  assert.equal(fb.value.plan, undefined);
-  assert.equal(fb.value.hours, fb.estimate.hours);
-  assert.deepEqual(fb.value.parts, fb.estimate.parts);
-  assert.equal(fb.value.parts.filter(x => x.label === 'Time').length, 1);
-  assert.ok(Math.abs(fb.value.parts.reduce((a, x) => a + x.hours, 0) - fb.value.hours) < 1e-12, 'its parts are its value');
-  // its pixels are the old estimate's own (review M3: each scale at its own price of a pixel)
-  cfg.planPrices = false;
-  const fbOld = planner.buildPlan(mm).rows[2].opts[0];
-  cfg.planPrices = true;
-  assert.equal(fb.extra, fbOld.extra);
-  // and the totals are kept apart: the plan-priced rows, and the row on the old estimate
+  // --- an option the plan can't price has no value and is not chosen over a priced one
+  state.taskQueue.push({ options: [fish(7, 'near'), fish(1, 'far')], selectedIndex: 0 }); // tier 7 needs level 70: no track
   const mixed = planner.buildPlan(mm);
-  assert.equal(mixed.pricedByEstimate, 1);
-  assert.ok(Math.abs(mixed.valueHours - plan.valueHours) < 1e-12);
-  assert.equal(mixed.valueHoursEstimate, fb.estimate.hours);
+  const fb = mixed.rows[2].opts[0];
+  assert.match(fb.value.unpriced, /no track/);
+  assert.equal(fb.value.plan, undefined); assert.equal(fb.value.hours, 0); assert.equal(fb.extra, 0);
+  assert.equal(mixed.unpriced, 1); assert.equal(mixed.pricedByPlan, 5);
+  assert.equal(mixed.rows[2].opts[mixed.pick[2]].opt.task.activityId, 'fish1');
   state.taskQueue.pop();
 
   // the same state again: the cached prices (nothing is worked out twice)
@@ -347,8 +326,8 @@ function foodWorld(stateOverrides = {}) {
   const fight = { dmgPerKill: 10, playerHP: 100, maxKills: 19 };
   const mm = { ...base,
     nodeOfOption: o => (o.kind === 'slay' ? o.task.nodeId : base.nodeOfOption(o)),
-    combat: { ...base.combat, foods: () => [{ itemId: 'soup', qty: 10, heal: 10 }], bestFight: () => fight },
-    valuation: { ...base.valuation, optionValue: (p, o, x) => (o.kind === 'slay' ? { hours: 1, spend: 1, parts: [] } : base.valuation.optionValue(p, o, x)) } };
+    combat: { ...base.combat, encById: { denA: {}, denB: {} }, foods: () => [{ itemId: 'soup', qty: 10, heal: 10 }], bestFight: () => fight },
+  };
   const fish = nodeId => ({ kind: 'skill', task: { skill: 'fish', activityId: 'fish0', activityName: 'Fish', quantity: 60, nodeId, tier: 0 } });
   const kill = (taskId, killTarget, killCount = 0) => ({ kind: 'slay', task: { taskId, killTarget, killCount, nodeId: taskId } });
   const state = {
@@ -357,7 +336,7 @@ function foodWorld(stateOverrides = {}) {
     customState: { weights: { skills: {} } }, ...stateOverrides,
   };
   // the plan's nets: by node for skilling, by task id for slay tasks (their stand-in node)
-  const plannerOf = (nets, cfgOver = {}) => createRoutePlanner({ conn: { state }, cfg: { ...DEFAULTS, locks: {}, pins: {}, mode: 'value', planPrices: true, ...cfgOver, save() {} }, getModel: async () => mm, status() {}, planPrices: () => stubPricer(nets) });
+  const plannerOf = (nets, cfgOver = {}) => createRoutePlanner({ conn: { state }, cfg: { ...DEFAULTS, locks: {}, pins: {}, mode: 'value', ...cfgOver, save() {} }, getModel: async () => mm, status() {}, planPrices: () => stubPricer(nets) });
   return { mm, state, fish, kill, plannerOf };
 }
 const picked = plan => plan.order.map(i => plan.rows[i].opts[plan.pick[i]].opt).map(o => (o.kind === 'slay' ? o.task.taskId : 'fish'));

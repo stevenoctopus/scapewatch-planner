@@ -159,23 +159,17 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     if (plan.mode === 'value') {
       const min = px => (px / plan.speed / 60).toFixed(1) + ' min';
       const h = v => (v >= 0 ? '+' : '') + v.toFixed(2) + ' h';
-      // the rows on the old estimate under plan prices: their own total, never added to the plan's
-      const est = plan.valueHoursEstimate != null ? ' <span class="help">(rows on the old estimate, apart: ' + h(plan.valueHoursEstimateNow) + ' → ' + h(plan.valueHoursEstimate) + ')</span>' : '';
       const later = plan.pricesLater ? ' <b>These are the prices of a later state</b>' + (plan.pricesLater.t > 0 ? ', ' + plan.pricesLater.t.toFixed(2) + ' h ahead' : '') +
         (plan.pricesLater.before.length ? ': the simulator first does what the bank already allows (' + esc(plan.pricesLater.before.slice(0, 4).map(e => e.kind + (e.key ? ' ' + e.key : '')).join(', ')) + (plan.pricesLater.before.length > 4 ? ', …' : '') + ')' : '') + '.' : '';
-      const err = sim && sim.nowError ? sim.nowError() : null;
-      const src = plan.source === 'plan'
-        ? 'Picks by the prices of the solve of today\'s state' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ' (experimental: they do not yet include future speed-ups): the hours each task saves the rest of the game at today\'s rates (what it gives at those prices, minus the hours it takes).' + later +
-          (plan.pricedByEstimate ? ' ' + plan.pricedByEstimate + ' option' + (plan.pricedByEstimate === 1 ? '' : 's') + ' the plan can\'t price ' + (plan.pricedByEstimate === 1 ? 'keeps' : 'keep') + ' the old estimate.' : '') +
-          (cfg.allowRerolls ? (cfg.planRerolls ? ' Rerolls by the plan\'s prices too.' : ' Rerolls by the old rule.') : '')
-        : 'Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes.' +
-          (plan.planOff ? ' Plan prices are on but not used: ' + esc(plan.planOff + (err ? ' (' + err + ')' : '')) + '.' : '') +
-          (plan.planShown ? ' Each option\'s tooltip also shows its value at the prices of the solve of today\'s state' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ' (experimental, not used).' + later : '');
-      return 'Walking <b>' + min(plan.walkNow) + '</b> → <b>' + min(plan.walk) + '</b> · task value <b>' + h(plan.valueHoursNow) + '</b> → <b>' + h(plan.valueHours) + '</b>' + est +
+      const src = 'Picks by the prices of the solve of today\'s state' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ': the hours each task saves today\'s stage (what it gives at those prices, minus the hours it takes).' + later +
+        (plan.unpriced ? ' ' + plan.unpriced + ' option' + (plan.unpriced === 1 ? '' : 's') + ' the plan can\'t price ' + (plan.unpriced === 1 ? 'has' : 'have') + ' no value and ' + (plan.unpriced === 1 ? 'is' : 'are') + ' picked only where a row has nothing else.' : '') +
+        (cfg.allowRerolls ? ' Rerolls by the same prices.' : '');
+      return 'Walking <b>' + min(plan.walkNow) + '</b> → <b>' + min(plan.walk) + '</b> · task value <b>' + h(plan.valueHoursNow) + '</b> → <b>' + h(plan.valueHours) + '</b>' +
         (plan.teleports || plan.teleportsNow ? '<br>Teleport charges used: <b>' + plan.teleportsNow + '</b> → <b>' + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + ' of walking, what it saves on an average far trip, so only longer trips are worth one)</span>' : '') +
         '<br><span class="help">' + src + '</span>' + foodTxt + orderTxt;
     }
-    const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) — used distance for now.</span><br>' : '';
+    const err = sim && sim.nowError ? sim.nowError() : null;
+    const fb = plan.valueFallback ? '<span class="help">Value mode goes by the solve of today\'s state, and there is none yet (' + esc((plan.planOff || 'it is being worked out') + (err ? ': ' + err : '')) + '). Used distance for now; no reroll is made.</span><br>' : '';
     const gain = plan.currentCost - plan.cost;
     return fb + 'Route now <b>' + fmt(plan.currentCost) + '</b> → best <b>' + fmt(plan.cost) + '</b>' +
       (gain > 0.5 ? ' (−' + fmt(gain) + ')' : gain < -0.5 ? ' (+' + fmt(-gain) + ' to respect your locks)' : '') +
@@ -187,17 +181,12 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const sign = x => (x >= 0 ? '+' : '') + x.toFixed(3) + ' h';
     // a part that is a note (hours 0, note: true) is a line of its own, without a figure
     const partLines = parts => (parts || []).slice().sort((x, y) => Math.abs(y.hours) - Math.abs(x.hours)).map(x => (x.note ? x.label : sign(x.hours) + '  ' + x.label));
-    const EXP = 'experimental: without future speed-ups';
-    const src = v.plan ? 'By the plan\'s prices (' + EXP + (v.variant ? '; ' + v.variant + ' input' : '') + '):' : v.fallback ? 'By the old estimate (' + v.fallback + '):' : '';
+    if (v.unpriced) return 'Not priced by the plan: ' + v.unpriced + '. Picked only where the row has no priced option.';
+    const src = v.plan ? 'By the plan\'s prices' + (v.variant ? ' (' + v.variant + ' input)' : '') + ':' : '';
     const xp = Object.entries(v.xp || {}).map(([s, x]) => s + ' ' + fmt(x)).join(', ');
     let tip = (src ? src + '\n' : '') + (v.plan ? 'Hours of the plan saved:\n' : 'Value in hours of progress:\n') + partLines(v.parts).join('\n') + (v.notes && v.notes.length ? '\n(' + v.notes.join('; ') + ')' : '') + (xp ? '\nXP: ' + xp : '') + (v.scrapShare ? '\nNot enough inputs: ' + Math.round(v.scrapShare * 100) + '% done with Scrap at half XP.' : '') + (v.loadout ? '\nBest loadout: ' + v.loadout : '');
     // under plan prices: the net with the one-sided terms when the pick goes without them, and the old estimate beside it
     if (v.plan && v.oneSided && v.oneSided.length) tip += '\nWith the one-sided prices: ' + sign(v.net) + '; the pick goes by ' + sign(v.hours) + ' without them.';
-    if (v.plan && v.estimate != null) tip += '\nOld estimate: ' + sign(v.estimate);
-    // under the old estimate: the plan's value beside it (used for nothing)
-    const pn = v.planNet;
-    if (pn) tip += '\n\nAt the prices of the solve of today\'s state (' + EXP + '; not used for the pick):\n' + (pn.unpriced ? 'not priced: ' + pn.unpriced
-      : sign(pn.net) + (pn.variant ? ' (' + pn.variant + ' input)' : '') + (pn.oneSided && pn.oneSided.length ? ', ' + sign(pn.firm) + ' without the one-sided prices' : '') + (pn.goldUnknown ? ' (on the gold held now; the pending Alms donation is not known)' : '') + '\n' + partLines(pn.parts).join('\n') + (pn.notes && pn.notes.length ? '\n(' + pn.notes.join('; ') + ')' : ''));
     return tip;
   }
 
@@ -528,8 +517,6 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
         <label title="Collection log: every trimmed cape too — 100M XP per skill, level 120 (400M XP) in Slay, Delve, Fortify, Luck and Alms. Level 99: stop at 50M XP per skill.">Goal <select data-s="goal"><option value="log" ${cfg.goal !== '99' ? 'selected' : ''}>Collection log</option><option value="99" ${cfg.goal === '99' ? 'selected' : ''}>Level 99</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" ${cfg.lockScrolls ? 'checked' : ''}>Lock treasure scrolls</label>
         <label title="In Value mode, Run rerolls rows whose best option is worth much less than your other rows (keeps ${cfg.rerollReserve} credits; never rows with locks, pins or quest/scroll steps)"><input type="checkbox" data-k="allowRerolls" ${cfg.allowRerolls ? 'checked' : ''}>Reroll weak rows</label>
-        <label title="Experimental. In Value mode, pick each row's option by the values of the solve of today's stage instead of the old estimate: the XP toward each skill's next tier, at today's rates, plus what a missing boost saves over the next stages when a task's kills can drop it. Luck XP, gold for Alms and log entries count for nothing in these values yet. Off: the old estimate picks, and each option's tooltip shows the solve's value beside it."><input type="checkbox" data-k="planPrices" ${cfg.planPrices ? 'checked' : ''}>Pick by today's solve (experimental)</label>
-        <label title="Experimental, only with 'Pick by today's solve' and 'Reroll weak rows': decide rerolls by the solve's values too (a reroll's expected best option against its credits at the solve's price of a credit). The same values, so the same caveat. Credits spent do not come back. Off: the old reroll rule."><input type="checkbox" data-k="planRerolls" ${cfg.planRerolls ? 'checked' : ''} ${cfg.planPrices ? '' : 'disabled'}>Reroll by today's solve (experimental)</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="${cfg.paceMin}">–<input type="number" step="0.1" min="0" data-n="paceMax" value="${cfg.paceMax}"> s</div>
       </div>` + rowsHtml + `
       <div class="btns"><button class="chk" ${running ? 'disabled' : ''} title="Work out the best route without changing anything">Check</button><button class="go run">${running ? 'Stop' : 'Run'}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
@@ -554,7 +541,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     if (ev.type === 'change') {
       if (d.lvlock) { if (ev.checked) cfg.leverLocks[d.lvlock] = true; else delete cfg.leverLocks[d.lvlock]; if (sim && sim.requestNow) sim.requestNow(); return rerender(); } // the solve holds locked levers
       if (d.auto) { cfg[d.auto] = ev.checked; cfg.save(); auto.sync(); return render(true); }
-      if (d.k) { cfg[d.k] = ev.checked; if ((d.k === 'planPrices' || d.k === 'planRerolls') && auto && auto.markDirty) auto.markDirty('plan prices setting'); return rerender(); }
+      if (d.k) { cfg[d.k] = ev.checked; return rerender(); }
       if (d.s) { cfg[d.s] = ev.value; return rerender(); }
       if (d.n) { const v = parseFloat(ev.value); if (!isNaN(v) && v >= 0) cfg[d.n] = v; cfg.save(); if (d.n === 'questValue') render(true); return; }
       return;
