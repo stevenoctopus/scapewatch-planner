@@ -173,7 +173,7 @@
 // and tail ∓ tailErr; it encloses the number, it is not a bracket of the optimum), pAllByEnd (P(every entry has
 // arrived by the plan's end)), certainHours, entries (gated entries counted), left (gated entries the plan did not
 // own: not counted), goalsOpen (XP goals not met: not counted) }. It is null under opts.medianRule and with
-// opts.expected false (prices.js's perturbed runs and the plan search: they read the finish only). With no chance
+// opts.expected false (callers that read the finish only). With no chance
 // entry gated both finishes are the same number.
 // The split's candidates are the known tracks (a skilling skill's every tier it can do, 'skill:<s>:t<tier>', Ruling AC,
 // Task 7g2: a lower tier serves its tier-matched entries and, with faster actions, the per-task ones; tiers strictly
@@ -224,8 +224,8 @@
 // (a Fortress one by its requirement, fortressUnreached; a monster rare whose fight is unknown with the reason, '…
 // (fight:<id>: needs Slay 50)'), so the finish is null and partialFinishHours is the time everything else priced (the
 // skill goals and the other entries) was done. Raids are tracks like any other (a dungeon rare on its delve track, a
-// Fortress band on fortify; both exclusive with tasks). A Slay level too low is the search's to fix: its train detours
-// propose the encounters' Slay requirements (optimize.trainLevels), and the split then finds the fight.
+// Fortress band on fortify; both exclusive with tasks). A Slay level too low is a train detour's to fix (a policy the
+// caller passes); the split then finds the fight.
 //
 // Daily items (ruling B): a lucky stamp makes one extra lucky task a day on the best luck track (most Luck XP per
 // hour), adding that task's Luck XP; bounty seal and master's writ are not modelled ('unmodelled: …'). With the task
@@ -547,8 +547,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // for the k-th likeliest of a family rolled in parallel, p_k × E[T_(k)] (thr). famOf: key -> its family { id, keys:
   // the members missing at the start in arrival order, last: the last of them, fold: its row is its skill's XP row }.
   // opts.medianRule (tests only): the rule before Ruling AR, an entry owned from its median arrival (Λ = ln 2, a
-  // group's j-th item at poissonMedian(j), one row per entry, no family and no fold). The speed oracle's golden runs
-  // are the parent commit's under that rule (sim-speed-oracle.slow.js).
+  // group's j-th item at poissonMedian(j), one row per entry, no family and no fold).
   const median = !!opts.medianRule, ONE = median ? Math.LN2 : 1;
   const hitsFor = median ? poissonMedian : j => j; // the group hits at which its j-th item is owned
   const thr = new Map(), famOf = new Map();

@@ -1,33 +1,21 @@
-// The whole-game plan: the simulator's plan search (core/sim/optimize.js) run in the worker in short slices, on the
-// live account, with what the app has measured. Read-only: it shows the plan, it changes nothing in the game.
+// The solve of today's state, kept up to date for the live account: the prices the Automator's picks go by, what each
+// missing unlock drop is worth, and the talent plan. Read-only: it changes nothing in the game.
 //
-// createSimApp({ conn, getModel, knowledge, rewards?, searchOpts?, debounceMs?, pollMs?, sliceMs?, livePrices?,
-//                nowDebounceMs?, nowInline? })
-//   -> { getPlan(), getPrices(keys), onChange(fn), solveNow(), poll(), idle(), status(), stop(),
-//        getNowPrices(), nowError(), requestNow(), refreshNow(), onNowPrices(fn), pricer() }
+// createSimApp({ conn, getModel, knowledge, rewards?, pollMs?, engine?, recipeBook?, livePrices?, nowDebounceMs?,
+//                nowInline?, locks? })
+//   -> { getNowPrices(), nowError(), requestNow(), nowOn(), refreshNow(), onNowPrices(fn), pricer(),
+//        getBoosts(), onBoosts(fn), talents(respec), onTalents(fn), stop() }
 //
-// The search: searchPlan.init on a snapshot of the account, then searchPlan.step one candidate at a time inside
-// setTimeout(…, 0) slices of at most sliceMs (30 ms) of work. A single simulation can take longer than that (a realistic
-// account takes 0.2–1.2 s); a slice always runs at least one step and never starts another once it is past its time.
-// Each time the best plan changes it is published (getPlan, onChange).
-//
-// Re-planning: a level-up, a new unlock or log entry (game messages), or a new measurement (poll(), every pollMs:
-// the measured part of the context changed, or the bank's count of a material the current plan draws on halved or
-// doubled: bankSig) restarts the search from
-// the last best policy. Restarts are debounced
-// (debounceMs), so a burst of events causes one restart.
-//
-// Live prices (Task LP): the plan's prices at the account's state now, for the Automator's picks (app/routePlanner.js
-// value mode). core/sim/optionValue.js nowPrices: the LP split of simulate at the live account as it stands, with the
-// same context as the search and the context's own (live) levers; no quest is walked and no gold donated first, and
-// the search's policy is not applied (the player may not have applied it). It never runs the game to its end. Worked out in the search's worker (engine.now; without a worker only with nowInline, tests) while livePrices()
-// says so, nowDebounceMs after each game message the Automator updates on (autoMode.js AUTO_TRIGGERS) and at each
-// poll, and only when the state's signature (nowSigOf) has changed: the levels, the log count, the quests, the
-// bank's pools by bucket, the measurements, the levers, the goals and the task queue's weights. getNowPrices() gives
-// the last ones with their time; pricer() prices a queue option at them with the bank as it is now. When a
-// computation fails there are no prices (the last ones were another state's): pricer() is null, nowError() says why,
-// and that state is not asked again until it moves. The worker computes them between two candidates of a running
-// search, so they can lag by one candidate's simulation (seconds) on top of their own.
+// Live prices: the plan's prices at the account's state now, for the Automator's picks (app/routePlanner.js value
+// mode). core/sim/optionValue.js nowPrices: the solve of the live account as it stands, with the context's own (live)
+// levers; no quest is walked and no gold donated first. It never runs the game to its end. Worked out in the solve's
+// worker (engine.now; without a worker only with nowInline, tests) while livePrices() says so, nowDebounceMs after
+// each game message the Automator updates on (autoMode.js AUTO_TRIGGERS) and every pollMs, and only when the state's
+// signature (nowSigOf) has changed: the levels, the log count, the quests, the bank's pools by bucket, the
+// measurements, the levers, the goals and the task queue's weights. getNowPrices() gives the last ones with their
+// time; pricer() prices a queue option at them with the bank as it is now. When a computation fails there are no
+// prices (the last ones were another state's): pricer() is null, nowError() says why, and that state is not asked
+// again until it moves.
 //
 // The context (simContext): the activity data, the current skill levers and the shared-pool credits they and the
 // unspent credits make (points.js leverCost, as planSkillLevers counts its budget), the measurements per
@@ -42,18 +30,14 @@
 import { skillEarned } from '../core/sim/credits.js';
 import { skillYieldRates } from '../core/sim/firsts.js';
 import { stallMixes } from '../core/sim/barter.js';
-import { searchPlan } from '../core/sim/optimize.js';
-import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
 import { fortressCal } from './raidRates.js';
-import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS, GOLD_POOL } from '../core/sim/rates.js';
+import { materialStock, MIN_INPUT_ACTIONS, GOLD_POOL } from '../core/sim/rates.js';
 import { nowPrices, nowBoosted, nowBoostedStages, optionWorth, rerollGain } from '../core/sim/optionValue.js';
 import { talentPlan } from '../core/sim/talentPlan.js';
 import { boostWorths, boostTable, boostCandidates } from '../core/sim/boosts.js';
 import { laterBounds, stageLater, stageOf } from '../core/sim/stages.js';
 import { AUTO_TRIGGERS } from './autoMode.js';
-
-const TRIGGERS = new Set(['level_up', 'collection_unlocked', 'unlocks_update', 'cape_unlock', 'game_init']);
 
 /** The simulator's ctx for the live account (see the header). */
 /** The player's point locks as the lever search reads them (sim/levers.js ctx.locks); null when nothing is locked. */
@@ -120,12 +104,11 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null, loc
   return ctx;
 }
 
-// What a restart depends on besides levels and unlocks (those come as game messages): the measurements, points and
-// bank materials. A measurement that drifts with every action or minute would restart the search all the time, so the
-// signature holds, of the scroll steps, only the count of completions per
-// tier (a new completion is a new measurement; held hours passing is not). The inputs per action count only per class
-// rates.js uses (MIN_INPUT_ACTIONS actions), to 2 significant figures. The bank (Task 7i fix 1, M5; coarse since fix 2,
-// N4) is not in this signature: bankSig below.
+// The measured part of the context as the solve's signature reads it (nowSigOf). A measurement that drifts with every
+// action or minute would ask for a new solve all the time, so the signature holds, of the scroll steps, only the count
+// of completions per tier (a new completion is a new measurement; held hours passing is not). The inputs per action
+// count only per class rates.js uses (MIN_INPUT_ACTIONS actions), to 2 significant figures. The bank is not in this
+// signature: bankSig below.
 const sig2 = v => (typeof v === 'number' && v > 0 ? Number(v.toPrecision(2)) : v);
 function ctxSig(ctx) {
   const c = ctx.fortressCal, me = ctx.measured || {};
@@ -136,26 +119,19 @@ function ctxSig(ctx) {
     const u = me.inputUse[k];
     return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
   }).filter(x => x[1] != null || x[2] != null);
-  // a stall's mix restarts the search when its item count first passes the minimum and then per 2 significant figures
+  // a stall's mix moves the signature when its item count first passes the minimum and then per 2 significant figures
   const stalls = Object.fromEntries(Object.entries(me.barterStalls || {}).map(([k, v]) => [k, sig2(v.items)]));
   return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, ctx.skillCredits || null, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
 }
 // The bank's raws and products the simulator reads (sim/rates.js materialStock), by pool, each bucketed by powers of 2
-// (⌊log2 count⌋; null for none): { pool: bucket }. Task 7i fix 2 (N4): at 2 significant figures a pool of a few
-// hundred raws crossed a boundary every 10 units, so nearly every poll restarted the search during play; a bucket
-// moves only when the count halves or doubles. A poll compares only the pools the current plan's material rows draw
-// on (the simulate result's poolsUsed: a real-input track with time in some split); a pool the plan never draws on
-// does not restart the search, whatever its count.
+// (⌊log2 count⌋; null for none): { pool: bucket }. At 2 significant figures a pool of a few hundred raws crossed a
+// boundary every 10 units, so nearly every poll asked for a new solve during play; a bucket moves only when the count
+// halves or doubles.
 const bucket2 = v => (v >= 1 ? Math.floor(Math.log2(v)) : null);
 function bankSig(ctx, p) {
   const stock = materialStock(p, ctx), out = {};
   for (const k in stock) out[k] = bucket2(stock[k]);
   return out;
-}
-/** Whether the bank moved past its bucket (bankSig) in any of `pools` between signatures a and b. */
-function bankMoved(a, b, pools) {
-  for (const k of pools || []) if ((a[k] ?? null) !== (b[k] ?? null)) return true;
-  return false;
 }
 
 const clone = o => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
@@ -170,117 +146,7 @@ export function accountSnapshot(player) {
 }
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3000, nowInline = false, locks = () => null }) {
-  // manual (v0.45.4 hotfix): nothing starts on its own; solveNow() starts a search and later game events / polls
-  // restart it only while `armed` (from solveNow until stop or the search finishing). A realistic simulation blocks
-  // its thread for seconds, so an always-on search starved everything else in the worker.
-  // search false (v0.50.8, Steven 8 Dec 2026: no finish date in the tool): the whole-game search never runs here, not
-  // even when asked. The tool decides from the solve of today's state (the live prices below); the whole-game run
-  // stays in the repository as a test tool only.
-  let armed = search && !manual;
-  let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null, lastBank = {};
-  let debounce = null, starting = 0, waiting = 'Waiting for the game data…';
-  const listeners = [];
-  let priceMemo = { key: null, val: null };
-
-  function publish() {
-    const st = cur.st, r = st.best.result;
-    startPolicy = st.best.policy;
-    const at = cur.t0;
-    plan = {
-      at: new Date(at),
-      finishHours: r.finishHours,
-      partialFinishHours: r.partialFinishHours,
-      finishAt: r.finishHours != null && Number.isFinite(r.finishHours) ? new Date(at + r.finishHours * 3600e3) : null,
-      partialAt: r.partialFinishHours != null && Number.isFinite(r.partialFinishHours) ? new Date(at + r.partialFinishHours * 3600e3) : null,
-      next: (r.timeline || []).filter(e => !(e.detail && e.detail.skipped)).slice(0, 10),
-      unknown: (r.unknown || []).slice(),
-      blocking: (r.blocking || []).slice(),
-      excluded: (r.excluded || []).slice(),
-      policy: st.best.policy,
-      tried: st.tried, done: st.done, search: cur.search,
-    };
-    cur.published = st.best;
-    for (const fn of listeners) { try { fn(plan); } catch (e) { /* a listener's problem */ } }
-  }
-
-  function slice(my) {
-    if (my !== gen || !cur || cur.gen !== my) return;
-    const st = cur.st, t = now();
-    try {
-      do searchPlan.step(st); while (!st.done && now() - t < sliceMs);
-    } catch (e) {
-      st.done = true; cur.error = e;
-      console.warn('Whole-game plan search stopped:', e);
-    }
-    if (st.best !== cur.published || st.done) publish();
-    // duty cycle: rest as long as this slice worked, so the search takes at most about half of the worker
-    if (!st.done) setTimeout(() => slice(my), Math.max(0, now() - t));
-    else if (manual) armed = false;
-  }
-
-  async function start() {
-    if (debounce) { clearTimeout(debounce); debounce = null; }
-    const my = ++gen;
-    starting++;
-    try {
-      const m = await getModel();
-      if (my !== gen) return;
-      const p = conn.state.player;
-      if (!conn.state.initialized || !p || !p.skills) { waiting = 'Waiting for the game data…'; return; }
-      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
-      if (!ctx.ad) { waiting = 'Waiting for skill data from the game (arrives a few seconds after login)…'; return; }
-      lastSig = ctxSig(ctx); lastBank = bankSig(ctx, p);
-      waiting = null;
-      const t0 = Date.now();
-      const opts = { ...searchOpts, ...(startPolicy ? { start: startPolicy } : {}) };
-      if (engine) return await startRemote(my, m, p, ctx, opts, t0);
-      const st = searchPlan.init(m, accountSnapshot(p), ctx, { ...searchOpts, ...(startPolicy ? { start: startPolicy } : {}) });
-      cur = { gen: my, st, m, p: null, ctx, t0, search: ++searches, published: null };
-      cur.p = st.p;
-      publish();
-      if (!st.done) setTimeout(() => slice(my), 0);
-    } catch (e) {
-      waiting = 'Whole-game plan failed: ' + (e && e.message ? e.message : e);
-    } finally { starting--; }
-  }
-
-  // engine (v0.46.x): the search runs in its own worker (worker/simWorker.js via app/simEngine.js) and this side only
-  // keeps its last state: { best: { policy, result }, tried, done }. Resolves on the first plan, as start() does.
-  function startRemote(my, m, p, ctx, opts, t0) {
-    const st = { best: null, tried: 0, done: false };
-    const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
-    cur = { gen: my, st, m, p: null, ctx, t0, search: ++searches, published: null, remote: true };
-    return new Promise(res => {
-      engine.start({ p: accountSnapshot(p), ctx, opts, modelState }, u => {
-        if (my !== gen) return res();
-        if (u.fatal) { waiting = 'Whole-game plan failed: ' + u.fatal; st.done = true; return res(); }
-        if (u.best) st.best = u.best;
-        st.tried = u.tried; st.done = !!u.done;
-        if (u.error) { cur.error = new Error(u.error); console.warn('Whole-game plan search stopped:', u.error); }
-        if (st.best && (u.best || st.done)) publish();
-        if (st.done && manual) armed = false;
-        res();
-      });
-    });
-  }
-
-  function request() {
-    if (!armed) return;
-    if (debounce) clearTimeout(debounce);
-    debounce = setTimeout(() => { debounce = null; start(); }, debounceMs);
-  }
-
-  function poll() {
-    if (!armed) return;
-    getModel().then(m => {
-      if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
-      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
-      // the pools the plan being searched draws on (the current best's result: the search's own start bank)
-      const used = cur && cur.st.best && cur.st.best.result ? cur.st.best.result.poolsUsed : null;
-      if (!plan || ctxSig(ctx) !== lastSig || bankMoved(lastBank, bankSig(ctx, conn.state.player), used)) request();
-    }).catch(e => console.warn('Whole-game plan poll failed:', e));
-  }
+export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs = 60000, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3000, nowInline = false, locks = () => null }) {
   // the live prices: every poll asks again (computeNow does nothing while the state's signature is the same)
   const pollNow = () => { if (nowOn() && !nowTimer && !nowBusy) computeNow(); };
 
@@ -307,8 +173,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (!conn.state.initialized || !p || !p.skills) return;
       const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
       if (!ctx.ad) return;
-      // (no policy: the split is the account's as it stands, with the context's own levers, the live ones; the
-      // search's levers are not applied in the game until the player or the Automator applies them)
+      // (the solve is the account's as it stands, with the context's own levers, the live ones)
       const sig = nowSigOf(ctx, p);
       if (nowSnap && nowSnap.sig === sig) return;
       if (nowFailed === sig) return; // this state's prices failed: not asked again until it moves (or refreshNow)
@@ -433,37 +298,10 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     return stock;
   }
 
-  const off = conn.onMessage(type => { if (TRIGGERS.has(type)) request(); if (AUTO_TRIGGERS.includes(type) || type === 'game_init') requestNow(); });
-  const pollTimer = pollMs > 0 ? setInterval(() => { poll(); pollNow(); }, pollMs) : null;
-
-  const busy = () => !!debounce || starting > 0 || !!(cur && !cur.st.done);
+  const off = conn.onMessage(type => { if (AUTO_TRIGGERS.includes(type) || type === 'game_init') requestNow(); });
+  const pollTimer = pollMs > 0 ? setInterval(pollNow, pollMs) : null;
 
   return {
-    /** The last published plan, or null before the first solve (see publish for the fields). */
-    getPlan: () => plan,
-    /**
-     * prices (core/sim/prices.js) under the current best policy, from the snapshot the search runs on, or null before
-     * the first solve. Memoised per plan and keys.
-     */
-    getPrices(keys) {
-      if (!cur || !plan) return null;
-      const key = JSON.stringify([cur.search, plan.policy, keys]);
-      if (cur.remote) {
-        // asked of the search worker; null until it answers, then onChange fires
-        if (priceMemo.key !== key && priceMemo.asked !== key) {
-          priceMemo.asked = key;
-          engine.prices(plan.policy, keys).then(val => {
-            if (priceMemo.asked !== key) return;
-            priceMemo = { key, val };
-            for (const fn of listeners) { try { fn(plan); } catch (e) { /* a listener's problem */ } }
-          }).catch(e => console.warn('Whole-game prices failed:', e));
-        }
-        return priceMemo.key === key ? priceMemo.val : null;
-      }
-      if (priceMemo.key !== key) priceMemo = { key, val: prices(cur.m, cur.p, plan.policy, cur.ctx, keys, cur.st.best && cur.st.best.result ? { base: cur.st.best.result } : undefined) };
-      return priceMemo.val;
-    },
-    onChange(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
     /**
      * The plan's prices at the last state they were worked out for (header "Live prices"), or null before the first:
      * { at, prices, finishHours, t, source: 'plan', ms, snap }.
@@ -504,144 +342,11 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
         reroll: args => rerollGain(m, p, ctx, snap, args),
       };
     },
-    /** Restart the search now (no debounce); resolves once its first plan is published (or it can't start yet). */
-    solveNow: () => { if (!search) return Promise.resolve(null); armed = true; return start(); },
-    /** Stop the running search (manual mode: until the next solveNow); the last plan stays. */
-    cancel() {
-      gen++;
-      if (engine) engine.cancel();
-      if (manual) armed = false;
-      if (debounce) { clearTimeout(debounce); debounce = null; }
-      if (cur && !cur.st.done) { cur.st.done = true; cur.stopped = true; }
-      for (const fn of listeners) { try { fn(plan); } catch (e) { /* a listener's problem */ } }
-    },
-    manual,
-    /** true when this app never runs the whole-game search (search: false). */
-    noSearch: !search,
-    /** Restart when the measured context changed since the last start (or nothing is planned yet). */
-    poll,
-    /** Resolves when no search is running or pending. */
-    idle: () => new Promise(res => { const chk = () => (busy() ? setTimeout(chk, 5) : res()); chk(); }),
-    status: () => (!search || (manual && !cur && !armed) ? 'idle' : waiting ? waiting : cur && !cur.st.done ? 'searching' : cur && cur.stopped ? 'stopped' : cur && cur.error ? 'Search stopped: ' + (cur.error.message || cur.error) : 'done'),
     stop() {
-      gen++;
-      if (debounce) { clearTimeout(debounce); debounce = null; }
       if (pollTimer) clearInterval(pollTimer);
       if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; }
       if (typeof off === 'function') off();
-      if (cur) cur.st.done = true;
       if (engine) engine.stop();
     },
   };
-}
-
-// --- plain words for the panel -------------------------------------------------------------------------------------
-
-/**
- * The blocking list grouped by reason: entries 'log <key>: <reason>' with the same reason (any '(…)' detail aside)
- * become one line, '<n> log entries: <reason>'; anything else stays as it is. -> [{ text, items }]
- */
-export function groupBlocking(list) {
-  const out = [], groups = new Map();
-  for (const b of list || []) {
-    const s = String(b);
-    const mm = /^log (.+?): (.*)$/.exec(s);
-    if (!mm) { out.push({ text: s, items: [s] }); continue; }
-    const reason = mm[2].replace(/\s*\(.*\)\s*$/, '');
-    let g = groups.get(reason);
-    if (!g) { g = { reason, text: s, items: [] }; groups.set(reason, g); out.push(g); }
-    g.items.push(s);
-  }
-  for (const g of groups.values()) {
-    if (g.items.length > 1) g.text = g.items.length + ' log entries: ' + g.reason.replace(/\bdrops it$/, 'drops them');
-    delete g.reason;
-  }
-  return out;
-}
-
-const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
-const num = v => Math.round(v).toLocaleString('en-US');
-
-/** A track id (core/sim/rates.js) in plain words; m (optional) names monsters and dungeons. */
-export function trackName(id, m) {
-  const parts = String(id).split(':');
-  if (parts[0] === 'skill') return cap1(parts[1]) + (parts[2] ? ' at tier ' + parts[2].replace(/^t/, '') : '') + (parts[3] === 'scrap' ? ' on Scrap' : '');
-  if (parts[0] === 'chain') return cap1(parts[1]) + (PROCESS_PAIRS[parts[1]] ? ' with ' + cap1(PROCESS_PAIRS[parts[1]]) + ' feeding it' : '');
-  if (parts[0] === 'combat') return cap1(parts[1]) + (parts[2] ? ', ' + parts[2] + ' XP' : '');
-  if (parts[0] === 'fight') {
-    const e = m && (m.encounters || []).find(x => x.taskId === parts[1]);
-    return 'Fight ' + (e && e.name ? e.name : parts[1]);
-  }
-  if (parts[0] === 'delve') {
-    const r = m && m.raids && (m.raids.list || []).find(x => x.id === parts[1]);
-    return (r && r.name ? r.name : parts[1]) + ' raids';
-  }
-  if (parts[0] === 'trip') return 'Treasure Scroll trips, tier ' + String(parts[1] || '').replace(/^t/, '') + (parts[2] === 'potion' ? ' on a movement potion' : '');
-  if (id === 'fortify') return 'Fortress runs';
-  if (parts[0] === 'fortify') return 'Fortress runs with ' + cap1(String(parts[2] || '').replace(/_/g, ' ')) + (parts[1] === 'brew' ? 's brewed as you go' : 's');
-  return cap1(String(id).replace(/_/g, ' '));
-}
-
-/** A material pool (sim/rates.js: 'raw:<gather skill>:t<k>', 'made:<process skill>:t<k>') in plain words. */
-function poolName(pool) {
-  const [kind, s, t] = String(pool).split(':');
-  const tier = t ? ' tier ' + t.replace(/^t/, '') : '';
-  if (kind === 'potion' || kind === 'item') return cap1(s.replace(/_/g, ' ')) + 's';
-  return kind === 'raw' ? cap1(s) + tier + ' raws' : kind === 'made' ? cap1(s) + tier + ' products' : String(pool);
-}
-
-/** An own key (sim/state.js: 'pet:<s>', 'shiny:<s>', 'log:<source>:<item>', '<bucket>:<item>') in plain words. */
-function keyName(key, m) {
-  const k = String(key);
-  const i = k.indexOf(':'), kind = k.slice(0, i), rest = k.slice(i + 1);
-  if (kind === 'pet') return rest === 'allSkills' ? 'the all-skills pet' : 'the ' + cap1(rest) + ' pet';
-  if (kind === 'shiny') return rest === 'allSkills' ? 'the shiny all-skills pet' : 'the shiny ' + cap1(rest) + ' pet';
-  const id = k.slice(k.lastIndexOf(':') + 1);
-  const it = m && m.items && m.items[id];
-  return it && it.name ? it.name : k;
-}
-function capeName(key) {
-  const [s, c] = String(key).split(':');
-  if (!c) return s === 'maxCape' ? 'Max cape' : s === 'trimmedMaxCape' ? 'Trimmed max cape' : s;
-  return cap1(s) + (c === 'skillCape' ? ' skill cape' : c === 'trimmedCape' ? ' trimmed cape' : ' ' + c);
-}
-
-const questName = (id, m) => { const q = m && m.quests && m.quests.find(x => x.id === id); return (q && q.name) || id; };
-/** One timeline entry ({ t, kind, detail }) in plain words; m (optional) names items, monsters and dungeons. */
-export function describeStep(e, m) {
-  const d = e.detail || {};
-  switch (e.kind) {
-    case 'level': return cap1(d.skill) + ' reaches level ' + d.level;
-    case 'goal': return cap1(d.skill) + ' goal reached';
-    case 'cap': return cap1(d.skill) + ' hits the 500M XP cap';
-    case 'own': return 'New log entry: ' + keyName(d.key, m);
-    case 'cape': return 'New cape: ' + capeName(d.key);
-    case 'levers': return 'Levers: ' + Object.entries(d.levers || {}).map(([k, v]) => k + ' ' + v).join(', ');
-    case 'daily': return 'Daily reset' + (d.luckyStamp ? ': lucky stamp, +' + num(d.luckyStamp.luckXp) + ' Luck XP' : '');
-    case 'thanks': return 'Claim the Thank You reward' + (d.claims > 1 ? ' ×' + d.claims : '') + ' (+' + num(d.almsXp || 0) + ' Alms XP, +' + num(d.gold || 0) + ' gold)';
-    case 'donate': return 'Donate ' + num(d.gold || 0) + ' gold to Alms (+' + num(d.xp || 0) + ' Alms XP)';
-    case 'finish': return d.partial ? 'Everything priced is done' : 'Finished';
-    case 'stock': return 'Out of ' + poolName(d.pool);
-    case 'questStart': return 'Start quest ' + questName(d.id, m) + ' (' + num(d.hours * 60) + ' min)';
-    case 'questDone': return 'Quest done: ' + questName(d.id, m);
-    case 'quest': return 'New log entry: quest ' + questName(String(d.key || '').replace(/^quest:/, ''), m);
-    case 'detour': {
-      const on = d.track ? ' (' + trackName(d.track, m) + ')' : '';
-      if (d.kind === 'train') {
-        if (d.skipped) return 'Skip: train ' + cap1(d.target) + ' to level ' + d.level;
-        if (d.end) return 'Stop training ' + cap1(d.target);
-        return 'Train ' + cap1(d.target) + ' to level ' + d.level + on;
-      }
-      if (d.kind === 'farm') {
-        const what = keyName(d.target, m);
-        if (d.skipped) return 'Skip: farm ' + what;
-        if (d.end) return 'Stop farming ' + what;
-        if (d.wait) return 'Wait for Thank You claims to give ' + what + on;
-        return 'Farm ' + what + on;
-      }
-      if (d.kind === 'quest') return (d.skipped ? 'Skip: quest ' : 'Quest ') + questName(d.target, m);
-      return 'Detour ' + (d.id || '');
-    }
-    default: return cap1(e.kind);
-  }
 }

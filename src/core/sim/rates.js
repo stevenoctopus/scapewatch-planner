@@ -1186,7 +1186,7 @@ function stateParts(st, p, m, ids) {
 // The owned keys of a state (at >= 0.5, log entries left out) by owner, interned: { shared, per: { owner: id } }.
 // simulate.js counts every change of the owned set in st.ownRev (it adds a key as its ownership reaches 0.5, in
 // settle), so the pieces are kept per state and interned-id map while that count stands; a state without the count (a
-// test's, prices.js's) is read afresh each call.
+// test's) is read afresh each call.
 const ownMemo = new WeakMap();
 function ownParts(st, m, ids) {
   const rev = st.ownRev;

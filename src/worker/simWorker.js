@@ -1,15 +1,13 @@
-// The whole-game plan search's own worker (started by the planner worker, app/simEngine.js is its other side). It
-// loads its own copy of the game data, then runs searchPlan one candidate at a time, yielding between candidates so
-// a new search or a cancel is picked up; every new best plan, and the end, is sent back.
+// The solve's own worker (started by the planner worker, app/simEngine.js is its other side). It loads its own copy
+// of the game data and answers three requests on it: the solve of today's state ('now'), what the missing unlock
+// drops are worth ('boosts') and the talent plan ('talents').
 import { loadModel } from '../core/model.js';
-import { searchPlan } from '../core/sim/optimize.js';
-import { prices } from '../core/sim/prices.js';
 import { nowPrices, nowBoosted, nowBoostedStages } from '../core/sim/optionValue.js';
 import { talentPlan } from '../core/sim/talentPlan.js';
 import { boostWorths } from '../core/sim/boosts.js';
 import { laterBounds, stageLater, stageOf } from '../core/sim/stages.js';
 
-let origin = null, modelP = null, gen = 0, run = null;
+let origin = null, modelP = null;
 const post = x => self.postMessage(x);
 const msgOf = e => String((e && e.message) || e);
 
@@ -30,37 +28,7 @@ function syncModel(m, ctx, ms) {
   if (ms && ms.killFactor && m.combat.setKillFactor) m.combat.setKillFactor(ms.killFactor);
 }
 
-async function start(d) {
-  const my = ++gen;
-  run = null;
-  try {
-    const m = await getModel();
-    if (my !== gen) return;
-    syncModel(m, d.ctx, d.modelState);
-    const st = searchPlan.init(m, d.p, d.ctx, d.opts || {});
-    run = { m, ctx: d.ctx, st };
-    let sent = null;
-    const send = error => {
-      post({ t: 'update', id: d.id, best: st.best !== sent ? { policy: st.best.policy, result: st.best.result } : null, tried: st.tried, done: st.done, error });
-      sent = st.best;
-    };
-    send();
-    const loop = () => {
-      if (my !== gen) return;
-      try { searchPlan.step(st); }
-      catch (e) { st.done = true; send(msgOf(e)); return; }
-      if (st.best !== sent || st.done) send();
-      if (!st.done) setTimeout(loop, 0);
-    };
-    if (!st.done) setTimeout(loop, 0);
-  } catch (e) {
-    if (my === gen) post({ t: 'update', id: d.id, fatal: msgOf(e), tried: 0, done: true });
-  }
-}
-
-// The plan's prices at the account's state now (optionValue.nowPrices: the first split only, seconds on a real
-// account). It runs between two candidates of the search, on the worker's one thread, so it waits for the
-// candidate being simulated (seconds) before its own.
+// The plan's prices at the account's state now (optionValue.nowPrices: a second or two on a real account).
 async function now(d) {
   try {
     const m = await getModel();
@@ -119,16 +87,5 @@ self.onmessage = e => {
   if (d.t === 'init') { origin = d.origin; return; }
   if (d.t === 'now') { now(d); return; }
   if (d.t === 'boosts') { boosts(d); return; }
-  if (d.t === 'talents') { talents(d); return; }
-  if (d.t === 'cancel') { gen++; return; }
-  if (d.t === 'start') { start(d); return; }
-  if (d.t === 'prices') {
-    try {
-      if (!run) throw new Error('no search yet');
-      const best = run.st.best;
-      const same = best && JSON.stringify(best.policy) === JSON.stringify(d.policy);
-      const val = prices(run.m, run.st.p, d.policy, run.ctx, d.keys, same && best.result ? { base: best.result } : undefined);
-      post({ t: 'prices', pid: d.pid, val });
-    } catch (er) { post({ t: 'prices', pid: d.pid, error: msgOf(er) }); }
-  }
+  if (d.t === 'talents') { talents(d); }
 };

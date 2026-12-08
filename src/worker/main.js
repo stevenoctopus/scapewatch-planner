@@ -61,7 +61,7 @@ export function startWorker(win, ui) {
     isEquipment: id => (model && model.items ? !!(model.items[id] && model.items[id].slot) : null),
   });
   let almsRef = null; // app/alms.js (below): its pending donation
-  let simRef = null; // the whole-game plan (below): its live prices value the queue's options (Task LP)
+  let simRef = null; // the solve of today's state (below): its live prices value the queue's options (Task LP)
   const planner = createRoutePlanner({ conn, cfg, getModel, status, knowledge, planPrices: () => (simRef ? simRef.pricer() : null),
     // the gold a queued task will find (Task LP fix I5): with Alms donations on, what alms.js is about to leave
     // (its reserve, when the donation is due); with them off nothing is pending (undefined: the gold held); null when
@@ -94,23 +94,19 @@ export function startWorker(win, ui) {
   // the weight points of the solve of today's state, applied by the Plan tab's button or by automatic mode
   const solvePoints = createSolvePoints({ conn, cfg, sim: () => simRef, status });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
-  // The whole-game plan (core/sim): searched in short slices here; restarts on level-ups, unlocks, log entries and new
-  // measurements (app/simApp.js). It starts once the game data and the model are in.
-  // A realistic simulation blocks its thread for seconds, so the search runs in its own worker (worker/simWorker.js)
-  // and restarts on its own there. Where a worker can't start one, it runs here only when asked (Plan tab button).
+  // The solve of today's state (app/simApp.js): the prices the picks go by, the boosts' worth and the talent plan.
+  // One solve blocks its thread for a second or more, so it runs in its own worker (worker/simWorker.js); where a
+  // worker can't start, there is no solve and the picks go by the old estimate.
   let engine = null;
   try {
     if (typeof Worker !== 'undefined' && typeof __SIM_WORKER_CODE__ !== 'undefined' && win.location && win.location.origin) {
       engine = createSimEngine(new Worker(URL.createObjectURL(new Blob([__SIM_WORKER_CODE__], { type: 'text/javascript' }))), win.location.origin);
     }
-  } catch (e) { console.warn('Whole-game plan worker could not start; the search runs here when asked:', e); engine = null; }
-  // the plan's prices at the current state: what value mode's picks and rerolls go by (only with the search's own
-  // worker: one first split takes seconds)
-  // search false (v0.50.8): no whole-game search and no finish date in the tool (Steven, 8 Dec 2026). The worker only
-  // works out the solve of today's state: the prices the picks go by and the weight points it would set.
-  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value', locks: () => cfg });
+  } catch (e) { console.warn('The solve\'s worker could not start; picks go by the old estimate:', e); engine = null; }
+  // the plan's prices at the current state: what value mode's picks and rerolls go by (only with the solve's own
+  // worker), and the weight points it would set
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value', locks: () => cfg });
   simRef = sim;
-  sim.onChange(() => panel && panel.scheduleRender());
   // (new prices re-plan the queue when the picks go by them: value mode)
   sim.onNowPrices(() => { if (cfg.mode === 'value') auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
   // new boost values: shown on the Plan tab, and the queue is planned again when the picks go by the solve's prices
@@ -130,7 +126,6 @@ export function startWorker(win, ui) {
     if (type !== 'game_init') return;
     getModel().then(mm => { crafting.feedCurve(mm); win.setTimeout(() => crafting.feedCurve(mm), 8000); }).catch(() => {});
     win.setTimeout(refreshCustom, 3000);
-    win.setTimeout(() => sim.poll(), 10000); // the skill data from refreshCustom is in by then
     if (!customTimer) customTimer = win.setInterval(refreshCustom, 15 * 60 * 1000);
   });
 

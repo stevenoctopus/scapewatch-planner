@@ -7,7 +7,6 @@ import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, fortressModelled, fortressCalFor, CLONE_MOVE_MULT, FORTRESS_STEPS_NOTE, FORTRESS_BAG_NOTE } from '../src/core/sim/rates.js';
-import { trainLevels } from '../src/core/sim/optimize.js';
 import { dropRates, UNPRICED, poissonAtLeast, poissonMedian, fortressUnreached, pricedLogKeys, unpricedLogSections, fortressKeys } from '../src/core/sim/drops.js';
 import { allocate } from '../src/core/sim/allocate.js';
 import { simulate } from '../src/core/sim/simulate.js';
@@ -247,22 +246,6 @@ test('walking speed is the game formula from Vigor and move bonus (clone × 0.9)
   // neither is a lobby value any more, so the simulation names neither
   const r = simulate(m, player(10), {}, { ...ctxF, goals: { fortify: 1000 } });
   assert.ok(!r.unknown.includes(FORTRESS_STEPS_NOTE) && !r.unknown.includes(FORTRESS_BAG_NOTE), JSON.stringify(r.unknown));
-});
-
-// role skills with the run model on: activity levels, tier levels and the levels where the best party changes
-test('trainLevels: Fortress role skills at the tier levels and where the best party changes, not every level', () => {
-  const p = player(10);
-  const st = initState(p, m);
-  const lv = trainLevels(m, st, ctxF, { fish: X(60) }, p);
-  const fish = lv.fish;
-  for (const L of TIER_LEVELS.filter(l => l > 10 && l < 60)) assert.ok(fish.includes(L), L + ' in ' + fish);
-  assert.equal(fish[fish.length - 1], 60);
-  assert.ok(fish.length < 49, 'not every level: ' + fish);
-  // every extra level is a party change: the party at L differs from the one at L − 1
-  const party = L => { const q = toPlayer(st, p); q.skills = { ...q.skills, fish: { ...q.skills.fish, level: L } }; const r = m.fortress.bestParty(q, fortressCalFor(m, q, cal, m.skilling.xpBonus(q, 'fortify')), 'waves'); return r.role + '|' + r.clones; };
-  for (const L of fish.filter(l => !TIER_LEVELS.includes(l) && l !== 60)) assert.notEqual(party(L), party(L - 1), 'level ' + L);
-  // with the model off: only the last level (no activity data)
-  assert.deepEqual(trainLevels(m, st, { ...ctxF, fortressCal: undefined }, { fish: X(60) }, p).fish, [60]);
 });
 
 test('a Fortress share that starts at 0 grants Banners and Ledgers the moment it turns positive', () => {

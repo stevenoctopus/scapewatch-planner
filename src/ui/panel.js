@@ -1,5 +1,4 @@
 import { collectionLogStatus } from '../app/collectionLog.js';
-import { groupBlocking, describeStep } from '../app/simApp.js';
 // The planner panel's contents. Runs in the background worker: it builds the HTML and handles the clicks; the page
 // side (ui/shell.js) only shows it, so the game never waits on the planner's maths.
 
@@ -93,36 +92,6 @@ export function boostsHtml(b) {
     b.list.map(x => `<tr><td>${esc(x.name || name(x.itemId))}</td><td>${esc(name(x.taskId))}</td><td class="r">1 in ${fmt(x.oneIn)}</td><td class="r">${big(x.worth)} h</td><td class="r">${span((x.lossPerHour || 0) * 24)}</td><td class="r">${x.hoursUntil != null ? span(x.hoursUntil) : 'never'}</td><td class="r chg">${span(x.dropWorth || 0)}</td></tr>`).join('') + '</table>';
   h += '<div class="help">Each boost is solved exactly: the hours of ' + (st > 1 ? 'today\'s stage and the ' + (st === 2 ? 'one' : st - 1) + ' after it' : 'today\'s solve') + ' with its effect on, against the hours without it, at your points as they are.' + (st > 1 ? ' What it saves after those stages is not counted, so the worth is a floor.' : '') + ' A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task\'s worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet.' + (b.busy ? ' Updating…' : '') + '</div>';
   return h;
-}
-
-/** The whole-game plan block of the Plan tab (app/simApp.js getPlan / status): read-only, no settings. */
-export function simPlanHtml(plan, st, m, manual = false) {
-  let h = '<div class="sec">Whole-game plan</div>';
-  // manual (v0.45.4): the search runs only when asked; it slows the rest of the planner while it runs
-  if (manual) {
-    const running = st === 'searching';
-    h += '<div class="btns">' + (running ? '<button class="sim-stop">Stop the search</button>' : '<button class="sim-go">' + (plan ? 'Search again' : 'Work out the whole-game plan') + '</button>') + '</div>';
-    if (running || !plan) h += '<div class="help">' + (running ? 'Searching… task prices can lag until this finishes or you stop it.' : 'Plays the whole game out, which can take tens of minutes. Picks don\'t need it, so it only runs when you ask.') + '</div>';
-    if (!plan) return st && !['searching', 'done', 'idle', 'stopped'].includes(st) ? h + '<div class="help">' + esc(st) + '</div>' : h;
-  }
-  if (!plan) return h + '<div class="help">' + esc(st === 'searching' || st === 'done' ? 'Working out the whole-game plan…' : st) + '</div>';
-  const day = d => d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-  const ago = plan.at ? Math.max(0, (Date.now() - plan.at.getTime()) / 3.6e6) : 0;
-  const when = t => (t < 48 ? t.toFixed(1) + ' h' : (t / 24).toFixed(1) + ' d');
-  if (st && !['searching', 'done', 'idle', 'stopped'].includes(st)) h += '<div class="help">' + esc(st) + '</div>';
-  h += '<div class="help">';
-  if (plan.finishAt) h += 'Finish: <b>' + esc(day(plan.finishAt)) + '</b> (' + esc(when(plan.finishHours)) + ' of 24/7 play)';
-  else {
-    h += '<b>Not solvable yet</b>';
-    if (plan.partialAt) h += ' · everything priced done by <b>' + esc(day(plan.partialAt)) + '</b> (' + esc(when(plan.partialFinishHours)) + ')';
-  }
-  h += ' <span class="help">(' + (st === 'searching' ? 'still searching, ' : st === 'stopped' ? 'search stopped, ' : '') + fmt(plan.tried) + ' plans tried)</span>';
-  const groups = groupBlocking(plan.blocking);
-  if (groups.length) h += '<br>What stands in the way:<br>' + groups.map(g => '<span title="' + esc(g.items.join('\n')) + '">• ' + esc(g.text) + '</span>').join('<br>');
-  const info = plan.unknown.filter(u => !plan.blocking.includes(u));
-  if (info.length) h += '<br><span title="' + esc(info.join('\n')) + '">Left out of the model (hover for the list): ' + info.length + ' item' + (info.length === 1 ? '' : 's') + '</span>';
-  if (plan.next.length) h += '<br>Next steps:<br>' + plan.next.map(e => esc((e.t - ago <= 0 ? 'now' : 'in ' + when(e.t - ago)) + ': ' + describeStep(e, m))).join('<br>');
-  return h + '</div>';
 }
 
 export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
@@ -236,13 +205,10 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   }
   function lazyReset() { for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0; }
 
-  // (no block at all when the app never runs the whole-game search: sim.noSearch)
-  function wholeGameHtml(m) { return sim && !sim.noSearch ? simPlanHtml(sim.getPlan(), sim.status(), m, !!sim.manual) : ''; }
-
   function planTabHtml(m) {
     if (!m || !levers) return '<div class="help">Loading…</div>';
     const sg = lazy('levers', () => levers.suggest(m));
-    let h = wholeGameHtml(m);
+    let h = '';
     const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
     const bo = sim && sim.getBoosts ? sim.getBoosts() : null;
     h += stageHtml(np && np.snap && np.snap.stage, bo && bo.later);
@@ -565,8 +531,6 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       if (g.kind === 'item' && !g.itemId) return status('Pick a Fortress log entry first.', true);
       return fortress.start(g).finally(() => render(true));
     }
-    if (has('sim-go') && sim) { sim.solveNow().finally(() => render(true)); return render(true); }
-    if (has('sim-stop') && sim) { sim.cancel(); return render(true); }
     if (has('fo-stop') && fortress) { fortress.stop(false); return render(true); }
     if (has('fo-stopnow') && fortress) { fortress.stop(true); return render(true); }
     if (!m) return;

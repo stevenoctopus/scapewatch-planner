@@ -259,24 +259,6 @@ test('daily items and Thank You claims keep coming after the skill goals, while 
   assert.ok(r.timeline.some(e => e.kind === 'thanks' && e.t > T));
 });
 
-test("prices: owning a gated entry takes it off the split's requirements, so 'item:<id>' includes the time it saves", async () => {
-  const { priceReport } = await import('../src/core/sim/prices.js');
-  const p = player({ brew: { xp: X(5) }, fish: { xp: X(5) } }, ['pet:fish', 'pet:brew']);
-  const c = { ...ctx0, goals: { brew: X(5) + 5e6 }, log: true };
-  const r = simulate(m, p, empty, c);
-  const rep = priceReport(m, p, empty, c, ['item:pet:fish', 'item:pet:brew', 'log']);
-  assert.equal(rep.measure, 'partialFinishHours');
-  assert.equal(rep.baseHours, r.partialFinishHours);
-  // with Fish's pet owned the split no longer spends the Fish hours (and one more log entry from t = 0 speeds the rest)
-  const fishHours = hoursFor(p, 'fish', PET);
-  assert.ok(rep.prices['item:pet:fish'] >= fishHours, rep.prices['item:pet:fish'] + ' vs ' + fishHours);
-  // a finite difference of the real finish (Δ = 1 item)
-  const withFish = { ...p, pets: { ...p.pets, fish: { normal: 1, shiny: 1 } }, collectionsCount: p.collectionsCount + 1 };
-  assert.equal(rep.prices['item:pet:fish'], r.partialFinishHours - simulate(m, withFish, empty, c).partialFinishHours);
-  // the 'log' key owns nothing: it is far smaller than either entry's price
-  assert.ok(rep.prices.log < rep.prices['item:pet:brew'] && rep.prices.log < rep.prices['item:pet:fish'], JSON.stringify(rep.prices));
-});
-
 // Task 7e (Ruling AA): the priced entries are requirements of the time split, next to the skill goals. Brew pays Luck
 // XP fast; Fish (a slower activity table) pays less Luck XP but rolls the Fish pet. Every skill sits at its level cap,
 // so no rate moves and the LP's optimum is the finish: h_fish = 10M ÷ Fish XP/h (the pet binds), h_brew =

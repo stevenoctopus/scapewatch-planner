@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.22
+// @version      0.51.23
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.22" : "dev";
+  var VERSION = true ? "0.51.23" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -590,8 +590,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function chargeWorth(tier) {
       if (worth[tier] != null) return worth[tier];
       const ids = nodesList.filter((n2) => n2.type !== "bank").map((n2) => n2.id);
-      const step2 = Math.max(1, Math.floor(ids.length / 150));
-      const sample = ids.filter((_, i) => i % step2 === 0);
+      const step = Math.max(1, Math.floor(ids.length / 150));
+      const sample = ids.filter((_, i) => i % step === 0);
       let sum = 0, n = 0;
       for (const x of sample) for (const y of sample) {
         if (x === y) continue;
@@ -706,10 +706,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/routeOptimizer.js
   var EXACT_LIMIT = 13;
   var CHANGE_EPS = 1e-3;
-  function routeCost(cost, startNode, slots, order, pick2) {
+  function routeCost(cost, startNode, slots, order, pick) {
     let c = 0, prev = startNode;
     for (const s of order) {
-      const a = slots[s].allowed.find((x) => x.optIndex === pick2[s]);
+      const a = slots[s].allowed.find((x) => x.optIndex === pick[s]);
       const nd = a ? a.node : null;
       c += cost(prev, nd) + (a && a.extra || 0);
       prev = nd;
@@ -773,9 +773,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     });
     if (n > EXACT_LIMIT) return localSearch(cost, startNode, slots, currentPick, pinAt, predMask);
     const K2 = Math.max(...slots.map((s) => s.allowed.length));
-    const size2 = (1 << n) * n * K2;
-    const dp = new Float64Array(size2).fill(Infinity);
-    const par = new Int32Array(size2).fill(-1);
+    const size = (1 << n) * n * K2;
+    const dp = new Float64Array(size).fill(Infinity);
+    const par = new Int32Array(size).fill(-1);
     const idx = (mask, s, k) => (mask * n + s) * K2 + k;
     const popc = (m) => {
       let c = 0;
@@ -819,23 +819,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
     }
-    const full2 = (1 << n) - 1;
+    const full = (1 << n) - 1;
     let best = Infinity, bj = -1;
     for (let s = 0; s < n; s++) for (let k = 0; k < slots[s].allowed.length; k++) {
-      const v = dp[idx(full2, s, k)];
+      const v = dp[idx(full, s, k)];
       if (v < best) {
         best = v;
-        bj = idx(full2, s, k);
+        bj = idx(full, s, k);
       }
     }
     if (bj < 0) return null;
-    const order = [], pick2 = {};
+    const order = [], pick = {};
     for (let j = bj; j >= 0; j = par[j]) {
       const k = j % K2, s = Math.floor(j / K2) % n;
       order.unshift(s);
-      pick2[s] = slots[s].allowed[k].optIndex;
+      pick[s] = slots[s].allowed[k].optIndex;
     }
-    return { cost: routeCost(cost, startNode, slots, order, pick2), order, pick: pick2 };
+    return { cost: routeCost(cost, startNode, slots, order, pick), order, pick };
   }
   function valid(order, pinAt, predMask) {
     let mask = 0;
@@ -851,11 +851,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const n = slots.length, out = [];
     let mask = 0;
     for (let p = 0; p < n; p++) {
-      let pick2 = pinAt[p];
-      if (pick2 === -1) pick2 = [...Array(n).keys()].find((s) => !(mask & 1 << s) && slots[s].pinnedAt == null && (predMask[s] & mask) === predMask[s]);
-      if (pick2 === void 0 || pick2 === -1) return null;
-      out.push(pick2);
-      mask |= 1 << pick2;
+      let pick = pinAt[p];
+      if (pick === -1) pick = [...Array(n).keys()].find((s) => !(mask & 1 << s) && slots[s].pinnedAt == null && (predMask[s] & mask) === predMask[s]);
+      if (pick === void 0 || pick === -1) return null;
+      out.push(pick);
+      mask |= 1 << pick;
     }
     return out;
   }
@@ -873,11 +873,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         if (!valid(order, pinAt, predMask)) order = seed.slice();
       }
-      const pick2 = {};
+      const pick = {};
       slots.forEach((s, i) => {
-        pick2[i] = (s.allowed.find((a) => a.optIndex === (currentPick || {})[i]) || s.allowed[0]).optIndex;
+        pick[i] = (s.allowed.find((a) => a.optIndex === (currentPick || {})[i]) || s.allowed[0]).optIndex;
       });
-      let c = routeCost(cost, startNode, slots, order, pick2), improved = true;
+      let c = routeCost(cost, startNode, slots, order, pick), improved = true;
       while (improved) {
         improved = false;
         for (const s of [...order]) {
@@ -887,19 +887,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             const cand = [...base.slice(0, p), s, ...base.slice(p)];
             if (!valid(cand, pinAt, predMask)) continue;
             for (const a of slots[s].allowed) {
-              const pk = { ...pick2, [s]: a.optIndex };
+              const pk = { ...pick, [s]: a.optIndex };
               const v = routeCost(cost, startNode, slots, cand, pk);
               if (v < c - 1e-6) {
                 c = v;
                 order = cand;
-                pick2[s] = a.optIndex;
+                pick[s] = a.optIndex;
                 improved = true;
               }
             }
           }
         }
       }
-      if (!best || c < best.cost) best = { cost: c, order: [...order], pick: { ...pick2 } };
+      if (!best || c < best.cost) best = { cost: c, order: [...order], pick: { ...pick } };
     }
     return best;
   }
@@ -2481,10 +2481,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             xp = Math.max(xp, next);
           }
           if (isFinite(hrs) && xp < end) {
-            const Lm = Math.max(lvl(p, s), max), N = 8, step2 = (end - xp) / N;
+            const Lm = Math.max(lvl(p, s), max), N = 8, step = (end - xp) / N;
             for (let i = 0; i < N && isFinite(hrs); i++) {
-              const r = at(Lm, xp + i * step2, xp + (i + 1) * step2) || at(99, xp + i * step2, xp + (i + 1) * step2);
-              hrs = r ? hrs + step2 / r : Infinity;
+              const r = at(Lm, xp + i * step, xp + (i + 1) * step) || at(99, xp + i * step, xp + (i + 1) * step);
+              hrs = r ? hrs + step / r : Infinity;
             }
           }
           per[s] = hrs * oh;
@@ -2599,14 +2599,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const slot of ["head", "cape", "neck", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"]) {
           if (slot === "offhand" && w.twoHanded) continue;
           const c = ids.filter((id) => items[id].slot === slot || /^ring/.test(slot) && items[id].slot === "ring").sort((x, y) => score(y) - score(x));
-          let pick2 = c[0] || null;
-          if (!pick2) {
+          let pick = c[0] || null;
+          if (!pick) {
             for (const lo of cur) if (lo[slot]) {
-              pick2 = lo[slot];
+              pick = lo[slot];
               break;
             }
           }
-          if (pick2) set[slot] = pick2;
+          if (pick) set[slot] = pick;
         }
         const at = AMMO[w.attackStyle];
         if (at) {
@@ -3166,8 +3166,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const you of R2) {
         for (let a = 0; a < R2.length; a++) for (let b = a; b < R2.length; b++) for (let c = b; c < R2.length; c++) for (let d = c; d < R2.length; d++) {
           const x = run(p, { you, clones: [R2[a], R2[b], R2[c], R2[d]] }, cal, null, mk);
-          const better2 = !top || (by === "deposits" ? x.deposits > top.deposits + 1e-9 || Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves : x.xpPerHour > top.xpPerHour + 1e-9);
-          if (better2) top = { ...x, clones: [R2[a], R2[b], R2[c], R2[d]] };
+          const better = !top || (by === "deposits" ? x.deposits > top.deposits + 1e-9 || Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves : x.xpPerHour > top.xpPerHour + 1e-9);
+          if (better) top = { ...x, clones: [R2[a], R2[b], R2[c], R2[d]] };
         }
       }
       return top;
@@ -3233,9 +3233,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const out = { runs: 0, blocked: 0, perBand: [] };
       const eligible = r.rareShare == null || r.rareShare > RARE_MIN_SHARE;
       for (let b = 0; b < BAND_START.length; b++) {
-        const size2 = bandSizes && bandSizes[b] || 0;
+        const size = bandSizes && bandSizes[b] || 0;
         const have = owned && owned.rares && owned.rares[b] || 0;
-        const need = Math.max(0, size2 - have);
+        const need = Math.max(0, size - have);
         if (!need) {
           out.perBand.push(0);
           continue;
@@ -3283,7 +3283,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       mobTypes: mobTypes || {},
       quests: quests || [],
       optimize: (start, slots, currentPick, opts = null) => optimize(geo2.travel, start, slots, currentPick, opts),
-      routeCost: (start, slots, order, pick2) => routeCost(geo2.travel, start, slots, order, pick2)
+      routeCost: (start, slots, order, pick) => routeCost(geo2.travel, start, slots, order, pick)
     };
   }
   async function loadModel(fetchJson) {
@@ -3422,11 +3422,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var scrollPool = (t) => "scroll:t" + t;
   var STEPS_POOL = "steps";
   var logMemo = /* @__PURE__ */ new WeakMap();
-  function chestLog(m, keyOf3) {
+  function chestLog(m, keyOf2) {
     const items = m.items || {};
     let L = logMemo.get(items);
     if (L) return L;
-    const entry = (id, section2) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf3(m, id, section2), "log:" + section2 + ":" + id])] } : null;
+    const entry = (id, section2) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf2(m, id, section2), "log:" + section2 + ":" + id])] } : null;
     const unlocks = TIERS.map((t) => CHEST_UNLOCKS.map((f) => entry(f + "_t" + t, "chest_t" + t)).filter(Boolean));
     const families = {};
     for (const f of CHEST_FAMILIES) families[f] = CHEST_SPECIAL_TIER_KEYS.map((k, i) => entry(f + "_" + k, "chest_t" + 2 * i));
@@ -3449,18 +3449,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     logMemo.set(items, L);
     return L;
   }
-  function chestKeys(m, keyOf3) {
-    const L = chestLog(m, keyOf3), out = /* @__PURE__ */ new Set();
-    const add = (e) => {
-      if (e) out.add(e.keys[0]);
-    };
-    L.unlocks.flat().forEach(add);
-    for (const f of CHEST_FAMILIES) L.families[f].forEach(add);
-    L.d[1].forEach(add);
-    L.d[2].forEach(add);
-    L.chests.forEach(add);
-    return out;
-  }
   function chestYield(L, t, owned, bonus = 0) {
     const singles = [], groups = [], rolls = chestRolls(t, bonus);
     if (L.chests[t] && !owned(L.chests[t])) singles.push({ key: L.chests[t].keys[0], perUnit: 1 });
@@ -3478,7 +3466,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { singles, groups };
   }
   function scrollQueue({ a, D = 0, r = 0, B = 1, x = null }) {
-    const n = TIERS.length, c = new Array(n).fill(0), h = new Array(n).fill(0), full2 = new Array(n).fill(false);
+    const n = TIERS.length, c = new Array(n).fill(0), h = new Array(n).fill(0), full = new Array(n).fill(false);
     const at = (t) => a && a[t] > 0 && a[t] < Infinity ? a[t] : 0;
     const xt = (t) => x && x[t] > 0 && x[t] < Infinity ? x[t] : 0;
     D = D > 0 ? D : 0;
@@ -3490,10 +3478,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       w[t] = Math.max(0, at(t) * scrollSteps(t) - xt(t));
       S += w[t];
     }
-    if (!made.length) return { lambda: D > 0 ? Infinity : r, c, h, full: full2 };
+    if (!made.length) return { lambda: D > 0 ? Infinity : r, c, h, full };
     if (D >= S) {
       for (const t of made) c[t] = at(t);
-      return { lambda: Infinity, c, h, full: full2 };
+      return { lambda: Infinity, c, h, full };
     }
     let lambda;
     if (D === 0 && r === 0) lambda = 0;
@@ -3530,7 +3518,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const t of made) {
       const s = scrollSteps(t);
       if (w[t] > B * lambda) {
-        full2[t] = true;
+        full[t] = true;
         h[t] = B;
         c[t] = Math.min(at(t), (B * lambda + xt(t)) / s);
       } else {
@@ -3538,7 +3526,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         h[t] = lambda > 0 ? w[t] / lambda : 0;
       }
     }
-    return { lambda, c, h, full: full2 };
+    return { lambda, c, h, full };
   }
   var SCROLL_PROXIMITY_RADIUS = 20;
   var tripId = (t) => "trip:t" + t;
@@ -4778,9 +4766,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           for (const c of Object.values(p.collections || {})) if (c && c[id]) return true;
           return false;
         };
-        const size2 = Object.entries(m.items).filter(([id, x]) => x && x.gauntletRareTier === it.gauntletRareTier && !own(id)).length || 1;
+        const size = Object.entries(m.items).filter(([id, x]) => x && x.gauntletRareTier === it.gauntletRareTier && !own(id)).length || 1;
         let perRun = 0;
-        for (const w of r.clears) perRun += rareChance(w, band, raidRates2.cal && raidRates2.cal.rare) / size2;
+        for (const w of r.clears) perRun += rareChance(w, band, raidRates2.cal && raidRates2.cal.rare) / size;
         return perRun > 0 ? r.seconds / 3600 / perRun : CAP;
       }
       return 0;
@@ -4833,9 +4821,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const known2 = new Set((m.quests || []).map((q) => q.id));
     const qs = p && p.quests || {};
     const done = new Set((qs.completed || []).filter((id) => known2.has(id)));
-    const step2 = {};
-    for (const [id, a] of Object.entries(qs.active || {})) if (known2.has(id) && !done.has(id)) step2[id] = a && a.currentStep || 0;
-    return { done, step: step2 };
+    const step = {};
+    for (const [id, a] of Object.entries(qs.active || {})) if (known2.has(id) && !done.has(id)) step[id] = a && a.currentStep || 0;
+    return { done, step };
   }
   function questMissing(m, q, st, done) {
     const out = [];
@@ -5187,8 +5175,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       t.push(best);
       left.delete(best);
     }
-    for (let pass = 0, better2 = true; better2 && pass < 50; pass++) {
-      better2 = false;
+    for (let pass = 0, better = true; better && pass < 50; pass++) {
+      better = false;
       for (let i = 1; i < n - 1; i++) for (let j = i + 1; j < n; j++) {
         const before = d(t[i - 1], t[i]) + (j + 1 < n ? d(t[j], t[j + 1]) : 0);
         const after = d(t[i - 1], t[j]) + (j + 1 < n ? d(t[i], t[j + 1]) : 0);
@@ -5198,7 +5186,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             t[a] = t[b];
             t[b] = x;
           }
-          better2 = true;
+          better = true;
         }
       }
     }
@@ -5685,7 +5673,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return best;
     }
-    function bitesUntil(t, rand2 = null) {
+    function bitesUntil(t, rand = null) {
       if (!eat) return;
       for (const mb of S.members) {
         while (mb.alive && mb.hp <= eat.below && mb.lowSince != null) {
@@ -5695,7 +5683,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (!b) break;
           mb.hp += b.got;
           mb.eatReady = at + eat.cooldown;
-          if (!(eat.saver > 0 && rand2 && rand2() < eat.saver)) b.f.qty--;
+          if (!(eat.saver > 0 && rand && rand() < eat.saver)) b.f.qty--;
           S.bites[b.f.id] = (S.bites[b.f.id] || 0) + 1;
           S.biteLog.push({ t: at, member: mb.i, id: b.f.id, heal: b.got, hp: mb.hp });
           if (mb.hp > eat.below) mb.lowSince = null;
@@ -5751,22 +5739,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { S, spawn, bitesUntil, memberPay, memberHit, mobPay, mobHit, livingMobs, livingMembers, count: count2, nth };
   }
-  function draw(cell, rand2) {
-    let u = rand2(), k = 0;
+  function draw(cell, rand) {
+    let u = rand(), k = 0;
     for (; k < cell.q.length - 1; k++) {
       u -= cell.q[k];
       if (u < 0) break;
     }
     return cell.d[k];
   }
-  function runDungeon(setup, rand2) {
+  function runDungeon(setup, rand) {
     const run = createRun(setup.party), S = run.S;
     const waveEnds = [];
     let t = 0, wipeWave = null;
     for (let w = 0; w < setup.waves.length && wipeWave == null; w++) {
       if (w > 0) {
         t += setup.gap;
-        run.bitesUntil(t, rand2);
+        run.bitesUntil(t, rand);
       }
       run.spawn(t, setup.waves[w]);
       let nextParty = t + setup.interval;
@@ -5777,16 +5765,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           at = nextMob[m.j];
           who = m.j;
         }
-        run.bitesUntil(at, rand2);
+        run.bitesUntil(at, rand);
         t = at;
         if (who < 0) {
           for (const mb of S.members) {
             if (!mb.alive) continue;
             const n = run.count(S.mobs);
             if (!n) break;
-            const mob = run.nth(S.mobs, Math.floor(rand2() * n));
+            const mob = run.nth(S.mobs, Math.floor(rand() * n));
             const aOn = run.memberPay(mb.i) ? 1 : 0, cell = mob.spec.player[aOn][mob.spirit > 0 ? 1 : 0];
-            if (rand2() < cell.hit) run.memberHit(mb.i, mob.j, draw(cell, rand2));
+            if (rand() < cell.hit) run.memberHit(mb.i, mob.j, draw(cell, rand));
           }
           nextParty = t + setup.interval;
           if (!run.count(S.mobs)) break;
@@ -5795,11 +5783,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           for (let s = 0; s < (mob.spec.swings || 1); s++) {
             const n = run.count(S.members);
             if (!n) break;
-            const mb = run.nth(S.members, Math.floor(rand2() * n));
+            const mb = run.nth(S.members, Math.floor(rand() * n));
             const aOn = run.mobPay(who) ? 1 : 0, cell = mob.spec.mob[aOn][mb.spirit > 0 ? 1 : 0];
-            if (rand2() < cell.hit) {
+            if (rand() < cell.hit) {
               const first = s === 0 && (mob.spec.swings || 1) > 1 && cell.dCrit;
-              run.mobHit(who, mb.i, first ? draw({ d: cell.dCrit, q: cell.qCrit }, rand2) : draw(cell, rand2), t);
+              run.mobHit(who, mb.i, first ? draw({ d: cell.dCrit, q: cell.qCrit }, rand) : draw(cell, rand), t);
             }
           }
           nextMob[who] = t + mob.spec.interval;
@@ -5829,12 +5817,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     };
   }
   function dungeonStats(setup, { runs = 2e3, seed = 1, overhead = 0 } = {}) {
-    const rand2 = seeded(seed);
+    const rand = seeded(seed);
     const sum = { seconds: 0, hostDamage: 0, hostRolled: 0, hostXp: 0, swings: 0, wavesCleared: 0 }, sq = { seconds: 0, hostRolled: 0, hostXp: 0, swings: 0 };
     const bites2 = {}, wipes = {}, clearTimes = [];
     let clears = 0, xt = 0;
     for (let k = 0; k < runs; k++) {
-      const r = runDungeon(setup, rand2);
+      const r = runDungeon(setup, rand);
       for (const f in sum) sum[f] += r[f];
       for (const f in sq) sq[f] += r[f] * r[f];
       xt += r.hostXp * r.seconds;
@@ -5927,11 +5915,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var TASK_SECTION = "task_completion_unlocks";
   var BARTER_SECTION = "barter_almanacs";
   var memo3 = /* @__PURE__ */ new WeakMap();
-  function taskLog(m, keyOf3) {
+  function taskLog(m, keyOf2) {
     const items = m.items || {};
     let L = memo3.get(items);
     if (L) return L;
-    const entry = (id, section2) => ({ id, keys: [.../* @__PURE__ */ new Set([keyOf3(m, id, section2), "log:" + section2 + ":" + id])] });
+    const entry = (id, section2) => ({ id, keys: [.../* @__PURE__ */ new Set([keyOf2(m, id, section2), "log:" + section2 + ":" + id])] });
     const almanacs = [];
     for (const line of ALMANAC_LINES) {
       const entries = ALMANAC_SKILLS.map((s) => almanacItemId(s, line.tier)).filter((id) => items[id]).map((id) => entry(id, BARTER_SECTION));
@@ -6025,11 +6013,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var SECTION = "skilling_gather";
   var isTier = (it) => typeof it.tier === "number" && it.tier <= SKILLING_MAX_TIER;
   var memo4 = /* @__PURE__ */ new WeakMap();
-  function firstsLog(m, keyOf3) {
+  function firstsLog(m, keyOf2) {
     const items = m.items || {};
     let L = memo4.get(items);
     if (L) return L;
-    const entry = (id) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf3(m, id, SECTION), "log:" + SECTION + ":" + id])] } : null;
+    const entry = (id) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf2(m, id, SECTION), "log:" + SECTION + ":" + id])] } : null;
     const acts = {}, god = [], unpriced = [];
     const put = (skill, id) => {
       const e = entry(id);
@@ -6308,7 +6296,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var firstsLogOf = (m) => firstsLog(m, keyOf);
   var chestLogOf = (m) => chestLog(m, keyOf);
   var taskLogOf = (m) => taskLog(m, keyOf);
-  var chestKeySet = (m) => chestKeys(m, keyOf);
   var fortressMemo = /* @__PURE__ */ new WeakMap();
   function fortressLog(m) {
     const items = m.items || {};
@@ -6949,14 +6936,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const ps = pre(os, p), pc = pre(oc, q);
     const nI = os.length + 1, nJ = oc.length + 1, G = new Float64Array(nI * nJ);
     for (let i = 0; i < nI; i++) for (let j = 0; j < nJ; j++) G[i * nJ + j] = !i && !j ? -Infinity : ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
-    const pick2 = /* @__PURE__ */ new Map();
+    const pick = /* @__PURE__ */ new Map();
     for (let i = 0; i < nI; i++) {
       let bj = -1, bg = tol;
       for (let j = 0; j < nJ; j++) if (G[i * nJ + j] > bg) {
         bg = G[i * nJ + j];
         bj = j;
       }
-      if (bj >= 0) pick2.set(i * nJ + bj, bg);
+      if (bj >= 0) pick.set(i * nJ + bj, bg);
     }
     for (let j = 0; j < nJ; j++) {
       let bi = -1, bg = tol;
@@ -6964,9 +6951,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         bg = G[i * nJ + j];
         bi = i;
       }
-      if (bi >= 0) pick2.set(bi * nJ + j, bg);
+      if (bi >= 0) pick.set(bi * nJ + j, bg);
     }
-    return [...pick2].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => {
+    return [...pick].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => {
       const i = Math.floor(k / nJ), j = k % nJ;
       return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
     });
@@ -7812,7 +7799,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let best = solve(drawn);
       if (charm) {
         const u = r();
-        let pick2 = -1, pickW = best.worth;
+        let pick = -1, pickW = best.worth;
         drawn.forEach((d, i) => {
           if (!d) return;
           const side = d.side === "buy" ? "sell" : "buy";
@@ -7825,13 +7812,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           w /= FLIP_POINTS;
           if (w > pickW + 1e-12) {
             pickW = w;
-            pick2 = i;
+            pick = i;
           }
         });
-        if (pick2 >= 0) {
-          const d = drawn[pick2], side = d.side === "buy" ? "sell" : "buy";
+        if (pick >= 0) {
+          const d = drawn[pick], side = d.side === "buy" ? "sell" : "buy";
           const alt = drawn.slice();
-          alt[pick2] = { e: d.e, side, price: price(d.e, side, u) };
+          alt[pick] = { e: d.e, side, price: price(d.e, side, u) };
           best = solve(alt);
         }
       }
@@ -7959,17 +7946,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       def = TASK_QTY.slay;
       fields = ["slayTasksPerHour", "taskLuckXp"];
     } else return t;
-    const size2 = def ? gameTaskSize(skill, id, total, weights) : null;
-    if (!size2 || size2 === def) return t;
+    const size = def ? gameTaskSize(skill, id, total, weights) : null;
+    if (!size || size === def) return t;
     let byT = sizedMemo.get(t);
     if (!byT) sizedMemo.set(t, byT = /* @__PURE__ */ new Map());
-    let out = byT.get(size2);
+    let out = byT.get(size);
     if (!out) {
-      const s2 = { ...src, taskSize: size2 };
-      for (const f of fields) if (typeof src[f] === "number") s2[f] = f === "taskLuckXp" ? src[f] * size2 / def : src[f] * def / size2;
+      const s2 = { ...src, taskSize: size };
+      for (const f of fields) if (typeof src[f] === "number") s2[f] = f === "taskLuckXp" ? src[f] * size / def : src[f] * def / size;
       if (src.stamp) s2.stamp = sizedTrack(src.stamp, total, weights);
       out = { ...t, src: s2 };
-      byT.set(size2, out);
+      byT.set(size, out);
     }
     return out;
   }
@@ -8135,11 +8122,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const F = firstsLogOf(m);
     const base = (t, a, alt) => {
       const req = a.level || 1;
-      const range2 = def ? gameTaskRange(skill, a.id, total, w) : null, qty = range2 ? range2.mean * sizeMult : null;
+      const range = def ? gameTaskRange(skill, a.id, total, w) : null, qty = range ? range.mean * sizeMult : null;
       const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
       const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
       if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return alt ? null : { tier: t, track: unknown(skill + ": no task figures for " + a.id) };
-      const b = { tier: t, a, qty, range: range2, succ: n.success, n, l, lv: L, alt };
+      const b = { tier: t, a, qty, range, succ: n.success, n, l, lv: L, alt };
       if (skill === "barter") {
         const mix = ctx.measured && ctx.measured.barterStalls && ctx.measured.barterStalls[a.id];
         const g = mix ? stallGoldPerItem(mix, m.items, L) : null;
@@ -9145,14 +9132,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const slay = parts.lv.slay || 1;
     for (const e of m.encounters || []) {
       if (!e.taskId || !slayOk(e, slay)) continue;
-      const range2 = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
+      const range = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
       for (const lucky of [0, 1]) {
         const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
         if (!t.known) continue;
         for (const mult of PROBE_MULTS) {
           const { stamp, ...src } = t.src;
           void stamp;
-          out[probeId("fight", "slay", e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range2 ? { min: range2.min, max: range2.max } : null } } };
+          out[probeId("fight", "slay", e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
         }
       }
     }
@@ -9219,17 +9206,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return { index: i, sig, opts, user, chainOpts: null, chainNotes: [], preds: [], pinned: !!cfg.pins[sig] };
       });
       const head = headOption();
-      const matches = (o, chain, step2) => chain.kind === "quest" ? m.questStepsFor(o, S.quests).some((q) => q.questId === chain.id && q.step === step2) : m.scrollStepsFor(o, S.scrolls).some((q) => q.scrollId === chain.id && q.step === step2);
+      const matches = (o, chain, step) => chain.kind === "quest" ? m.questStepsFor(o, S.quests).some((q) => q.questId === chain.id && q.step === step) : m.scrollStepsFor(o, S.scrolls).some((q) => q.scrollId === chain.id && q.step === step);
       for (const chain of m.chainsFor(S.quests, S.scrolls, cfg.lockQuests, cfg.lockScrolls)) {
         let prev = -1;
         const used = /* @__PURE__ */ new Set();
         for (let si = 0; si < chain.steps.length; si++) {
-          const step2 = chain.steps[si];
-          if (si === 0 && head && matches(head, chain, step2)) continue;
+          const step = chain.steps[si];
+          if (si === 0 && head && matches(head, chain, step)) continue;
           let pickRow = -1, pickOpts = null;
           for (const r2 of rows) {
             if (used.has(r2.index)) continue;
-            let cand = r2.opts.filter((o) => matches(o.opt, chain, step2));
+            let cand = r2.opts.filter((o) => matches(o.opt, chain, step));
             if (r2.user) cand = cand.filter((o) => o.key === r2.user.key);
             if (r2.chainOpts) cand = cand.filter((o) => r2.chainOpts.some((x) => x.k === o.k));
             if (!cand.length) continue;
@@ -9242,7 +9229,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           const r = rows[pickRow];
           used.add(pickRow);
           r.chainOpts = pickOpts;
-          r.chainNotes.push(chain.label + " step " + (step2 + 1) + "/" + chain.total);
+          r.chainNotes.push(chain.label + " step " + (step + 1) + "/" + chain.total);
           if (prev >= 0 && r.preds.indexOf(prev) === -1) r.preds.push(prev);
           prev = pickRow;
         }
@@ -10576,16 +10563,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       log.unshift((/* @__PURE__ */ new Date()).toLocaleTimeString() + " " + msg);
       log.length = Math.min(log.length, 40);
     };
-    const TRIGGERS2 = AUTO_TRIGGERS;
+    const TRIGGERS = AUTO_TRIGGERS;
     let dirty = true, dirtyAt = 0, lastFull = 0, why = "start";
     conn.onMessage((type) => {
-      if (TRIGGERS2.includes(type)) {
+      if (TRIGGERS.includes(type)) {
         if (!dirty) why = type;
         dirty = true;
         dirtyAt = Date.now();
       }
     });
-    async function step2(label, fn) {
+    async function step(label, fn) {
       if (planner.isRunning()) return;
       try {
         const n = await fn();
@@ -10603,12 +10590,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     let talentDue = false;
-    const talentStep = (m) => step2((n) => "Talents (" + n + " changes" + (talents.unconfirmed ? ", " + talents.unconfirmed + " not confirmed" : "") + ")", () => talents.apply(m));
+    const talentStep = (m) => step((n) => "Talents (" + n + " changes" + (talents.unconfirmed ? ", " + talents.unconfirmed + " not confirmed" : "") + ")", () => talents.apply(m));
     let solveDue = false;
     async function solvedPoints() {
       if (solvePoints.isBusy() || levers.isBusy()) return;
       const pl = solvePoints.plan();
-      if (pl.moves.length) await step2(() => "Weight points by the solve: " + pl.moves.map((x) => (x.kind === "skill" ? x.skillId : x.id) + " " + x.from + "\\u2192" + x.to).join(", "), () => solvePoints.apply());
+      if (pl.moves.length) await step(() => "Weight points by the solve: " + pl.moves.map((x) => (x.kind === "skill" ? x.skillId : x.id) + " " + x.from + "\\u2192" + x.to).join(", "), () => solvePoints.apply());
     }
     async function tick() {
       if (running || !cfg.autoRun || !conn.state.initialized || planner.isRunning()) return;
@@ -10626,44 +10613,44 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           }
           lastSig = qsig();
         };
-        const full2 = dirty && Date.now() - dirtyAt > 3e3 || Date.now() - lastFull > 10 * 60 * 1e3;
-        if (full2) {
+        const full = dirty && Date.now() - dirtyAt > 3e3 || Date.now() - lastFull > 10 * 60 * 1e3;
+        if (full) {
           dirty = false;
           lastFull = Date.now();
           status("Updating everything (" + why.replace(/_/g, " ") + ")\\u2026");
           why = "timer";
-          if (questMgr) await step2("Quests claimed/started", () => questMgr.apply(m));
-          if (rewards) await step2("Free reward / treasure chests", () => rewards.apply());
-          if (consumables) await step2("Teleport crystals / XP lamps", () => consumables.apply(m));
-          if (dailyTools) await step2("Daily tools used", () => dailyTools.apply(m));
-          if (barterPanel) await step2("Barter panel trades", () => barterPanel.apply(m));
-          if (alms) await step2("Alms donated / claimed", () => alms.apply(m));
+          if (questMgr) await step("Quests claimed/started", () => questMgr.apply(m));
+          if (rewards) await step("Free reward / treasure chests", () => rewards.apply());
+          if (consumables) await step("Teleport crystals / XP lamps", () => consumables.apply(m));
+          if (dailyTools) await step("Daily tools used", () => dailyTools.apply(m));
+          if (barterPanel) await step("Barter panel trades", () => barterPanel.apply(m));
+          if (alms) await step("Alms donated / claimed", () => alms.apply(m));
           if (supplies) {
-            await step2("Potions finished/drunk", () => supplies.applyPotions(m));
-            await step2("Spare potions finished for Brew XP", () => supplies.applyXpFinishes(m));
+            await step("Potions finished/drunk", () => supplies.applyPotions(m));
+            await step("Spare potions finished for Brew XP", () => supplies.applyXpFinishes(m));
           }
           if (crafting) {
-            if (crafting.apply) await step2("Gear crafted", () => crafting.apply(m));
-            if (crafting.applyScrap) await step2("Outgrown gem upgrades scrapped", () => crafting.applyScrap(m));
-            if (crafting.applyXpCrafts) await step2("Spare materials crafted for XP", () => crafting.applyXpCrafts(m));
+            if (crafting.apply) await step("Gear crafted", () => crafting.apply(m));
+            if (crafting.applyScrap) await step("Outgrown gem upgrades scrapped", () => crafting.applyScrap(m));
+            if (crafting.applyXpCrafts) await step("Spare materials crafted for XP", () => crafting.applyXpCrafts(m));
           }
           if (solvePoints && solvePoints.active()) {
             solveDue = false;
             await solvedPoints();
           } else if (!levers.isBusy()) {
             const sg = levers.suggest(m);
-            if (sg && (sg.moves.length || sg.innerMoves.length)) await step2(() => "Points: " + sg.moves.map((x) => x.skillId + " " + x.from + "\\u2192" + x.to).join(", ") + (sg.innerMoves.length ? " + " + sg.innerMoves.length + " activity/node change(s)" : ""), async () => {
+            if (sg && (sg.moves.length || sg.innerMoves.length)) await step(() => "Points: " + sg.moves.map((x) => x.skillId + " " + x.from + "\\u2192" + x.to).join(", ") + (sg.innerMoves.length ? " + " + sg.innerMoves.length + " activity/node change(s)" : ""), async () => {
               await levers.apply(m);
               return 1;
             });
           }
-          if (supplies) await step2("Food/potion settings", () => supplies.apply(m));
+          if (supplies) await step("Food/potion settings", () => supplies.apply(m));
           if (talents) {
             talentDue = false;
             await talentStep(m);
           }
-          if (slayLane) await step2("Task lane / Slay master", () => slayLane.apply(m));
-          if (gear) await step2("Combat setup", () => gear.apply(m));
+          if (slayLane) await step("Task lane / Slay master", () => slayLane.apply(m));
+          if (gear) await step("Combat setup", () => gear.apply(m));
           await replan();
           status("Up to date.");
         } else {
@@ -10912,7 +10899,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const out = {};
       for (const slot of [family, "defensive"]) {
         if (!slot) continue;
-        let pick2 = null;
+        let pick = null;
         for (const r of fin.filter((x) => x.style === slot)) {
           if (brewLv < (TIER_LEVELS3[r.tier] || 1)) continue;
           const pp = { ...p, activePotions: { [slot]: [{ potionId: r.resultId }] } };
@@ -10923,9 +10910,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           const potsPerHour = use / charges(r.tier);
           const make = ctx.econ.baseValue(r.unfPotionId) + (r.rawId ? ctx.econ.baseValue(r.rawId) : 0) + (r.procId ? ctx.econ.baseValue(r.procId) : 0) - (brewRate ? (r.xp || 0) / brewRate : 0);
           const net = gain - potsPerHour * Math.max(0, make);
-          if (!pick2 || net > pick2.net) pick2 = { slot, recipe: r, gain, potsPerHour, costEach: make, net, need: Math.ceil(potsPerHour * combatLeft), have: ctx.o.have(r.resultId) };
+          if (!pick || net > pick.net) pick = { slot, recipe: r, gain, potsPerHour, costEach: make, net, need: Math.ceil(potsPerHour * combatLeft), have: ctx.o.have(r.resultId) };
         }
-        if (pick2 && pick2.net > 0) out[slot] = pick2;
+        if (pick && pick.net > 0) out[slot] = pick;
       }
       return { taskId, family, combatLeft, slots: out };
     }
@@ -11852,8 +11839,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const gems = (r.materials || []).filter((x) => GEM_ORDER.includes(x.itemId));
         if (!gems.length) continue;
         const mine = statSum(it);
-        const better2 = [].concat(p.bank || [], [...equipped].map((id) => ({ itemId: id, qty: 1 }))).some((x) => x && x.itemId !== b.itemId && m.items[x.itemId] && m.items[x.itemId].slot === it.slot && statSum(m.items[x.itemId]) > mine * 1.15);
-        if (!better2) continue;
+        const better = [].concat(p.bank || [], [...equipped].map((id) => ({ itemId: id, qty: 1 }))).some((x) => x && x.itemId !== b.itemId && m.items[x.itemId] && m.items[x.itemId].slot === it.slot && statSum(m.items[x.itemId]) > mine * 1.15);
+        if (!better) continue;
         const tiers = gems.length;
         const gold = SCRAP_COST[Math.min(SCRAP_COST.length - 1, tiers)];
         const gain = gems.reduce((a, x) => a + (x.qty || 1) * (ctx.econ.value(x.itemId) || 0), 0);
@@ -12103,7 +12090,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         const speed = ctx.speed || 12;
         const minPx = (cfg.teleportMinMinutes != null ? cfg.teleportMinMinutes : 3) * 60 * speed;
-        let pick2 = null;
+        let pick = null;
         for (const c of crystals.slice().sort((a, b2) => b2.tier - a.tier)) {
           const saves = [];
           for (let i = 1; i < nodes.length; i++) {
@@ -12112,9 +12099,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             if (s2 > 0) saves.push(s2);
           }
           const good = saves.filter((x) => x >= minPx);
-          if (good.length && (!pick2 || good.length > pick2.good)) pick2 = { c, good: good.length, avg: good.reduce((a, x) => a + x, 0) / good.length };
+          if (good.length && (!pick || good.length > pick.good)) pick = { c, good: good.length, avg: good.reduce((a, x) => a + x, 0) / good.length };
         }
-        if (pick2) out.push({ kind: "crystal", id: pick2.c.id, qty: 1, text: "Use 1\\xD7 " + pick2.c.name + " (+" + pick2.c.charges + " charges): " + pick2.good + " far trip(s) coming up save ~" + (pick2.avg / speed / 60).toFixed(1) + " min each" });
+        if (pick) out.push({ kind: "crystal", id: pick.c.id, qty: 1, text: "Use 1\\xD7 " + pick.c.name + " (+" + pick.c.charges + " charges): " + pick.good + " far trip(s) coming up save ~" + (pick.avg / speed / 60).toFixed(1) + " min each" });
         else hold.push({ text: "Keep " + crystals.map((c) => c.qty + "\\xD7 " + c.name).join(", ") + ": no far trip in your planned queue is worth a charge" });
       } else if (crystals.length) hold.push({ text: "Keep " + crystals.map((c) => c.qty + "\\xD7 " + c.name).join(", ") + " (" + chargesLeft + " charges still active)" });
       return out;
@@ -12226,9 +12213,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         const q = pOk == null ? 1 : pOk;
         const eSkills = expectedBest(sk, sl, 2, 1, q), eSlay = expectedBest(sk, sl, 1, 2, q);
-        const better2 = eSlay > eSkills ? "slay" : "skills";
+        const better = eSlay > eSkills ? "slay" : "skills";
         const gap = Math.abs(eSlay - eSkills) / Math.max(1e-6, Math.abs(eSkills));
-        if (better2 !== curLane && gap > 0.03) lane = better2;
+        if (better !== curLane && gap > 0.03) lane = better;
         laneNote = "best option of a row: 2 skilling + 1 slay \\u2192 " + eSkills.toFixed(3) + ", 1 skilling + 2 slay \\u2192 " + eSlay.toFixed(3) + " h per task-hour" + (pOk != null && pOk < 1 ? " (only " + Math.round(pOk * 100) + "% of the slay options in your queue have enough food to finish)" : "");
       }
       const mv = masterValues(m, p, ctx);
@@ -12623,7 +12610,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const nodeValue = (n) => (units[effectKey(n)] || 0) * (n.value || 0);
       const keep = planTree({ tree, allocated: held, level, nodeValue, creditHours: Infinity });
       r.grown = keep.allocations;
-      let pick2 = keep, Fk = F;
+      let pick = keep, Fk = F;
       if (keep.allocations.length) {
         if (pause) await pause();
         Fk = await run(withTree(q, t, held.concat(keep.allocations))) || F;
@@ -12642,13 +12629,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           r.gain = Fr > 0 ? Fk - Fr : 0;
           r.noise = Math.max(NOISE * Fk, SAMPLING_SIGMAS * sampling);
           if (Fr > 0 && r.gain > r.cost && r.gain > r.noise) {
-            pick2 = re;
+            pick = re;
             r.respec = true;
           }
         }
       }
-      r.refunds = r.respec ? pick2.refunds : [];
-      r.allocations = pick2.allocations;
+      r.refunds = r.respec ? pick.refunds : [];
+      r.allocations = pick.allocations;
       const now2 = held.filter((id) => !r.refunds.includes(id)).concat(r.allocations);
       q = withTree(q, t, now2);
       F = r.respec ? r.respecHours : Fk;
@@ -12742,7 +12729,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         tr.allocated = want ? cur.concat(id) : cur;
         if (conn.notify) conn.notify();
       };
-      const step2 = async (t, id, type, msg, want) => {
+      const step = async (t, id, type, msg, want) => {
         await pace();
         status(msg + " " + t + " talent " + id + "\\u2026");
         conn.send(type, { tree: t, nodeId: id });
@@ -12762,15 +12749,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const pays = r.refunds.length > 0 && credits - r.refunds.length * REFUND_CREDITS >= (cfg.rerollReserve || 0);
         if (r.refunds.length && !pays) {
           status("The " + t + " re-spec waits: its " + r.refunds.length * REFUND_CREDITS + " credits would go below the reroll reserve.");
-          for (const id of r.grown) await step2(t, id, "allocate_talent", "Allocating", true);
+          for (const id of r.grown) await step(t, id, "allocate_talent", "Allocating", true);
           delete marks[t];
           continue;
         }
         for (const id of r.refunds) {
-          await step2(t, id, "refund_talent", "Refunding", false);
+          await step(t, id, "refund_talent", "Refunding", false);
           credits -= REFUND_CREDITS;
         }
-        for (const id of r.allocations) await step2(t, id, "allocate_talent", "Allocating", true);
+        for (const id of r.allocations) await step(t, id, "allocate_talent", "Allocating", true);
       }
       let moved = false;
       for (const t in marks) if (a[t].due && weighedAt[t] !== marks[t]) {
@@ -13202,22 +13189,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function allocate(tracks, need, warm, logRates, aux, opts) {
     if (!later) return allocateOne(tracks, need, warm, logRates, aux, opts);
     const L = later.luck > 0 ? later.luck : 0, G = later.gold > 0 && later.goldPool ? later.gold : 0;
-    for (let size2 = later.size || 1e4; ; size2 *= 16) {
+    for (let size = later.size || 1e4; ; size *= 16) {
       const t2 = { ...tracks }, n2 = { ...need, xp: { ...need && need.xp || {} } };
       let a2 = aux;
       if (L) {
         t2[LATER_LUCK] = { known: true, hours: 1, xp: {}, luckXp: 1 / L, gold: 0, drops: [] };
-        n2.luck = (need && need.luck > 0 ? need.luck : 0) + size2 / L;
+        n2.luck = (need && need.luck > 0 ? need.luck : 0) + size / L;
       }
       if (G) {
         t2[LATER_HOURS] = { known: true, hours: 1, xp: { [LATER_GOLD]: 1 }, luckXp: 0, gold: 0, drops: [] };
-        n2.xp[LATER_GOLD] = size2;
+        n2.xp[LATER_GOLD] = size;
         a2 = { ...aux || {}, cols: { ...aux && aux.cols || {}, [LATER_GOLD]: { xp: { [LATER_GOLD]: G }, uses: { [later.goldPool]: 1 } } } };
       }
       const r = allocateOne(t2, n2, warm, logRates, a2, opts);
       if (!r || typeof r.finish !== "number" || !(r.finish > 0)) return r;
       const sL = L ? r.shares[LATER_LUCK] || 0 : 0, sG = G ? r.shares[LATER_HOURS] || 0 : 0;
-      if ((L && !(sL > 0) || G && !(sG > 0)) && size2 < 1e12) {
+      if ((L && !(sL > 0) || G && !(sG > 0)) && size < 1e12) {
         warm = r.basis || warm;
         continue;
       }
@@ -13225,9 +13212,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const shares = {}, production = {};
       for (const id in r.shares) if (id !== LATER_LUCK && id !== LATER_HOURS) shares[id] = real > 0 ? r.shares[id] / real : 0;
       for (const j in r.production) if (j !== LATER_GOLD) production[j] = real > 0 ? r.production[j] / real : 0;
-      const prices2 = { ...r.prices, xp: { ...r.prices.xp } };
-      delete prices2.xp[LATER_GOLD];
-      return { ...r, shares, production, prices: prices2, finish: F, net: r.finish - (L ? size2 : 0) - (G ? size2 : 0), later: { luckHours: sL * r.finish, goldHours: sG * r.finish, size: size2 } };
+      const prices = { ...r.prices, xp: { ...r.prices.xp } };
+      delete prices.xp[LATER_GOLD];
+      return { ...r, shares, production, prices, finish: F, net: r.finish - (L ? size : 0) - (G ? size : 0), later: { luckHours: sL * r.finish, goldHours: sG * r.finish, size } };
     }
   }
   function allocateOne(tracks, need, warm, logRates, aux, opts) {
@@ -13445,7 +13432,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
     }
-    const obj = new Float64Array(classes.length), pick2 = new Int32Array(classes.length);
+    const obj = new Float64Array(classes.length), pick = new Int32Array(classes.length);
     for (let q = 0; q < classes.length; q++) {
       const cl = classes[q];
       let o = 0, pk = -1;
@@ -13457,10 +13444,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       obj[q] = o;
-      pick2[q] = pk;
+      pick[q] = pk;
     }
     allocateStats.presolved += st.removed;
-    return { st, hit, L, obj, stock, bind, pick: pick2 };
+    return { st, hit, L, obj, stock, bind, pick };
   }
   function solveLP(lp, warm, pre) {
     const { ids, n, a, c, raw, X, from } = lp;
@@ -13772,8 +13759,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (let i = 0; i < n; i++) if (S.A[i * m + q] !== 0) free[i] = 1;
       }
     }
-    const prices2 = readPrices(lp, fullDuals(lp, pre, F, z, mReq, free));
-    return { shares, finish, production, basis: S, poolPrices, prices: prices2 };
+    const prices = readPrices(lp, fullDuals(lp, pre, F, z, mReq, free));
+    return { shares, finish, production, basis: S, poolPrices, prices };
   }
   function fullDuals(lp, pre, F, z, mSolve, free) {
     const mReq = lp.mReq, P = lp.X.pools.length, y = new Float64Array(mReq + P);
@@ -13782,8 +13769,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (let k = 0; k < mReq; k++) if (lp.reqs[k].need > 0) y[k] = z[k];
       return y;
     }
-    const { pick: pick2, bind, L } = pre, A = F.A, m = F.m, n = lp.n;
-    for (let q = 0; q < pick2.length; q++) if (pick2[q] >= 0) y[pick2[q]] = z[q];
+    const { pick, bind, L } = pre, A = F.A, m = F.m, n = lp.n;
+    for (let q = 0; q < pick.length; q++) if (pick[q] >= 0) y[pick[q]] = z[q];
     for (let i = 0; i < n; i++) {
       const b = bind[i];
       if (b < 0 || !(L[i] > 0) || !free[i]) continue;
@@ -13795,21 +13782,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return y;
   }
   function readPrices(lp, y) {
-    const { reqs, best, mReq, X } = lp, prices2 = { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} };
+    const { reqs, best, mReq, X } = lp, prices = { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} };
     for (let k = 0; k < mReq; k++) {
       if (!(y[k] > 0)) continue;
       const r = reqs[k], v = y[k] / best[k];
-      if (r.kind === "xp") prices2.xp[r.skill] = v;
-      else if (r.kind === "log") prices2.log[r.entry] = v;
-      else prices2[r.kind] = v;
+      if (r.kind === "xp") prices.xp[r.skill] = v;
+      else if (r.kind === "log") prices.log[r.entry] = v;
+      else prices[r.kind] = v;
     }
     for (let p = 0; p < X.pools.length; p++) {
       if (!(y[mReq + p] > 0)) continue;
       const v = y[mReq + p] / X.bestS[p], id = X.rowId[p];
-      if (id == null) prices2.pool[X.pools[p]] = v;
-      else prices2.row[id] = (prices2.row[id] || 0) + X.rowSign[p] * v;
+      if (id == null) prices.pool[X.pools[p]] = v;
+      else prices.row[id] = (prices.row[id] || 0) + X.rowSign[p] * v;
     }
-    return prices2;
+    return prices;
   }
   function fullSystem({ n, a, c, raw, X, reqs, best, from }, st) {
     const P = X.pools.length, mReq = reqs.length, m = mReq + P, N = n + a;
@@ -14351,7 +14338,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var piecePool = (id) => "piece:" + id;
   var EXTRA_XP = { cookXP: "cook", bardXP: "bard", discoverXP: "discover" };
   var memo5 = /* @__PURE__ */ new WeakMap();
-  function craftLog(m, book, ctx, keyOf3) {
+  function craftLog(m, book, ctx, keyOf2) {
     const items = m.items || {};
     let byItems = memo5.get(book);
     if (!byItems) memo5.set(book, byItems = /* @__PURE__ */ new WeakMap());
@@ -14362,7 +14349,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (L) return L;
     const poolOf = { ...craftPools(ctx, items).poolOf, jar_of_sweat: JAR_POOL };
     for (const id in items) if (isFightMaterial(items, id) && !poolOf[id] && (fightMaterialSources(m, id).length || SCRAP_GEM_IDS.includes(id))) poolOf[id] = itemPool(id);
-    const F = firstsLog(m, keyOf3);
+    const F = firstsLog(m, keyOf2);
     const list = [];
     for (const id of createEntries(items, book && book.equipment || {})) list.push({ id, section: "skilling_create" });
     for (const e of F.unpriced) list.push({ id: e.id, section: "skilling_gather" });
@@ -14379,7 +14366,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (let changed = true; changed; ) {
       changed = false;
       res = list.map(({ id, section: section2 }) => {
-        const keys = [.../* @__PURE__ */ new Set([keyOf3(m, id, section2), "log:" + section2 + ":" + id])];
+        const keys = [.../* @__PURE__ */ new Set([keyOf2(m, id, section2), "log:" + section2 + ":" + id])];
         const ways = [];
         for (const w of ways0.get(id)) {
           const pools = {};
@@ -16552,7 +16539,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const fullSig = (f) => spec.tiers.map((t) => f.has(t) ? "F" : "L").join("");
       const descend = (res2, from) => {
-        for (let step2 = 0; step2 < 2 * TIERS.length; step2++) {
+        for (let step = 0; step < 2 * TIERS.length; step++) {
           const { a: sc, D, x, q } = queueAt(spec, res2.shares);
           const made = spec.tiers.filter((t) => sc[t] > 0), th = (t) => Math.max(0, scrollSteps(t) * sc[t] - x[t]);
           made.sort((x2, y) => th(x2) - th(y));
@@ -16571,9 +16558,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (cuts.length < 2) break;
           let best = null, bestSig = null;
           for (const c of cuts) {
-            const full2 = new Set(groups2.slice(c).flat()), sig = fullSig(full2);
+            const full = new Set(groups2.slice(c).flat()), sig = fullSig(full);
             if (sig === from) continue;
-            const b = run({ full: full2, lambda: q.lambda, validity: true });
+            const b = run({ full, lambda: q.lambda, validity: true });
             if (b.error || b.infeasible || !(b.finish < (best || res2).finish * (1 - 1e-9))) continue;
             const k = check(b);
             if (k.ok) {
@@ -16609,10 +16596,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         lastCls = { tiers: spec.tiers.join(","), ...next(q) };
         return { ...res2, queue: q, converged: false };
       };
-      const solveCut = (full2) => {
+      const solveCut = (full) => {
         let lam2 = Infinity, pv = null;
         for (let it = 0; it < (spec.r > 0 ? QUEUE_ITERS : 1); it++) {
-          const b = run({ full: full2, lambda: lam2, validity: true });
+          const b = run({ full, lambda: lam2, validity: true });
           if (b.infeasible) return b;
           if (b.error) return null;
           const k = check(b);
@@ -16939,17 +16926,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         shares = ft.shares || { [farm.track]: 1 };
       } else if (train) {
-        const pick2 = trainPick(tracks, train);
-        if (!pick2) {
+        const pick = trainPick(tracks, train);
+        if (!pick) {
           block("train " + train.target + ": no known track trains it any more");
           endTrain();
           return plan(tracks);
         }
-        if (pick2.id !== train.track) {
-          train.track = pick2.id;
-          push("detour", { id: train.id, kind: "train", target: train.target, level: train.level, track: pick2.id });
+        if (pick.id !== train.track) {
+          train.track = pick.id;
+          push("detour", { id: train.id, kind: "train", target: train.target, level: train.level, track: pick.id });
         }
-        shares = pick2.shares || { [train.track]: 1 };
+        shares = pick.shares || { [train.track]: 1 };
       } else {
         if (stamped) active = withStamps(active);
         const need = { xp: {}, luck: 0, gold: 0 };
@@ -17261,12 +17248,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (L > 0 && first) {
         for (const key of left) if (!best.has(key) && almsDiv.has(key)) best.set(key, { id: first, perHour: 0, hours: hoursTo(key, 0, thrOf(key) - (lam[key] || 0)) });
       }
-      let pick2 = null;
+      let pick = null;
       for (const key of left) {
         const b = best.get(key);
-        if (b && (!pick2 || b.hours < pick2.hours)) pick2 = { key, id: b.id, hours: b.hours, wait: b.perHour === 0, tracks: base };
+        if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, wait: b.perHour === 0, tracks: base };
       }
-      return pick2;
+      return pick;
     }
     function replaceActive() {
       if (farm) {
@@ -17822,15 +17809,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (done) {
         if (!farm && !train && !left.some((k) => splitKeys.has(k))) {
-          const pick2 = autoPick(left);
-          if (!pick2) {
+          const pick = autoPick(left);
+          if (!pick) {
             unreached = left;
             finishHours = reached = st.t;
             break;
           }
-          farm = { id: "auto:" + pick2.key, target: pick2.key, track: pick2.id, auto: true, ...pick2.wait ? { wait: true } : {} };
-          farmEntry({ track: pick2.id });
-          if (!plan(pick2.tracks)) break;
+          farm = { id: "auto:" + pick.key, target: pick.key, track: pick.id, auto: true, ...pick.wait ? { wait: true } : {} };
+          farmEntry({ track: pick.id });
+          if (!plan(pick.tracks)) break;
         }
       }
       if (steps >= maxSteps) {
@@ -18188,427 +18175,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown: unknown2, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), credits: { shared: sharedBase !== null ? sharedPool() : null, skills: st.skillCredits }, ...panelTot.panels > 0 ? { barterPanels: panelTot } : {}, ...QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {} };
   }
 
-  // src/core/sim/optimize.js
-  var SIM_LEVERS = Object.freeze(["luck"]);
-  var JUMPS = [1, 8, 64];
-  var NOT_FARMABLE = "log:alms_rewards:";
-  var EXT4 = /* @__PURE__ */ new Set(["slay", "delve", "fortify", "luck", "alms"]);
-  var levelCap2 = (s) => EXT4.has(s) ? 120 : 99;
-  var ROLE_SET = new Set(ROLE_SKILLS);
-  var range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
-  function partyChanges(m, st, p, ctx, s, cur, last) {
-    const pp0 = toPlayer(st, p || {});
-    const memo6 = /* @__PURE__ */ new Map();
-    const party = (L) => {
-      let k = memo6.get(L);
-      if (k === void 0) {
-        const pp = { ...pp0, skills: { ...pp0.skills, [s]: { ...pp0.skills[s] || {}, level: L } } };
-        const r = m.fortress.bestParty(pp, fortressCalFor(m, pp, ctx.fortressCal, m.skilling.xpBonus(pp, "fortify")), "waves");
-        memo6.set(L, k = r ? r.role + "|" + r.clones.join(",") : "");
-      }
-      return k;
-    };
-    const checks = [.../* @__PURE__ */ new Set([cur, ...TIER_LEVELS2.filter((l) => l > cur && l < last), last])].sort((a, b) => a - b);
-    const out = [];
-    for (let i = 1; i < checks.length; i++) {
-      let a = checks[i - 1];
-      const b = checks[i];
-      while (party(a) !== party(b)) {
-        let lo = a, hi = b;
-        while (hi - lo > 1) {
-          const mid = lo + hi >> 1;
-          if (party(mid) === party(a)) lo = mid;
-          else hi = mid;
-        }
-        out.push(hi);
-        a = hi;
-      }
-    }
-    return out;
-  }
-  function trainLevels(m, st, ctx = {}, goals, p) {
-    const out = {};
-    const xpTable = m && m.xpTable || null;
-    const slayGates = [...(m.encounters || []).map((e) => e.slayRequired || 1), ...(m.raids && m.raids.list || []).map((r) => r.slayLevelRequired || 1)];
-    const delveGates = (m.raids && m.raids.list || []).map((r) => r.delveLevelRequired || 1);
-    const fort = fortressModelled(m, ctx);
-    for (const s of Object.keys(st.skills).sort()) {
-      const cur = st.skills[s].level, cap = levelCap2(s);
-      let last = cap;
-      const g = goals && goals[s];
-      if (g != null && xpTable) {
-        const L = levelFor(g, xpTable);
-        last = Math.min(cap, g > xpTable.xpForLevel[L] ? L + 1 : L);
-      }
-      if (st.skills[s].xp >= 5e8 || g != null && st.skills[s].xp >= g) continue;
-      let lv;
-      if (s === "vigor" || s === "luck" || COMBAT_SKILLS.includes(s) && s !== "spirit") lv = range(1, cap);
-      else if (s === "alms") lv = [...R.ALMS_LUCK_PERK_XP_TIERS.map((t) => t.level), ...RESPAWN_REDUCTION_ALMS];
-      else if (s === "slay") lv = slayGates;
-      else if (s === "delve") lv = delveGates;
-      else lv = (ctx.ad && ctx.ad[s] && ctx.ad[s].activities || []).map((a) => a.level || 1);
-      if (fort && ROLE_SET.has(s) && last > cur) lv = [...lv, ...TIER_LEVELS2, ...partyChanges(m, st, p, ctx, s, cur, last)];
-      const set = new Set(lv.filter((l) => Number.isInteger(l) && l > cur && l < last));
-      if (last > cur) set.add(last);
-      if (set.size) out[s] = [...set].sort((a, b) => a - b);
-    }
-    return out;
-  }
-  var finishOf = (r) => r.finishHours != null ? r.finishHours : r.partialFinishHours != null ? r.partialFinishHours : Infinity;
-  function better(a, b) {
-    const ba = a.blocking.length, bb = b.blocking.length;
-    if (ba !== bb) return ba < bb;
-    const ka = a.finishHours != null, kb = b.finishHours != null;
-    if (ka !== kb) return ka;
-    const fa = finishOf(a), fb = finishOf(b);
-    if (fb === Infinity) return fa < Infinity;
-    return fa < fb - 1e-9 * Math.max(1, fb);
-  }
-  function rand(state) {
-    let t = state.rng = state.rng + 1831565813 >>> 0;
-    t = Math.imul(t ^ t >>> 15, t | 1);
-    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  }
-  var pick = (state, arr) => arr[Math.floor(rand(state) * arr.length)];
-  function shuffle(state, arr) {
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(rand(state) * (i + 1));
-      [arr[i], arr[j]] = [arr[j], arr[i]];
-    }
-    return arr;
-  }
-  function normalize(policy) {
-    const sortKeys = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
-    const detours = (policy.detours || []).map((d) => sortKeys(d)).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const levers = (policy.levers || []).map((ph) => ({ at: ph.at, levers: sortKeys(ph.levers) })).sort((a, b) => a.at - b.at);
-    return { detours, levers };
-  }
-  var keyOf2 = (policy) => JSON.stringify(policy);
-  var slim = (r) => ({ finishHours: r.finishHours, partialFinishHours: r.partialFinishHours, blocking: r.blocking });
-  function tie(a, b) {
-    if (a.blocking.length !== b.blocking.length || a.finishHours != null !== (b.finishHours != null)) return false;
-    const fa = finishOf(a), fb = finishOf(b);
-    return fa === fb || Math.abs(fa - fb) <= 1e-9 * Math.max(1, fb);
-  }
-  var size = (pol) => pol.detours.length + pol.levers.length;
-  var improves = (c, cur) => better(c.result, cur.result) || tie(c.result, cur.result) && size(c.policy) < size(cur.policy);
-  var NO_EXPECTED = { expected: false };
-  function evaluate(state, policy) {
-    const key = keyOf2(policy);
-    const hit = state.cache.get(key);
-    if (hit) return { policy, result: hit, key, cached: true };
-    const result2 = simulate(state.m, state.p, policy, state.ctx, NO_EXPECTED);
-    state.tried++;
-    state.cache.set(key, slim(result2));
-    return { policy, result: result2, key, cached: false };
-  }
-  var full = (state, c) => {
-    if (!c.cached) return c;
-    state.tried++;
-    return { ...c, result: simulate(state.m, state.p, c.policy, state.ctx, NO_EXPECTED), cached: false };
-  };
-  function leversOk(state, phLevers, key) {
-    const eff = { ...state.ctx.levers || {}, ...phLevers };
-    const v0 = eff[key];
-    if (!Number.isInteger(v0) || v0 < LEVER_MIN || v0 > LEVER_MAX) return false;
-    let cost = 0;
-    for (const k in eff) cost += leverCost(eff[k]);
-    return cost <= state.budget;
-  }
-  function anchorsOf(result2) {
-    const s = /* @__PURE__ */ new Set([0]);
-    for (const e of result2.timeline || []) if (Number.isFinite(e.t)) s.add(e.t);
-    return [...s].sort((a, b) => a - b);
-  }
-  function shifted(anchors, at) {
-    let i = 0;
-    while (i + 1 < anchors.length && anchors[i + 1] <= at) i++;
-    const out = [];
-    for (const k of JUMPS) for (const j of [i - k, i + k]) {
-      const a = anchors[Math.max(0, Math.min(anchors.length - 1, j))];
-      if (a !== at && !out.includes(a)) out.push(a);
-    }
-    return out;
-  }
-  function neighbours(state, cur) {
-    const P = cur.policy, anchors = anchorsOf(cur.result);
-    const out = [];
-    const add = (pol) => out.push(normalize(pol));
-    const others = (arr, i) => arr.filter((_, j) => j !== i);
-    P.detours.forEach((d, i) => {
-      add({ detours: others(P.detours, i), levers: P.levers });
-      if (d.kind === "farm" || d.kind === "train") for (const at of shifted(anchors, d.at)) add({ detours: P.detours.map((x, j) => j === i ? { ...x, at } : x), levers: P.levers });
-      const lv = d.kind === "train" && state.trainLevels[d.target];
-      if (lv) {
-        let k = lv.indexOf(d.level);
-        if (k < 0) k = lv.findIndex((l) => l > d.level);
-        if (k < 0) k = lv.length - 1;
-        for (const j of JUMPS) for (const kk of [k - j, k + j]) {
-          const level = lv[Math.max(0, Math.min(lv.length - 1, kk))];
-          if (level !== d.level) add({ detours: P.detours.map((x, jj) => jj === i ? { ...x, level } : x), levers: P.levers });
-        }
-      }
-    });
-    P.detours.forEach((a, i) => P.detours.forEach((b, j) => {
-      if (j <= i || a.kind !== "train" || b.kind !== "train") return;
-      add({ detours: P.detours.map((x, k) => k === i ? { ...b, at: a.at } : k === j ? { ...a, at: b.at } : x), levers: P.levers });
-    }));
-    const training = new Set(P.detours.filter((d) => d.kind === "train").map((d) => d.target));
-    for (const s of Object.keys(state.trainLevels)) {
-      if (training.has(s)) continue;
-      const lv = state.trainLevels[s];
-      for (const level of /* @__PURE__ */ new Set([lv[0], lv[lv.length - 1]])) for (const at of [0, pick(state, anchors)]) {
-        add({ detours: [...P.detours, { id: "train:" + s, kind: "train", target: s, level, at }], levers: P.levers });
-      }
-    }
-    const targeted = new Set(P.detours.filter((d) => d.kind !== "train").map((d) => d.target));
-    const later2 = [];
-    for (const e of cur.result.timeline || []) {
-      const k = e.kind === "own" && e.detail && e.detail.key;
-      if (k && !k.startsWith(NOT_FARMABLE) && !state.chestKeys.has(k) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later2.includes(k)) later2.push(k);
-    }
-    for (const target of [...state.farmKeys, ...later2]) {
-      if (targeted.has(target)) continue;
-      for (const at of [0, pick(state, anchors)]) add({ detours: [...P.detours, { id: "farm:" + target, kind: "farm", target, at }], levers: P.levers });
-    }
-    if (state.leverKeys.length) {
-      P.levers.forEach((ph, i) => {
-        add({ detours: P.detours, levers: others(P.levers, i) });
-        for (const at of shifted(anchors, ph.at)) if (!P.levers.some((x) => x.at === at)) add({ detours: P.detours, levers: P.levers.map((x, j) => j === i ? { ...x, at } : x) });
-        for (const k of state.leverKeys) for (const dv of [1, -1]) {
-          const eff = { ...state.ctx.levers || {}, ...ph.levers };
-          const lv = { ...ph.levers, [k]: (eff[k] || 0) + dv };
-          if (leversOk(state, lv, k)) add({ detours: P.detours, levers: P.levers.map((x, j) => j === i ? { at: x.at, levers: lv } : x) });
-        }
-      });
-      for (const at of [0, pick(state, anchors)]) {
-        if (P.levers.some((x) => x.at === at)) continue;
-        let active = null;
-        for (const ph of P.levers) if (ph.at <= at) active = ph;
-        const cur0 = active ? active.levers : {};
-        const eff = { ...state.ctx.levers || {}, ...cur0 };
-        for (const k of state.leverKeys) for (const dv of [1, -1]) {
-          const lv = { ...cur0, [k]: (eff[k] || 0) + dv };
-          if (leversOk(state, lv, k)) add({ detours: P.detours, levers: [...P.levers, { at, levers: lv }] });
-        }
-      }
-    }
-    const seen = /* @__PURE__ */ new Set([cur.key]), uniq = [];
-    for (const pol of out) {
-      const k = keyOf2(pol);
-      if (!seen.has(k)) {
-        seen.add(k);
-        uniq.push(pol);
-      }
-    }
-    return shuffle(state, uniq);
-  }
-  function init(m, p, ctx = {}, opts = {}) {
-    const seed = opts.seed == null ? 1 : opts.seed;
-    const state = {
-      m,
-      p,
-      ctx,
-      opts,
-      rng: Number(seed) >>> 0 ^ 2654435769,
-      cache: /* @__PURE__ */ new Map(),
-      tried: 0,
-      done: false,
-      restartsLeft: opts.restarts == null ? 4 : opts.restarts,
-      budget: Number.isFinite(ctx.leverBudget) ? ctx.leverBudget : null
-    };
-    state.leverKeys = state.budget == null ? [] : SIM_LEVERS.slice();
-    const st = initState(p, m);
-    state.ownedAtStart = new Set(Object.keys(st.own).filter((k) => st.own[k] >= 0.5));
-    state.chestKeys = chestKeySet(m);
-    const rctx = { ad: ctx.ad, levers: { ...ctx.levers || {} }, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk };
-    const tracks = trackRates(st, p, m, rctx);
-    const keys = /* @__PURE__ */ new Set();
-    for (const id of Object.keys(tracks)) {
-      if (!tracks[id].known) continue;
-      for (const d of dropRates(st, p, m, { [id]: 1 }, tracks)) if (d.perHour > 0) for (const k of d.group ? d.keys : [d.key]) keys.add(k);
-    }
-    for (const e of m.encounters || []) {
-      if (e.isSlay === false) continue;
-      const rares = (e.rareDrops || []).filter((d) => d.oneInChance > 0).map((d) => "log:" + e.taskId + ":" + d.itemId).filter((k) => !(st.own[k] >= 0.5));
-      if (rares.length && fightTrack(st, p, m, rctx, e.taskId).known) for (const k of rares) keys.add(k);
-    }
-    state.farmKeys = [...keys].sort();
-    const goals = {};
-    if (ctx.goals) Object.assign(goals, ctx.goals);
-    else for (const s of Object.keys(st.skills)) goals[s] = m.valuation.targetXp(s);
-    for (const s in goals) if (!st.skills[s]) st.skills[s] = { xp: 0, level: 1 };
-    state.trainLevels = trainLevels(m, st, ctx, goals, p);
-    if (!donatesGold(goals, ctx)) delete state.trainLevels.alms;
-    const s0 = normalize(opts.start || {});
-    state.best = state.cur = full(state, evaluate(state, s0));
-    state.queue = neighbours(state, state.cur);
-    if (opts.maxCandidates != null && state.tried >= opts.maxCandidates) state.done = true;
-    return state;
-  }
-  function adopt(state, c) {
-    state.cur = full(state, c);
-    if (improves(state.cur, state.best)) state.best = state.cur;
-    state.queue = neighbours(state, state.cur);
-  }
-  function step(state) {
-    const batch = Math.max(1, state.opts.batch || 1);
-    for (let n = 0; n < batch && !state.done; n++) {
-      if (!state.queue.length) {
-        if (state.restartsLeft <= 0) {
-          state.done = true;
-          break;
-        }
-        state.restartsLeft--;
-        let c = state.best;
-        for (let i = 0; i < 2; i++) {
-          const nb = neighbours(state, c);
-          if (!nb.length) break;
-          c = full(state, evaluate(state, nb[0]));
-        }
-        if (c === state.best) {
-          state.done = true;
-          break;
-        }
-        adopt(state, c);
-      } else {
-        const c = evaluate(state, state.queue.shift());
-        if (improves(c, state.cur)) adopt(state, c);
-      }
-      if (state.opts.maxCandidates != null && state.tried >= state.opts.maxCandidates) state.done = true;
-    }
-    return state;
-  }
-  function searchPlan(m, p, ctx = {}, opts = {}) {
-    const t0 = performance.now();
-    const budgetMs = opts.budgetMs == null ? 1e3 : opts.budgetMs;
-    const state = init(m, p, ctx, opts);
-    while (!state.done && performance.now() - t0 < budgetMs) step(state);
-    const ms = performance.now() - t0;
-    return { policy: state.best.policy, result: state.best.result, tried: state.tried, done: state.done, ms, perSecond: ms > 0 ? state.tried / (ms / 1e3) : null };
-  }
-  searchPlan.init = init;
-  searchPlan.step = step;
-
-  // src/core/sim/prices.js
-  var DELTAS = Object.freeze({ xpShare: 0.01, xpMin: 1e4, log: 1, gold: 1e4, item: 1, credit: 10 });
-  function prices(m, p, policy, ctx, keys, opts) {
-    return priceReport(m, p, policy, ctx, keys, opts).prices;
-  }
-  function priceReport(m, p, policy = {}, ctx = {}, keys = [], opts = {}) {
-    const scale = opts.scale != null ? opts.scale : 1;
-    const base = opts.base || simulate(m, p, policy, ctx, { expected: false });
-    const measure = base.finishHours != null ? "finishHours" : base.partialFinishHours != null ? "partialFinishHours" : null;
-    const T0 = measure ? base[measure] : null;
-    const out = { prices: {}, measure, partial: measure === "partialFinishHours", baseHours: T0, deltas: {}, reasons: {}, blocking: base.blocking, excluded: base.excluded };
-    const st = initState(p, m);
-    for (const key of keys) {
-      const fail2 = (why) => {
-        out.prices[key] = null;
-        out.reasons[key] = why;
-      };
-      const pert = perturb(m, p, ctx, st, key, scale);
-      if (pert.reason) {
-        fail2(pert.reason);
-        continue;
-      }
-      out.deltas[key] = pert.delta;
-      if (!measure) {
-        fail2("the base run has no finish and no partial finish");
-        continue;
-      }
-      const T1 = simulate(m, pert.p || p, policy, pert.ctx || ctx, { expected: false })[measure];
-      if (T1 == null) {
-        fail2("the perturbed run has no " + measure);
-        continue;
-      }
-      out.prices[key] = (T0 - T1) / pert.delta;
-    }
-    return out;
-  }
-  function perturb(m, p, ctx, st, key, scale) {
-    if (key === "gold") {
-      const d = DELTAS.gold * scale;
-      return { p: { ...p, gold: (p.gold || 0) + d }, delta: d };
-    }
-    if (key === "credit") {
-      if (!Number.isFinite(ctx.leverBudget)) return { reason: "no lever budget in ctx" };
-      return { ctx: { ...ctx, leverBudget: ctx.leverBudget + DELTAS.credit }, delta: DELTAS.credit };
-    }
-    if (key === "log") {
-      if (logFull(st)) return { reason: "the collection log is full" };
-      return { p: withLogEntry(p, st, { ...p }), delta: DELTAS.log };
-    }
-    if (key.startsWith("xp:")) return perturbXp(m, p, ctx, st, key.slice(3), scale);
-    if (key.startsWith("item:")) return perturbItem(m, p, st, key.slice(5));
-    return { reason: "unknown key" };
-  }
-  function perturbXp(m, p, ctx, st, s, scale) {
-    if (!p.skills || !p.skills[s] || !st.skills[s]) return { reason: "skill " + s + " is not on the account" };
-    const xp = st.skills[s].xp;
-    const goal = ctx.goals ? ctx.goals[s] : m.valuation.targetXp(s);
-    const need = goal != null ? Math.max(0, Math.min(goal, XP_CAP) - xp) : 0;
-    const want = Math.max(DELTAS.xpShare * need, DELTAS.xpMin) * scale;
-    const delta = Math.min(want, XP_CAP - xp);
-    if (!(delta > 0)) return { reason: s + " is at the 500M cap" };
-    return { p: { ...p, skills: { ...p.skills, [s]: { ...p.skills[s], xp: xp + delta } } }, delta };
-  }
-  var logFull = (st) => st.logTotal > 0 && st.logCount >= st.logTotal;
-  function withLogEntry(p, st, q) {
-    q.collectionsCount = st.logCount + 1;
-    const luck = st.skills.luck;
-    if (luck) {
-      const xp = Math.min(XP_CAP, luck.xp + collectionLuckXp(luck.level));
-      q.skills = { ...q.skills || p.skills, luck: { ...p.skills.luck, xp } };
-    }
-    return q;
-  }
-  function perturbItem(m, p, st, id) {
-    const ownKey = resolveItem(m, p, st, id);
-    if (!ownKey) return { reason: "unknown item " + id };
-    if (st.own[ownKey] >= 0.5) return { reason: ownKey + " is already owned" };
-    const q = { ...p };
-    const i = ownKey.indexOf(":"), kind = ownKey.slice(0, i), rest = ownKey.slice(i + 1);
-    if (kind === "pet" || kind === "shiny") {
-      const v = p.pets && p.pets[rest] || {};
-      q.pets = { ...p.pets || {}, [rest]: { normal: v.normal || 0, shiny: v.shiny || 0, [kind === "pet" ? "normal" : "shiny"]: 1 } };
-    } else if (kind === "log") {
-      const j = rest.indexOf(":"), src = rest.slice(0, j), item = rest.slice(j + 1);
-      q.collections = { ...p.collections || {}, [src]: { ...p.collections && p.collections[src] || {}, [item]: true } };
-    } else {
-      q.unlocks = { ...p.unlocks || {}, [kind]: { ...p.unlocks && p.unlocks[kind] || {}, [rest]: true } };
-    }
-    if (!logFull(st)) withLogEntry(p, st, q);
-    return { p: q, delta: DELTAS.item };
-  }
-  function resolveItem(m, p, st, id) {
-    const items = m.items || {};
-    const i = id.indexOf(":");
-    if (i < 0) {
-      const b = items[id] && BUCKETS[items[id].unlockType];
-      return b ? b + ":" + id : null;
-    }
-    const kind = id.slice(0, i), rest = id.slice(i + 1);
-    if (kind === "pet" || kind === "shiny") return rest === "allSkills" || st.skills[rest] ? id : null;
-    if (kind === "log") {
-      const j = rest.indexOf(":");
-      if (j < 0) return null;
-      const src = rest.slice(0, j), item = rest.slice(j + 1);
-      if (p.collections && p.collections[src] && item in p.collections[src]) return id;
-      if (src === "alms_rewards") {
-        const lv = /^lv(\\d+)$/.exec(item);
-        return lv && +lv[1] % 5 === 0 && +lv[1] >= 5 && +lv[1] <= 120 ? id : null;
-      }
-      if (src === "plunder_gauntlets") return items[item] ? id : null;
-      if ((m.encounters || []).some((e) => e.taskId === src && (e.rareDrops || []).some((d) => d.itemId === item))) return id;
-      const raids = m.raids && m.raids.list || [];
-      if (raids.some((r) => "raid_" + r.id === src && (r.dropTable && r.dropTable.rare || []).some((d) => d.itemId === item))) return id;
-      return null;
-    }
-    return items[rest] && BUCKETS[items[rest].unlockType] === kind ? id : null;
-  }
-
   // src/core/sim/boosts.js
   var BOOST_NOTES = Object.freeze({
     scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
@@ -18911,29 +18477,29 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/optionValue.js
   var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:|t:|k\\d+:)/;
   var isQ = (id) => id.startsWith("q:");
-  function pricedColumn(call, id, prices2) {
+  function pricedColumn(call, id, prices) {
     const t = call.tracks[id], terms = {};
     let rent = 0;
     const put = (k, v) => {
       if (v) terms[k] = (terms[k] || 0) + v;
     };
-    for (const k in t.xp) if (prices2.xp[k]) put("xp:" + k, t.xp[k] * prices2.xp[k]);
-    if (prices2.luck && t.luckXp) put("luck", t.luckXp * prices2.luck);
-    if (prices2.gold && t.gold) put("gold", t.gold * prices2.gold);
+    for (const k in t.xp) if (prices.xp[k]) put("xp:" + k, t.xp[k] * prices.xp[k]);
+    if (prices.luck && t.luckXp) put("luck", t.luckXp * prices.luck);
+    if (prices.gold && t.gold) put("gold", t.gold * prices.gold);
     const lr = call.logRates && call.logRates[id];
     if (lr) {
-      for (const k in lr) if (prices2.log[k]) put("log:" + k, lr[k] * prices2.log[k]);
+      for (const k in lr) if (prices.log[k]) put("log:" + k, lr[k] * prices.log[k]);
     }
     const aux = call.aux || {};
-    for (const pl in prices2.pool) {
+    for (const pl in prices.pool) {
       const c = aux.pools && aux.pools[pl] && aux.pools[pl][id];
-      if (c) put("pool:" + pl, c * prices2.pool[pl]);
+      if (c) put("pool:" + pl, c * prices.pool[pl]);
     }
-    for (const q in prices2.row) {
+    for (const q in prices.row) {
       const r = aux.rows && aux.rows[q], c = r && r.tracks && r.tracks[id];
       if (!c) continue;
-      if (QUEUE_ROW.test(q)) rent -= c * prices2.row[q];
-      else put("row:" + q, c * prices2.row[q]);
+      if (QUEUE_ROW.test(q)) rent -= c * prices.row[q];
+      else put("row:" + q, c * prices.row[q]);
     }
     return { terms, rent };
   }
@@ -18968,17 +18534,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!fs) return { error: "the plan has no split from here (nothing left for the time split to plan)" };
     if (!fs.lp) return { error: "the split's programme was not recorded" };
     if (fs.probeError) return { error: "the option probes could not be priced: " + fs.probeError };
-    const prices2 = fs.prices, real = fs.lp;
+    const prices = fs.prices, real = fs.lp;
     const call = (fs.probes || []).find((c) => sameProgramme(real, c));
     if (!call) return { error: "no recorded programme matches the split's rows" };
     const acts = {}, mobs = {};
-    const time = call.tracks[TIME_PROBE] ? pricedColumn(call, TIME_PROBE, prices2).terms : {};
+    const time = call.tracks[TIME_PROBE] ? pricedColumn(call, TIME_PROBE, prices).terms : {};
     const fig = {};
     for (const id in call.tracks) {
       const t = call.tracks[id], pr = t && t.known && t.src && t.src.probe;
       if (!pr) continue;
       const g = id.replace(/:([nl])\\d+(:scrap)?$/, ":$1$2");
-      (fig[g] || (fig[g] = {}))[pr.mult] = { id, src: t.src, col: pricedColumn(call, id, prices2) };
+      (fig[g] || (fig[g] = {}))[pr.mult] = { id, src: t.src, col: pricedColumn(call, id, prices) };
     }
     for (const g in fig) {
       const a = fig[g][1], b = fig[g][2];
@@ -19023,11 +18589,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (q) for (const id in real.tracks) {
       const type = q.typeOf[id], rho = q.rowsPerHour[id];
       if (!type || !(rho > 0) || !real.tracks[id].known || real.tracks[id].src && real.tracks[id].src.stampOf) continue;
-      const r = pricedColumn(real, id, prices2).rent / rho;
+      const r = pricedColumn(real, id, prices).rent / rho;
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -19289,8 +18855,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const credits = lane === "slay" ? QUEUE.SLAY_REROLL_COST : QUEUE.REROLL_COST;
     const creditHours = snap.prices.pool && snap.prices.pool["q:credits"] || 0;
     const cost = credits * creditHours;
-    const full2 = expectedBest2(A.atoms, A.rest, "net", kept, usable);
-    const gain = full2.expected - best;
+    const full = expectedBest2(A.atoms, A.rest, "net", kept, usable);
+    const gain = full.expected - best;
     const soft = (snap.oneSided || []).length > 0;
     let firm = null;
     if (soft && keptFirm > -Infinity && bestFirm > -Infinity) {
@@ -19300,11 +18866,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       firm = { expected: e.expected, gain: e.expected - bestFirm, pays: e.expected - bestFirm > cost && !softCredit };
     }
     const paysFull = gain > cost;
-    return { expected: full2.expected, gain, credits, creditHours, pays: paysFull && (!firm || firm.pays), paysFull, firm, rest: full2.rest };
+    return { expected: full.expected, gain, credits, creditHours, pays: paysFull && (!firm || firm.pays), paysFull, firm, rest: full.rest };
   }
 
   // src/app/simApp.js
-  var TRIGGERS = /* @__PURE__ */ new Set(["level_up", "collection_unlocked", "unlocks_update", "cape_unlock", "game_init"]);
   function lockSpec(locks) {
     if (!locks) return null;
     const out = { skills: {}, inner: {}, acts: {} };
@@ -19377,10 +18942,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const k in stock) out[k] = bucket2(stock[k]);
     return out;
   }
-  function bankMoved(a, b, pools) {
-    for (const k of pools || []) if ((a[k] ?? null) !== (b[k] ?? null)) return true;
-    return false;
-  }
   var clone = (o) => typeof structuredClone === "function" ? structuredClone(o) : JSON.parse(JSON.stringify(o));
   function accountSnapshot(player) {
     const p = clone(player);
@@ -19392,134 +18953,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return p;
   }
   var now = () => typeof performance !== "undefined" ? performance.now() : Date.now();
-  function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5e3, pollMs = 6e4, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3e3, nowInline = false, locks = () => null }) {
-    let armed = search && !manual;
-    let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null, lastBank = {};
-    let debounce = null, starting = 0, waiting = "Waiting for the game data\\u2026";
-    const listeners = [];
-    let priceMemo = { key: null, val: null };
-    function publish() {
-      const st = cur.st, r = st.best.result;
-      startPolicy = st.best.policy;
-      const at = cur.t0;
-      plan = {
-        at: new Date(at),
-        finishHours: r.finishHours,
-        partialFinishHours: r.partialFinishHours,
-        finishAt: r.finishHours != null && Number.isFinite(r.finishHours) ? new Date(at + r.finishHours * 36e5) : null,
-        partialAt: r.partialFinishHours != null && Number.isFinite(r.partialFinishHours) ? new Date(at + r.partialFinishHours * 36e5) : null,
-        next: (r.timeline || []).filter((e) => !(e.detail && e.detail.skipped)).slice(0, 10),
-        unknown: (r.unknown || []).slice(),
-        blocking: (r.blocking || []).slice(),
-        excluded: (r.excluded || []).slice(),
-        policy: st.best.policy,
-        tried: st.tried,
-        done: st.done,
-        search: cur.search
-      };
-      cur.published = st.best;
-      for (const fn of listeners) {
-        try {
-          fn(plan);
-        } catch (e) {
-        }
-      }
-    }
-    function slice(my) {
-      if (my !== gen || !cur || cur.gen !== my) return;
-      const st = cur.st, t = now();
-      try {
-        do
-          searchPlan.step(st);
-        while (!st.done && now() - t < sliceMs);
-      } catch (e) {
-        st.done = true;
-        cur.error = e;
-        console.warn("Whole-game plan search stopped:", e);
-      }
-      if (st.best !== cur.published || st.done) publish();
-      if (!st.done) setTimeout(() => slice(my), Math.max(0, now() - t));
-      else if (manual) armed = false;
-    }
-    async function start() {
-      if (debounce) {
-        clearTimeout(debounce);
-        debounce = null;
-      }
-      const my = ++gen;
-      starting++;
-      try {
-        const m = await getModel();
-        if (my !== gen) return;
-        const p = conn.state.player;
-        if (!conn.state.initialized || !p || !p.skills) {
-          waiting = "Waiting for the game data\\u2026";
-          return;
-        }
-        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
-        if (!ctx.ad) {
-          waiting = "Waiting for skill data from the game (arrives a few seconds after login)\\u2026";
-          return;
-        }
-        lastSig = ctxSig(ctx);
-        lastBank = bankSig(ctx, p);
-        waiting = null;
-        const t0 = Date.now();
-        const opts = { ...searchOpts, ...startPolicy ? { start: startPolicy } : {} };
-        if (engine) return await startRemote(my, m, p, ctx, opts, t0);
-        const st = searchPlan.init(m, accountSnapshot(p), ctx, { ...searchOpts, ...startPolicy ? { start: startPolicy } : {} });
-        cur = { gen: my, st, m, p: null, ctx, t0, search: ++searches, published: null };
-        cur.p = st.p;
-        publish();
-        if (!st.done) setTimeout(() => slice(my), 0);
-      } catch (e) {
-        waiting = "Whole-game plan failed: " + (e && e.message ? e.message : e);
-      } finally {
-        starting--;
-      }
-    }
-    function startRemote(my, m, p, ctx, opts, t0) {
-      const st = { best: null, tried: 0, done: false };
-      const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
-      cur = { gen: my, st, m, p: null, ctx, t0, search: ++searches, published: null, remote: true };
-      return new Promise((res) => {
-        engine.start({ p: accountSnapshot(p), ctx, opts, modelState }, (u) => {
-          if (my !== gen) return res();
-          if (u.fatal) {
-            waiting = "Whole-game plan failed: " + u.fatal;
-            st.done = true;
-            return res();
-          }
-          if (u.best) st.best = u.best;
-          st.tried = u.tried;
-          st.done = !!u.done;
-          if (u.error) {
-            cur.error = new Error(u.error);
-            console.warn("Whole-game plan search stopped:", u.error);
-          }
-          if (st.best && (u.best || st.done)) publish();
-          if (st.done && manual) armed = false;
-          res();
-        });
-      });
-    }
-    function request() {
-      if (!armed) return;
-      if (debounce) clearTimeout(debounce);
-      debounce = setTimeout(() => {
-        debounce = null;
-        start();
-      }, debounceMs);
-    }
-    function poll() {
-      if (!armed) return;
-      getModel().then((m) => {
-        if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
-        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
-        const used = cur && cur.st.best && cur.st.best.result ? cur.st.best.result.poolsUsed : null;
-        if (!plan || ctxSig(ctx) !== lastSig || bankMoved(lastBank, bankSig(ctx, conn.state.player), used)) request();
-      }).catch((e) => console.warn("Whole-game plan poll failed:", e));
-    }
+  function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs = 6e4, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3e3, nowInline = false, locks = () => null }) {
     const pollNow = () => {
       if (nowOn() && !nowTimer && !nowBusy) computeNow();
     };
@@ -19723,50 +19157,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return stock;
     }
     const off = conn.onMessage((type) => {
-      if (TRIGGERS.has(type)) request();
       if (AUTO_TRIGGERS.includes(type) || type === "game_init") requestNow();
     });
-    const pollTimer = pollMs > 0 ? setInterval(() => {
-      poll();
-      pollNow();
-    }, pollMs) : null;
-    const busy = () => !!debounce || starting > 0 || !!(cur && !cur.st.done);
+    const pollTimer = pollMs > 0 ? setInterval(pollNow, pollMs) : null;
     return {
-      /** The last published plan, or null before the first solve (see publish for the fields). */
-      getPlan: () => plan,
-      /**
-       * prices (core/sim/prices.js) under the current best policy, from the snapshot the search runs on, or null before
-       * the first solve. Memoised per plan and keys.
-       */
-      getPrices(keys) {
-        if (!cur || !plan) return null;
-        const key = JSON.stringify([cur.search, plan.policy, keys]);
-        if (cur.remote) {
-          if (priceMemo.key !== key && priceMemo.asked !== key) {
-            priceMemo.asked = key;
-            engine.prices(plan.policy, keys).then((val) => {
-              if (priceMemo.asked !== key) return;
-              priceMemo = { key, val };
-              for (const fn of listeners) {
-                try {
-                  fn(plan);
-                } catch (e) {
-                }
-              }
-            }).catch((e) => console.warn("Whole-game prices failed:", e));
-          }
-          return priceMemo.key === key ? priceMemo.val : null;
-        }
-        if (priceMemo.key !== key) priceMemo = { key, val: prices(cur.m, cur.p, plan.policy, cur.ctx, keys, cur.st.best && cur.st.best.result ? { base: cur.st.best.result } : void 0) };
-        return priceMemo.val;
-      },
-      onChange(fn) {
-        listeners.push(fn);
-        return () => {
-          const i = listeners.indexOf(fn);
-          if (i >= 0) listeners.splice(i, 1);
-        };
-      },
       /**
        * The plan's prices at the last state they were worked out for (header "Live prices"), or null before the first:
        * { at, prices, finishHours, t, source: 'plan', ms, snap }.
@@ -19833,191 +19227,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           reroll: (args) => rerollGain(m, p, ctx, snap, args)
         };
       },
-      /** Restart the search now (no debounce); resolves once its first plan is published (or it can't start yet). */
-      solveNow: () => {
-        if (!search) return Promise.resolve(null);
-        armed = true;
-        return start();
-      },
-      /** Stop the running search (manual mode: until the next solveNow); the last plan stays. */
-      cancel() {
-        gen++;
-        if (engine) engine.cancel();
-        if (manual) armed = false;
-        if (debounce) {
-          clearTimeout(debounce);
-          debounce = null;
-        }
-        if (cur && !cur.st.done) {
-          cur.st.done = true;
-          cur.stopped = true;
-        }
-        for (const fn of listeners) {
-          try {
-            fn(plan);
-          } catch (e) {
-          }
-        }
-      },
-      manual,
-      /** true when this app never runs the whole-game search (search: false). */
-      noSearch: !search,
-      /** Restart when the measured context changed since the last start (or nothing is planned yet). */
-      poll,
-      /** Resolves when no search is running or pending. */
-      idle: () => new Promise((res) => {
-        const chk = () => busy() ? setTimeout(chk, 5) : res();
-        chk();
-      }),
-      status: () => !search || manual && !cur && !armed ? "idle" : waiting ? waiting : cur && !cur.st.done ? "searching" : cur && cur.stopped ? "stopped" : cur && cur.error ? "Search stopped: " + (cur.error.message || cur.error) : "done",
       stop() {
-        gen++;
-        if (debounce) {
-          clearTimeout(debounce);
-          debounce = null;
-        }
         if (pollTimer) clearInterval(pollTimer);
         if (nowTimer) {
           clearTimeout(nowTimer);
           nowTimer = null;
         }
         if (typeof off === "function") off();
-        if (cur) cur.st.done = true;
         if (engine) engine.stop();
       }
     };
   }
-  function groupBlocking(list) {
-    const out = [], groups = /* @__PURE__ */ new Map();
-    for (const b of list || []) {
-      const s = String(b);
-      const mm = /^log (.+?): (.*)$/.exec(s);
-      if (!mm) {
-        out.push({ text: s, items: [s] });
-        continue;
-      }
-      const reason = mm[2].replace(/\\s*\\(.*\\)\\s*$/, "");
-      let g = groups.get(reason);
-      if (!g) {
-        g = { reason, text: s, items: [] };
-        groups.set(reason, g);
-        out.push(g);
-      }
-      g.items.push(s);
-    }
-    for (const g of groups.values()) {
-      if (g.items.length > 1) g.text = g.items.length + " log entries: " + g.reason.replace(/\\bdrops it$/, "drops them");
-      delete g.reason;
-    }
-    return out;
-  }
-  var cap1 = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
-  var num = (v) => Math.round(v).toLocaleString("en-US");
-  function trackName(id, m) {
-    const parts = String(id).split(":");
-    if (parts[0] === "skill") return cap1(parts[1]) + (parts[2] ? " at tier " + parts[2].replace(/^t/, "") : "") + (parts[3] === "scrap" ? " on Scrap" : "");
-    if (parts[0] === "chain") return cap1(parts[1]) + (PROCESS_PAIRS[parts[1]] ? " with " + cap1(PROCESS_PAIRS[parts[1]]) + " feeding it" : "");
-    if (parts[0] === "combat") return cap1(parts[1]) + (parts[2] ? ", " + parts[2] + " XP" : "");
-    if (parts[0] === "fight") {
-      const e = m && (m.encounters || []).find((x) => x.taskId === parts[1]);
-      return "Fight " + (e && e.name ? e.name : parts[1]);
-    }
-    if (parts[0] === "delve") {
-      const r = m && m.raids && (m.raids.list || []).find((x) => x.id === parts[1]);
-      return (r && r.name ? r.name : parts[1]) + " raids";
-    }
-    if (parts[0] === "trip") return "Treasure Scroll trips, tier " + String(parts[1] || "").replace(/^t/, "") + (parts[2] === "potion" ? " on a movement potion" : "");
-    if (id === "fortify") return "Fortress runs";
-    if (parts[0] === "fortify") return "Fortress runs with " + cap1(String(parts[2] || "").replace(/_/g, " ")) + (parts[1] === "brew" ? "s brewed as you go" : "s");
-    return cap1(String(id).replace(/_/g, " "));
-  }
-  function poolName(pool) {
-    const [kind, s, t] = String(pool).split(":");
-    const tier = t ? " tier " + t.replace(/^t/, "") : "";
-    if (kind === "potion" || kind === "item") return cap1(s.replace(/_/g, " ")) + "s";
-    return kind === "raw" ? cap1(s) + tier + " raws" : kind === "made" ? cap1(s) + tier + " products" : String(pool);
-  }
-  function keyName(key, m) {
-    const k = String(key);
-    const i = k.indexOf(":"), kind = k.slice(0, i), rest = k.slice(i + 1);
-    if (kind === "pet") return rest === "allSkills" ? "the all-skills pet" : "the " + cap1(rest) + " pet";
-    if (kind === "shiny") return rest === "allSkills" ? "the shiny all-skills pet" : "the shiny " + cap1(rest) + " pet";
-    const id = k.slice(k.lastIndexOf(":") + 1);
-    const it = m && m.items && m.items[id];
-    return it && it.name ? it.name : k;
-  }
-  function capeName(key) {
-    const [s, c] = String(key).split(":");
-    if (!c) return s === "maxCape" ? "Max cape" : s === "trimmedMaxCape" ? "Trimmed max cape" : s;
-    return cap1(s) + (c === "skillCape" ? " skill cape" : c === "trimmedCape" ? " trimmed cape" : " " + c);
-  }
-  var questName = (id, m) => {
-    const q = m && m.quests && m.quests.find((x) => x.id === id);
-    return q && q.name || id;
-  };
-  function describeStep(e, m) {
-    const d = e.detail || {};
-    switch (e.kind) {
-      case "level":
-        return cap1(d.skill) + " reaches level " + d.level;
-      case "goal":
-        return cap1(d.skill) + " goal reached";
-      case "cap":
-        return cap1(d.skill) + " hits the 500M XP cap";
-      case "own":
-        return "New log entry: " + keyName(d.key, m);
-      case "cape":
-        return "New cape: " + capeName(d.key);
-      case "levers":
-        return "Levers: " + Object.entries(d.levers || {}).map(([k, v]) => k + " " + v).join(", ");
-      case "daily":
-        return "Daily reset" + (d.luckyStamp ? ": lucky stamp, +" + num(d.luckyStamp.luckXp) + " Luck XP" : "");
-      case "thanks":
-        return "Claim the Thank You reward" + (d.claims > 1 ? " \\xD7" + d.claims : "") + " (+" + num(d.almsXp || 0) + " Alms XP, +" + num(d.gold || 0) + " gold)";
-      case "donate":
-        return "Donate " + num(d.gold || 0) + " gold to Alms (+" + num(d.xp || 0) + " Alms XP)";
-      case "finish":
-        return d.partial ? "Everything priced is done" : "Finished";
-      case "stock":
-        return "Out of " + poolName(d.pool);
-      case "questStart":
-        return "Start quest " + questName(d.id, m) + " (" + num(d.hours * 60) + " min)";
-      case "questDone":
-        return "Quest done: " + questName(d.id, m);
-      case "quest":
-        return "New log entry: quest " + questName(String(d.key || "").replace(/^quest:/, ""), m);
-      case "detour": {
-        const on = d.track ? " (" + trackName(d.track, m) + ")" : "";
-        if (d.kind === "train") {
-          if (d.skipped) return "Skip: train " + cap1(d.target) + " to level " + d.level;
-          if (d.end) return "Stop training " + cap1(d.target);
-          return "Train " + cap1(d.target) + " to level " + d.level + on;
-        }
-        if (d.kind === "farm") {
-          const what = keyName(d.target, m);
-          if (d.skipped) return "Skip: farm " + what;
-          if (d.end) return "Stop farming " + what;
-          if (d.wait) return "Wait for Thank You claims to give " + what + on;
-          return "Farm " + what + on;
-        }
-        if (d.kind === "quest") return (d.skipped ? "Skip: quest " : "Quest ") + questName(d.target, m);
-        return "Detour " + (d.id || "");
-      }
-      default:
-        return cap1(e.kind);
-    }
-  }
 
   // src/app/simEngine.js
   function createSimEngine(worker, origin) {
-    let id = 0, onUpd = null, pid = 0, nid = 0, bid = 0, tid = 0;
-    const waits = /* @__PURE__ */ new Map(), nows = /* @__PURE__ */ new Map(), boosts = /* @__PURE__ */ new Map(), talents = /* @__PURE__ */ new Map();
+    let nid = 0, bid = 0, tid = 0;
+    const nows = /* @__PURE__ */ new Map(), boosts = /* @__PURE__ */ new Map(), talents = /* @__PURE__ */ new Map();
     worker.onmessage = (e) => {
       const d = e.data || {};
-      if (d.t === "update") {
-        if (d.id === id && onUpd) onUpd(d);
-        return;
-      }
       if (d.t === "now") {
         const w = nows.get(d.nid);
         if (!w) return;
@@ -20040,48 +19267,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         talents.delete(d.tid);
         if (d.error) w.reject(new Error(d.error));
         else w.resolve(d.val);
-        return;
-      }
-      if (d.t === "prices") {
-        const w = waits.get(d.pid);
-        if (!w) return;
-        waits.delete(d.pid);
-        if (d.error) w.reject(new Error(d.error));
-        else w.resolve(d.val);
       }
     };
     worker.onerror = (e) => {
-      const msg = e && e.message || "the search worker failed";
-      if (onUpd) onUpd({ id, fatal: msg, tried: 0, done: true });
-      for (const w of [...waits.values(), ...nows.values(), ...boosts.values(), ...talents.values()]) w.reject(new Error(msg));
-      waits.clear();
+      const msg = e && e.message || "the solve worker failed";
+      for (const w of [...nows.values(), ...boosts.values(), ...talents.values()]) w.reject(new Error(msg));
       nows.clear();
       boosts.clear();
       talents.clear();
     };
     worker.postMessage({ t: "init", origin });
     return {
-      start(job, onUpdate) {
-        id++;
-        onUpd = onUpdate;
-        try {
-          worker.postMessage({ t: "start", id, ...job });
-        } catch (e) {
-          onUpdate({ id, fatal: "could not send the account to the search worker (" + (e.message || e) + ")", tried: 0, done: true });
-        }
-      },
-      cancel() {
-        id++;
-        onUpd = null;
-        worker.postMessage({ t: "cancel" });
-      },
-      prices(policy, keys) {
-        const my = ++pid;
-        return new Promise((resolve, reject) => {
-          waits.set(my, { resolve, reject });
-          worker.postMessage({ t: "prices", pid: my, policy, keys });
-        });
-      },
       now(job) {
         const my = ++nid;
         return new Promise((resolve, reject) => {
@@ -20090,7 +19286,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             worker.postMessage({ t: "now", nid: my, ...job });
           } catch (e) {
             nows.delete(my);
-            reject(new Error("could not send the account to the search worker (" + (e.message || e) + ")"));
+            reject(new Error("could not send the account to the solve worker (" + (e.message || e) + ")"));
           }
         });
       },
@@ -20107,7 +19303,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             worker.postMessage({ t: "boosts", bid: my, ...job });
           } catch (e) {
             boosts.delete(my);
-            reject(new Error("could not send the account to the search worker (" + (e.message || e) + ")"));
+            reject(new Error("could not send the account to the solve worker (" + (e.message || e) + ")"));
           }
         });
       },
@@ -20124,13 +19320,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             worker.postMessage({ t: "talents", tid: my, ...job });
           } catch (e) {
             talents.delete(my);
-            reject(new Error("could not send the account to the search worker (" + (e.message || e) + ")"));
+            reject(new Error("could not send the account to the solve worker (" + (e.message || e) + ")"));
           }
         });
       },
       stop() {
-        id++;
-        onUpd = null;
         worker.terminate();
       }
     };
@@ -20228,33 +19422,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     h += \`<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game's published drop rate per loot roll">Odds</th><th class="r" title="Hours of the solve its effect saves if it is on from now">Worth</th><th class="r" title="What each day of play without it loses">Lost per day</th><th class="r" title="Expected hours of play until it drops anyway, at the solve's own mix of tasks">Drops in</th><th class="r" title="What a drop right now saves: the loss until it would have dropped anyway. This is what a task's worth counts.">A drop now saves</th></tr>\` + b.list.map((x) => \`<tr><td>\${esc(x.name || name(x.itemId))}</td><td>\${esc(name(x.taskId))}</td><td class="r">1 in \${fmt(x.oneIn)}</td><td class="r">\${big(x.worth)} h</td><td class="r">\${span((x.lossPerHour || 0) * 24)}</td><td class="r">\${x.hoursUntil != null ? span(x.hoursUntil) : "never"}</td><td class="r chg">\${span(x.dropWorth || 0)}</td></tr>\`).join("") + "</table>";
     h += '<div class="help">Each boost is solved exactly: the hours of ' + (st > 1 ? "today's stage and the " + (st === 2 ? "one" : st - 1) + " after it" : "today's solve") + " with its effect on, against the hours without it, at your points as they are." + (st > 1 ? " What it saves after those stages is not counted, so the worth is a floor." : "") + " A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task's worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet." + (b.busy ? " Updating\\u2026" : "") + "</div>";
     return h;
-  }
-  function simPlanHtml(plan, st, m, manual = false) {
-    let h = '<div class="sec">Whole-game plan</div>';
-    if (manual) {
-      const running = st === "searching";
-      h += '<div class="btns">' + (running ? '<button class="sim-stop">Stop the search</button>' : '<button class="sim-go">' + (plan ? "Search again" : "Work out the whole-game plan") + "</button>") + "</div>";
-      if (running || !plan) h += '<div class="help">' + (running ? "Searching\\u2026 task prices can lag until this finishes or you stop it." : "Plays the whole game out, which can take tens of minutes. Picks don't need it, so it only runs when you ask.") + "</div>";
-      if (!plan) return st && !["searching", "done", "idle", "stopped"].includes(st) ? h + '<div class="help">' + esc(st) + "</div>" : h;
-    }
-    if (!plan) return h + '<div class="help">' + esc(st === "searching" || st === "done" ? "Working out the whole-game plan\\u2026" : st) + "</div>";
-    const day = (d) => d.toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" });
-    const ago = plan.at ? Math.max(0, (Date.now() - plan.at.getTime()) / 36e5) : 0;
-    const when = (t) => t < 48 ? t.toFixed(1) + " h" : (t / 24).toFixed(1) + " d";
-    if (st && !["searching", "done", "idle", "stopped"].includes(st)) h += '<div class="help">' + esc(st) + "</div>";
-    h += '<div class="help">';
-    if (plan.finishAt) h += "Finish: <b>" + esc(day(plan.finishAt)) + "</b> (" + esc(when(plan.finishHours)) + " of 24/7 play)";
-    else {
-      h += "<b>Not solvable yet</b>";
-      if (plan.partialAt) h += " \\xB7 everything priced done by <b>" + esc(day(plan.partialAt)) + "</b> (" + esc(when(plan.partialFinishHours)) + ")";
-    }
-    h += ' <span class="help">(' + (st === "searching" ? "still searching, " : st === "stopped" ? "search stopped, " : "") + fmt(plan.tried) + " plans tried)</span>";
-    const groups = groupBlocking(plan.blocking);
-    if (groups.length) h += "<br>What stands in the way:<br>" + groups.map((g) => '<span title="' + esc(g.items.join("\\n")) + '">\\u2022 ' + esc(g.text) + "</span>").join("<br>");
-    const info = plan.unknown.filter((u) => !plan.blocking.includes(u));
-    if (info.length) h += '<br><span title="' + esc(info.join("\\n")) + '">Left out of the model (hover for the list): ' + info.length + " item" + (info.length === 1 ? "" : "s") + "</span>";
-    if (plan.next.length) h += "<br>Next steps:<br>" + plan.next.map((e) => esc((e.t - ago <= 0 ? "now" : "in " + when(e.t - ago)) + ": " + describeStep(e, m))).join("<br>");
-    return h + "</div>";
   }
   function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
@@ -20373,13 +19540,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function lazyReset() {
       for (const k of Object.keys(lazyCache)) lazyCache[k].at = 0;
     }
-    function wholeGameHtml(m) {
-      return sim && !sim.noSearch ? simPlanHtml(sim.getPlan(), sim.status(), m, !!sim.manual) : "";
-    }
     function planTabHtml(m) {
       if (!m || !levers) return '<div class="help">Loading\\u2026</div>';
       const sg = lazy("levers", () => levers.suggest(m));
-      let h = wholeGameHtml(m);
+      let h = "";
       const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
       const bo = sim && sim.getBoosts ? sim.getBoosts() : null;
       h += stageHtml(np && np.snap && np.snap.stage, bo && bo.later);
@@ -20747,14 +19911,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (g.kind === "item" && !g.itemId) return status("Pick a Fortress log entry first.", true);
         return fortress.start(g).finally(() => render(true));
       }
-      if (has2("sim-go") && sim) {
-        sim.solveNow().finally(() => render(true));
-        return render(true);
-      }
-      if (has2("sim-stop") && sim) {
-        sim.cancel();
-        return render(true);
-      }
       if (has2("fo-stop") && fortress) {
         fortress.stop(false);
         return render(true);
@@ -21047,7 +20203,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.22" : "dev";
+  var VERSION = true ? "0.51.23" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -21205,8 +20361,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function chargeWorth(tier) {
       if (worth[tier] != null) return worth[tier];
       const ids = nodesList.filter((n2) => n2.type !== "bank").map((n2) => n2.id);
-      const step2 = Math.max(1, Math.floor(ids.length / 150));
-      const sample = ids.filter((_, i) => i % step2 === 0);
+      const step = Math.max(1, Math.floor(ids.length / 150));
+      const sample = ids.filter((_, i) => i % step === 0);
       let sum = 0, n = 0;
       for (const x of sample) for (const y of sample) {
         if (x === y) continue;
@@ -21321,10 +20477,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/routeOptimizer.js
   var EXACT_LIMIT = 13;
   var CHANGE_EPS = 1e-3;
-  function routeCost(cost, startNode, slots, order, pick2) {
+  function routeCost(cost, startNode, slots, order, pick) {
     let c = 0, prev = startNode;
     for (const s of order) {
-      const a = slots[s].allowed.find((x) => x.optIndex === pick2[s]);
+      const a = slots[s].allowed.find((x) => x.optIndex === pick[s]);
       const nd = a ? a.node : null;
       c += cost(prev, nd) + (a && a.extra || 0);
       prev = nd;
@@ -21388,9 +20544,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     });
     if (n > EXACT_LIMIT) return localSearch(cost, startNode, slots, currentPick, pinAt, predMask);
     const K2 = Math.max(...slots.map((s) => s.allowed.length));
-    const size2 = (1 << n) * n * K2;
-    const dp = new Float64Array(size2).fill(Infinity);
-    const par = new Int32Array(size2).fill(-1);
+    const size = (1 << n) * n * K2;
+    const dp = new Float64Array(size).fill(Infinity);
+    const par = new Int32Array(size).fill(-1);
     const idx = (mask, s, k) => (mask * n + s) * K2 + k;
     const popc = (m) => {
       let c = 0;
@@ -21434,23 +20590,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
     }
-    const full2 = (1 << n) - 1;
+    const full = (1 << n) - 1;
     let best = Infinity, bj = -1;
     for (let s = 0; s < n; s++) for (let k = 0; k < slots[s].allowed.length; k++) {
-      const v = dp[idx(full2, s, k)];
+      const v = dp[idx(full, s, k)];
       if (v < best) {
         best = v;
-        bj = idx(full2, s, k);
+        bj = idx(full, s, k);
       }
     }
     if (bj < 0) return null;
-    const order = [], pick2 = {};
+    const order = [], pick = {};
     for (let j = bj; j >= 0; j = par[j]) {
       const k = j % K2, s = Math.floor(j / K2) % n;
       order.unshift(s);
-      pick2[s] = slots[s].allowed[k].optIndex;
+      pick[s] = slots[s].allowed[k].optIndex;
     }
-    return { cost: routeCost(cost, startNode, slots, order, pick2), order, pick: pick2 };
+    return { cost: routeCost(cost, startNode, slots, order, pick), order, pick };
   }
   function valid(order, pinAt, predMask) {
     let mask = 0;
@@ -21466,11 +20622,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const n = slots.length, out = [];
     let mask = 0;
     for (let p = 0; p < n; p++) {
-      let pick2 = pinAt[p];
-      if (pick2 === -1) pick2 = [...Array(n).keys()].find((s) => !(mask & 1 << s) && slots[s].pinnedAt == null && (predMask[s] & mask) === predMask[s]);
-      if (pick2 === void 0 || pick2 === -1) return null;
-      out.push(pick2);
-      mask |= 1 << pick2;
+      let pick = pinAt[p];
+      if (pick === -1) pick = [...Array(n).keys()].find((s) => !(mask & 1 << s) && slots[s].pinnedAt == null && (predMask[s] & mask) === predMask[s]);
+      if (pick === void 0 || pick === -1) return null;
+      out.push(pick);
+      mask |= 1 << pick;
     }
     return out;
   }
@@ -21488,11 +20644,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         if (!valid(order, pinAt, predMask)) order = seed.slice();
       }
-      const pick2 = {};
+      const pick = {};
       slots.forEach((s, i) => {
-        pick2[i] = (s.allowed.find((a) => a.optIndex === (currentPick || {})[i]) || s.allowed[0]).optIndex;
+        pick[i] = (s.allowed.find((a) => a.optIndex === (currentPick || {})[i]) || s.allowed[0]).optIndex;
       });
-      let c = routeCost(cost, startNode, slots, order, pick2), improved = true;
+      let c = routeCost(cost, startNode, slots, order, pick), improved = true;
       while (improved) {
         improved = false;
         for (const s of [...order]) {
@@ -21502,19 +20658,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             const cand = [...base.slice(0, p), s, ...base.slice(p)];
             if (!valid(cand, pinAt, predMask)) continue;
             for (const a of slots[s].allowed) {
-              const pk = { ...pick2, [s]: a.optIndex };
+              const pk = { ...pick, [s]: a.optIndex };
               const v = routeCost(cost, startNode, slots, cand, pk);
               if (v < c - 1e-6) {
                 c = v;
                 order = cand;
-                pick2[s] = a.optIndex;
+                pick[s] = a.optIndex;
                 improved = true;
               }
             }
           }
         }
       }
-      if (!best || c < best.cost) best = { cost: c, order: [...order], pick: { ...pick2 } };
+      if (!best || c < best.cost) best = { cost: c, order: [...order], pick: { ...pick } };
     }
     return best;
   }
@@ -23094,10 +22250,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             xp = Math.max(xp, next);
           }
           if (isFinite(hrs) && xp < end) {
-            const Lm = Math.max(lvl(p, s), max), N = 8, step2 = (end - xp) / N;
+            const Lm = Math.max(lvl(p, s), max), N = 8, step = (end - xp) / N;
             for (let i = 0; i < N && isFinite(hrs); i++) {
-              const r = at(Lm, xp + i * step2, xp + (i + 1) * step2) || at(99, xp + i * step2, xp + (i + 1) * step2);
-              hrs = r ? hrs + step2 / r : Infinity;
+              const r = at(Lm, xp + i * step, xp + (i + 1) * step) || at(99, xp + i * step, xp + (i + 1) * step);
+              hrs = r ? hrs + step / r : Infinity;
             }
           }
           per[s] = hrs * oh;
@@ -23212,14 +22368,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const slot of ["head", "cape", "neck", "body", "offhand", "hands", "belt", "ring1", "legs", "ring2", "special"]) {
           if (slot === "offhand" && w.twoHanded) continue;
           const c = ids.filter((id) => items[id].slot === slot || /^ring/.test(slot) && items[id].slot === "ring").sort((x, y) => score(y) - score(x));
-          let pick2 = c[0] || null;
-          if (!pick2) {
+          let pick = c[0] || null;
+          if (!pick) {
             for (const lo of cur) if (lo[slot]) {
-              pick2 = lo[slot];
+              pick = lo[slot];
               break;
             }
           }
-          if (pick2) set[slot] = pick2;
+          if (pick) set[slot] = pick;
         }
         const at = AMMO[w.attackStyle];
         if (at) {
@@ -23438,7 +22594,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!combat.encById[mobTypeId] && mobTypes[mobTypeId]) combat.encById[mobTypeId] = { taskId: mobTypeId, name: mobTypeId, mobs: [{ mobType: mobTypeId }] };
       return combat.bestFight(p, mobTypeId) || null;
     }
-    function run2(p, raid) {
+    function run(p, raid) {
       const slay = p.skills && p.skills.slay && p.skills.slay.level || 1;
       const delve = p.skills && p.skills.delve && p.skills.delve.level || 1;
       const out = { id: raid.id, name: raid.name, available: slay >= (raid.slayLevelRequired || 1) && delve >= (raid.delveLevelRequired || 1), needDelve: raid.delveLevelRequired || 0, needSlay: raid.slayLevelRequired || 0, safe: true, seconds: 0, delveXp: 0, damage: 0, blockers: [] };
@@ -23505,7 +22661,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     function runs(p) {
-      return list.map((r) => run2(p, r)).filter(Boolean);
+      return list.map((r) => run(p, r)).filter(Boolean);
     }
     function runsToCollect(ps) {
       if (!ps.length) return 0;
@@ -23518,7 +22674,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return e;
     }
-    return { runs, run: run2, runsToCollect, list };
+    return { runs, run, runsToCollect, list };
   }
   var CHAOS_DUNGEON = Object.freeze({
     BASE_PER_KILL: 4762e-8,
@@ -23639,7 +22795,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       seg(x.p0 + x.pT, x.trip, SPOT_STEPS);
       return n;
     }
-    function run2(p, roles, cal, policy, mk = (r, clone) => member(p, r, cal, clone)) {
+    function run(p, roles, cal, policy, mk = (r, clone) => member(p, r, cal, clone)) {
       const pot = cal && cal.potion, drainAt = pot ? potionDrainStart(pot.drainFromWave) : Infinity;
       let charges = 0;
       const drains = (k) => !!pot && (k === 0 || !!pot.clones);
@@ -23750,9 +22906,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let top = null;
       for (const you of R2) {
         for (let a = 0; a < R2.length; a++) for (let b = a; b < R2.length; b++) for (let c = b; c < R2.length; c++) for (let d = c; d < R2.length; d++) {
-          const x = run2(p, { you, clones: [R2[a], R2[b], R2[c], R2[d]] }, cal, null, mk);
-          const better2 = !top || (by === "deposits" ? x.deposits > top.deposits + 1e-9 || Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves : x.xpPerHour > top.xpPerHour + 1e-9);
-          if (better2) top = { ...x, clones: [R2[a], R2[b], R2[c], R2[d]] };
+          const x = run(p, { you, clones: [R2[a], R2[b], R2[c], R2[d]] }, cal, null, mk);
+          const better = !top || (by === "deposits" ? x.deposits > top.deposits + 1e-9 || Math.abs(x.deposits - top.deposits) <= 1e-9 && x.waves > top.waves : x.xpPerHour > top.xpPerHour + 1e-9);
+          if (better) top = { ...x, clones: [R2[a], R2[b], R2[c], R2[d]] };
         }
       }
       return top;
@@ -23818,9 +22974,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const out = { runs: 0, blocked: 0, perBand: [] };
       const eligible = r.rareShare == null || r.rareShare > RARE_MIN_SHARE;
       for (let b = 0; b < BAND_START.length; b++) {
-        const size2 = bandSizes && bandSizes[b] || 0;
+        const size = bandSizes && bandSizes[b] || 0;
         const have = owned && owned.rares && owned.rares[b] || 0;
-        const need = Math.max(0, size2 - have);
+        const need = Math.max(0, size - have);
         if (!need) {
           out.perBand.push(0);
           continue;
@@ -23838,7 +22994,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       out.blocked += Math.max(0, BANNERS.length - Math.max(r.banners, owned && owned.banners || 0));
       return out;
     }
-    return { run: run2, runFrom, best, bestParty, bestNextRole, member, logRuns };
+    return { run, runFrom, best, bestParty, bestNextRole, member, logRuns };
   }
 
   // src/core/model.js
@@ -23867,8 +23023,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       encounters: encounters || [],
       mobTypes: mobTypes || {},
       quests: quests || [],
-      optimize: (start2, slots, currentPick, opts = null) => optimize(geo.travel, start2, slots, currentPick, opts),
-      routeCost: (start2, slots, order, pick2) => routeCost(geo.travel, start2, slots, order, pick2)
+      optimize: (start, slots, currentPick, opts = null) => optimize(geo.travel, start, slots, currentPick, opts),
+      routeCost: (start, slots, order, pick) => routeCost(geo.travel, start, slots, order, pick)
     };
   }
   async function loadModel(fetchJson) {
@@ -24251,7 +23407,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return best;
     }
-    function bitesUntil(t, rand2 = null) {
+    function bitesUntil(t, rand = null) {
       if (!eat) return;
       for (const mb of S.members) {
         while (mb.alive && mb.hp <= eat.below && mb.lowSince != null) {
@@ -24261,7 +23417,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (!b) break;
           mb.hp += b.got;
           mb.eatReady = at + eat.cooldown;
-          if (!(eat.saver > 0 && rand2 && rand2() < eat.saver)) b.f.qty--;
+          if (!(eat.saver > 0 && rand && rand() < eat.saver)) b.f.qty--;
           S.bites[b.f.id] = (S.bites[b.f.id] || 0) + 1;
           S.biteLog.push({ t: at, member: mb.i, id: b.f.id, heal: b.got, hp: mb.hp });
           if (mb.hp > eat.below) mb.lowSince = null;
@@ -24317,24 +23473,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { S, spawn, bitesUntil, memberPay, memberHit, mobPay, mobHit, livingMobs, livingMembers, count: count2, nth };
   }
-  function draw(cell, rand2) {
-    let u = rand2(), k = 0;
+  function draw(cell, rand) {
+    let u = rand(), k = 0;
     for (; k < cell.q.length - 1; k++) {
       u -= cell.q[k];
       if (u < 0) break;
     }
     return cell.d[k];
   }
-  function runDungeon(setup, rand2) {
-    const run2 = createRun(setup.party), S = run2.S;
+  function runDungeon(setup, rand) {
+    const run = createRun(setup.party), S = run.S;
     const waveEnds = [];
     let t = 0, wipeWave = null;
     for (let w = 0; w < setup.waves.length && wipeWave == null; w++) {
       if (w > 0) {
         t += setup.gap;
-        run2.bitesUntil(t, rand2);
+        run.bitesUntil(t, rand);
       }
-      run2.spawn(t, setup.waves[w]);
+      run.spawn(t, setup.waves[w]);
       let nextParty = t + setup.interval;
       const nextMob = S.mobs.map((m) => t + m.spec.interval);
       for (; ; ) {
@@ -24343,33 +23499,33 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           at = nextMob[m.j];
           who = m.j;
         }
-        run2.bitesUntil(at, rand2);
+        run.bitesUntil(at, rand);
         t = at;
         if (who < 0) {
           for (const mb of S.members) {
             if (!mb.alive) continue;
-            const n = run2.count(S.mobs);
+            const n = run.count(S.mobs);
             if (!n) break;
-            const mob = run2.nth(S.mobs, Math.floor(rand2() * n));
-            const aOn = run2.memberPay(mb.i) ? 1 : 0, cell = mob.spec.player[aOn][mob.spirit > 0 ? 1 : 0];
-            if (rand2() < cell.hit) run2.memberHit(mb.i, mob.j, draw(cell, rand2));
+            const mob = run.nth(S.mobs, Math.floor(rand() * n));
+            const aOn = run.memberPay(mb.i) ? 1 : 0, cell = mob.spec.player[aOn][mob.spirit > 0 ? 1 : 0];
+            if (rand() < cell.hit) run.memberHit(mb.i, mob.j, draw(cell, rand));
           }
           nextParty = t + setup.interval;
-          if (!run2.count(S.mobs)) break;
+          if (!run.count(S.mobs)) break;
         } else {
           const mob = S.mobs[who];
           for (let s = 0; s < (mob.spec.swings || 1); s++) {
-            const n = run2.count(S.members);
+            const n = run.count(S.members);
             if (!n) break;
-            const mb = run2.nth(S.members, Math.floor(rand2() * n));
-            const aOn = run2.mobPay(who) ? 1 : 0, cell = mob.spec.mob[aOn][mb.spirit > 0 ? 1 : 0];
-            if (rand2() < cell.hit) {
+            const mb = run.nth(S.members, Math.floor(rand() * n));
+            const aOn = run.mobPay(who) ? 1 : 0, cell = mob.spec.mob[aOn][mb.spirit > 0 ? 1 : 0];
+            if (rand() < cell.hit) {
               const first = s === 0 && (mob.spec.swings || 1) > 1 && cell.dCrit;
-              run2.mobHit(who, mb.i, first ? draw({ d: cell.dCrit, q: cell.qCrit }, rand2) : draw(cell, rand2), t);
+              run.mobHit(who, mb.i, first ? draw({ d: cell.dCrit, q: cell.qCrit }, rand) : draw(cell, rand), t);
             }
           }
           nextMob[who] = t + mob.spec.interval;
-          if (!run2.count(S.members)) {
+          if (!run.count(S.members)) {
             wipeWave = w;
             break;
           }
@@ -24391,16 +23547,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       swings: S.swings,
       bites: S.bites,
       deaths: S.deaths,
-      alive: run2.count(S.members)
+      alive: run.count(S.members)
     };
   }
   function dungeonStats(setup, { runs = 2e3, seed = 1, overhead = 0 } = {}) {
-    const rand2 = seeded(seed);
+    const rand = seeded(seed);
     const sum = { seconds: 0, hostDamage: 0, hostRolled: 0, hostXp: 0, swings: 0, wavesCleared: 0 }, sq = { seconds: 0, hostRolled: 0, hostXp: 0, swings: 0 };
     const bites2 = {}, wipes = {}, clearTimes = [];
     let clears = 0, xt = 0;
     for (let k = 0; k < runs; k++) {
-      const r = runDungeon(setup, rand2);
+      const r = runDungeon(setup, rand);
       for (const f in sum) sum[f] += r[f];
       for (const f in sq) sq[f] += r[f] * r[f];
       xt += r.hostXp * r.seconds;
@@ -24496,11 +23652,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var scrollPool = (t) => "scroll:t" + t;
   var STEPS_POOL = "steps";
   var logMemo = /* @__PURE__ */ new WeakMap();
-  function chestLog(m, keyOf3) {
+  function chestLog(m, keyOf2) {
     const items = m.items || {};
     let L = logMemo.get(items);
     if (L) return L;
-    const entry = (id, section2) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf3(m, id, section2), "log:" + section2 + ":" + id])] } : null;
+    const entry = (id, section2) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf2(m, id, section2), "log:" + section2 + ":" + id])] } : null;
     const unlocks = TIERS.map((t) => CHEST_UNLOCKS.map((f) => entry(f + "_t" + t, "chest_t" + t)).filter(Boolean));
     const families = {};
     for (const f of CHEST_FAMILIES) families[f] = CHEST_SPECIAL_TIER_KEYS.map((k, i) => entry(f + "_" + k, "chest_t" + 2 * i));
@@ -24523,18 +23679,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     logMemo.set(items, L);
     return L;
   }
-  function chestKeys(m, keyOf3) {
-    const L = chestLog(m, keyOf3), out = /* @__PURE__ */ new Set();
-    const add = (e) => {
-      if (e) out.add(e.keys[0]);
-    };
-    L.unlocks.flat().forEach(add);
-    for (const f of CHEST_FAMILIES) L.families[f].forEach(add);
-    L.d[1].forEach(add);
-    L.d[2].forEach(add);
-    L.chests.forEach(add);
-    return out;
-  }
   function chestYield(L, t, owned, bonus = 0) {
     const singles = [], groups = [], rolls = chestRolls(t, bonus);
     if (L.chests[t] && !owned(L.chests[t])) singles.push({ key: L.chests[t].keys[0], perUnit: 1 });
@@ -24552,7 +23696,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { singles, groups };
   }
   function scrollQueue({ a, D = 0, r = 0, B = 1, x = null }) {
-    const n = TIERS.length, c = new Array(n).fill(0), h = new Array(n).fill(0), full2 = new Array(n).fill(false);
+    const n = TIERS.length, c = new Array(n).fill(0), h = new Array(n).fill(0), full = new Array(n).fill(false);
     const at = (t) => a && a[t] > 0 && a[t] < Infinity ? a[t] : 0;
     const xt = (t) => x && x[t] > 0 && x[t] < Infinity ? x[t] : 0;
     D = D > 0 ? D : 0;
@@ -24564,10 +23708,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       w[t] = Math.max(0, at(t) * scrollSteps(t) - xt(t));
       S += w[t];
     }
-    if (!made.length) return { lambda: D > 0 ? Infinity : r, c, h, full: full2 };
+    if (!made.length) return { lambda: D > 0 ? Infinity : r, c, h, full };
     if (D >= S) {
       for (const t of made) c[t] = at(t);
-      return { lambda: Infinity, c, h, full: full2 };
+      return { lambda: Infinity, c, h, full };
     }
     let lambda;
     if (D === 0 && r === 0) lambda = 0;
@@ -24604,7 +23748,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const t of made) {
       const s = scrollSteps(t);
       if (w[t] > B * lambda) {
-        full2[t] = true;
+        full[t] = true;
         h[t] = B;
         c[t] = Math.min(at(t), (B * lambda + xt(t)) / s);
       } else {
@@ -24612,7 +23756,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         h[t] = lambda > 0 ? w[t] / lambda : 0;
       }
     }
-    return { lambda, c, h, full: full2 };
+    return { lambda, c, h, full };
   }
   var SCROLL_PROXIMITY_RADIUS = 20;
   var tripId = (t) => "trip:t" + t;
@@ -24736,11 +23880,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var TASK_SECTION = "task_completion_unlocks";
   var BARTER_SECTION = "barter_almanacs";
   var memo = /* @__PURE__ */ new WeakMap();
-  function taskLog(m, keyOf3) {
+  function taskLog(m, keyOf2) {
     const items = m.items || {};
     let L = memo.get(items);
     if (L) return L;
-    const entry = (id, section2) => ({ id, keys: [.../* @__PURE__ */ new Set([keyOf3(m, id, section2), "log:" + section2 + ":" + id])] });
+    const entry = (id, section2) => ({ id, keys: [.../* @__PURE__ */ new Set([keyOf2(m, id, section2), "log:" + section2 + ":" + id])] });
     const almanacs = [];
     for (const line of ALMANAC_LINES) {
       const entries = ALMANAC_SKILLS.map((s) => almanacItemId(s, line.tier)).filter((id) => items[id]).map((id) => entry(id, BARTER_SECTION));
@@ -24807,11 +23951,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var SECTION = "skilling_gather";
   var isTier = (it) => typeof it.tier === "number" && it.tier <= SKILLING_MAX_TIER;
   var memo2 = /* @__PURE__ */ new WeakMap();
-  function firstsLog(m, keyOf3) {
+  function firstsLog(m, keyOf2) {
     const items = m.items || {};
     let L = memo2.get(items);
     if (L) return L;
-    const entry = (id) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf3(m, id, SECTION), "log:" + SECTION + ":" + id])] } : null;
+    const entry = (id) => items[id] ? { id, keys: [.../* @__PURE__ */ new Set([keyOf2(m, id, SECTION), "log:" + SECTION + ":" + id])] } : null;
     const acts = {}, god = [], unpriced = [];
     const put = (skill, id) => {
       const e = entry(id);
@@ -25090,7 +24234,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var firstsLogOf = (m) => firstsLog(m, keyOf);
   var chestLogOf = (m) => chestLog(m, keyOf);
   var taskLogOf = (m) => taskLog(m, keyOf);
-  var chestKeySet = (m) => chestKeys(m, keyOf);
   var fortressMemo = /* @__PURE__ */ new WeakMap();
   function fortressLog(m) {
     const items = m.items || {};
@@ -25399,9 +24542,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const known2 = new Set((m.quests || []).map((q) => q.id));
     const qs = p && p.quests || {};
     const done = new Set((qs.completed || []).filter((id) => known2.has(id)));
-    const step2 = {};
-    for (const [id, a] of Object.entries(qs.active || {})) if (known2.has(id) && !done.has(id)) step2[id] = a && a.currentStep || 0;
-    return { done, step: step2 };
+    const step = {};
+    for (const [id, a] of Object.entries(qs.active || {})) if (known2.has(id) && !done.has(id)) step[id] = a && a.currentStep || 0;
+    return { done, step };
   }
   function questMissing(m, q, st, done) {
     const out = [];
@@ -25729,17 +24872,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const n = ids.length;
     if (n <= 2) return ids.slice();
     const d = (a, b) => m.dist(a, b);
-    let start2 = ids[0], far = -1;
+    let start = ids[0], far = -1;
     for (const a of ids) {
       let s = 0;
       for (const b of ids) s += d(a, b);
       if (s > far) {
         far = s;
-        start2 = a;
+        start = a;
       }
     }
-    const left = new Set(ids), t = [start2];
-    left.delete(start2);
+    const left = new Set(ids), t = [start];
+    left.delete(start);
     while (left.size) {
       const a = t[t.length - 1];
       let best = null, bd = Infinity;
@@ -25753,8 +24896,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       t.push(best);
       left.delete(best);
     }
-    for (let pass = 0, better2 = true; better2 && pass < 50; pass++) {
-      better2 = false;
+    for (let pass = 0, better = true; better && pass < 50; pass++) {
+      better = false;
       for (let i = 1; i < n - 1; i++) for (let j = i + 1; j < n; j++) {
         const before = d(t[i - 1], t[i]) + (j + 1 < n ? d(t[j], t[j + 1]) : 0);
         const after = d(t[i - 1], t[j]) + (j + 1 < n ? d(t[i], t[j + 1]) : 0);
@@ -25764,7 +24907,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             t[a] = t[b];
             t[b] = x;
           }
-          better2 = true;
+          better = true;
         }
       }
     }
@@ -26297,14 +25440,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const ps = pre(os, p), pc = pre(oc, q);
     const nI = os.length + 1, nJ = oc.length + 1, G = new Float64Array(nI * nJ);
     for (let i = 0; i < nI; i++) for (let j = 0; j < nJ; j++) G[i * nJ + j] = !i && !j ? -Infinity : ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
-    const pick2 = /* @__PURE__ */ new Map();
+    const pick = /* @__PURE__ */ new Map();
     for (let i = 0; i < nI; i++) {
       let bj = -1, bg = tol;
       for (let j = 0; j < nJ; j++) if (G[i * nJ + j] > bg) {
         bg = G[i * nJ + j];
         bj = j;
       }
-      if (bj >= 0) pick2.set(i * nJ + bj, bg);
+      if (bj >= 0) pick.set(i * nJ + bj, bg);
     }
     for (let j = 0; j < nJ; j++) {
       let bi = -1, bg = tol;
@@ -26312,9 +25455,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         bg = G[i * nJ + j];
         bi = i;
       }
-      if (bi >= 0) pick2.set(bi * nJ + j, bg);
+      if (bi >= 0) pick.set(bi * nJ + j, bg);
     }
-    return [...pick2].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => {
+    return [...pick].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => {
       const i = Math.floor(k / nJ), j = k % nJ;
       return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
     });
@@ -26367,12 +25510,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var UNT_S = "~untracked:skill";
   var UNT_C = "~untracked:combat";
   function withSpill(spec) {
-    const run2 = new Set(Object.values(spec.typeOf));
+    const run = new Set(Object.values(spec.typeOf));
     const p = {}, q = {};
     let uS = spec.deadSkill || 0, uC = 0;
-    for (const [k, v] of Object.entries(spec.p)) if (run2.has(k)) p[k] = v;
+    for (const [k, v] of Object.entries(spec.p)) if (run.has(k)) p[k] = v;
     else uS += v;
-    for (const [k, v] of Object.entries(spec.q)) if (run2.has(k)) q[k] = v;
+    for (const [k, v] of Object.entries(spec.q)) if (run.has(k)) q[k] = v;
     else uC += v;
     if (uS > 0) p[UNT_S] = Math.min(1, uS);
     if (uC > 0) q[UNT_C] = Math.min(1, uC);
@@ -26741,7 +25884,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const L = spec.levers;
     const maxSettings = L.maxSettings || 8, T0 = performance.now();
     spec = { ...spec };
-    const run2 = new Set(Object.values(spec.typeOf));
+    const run = new Set(Object.values(spec.typeOf));
     const mk = (setting) => {
       const d = drawsFor(L.ctx, setting);
       const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
@@ -27086,7 +26229,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function bestTrades(segs, caps, C2, B) {
     const order = segs.map((_, i) => i).sort((a2, b) => segs[b].v - segs[a2].v || a2 - b);
-    const run2 = (all) => {
+    const run = (all) => {
       const left = { ...caps }, take = new Array(segs.length).fill(0);
       let c = C2, w = 0;
       for (const i of order) {
@@ -27103,7 +26246,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return { worth: w, left: c, take };
     };
-    const a = run2(false), f = run2(true);
+    const a = run(false), f = run(true);
     if (f.left === 0 && f.worth + B > a.worth + (a.left === 0 ? B : 0)) return { worth: f.worth + B, finish: true, take: f.take };
     return { worth: a.worth + (a.left === 0 ? B : 0), finish: a.left === 0, take: a.take };
   }
@@ -27160,7 +26303,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let best = solve(drawn);
       if (charm) {
         const u = r();
-        let pick2 = -1, pickW = best.worth;
+        let pick = -1, pickW = best.worth;
         drawn.forEach((d, i) => {
           if (!d) return;
           const side = d.side === "buy" ? "sell" : "buy";
@@ -27173,13 +26316,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           w /= FLIP_POINTS;
           if (w > pickW + 1e-12) {
             pickW = w;
-            pick2 = i;
+            pick = i;
           }
         });
-        if (pick2 >= 0) {
-          const d = drawn[pick2], side = d.side === "buy" ? "sell" : "buy";
+        if (pick >= 0) {
+          const d = drawn[pick], side = d.side === "buy" ? "sell" : "buy";
           const alt = drawn.slice();
-          alt[pick2] = { e: d.e, side, price: price(d.e, side, u) };
+          alt[pick] = { e: d.e, side, price: price(d.e, side, u) };
           best = solve(alt);
         }
       }
@@ -27279,17 +26422,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       def = TASK_QTY.slay;
       fields = ["slayTasksPerHour", "taskLuckXp"];
     } else return t;
-    const size2 = def ? gameTaskSize(skill, id, total, weights) : null;
-    if (!size2 || size2 === def) return t;
+    const size = def ? gameTaskSize(skill, id, total, weights) : null;
+    if (!size || size === def) return t;
     let byT = sizedMemo.get(t);
     if (!byT) sizedMemo.set(t, byT = /* @__PURE__ */ new Map());
-    let out = byT.get(size2);
+    let out = byT.get(size);
     if (!out) {
-      const s2 = { ...src, taskSize: size2 };
-      for (const f of fields) if (typeof src[f] === "number") s2[f] = f === "taskLuckXp" ? src[f] * size2 / def : src[f] * def / size2;
+      const s2 = { ...src, taskSize: size };
+      for (const f of fields) if (typeof src[f] === "number") s2[f] = f === "taskLuckXp" ? src[f] * size / def : src[f] * def / size;
       if (src.stamp) s2.stamp = sizedTrack(src.stamp, total, weights);
       out = { ...t, src: s2 };
-      byT.set(size2, out);
+      byT.set(size, out);
     }
     return out;
   }
@@ -27455,11 +26598,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const F = firstsLogOf(m);
     const base = (t, a, alt) => {
       const req = a.level || 1;
-      const range2 = def ? gameTaskRange(skill, a.id, total, w) : null, qty = range2 ? range2.mean * sizeMult : null;
+      const range = def ? gameTaskRange(skill, a.id, total, w) : null, qty = range ? range.mean * sizeMult : null;
       const task = { skill, activityId: a.id, quantity: qty || 1 }, opt = { req, successXP: a.successXP };
       const n = S.taskRatesKit(k, share, bonus, task, opt), l = S.taskRatesKit(k, share, bonus, { ...task, lucky: true }, opt);
       if (!(n.xp > 0) || !(l.xp > 0) || !(n.seconds > 0) || !(l.seconds > 0) || !isFinite(n.seconds) || !isFinite(l.seconds)) return alt ? null : { tier: t, track: unknown(skill + ": no task figures for " + a.id) };
-      const b = { tier: t, a, qty, range: range2, succ: n.success, n, l, lv: L, alt };
+      const b = { tier: t, a, qty, range, succ: n.success, n, l, lv: L, alt };
       if (skill === "barter") {
         const mix = ctx.measured && ctx.measured.barterStalls && ctx.measured.barterStalls[a.id];
         const g = mix ? stallGoldPerItem(mix, m.items, L) : null;
@@ -28465,14 +27608,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const slay = parts.lv.slay || 1;
     for (const e of m.encounters || []) {
       if (!e.taskId || !slayOk(e, slay)) continue;
-      const range2 = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
+      const range = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
       for (const lucky of [0, 1]) {
         const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
         if (!t.known) continue;
         for (const mult of PROBE_MULTS) {
           const { stamp, ...src } = t.src;
           void stamp;
-          out[probeId("fight", "slay", e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range2 ? { min: range2.min, max: range2.max } : null } } };
+          out[probeId("fight", "slay", e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
         }
       }
     }
@@ -28554,22 +27697,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function allocate(tracks, need, warm, logRates, aux, opts) {
     if (!later) return allocateOne(tracks, need, warm, logRates, aux, opts);
     const L = later.luck > 0 ? later.luck : 0, G = later.gold > 0 && later.goldPool ? later.gold : 0;
-    for (let size2 = later.size || 1e4; ; size2 *= 16) {
+    for (let size = later.size || 1e4; ; size *= 16) {
       const t2 = { ...tracks }, n2 = { ...need, xp: { ...need && need.xp || {} } };
       let a2 = aux;
       if (L) {
         t2[LATER_LUCK] = { known: true, hours: 1, xp: {}, luckXp: 1 / L, gold: 0, drops: [] };
-        n2.luck = (need && need.luck > 0 ? need.luck : 0) + size2 / L;
+        n2.luck = (need && need.luck > 0 ? need.luck : 0) + size / L;
       }
       if (G) {
         t2[LATER_HOURS] = { known: true, hours: 1, xp: { [LATER_GOLD]: 1 }, luckXp: 0, gold: 0, drops: [] };
-        n2.xp[LATER_GOLD] = size2;
+        n2.xp[LATER_GOLD] = size;
         a2 = { ...aux || {}, cols: { ...aux && aux.cols || {}, [LATER_GOLD]: { xp: { [LATER_GOLD]: G }, uses: { [later.goldPool]: 1 } } } };
       }
       const r = allocateOne(t2, n2, warm, logRates, a2, opts);
       if (!r || typeof r.finish !== "number" || !(r.finish > 0)) return r;
       const sL = L ? r.shares[LATER_LUCK] || 0 : 0, sG = G ? r.shares[LATER_HOURS] || 0 : 0;
-      if ((L && !(sL > 0) || G && !(sG > 0)) && size2 < 1e12) {
+      if ((L && !(sL > 0) || G && !(sG > 0)) && size < 1e12) {
         warm = r.basis || warm;
         continue;
       }
@@ -28577,9 +27720,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const shares = {}, production = {};
       for (const id in r.shares) if (id !== LATER_LUCK && id !== LATER_HOURS) shares[id] = real > 0 ? r.shares[id] / real : 0;
       for (const j in r.production) if (j !== LATER_GOLD) production[j] = real > 0 ? r.production[j] / real : 0;
-      const prices2 = { ...r.prices, xp: { ...r.prices.xp } };
-      delete prices2.xp[LATER_GOLD];
-      return { ...r, shares, production, prices: prices2, finish: F, net: r.finish - (L ? size2 : 0) - (G ? size2 : 0), later: { luckHours: sL * r.finish, goldHours: sG * r.finish, size: size2 } };
+      const prices = { ...r.prices, xp: { ...r.prices.xp } };
+      delete prices.xp[LATER_GOLD];
+      return { ...r, shares, production, prices, finish: F, net: r.finish - (L ? size : 0) - (G ? size : 0), later: { luckHours: sL * r.finish, goldHours: sG * r.finish, size } };
     }
   }
   function allocateOne(tracks, need, warm, logRates, aux, opts) {
@@ -28797,7 +27940,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
     }
-    const obj = new Float64Array(classes.length), pick2 = new Int32Array(classes.length);
+    const obj = new Float64Array(classes.length), pick = new Int32Array(classes.length);
     for (let q = 0; q < classes.length; q++) {
       const cl = classes[q];
       let o = 0, pk = -1;
@@ -28809,10 +27952,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       obj[q] = o;
-      pick2[q] = pk;
+      pick[q] = pk;
     }
     allocateStats.presolved += st.removed;
-    return { st, hit, L, obj, stock, bind, pick: pick2 };
+    return { st, hit, L, obj, stock, bind, pick };
   }
   function solveLP(lp, warm, pre) {
     const { ids, n, a, c, raw, X, from } = lp;
@@ -29124,8 +28267,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (let i = 0; i < n; i++) if (S.A[i * m + q] !== 0) free[i] = 1;
       }
     }
-    const prices2 = readPrices(lp, fullDuals(lp, pre, F, z, mReq, free));
-    return { shares, finish, production, basis: S, poolPrices, prices: prices2 };
+    const prices = readPrices(lp, fullDuals(lp, pre, F, z, mReq, free));
+    return { shares, finish, production, basis: S, poolPrices, prices };
   }
   function fullDuals(lp, pre, F, z, mSolve, free) {
     const mReq = lp.mReq, P = lp.X.pools.length, y = new Float64Array(mReq + P);
@@ -29134,8 +28277,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (let k = 0; k < mReq; k++) if (lp.reqs[k].need > 0) y[k] = z[k];
       return y;
     }
-    const { pick: pick2, bind, L } = pre, A = F.A, m = F.m, n = lp.n;
-    for (let q = 0; q < pick2.length; q++) if (pick2[q] >= 0) y[pick2[q]] = z[q];
+    const { pick, bind, L } = pre, A = F.A, m = F.m, n = lp.n;
+    for (let q = 0; q < pick.length; q++) if (pick[q] >= 0) y[pick[q]] = z[q];
     for (let i = 0; i < n; i++) {
       const b = bind[i];
       if (b < 0 || !(L[i] > 0) || !free[i]) continue;
@@ -29147,21 +28290,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return y;
   }
   function readPrices(lp, y) {
-    const { reqs, best, mReq, X } = lp, prices2 = { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} };
+    const { reqs, best, mReq, X } = lp, prices = { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} };
     for (let k = 0; k < mReq; k++) {
       if (!(y[k] > 0)) continue;
       const r = reqs[k], v = y[k] / best[k];
-      if (r.kind === "xp") prices2.xp[r.skill] = v;
-      else if (r.kind === "log") prices2.log[r.entry] = v;
-      else prices2[r.kind] = v;
+      if (r.kind === "xp") prices.xp[r.skill] = v;
+      else if (r.kind === "log") prices.log[r.entry] = v;
+      else prices[r.kind] = v;
     }
     for (let p = 0; p < X.pools.length; p++) {
       if (!(y[mReq + p] > 0)) continue;
       const v = y[mReq + p] / X.bestS[p], id = X.rowId[p];
-      if (id == null) prices2.pool[X.pools[p]] = v;
-      else prices2.row[id] = (prices2.row[id] || 0) + X.rowSign[p] * v;
+      if (id == null) prices.pool[X.pools[p]] = v;
+      else prices.row[id] = (prices.row[id] || 0) + X.rowSign[p] * v;
     }
-    return prices2;
+    return prices;
   }
   function fullSystem({ n, a, c, raw, X, reqs, best, from }, st) {
     const P = X.pools.length, mReq = reqs.length, m = mReq + P, N = n + a;
@@ -29703,7 +28846,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var piecePool = (id) => "piece:" + id;
   var EXTRA_XP = { cookXP: "cook", bardXP: "bard", discoverXP: "discover" };
   var memo3 = /* @__PURE__ */ new WeakMap();
-  function craftLog(m, book, ctx, keyOf3) {
+  function craftLog(m, book, ctx, keyOf2) {
     const items = m.items || {};
     let byItems = memo3.get(book);
     if (!byItems) memo3.set(book, byItems = /* @__PURE__ */ new WeakMap());
@@ -29714,7 +28857,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (L) return L;
     const poolOf = { ...craftPools(ctx, items).poolOf, jar_of_sweat: JAR_POOL };
     for (const id in items) if (isFightMaterial(items, id) && !poolOf[id] && (fightMaterialSources(m, id).length || SCRAP_GEM_IDS.includes(id))) poolOf[id] = itemPool(id);
-    const F = firstsLog(m, keyOf3);
+    const F = firstsLog(m, keyOf2);
     const list = [];
     for (const id of createEntries(items, book && book.equipment || {})) list.push({ id, section: "skilling_create" });
     for (const e of F.unpriced) list.push({ id: e.id, section: "skilling_gather" });
@@ -29731,7 +28874,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (let changed = true; changed; ) {
       changed = false;
       res = list.map(({ id, section: section2 }) => {
-        const keys = [.../* @__PURE__ */ new Set([keyOf3(m, id, section2), "log:" + section2 + ":" + id])];
+        const keys = [.../* @__PURE__ */ new Set([keyOf2(m, id, section2), "log:" + section2 + ":" + id])];
         const ways = [];
         for (const w of ways0.get(id)) {
           const pools = {};
@@ -30343,8 +29486,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/points.js
-  var LEVER_MIN = -5;
-  var LEVER_MAX = 5;
   var leverCost = (p) => 25 * (Math.pow(2, Math.abs(p)) - 1);
   var LUCKY_LUCK = R.LUCK_TASK_XP_MULT;
 
@@ -31893,7 +31034,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let cls = lastCls && lastCls.tiers === spec.tiers.join(",") ? { full: lastCls.full, lambda: lastCls.lambda } : { full: new Set(spec.tiers), lambda: Infinity };
       const seen = /* @__PURE__ */ new Set();
       let last = null, lastQ = null, prev = null;
-      const run2 = (c) => {
+      const run = (c) => {
         const sig = sigOf(c);
         const a = allocate2(cand, need, bases.get(sig), rates2, { ...mat || {}, cols: { ...aux.cols, ...mat && mat.cols }, rows: { ...mat && mat.rows, ...queueRows(spec, c) } });
         if (a.basis) {
@@ -31917,13 +31058,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (lpLog && lpLog.probe && lpRes && lpRes.prices) {
         const c0 = lpLog.clsOf.get(lpRes.prices);
         if (c0) {
-          const a = run2(c0);
+          const a = run(c0);
           return { ...a, queue: check(a).q, converged: true };
         }
       }
       const fullSig = (f) => spec.tiers.map((t) => f.has(t) ? "F" : "L").join("");
       const descend = (res2, from) => {
-        for (let step2 = 0; step2 < 2 * TIERS.length; step2++) {
+        for (let step = 0; step < 2 * TIERS.length; step++) {
           const { a: sc, D, x, q } = queueAt(spec, res2.shares);
           const made = spec.tiers.filter((t) => sc[t] > 0), th = (t) => Math.max(0, scrollSteps(t) * sc[t] - x[t]);
           made.sort((x2, y) => th(x2) - th(y));
@@ -31942,9 +31083,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (cuts.length < 2) break;
           let best = null, bestSig = null;
           for (const c of cuts) {
-            const full2 = new Set(groups2.slice(c).flat()), sig = fullSig(full2);
+            const full = new Set(groups2.slice(c).flat()), sig = fullSig(full);
             if (sig === from) continue;
-            const b = run2({ full: full2, lambda: q.lambda, validity: true });
+            const b = run({ full, lambda: q.lambda, validity: true });
             if (b.error || b.infeasible || !(b.finish < (best || res2).finish * (1 - 1e-9))) continue;
             const k = check(b);
             if (k.ok) {
@@ -31980,10 +31121,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         lastCls = { tiers: spec.tiers.join(","), ...next(q) };
         return { ...res2, queue: q, converged: false };
       };
-      const solveCut = (full2) => {
+      const solveCut = (full) => {
         let lam2 = Infinity, pv = null;
         for (let it = 0; it < (spec.r > 0 ? QUEUE_ITERS : 1); it++) {
-          const b = run2({ full: full2, lambda: lam2, validity: true });
+          const b = run({ full, lambda: lam2, validity: true });
           if (b.infeasible) return b;
           if (b.error) return null;
           const k = check(b);
@@ -32006,7 +31147,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
       const iterate = () => {
         for (let it = 0; it < QUEUE_ITERS; it++) {
-          const a2 = run2(cls);
+          const a2 = run(cls);
           if (a2.infeasible) return a2;
           if (a2.error) {
             if (relaxed) break;
@@ -32032,7 +31173,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (seen.has(queueKey(spec, cls))) break;
         }
         if (last) {
-          const a2 = run2({ ...next(lastQ), validity: true });
+          const a2 = run({ ...next(lastQ), validity: true });
           if (!a2.error && !a2.infeasible) {
             const { q, ok } = check(a2);
             if (ok) return descend({ ...a2, queue: q, converged: true }, fullSig(next(lastQ).full));
@@ -32310,17 +31451,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         shares = ft.shares || { [farm.track]: 1 };
       } else if (train) {
-        const pick2 = trainPick(tracks, train);
-        if (!pick2) {
+        const pick = trainPick(tracks, train);
+        if (!pick) {
           block("train " + train.target + ": no known track trains it any more");
           endTrain();
           return plan(tracks);
         }
-        if (pick2.id !== train.track) {
-          train.track = pick2.id;
-          push("detour", { id: train.id, kind: "train", target: train.target, level: train.level, track: pick2.id });
+        if (pick.id !== train.track) {
+          train.track = pick.id;
+          push("detour", { id: train.id, kind: "train", target: train.target, level: train.level, track: pick.id });
         }
-        shares = pick2.shares || { [train.track]: 1 };
+        shares = pick.shares || { [train.track]: 1 };
       } else {
         if (stamped) active = withStamps(active);
         const need = { xp: {}, luck: 0, gold: 0 };
@@ -32632,12 +31773,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (L > 0 && first) {
         for (const key of left) if (!best.has(key) && almsDiv.has(key)) best.set(key, { id: first, perHour: 0, hours: hoursTo(key, 0, thrOf(key) - (lam[key] || 0)) });
       }
-      let pick2 = null;
+      let pick = null;
       for (const key of left) {
         const b = best.get(key);
-        if (b && (!pick2 || b.hours < pick2.hours)) pick2 = { key, id: b.id, hours: b.hours, wait: b.perHour === 0, tracks: base };
+        if (b && (!pick || b.hours < pick.hours)) pick = { key, id: b.id, hours: b.hours, wait: b.perHour === 0, tracks: base };
       }
-      return pick2;
+      return pick;
     }
     function replaceActive() {
       if (farm) {
@@ -33193,15 +32334,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (done) {
         if (!farm && !train && !left.some((k) => splitKeys.has(k))) {
-          const pick2 = autoPick(left);
-          if (!pick2) {
+          const pick = autoPick(left);
+          if (!pick) {
             unreached = left;
             finishHours = reached = st.t;
             break;
           }
-          farm = { id: "auto:" + pick2.key, target: pick2.key, track: pick2.id, auto: true, ...pick2.wait ? { wait: true } : {} };
-          farmEntry({ track: pick2.id });
-          if (!plan(pick2.tracks)) break;
+          farm = { id: "auto:" + pick.key, target: pick.key, track: pick.id, auto: true, ...pick.wait ? { wait: true } : {} };
+          farmEntry({ track: pick.id });
+          if (!plan(pick.tracks)) break;
         }
       }
       if (steps >= maxSteps) {
@@ -33559,427 +32700,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { finishHours, partialFinishHours, expectedFinishHours, expectedPartialFinishHours, expected, timeline, unknown: unknown2, blocking, excluded, steps, gold: st.gold, stock: st.stock, poolsUsed: [...poolsUsed].sort(), credits: { shared: sharedBase !== null ? sharedPool() : null, skills: st.skillCredits }, ...panelTot.panels > 0 ? { barterPanels: panelTot } : {}, ...QC ? { taskQueue: { rerollCredits: st.rerollCredits, last: lastQueue, creditRate, shares: lastShares } } : {} };
   }
 
-  // src/core/sim/optimize.js
-  var SIM_LEVERS = Object.freeze(["luck"]);
-  var JUMPS = [1, 8, 64];
-  var NOT_FARMABLE = "log:alms_rewards:";
-  var EXT3 = /* @__PURE__ */ new Set(["slay", "delve", "fortify", "luck", "alms"]);
-  var levelCap2 = (s) => EXT3.has(s) ? 120 : 99;
-  var ROLE_SET = new Set(ROLE_SKILLS);
-  var range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
-  function partyChanges(m, st, p, ctx, s, cur, last) {
-    const pp0 = toPlayer(st, p || {});
-    const memo4 = /* @__PURE__ */ new Map();
-    const party = (L) => {
-      let k = memo4.get(L);
-      if (k === void 0) {
-        const pp = { ...pp0, skills: { ...pp0.skills, [s]: { ...pp0.skills[s] || {}, level: L } } };
-        const r = m.fortress.bestParty(pp, fortressCalFor(m, pp, ctx.fortressCal, m.skilling.xpBonus(pp, "fortify")), "waves");
-        memo4.set(L, k = r ? r.role + "|" + r.clones.join(",") : "");
-      }
-      return k;
-    };
-    const checks = [.../* @__PURE__ */ new Set([cur, ...TIER_LEVELS2.filter((l) => l > cur && l < last), last])].sort((a, b) => a - b);
-    const out = [];
-    for (let i = 1; i < checks.length; i++) {
-      let a = checks[i - 1];
-      const b = checks[i];
-      while (party(a) !== party(b)) {
-        let lo = a, hi = b;
-        while (hi - lo > 1) {
-          const mid = lo + hi >> 1;
-          if (party(mid) === party(a)) lo = mid;
-          else hi = mid;
-        }
-        out.push(hi);
-        a = hi;
-      }
-    }
-    return out;
-  }
-  function trainLevels(m, st, ctx = {}, goals, p) {
-    const out = {};
-    const xpTable = m && m.xpTable || null;
-    const slayGates = [...(m.encounters || []).map((e) => e.slayRequired || 1), ...(m.raids && m.raids.list || []).map((r) => r.slayLevelRequired || 1)];
-    const delveGates = (m.raids && m.raids.list || []).map((r) => r.delveLevelRequired || 1);
-    const fort = fortressModelled(m, ctx);
-    for (const s of Object.keys(st.skills).sort()) {
-      const cur = st.skills[s].level, cap = levelCap2(s);
-      let last = cap;
-      const g = goals && goals[s];
-      if (g != null && xpTable) {
-        const L = levelFor(g, xpTable);
-        last = Math.min(cap, g > xpTable.xpForLevel[L] ? L + 1 : L);
-      }
-      if (st.skills[s].xp >= 5e8 || g != null && st.skills[s].xp >= g) continue;
-      let lv;
-      if (s === "vigor" || s === "luck" || COMBAT_SKILLS.includes(s) && s !== "spirit") lv = range(1, cap);
-      else if (s === "alms") lv = [...R.ALMS_LUCK_PERK_XP_TIERS.map((t) => t.level), ...RESPAWN_REDUCTION_ALMS];
-      else if (s === "slay") lv = slayGates;
-      else if (s === "delve") lv = delveGates;
-      else lv = (ctx.ad && ctx.ad[s] && ctx.ad[s].activities || []).map((a) => a.level || 1);
-      if (fort && ROLE_SET.has(s) && last > cur) lv = [...lv, ...TIER_LEVELS2, ...partyChanges(m, st, p, ctx, s, cur, last)];
-      const set = new Set(lv.filter((l) => Number.isInteger(l) && l > cur && l < last));
-      if (last > cur) set.add(last);
-      if (set.size) out[s] = [...set].sort((a, b) => a - b);
-    }
-    return out;
-  }
-  var finishOf = (r) => r.finishHours != null ? r.finishHours : r.partialFinishHours != null ? r.partialFinishHours : Infinity;
-  function better(a, b) {
-    const ba = a.blocking.length, bb = b.blocking.length;
-    if (ba !== bb) return ba < bb;
-    const ka = a.finishHours != null, kb = b.finishHours != null;
-    if (ka !== kb) return ka;
-    const fa = finishOf(a), fb = finishOf(b);
-    if (fb === Infinity) return fa < Infinity;
-    return fa < fb - 1e-9 * Math.max(1, fb);
-  }
-  function rand(state) {
-    let t = state.rng = state.rng + 1831565813 >>> 0;
-    t = Math.imul(t ^ t >>> 15, t | 1);
-    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  }
-  var pick = (state, arr) => arr[Math.floor(rand(state) * arr.length)];
-  function shuffle(state, arr) {
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(rand(state) * (i + 1));
-      [arr[i], arr[j]] = [arr[j], arr[i]];
-    }
-    return arr;
-  }
-  function normalize(policy) {
-    const sortKeys = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
-    const detours = (policy.detours || []).map((d) => sortKeys(d)).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const levers = (policy.levers || []).map((ph) => ({ at: ph.at, levers: sortKeys(ph.levers) })).sort((a, b) => a.at - b.at);
-    return { detours, levers };
-  }
-  var keyOf2 = (policy) => JSON.stringify(policy);
-  var slim = (r) => ({ finishHours: r.finishHours, partialFinishHours: r.partialFinishHours, blocking: r.blocking });
-  function tie(a, b) {
-    if (a.blocking.length !== b.blocking.length || a.finishHours != null !== (b.finishHours != null)) return false;
-    const fa = finishOf(a), fb = finishOf(b);
-    return fa === fb || Math.abs(fa - fb) <= 1e-9 * Math.max(1, fb);
-  }
-  var size = (pol) => pol.detours.length + pol.levers.length;
-  var improves = (c, cur) => better(c.result, cur.result) || tie(c.result, cur.result) && size(c.policy) < size(cur.policy);
-  var NO_EXPECTED = { expected: false };
-  function evaluate(state, policy) {
-    const key = keyOf2(policy);
-    const hit = state.cache.get(key);
-    if (hit) return { policy, result: hit, key, cached: true };
-    const result = simulate(state.m, state.p, policy, state.ctx, NO_EXPECTED);
-    state.tried++;
-    state.cache.set(key, slim(result));
-    return { policy, result, key, cached: false };
-  }
-  var full = (state, c) => {
-    if (!c.cached) return c;
-    state.tried++;
-    return { ...c, result: simulate(state.m, state.p, c.policy, state.ctx, NO_EXPECTED), cached: false };
-  };
-  function leversOk(state, phLevers, key) {
-    const eff = { ...state.ctx.levers || {}, ...phLevers };
-    const v0 = eff[key];
-    if (!Number.isInteger(v0) || v0 < LEVER_MIN || v0 > LEVER_MAX) return false;
-    let cost = 0;
-    for (const k in eff) cost += leverCost(eff[k]);
-    return cost <= state.budget;
-  }
-  function anchorsOf(result) {
-    const s = /* @__PURE__ */ new Set([0]);
-    for (const e of result.timeline || []) if (Number.isFinite(e.t)) s.add(e.t);
-    return [...s].sort((a, b) => a - b);
-  }
-  function shifted(anchors, at) {
-    let i = 0;
-    while (i + 1 < anchors.length && anchors[i + 1] <= at) i++;
-    const out = [];
-    for (const k of JUMPS) for (const j of [i - k, i + k]) {
-      const a = anchors[Math.max(0, Math.min(anchors.length - 1, j))];
-      if (a !== at && !out.includes(a)) out.push(a);
-    }
-    return out;
-  }
-  function neighbours(state, cur) {
-    const P = cur.policy, anchors = anchorsOf(cur.result);
-    const out = [];
-    const add = (pol) => out.push(normalize(pol));
-    const others = (arr, i) => arr.filter((_, j) => j !== i);
-    P.detours.forEach((d, i) => {
-      add({ detours: others(P.detours, i), levers: P.levers });
-      if (d.kind === "farm" || d.kind === "train") for (const at of shifted(anchors, d.at)) add({ detours: P.detours.map((x, j) => j === i ? { ...x, at } : x), levers: P.levers });
-      const lv = d.kind === "train" && state.trainLevels[d.target];
-      if (lv) {
-        let k = lv.indexOf(d.level);
-        if (k < 0) k = lv.findIndex((l) => l > d.level);
-        if (k < 0) k = lv.length - 1;
-        for (const j of JUMPS) for (const kk of [k - j, k + j]) {
-          const level = lv[Math.max(0, Math.min(lv.length - 1, kk))];
-          if (level !== d.level) add({ detours: P.detours.map((x, jj) => jj === i ? { ...x, level } : x), levers: P.levers });
-        }
-      }
-    });
-    P.detours.forEach((a, i) => P.detours.forEach((b, j) => {
-      if (j <= i || a.kind !== "train" || b.kind !== "train") return;
-      add({ detours: P.detours.map((x, k) => k === i ? { ...b, at: a.at } : k === j ? { ...a, at: b.at } : x), levers: P.levers });
-    }));
-    const training = new Set(P.detours.filter((d) => d.kind === "train").map((d) => d.target));
-    for (const s of Object.keys(state.trainLevels)) {
-      if (training.has(s)) continue;
-      const lv = state.trainLevels[s];
-      for (const level of /* @__PURE__ */ new Set([lv[0], lv[lv.length - 1]])) for (const at of [0, pick(state, anchors)]) {
-        add({ detours: [...P.detours, { id: "train:" + s, kind: "train", target: s, level, at }], levers: P.levers });
-      }
-    }
-    const targeted = new Set(P.detours.filter((d) => d.kind !== "train").map((d) => d.target));
-    const later2 = [];
-    for (const e of cur.result.timeline || []) {
-      const k = e.kind === "own" && e.detail && e.detail.key;
-      if (k && !k.startsWith(NOT_FARMABLE) && !state.chestKeys.has(k) && !state.ownedAtStart.has(k) && !state.farmKeys.includes(k) && !later2.includes(k)) later2.push(k);
-    }
-    for (const target of [...state.farmKeys, ...later2]) {
-      if (targeted.has(target)) continue;
-      for (const at of [0, pick(state, anchors)]) add({ detours: [...P.detours, { id: "farm:" + target, kind: "farm", target, at }], levers: P.levers });
-    }
-    if (state.leverKeys.length) {
-      P.levers.forEach((ph, i) => {
-        add({ detours: P.detours, levers: others(P.levers, i) });
-        for (const at of shifted(anchors, ph.at)) if (!P.levers.some((x) => x.at === at)) add({ detours: P.detours, levers: P.levers.map((x, j) => j === i ? { ...x, at } : x) });
-        for (const k of state.leverKeys) for (const dv of [1, -1]) {
-          const eff = { ...state.ctx.levers || {}, ...ph.levers };
-          const lv = { ...ph.levers, [k]: (eff[k] || 0) + dv };
-          if (leversOk(state, lv, k)) add({ detours: P.detours, levers: P.levers.map((x, j) => j === i ? { at: x.at, levers: lv } : x) });
-        }
-      });
-      for (const at of [0, pick(state, anchors)]) {
-        if (P.levers.some((x) => x.at === at)) continue;
-        let active = null;
-        for (const ph of P.levers) if (ph.at <= at) active = ph;
-        const cur0 = active ? active.levers : {};
-        const eff = { ...state.ctx.levers || {}, ...cur0 };
-        for (const k of state.leverKeys) for (const dv of [1, -1]) {
-          const lv = { ...cur0, [k]: (eff[k] || 0) + dv };
-          if (leversOk(state, lv, k)) add({ detours: P.detours, levers: [...P.levers, { at, levers: lv }] });
-        }
-      }
-    }
-    const seen = /* @__PURE__ */ new Set([cur.key]), uniq = [];
-    for (const pol of out) {
-      const k = keyOf2(pol);
-      if (!seen.has(k)) {
-        seen.add(k);
-        uniq.push(pol);
-      }
-    }
-    return shuffle(state, uniq);
-  }
-  function init(m, p, ctx = {}, opts = {}) {
-    const seed = opts.seed == null ? 1 : opts.seed;
-    const state = {
-      m,
-      p,
-      ctx,
-      opts,
-      rng: Number(seed) >>> 0 ^ 2654435769,
-      cache: /* @__PURE__ */ new Map(),
-      tried: 0,
-      done: false,
-      restartsLeft: opts.restarts == null ? 4 : opts.restarts,
-      budget: Number.isFinite(ctx.leverBudget) ? ctx.leverBudget : null
-    };
-    state.leverKeys = state.budget == null ? [] : SIM_LEVERS.slice();
-    const st = initState(p, m);
-    state.ownedAtStart = new Set(Object.keys(st.own).filter((k) => st.own[k] >= 0.5));
-    state.chestKeys = chestKeySet(m);
-    const rctx = { ad: ctx.ad, levers: { ...ctx.levers || {} }, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk };
-    const tracks = trackRates(st, p, m, rctx);
-    const keys = /* @__PURE__ */ new Set();
-    for (const id of Object.keys(tracks)) {
-      if (!tracks[id].known) continue;
-      for (const d of dropRates(st, p, m, { [id]: 1 }, tracks)) if (d.perHour > 0) for (const k of d.group ? d.keys : [d.key]) keys.add(k);
-    }
-    for (const e of m.encounters || []) {
-      if (e.isSlay === false) continue;
-      const rares = (e.rareDrops || []).filter((d) => d.oneInChance > 0).map((d) => "log:" + e.taskId + ":" + d.itemId).filter((k) => !(st.own[k] >= 0.5));
-      if (rares.length && fightTrack(st, p, m, rctx, e.taskId).known) for (const k of rares) keys.add(k);
-    }
-    state.farmKeys = [...keys].sort();
-    const goals = {};
-    if (ctx.goals) Object.assign(goals, ctx.goals);
-    else for (const s of Object.keys(st.skills)) goals[s] = m.valuation.targetXp(s);
-    for (const s in goals) if (!st.skills[s]) st.skills[s] = { xp: 0, level: 1 };
-    state.trainLevels = trainLevels(m, st, ctx, goals, p);
-    if (!donatesGold(goals, ctx)) delete state.trainLevels.alms;
-    const s0 = normalize(opts.start || {});
-    state.best = state.cur = full(state, evaluate(state, s0));
-    state.queue = neighbours(state, state.cur);
-    if (opts.maxCandidates != null && state.tried >= opts.maxCandidates) state.done = true;
-    return state;
-  }
-  function adopt(state, c) {
-    state.cur = full(state, c);
-    if (improves(state.cur, state.best)) state.best = state.cur;
-    state.queue = neighbours(state, state.cur);
-  }
-  function step(state) {
-    const batch = Math.max(1, state.opts.batch || 1);
-    for (let n = 0; n < batch && !state.done; n++) {
-      if (!state.queue.length) {
-        if (state.restartsLeft <= 0) {
-          state.done = true;
-          break;
-        }
-        state.restartsLeft--;
-        let c = state.best;
-        for (let i = 0; i < 2; i++) {
-          const nb = neighbours(state, c);
-          if (!nb.length) break;
-          c = full(state, evaluate(state, nb[0]));
-        }
-        if (c === state.best) {
-          state.done = true;
-          break;
-        }
-        adopt(state, c);
-      } else {
-        const c = evaluate(state, state.queue.shift());
-        if (improves(c, state.cur)) adopt(state, c);
-      }
-      if (state.opts.maxCandidates != null && state.tried >= state.opts.maxCandidates) state.done = true;
-    }
-    return state;
-  }
-  function searchPlan(m, p, ctx = {}, opts = {}) {
-    const t0 = performance.now();
-    const budgetMs = opts.budgetMs == null ? 1e3 : opts.budgetMs;
-    const state = init(m, p, ctx, opts);
-    while (!state.done && performance.now() - t0 < budgetMs) step(state);
-    const ms = performance.now() - t0;
-    return { policy: state.best.policy, result: state.best.result, tried: state.tried, done: state.done, ms, perSecond: ms > 0 ? state.tried / (ms / 1e3) : null };
-  }
-  searchPlan.init = init;
-  searchPlan.step = step;
-
-  // src/core/sim/prices.js
-  var DELTAS = Object.freeze({ xpShare: 0.01, xpMin: 1e4, log: 1, gold: 1e4, item: 1, credit: 10 });
-  function prices(m, p, policy, ctx, keys, opts) {
-    return priceReport(m, p, policy, ctx, keys, opts).prices;
-  }
-  function priceReport(m, p, policy = {}, ctx = {}, keys = [], opts = {}) {
-    const scale = opts.scale != null ? opts.scale : 1;
-    const base = opts.base || simulate(m, p, policy, ctx, { expected: false });
-    const measure = base.finishHours != null ? "finishHours" : base.partialFinishHours != null ? "partialFinishHours" : null;
-    const T0 = measure ? base[measure] : null;
-    const out = { prices: {}, measure, partial: measure === "partialFinishHours", baseHours: T0, deltas: {}, reasons: {}, blocking: base.blocking, excluded: base.excluded };
-    const st = initState(p, m);
-    for (const key of keys) {
-      const fail2 = (why) => {
-        out.prices[key] = null;
-        out.reasons[key] = why;
-      };
-      const pert = perturb(m, p, ctx, st, key, scale);
-      if (pert.reason) {
-        fail2(pert.reason);
-        continue;
-      }
-      out.deltas[key] = pert.delta;
-      if (!measure) {
-        fail2("the base run has no finish and no partial finish");
-        continue;
-      }
-      const T1 = simulate(m, pert.p || p, policy, pert.ctx || ctx, { expected: false })[measure];
-      if (T1 == null) {
-        fail2("the perturbed run has no " + measure);
-        continue;
-      }
-      out.prices[key] = (T0 - T1) / pert.delta;
-    }
-    return out;
-  }
-  function perturb(m, p, ctx, st, key, scale) {
-    if (key === "gold") {
-      const d = DELTAS.gold * scale;
-      return { p: { ...p, gold: (p.gold || 0) + d }, delta: d };
-    }
-    if (key === "credit") {
-      if (!Number.isFinite(ctx.leverBudget)) return { reason: "no lever budget in ctx" };
-      return { ctx: { ...ctx, leverBudget: ctx.leverBudget + DELTAS.credit }, delta: DELTAS.credit };
-    }
-    if (key === "log") {
-      if (logFull(st)) return { reason: "the collection log is full" };
-      return { p: withLogEntry(p, st, { ...p }), delta: DELTAS.log };
-    }
-    if (key.startsWith("xp:")) return perturbXp(m, p, ctx, st, key.slice(3), scale);
-    if (key.startsWith("item:")) return perturbItem(m, p, st, key.slice(5));
-    return { reason: "unknown key" };
-  }
-  function perturbXp(m, p, ctx, st, s, scale) {
-    if (!p.skills || !p.skills[s] || !st.skills[s]) return { reason: "skill " + s + " is not on the account" };
-    const xp = st.skills[s].xp;
-    const goal = ctx.goals ? ctx.goals[s] : m.valuation.targetXp(s);
-    const need = goal != null ? Math.max(0, Math.min(goal, XP_CAP) - xp) : 0;
-    const want = Math.max(DELTAS.xpShare * need, DELTAS.xpMin) * scale;
-    const delta = Math.min(want, XP_CAP - xp);
-    if (!(delta > 0)) return { reason: s + " is at the 500M cap" };
-    return { p: { ...p, skills: { ...p.skills, [s]: { ...p.skills[s], xp: xp + delta } } }, delta };
-  }
-  var logFull = (st) => st.logTotal > 0 && st.logCount >= st.logTotal;
-  function withLogEntry(p, st, q) {
-    q.collectionsCount = st.logCount + 1;
-    const luck = st.skills.luck;
-    if (luck) {
-      const xp = Math.min(XP_CAP, luck.xp + collectionLuckXp(luck.level));
-      q.skills = { ...q.skills || p.skills, luck: { ...p.skills.luck, xp } };
-    }
-    return q;
-  }
-  function perturbItem(m, p, st, id) {
-    const ownKey = resolveItem(m, p, st, id);
-    if (!ownKey) return { reason: "unknown item " + id };
-    if (st.own[ownKey] >= 0.5) return { reason: ownKey + " is already owned" };
-    const q = { ...p };
-    const i = ownKey.indexOf(":"), kind = ownKey.slice(0, i), rest = ownKey.slice(i + 1);
-    if (kind === "pet" || kind === "shiny") {
-      const v = p.pets && p.pets[rest] || {};
-      q.pets = { ...p.pets || {}, [rest]: { normal: v.normal || 0, shiny: v.shiny || 0, [kind === "pet" ? "normal" : "shiny"]: 1 } };
-    } else if (kind === "log") {
-      const j = rest.indexOf(":"), src = rest.slice(0, j), item = rest.slice(j + 1);
-      q.collections = { ...p.collections || {}, [src]: { ...p.collections && p.collections[src] || {}, [item]: true } };
-    } else {
-      q.unlocks = { ...p.unlocks || {}, [kind]: { ...p.unlocks && p.unlocks[kind] || {}, [rest]: true } };
-    }
-    if (!logFull(st)) withLogEntry(p, st, q);
-    return { p: q, delta: DELTAS.item };
-  }
-  function resolveItem(m, p, st, id) {
-    const items = m.items || {};
-    const i = id.indexOf(":");
-    if (i < 0) {
-      const b = items[id] && BUCKETS[items[id].unlockType];
-      return b ? b + ":" + id : null;
-    }
-    const kind = id.slice(0, i), rest = id.slice(i + 1);
-    if (kind === "pet" || kind === "shiny") return rest === "allSkills" || st.skills[rest] ? id : null;
-    if (kind === "log") {
-      const j = rest.indexOf(":");
-      if (j < 0) return null;
-      const src = rest.slice(0, j), item = rest.slice(j + 1);
-      if (p.collections && p.collections[src] && item in p.collections[src]) return id;
-      if (src === "alms_rewards") {
-        const lv = /^lv(\\\\d+)$/.exec(item);
-        return lv && +lv[1] % 5 === 0 && +lv[1] >= 5 && +lv[1] <= 120 ? id : null;
-      }
-      if (src === "plunder_gauntlets") return items[item] ? id : null;
-      if ((m.encounters || []).some((e) => e.taskId === src && (e.rareDrops || []).some((d) => d.itemId === item))) return id;
-      const raids = m.raids && m.raids.list || [];
-      if (raids.some((r) => "raid_" + r.id === src && (r.dropTable && r.dropTable.rare || []).some((d) => d.itemId === item))) return id;
-      return null;
-    }
-    return items[rest] && BUCKETS[items[rest].unlockType] === kind ? id : null;
-  }
-
   // src/core/sim/boosts.js
   var BOOST_NOTES = Object.freeze({
     scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
@@ -34270,29 +32990,29 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/optionValue.js
   var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:|t:|k\\\\d+:)/;
   var isQ = (id) => id.startsWith("q:");
-  function pricedColumn(call, id, prices2) {
+  function pricedColumn(call, id, prices) {
     const t = call.tracks[id], terms = {};
     let rent = 0;
     const put = (k, v) => {
       if (v) terms[k] = (terms[k] || 0) + v;
     };
-    for (const k in t.xp) if (prices2.xp[k]) put("xp:" + k, t.xp[k] * prices2.xp[k]);
-    if (prices2.luck && t.luckXp) put("luck", t.luckXp * prices2.luck);
-    if (prices2.gold && t.gold) put("gold", t.gold * prices2.gold);
+    for (const k in t.xp) if (prices.xp[k]) put("xp:" + k, t.xp[k] * prices.xp[k]);
+    if (prices.luck && t.luckXp) put("luck", t.luckXp * prices.luck);
+    if (prices.gold && t.gold) put("gold", t.gold * prices.gold);
     const lr = call.logRates && call.logRates[id];
     if (lr) {
-      for (const k in lr) if (prices2.log[k]) put("log:" + k, lr[k] * prices2.log[k]);
+      for (const k in lr) if (prices.log[k]) put("log:" + k, lr[k] * prices.log[k]);
     }
     const aux = call.aux || {};
-    for (const pl in prices2.pool) {
+    for (const pl in prices.pool) {
       const c = aux.pools && aux.pools[pl] && aux.pools[pl][id];
-      if (c) put("pool:" + pl, c * prices2.pool[pl]);
+      if (c) put("pool:" + pl, c * prices.pool[pl]);
     }
-    for (const q in prices2.row) {
+    for (const q in prices.row) {
       const r = aux.rows && aux.rows[q], c = r && r.tracks && r.tracks[id];
       if (!c) continue;
-      if (QUEUE_ROW.test(q)) rent -= c * prices2.row[q];
-      else put("row:" + q, c * prices2.row[q]);
+      if (QUEUE_ROW.test(q)) rent -= c * prices.row[q];
+      else put("row:" + q, c * prices.row[q]);
     }
     return { terms, rent };
   }
@@ -34327,17 +33047,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!fs) return { error: "the plan has no split from here (nothing left for the time split to plan)" };
     if (!fs.lp) return { error: "the split's programme was not recorded" };
     if (fs.probeError) return { error: "the option probes could not be priced: " + fs.probeError };
-    const prices2 = fs.prices, real = fs.lp;
+    const prices = fs.prices, real = fs.lp;
     const call = (fs.probes || []).find((c) => sameProgramme(real, c));
     if (!call) return { error: "no recorded programme matches the split's rows" };
     const acts = {}, mobs = {};
-    const time = call.tracks[TIME_PROBE] ? pricedColumn(call, TIME_PROBE, prices2).terms : {};
+    const time = call.tracks[TIME_PROBE] ? pricedColumn(call, TIME_PROBE, prices).terms : {};
     const fig = {};
     for (const id in call.tracks) {
       const t = call.tracks[id], pr = t && t.known && t.src && t.src.probe;
       if (!pr) continue;
       const g = id.replace(/:([nl])\\\\d+(:scrap)?$/, ":$1$2");
-      (fig[g] || (fig[g] = {}))[pr.mult] = { id, src: t.src, col: pricedColumn(call, id, prices2) };
+      (fig[g] || (fig[g] = {}))[pr.mult] = { id, src: t.src, col: pricedColumn(call, id, prices) };
     }
     for (const g in fig) {
       const a = fig[g][1], b = fig[g][2];
@@ -34382,11 +33102,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (q) for (const id in real.tracks) {
       const type = q.typeOf[id], rho = q.rowsPerHour[id];
       if (!type || !(rho > 0) || !real.tracks[id].known || real.tracks[id].src && real.tracks[id].src.stampOf) continue;
-      const r = pricedColumn(real, id, prices2).rent / rho;
+      const r = pricedColumn(real, id, prices).rent / rho;
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -34500,8 +33220,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const plain = (id) => id in val ? val[id] : val[id] = Math.max(0, nodeValue(byId[id]) || 0);
     const v = plain;
     const can = (n, have) => (!n.requiresLevel || level >= n.requiresLevel) && (n.requires || []).every((r) => r === starter || have.has(r));
-    function grow(start2, v2 = plain) {
-      const have = new Set(start2);
+    function grow(start, v2 = plain) {
+      const have = new Set(start);
       while (have.size < points) {
         let best = null;
         for (const n of tree.nodes) {
@@ -34619,13 +33339,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var SAMPLING_SIGMAS = 3 * Math.SQRT2;
   async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pause = null } = {}) {
     let solves = 0, sampling = 0;
-    const run2 = async (q2) => {
+    const run = async (q2) => {
       solves++;
       const s = await solve(q2), f = s && typeof s === "object" ? s.finish : s;
       if (s && typeof s === "object" && s.sampling > sampling) sampling = s.sampling;
       return f > 0 ? f : null;
     };
-    const base = await run2(p);
+    const base = await run(p);
     if (!(base > 0)) return { error: "the solve of today's state gave no finish" };
     const out = { base, solves: 0, trees: {} };
     let q = p, F = base;
@@ -34636,14 +33356,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const weigh = !!respec[t] && held.length > 0;
       const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, noise: 0, grown: [] };
       if (!(level > held.length) && !weigh) continue;
-      const units = r.units = await talentUnits(m, q, t, F, run2, { pause });
+      const units = r.units = await talentUnits(m, q, t, F, run, { pause });
       const nodeValue = (n) => (units[effectKey(n)] || 0) * (n.value || 0);
       const keep = planTree({ tree, allocated: held, level, nodeValue, creditHours: Infinity });
       r.grown = keep.allocations;
-      let pick2 = keep, Fk = F;
+      let pick = keep, Fk = F;
       if (keep.allocations.length) {
         if (pause) await pause();
-        Fk = await run2(withTree(q, t, held.concat(keep.allocations))) || F;
+        Fk = await run(withTree(q, t, held.concat(keep.allocations))) || F;
       }
       r.keepHours = Fk;
       if (weigh) {
@@ -34651,7 +33371,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (re.respec) {
           const ids = held.filter((id) => !re.refunds.includes(id)).concat(re.allocations);
           if (pause) await pause();
-          const Fr = await run2(withTree(q, t, ids));
+          const Fr = await run(withTree(q, t, ids));
           r.weighed = true;
           r.respecHours = Fr;
           r.credits = re.refunds.length * REFUND_CREDITS;
@@ -34659,13 +33379,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           r.gain = Fr > 0 ? Fk - Fr : 0;
           r.noise = Math.max(NOISE * Fk, SAMPLING_SIGMAS * sampling);
           if (Fr > 0 && r.gain > r.cost && r.gain > r.noise) {
-            pick2 = re;
+            pick = re;
             r.respec = true;
           }
         }
       }
-      r.refunds = r.respec ? pick2.refunds : [];
-      r.allocations = pick2.allocations;
+      r.refunds = r.respec ? pick.refunds : [];
+      r.allocations = pick.allocations;
       const now2 = held.filter((id) => !r.refunds.includes(id)).concat(r.allocations);
       q = withTree(q, t, now2);
       F = r.respec ? r.respecHours : Fk;
@@ -34677,8 +33397,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/worker/simWorker.js
   var origin = null;
   var modelP = null;
-  var gen = 0;
-  var run = null;
   var post = (x) => self.postMessage(x);
   var msgOf = (e) => String(e && e.message || e);
   function getModel() {
@@ -34697,38 +33415,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function syncModel(m, ctx, ms) {
     if (ctx && ctx.ad) m.skilling.setActivitiesData(ctx.ad);
     if (ms && ms.killFactor && m.combat.setKillFactor) m.combat.setKillFactor(ms.killFactor);
-  }
-  async function start(d) {
-    const my = ++gen;
-    run = null;
-    try {
-      const m = await getModel();
-      if (my !== gen) return;
-      syncModel(m, d.ctx, d.modelState);
-      const st = searchPlan.init(m, d.p, d.ctx, d.opts || {});
-      run = { m, ctx: d.ctx, st };
-      let sent = null;
-      const send = (error) => {
-        post({ t: "update", id: d.id, best: st.best !== sent ? { policy: st.best.policy, result: st.best.result } : null, tried: st.tried, done: st.done, error });
-        sent = st.best;
-      };
-      send();
-      const loop = () => {
-        if (my !== gen) return;
-        try {
-          searchPlan.step(st);
-        } catch (e) {
-          st.done = true;
-          send(msgOf(e));
-          return;
-        }
-        if (st.best !== sent || st.done) send();
-        if (!st.done) setTimeout(loop, 0);
-      };
-      if (!st.done) setTimeout(loop, 0);
-    } catch (e) {
-      if (my === gen) post({ t: "update", id: d.id, fatal: msgOf(e), tried: 0, done: true });
-    }
   }
   async function now(d) {
     try {
@@ -34811,38 +33497,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     if (d.t === "talents") {
       talents(d);
-      return;
-    }
-    if (d.t === "cancel") {
-      gen++;
-      return;
-    }
-    if (d.t === "start") {
-      start(d);
-      return;
-    }
-    if (d.t === "prices") {
-      try {
-        if (!run) throw new Error("no search yet");
-        const best = run.st.best;
-        const same = best && JSON.stringify(best.policy) === JSON.stringify(d.policy);
-        const val = prices(run.m, run.st.p, d.policy, run.ctx, d.keys, same && best.result ? { base: best.result } : void 0);
-        post({ t: "prices", pid: d.pid, val });
-      } catch (er) {
-        post({ t: "prices", pid: d.pid, error: msgOf(er) });
-      }
     }
   };
 })();
 \`], { type: "text/javascript" }))), win.location.origin);
       }
     } catch (e) {
-      console.warn("Whole-game plan worker could not start; the search runs here when asked:", e);
+      console.warn("The solve's worker could not start; picks go by the old estimate:", e);
       engine = null;
     }
-    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value", locks: () => cfg });
+    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value", locks: () => cfg });
     simRef = sim;
-    sim.onChange(() => panel && panel.scheduleRender());
     sim.onNowPrices(() => {
       if (cfg.mode === "value") auto.markDirty("plan prices");
       auto.solved();
@@ -34894,7 +33559,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }).catch(() => {
       });
       win.setTimeout(refreshCustom, 3e3);
-      win.setTimeout(() => sim.poll(), 1e4);
       if (!customTimer) customTimer = win.setInterval(refreshCustom, 15 * 60 * 1e3);
     });
     conn.onChange(() => panel.scheduleRender());

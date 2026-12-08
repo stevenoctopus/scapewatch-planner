@@ -1,9 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSimApp, simContext, groupBlocking, describeStep, trackName, accountSnapshot } from '../src/app/simApp.js';
+import { createSimApp, simContext, accountSnapshot } from '../src/app/simApp.js';
 import { createAutoMode } from '../src/app/autoMode.js';
-import { simPlanHtml } from '../src/ui/panel.js';
-import { searchPlan } from '../src/core/sim/optimize.js';
 import { leverCost } from '../src/core/points.js';
 import { realisticAccount } from './realistic-account.js';
 
@@ -24,7 +22,7 @@ function setup(opts = {}) {
   const conn = fakeConn(R.p, { weights: { skills: { luck: 3, fish: 1 } }, totalSkillCredits: 40 });
   const knowledge = fakeKnowledge({ 'plunder:plunder10': { n: 40, items: { gold: 2000 } } });
   const rewards = { status: () => ({ thanksReady: false, thanksIn: 5 }) };
-  const app = createSimApp({ conn, getModel: () => Promise.resolve(R.m), knowledge, rewards, searchOpts: { maxCandidates: 2, seed: 1 }, pollMs: 0, ...opts });
+  const app = createSimApp({ conn, getModel: () => Promise.resolve(R.m), knowledge, rewards, pollMs: 0, ...opts });
   return { R, conn, knowledge, app };
 }
 
@@ -78,51 +76,6 @@ test('the account snapshot carries the gold held in the bank and bag', async () 
   assert.equal(p.gold, undefined, 'the live player is not changed');
 });
 
-test('groupBlocking: log entries with the same reason are one line; others stay as they are', () => {
-  const g = groupBlocking([
-    'log log:a:x: no known track drops it',
-    'log log:b:y: no known track drops it (fight:b: needs Slay 50)',
-    'log pet:fish: no known track drops it',
-    'chaos dungeon drops: record the odds from a Chaos run',
-    'combat:range:strength: no safe fight at your Slay level and gear',
-  ]);
-  assert.equal(g.length, 3);
-  assert.equal(g[0].text, '3 log entries: no known track drops them');
-  assert.equal(g[0].items.length, 3);
-  assert.equal(g[1].text, 'chaos dungeon drops: record the odds from a Chaos run');
-  assert.equal(g[2].text, 'combat:range:strength: no safe fight at your Slay level and gear');
-  assert.equal(groupBlocking(['log pet:fish: no known track drops it'])[0].text, 'log pet:fish: no known track drops it');
-});
-
-test('describeStep: timeline entries in plain words', () => {
-  assert.equal(describeStep({ t: 1, kind: 'level', detail: { skill: 'vigor', level: 18 } }), 'Vigor reaches level 18');
-  assert.equal(describeStep({ t: 1, kind: 'goal', detail: { skill: 'fish' } }), 'Fish goal reached');
-  assert.equal(describeStep({ t: 1, kind: 'cap', detail: { skill: 'fish' } }), 'Fish hits the 500M XP cap');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'slay', level: 50, track: 'combat:melee:accuracy' } }), 'Train Slay to level 50 (Melee, accuracy XP)');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'fish', level: 40, track: 'skill:fish:t4' } }), 'Train Fish to level 40 (Fish at tier 4)');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'slay', level: 50, end: true } }), 'Stop training Slay');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'pet:fish', track: 'skill:fish:t0' } }), 'Farm the Fish pet (Fish at tier 0)');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'pet:alms', track: 'skill:fish:t2', wait: true } }), 'Wait for Thank You claims to give the Alms pet (Fish at tier 2)');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'log:feeble_acid_slime:x', track: 'fight:feeble_acid_slime' } }, { items: { x: { name: 'Slime Gem' } }, encounters: [{ taskId: 'feeble_acid_slime', name: 'Feeble Acid Slime' }] }), 'Farm Slime Gem (Fight Feeble Acid Slime)');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'log:raid_feeble:x', track: 'delve:feeble', auto: true } }, { items: {}, raids: { list: [{ id: 'feeble', name: 'Feeble Dungeon' }] } }), 'Farm log:raid_feeble:x (Feeble Dungeon raids)');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'farm', target: 'x', track: 'fortify' } }), 'Farm x (Fortress runs)');
-  assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'tools:fish_lucky', luckXp: 100 } }), 'New log entry: tools:fish_lucky');
-  assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'shiny:fish' } }), 'New log entry: the shiny Fish pet');
-  assert.equal(describeStep({ t: 1, kind: 'cape', detail: { key: 'fish:skillCape' } }), 'New cape: Fish skill cape');
-  assert.equal(describeStep({ t: 1, kind: 'cape', detail: { key: 'fish:trimmedCape' } }), 'New cape: Fish trimmed cape');
-  assert.equal(describeStep({ t: 1, kind: 'thanks', detail: { claims: 2, almsXp: 2000, gold: 2000 } }), 'Claim the Thank You reward ×2 (+2,000 Alms XP, +2,000 gold)');
-  assert.equal(describeStep({ t: 1, kind: 'finish', detail: {} }), 'Finished');
-  assert.equal(describeStep({ t: 1, kind: 'stock', detail: { pool: 'raw:mine:t3', empty: true } }), 'Out of Mine tier 3 raws');
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'smith', level: 40, track: 'skill:smith:t3:scrap' } }), 'Train Smith to level 40 (Smith at tier 3 on Scrap)');
-  // Ruling AM: a train on the chain's split
-  assert.equal(describeStep({ t: 1, kind: 'detour', detail: { kind: 'train', target: 'smith', level: 40, track: 'chain:smith' } }), 'Train Smith to level 40 (Smith with Mine feeding it)');
-  // an item the model names
-  assert.equal(describeStep({ t: 1, kind: 'own', detail: { key: 'log:m:x' } }, { items: { x: { name: 'Shiny X' } } }), 'New log entry: Shiny X');
-  assert.equal(trackName('skill:fish'), 'Fish');
-  assert.equal(trackName('combat:magic:strength'), 'Magic, strength XP');
-  assert.equal(trackName('quests'), 'Quests');
-});
-
 test('autoMode: a failed step whose label is a function logs the label, not its source', async () => {
   const intervals = [];
   const win = { setInterval: (f) => { intervals.push(f); return 1; }, clearInterval: () => {} };
@@ -138,73 +91,13 @@ test('autoMode: a failed step whose label is a function logs the label, not its 
   assert.match(line, /Talents.*failed: boom/);
 });
 
-test('simPlanHtml: finish date, or "Not solvable yet" with the priced finish; blocking grouped; next steps', () => {
-  assert.match(simPlanHtml(null, 'searching'), /Working out the whole-game plan/);
-  const base = { tried: 12, unknown: ['unmodelled: bounty seal'], blocking: [], next: [{ t: 2, kind: 'level', detail: { skill: 'vigor', level: 18 } }] };
-  const solved = simPlanHtml({ ...base, finishHours: 100, partialFinishHours: 100, finishAt: new Date(2027, 0, 5), partialAt: new Date(2027, 0, 5) }, 'done');
-  assert.match(solved, /Finish: <b>/);
-  assert.match(solved, /2027/);
-  assert.match(solved, /in 2\.0 h: Vigor reaches level 18/);
-  assert.match(solved, /Left out of the model.*: 1 item/);
-  const blocked = ['log a:x: no known track drops it', 'log b:y: no known track drops it', 'chaos dungeon drops: record the odds from a Chaos run'];
-  const part = simPlanHtml({ ...base, blocking: blocked, unknown: blocked, finishHours: null, partialFinishHours: 300, finishAt: null, partialAt: new Date(2027, 1, 1) }, 'searching');
-  assert.match(part, /Not solvable yet/);
-  assert.match(part, /everything priced done by <b>/);
-  assert.match(part, /2 log entries: no known track drops them/);
-  assert.match(part, /chaos dungeon drops/);
-  assert.match(part, /still searching/);
-  assert.doesNotMatch(part, /Left out of the model/);
-  assert.doesNotMatch(part, /Infinity|NaN/);
-});
-
-test('groupBlocking: only the exact "drops it" phrase becomes plural', () => {
-  const g = groupBlocking(['log a:x: nothing gives it a home', 'log b:y: nothing gives it a home']);
-  assert.equal(g[0].text, '2 log entries: nothing gives it a home');
-});
-
-// An in-process stand-in for app/simEngine.js + worker/simWorker.js: the same messages, run on setTimeout.
-function fakeEngine(m) {
-  let id = 0, run = null;
-  const eng = {
-    started: 0, cancels: 0,
-    start(job, onUpdate) {
-      const my = ++id; eng.started++;
-      const j = structuredClone({ p: job.p, ctx: job.ctx, opts: job.opts }); // what postMessage would do
-      setTimeout(() => {
-        if (my !== id) return;
-        const st = searchPlan.init(m, j.p, j.ctx, j.opts);
-        run = { st, ctx: j.ctx };
-        let sent = null;
-        const send = () => { onUpdate({ best: st.best !== sent ? { policy: st.best.policy, result: st.best.result } : null, tried: st.tried, done: st.done }); sent = st.best; };
-        send();
-        const loop = () => { if (my !== id) return; searchPlan.step(st); if (st.best !== sent || st.done) send(); if (!st.done) setTimeout(loop, 0); };
-        if (!st.done) setTimeout(loop, 0);
-      }, 0);
-    },
-    cancel() { id++; eng.cancels++; },
-    prices: (policy, keys) => Promise.resolve(Object.fromEntries(keys.map(k => [k, 1]))),
-    stop() { id++; },
-  };
-  return eng;
-}
-
-test('engine: a fatal error (the worker could not load the game data) shows as the status', async () => {
-  const eng = { start(job, on) { setTimeout(() => on({ fatal: 'Could not load /shared/data/items.json (500)', tried: 0, done: true }), 0); }, cancel() {}, stop() {}, prices: () => Promise.reject(new Error('x')) };
-  const { app } = setup({ engine: eng });
-  try {
-    await app.solveNow();
-    assert.match(app.status(), /Whole-game plan failed: Could not load/);
-    assert.match(simPlanHtml(app.getPlan(), app.status()), /Could not load/);
-  } finally { app.stop(); }
-});
-
 // --- Task LP: the plan's prices now ---------------------------------------------------------------------------------
 test('live prices: off unless asked for; on the Automator\'s triggers, one request for a burst; cached by the state', async () => {
   const jobs = [];
   const snap = { t: 0, finish: 12, prices: { xp: { fish: 0.001 }, luck: 0, gold: 0, log: {}, pool: {}, row: {} }, walk: { v: 10, B: 28 }, time: {}, stock: {}, acts: {}, mobs: {}, rent: {}, queue: null };
-  const engine = { start() {}, cancel() {}, stop() {}, prices: async () => ({}), now: async job => { jobs.push(job); return snap; } };
+  const engine = { stop() {}, now: async job => { jobs.push(job); return snap; } };
   let on = false;
-  const { app, conn } = setup({ engine, manual: true, livePrices: () => on, nowDebounceMs: 20 });
+  const { app, conn } = setup({ engine, livePrices: () => on, nowDebounceMs: 20 });
   try {
     conn.emit('task_complete');
     await sleep(60);
@@ -216,7 +109,6 @@ test('live prices: off unless asked for; on the Automator\'s triggers, one reque
     await sleep(80);
     assert.equal(jobs.length, 1, 'a burst is one request');
     assert.ok(jobs[0].p && jobs[0].ctx && typeof jobs[0].p.gold === 'number');
-    assert.equal(jobs[0].policy, undefined); // the account as it stands: the search's policy is not applied to it
     const np = app.getNowPrices();
     assert.equal(np.source, 'plan'); assert.equal(np.finishHours, 12); assert.equal(np.prices, snap.prices); assert.ok(np.at instanceof Date);
     assert.ok(app.pricer() && app.pricer().snap === snap);
@@ -275,32 +167,14 @@ test('live prices: off unless asked for; on the Automator\'s triggers, one reque
   } finally { app.stop(); }
 });
 
-test('live prices need the search\'s worker: without one nothing is worked out on this thread', async () => {
-  const { app, conn } = setup({ manual: true, livePrices: () => true, nowDebounceMs: 5 });
+test('live prices need the solve\'s worker: without one nothing is worked out on this thread', async () => {
+  const { app, conn } = setup({ livePrices: () => true, nowDebounceMs: 5 });
   try {
     conn.emit('task_complete');
     await sleep(40);
     assert.equal(app.getNowPrices(), null);
     assert.equal(app.pricer(), null);
   } finally { app.stop(); }
-});
-
-// v0.50.8 (Steven, 8 Dec 2026: no finish date in the tool): the tool's app never runs the whole-game search
-test('search: false: no whole-game search even when asked, game events start none, and the Plan tab has no block for it', async () => {
-  const { app, conn } = setup({ search: false, manual: true, debounceMs: 1 });
-  try {
-    assert.equal(app.noSearch, true);
-    assert.equal(await app.solveNow(), null);
-    conn.emit('level_up', {});
-    app.poll();
-    await new Promise(r => setTimeout(r, 30));
-    await app.idle();
-    assert.equal(app.getPlan(), null);
-    assert.equal(app.status(), 'idle');
-  } finally { app.stop(); }
-  // the default app still searches (the tests' tool)
-  const d = setup();
-  try { assert.equal(d.app.noSearch, false); } finally { d.app.stop(); }
 });
 
 // --- Boost values: the missing unlock drops' worth, worked out after the solve of today's state ------------------------
@@ -314,11 +188,11 @@ test('boosts: valued once per state after the live prices, on the snapshot the p
   const mk = () => ({ t: 0, finish: 100, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} }, walk: null, time: {}, stock: {}, acts: {}, mobs: { test_slime: { chance: 0, range: { min: 20, max: 60 }, rollsPerKill: 1, n: fig, l: fig } }, rolls: { test_slime: 40 }, rent: {}, queue: null });
   const nows = [], jobs = [];
   const engine = {
-    start() {}, cancel() {}, stop() {}, prices: async () => ({}),
+    stop() {},
     now: async job => { nows.push(job); return mk(); },
     boosts: async job => { jobs.push(job); return { base: 100, list: [{ key: 'log:test_slime:test_lantern', taskId: 'test_slime', itemId: 'test_lantern', oneIn: 500, bucket: 'tools', name: 'Test Lantern', worth: 40, rollsPerKill: 1, hoursToGet: 2.5, lossPerHour: 0.4, hazard: 0.08, hoursUntil: 12.5, dropWorth: 5 }] }; },
   };
-  const { app, conn } = setup({ engine, manual: true, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(m2) });
+  const { app, conn } = setup({ engine, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(m2) });
   try {
     let told = 0;
     app.onBoosts(() => { told++; });
@@ -358,11 +232,11 @@ test('talents: asked of the worker once per state, with the solve\'s price of a 
   const mk = () => ({ t: 0, finish: 100, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: { 'q:credits': 0.25 }, row: {} }, walk: null, time: {}, stock: {}, acts: {}, mobs: {}, rolls: {}, rent: {}, queue: null });
   const jobs = [];
   const engine = {
-    start() {}, cancel() {}, stop() {}, prices: async () => ({}), boosts: async () => ({ base: null, list: [] }),
+    stop() {}, boosts: async () => ({ base: null, list: [] }),
     now: async () => mk(),
     talents: async job => { jobs.push(job); await sleep(5); return { base: 100, solves: 1, trees: { fortify: { refunds: [], allocations: ['n1'] } } }; },
   };
-  const { app, conn } = setup({ engine, manual: true, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(R.m) });
+  const { app, conn } = setup({ engine, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(R.m) });
   try {
     let told = 0;
     app.onTalents(() => { told++; });

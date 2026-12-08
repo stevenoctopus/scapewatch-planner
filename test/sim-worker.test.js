@@ -1,4 +1,4 @@
-// The search worker's `now` message (worker/simWorker.js; review M7): the plan's prices at the state sent, computed by
+// The solve worker's `now` message (worker/simWorker.js; review M7): the plan's prices at the state sent, computed by
 // core/sim/optionValue.js nowPrices on the worker's own model. The worker's globals (self, fetch) are stood in for.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
