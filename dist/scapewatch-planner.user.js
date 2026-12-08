@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.18
+// @version      0.51.19
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.18" : "dev";
+  var VERSION = true ? "0.51.19" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1503,7 +1503,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let sum = 0;
     if (!ccd) for (let k = minHit; k <= maxHit; k++) sum += cutBy(finalDamage(k, red), post2);
     const interval = a.speed * (1 - Math.min(C.VIGOR_REDUCTION_CAP, ((a.vigorScore || 0) + 1) * C.VIGOR_SLOPE)) * (1 - (a.swiftPct || 0) / 100);
-    return { A, D, maxHit, minHit, hit, red, n, avgHit: ccd ? NaN : sum / n, interval, cm: NaN, cc: NaN, sumCrit: 0, critFloor, post: post2, critTaken, ccd };
+    return { A, D, maxHit, minHit, hit, red, n, avgHit: ccd ? NaN : sum / n, interval, cm: NaN, cc: NaN, sumCrit: 0, critFloor, post: post2, critTaken, ccd, land: null, landKey: "", kills: null };
   }
   function swingAt(pre, critChance, critMultPct) {
     if (pre.cm !== critMultPct || pre.ccd && pre.cc !== critChance) {
@@ -1530,7 +1530,52 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const g = critDamage(Math.max(pre.maxHit, pre.critFloor), critMultPct);
       maxLand = Math.max(maxLand, cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post));
     }
-    return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, maxLand, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval };
+    return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, maxLand, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval, pre, critChance, critMultPct };
+  }
+  function landDist(pre, critChance, critMultPct) {
+    const key = critChance + "|" + critMultPct;
+    if (pre.land && pre.landKey === key) return pre.land;
+    const bonus = pre.ccd ? 1 + pre.ccd * critChance : 1;
+    const acc = /* @__PURE__ */ new Map(), add = (d2, q) => {
+      if (q > 0) acc.set(d2, (acc.get(d2) || 0) + q);
+    };
+    const qn = (1 - critChance) / pre.n, qc = critChance / pre.n;
+    for (let k = pre.minHit; k <= pre.maxHit; k++) {
+      add(cutBy(finalDamage(pre.ccd ? Math.floor(k * bonus) : k, pre.red), pre.post), qn);
+      if (qc > 0) {
+        const g = critDamage(Math.max(k, pre.critFloor), critMultPct);
+        add(cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post), qc);
+      }
+    }
+    const d = [...acc.keys()].sort((x, y) => x - y);
+    pre.land = { d, q: d.map((x) => acc.get(x)) };
+    pre.landKey = key;
+    pre.kills = null;
+    return pre.land;
+  }
+  function swingsToKill(sw, hp) {
+    const pre = sw && sw.pre;
+    if (!pre || !(pre.hit > 0)) return Infinity;
+    const H2 = Math.max(0, Math.ceil(hp));
+    if (!H2) return 0;
+    const land = landDist(pre, sw.critChance || 0, sw.critMultPct);
+    let memo6 = pre.kills;
+    if (!memo6) memo6 = pre.kills = /* @__PURE__ */ new Map();
+    let v = memo6.get(H2);
+    if (v !== void 0) return v;
+    const d = land.d, q = land.q, m = d.length, E = new Float64Array(H2 + 1);
+    for (let h = 1; h <= H2; h++) {
+      let e = 1;
+      for (let i = 0; i < m; i++) {
+        const r = h - d[i];
+        if (r <= 0) break;
+        e += q[i] * E[r];
+      }
+      E[h] = e;
+    }
+    v = E[H2] / pre.hit;
+    memo6.set(H2, v);
+    return v;
   }
   function swing(a, d) {
     return swingAt(swingPre(a, d), a.critChance, a.critMultPct);
@@ -1847,7 +1892,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let pSwing = swingAt(pre.player, critChance, critMultPct), mSwing = pre.mob;
       let spiritChargesPerKill = 0;
       if (pc.spiritMod > 1 && pc.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
-        const ttk0 = mc.mobHP / pSwing.dps;
+        const ttk0 = swingsToKill(pSwing, mc.mobHP) * pSwing.interval;
         const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
         const nc = pc.conduits;
         const regen = Math.max(3 + 3 * nc, Math.floor(pc.maxSpirit * Math.min(0.1 + 0.1 * nc, 1)));
@@ -1861,7 +1906,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       const mobHP = mc.mobHP, playerHP = pc.playerHP;
-      const ttk = pSwing.dps > 0 ? mobHP / pSwing.dps : Infinity;
+      const ttk = pSwing.dps > 0 ? swingsToKill(pSwing, mobHP) * pSwing.interval : Infinity;
       const dmgPerKill = mSwing.dps * ttk;
       const secPerKill = (ttk + pc.respawn) * killFactor;
       const avgHeal = pc.avgHeal;
@@ -10242,7 +10287,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             });
           }
           if (supplies) await step2("Food/potion settings", () => supplies.apply(m));
-          if (talents) await step2((n) => "Talents (" + n + " changes" + (talents.unconfirmed ? ", " + talents.unconfirmed + " not confirmed" : "") + ")", () => talents.apply(m));
+          if (talents) await step2((n) => "Talents (" + n + " changes" + (talents.unconfirmed ? ", " + talents.unconfirmed + " not confirmed" : "") + ")", () => talents.apply(m, { auto: true }));
           if (slayLane) await step2("Task lane / Slay master", () => slayLane.apply(m));
           if (gear) await step2("Combat setup", () => gear.apply(m));
           await replan();
@@ -12207,14 +12252,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const tree = m.raidTrees[t];
         if (!tree) continue;
         const level = p.skills[t] && p.skills[t].level || 1;
-        out[t] = planTree({ tree, allocated: p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated || [], level, nodeValue, creditHours });
+        const allocated = p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated || [];
+        out[t] = planTree({ tree, allocated, level, nodeValue, creditHours });
+        out[t].keepPlan = planTree({ tree, allocated, level, nodeValue, creditHours: Infinity });
         out[t].nodesById = Object.fromEntries(tree.nodes.map((n) => [n.id, n]));
       }
       out.credits = S.customState && S.customState.rerollCredits || p.rerollCredits || 0;
       memo6 = { key, val: out };
       return out;
     }
-    async function apply(m) {
+    async function apply(m, { auto = false } = {}) {
       const a = advise(m);
       api.unconfirmed = 0;
       if (!a) return 0;
@@ -12244,7 +12291,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         n++;
       };
       for (const t of ["delve", "fortify"]) {
-        const r = a[t];
+        const r = a[t] && auto ? a[t].keepPlan : a[t];
         if (!r) continue;
         for (const id of r.refunds) {
           if (a.credits - n * 3 < 3 + (cfg.rerollReserve || 0)) break;
@@ -14622,7 +14669,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const maxSteps = opts.maxSteps || 2e4;
     const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
     let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
-    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
+    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), clsOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
     const allocLP = opts.allocate || allocate;
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
       if (lpLog.probe) {
@@ -16000,6 +16047,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (bases.size > 64) bases.clear();
           bases.set(sig, a.basis);
         }
+        if (lpLog && !lpLog.probe && a.prices) lpLog.clsOf.set(a.prices, c);
         return a;
       };
       const check = (a) => {
@@ -16013,6 +16061,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return { q, ok };
       };
       const next = (q) => ({ full: new Set(spec.tiers.filter((t) => q.full[t])), lambda: q.lambda });
+      if (lpLog && lpLog.probe && lpRes && lpRes.prices) {
+        const c0 = lpLog.clsOf.get(lpRes.prices);
+        if (c0) {
+          const a = run(c0);
+          return { ...a, queue: check(a).q, converged: true };
+        }
+      }
       const fullSig = (f) => spec.tiers.map((t) => f.has(t) ? "F" : "L").join("");
       const descend = (res2, from) => {
         for (let step2 = 0; step2 < 2 * TIERS.length; step2++) {
@@ -20415,7 +20470,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.18" : "dev";
+  var VERSION = true ? "0.51.19" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -21484,7 +21539,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let sum = 0;
     if (!ccd) for (let k = minHit; k <= maxHit; k++) sum += cutBy(finalDamage(k, red), post2);
     const interval = a.speed * (1 - Math.min(C.VIGOR_REDUCTION_CAP, ((a.vigorScore || 0) + 1) * C.VIGOR_SLOPE)) * (1 - (a.swiftPct || 0) / 100);
-    return { A, D, maxHit, minHit, hit, red, n, avgHit: ccd ? NaN : sum / n, interval, cm: NaN, cc: NaN, sumCrit: 0, critFloor, post: post2, critTaken, ccd };
+    return { A, D, maxHit, minHit, hit, red, n, avgHit: ccd ? NaN : sum / n, interval, cm: NaN, cc: NaN, sumCrit: 0, critFloor, post: post2, critTaken, ccd, land: null, landKey: "", kills: null };
   }
   function swingAt(pre, critChance, critMultPct) {
     if (pre.cm !== critMultPct || pre.ccd && pre.cc !== critChance) {
@@ -21511,7 +21566,52 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const g = critDamage(Math.max(pre.maxHit, pre.critFloor), critMultPct);
       maxLand = Math.max(maxLand, cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post));
     }
-    return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, maxLand, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval };
+    return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, maxLand, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval, pre, critChance, critMultPct };
+  }
+  function landDist(pre, critChance, critMultPct) {
+    const key = critChance + "|" + critMultPct;
+    if (pre.land && pre.landKey === key) return pre.land;
+    const bonus = pre.ccd ? 1 + pre.ccd * critChance : 1;
+    const acc = /* @__PURE__ */ new Map(), add = (d2, q) => {
+      if (q > 0) acc.set(d2, (acc.get(d2) || 0) + q);
+    };
+    const qn = (1 - critChance) / pre.n, qc = critChance / pre.n;
+    for (let k = pre.minHit; k <= pre.maxHit; k++) {
+      add(cutBy(finalDamage(pre.ccd ? Math.floor(k * bonus) : k, pre.red), pre.post), qn);
+      if (qc > 0) {
+        const g = critDamage(Math.max(k, pre.critFloor), critMultPct);
+        add(cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post), qc);
+      }
+    }
+    const d = [...acc.keys()].sort((x, y) => x - y);
+    pre.land = { d, q: d.map((x) => acc.get(x)) };
+    pre.landKey = key;
+    pre.kills = null;
+    return pre.land;
+  }
+  function swingsToKill(sw, hp) {
+    const pre = sw && sw.pre;
+    if (!pre || !(pre.hit > 0)) return Infinity;
+    const H2 = Math.max(0, Math.ceil(hp));
+    if (!H2) return 0;
+    const land = landDist(pre, sw.critChance || 0, sw.critMultPct);
+    let memo4 = pre.kills;
+    if (!memo4) memo4 = pre.kills = /* @__PURE__ */ new Map();
+    let v = memo4.get(H2);
+    if (v !== void 0) return v;
+    const d = land.d, q = land.q, m = d.length, E = new Float64Array(H2 + 1);
+    for (let h = 1; h <= H2; h++) {
+      let e = 1;
+      for (let i = 0; i < m; i++) {
+        const r = h - d[i];
+        if (r <= 0) break;
+        e += q[i] * E[r];
+      }
+      E[h] = e;
+    }
+    v = E[H2] / pre.hit;
+    memo4.set(H2, v);
+    return v;
   }
   function swing(a, d) {
     return swingAt(swingPre(a, d), a.critChance, a.critMultPct);
@@ -21828,7 +21928,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let pSwing = swingAt(pre.player, critChance, critMultPct), mSwing = pre.mob;
       let spiritChargesPerKill = 0;
       if (pc.spiritMod > 1 && pc.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
-        const ttk0 = mc.mobHP / pSwing.dps;
+        const ttk0 = swingsToKill(pSwing, mc.mobHP) * pSwing.interval;
         const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
         const nc = pc.conduits;
         const regen = Math.max(3 + 3 * nc, Math.floor(pc.maxSpirit * Math.min(0.1 + 0.1 * nc, 1)));
@@ -21842,7 +21942,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       const mobHP = mc.mobHP, playerHP = pc.playerHP;
-      const ttk = pSwing.dps > 0 ? mobHP / pSwing.dps : Infinity;
+      const ttk = pSwing.dps > 0 ? swingsToKill(pSwing, mobHP) * pSwing.interval : Infinity;
       const dmgPerKill = mSwing.dps * ttk;
       const secPerKill = (ttk + pc.respawn) * killFactor;
       const avgHeal = pc.avgHeal;
@@ -29476,7 +29576,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const maxSteps = opts.maxSteps || 2e4;
     const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
     let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
-    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
+    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), clsOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
     const allocLP = opts.allocate || allocate;
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
       if (lpLog.probe) {
@@ -30854,6 +30954,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (bases.size > 64) bases.clear();
           bases.set(sig, a.basis);
         }
+        if (lpLog && !lpLog.probe && a.prices) lpLog.clsOf.set(a.prices, c);
         return a;
       };
       const check = (a) => {
@@ -30867,6 +30968,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return { q, ok };
       };
       const next = (q) => ({ full: new Set(spec.tiers.filter((t) => q.full[t])), lambda: q.lambda });
+      if (lpLog && lpLog.probe && lpRes && lpRes.prices) {
+        const c0 = lpLog.clsOf.get(lpRes.prices);
+        if (c0) {
+          const a = run2(c0);
+          return { ...a, queue: check(a).q, converged: true };
+        }
+      }
       const fullSig = (f) => spec.tiers.map((t) => f.has(t) ? "F" : "L").join("");
       const descend = (res2, from) => {
         for (let step2 = 0; step2 < 2 * TIERS.length; step2++) {

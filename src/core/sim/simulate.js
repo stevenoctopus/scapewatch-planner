@@ -396,7 +396,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // opts.firstSplit (Task LP, "First split" above): every programme solved is kept by its result's prices object
   // (calls), and while probing (probe: a list) nothing is solved: the programme is recorded and the split's own result
   // is handed back
-  const lpLog = opts.firstSplit ? { calls: new WeakMap(), queueOf: new WeakMap(), probe: null, canned: null } : null;
+  const lpLog = opts.firstSplit ? { calls: new WeakMap(), queueOf: new WeakMap(), clsOf: new WeakMap(), probe: null, canned: null } : null;
   const allocLP = opts.allocate || allocateLP;
   const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
     if (lpLog.probe) { lpLog.probe.push({ tracks: tr, need, logRates: lr, aux }); return { ...lpLog.canned }; }
@@ -1760,6 +1760,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const sig = sigOf(c);
       const a = allocate(cand, need, bases.get(sig), rates, { ...(mat || {}), cols: { ...aux.cols, ...(mat && mat.cols) }, rows: { ...(mat && mat.rows), ...queueRows(spec, c) } });
       if (a.basis) { if (bases.size > 64) bases.clear(); bases.set(sig, a.basis); }
+      // (opts.firstSplit: the classification each programme was solved with, for the probe pass below)
+      if (lpLog && !lpLog.probe && a.prices) lpLog.clsOf.set(a.prices, c);
       return a;
     };
     const check = a => {
@@ -1771,6 +1773,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       return { q, ok };
     };
     const next = q => ({ full: new Set(spec.tiers.filter(t => q.full[t])), lambda: q.lambda });
+    // The probe pass (opts.firstSplit) records the split's own programme with the probe tracks in it: the rows of the
+    // classification the split was solved with (its validity rows too), not a search of its own (with the probes'
+    // Bard tracks the search takes another path and would record the classification without them).
+    if (lpLog && lpLog.probe && lpRes && lpRes.prices) {
+      const c0 = lpLog.clsOf.get(lpRes.prices);
+      if (c0) { const a = run(c0); return { ...a, queue: check(a).q, converged: true }; }
+    }
     // From a consistent split, the classifications whose regions touch it. The queue's full set is an upper set of the
     // tiers made by θ_t = s_t a_t (full when θ_t > Bλ), so a classification is a cut in the tiers grouped by equal θ
     // (a tier not made at the split is never full). Inside a region the rows are the queue's exactly (r = 0), so a split

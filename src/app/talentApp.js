@@ -1,5 +1,6 @@
-// Delve / Fortify talents: values every node in hours saved, plans the best allocation for your points, and only
-// re-specs (3 reroll credits per refund) when the better tree is worth more than the credits.
+// Delve / Fortify talents: values every node in hours saved and plans the best allocation for your points. A re-spec
+// (3 reroll credits per refund) is only advised when the better tree is worth more than the credits, and is only
+// sent when the owner presses the button: overnight mode spends free points and never refunds.
 //
 // Node value (hours):
 //  XP %  → that % of the hours left in what it boosts (global: all skills; skilling; combat; Slay; Delve; Fortify)
@@ -64,7 +65,10 @@ export function createTalentApp({ conn, cfg, levers, gear, status }) {
       const tree = m.raidTrees[t];
       if (!tree) continue;
       const level = (p.skills[t] && p.skills[t].level) || 1;
-      out[t] = planTree({ tree, allocated: (p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated) || [], level, nodeValue, creditHours });
+      const allocated = (p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated) || [];
+      out[t] = planTree({ tree, allocated, level, nodeValue, creditHours });
+      // the plan with no refund at all (a refund costs reroll credits): what the tool does on its own
+      out[t].keepPlan = planTree({ tree, allocated, level, nodeValue, creditHours: Infinity });
       out[t].nodesById = Object.fromEntries(tree.nodes.map(n => [n.id, n]));
     }
     out.credits = (S.customState && S.customState.rerollCredits) || p.rerollCredits || 0;
@@ -74,7 +78,10 @@ export function createTalentApp({ conn, cfg, levers, gear, status }) {
 
   // Sends the planned refunds/allocations. The game's reply type is unknown, so a change that is not confirmed in
   // raidTrees within talentConfirmMs is applied to our local copy and the run carries on; real trees replace it later.
-  async function apply(m) {
+  // `auto` (overnight mode): free points only, never a refund. Each refund costs 3 reroll credits and the node values
+  // behind a re-spec are estimates that shift as the account moves, so on its own the tool swapped back and forth and
+  // kept spending credits (the owner, 8 Dec 2026). A re-spec is the owner's press of the button.
+  async function apply(m, { auto = false } = {}) {
     const a = advise(m);
     api.unconfirmed = 0;
     if (!a) return 0;
@@ -96,7 +103,7 @@ export function createTalentApp({ conn, cfg, levers, gear, status }) {
       n++;
     };
     for (const t of ['delve', 'fortify']) {
-      const r = a[t];
+      const r = a[t] && auto ? a[t].keepPlan : a[t];
       if (!r) continue;
       for (const id of r.refunds) {
         if (a.credits - n * 3 < 3 + (cfg.rerollReserve || 0)) break;

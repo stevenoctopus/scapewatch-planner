@@ -62,6 +62,28 @@ test('no confirmation: all changes sent, trees updated locally, advise() reports
   assert.ok(msgs.some(([s]) => /2 changes, 2 not confirmed/.test(s)), JSON.stringify(msgs));
 });
 
+// The owner, 8 Dec 2026: "the delve/fortify talents cost reroll credits and the Automator constantly spends them".
+// Seen the same day: a page load refunded 8 Fortress talents (reroll credits 1,095 -> 1,074) on values that are
+// estimates. On its own the tool only spends free points; a refund is the owner's press of the button.
+test('on its own (auto) no refund is sent: free points go on top of what is held; the button still re-specs', async () => {
+  const tree3 = { starter: { id: 's' }, nodes: [
+    { id: 'a', tree: 'delve', requires: ['s'], effect: 'globalXpPct', value: 5 },
+    { id: 'b', tree: 'delve', requires: ['a'], effect: 'globalXpPct', value: 5 },
+    { id: 'c', tree: 'delve', requires: ['s'], effect: 'globalXpPct', value: 0.1 },
+  ] };
+  const m3 = { raidTrees: { delve: tree3 } };
+  const mk = () => { const x = setup(); x.S.player.raidTrees.delve.allocated = ['c']; x.S.customState.rerollCredits = 100; return x; };
+  const auto = mk();
+  assert.deepEqual(auto.t.advise(m3).delve.refunds, ['c'], 'the advice itself is a re-spec');
+  const n = await auto.t.apply(m3, { auto: true });
+  assert.deepEqual(auto.sent, [['allocate_talent', { tree: 'delve', nodeId: 'a' }]]);
+  assert.equal(n, 1);
+  assert.equal(await auto.t.apply(m3, { auto: true }), 0, 'nothing more to do on its own');
+  const btn = mk();
+  await btn.t.apply(m3);
+  assert.deepEqual(btn.sent.map(x => x[0] + ' ' + x[1].nodeId), ['refund_talent c', 'allocate_talent a', 'allocate_talent b']);
+});
+
 test('connection applies raidTrees from any message type', () => {
   const conn = createConnection({ WebSocket: class {}, location: { host: 'x' } });
   let changed = 0;

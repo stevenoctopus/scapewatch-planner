@@ -88,7 +88,7 @@ function swingPre(a, d) {
   let sum = 0;
   if (!ccd) for (let k = minHit; k <= maxHit; k++) sum += cutBy(finalDamage(k, red), post);
   const interval = a.speed * (1 - Math.min(C.VIGOR_REDUCTION_CAP, ((a.vigorScore || 0) + 1) * C.VIGOR_SLOPE)) * (1 - (a.swiftPct || 0) / 100);
-  return { A, D, maxHit, minHit, hit, red, n, avgHit: ccd ? NaN : sum / n, interval, cm: NaN, cc: NaN, sumCrit: 0, critFloor, post, critTaken, ccd };
+  return { A, D, maxHit, minHit, hit, red, n, avgHit: ccd ? NaN : sum / n, interval, cm: NaN, cc: NaN, sumCrit: 0, critFloor, post, critTaken, ccd, land: null, landKey: '', kills: null };
 }
 // The swing of `pre` (swingPre) at a crit chance and crit damage multiplier: swing(a, d)'s numbers, operation for
 // operation (the crit sum is its own accumulator there too).
@@ -116,7 +116,55 @@ function swingAt(pre, critChance, critMultPct) {
     const g = critDamage(Math.max(pre.maxHit, pre.critFloor), critMultPct);
     maxLand = Math.max(maxLand, cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post));
   }
-  return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, maxLand, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval };
+  return { A: pre.A, D: pre.D, maxHit: pre.maxHit, minHit: pre.minHit, maxLand, hitChance: pre.hit, reduction: pre.red, avgPerLand: avgLand, interval: pre.interval, dps: avgLand * pre.hit / pre.interval, pre, critChance, critMultPct };
+}
+// What one landed swing of `pre` deals at a crit chance and crit damage multiplier, as the game rolls it
+// (resolveAttack: the hit k is uniform on minHit..maxHit; a crit, with the crit chance, deals critDamage of it): the
+// damages and their chances, { d: [damage…] ascending, q: [chance…] }, the same numbers swingAt averages.
+function landDist(pre, critChance, critMultPct) {
+  const key = critChance + '|' + critMultPct;
+  if (pre.land && pre.landKey === key) return pre.land;
+  const bonus = pre.ccd ? 1 + pre.ccd * critChance : 1;
+  const acc = new Map(), add = (d, q) => { if (q > 0) acc.set(d, (acc.get(d) || 0) + q); };
+  const qn = (1 - critChance) / pre.n, qc = critChance / pre.n;
+  for (let k = pre.minHit; k <= pre.maxHit; k++) {
+    add(cutBy(finalDamage(pre.ccd ? Math.floor(k * bonus) : k, pre.red), pre.post), qn);
+    if (qc > 0) {
+      const g = critDamage(Math.max(k, pre.critFloor), critMultPct);
+      add(cutBy(cutBy(finalDamage(pre.ccd ? Math.floor(g * bonus) : g, pre.red), pre.critTaken), pre.post), qc);
+    }
+  }
+  const d = [...acc.keys()].sort((x, y) => x - y);
+  pre.land = { d, q: d.map(x => acc.get(x)) }; pre.landKey = key; pre.kills = null;
+  return pre.land;
+}
+/**
+ * The expected number of swings (hits and misses) of the swing `sw` (swing / swingAt) that take `hp` hit points
+ * down: exact for the game's rolls. A kill is the first swing that brings the total landed damage to hp, so the
+ * damage of the last swing past hp is lost (the overkill): the count is more than hp ÷ the mean damage of a swing.
+ * With E(h) the expected landed swings to deal h: E(h) = 1 + Σ q_d · E(max(0, h − d)), E(0) = 0 (every landed
+ * swing deals at least 1: finalDamage, cutBy), and a swing lands with the hit chance, so the answer is E(hp) ÷ hit.
+ * hp is taken whole (⌈hp⌉: mob HP is life × LIFE_HP_MULT). Infinity when the swing cannot hit.
+ */
+export function swingsToKill(sw, hp) {
+  const pre = sw && sw.pre;
+  if (!pre || !(pre.hit > 0)) return Infinity;
+  const H = Math.max(0, Math.ceil(hp));
+  if (!H) return 0;
+  const land = landDist(pre, sw.critChance || 0, sw.critMultPct);
+  let memo = pre.kills;
+  if (!memo) memo = pre.kills = new Map();
+  let v = memo.get(H);
+  if (v !== undefined) return v;
+  const d = land.d, q = land.q, m = d.length, E = new Float64Array(H + 1);
+  for (let h = 1; h <= H; h++) {
+    let e = 1;
+    for (let i = 0; i < m; i++) { const r = h - d[i]; if (r <= 0) break; e += q[i] * E[r]; }
+    E[h] = e;
+  }
+  v = E[H] / pre.hit;
+  memo.set(H, v);
+  return v;
 }
 /**
  * Expected per-swing numbers for attacker `a` against defender `d`.
@@ -403,7 +451,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // the threshold (Spirit can't go over max): spiritChargesPerKill = deficit / min(restore, max × (1 − 10%)).
     let spiritChargesPerKill = 0;
     if (pc.spiritMod > 1 && pc.maxSpirit > 0 && isFinite(pSwing.dps) && pSwing.dps > 0) {
-      const ttk0 = mc.mobHP / pSwing.dps;
+      const ttk0 = swingsToKill(pSwing, mc.mobHP) * pSwing.interval;
       const drain = 2 * ttk0 / Math.max(0.5, pSwing.interval) + ttk0 / Math.max(0.5, mSwing.interval) * (mSwing.hitChance || 0);
       const nc = pc.conduits;
       // Constants.spiritRegenOnKill(max, 0.1 per conduit, 3 per conduit) = max(3 + min, ⌊max × min(10% + pct, 1)⌋)
@@ -418,7 +466,8 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       }
     }
     const mobHP = mc.mobHP, playerHP = pc.playerHP;
-    const ttk = pSwing.dps > 0 ? mobHP / pSwing.dps : Infinity;
+    // the kill takes swingsToKill swings (exact: the last swing's damage past the monster's HP is lost), an interval each
+    const ttk = pSwing.dps > 0 ? swingsToKill(pSwing, mobHP) * pSwing.interval : Infinity;
     const dmgPerKill = mSwing.dps * ttk;
     const secPerKill = (ttk + pc.respawn) * killFactor;
     const avgHeal = pc.avgHeal;

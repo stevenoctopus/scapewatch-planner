@@ -248,10 +248,10 @@ test('real account: a later stage is solved on each slay master open and takes t
   const want = t2.left < t1.left || (t2.left === t1.left && t2.hours < t1.hours) ? 'tier2' : 'tier1';
   assert.equal(r.master, want);
   assert.equal(r.hours, r.masters.find(x => x.id === want).hours);
-  // measured 8 Dec 2026: in today's gear no monster of the second master can be fought safely at level 30, so it
-  // leaves every combat skill and the first master stays
+  // Which master wins depends on the export, so only the rule above is asserted. Measured 8 Dec 2026: on the morning
+  // export no monster of the second master could be fought safely at level 30 (12 skills left against 1); on the
+  // 16:59 export both leave 1 skill and the first master is faster (545 h against 1,051 h). The first stays in both.
   assert.equal(r.master, 'tier1');
-  assert.ok(t2.left > t1.left);
 });
 
 // --- the gear a stage makes ------------------------------------------------------------------------------------------
