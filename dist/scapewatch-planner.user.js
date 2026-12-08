@@ -5165,13 +5165,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function pairTravel(m, held, only) {
     const h = held instanceof Set ? held : new Set(held ? [held] : []);
+    const memo6 = /* @__PURE__ */ new Map();
+    const ZERO = [0, 0];
     return (a, b) => {
-      if (a === b) return [0, 0];
+      if (a === b) return ZERO;
+      let row = memo6.get(a);
+      if (!row) memo6.set(a, row = /* @__PURE__ */ new Map());
+      let v = row.get(b);
+      if (v !== void 0) return v;
       const d = m.dist(a, b), k = firingTier(d, h);
-      if (only) return [k === only ? 1 : 0, 0];
-      if (!k) return [d, 0];
-      const n = m.nodesById[b];
-      return [k === 3 ? 0 : k === 2 ? n.type === "bank" ? 0 : n.nearestBankDistance || 0 : meanFromBanks(m, b), 1];
+      if (only) v = [k === only ? 1 : 0, 0];
+      else if (!k) v = [d, 0];
+      else {
+        const n = m.nodesById[b];
+        v = [k === 3 ? 0 : k === 2 ? n.type === "bank" ? 0 : n.nearestBankDistance || 0 : meanFromBanks(m, b), 1];
+      }
+      row.set(b, v);
+      return v;
     };
   }
 
@@ -6122,6 +6132,44 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (best.gap === -Infinity) return { S: [], gap: 0, PS: 0, QS: 0 };
     return { S: [...os.slice(0, best.i), ...oc.slice(0, best.j)], gap: best.gap, PS: ps.ds[best.i], QS: pc.ds[best.j] };
   }
+  function violatedSets(x, w, p, q, policies, tol) {
+    const pols = policies.filter((pl) => (w[pl.id] || 0) > 0);
+    const F = (PS, QS) => pols.reduce((s, pl) => s + w[pl.id] * coverage(pl, PS, QS), 0);
+    const order = (d) => Object.keys(x).filter((k) => x[k] > 0 && d[k] > 0).sort((a, b) => x[b] / d[b] - x[a] / d[a] || (a < b ? -1 : 1));
+    const os = order(p), oc = order(q);
+    const pre = (o, d) => {
+      const xs = [0], ds = [0];
+      for (const k of o) {
+        xs.push(xs[xs.length - 1] + x[k]);
+        ds.push(Math.min(1, ds[ds.length - 1] + d[k]));
+      }
+      return { xs, ds };
+    };
+    const ps = pre(os, p), pc = pre(oc, q);
+    const nI = os.length + 1, nJ = oc.length + 1, G = new Float64Array(nI * nJ);
+    for (let i = 0; i < nI; i++) for (let j = 0; j < nJ; j++) G[i * nJ + j] = !i && !j ? -Infinity : ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
+    const pick2 = /* @__PURE__ */ new Map();
+    for (let i = 0; i < nI; i++) {
+      let bj = -1, bg = tol;
+      for (let j = 0; j < nJ; j++) if (G[i * nJ + j] > bg) {
+        bg = G[i * nJ + j];
+        bj = j;
+      }
+      if (bj >= 0) pick2.set(i * nJ + bj, bg);
+    }
+    for (let j = 0; j < nJ; j++) {
+      let bi = -1, bg = tol;
+      for (let i = 0; i < nI; i++) if (G[i * nJ + j] > bg) {
+        bg = G[i * nJ + j];
+        bi = i;
+      }
+      if (bi >= 0) pick2.set(bi * nJ + j, bg);
+    }
+    return [...pick2].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => {
+      const i = Math.floor(k / nJ), j = k % nJ;
+      return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
+    });
+  }
   function creditPerTask(spec, id) {
     const combat = spec.combat && spec.combat.has(id);
     return (combat ? QUEUE.CREDIT_PER_COMBAT_TASK : QUEUE.CREDIT_PER_SKILL_TASK) + (spec.discovery && spec.discovery[id] || 0);
@@ -6253,11 +6301,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const sig = drawSig(p, q);
     const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
     const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
+    const keep = (xs, w) => {
+      if (!spec.cutPool) return;
+      const F = (ct) => spec.policies.reduce((s2, pl) => s2 + (w[pl.id] || 0) * coverage(pl, ct.PS, ct.QS), 0);
+      const tight = cuts.filter((ct) => {
+        let xS = 0;
+        for (const t of ct.S) xS += xs[t] || 0;
+        return xS - F(ct) >= -1e-7;
+      });
+      pool.length = 0;
+      for (const ct of tight.slice(0, MAX_POOL)) pool.push(ct);
+    };
     spec.bound = /* @__PURE__ */ new Set();
     let res = null, info = null;
     for (let k = 0; k <= maxCuts; k++) {
       const qa = queueAux(tracks, spec, cuts);
-      res = alloc(tracks, need, void 0, logRates, mergeAux(aux, qa), opts);
+      res = alloc(tracks, need, res && res.basis ? res.basis : warm, logRates, mergeAux(aux, qa), opts);
       if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
       const prod = res.production || {};
       let rows = 0;
@@ -6327,6 +6386,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       info.gap = mv.gap;
       if (!(mv.gap > tol)) {
         info.converged = true;
+        keep(xs, info.w);
         break;
       }
       if (mv.gap === Infinity) throw new Error("allocateQueued: a track runs a type the queue never offers: " + mv.S.join(", "));
@@ -6334,11 +6394,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (have.has(key)) {
         info.converged = true;
         info.roundOff = mv.gap;
+        keep(xs, info.w);
         break;
       }
-      have.add(key);
-      cuts.push(mv);
-      if (spec.cutPool && pool.length < MAX_POOL) pool.push(mv);
+      for (const ct of [mv, ...violatedSets(xs, info.w, p, q, spec.policies, tol)]) {
+        const k2 = cutKey(ct);
+        if (have.has(k2)) continue;
+        have.add(k2);
+        cuts.push(ct);
+      }
     }
     res.taskQueue = info;
     return res;
@@ -7731,7 +7795,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
-      if (m.raids && m.raids.list && m.raids.list.length) {
+      if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
         const rr = raidRespawnReduction(st, lv.alms || 1);
         Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig, () => {
           const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
@@ -13868,6 +13932,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return gearWant;
     }
     let gearWorthKey = null, gearWorthVal = {};
+    const gearBase = /* @__PURE__ */ new Map();
     function gearWorth(offers) {
       const want = wearable(offers);
       const fights = [];
@@ -13882,16 +13947,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!want.size || !fights.length || !lpEval) return gearWorthVal;
       const base = lpFinishWith(null);
       if (base == null) return gearWorthVal;
+      const sameRepl = /* @__PURE__ */ new Map();
       for (const g of want) {
-        const pG = gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player;
-        const pp = toPlayer(st, pG), tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx) : {};
+        const gk = JSON.stringify(gearGot);
+        let e = gearBase.get(g);
+        if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player });
+        const pG = e.pG;
+        const pp = pG, tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx, { noDelve: true }) : {};
         const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId)) : {};
         const repl = {};
         for (const id of fights) {
           const t = id.startsWith("fight:") ? ft[active[id].src.taskId] : tr[id];
           if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
         }
-        const f = lpFinishWith(repl);
+        const rk = JSON.stringify(Object.keys(repl).sort().map((id) => [id, repl[id]]));
+        let f = sameRepl.get(rk);
+        if (f === void 0) sameRepl.set(rk, f = lpFinishWith(repl));
         if (f != null && f < base - 1e-9) gearWorthVal[g] = base - f;
       }
       return gearWorthVal;
@@ -14371,6 +14442,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return null;
     }
     const tourMemo = /* @__PURE__ */ new Map();
+    const pairFns = /* @__PURE__ */ new Map();
+    const pairOf = (held, only) => {
+      const k = [...held].sort().join("") + "|" + (only || "");
+      let f = pairFns.get(k);
+      if (!f) pairFns.set(k, f = pairTravel(m, held, only));
+      return f;
+    };
     function withTravel(act) {
       if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
       const prev = taskMixNodes(lastShares, lastActive, trackNodes);
@@ -14395,8 +14473,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         tourMemo.set(key, tour);
       }
       const rows = queueRowCount(totalLevel(st, p), (st.own[unlockKey(m, "auditors_docket")] || 0) >= 0.5);
-      const ord = batchOrderTravel(m, prev, rows, pairTravel(m, held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
-      const byTier = [...held].map((k) => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), (px) => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
+      const ord = batchOrderTravel(m, prev, rows, pairOf(held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+      const byTier = [...held].map((k) => [k, batchOrderTravel(m, prev, rows, pairOf(held, k), (px) => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
       let out = null;
       for (const id of Object.keys(nodesOf2)) {
         const t = act[id], ns = nodesOf2[id];
@@ -22738,13 +22816,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function pairTravel(m, held, only) {
     const h = held instanceof Set ? held : new Set(held ? [held] : []);
+    const memo4 = /* @__PURE__ */ new Map();
+    const ZERO = [0, 0];
     return (a, b) => {
-      if (a === b) return [0, 0];
+      if (a === b) return ZERO;
+      let row = memo4.get(a);
+      if (!row) memo4.set(a, row = /* @__PURE__ */ new Map());
+      let v = row.get(b);
+      if (v !== void 0) return v;
       const d = m.dist(a, b), k = firingTier(d, h);
-      if (only) return [k === only ? 1 : 0, 0];
-      if (!k) return [d, 0];
-      const n = m.nodesById[b];
-      return [k === 3 ? 0 : k === 2 ? n.type === "bank" ? 0 : n.nearestBankDistance || 0 : meanFromBanks(m, b), 1];
+      if (only) v = [k === only ? 1 : 0, 0];
+      else if (!k) v = [d, 0];
+      else {
+        const n = m.nodesById[b];
+        v = [k === 3 ? 0 : k === 2 ? n.type === "bank" ? 0 : n.nearestBankDistance || 0 : meanFromBanks(m, b), 1];
+      }
+      row.set(b, v);
+      return v;
     };
   }
 
@@ -22908,6 +22996,44 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (best.gap === -Infinity) return { S: [], gap: 0, PS: 0, QS: 0 };
     return { S: [...os.slice(0, best.i), ...oc.slice(0, best.j)], gap: best.gap, PS: ps.ds[best.i], QS: pc.ds[best.j] };
   }
+  function violatedSets(x, w, p, q, policies, tol) {
+    const pols = policies.filter((pl) => (w[pl.id] || 0) > 0);
+    const F = (PS, QS) => pols.reduce((s, pl) => s + w[pl.id] * coverage(pl, PS, QS), 0);
+    const order = (d) => Object.keys(x).filter((k) => x[k] > 0 && d[k] > 0).sort((a, b) => x[b] / d[b] - x[a] / d[a] || (a < b ? -1 : 1));
+    const os = order(p), oc = order(q);
+    const pre = (o, d) => {
+      const xs = [0], ds = [0];
+      for (const k of o) {
+        xs.push(xs[xs.length - 1] + x[k]);
+        ds.push(Math.min(1, ds[ds.length - 1] + d[k]));
+      }
+      return { xs, ds };
+    };
+    const ps = pre(os, p), pc = pre(oc, q);
+    const nI = os.length + 1, nJ = oc.length + 1, G = new Float64Array(nI * nJ);
+    for (let i = 0; i < nI; i++) for (let j = 0; j < nJ; j++) G[i * nJ + j] = !i && !j ? -Infinity : ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
+    const pick2 = /* @__PURE__ */ new Map();
+    for (let i = 0; i < nI; i++) {
+      let bj = -1, bg = tol;
+      for (let j = 0; j < nJ; j++) if (G[i * nJ + j] > bg) {
+        bg = G[i * nJ + j];
+        bj = j;
+      }
+      if (bj >= 0) pick2.set(i * nJ + bj, bg);
+    }
+    for (let j = 0; j < nJ; j++) {
+      let bi = -1, bg = tol;
+      for (let i = 0; i < nI; i++) if (G[i * nJ + j] > bg) {
+        bg = G[i * nJ + j];
+        bi = i;
+      }
+      if (bi >= 0) pick2.set(bi * nJ + j, bg);
+    }
+    return [...pick2].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => {
+      const i = Math.floor(k / nJ), j = k % nJ;
+      return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
+    });
+  }
   function creditPerTask(spec, id) {
     const combat = spec.combat && spec.combat.has(id);
     return (combat ? QUEUE.CREDIT_PER_COMBAT_TASK : QUEUE.CREDIT_PER_SKILL_TASK) + (spec.discovery && spec.discovery[id] || 0);
@@ -23039,11 +23165,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const sig = drawSig(p, q);
     const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
     const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
+    const keep = (xs, w) => {
+      if (!spec.cutPool) return;
+      const F = (ct) => spec.policies.reduce((s2, pl) => s2 + (w[pl.id] || 0) * coverage(pl, ct.PS, ct.QS), 0);
+      const tight = cuts.filter((ct) => {
+        let xS = 0;
+        for (const t of ct.S) xS += xs[t] || 0;
+        return xS - F(ct) >= -1e-7;
+      });
+      pool.length = 0;
+      for (const ct of tight.slice(0, MAX_POOL)) pool.push(ct);
+    };
     spec.bound = /* @__PURE__ */ new Set();
     let res = null, info = null;
     for (let k = 0; k <= maxCuts; k++) {
       const qa = queueAux(tracks, spec, cuts);
-      res = alloc(tracks, need, void 0, logRates, mergeAux(aux, qa), opts);
+      res = alloc(tracks, need, res && res.basis ? res.basis : warm, logRates, mergeAux(aux, qa), opts);
       if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
       const prod = res.production || {};
       let rows = 0;
@@ -23113,6 +23250,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       info.gap = mv.gap;
       if (!(mv.gap > tol)) {
         info.converged = true;
+        keep(xs, info.w);
         break;
       }
       if (mv.gap === Infinity) throw new Error("allocateQueued: a track runs a type the queue never offers: " + mv.S.join(", "));
@@ -23120,11 +23258,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (have.has(key)) {
         info.converged = true;
         info.roundOff = mv.gap;
+        keep(xs, info.w);
         break;
       }
-      have.add(key);
-      cuts.push(mv);
-      if (spec.cutPool && pool.length < MAX_POOL) pool.push(mv);
+      for (const ct of [mv, ...violatedSets(xs, info.w, p, q, spec.policies, tol)]) {
+        const k2 = cutKey(ct);
+        if (have.has(k2)) continue;
+        have.add(k2);
+        cuts.push(ct);
+      }
     }
     res.taskQueue = info;
     return res;
@@ -24489,7 +24631,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
-      if (m.raids && m.raids.list && m.raids.list.length) {
+      if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
         const rr = raidRespawnReduction(st, lv.alms || 1);
         Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig, () => {
           const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
@@ -26870,6 +27012,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return gearWant;
     }
     let gearWorthKey = null, gearWorthVal = {};
+    const gearBase = /* @__PURE__ */ new Map();
     function gearWorth(offers) {
       const want = wearable(offers);
       const fights = [];
@@ -26884,16 +27027,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!want.size || !fights.length || !lpEval) return gearWorthVal;
       const base = lpFinishWith(null);
       if (base == null) return gearWorthVal;
+      const sameRepl = /* @__PURE__ */ new Map();
       for (const g of want) {
-        const pG = gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player;
-        const pp = toPlayer(st, pG), tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx) : {};
+        const gk = JSON.stringify(gearGot);
+        let e = gearBase.get(g);
+        if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player });
+        const pG = e.pG;
+        const pp = pG, tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx, { noDelve: true }) : {};
         const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId)) : {};
         const repl = {};
         for (const id of fights) {
           const t = id.startsWith("fight:") ? ft[active[id].src.taskId] : tr[id];
           if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
         }
-        const f = lpFinishWith(repl);
+        const rk = JSON.stringify(Object.keys(repl).sort().map((id) => [id, repl[id]]));
+        let f = sameRepl.get(rk);
+        if (f === void 0) sameRepl.set(rk, f = lpFinishWith(repl));
         if (f != null && f < base - 1e-9) gearWorthVal[g] = base - f;
       }
       return gearWorthVal;
@@ -27373,6 +27522,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return null;
     }
     const tourMemo = /* @__PURE__ */ new Map();
+    const pairFns = /* @__PURE__ */ new Map();
+    const pairOf = (held, only) => {
+      const k = [...held].sort().join("") + "|" + (only || "");
+      let f = pairFns.get(k);
+      if (!f) pairFns.set(k, f = pairTravel(m, held, only));
+      return f;
+    };
     function withTravel(act) {
       if (!lastShares || !lastActive || rctx.noWalk || !m.valuation || !m.nodesById) return act;
       const prev = taskMixNodes(lastShares, lastActive, trackNodes);
@@ -27397,8 +27553,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         tourMemo.set(key, tour);
       }
       const rows = queueRowCount(totalLevel(st, p), (st.own[unlockKey(m, "auditors_docket")] || 0) >= 0.5);
-      const ord = batchOrderTravel(m, prev, rows, pairTravel(m, held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
-      const byTier = [...held].map((k) => [k, batchOrderTravel(m, prev, rows, pairTravel(m, held, k), (px) => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
+      const ord = batchOrderTravel(m, prev, rows, pairOf(held), (px, ch) => px / v + ch * TELEPORT_DELAY_SEC, tour, ids);
+      const byTier = [...held].map((k) => [k, batchOrderTravel(m, prev, rows, pairOf(held, k), (px) => px, tour, ids, { H: ord.H, zigzag: ord.zigzag })]);
       let out = null;
       for (const id of Object.keys(nodesOf2)) {
         const t = act[id], ns = nodesOf2[id];
