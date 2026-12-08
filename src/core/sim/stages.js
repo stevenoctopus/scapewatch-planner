@@ -83,7 +83,7 @@ export const STAGE_LATER = Object.freeze(['luck', 'alms']);
 export const STAGE_NOTES = Object.freeze({
   later: 'today\'s solve plans every skill to its next tier at today\'s rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today\'s values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log\'s late-game cost is not priced yet)',
   bound: 'the stages\' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it',
-  gear: 'a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (measured on Steven\'s account, 8 Dec 2026: the first three stages take 747 hours with the gear against 783 without)',
+  gear: 'a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (the gear list costs the stage next to nothing: its crafts are crafts the split would make for their XP anyway)',
 });
 
 const TIERS = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);

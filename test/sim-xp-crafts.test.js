@@ -1,0 +1,88 @@
+// Crafts for XP alone (simulate.js craftCols' XP columns, XP_CRAFT_NOTE): a craft takes no time, so every open recipe
+// made from material pools is a way to turn materials into XP, whatever the account owns.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createModel } from '../src/core/model.js';
+import { simulate, XPC } from '../src/core/sim/simulate.js';
+
+const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
+const X = l => xpTable.xpForLevel[l];
+const near = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), a + ' vs ' + b);
+// Mine and Smith tier 0. Bars make a dagger (20 XP for 10 bars), a helmet (16 for 8: the same XP a bar), a
+// platebody (32 for 4,000: worse) and a whetstone (no XP).
+const items = {
+  copper_ore: { type: 'raw', skill: 'mine', tier: 0 }, copper_bar: { type: 'processed', skill: 'smith', tier: 0 },
+  copper_helmet: { type: 'equipment', tier: 0 }, copper_dagger: { type: 'equipment', tier: 0 }, copper_whetstone: { type: 'equipment', tier: 0 }, copper_platebody: { type: 'equipment', tier: 0 },
+};
+const book = {
+  equipment: {
+    copper_helmet: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 8 }], xpPerCraft: 16 },
+    copper_platebody: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 4000 }], xpPerCraft: 32 },
+    copper_dagger: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 10 }], xpPerCraft: 20 },
+    copper_whetstone: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 10 }], xpPerCraft: 0 },
+  },
+  finishing: [], whetstoneBp: { copper_whetstone: 1 }, blueprintAlms: [15, 35, 55, 70, 85],
+};
+const ad = {
+  mine: { type: 'gathering', activities: [{ id: 'copper_ore', tier: 0, level: 1, successXP: 8 }] },
+  smith: { type: 'processing', activities: [{ id: 'copper_bar', tier: 0, level: 1, successXP: 9 }] },
+};
+const recipes = { 'smith:copper_bar': { input: 'copper_ore', output: 'copper_bar' }, 'mine:copper_ore': { output: 'copper_ore' } };
+const model = () => createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+const player = bars => ({ skills: { mine: { level: 1, xp: 0 }, smith: { level: 1, xp: 0 }, alms: { level: 1, xp: 0 } }, pets: {}, capes: {}, unlocks: {}, collections: {}, bank: bars ? [{ itemId: 'copper_bar', qty: bars }] : [] });
+const ctx = { ad, levers: {}, measured: { recipes }, goals: { smith: X(8) }, recipeBook: book };
+const none = { detours: [], levers: [] };
+const DAGGER = XPC + 'copper_dagger:smith';
+const crafts = r => r.timeline.filter(e => e.kind === 'xpCraft');
+
+test('the split offers one column per recipe no other beats: the dagger (the helmet ties it, the platebody is worse, the whetstone pays no XP)', () => {
+  const r = simulate(model(), player(0), none, ctx, { firstSplit: {} });
+  const cols = r.firstSplit.lp.aux.cols;
+  assert.deepEqual(Object.keys(cols).filter(k => k.startsWith(XPC)), [DAGGER]);
+  assert.deepEqual(cols[DAGGER], { xp: { smith: 20 }, uses: { 'made:smith:t0': 10 } });
+  // the split makes the bars and crafts them: 2 XP more a bar than smelting alone
+  assert.ok(r.firstSplit.lp.production[DAGGER] > 0);
+  const off = simulate(model(), player(0), none, ctx, { firstSplit: {}, noXpCrafts: true });
+  assert.deepEqual(Object.keys((off.firstSplit.lp.aux && off.firstSplit.lp.aux.cols) || {}).filter(k => k.startsWith(XPC)), []);
+  assert.ok(r.firstSplit.finish < off.firstSplit.finish);
+  // ctx.noXpCrafts is the same switch
+  assert.equal(simulate(model(), player(0), none, { ...ctx, noXpCrafts: true }, { firstSplit: {} }).firstSplit.finish, off.firstSplit.finish);
+});
+
+test('a run crafts the bars it makes for their XP as they come and ends with none; it finishes sooner than without the crafts', () => {
+  const off = simulate(model(), player(0), none, ctx, { noXpCrafts: true });
+  const r = simulate(model(), player(0), none, ctx);
+  assert.ok(r.finishHours > 0 && r.finishHours < off.finishHours, r.finishHours + ' vs ' + off.finishHours);
+  // a split held over a level keeps crafting every bar its tracks make at the new rates
+  assert.ok(Math.abs(r.stock['made:smith:t0'] || 0) < 1e-6, JSON.stringify(r.stock));
+  assert.equal(crafts(off).length, 0);
+  assert.ok(r.unknown.some(n => n.startsWith('crafts for XP alone')), JSON.stringify(r.unknown));
+  // with the split chosen again at every event no ore is left either, and the run is no slower
+  const fresh = simulate(model(), player(0), none, ctx, { replanAlways: true });
+  assert.ok(fresh.finishHours <= r.finishHours * (1 + 1e-9), fresh.finishHours + ' vs ' + r.finishHours);
+  assert.ok(Math.abs(fresh.stock['made:smith:t0'] || 0) < 1e-6 && Math.abs(fresh.stock['raw:mine:t0'] || 0) < 1e-6, JSON.stringify(fresh.stock));
+});
+
+test('bars in the bank are crafted at once: 80 bars are 8 daggers and 160 Smith XP at t = 0', () => {
+  const r = simulate(model(), player(80), none, ctx);
+  const c = crafts(r)[0];
+  assert.equal(c.t, 0);
+  assert.equal(c.detail.id, DAGGER);
+  near(c.detail.crafts, 8);
+  near(c.detail.xp.smith, 160);
+  assert.ok(r.finishHours < simulate(model(), player(0), none, ctx).finishHours);
+});
+
+test('bars that cover the whole goal: no hour is needed, the crafts are made and the run is done at t = 0', () => {
+  const r = simulate(model(), player(5000), none, ctx);
+  assert.equal(r.finishHours, 0, JSON.stringify(r.blocking));
+  const c = crafts(r);
+  assert.equal(c.length, 1);
+  near(c[0].detail.crafts, X(8) / 20);
+  near(r.stock['made:smith:t0'], 5000 - 10 * X(8) / 20);
+  // the first split of that account has nothing left to plan
+  const fs = simulate(model(), player(5000), none, ctx, { firstSplit: {} });
+  assert.equal(fs.firstSplit, undefined);
+  assert.equal(crafts(fs).length, 1);
+});

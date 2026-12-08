@@ -276,12 +276,16 @@ export function bestTrades(segs, caps, C, B) {
   return { worth: a.worth + (a.left === 0 ? B : 0), finish: a.left === 0, take: a.take };
 }
 /**
- * The optimal panel's expectation. info: { itemId: { held, need, price } } (bank units, units the plan still needs,
- * hours per unit); gear: { piece: hours its wearing saves } (or a Set: worth any price) for pieces not held; goldP, xpP: hours per gold and per XP; notes: Trader's
+ * The optimal panel's expectation. info: { itemId: { held, need, price, craft? } } (bank units, units the plan still
+ * needs, hours per unit; craft: { cost, pools: { pool: units per craft }, keep } when the item can be crafted now from
+ * material pools: cost the hours a craft costs (its materials at their prices less its XP at the XP prices; negative
+ * when the XP is worth more), keep 1 when the bank holds none (a sell keeps one: one more craft, CRAFT_SELL_NOTE));
+ * mats: { pool: units held } (the crafts' materials, shared by the rows: the dearest sale is supplied first); gear: { piece: hours its wearing saves } (or a Set: worth any price) for pieces not held; goldP, xpP: hours per gold and per XP; notes: Trader's
  * Notes (margins), xpN: notes + the barterPanelXp talent (XP). Returns per panel { pFinish, xp, worth (hours), gold, sold, bought,
- * gear: { id: chance bought }, xpHalfWidth, samples }.
+ * gear: { id: chance bought }, crafted: { id: crafts made (the sold ones and the kept one) }, xpHalfWidth, samples }.
  */
-export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gear = new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+export const CRAFT_SELL_NOTE = 'a Barter panel\'s sell row for a piece you can craft is supplied by crafting it then (a craft is instant): each unit sold is worth its price in gold plus the craft\'s XP less its materials at the plan\'s prices; rows share the materials held, the dearest sale first, and a sale keeps one piece in the bank (one more craft when none is held)';
+export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
   const C = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
   const R = { buy: priceRange('buy', notes), sell: priceRange('sell', notes) };
   const types = BARTER.SLOT_TYPES, r = rng(seed);
@@ -293,6 +297,8 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
       const sellable = Math.max(0, Math.floor(h) - 1), spare = Math.max(0, Math.min(sellable, Math.floor(h - nd)));
       if (spare > 0) { segs.push({ v: pr * goldP, k: 'spare:' + e.id, row, id: e.id, side, price: pr }); caps['spare:' + e.id] = spare; }
       if (sellable - spare > 0) { segs.push({ v: pr * goldP - ip, k: 'held:' + e.id, row, id: e.id, side, price: pr }); caps['held:' + e.id] = sellable - spare; }
+      // crafted to sell (the cap is set by solve: the rows share the materials)
+      if (x && x.craft) segs.push({ v: pr * goldP - x.craft.cost, k: 'craft:' + e.id, row, id: e.id, side, price: pr, craft: x.craft });
     } else {
       const want = Math.max(0, Math.floor(nd - h));
       if (want > 0 && ip > 0) { segs.push({ v: ip - pr * goldP, k: 'want:' + e.id, row, id: e.id, side, price: pr }); caps['want:' + e.id] = want; }
@@ -302,11 +308,34 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
     }
   };
   const solve = drawn => {
-    const segs = [], caps = {};
-    drawn.forEach((d, i) => { if (d) segsOf(i, d.e, d.side, d.price, segs, caps); });
-    return { ...bestTrades(segs, caps, C, B), segs };
+    for (let skip = null; ;) {
+      const segs = [], caps = {};
+      drawn.forEach((d, i) => { if (d) segsOf(i, d.e, d.side, d.price, segs, caps); });
+      // the crafted sales: each kind's cap from the materials left, the dearest sale first (an item on two rows is
+      // one kind, at its better price first); a kind dropped below (skip) sells nothing
+      const kinds = segs.filter(sg => sg.craft).sort((a, b) => b.v - a.v || a.row - b.row);
+      let left = null;
+      for (const sg of kinds) {
+        if (caps[sg.k] !== undefined) continue;
+        const cr = sg.craft, keep = cr.keep ? 1 : 0;
+        let n = skip && skip.has(sg.k) ? 0 : C + keep;
+        for (const pl in cr.pools) n = Math.min(n, Math.floor(((left && left[pl] !== undefined ? left[pl] : mats[pl]) || 0) / cr.pools[pl] + 1e-9));
+        const sell = Math.max(0, n - keep);
+        caps[sg.k] = sell;
+        if (sell > 0) for (const pl in cr.pools) (left || (left = {}))[pl] = ((left[pl] !== undefined ? left[pl] : mats[pl]) || 0) - (sell + keep) * cr.pools[pl];
+      }
+      const res = bestTrades(segs, caps, C, B);
+      // the piece a sale keeps in the bank is one more craft, charged once per kind sold; a kind whose sales don't
+      // cover it is dropped and the panel solved again
+      let fixed = 0, drop = null;
+      const sold = {};
+      segs.forEach((sg, i) => { if (sg.craft && sg.craft.keep && res.take[i] > 0) { const e = sold[sg.k] || (sold[sg.k] = { w: 0, cost: sg.craft.cost }); e.w += res.take[i] * sg.v; } });
+      for (const k in sold) { if (sold[k].w - sold[k].cost < 0 && !drop) drop = k; fixed += sold[k].cost; }
+      if (drop) { (skip || (skip = new Set())).add(drop); continue; }
+      return { ...res, worth: res.worth - fixed, segs, kept: Object.keys(sold) };
+    }
   };
-  const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, worth: 0 };
+  const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, crafted: {}, worth: 0 };
   for (let n = 0; n < samples; n++) {
     const drawn = rows.slots.map(i => {
       const list = offers[types[i]] || [];
@@ -334,13 +363,14 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, gea
     best.segs.forEach((sg, i) => {
       const q = best.take[i];
       if (!(q > 0)) return;
-      if (sg.side === 'sell') { acc.gold += q * sg.price; acc.sold[sg.id] = (acc.sold[sg.id] || 0) + q; }
+      if (sg.side === 'sell') { acc.gold += q * sg.price; acc.sold[sg.id] = (acc.sold[sg.id] || 0) + q; if (sg.craft) acc.crafted[sg.id] = (acc.crafted[sg.id] || 0) + q; }
       else { acc.gold -= q * sg.price; acc.bought[sg.id] = (acc.bought[sg.id] || 0) + q; if (sg.k.startsWith('gear:')) acc.gear[sg.id] = (acc.gear[sg.id] || 0) + 1; }
     });
+    for (const k of best.kept) { const id = k.slice(6); acc.crafted[id] = (acc.crafted[id] || 0) + 1; }
   }
   const N = samples, per = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v / N]));
   const pFinish = acc.fin / N;
-  return { pFinish, xp: pFinish * XP, worth: acc.worth / N, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C };
+  return { pFinish, xp: pFinish * XP, worth: acc.worth / N, gold: acc.gold / N, sold: per(acc.sold), bought: per(acc.bought), gear: per(acc.gear), crafted: per(acc.crafted), xpHalfWidth: 1.959963984540054 * XP * Math.sqrt(pFinish * (1 - pFinish) / N), samples: N, charges: C };
 }
 
 /** panelTradeValue selling only (no wants, no charm). */

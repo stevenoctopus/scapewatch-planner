@@ -90,7 +90,7 @@ export function startWorker(win, ui) {
   const consumables = createConsumables({ conn, cfg, planner, status });
   const slayLane = createSlayLane({ conn, cfg, planner, knowledge, status });
   const dailyTools = createDailyTools({ conn, cfg, planner, status });
-  const barterPanel = createBarterPanel({ conn, cfg, planner, status });
+  const barterPanel = createBarterPanel({ conn, cfg, planner, status, crafting });
   const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
   // the dungeon runs the solve of today's state plans, played by automatic mode or the Plan tab's button
   const dungeon = createDungeonRunner({ win, conn, cfg, sim: () => simRef, getModel, status, onChange: () => panel && panel.scheduleRender() });

@@ -316,7 +316,7 @@
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
 import { trackRates, isAmmo, itemPool, planAmmoIds, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
-import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
+import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, blueprintKey, FINISH_XP_NOTE } from './craftLog.js';
@@ -334,6 +334,9 @@ import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNod
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
+/** Id prefix of the split's columns that craft for XP alone: 'xpc:<itemId>:<skill>' (simulate's craftCols). */
+export const XPC = 'xpc:';
+export const XP_CRAFT_NOTE = 'crafts for XP alone: a craft takes no time, so the split can turn materials it holds or makes into any open recipe\'s XP (the pieces made are not counted again: not sold, not worn)';
 import { STYLE_MAP, LIFE_HP_MULT } from '../combat.js';
 
 const EXT = new Set(['slay', 'delve', 'fortify', 'luck', 'alms']);
@@ -487,6 +490,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // stage makes the gear its levels open); with the log they are all required anyway
   const craftOnly = !logRequired && ctx.craftOnly && ctx.craftOnly.length ? new Set(ctx.craftOnly) : null;
   const craft = (logRequired || craftOnly) && ctx.recipeBook ? craftLog(m, ctx.recipeBook, ctx, logKeyOf) : null;
+  // every priced craft by item (owned or not): what a Barter panel's sell row can be supplied with (panelPer)
+  const craftById = ctx.recipeBook ? new Map(craftLog(m, ctx.recipeBook, ctx, logKeyOf).priced.map(c => [c.id, c])) : null;
+  const bank0 = new Map((p0.bank || []).map(b => [b.itemId, b.qty || 0]));
+  // crafts for XP alone in the split (craftCols; opts.noXpCrafts or ctx.noXpCrafts leaves them out)
+  const XP_CRAFTS = !!craftById && !opts.noXpCrafts && !ctx.noXpCrafts;
   const crafts = craft ? craft.priced.filter(c => !ownedEntry(st, c) && (!craftOnly || craftOnly.has(c.id))).map(c => ({ key: c.keys[0], id: c.id, ways: c.ways })) : [];
   const craftKeys = new Set(crafts.map(c => c.key));
   // gear pieces an upgrade draws on (craftLog.piecePool): the ones held now
@@ -787,8 +795,87 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // track of `act`: { need: { key: 1 }, covered: [keys], mat(m) → `m` (materialAux's, or null) with the columns and
   // their pools' rows (the makers' made − used per hour, the stock now) added }, or null when there are none. A column
   // is one craft: its materials drawn from the pools, its XP, and Λ 1 of its entry (allocate.js aux.cols).
+  // Crafts for XP alone (XP_CRAFT_NOTE): every way of every priced craft that is open now and made from material
+  // pools alone (no piece or gem is used up) is a column of the split with its XP and its materials, whatever the
+  // account owns: a craft takes no time, so materials are XP waiting. A way another one beats (the same XP for no
+  // more of any material, scaled) is left out; kept per gate state (levels, capes, blueprints).
+  const xpWays = [];
+  if (craftById) for (const c of craftById.values()) for (const w of c.ways) {
+    const pls = Object.keys(w.pools), sks = Object.keys(w.xp).filter(k => w.xp[k] > 0);
+    if (!pls.length || !sks.length || pls.some(pl => pl.startsWith('piece:') || pl.startsWith('item:'))) continue;
+    xpWays.push({ id: XPC + c.id + ':' + w.skill, c: { ways: [w] }, w, pls, sks });
+  }
+  xpWays.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  let xpOpenSig = null, xpOpen = [];
+  function openXpWays() {
+    if (!xpWays.length) return xpOpen;
+    let sig = '';
+    for (const x of xpWays) sig += openWay(x.c, lvOf, trimOf, bpOf) ? '1' : '0';
+    if (sig === xpOpenSig) return xpOpen;
+    xpOpenSig = sig;
+    const open = xpWays.filter((x, i) => sig[i] === '1');
+    // a beats b: with a scaled to b's XP in every skill b pays, a uses no more of any material (and none b lacks)
+    const beats = (a, b) => {
+      let lam = 0;
+      for (const k of b.sks) { if (!(a.w.xp[k] > 0)) return false; lam = Math.max(lam, b.w.xp[k] / a.w.xp[k]); }
+      for (const pl of a.pls) if (!(b.w.pools[pl] > 0) || lam * a.w.pools[pl] > b.w.pools[pl] * (1 + 1e-12)) return false;
+      return true;
+    };
+    xpOpen = open.filter((b, i) => !open.some((a, j) => j !== i && beats(a, b) && (!beats(b, a) || j < i)));
+    return xpOpen;
+  }
+  // The crafts for XP alone the split just chosen plans (xpcRate, over its lpFinishNow hours) that the stock covers
+  // now: made at once, their XP a lump (kind 'xpCraft': { id: the column, crafts, xp }), and taken out of the
+  // split's rate; the rest is made as the materials come (the advance, at that rate). Called by plan between the
+  // split and its rates. Returns whether any was made.
+  function xpCraftNow() {
+    if (!xpcRate || !(lpFinishNow > 0)) return false;
+    let any = false;
+    for (const j of Object.keys(xpcRate).sort()) {
+      const { perHour, col } = xpcRate[j];
+      let n = perHour * lpFinishNow;
+      for (const pl in col.uses) n = Math.min(n, Math.max(0, st.stock[pl] || 0) / col.uses[pl]);
+      if (!(n > 1e-6)) continue;
+      for (const pl in col.uses) st.stock[pl] = Math.max(0, st.stock[pl] - n * col.uses[pl]);
+      const xp = {};
+      for (const k in col.xp) if (st.skills[k] && !capped.has(k)) xp[k] = gainLump(k, n * col.xp[k]);
+      push('xpCraft', { id: j, crafts: n, xp });
+      info(XP_CRAFT_NOTE); info(CRAFT_XP_BONUS_NOTE);
+      const rest = perHour - n / lpFinishNow;
+      if (rest > 1e-12) xpcRate[j] = { perHour: rest, col }; else delete xpcRate[j];
+      any = true;
+    }
+    if (any && !Object.keys(xpcRate).length) xpcRate = null;
+    return any;
+  }
+  // When crafts alone cover the XP asked for (needXp: { skill: XP still needed }): each column in id order makes
+  // the crafts its skills still need, as far as the stock goes. Returns whether any was made.
+  function xpCraftInstant(needXp) {
+    const rem = { ...needXp };
+    let any = false;
+    for (const j of Object.keys(xpcCols).sort()) {
+      const col = xpcCols[j];
+      let n = 0;
+      for (const k in col.xp) if (rem[k] > 0 && col.xp[k] > 0 && st.skills[k] && !capped.has(k)) n = Math.max(n, rem[k] / col.xp[k]);
+      for (const pl in col.uses) n = Math.min(n, Math.max(0, st.stock[pl] || 0) / col.uses[pl]);
+      if (!(n > 1e-9)) continue;
+      for (const pl in col.uses) st.stock[pl] = Math.max(0, st.stock[pl] - n * col.uses[pl]);
+      const xp = {};
+      for (const k in col.xp) if (st.skills[k] && !capped.has(k)) { xp[k] = gainLump(k, n * col.xp[k]); rem[k] = (rem[k] || 0) - n * col.xp[k]; }
+      push('xpCraft', { id: j, crafts: n, xp });
+      info(XP_CRAFT_NOTE); info(CRAFT_XP_BONUS_NOTE);
+      any = true;
+    }
+    return any;
+  }
+  // The split's craft columns: for the open crafts among `left` whose every material pool is held or made by a known
+  // track of `act`, a column that is one craft (its materials drawn from the pools, its XP, and Λ 1 of its entry:
+  // allocate.js aux.cols); and the crafts for XP alone (openXpWays) whose pools are supplied the same way. Returns
+  // { need: { key: 1 }, covered: [keys], mat(m) → `m` (materialAux's, or null) with the columns and their pools' rows
+  // (the makers' made − used per hour, the stock now) added }, or null when there are none.
   function craftCols(act, left) {
-    if (!crafts.length) return null;
+    xpcCols = null;
+    if (!crafts.length && !xpWays.length) return null;
     const want = new Set(left);
     let cols = null;
     const need = {}, covered = [], used = new Set();
@@ -801,6 +888,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       need[c.key] = 1;
       covered.push(c.key);
       for (const pl in w.pools) used.add(pl);
+    }
+    if (XP_CRAFTS) for (const x of openXpWays()) {
+      if (!x.pls.every(made) || !x.sks.some(k => st.skills[k] && !capped.has(k))) continue;
+      const col = { xp: { ...x.w.xp }, uses: { ...x.w.pools } };
+      (cols || (cols = {}))[x.id] = col;
+      (xpcCols || (xpcCols = {}))[x.id] = col;
+      for (const pl of x.pls) used.add(pl);
     }
     if (!cols) return null;
     return {
@@ -820,7 +914,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
           }
           stock[pl] = Math.max(0, avail(pl)); // the bank's, and the gems held weapons scrap to
         }
-        return { pools, stock, cols };
+        return { pools, stock, cols: { ...(mat && mat.cols ? mat.cols : {}), ...cols } };
       },
     };
   }
@@ -961,6 +1055,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // whole-game runs and their tests keep their numbers; the app's context sets it (simApp.simContext).
   const FOOD_ON = !!(opts.food || ctx.food);
   let eatRate = null; // { pool: units eaten per hour } under the last LP split
+  let xpcRate = null, xpcCols = null; // crafts for XP alone under the last LP split: { column: crafts per hour }, and its columns
+  let lpFinishNow = 0; // the hours the last LP split runs for (its finish)
+  let xpcArr = null; // what the split's tracks made per hour of the XP columns' pools when it was chosen (xpcArrival)
+  let xpcAgain = false; // crafts were made in place of a split (xpCraftInstant): choose the split again
+  let xpcLumped = false; // plan made crafts at once (xpCraftNow): settle their XP before the split runs
   // Barter panels per hour and what they pay (panelValue), the item each single-item resource pool holds
   let panelRate = null;
   const panelTot = { panels: 0, xp: 0, gold: 0 }; // what the panels paid over the run (result.barterPanels)
@@ -1047,6 +1146,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     st.barterCredits -= n * 10;
     const xp = n * v.xp, gold = n * v.gold;
     const gained = gainLump('barter', xp);
+    if (panelNow && panelNow.craftXp) for (const sk in panelNow.craftXp) gainLump(sk, n * panelNow.craftXp[sk]);
     if (barterGold) { st.gold = Math.max(0, (st.gold || 0) + gold); syncGold(); } else if (!donating) st.gold = Math.max(0, (st.gold || 0) + gold);
     else if (gold > 0) gainLump('alms', gold * (1 + almsBonus));
     if (panelNow) for (const pl in panelNow.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * panelNow.pools[pl]);
@@ -1072,15 +1172,30 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     };
     for (const e of offers.resource) { const pl = Object.keys(stallPools(m.items, { [e.id]: 1 }))[0]; if (pl && panelItemOf[pl] === e.id) add(e.id, pl); }
     for (const e of offers.equipment) { const pl = 'piece:' + e.id; if (st.stock[pl] > 0 || craftNeed[pl] > 0) add(e.id, pl); }
+    // Crafted to sell (barter.js CRAFT_SELL_NOTE): an equipment piece with an open way made from material pools
+    // alone (no upgrade: no piece or gem is used up). A craft costs its materials at the split's prices less its XP
+    // at the XP prices; the bank keeps one piece (keep: one more craft unless the bank held one at the start).
+    const mats = {}, wayOf = {};
+    if (craftById) for (const e of offers.equipment) {
+      const c = craftById.get(e.id), w = c ? openWay({ ways: c.ways.filter(x => x.kind === 'equipment') }, lvOf, trimOf, bpOf) : null;
+      if (!w || !Object.keys(w.pools).length || Object.keys(w.pools).some(pl => pl.startsWith('piece:') || pl.startsWith('item:'))) continue;
+      let cost = 0;
+      for (const pl in w.pools) { cost += w.pools[pl] * ((P && P.pool && P.pool[pl]) || 0); mats[pl] = Math.max(0, st.stock[pl] || 0); }
+      for (const sk in w.xp) if (!capped.has(sk) && st.skills[sk]) cost -= w.xp[sk] * ((P && P.xp && P.xp[sk]) || 0);
+      if (!items[e.id]) items[e.id] = { held: 0, need: 0, price: 0 };
+      items[e.id] = { ...items[e.id], craft: { cost, pools: w.pools, keep: bank0.get(e.id) >= 1 ? 0 : 1 } };
+      wayOf[e.id] = w;
+    }
     const goldP = !P ? 0 : P.pool && P.pool[GOLD_POOL] > 0 ? P.pool[GOLD_POOL] : donating ? Math.max(P.gold || 0, (P.xp && P.xp.alms ? P.xp.alms * (1 + almsBonus) : 0)) : 0;
     const notes = notesCount(st.own), talent = (m.skilling.talents(p).barterPanelXp || 0);
     const gear = gearOn ? gearWorth(offers.equipment) : {};
     const xpP = !capped.has('barter') && P && P.xp ? P.xp.barter || 0 : 0;
-    const opt = { L, notes, xpN: notes + talent, offers, info: items, gear, goldP, xpP, charm };
+    const opt = { L, notes, xpN: notes + talent, offers, info: items, mats, gear, goldP, xpP, charm };
     // the same inputs (to 6 digits) give the same panel: kept from the last call
     const r6 = x => (typeof x === 'number' ? +x.toPrecision(6) : x);
     const sig = JSON.stringify([opt.L, notes, opt.xpN, charm, r6(goldP), r6(xpP), offers.resource.length, offers.equipment.length,
-      Object.keys(items).sort().map(id => [id, Math.floor(items[id].held), Math.floor(items[id].need), r6(items[id].price)]), Object.keys(gear).sort().map(id => [id, r6(gear[id])])]);
+      Object.keys(items).sort().map(id => [id, Math.floor(items[id].held), Math.floor(items[id].need), r6(items[id].price), ...(items[id].craft ? [items[id].craft.keep, r6(items[id].craft.cost)] : [])]),
+      Object.keys(mats).sort().map(pl => [pl, Math.floor(mats[pl])]), Object.keys(gear).sort().map(id => [id, r6(gear[id])])]);
     let v = panelSig === sig ? panelSigV : panelOptimal(opt);
     panelSig = sig; panelSigV = v;
     // buys are paid from the gold held or earned: with no gold pool and none held, the panel only sells (the split
@@ -1089,13 +1204,25 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let earns = false;
     for (const id in tracks || {}) { const t = tracks[id]; if (t && t.known && t.gold > 0) { earns = true; break; } }
     if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
+    if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
     info(UNIFORM_NOTE); info(BARTER_NOTES.panelSplit); info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
     if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
     if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
     const pools = {};
-    for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id];
+    // (a unit sold from a craft never was in the piece's pool: the crafts made less the units sold is what the
+    // pool gains or loses)
+    for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id] + ((v.crafted && v.crafted[id]) || 0);
     for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
-    return { v, pools };
+    // the crafts a panel makes: their materials drawn and their XP paid, per panel
+    const craftXp = {};
+    for (const id in v.crafted || {}) {
+      const w = wayOf[id], n = v.crafted[id];
+      if (!w || !(n > 0)) continue;
+      for (const pl in w.pools) pools[pl] = (pools[pl] || 0) - n * w.pools[pl];
+      for (const sk in w.xp) craftXp[sk] = (craftXp[sk] || 0) + n * w.xp[sk];
+    }
+    for (const pl in pools) if (!pools[pl]) delete pools[pl];
+    return { v, pools, craftXp };
   }
   // The candidate tracks with their panels in them (the split counts what a Barter or slay task's credits buy): each
   // track that pays credits gets, per hour, its panels × (panel XP to Barter, net gold, net pool units).
@@ -1129,13 +1256,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
       return out || tr;
     }
-    const { v, pools } = panelNow, gb = barterGold;
+    const { v, pools, craftXp } = panelNow, gb = barterGold;
     let out = null;
     for (const id in tr) {
       const t = tr[id], k = panelsOf(t);
       if (!(k > 0)) continue;
       const xp = { ...t.xp }, src = { ...t.src };
       if (v.xp > 0 && !capped.has('barter') && st.skills.barter) xp.barter = (xp.barter || 0) + k * v.xp;
+      for (const sk in craftXp) if (!capped.has(sk) && st.skills[sk]) xp[sk] = (xp[sk] || 0) + k * craftXp[sk];
       let gold = t.gold || 0;
       if (v.gold >= 0) gold += k * v.gold;
       else if (gb) src.uses = { ...(src.uses || {}), [GOLD_POOL]: ((src.uses && src.uses[GOLD_POOL]) || 0) - k * v.gold };
@@ -1146,7 +1274,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         else if (q < 0) src.uses = { ...(src.uses || {}), [pl]: ((src.uses && src.uses[pl]) || 0) - q };
       }
       const t2 = { ...t, xp, gold, src, panels: k };
-      if (t.rollXp) t2.rollXp = { ...t.rollXp, barter: (t.rollXp.barter || 0) + (xp.barter || 0) - (t.xp.barter || 0) };
+      if (t.rollXp) { t2.rollXp = { ...t.rollXp, barter: (t.rollXp.barter || 0) + (xp.barter || 0) - (t.xp.barter || 0) }; for (const sk in craftXp) if (xp[sk] !== (t.xp[sk] || 0)) t2.rollXp[sk] = (t.rollXp[sk] || 0) + xp[sk] - (t.xp[sk] || 0); }
       (out || (out = { ...tr }))[id] = t2;
     }
     return out || tr;
@@ -2130,8 +2258,35 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (t.src.makes) for (const pl in t.src.makes) (net || (net = {}))[pl] = (net[pl] || 0) + sv * t.src.makes[pl];
       if (t.src.uses) for (const pl in t.src.uses) { (net || (net = {}))[pl] = (net[pl] || 0) - sv * t.src.uses[pl]; (use || (use = {}))[pl] = (use[pl] || 0) + sv * t.src.uses[pl]; }
     }
+    // (with the crafts for XP alone the held split would make at these rates: xpcHeld)
+    const xh = xpcRate ? xpcHeld(xpcArrival(act, sh)) : null;
+    if (xh) for (const j in xh) { const u = xpcRate[j].col.uses; for (const pl in u) { (net || (net = {}))[pl] = (net[pl] || 0) - xh[j] * u[pl]; (use || (use = {}))[pl] = (use[pl] || 0) + xh[j] * u[pl]; } }
     if (use) for (const pl in use) if (net[pl] < -1e-9 * use[pl] && !(st.stock[pl] > 0)) return false;
     return true;
+  }
+  // The units per hour the split's tracks make of each pool the crafts for XP alone draw on (before any use).
+  function xpcArrival(act, sh) {
+    const arr = {};
+    for (const j in xpcRate) for (const pl in xpcRate[j].col.uses) arr[pl] = 0;
+    for (const id in sh) {
+      const sv = sh[id], t = act[id];
+      if (!(sv > 0) || !t || !t.known || !t.src || !t.src.makes) continue;
+      for (const pl in t.src.makes) if (pl in arr) arr[pl] += sv * t.src.makes[pl];
+    }
+    return arr;
+  }
+  // The crafts per hour of each XP column under the held split at the rates now (XP_CRAFT_NOTE): a craft takes no
+  // time, so a column's crafts follow its materials; with the split held and its tracks faster at the new levels,
+  // the column takes the same part of what the tracks make as when the split was chosen (xpcArr): its rate then,
+  // times the least growth among the pools the tracks were making. (A column fed by the bank alone keeps its rate.)
+  function xpcHeld(arr) {
+    const out = {};
+    for (const j in xpcRate) {
+      let f = Infinity;
+      for (const pl in xpcRate[j].col.uses) if (xpcArr && xpcArr[pl] > 0) f = Math.min(f, (arr[pl] || 0) / xpcArr[pl]);
+      out[j] = xpcRate[j].perHour * (f === Infinity ? 1 : f);
+    }
+    return out;
   }
   let planKey = null, planGoals = -1, planQueue = '';
   // the last LP's programme (its candidates, log rows, chest and material rows), for valuing quest lamps (questLamps)
@@ -2169,7 +2324,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (keep && stamped) active = withStamps(active);
     chestRate = {};
     let planned = null, converged = null, lpFinish = null;
-    if (!keep) { donateRate = null; eatRate = null; }
+    if (!keep) { donateRate = null; eatRate = null; xpcRate = null; }
     if (keep) shares = lastShares;
     else if (quest) shares = { [quest.segs[quest.i].id]: 1 };
     else if (farm) {
@@ -2245,6 +2400,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (!dropped) break;
         a = solve();
       }
+      // the bank's materials cover everything asked for with crafts alone (no hour is needed: the programme has no
+      // positive finish): those crafts are made now and the split is chosen again
+      if (a.error && String(a.error).startsWith('no positive finish') && xpcCols && xpCraftInstant(need.xp)) { xpcAgain = true; return true; }
       if (a.error) { block('error: ' + a.error); return false; }
       if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, why(a, n)); shares = {}; }
       else {
@@ -2253,6 +2411,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         donateRate = split ? (a.production && a.production[DONATE_COL]) || 0 : null;
         eatRate = null;
         if (FOOD_ON && a.production) for (const j in a.production) if (j.startsWith('eat:') && a.production[j] > 0) (eatRate || (eatRate = {}))[j.slice(4)] = a.production[j];
+        xpcRate = null; lpFinishNow = a.finish;
+        if (a.production && xpcCols) for (const j in a.production) if (j.startsWith(XPC) && a.production[j] > 0 && xpcCols[j]) (xpcRate || (xpcRate = {}))[j] = { perHour: a.production[j], col: xpcCols[j] };
+        // (the first split's report keeps the account as it stands: its crafts are in the programme)
+        if (xpcRate && !lpLog && xpCraftNow()) xpcLumped = true;
         if (!quest) { lastPrices = a.poolPrices || null; lastLp = a.prices ? { prices: a.prices, finish: a.finish } : null; }
         if (a.taskQueue) { lpQueue = a.taskQueue; lpQueue.finish = a.finish; }
         if (a.queue) { planned = a.production; converged = a.converged; }
@@ -2305,6 +2467,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       }
       if (hasLuck && t.luckXp > 0) xpRate.luck = (xpRate.luck || 0) + s * t.luckXp;
       goldRate += s * (t.gold || 0);
+    }
+    // the crafts for XP alone (craftCols' XP columns): their materials drawn and their XP paid, at the split's rate
+    // (a fresh split records what its tracks make of the columns' pools; a held one scales by it: xpcHeld)
+    if (xpcRate && !keep) xpcArr = xpcArrival(active, shares);
+    const xpcNow = xpcRate && keep ? xpcHeld(xpcArrival(active, shares)) : null;
+    if (xpcRate) for (const j in xpcRate) {
+      const { col } = xpcRate[j], perHour = xpcNow ? xpcNow[j] : xpcRate[j].perHour;
+      for (const pl in col.uses) { matRate[pl] = (matRate[pl] || 0) - perHour * col.uses[pl]; matUse[pl] = (matUse[pl] || 0) + perHour * col.uses[pl]; poolsUsed.add(pl); }
+      for (const k in col.xp) if (st.skills[k] && !capped.has(k)) xpRate[k] = (xpRate[k] || 0) + perHour * col.xp[k];
+      info(XP_CRAFT_NOTE); info(CRAFT_XP_BONUS_NOTE);
     }
     // the food the split eats (FOOD_ON: the eat columns' units per hour)
     if (eatRate) for (const pl in eatRate) { matRate[pl] = (matRate[pl] || 0) - eatRate[pl]; matUse[pl] = (matUse[pl] || 0) + eatRate[pl]; poolsUsed.add(pl); }
@@ -2927,7 +3099,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (coarse) coarseHold = !!staleActive && !!lastShares && st.t < nextFresh;
     if (dirty && !plan(null, coarse ? coarseHold && !coarseSolve : !hard && !opts.replanAlways)) break;
     coarseSolve = false;
+    if (xpcAgain) { xpcAgain = false; settle(); dirty = hard = true; continue; }
     if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown, blocking, excluded: [], steps };
+    // the split's crafts for XP alone that the bank covered were made in plan (xpCraftNow): when their XP made a
+    // level or met a goal, the split is chosen again for that state
+    if (xpcLumped) { xpcLumped = false; settle(); if (dirty) continue; }
     if (heldLamps.length && goalDone.size !== heldAt) { heldAt = goalDone.size; pendingLamps.push(...heldLamps.splice(0)); }
     if (pendingLamps.length && lpEval) { heldAt = goalDone.size; questLamps(); if (dirty && !plan(null, false)) break; }
     if (done) {

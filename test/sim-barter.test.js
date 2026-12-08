@@ -271,3 +271,42 @@ test('optimal panel: best trades by worth under nested caps, finishing when the 
   // the same seed: the same answer
   assert.deepEqual(B.panelOptimal({ L: 20, offers: of, info: { raw_shrimp: { held: 101 } }, goldP: 1e-3, xpP: 0 }), a);
 });
+
+test('optimal panel: a sell row of a piece you can craft is supplied by crafting it; the bank keeps one; rows share the materials', async () => {
+  const B = await import('../src/core/sim/barter.js');
+  const of = { resource: [], equipment: [{ id: 'copper_helmet', value: 30 }] };
+  const sd = (q, n) => 3 * Math.sqrt(q * (1 - q) / n);
+  // a piece held already (keep 0), bars for 200 crafts, a craft that costs nothing: every sell row (½) sells all 100 charges
+  const a = B.panelOptimal({ L: 20, offers: of, info: { copper_helmet: { held: 0, need: 0, price: 0, craft: { cost: 0, pools: { bars: 5 }, keep: 0 } } }, mats: { bars: 1000 }, goldP: 1e-3 });
+  assert.ok(Math.abs(a.pFinish - 0.5) < sd(0.5, a.samples), String(a.pFinish));
+  near(a.sold.copper_helmet, 100 * a.pFinish);
+  near(a.crafted.copper_helmet, 100 * a.pFinish);
+  assert.ok(a.gold > 0 && a.worth > 0);
+  // none held: 101 crafts would sell 100, bars for 100 crafts sell 99 (one is kept) and the panel is not finished
+  const b = B.panelOptimal({ L: 20, offers: of, info: { copper_helmet: { craft: { cost: 0, pools: { bars: 5 }, keep: 1 } } }, mats: { bars: 500 }, goldP: 1e-3 });
+  assert.equal(b.pFinish, 0);
+  near(b.crafted.copper_helmet / b.sold.copper_helmet, 100 / 99);
+  // the materials cap it: bars for 7 crafts with one held sell 7
+  const c = B.panelOptimal({ L: 20, offers: of, info: { copper_helmet: { craft: { cost: 0, pools: { bars: 5 }, keep: 0 } } }, mats: { bars: 39 }, goldP: 1e-3 });
+  near(c.sold.copper_helmet / 7, a.sold.copper_helmet / 100);
+  // a craft dearer than any price is never made; without materials nothing is
+  const info = cost => ({ copper_helmet: { craft: { cost, pools: { bars: 5 }, keep: 1 } } });
+  assert.deepEqual(B.panelOptimal({ L: 20, offers: of, info: info(1), mats: { bars: 500 }, goldP: 1e-3 }).crafted, {});
+  assert.deepEqual(B.panelOptimal({ L: 20, offers: of, info: info(0), mats: {}, goldP: 1e-3 }).crafted, {});
+  // the kept piece is one more craft: bars for two crafts sell one, worth it when price × gold − cost ≥ cost, that
+  // is price ≥ 20 at 0.01 hours a coin and 0.1 hours a craft: ⌊30 m⌋ ≥ 20 for m uniform on [0.5, 1.1], 13 / 18 of sell rows
+  const d = B.panelOptimal({ L: 20, offers: of, info: info(0.1), mats: { bars: 10 }, goldP: 0.01 });
+  const q = 0.5 * 13 / 18;
+  assert.ok(Math.abs(d.sold.copper_helmet - q) < sd(q, d.samples), String(d.sold.copper_helmet));
+  near(d.crafted.copper_helmet, 2 * d.sold.copper_helmet);
+  // two equipment rows (Barter 50, 250 charges) and bars for 60 helmets (5 each) or 150 caps (2 each): the row
+  // worth more per sale is supplied first, so the bars used never pass the 300 held
+  const of2 = { resource: [], equipment: [{ id: 'copper_helmet', value: 30 }, { id: 'copper_cap', value: 10 }] };
+  const i2 = { copper_helmet: { craft: { cost: 0, pools: { bars: 5 }, keep: 0 } }, copper_cap: { craft: { cost: 0, pools: { bars: 2 }, keep: 0 } } };
+  const e = B.panelOptimal({ L: 50, offers: of2, info: i2, mats: { bars: 300 }, goldP: 1e-3 });
+  // per row: helmet to sell ¼, cap to sell ¼, a buy ½. Helmets sell 60 whenever a helmet sell row shows (1 − ¾²);
+  // caps sell 150 when a cap sell row shows and no helmet one does (¾² − ½²)
+  const pH = 1 - 9 / 16, pC = 9 / 16 - 1 / 4;
+  assert.ok(Math.abs(e.sold.copper_helmet / 60 - pH) < sd(pH, e.samples), String(e.sold.copper_helmet));
+  assert.ok(Math.abs(e.sold.copper_cap / 150 - pC) < sd(pC, e.samples), String(e.sold.copper_cap));
+});

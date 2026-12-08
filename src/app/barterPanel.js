@@ -4,8 +4,12 @@
 // task, +1 per slay task with Barter's Penny) — those credits have no other use, so a used-up panel is always rerolled.
 // Charges go to the trades worth most first (gold vs the item's value to you, incl. what goals and later uses need);
 // the rest are spent on the cheapest trades only while the panel XP is worth more than they lose.
+// A sell row of a piece that can be crafted now is supplied by crafting it then (the owner, 8 Dec 2026: save
+// materials, craft and sell at the Barter menu; a craft is instant): each crafted unit is worth its price in gold
+// less what the craft costs (its materials at their value less its XP). The row keeps one piece in the bank, so
+// one more is crafted when the bank holds none.
 
-export function createBarterPanel({ conn, cfg, planner, status }) {
+export function createBarterPanel({ conn, cfg, planner, status, crafting = null }) {
   const S = conn.state;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
@@ -28,7 +32,14 @@ export function createBarterPanel({ conn, cfg, planner, status }) {
       if (!s || !s.unlocked || !s.itemId || !(s.price > 0)) return;
       const v = ctx.econ.value(s.itemId) || 0;
       if (s.xpOnBuy) trades.push({ i, side: 'buy', itemId: s.itemId, per: v - s.price * gold, max: Math.floor(bankQty(p, 'gold') / s.price), price: s.price });
-      else trades.push({ i, side: 'sell', itemId: s.itemId, per: s.price * gold - v, max: Math.max(0, bankQty(p, s.itemId) - 1), price: s.price });
+      else {
+        const held = bankQty(p, s.itemId);
+        trades.push({ i, side: 'sell', itemId: s.itemId, per: s.price * gold - v, max: Math.max(0, held - 1), price: s.price });
+        // crafted to sell: the crafts the materials cover, less the one the bank keeps when it holds none
+        const cr = crafting && crafting.craftable ? crafting.craftable(m, s.itemId) : null;
+        const keep = held >= 1 ? 0 : 1;
+        if (cr && cr.max - keep > 0) trades.push({ i, side: 'sell', itemId: s.itemId, per: s.price * gold - cr.cost, max: cr.max - keep, price: s.price, craft: cr, keep });
+      }
     });
     trades.sort((a, b) => b.per - a.per);
     let left = charges;
@@ -48,6 +59,9 @@ export function createBarterPanel({ conn, cfg, planner, status }) {
       }
       if (need <= 0 && loss < xpHours) { out.push(...fill); left = 0; }
     }
+    // the piece a crafted sale keeps is one more craft: a crafted trade whose sales don't cover it is left out
+    // (its charges go unused: the next update plans the panel again)
+    for (let k = out.length - 1; k >= 0; k--) { const t = out[k]; if (t.craft && t.keep && t.qty * t.per - t.craft.cost < 0 && !(left === 0 && xpHours > 0)) out.splice(k, 1); }
     const reroll = charges <= 0 && (p.barterRerollCredits || 0) >= 10;
     return { charges, trades: out, reroll, panelXp, xpHours };
   }
@@ -59,6 +73,14 @@ export function createBarterPanel({ conn, cfg, planner, status }) {
     if (pl.reroll) { await pace(); status('Rerolling the barter panel…'); conn.send('barter_reroll', {}); await sleep(1500); return 1; }
     for (const t of pl.trades) {
       await pace();
+      if (t.craft) {
+        // craft what the sale needs (and the one the bank keeps), then sell what the bank can spare
+        const want = t.qty + t.keep;
+        if (!(await crafting.craftFor(m, t.craft, want, 'to sell at the barter panel'))) continue;
+        await sleep(800);
+        t.qty = Math.min(t.qty, Math.max(0, bankQty(S.player, t.itemId) - 1));
+        if (!(t.qty > 0)) continue;
+      }
       status((t.side === 'buy' ? 'Buying ' : 'Selling ') + t.qty + '× ' + t.itemId + ' at the barter panel…');
       let got = null;
       const off = conn.onMessage(type => { if (type === 'barter_result' || type === 'barter_rejected') got = type; });

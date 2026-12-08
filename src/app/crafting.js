@@ -7,6 +7,7 @@
 //  uses:  its materials at their value (gems are worth the combat XP you'd get from using them instead).
 
 import { grabObject } from '../core/gameScript.js';
+import { craftsToMake } from '../core/craftHold.js';
 
 export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status }) {
   const S = conn.state;
@@ -372,7 +373,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) continue;
       if (!r.materials.every(x => avail(x.itemId) >= (x.qty || 1))) continue;
       for (const x of r.materials) left[x.itemId] -= (x.qty || 1);
-      out.push({ id, name: it.name || id, skill: r.skill, count: 1, xp: r.xpPerCraft || 0, materials: r.materials, net: 0, log: true });
+      out.push({ id, name: it.name || id, skill: r.skill, count: 1, xp: r.xpPerCraft || 0, materials: r.materials, net: 0, log: true, hold: false });
     }
     const cands = [];
     for (const [id, r] of Object.entries(recipes)) {
@@ -398,10 +399,58 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       // wait for a batch of at least 10 materials, so a task that is making them isn't followed by 1–2 crafts each time
       if (!(n > 0) || n * c.r.materials.reduce((a, x) => a + (x.qty || 1), 0) < 10) continue;
       for (const x of c.r.materials) left[x.itemId] -= n * (x.qty || 1);
-      out.push({ id: c.id, name: m.items[c.id].name || c.id, skill: c.sk, count: n, xp: n * c.r.xpPerCraft, materials: c.r.materials, net: n * (c.gain - c.cost) });
+      // (ammunition is made to be fired: never held)
+      out.push({ id: c.id, name: m.items[c.id].name || c.id, skill: c.sk, count: n, xp: n * c.r.xpPerCraft, materials: c.r.materials, net: n * (c.gain - c.cost), each: c.gain - c.cost, ...(c.ammo ? { hold: false } : {}) });
     }
-    return out;
+    // Materials are held inside a level (core/craftHold.js): the crafts for XP alone are made only as far as they
+    // reach a level, so a Barter panel's sell row can still be supplied from what is held (cfg.holdCraftMaterials).
+    if (cfg.holdCraftMaterials === false) return out;
+    return craftsToMake(out, p.skills, m.xpTable && m.xpTable.xpForLevel).map(c => (c.each != null ? { ...c, net: c.count * c.each } : c));
   }
+
+  // One craft order: c = { id, name, skill, count, materials }. Sends it, waits for the game's answer and, when the
+  // answer carries no bank, books the materials used and the pieces made in the bank held here. False when refused
+  // (no answer in time counts as sent: the caller reads the bank).
+  async function craftSend(m, c, what) {
+    status('Crafting ' + c.count + '× ' + c.name + ' ' + what + '…');
+    let reply = null;
+    const off = conn.onMessage((type, d) => { if (type === 'craft_result' || type === 'craft_rejected') reply = { type, d }; });
+    conn.send('craft_equipment', { itemId: c.id, quantity: c.count, skill: c.skill });
+    try { await conn.waitFor(() => reply, 15000, 'no answer'); } catch (e) { /* check the bank below */ } finally { if (typeof off === 'function') off(); }
+    if (reply && reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); return false; }
+    if (reply && !(reply.d && (reply.d.bank || reply.d.bankDelta))) {
+      const bank = S.player.bank || (S.player.bank = []);
+      for (const x of c.materials) { const b = bank.find(e => e && e.itemId === x.itemId); if (b) b.qty = Math.max(0, (b.qty || 0) - c.count * (x.qty || 1)); }
+      const made = c.count * ((m.items[c.id] && m.items[c.id].batchSize) || 1);
+      const have = bank.find(e => e && e.itemId === c.id);
+      if (have) have.qty = (have.qty || 0) + made; else bank.push({ itemId: c.id, qty: made });
+    }
+    memo.key = null; goalMemo.key = null; resMemo.key = null;
+    return true;
+  }
+
+  /**
+   * What a Barter panel's sell row can be supplied with (app/barterPanel.js): piece `id` when it can be crafted now
+   * from plain materials (no gear or gem is used up), with the crafts the bank's materials cover beyond what gear
+   * goals and planned crafts keep back. -> { id, name, skill, materials, xp (per craft), max, cost (hours a craft
+   * costs: its materials at their value less its XP at the skill's rate) } or null.
+   */
+  function craftable(m, id) {
+    if (!recipes) { load().catch(() => {}); return null; }
+    const p = S.player, r = recipes[id], it = m.items[id];
+    const ctx = planner.valueContext(m);
+    if (!p || !ctx || !r || !it || !r.materials || !r.materials.length || r.materialsBySkill || r.requiresTrimmedCape || !r.skill) return null;
+    if (!levelOk(p, r, it, id)) return null;
+    if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) return null;
+    const rs = reservations(m) || { units: {} };
+    const max = Math.min(...r.materials.map(x => Math.floor(Math.max(0, qty(p, x.itemId) - (rs.units[x.itemId] || 0)) / (x.qty || 1))));
+    let cost = 0;
+    for (const x of r.materials) cost += (x.qty || 1) * (ctx.econ.value(x.itemId) || 0);
+    if (r.xpPerCraft > 0 && ctx.rates[r.skill] && ((p.skills[r.skill] && p.skills[r.skill].xp) || 0) < m.valuation.targetXp(r.skill)) cost -= r.xpPerCraft / ctx.rates[r.skill];
+    return { id, name: it.name || id, skill: r.skill, materials: r.materials, xp: r.xpPerCraft || 0, max: Math.max(0, max), cost };
+  }
+  /** Craft `count` of c (craftable's) for a sale. True when the game made them. */
+  const craftFor = (m, c, count, what) => craftSend(m, { ...c, count }, what);
 
   async function applyXpCrafts(m) {
     let n = 0;
@@ -412,20 +461,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       if (!c) break;
       skip.add(c.id);
       await pace();
-      status('Crafting ' + c.count + '× ' + c.name + ' for ' + c.skill + ' XP…');
-      let reply = null;
-      const off = conn.onMessage((type, d) => { if (type === 'craft_result' || type === 'craft_rejected') reply = { type, d }; });
-      conn.send('craft_equipment', { itemId: c.id, quantity: c.count, skill: c.skill });
-      try { await conn.waitFor(() => reply, 15000, 'no answer'); } catch (e) { /* check the bank below */ } finally { if (typeof off === 'function') off(); }
-      if (reply && reply.type === 'craft_rejected') { status('The game refused to craft ' + c.name + ': ' + ((reply.d && reply.d.reason) || 'no reason given') + '.', true); continue; }
-      if (reply && !(reply.d && (reply.d.bank || reply.d.bankDelta))) {
-        const bank = S.player.bank || (S.player.bank = []);
-        for (const x of c.materials) { const b = bank.find(e => e && e.itemId === x.itemId); if (b) b.qty = Math.max(0, (b.qty || 0) - c.count * (x.qty || 1)); }
-        const made = c.count * ((m.items[c.id] && m.items[c.id].batchSize) || 1);
-        const have = bank.find(e => e && e.itemId === c.id);
-        if (have) have.qty = (have.qty || 0) + made; else bank.push({ itemId: c.id, qty: made });
-      }
-      memo.key = null; goalMemo.key = null;
+      if (!(await craftSend(m, c, 'for ' + c.skill + ' XP'))) continue;
       n++;
       await sleep(800);
     }
@@ -528,7 +564,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     return n;
   }
 
-  return { feedCurve: m => { if (!recipes) { load().catch(() => {}); return; } feedCurve(m); }, craftCost, advise, apply, xpCrafts, applyXpCrafts, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)),
+  return { feedCurve: m => { if (!recipes) { load().catch(() => {}); return; } feedCurve(m); }, craftCost, advise, apply, xpCrafts, applyXpCrafts, craftable, craftFor, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)),
     // the recipe book in gameScript.recipeBookFrom's shape (the simulator's ctx.recipeBook), or null while it loads
     recipeBook: () => (recipes ? { equipment: recipes, finishing: finishing || [], whetstoneBp: whetBp || {}, blueprintAlms } : (load().catch(() => {}), null)) };
 }

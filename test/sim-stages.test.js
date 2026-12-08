@@ -241,10 +241,10 @@ test('real account: a later stage is solved on each slay master open and takes t
   const r = solveStage(m, q, ctx, { later: true });
   assert.deepEqual(r.masters.map(x => x.id), ['tier1', 'tier2']);
   const [t1, t2] = r.masters;
-  // (as a later stage it starts without the bank's stock. The two differ by well under 1%; which is shorter is not
-  // fixed: measured 8 Dec 2026, 390.57 h with the stock against 390.41 h without, the split being planned again when
-  // a stock runs out. Open: why the stock can cost time.)
-  assert.ok(Math.abs(own.hours - t1.hours) <= 0.01 * t1.hours);
+  // (as a later stage it starts without the bank's stock. The two differ by a few percent at most; which is shorter
+  // is not fixed by a rule. Measured 8 Dec 2026: 390.57 h with the stock against 390.41 h without before the crafts
+  // for XP alone, and 491.76 h with it against 497.07 h without once the bank's materials are XP waiting.)
+  assert.ok(Math.abs(own.hours - t1.hours) <= 0.03 * t1.hours, own.hours + ' vs ' + t1.hours);
   // the fewest skills left wins, then the least hours
   const want = t2.left < t1.left || (t2.left === t1.left && t2.hours < t1.hours) ? 'tier2' : 'tier1';
   assert.equal(r.master, want);
@@ -320,7 +320,9 @@ test('real account: today\'s stage makes the gear its levels open, and the stage
   assert.ok(Math.abs(nx.hours - snap.stage.next.hours) <= 1e-9 * nx.hours);
   const later = simulate(m, q, {}, stageCtx(m, q, ctx, stageOf(m, q), { later: true }), { expected: false, firstSplit: {} }).firstSplit;
   for (const pl in later.stock) if (/^(raw|made|potion):/.test(pl)) assert.ok(!(later.stock[pl] > 0), pl + ': the bank\'s stock is not counted after today\'s stage');
-  // measured 8 Dec 2026 (STAGE_NOTES.gear): with the gear today's stage is the shorter plan
+  // The gear list is a requirement (one of each piece): it cannot shorten the stage that makes it, and it costs
+  // next to nothing, because its crafts are crafts the split would make for their XP anyway (crafts for XP alone:
+  // any open recipe, with or without the list). Measured 8 Dec 2026: 90.9865 h with the list, 90.9861 h without.
   const plain = simulate(m, p, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit;
-  assert.ok(fs.finish < plain.finish, fs.finish + ' < ' + plain.finish);
+  assert.ok(fs.finish >= plain.finish * (1 - 1e-9) && fs.finish - plain.finish < 1e-3 * plain.finish, fs.finish + ' vs ' + plain.finish);
 });
