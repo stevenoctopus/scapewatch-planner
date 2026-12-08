@@ -400,8 +400,8 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
         try { v = c ? m.valuation.optionValue(c.p, opt.opt, c.o) : null; } catch (e) { v = null; }
         opt.estimate = v; // the old estimate, kept for the histories below
         // the plan's worth of it on the bank at this row. A slay task is not plan-priced when the old safety check
-        // could not run (no old estimate at all): the plan's model has no food.
-        const noCheck = opt.slay && !c;
+        // could not run (no old estimate of it at all): the plan's model has no food.
+        const noCheck = opt.slay && !v;
         const w = !live ? null : noCheck ? { unpriced: 'the safety check of a slay task could not run' }
           : worthOf(opt.opt, { node: opt.node || undefined, stock });
         opt.planWorth = w;
@@ -445,40 +445,38 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
       const sel = r.opts.find(o => o.selected);
       if (stock && sel) thread(sel.planWorth);
     }
-    // Food across the whole queue, in order: each slay task eats from the same stock (you start each task at full
-    // HP). A slay option that would run out of food after the earlier slay tasks already picked is marked unsafe too.
+    // Food: every slay task picked eats from the same stock (you start each task at full HP, so a task needs its
+    // kills' damage less 90% of your HP in healing). Each slay option's need is kept (o.foodNeed) and the optimizer
+    // holds the picks' needs together within the food held (buildPlan; core/routeOptimizer.js's budget), whatever is
+    // ticked in the game now. The slay task running comes off the food first, by its kills left and without the HP
+    // held (the HP now is not known here). An option that alone needs more than is left is marked unsafe.
+    let food = null;
     try {
       const p = c ? c.p : S.player;
       let budget = m.combat.foods(p).reduce((a, f) => a + f.qty * f.heal, 0);
-      const need = o => {
-        const t = (o && o.opt && o.opt.task) || {};
-        const f = m.combat.bestFight(p, t.taskId);
-        if (!f) return 0;
-        const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
-        return Math.max(0, f.dmgPerKill * kills - f.playerHP * 0.9);
-      };
-      const cur = S.currentTask;
-      if (cur && cur.kind === 'slay' && cur.task) budget -= need({ opt: cur });
-      for (const r of rows) {
-        for (const o of r.opts) {
-          if (!o.opt || o.opt.kind !== 'slay' || !o.value || o.value.unsafe) continue;
-          const n = need(o);
-          if (n > budget) {
-            o.value = { hours: -50, spend: 0, unsafe: true, noFood: true, parts: [{ label: 'Not enough food after the slay tasks before it (needs ~' + Math.round(n) + ' HP of healing, ' + Math.round(budget) + ' left)', hours: -50 }] };
-            o.extra = o.value.hours * -perHour;
-          }
+      const fightOf = t => { const f = t && t.taskId ? m.combat.bestFight(p, t.taskId) : null; return f && f.dmgPerKill >= 0 ? f : null; };
+      const killsOf = t => Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+      const head = headOption();
+      if (head && head.kind === 'slay' && head.task) { const f = fightOf(head.task); if (f) budget = Math.max(0, budget - f.dmgPerKill * killsOf(head.task)); }
+      for (const r of rows) for (const o of r.opts) {
+        if (!o.opt || o.opt.kind !== 'slay') continue;
+        const t = o.opt.task || {}, f = fightOf(t);
+        o.foodNeed = f ? Math.max(0, f.dmgPerKill * killsOf(t) - f.playerHP * 0.9) : 0;
+        if (!o.value || o.value.unsafe) continue;
+        if (o.foodNeed > budget) {
+          o.value = { hours: -50, spend: 0, unsafe: true, noFood: true, parts: [{ label: 'Not enough food (needs ~' + Math.round(o.foodNeed) + ' HP of healing, ' + Math.round(budget) + ' left' + (head && head.kind === 'slay' ? ' after the slay task running' : '') + ')', hours: -50 }] };
+          o.extra = o.value.hours * -perHour;
         }
-        const sel = r.opts.find(o => o.selected);
-        if (sel && sel.opt && sel.opt.kind === 'slay' && sel.value && !sel.value.unsafe) budget -= need(sel);
       }
-    } catch (e) { /* food check is a refinement */ }
+      food = { budget };
+    } catch (e) { food = null; /* without the fights' figures there is no food rule */ }
     // a row whose best option turned out to need food you won't have is worth rerolling: rate it without that option
     for (const r of rows) { r.bestRate = Math.max(...(r.allowed || r.opts).map(rate)); r.estRate = Math.max(...(r.estOpts || r.opts).map(estRate)); }
     const snap = live ? live.snap : null;
     // the prices are those of a later state when the simulator did something first (snap.before: crafts the bank can
     // already make, capes due) or time had passed (snap.t)
     const later = snap && (snap.t > 0 || (snap.before && snap.before.length)) ? { t: snap.t || 0, before: snap.before || [] } : null;
-    return { speed: perHour / 3600, vigorBack, source: byPlan ? 'plan' : 'heuristic', pricer: live, priced, fellBack, shown, pricesAt: live ? live.at : null, later,
+    return { speed: perHour / 3600, vigorBack, source: byPlan ? 'plan' : 'heuristic', pricer: live, priced, fellBack, shown, pricesAt: live ? live.at : null, later, food,
       // why the picks are not by the plan though the setting asks for it
       planOff: cfg.planPrices === true && !byPlan ? (!live ? 'no plan prices yet' : 'walking pays for itself at the plan\'s prices, so pixels can\'t be the route\'s unit') : null };
   }
@@ -489,7 +487,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     const val = cfg.mode === 'value' ? valueOptions(m, rows) : false;
     const ex = o => (val ? o.extra || 0 : 0);
     const slots = rows.map((r, i) => ({
-      allowed: r.allowed.map(o => ({ optIndex: o.k, node: o.node, extra: ex(o) })),
+      allowed: r.allowed.map(o => ({ optIndex: o.k, node: o.node, extra: ex(o), need: (val && val.food && o.foodNeed) || 0 })),
       pinnedAt: r.pinned ? i : null,
       preds: r.preds.slice(),
     }));
@@ -497,8 +495,18 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     rows.forEach((r, i) => { const s = r.opts.find(o => o.selected); curPick[i] = s ? s.k : 0; });
     const curSlots = rows.map(r => ({ allowed: r.opts.map(o => ({ optIndex: o.k, node: o.node, extra: ex(o) })) }));
     const currentCost = m.routeCost(start, curSlots, rows.map((r, i) => i), curPick);
-    const res = m.optimize(start, slots, curPick);
+    // the slay tasks picked share the food held (valueOptions): a hard rule of the optimizer, not a price
+    const res = m.optimize(start, slots, curPick, val && val.food ? { budget: val.food.budget } : null);
     if (!res) return { rows, error: 'No valid order fits your locks, pins and quest order.' };
+    // food: the HP of healing held for the queue's slay tasks, what the picks need, and what is missing when rows are
+    // held to slay tasks the food cannot cover (locks, pins, quest steps, rows with nothing else)
+    const food = val && val.food ? { budget: val.food.budget, used: res.need || 0, short: res.short || 0 } : null;
+    if (food) for (const i of res.order) for (const o of rows[i].opts) {
+      // a slay option left out for the food the picked ones need: said in its tooltip
+      const own = rows[i].opts.find(x => x.k === res.pick[i]);
+      const left = food.budget - food.used + ((own && own.foodNeed) || 0);
+      if (o !== own && o.foodNeed > left && o.value && !o.value.unsafe) o.value = { ...o.value, notes: [...(o.value.notes || []), 'does not fit the food beside the slay tasks picked: needs ~' + Math.round(o.foodNeed) + ' HP of healing, ' + Math.round(Math.max(0, left)) + ' left'] };
+    }
     const placed = new Set();
     const currentValid = rows.every((r, i) => {
       const ok = r.allowed.some(o => o.k === curPick[i]) && slots[i].preds.every(p => placed.has(p));
@@ -525,7 +533,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     const total = (pk, plan) => rows.reduce((h, r, i) => { const op = r.opts.find(x => x.k === pk[i]); return h + ((op && op.value && !!op.value.plan === plan && op.value.hours) || 0); }, 0);
     const hours = pk => (val ? total(pk, byPlan) : null);
     const mixed = byPlan && rows.some(r => r.opts.some(o => (r.allowed || r.opts).includes(o) && o.value && !o.value.plan));
-    return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey(),
+    return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey(), food,
       mode: val ? 'value' : 'distance', walk: legsPlan.px, walkNow: legsNow.px, teleports: legsPlan.tp, teleportsNow: legsNow.tp, chargeWorth: m.teleportTier && m.teleportTier() && m.chargeWorth ? m.chargeWorth(m.teleportTier()) : 0, speed: val ? val.speed : null, valueHours: hours(res.pick), valueHoursNow: hours(curPick),
       valueHoursEstimate: mixed ? total(res.pick, false) : null, valueHoursEstimateNow: mixed ? total(curPick, false) : null,
       valueFallback: cfg.mode === 'value' && !val,

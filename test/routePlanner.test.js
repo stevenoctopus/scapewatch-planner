@@ -334,3 +334,74 @@ test('the live pick follows the plan: simApp\'s prices choose the tier the split
   assert.notEqual(sim.getNowPrices().at, at);
   sim.stop();
 });
+
+// --- food: the slay tasks picked share the food held -----------------------------------------------------------------
+// The fish world of the test above, with stand-in fights: every kill costs 10 HP, the player has 100 HP (so a task of
+// 15 kills needs 15 x 10 - 0.9 x 100 = 60 HP of healing), and the food held heals 100.
+function foodWorld(stateOverrides = {}) {
+  const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
+  const ad = { fish: { type: 'gathering', activities: [{ id: 'fish0', tier: 0, level: 1, successXP: 10 }] } };
+  const P = (x, y = 0) => ({ x, y });
+  const spot = (id, x) => ({ id, type: 'skill', position: P(x), nearestBankId: 'bank', nearestBankDistance: x, nearestBankPath: [P(x), P(0)], activities: ['fish0'] });
+  const base = createModel({ nodes: [{ id: 'bank', type: 'bank', position: P(0) }, spot('near', 300), spot('far', 320), spot('denA', 310), spot('denB', 330)], paths: { bankPaths: {} }, encounters: [], items: {}, xpTable, activitiesData: ad });
+  const fight = { dmgPerKill: 10, playerHP: 100, maxKills: 19 };
+  const mm = { ...base,
+    nodeOfOption: o => (o.kind === 'slay' ? o.task.nodeId : base.nodeOfOption(o)),
+    combat: { ...base.combat, foods: () => [{ itemId: 'soup', qty: 10, heal: 10 }], bestFight: () => fight },
+    valuation: { ...base.valuation, optionValue: (p, o, x) => (o.kind === 'slay' ? { hours: 1, spend: 1, parts: [] } : base.valuation.optionValue(p, o, x)) } };
+  const fish = nodeId => ({ kind: 'skill', task: { skill: 'fish', activityId: 'fish0', activityName: 'Fish', quantity: 60, nodeId, tier: 0 } });
+  const kill = (taskId, killTarget, killCount = 0) => ({ kind: 'slay', task: { taskId, killTarget, killCount, nodeId: taskId } });
+  const state = {
+    initialized: true, scrolls: {}, quests: { active: {}, completed: [] }, slayTask: null, currentTask: fish('near').task,
+    player: { skills: { fish: { xp: 0, level: 1 } }, pets: {}, capes: {}, unlocks: {}, bank: [], inventory: [], collectionsCount: 0, collectionsTotal: 100 },
+    customState: { weights: { skills: {} } }, ...stateOverrides,
+  };
+  // the plan's nets: by node for skilling, by task id for slay tasks (their stand-in node)
+  const plannerOf = (nets, cfgOver = {}) => createRoutePlanner({ conn: { state }, cfg: { ...DEFAULTS, locks: {}, pins: {}, mode: 'value', planPrices: true, ...cfgOver, save() {} }, getModel: async () => mm, status() {}, planPrices: () => stubPricer(nets) });
+  return { mm, state, fish, kill, plannerOf };
+}
+const picked = plan => plan.order.map(i => plan.rows[i].opts[plan.pick[i]].opt).map(o => (o.kind === 'slay' ? o.task.taskId : 'fish'));
+
+test('food: two slay tasks that each fit the food but not together are not both picked; the better one is', () => {
+  const w = foodWorld();
+  w.state.taskQueue = [{ options: [w.fish('near'), w.kill('denA', 15)], selectedIndex: 0 }, { options: [w.fish('far'), w.kill('denB', 15)], selectedIndex: 0 }];
+  const plan = w.plannerOf({ near: 0, far: 0, denA: 5, denB: 6 }).buildPlan(w.mm);
+  assert.equal(plan.source, 'plan');
+  assert.deepEqual(picked(plan).sort(), ['denB', 'fish']);
+  assert.deepEqual(plan.food, { budget: 100, used: 60, short: 0 });
+  // with food for both, both
+  w.mm.combat.foods = () => [{ itemId: 'soup', qty: 12, heal: 10 }];
+  const both = w.plannerOf({ near: 0, far: 0, denA: 5, denB: 6 }).buildPlan(w.mm);
+  assert.deepEqual(picked(both).sort(), ['denA', 'denB']);
+  assert.deepEqual(both.food, { budget: 120, used: 120, short: 0 });
+});
+
+test('food: a slay task ticked in the game does not shut out a better one (the picks share the food, not the ticks)', () => {
+  const w = foodWorld();
+  w.state.taskQueue = [{ options: [w.fish('near'), w.kill('denA', 15)], selectedIndex: 1 }, { options: [w.fish('far'), w.kill('denB', 15)], selectedIndex: 0 }];
+  const plan = w.plannerOf({ near: 0, far: 0, denA: 1, denB: 6 }).buildPlan(w.mm);
+  assert.deepEqual(picked(plan).sort(), ['denB', 'fish']);
+  assert.equal(plan.rows[1].opts[1].value.unsafe, undefined);
+});
+
+test('food: the slay task running counts first, kill by kill left and without the HP held (it is not known)', () => {
+  // 8 kills left of the running task: 80 HP of the 100 held, so 20 are left and no 15-kill task fits
+  const w = foodWorld({ currentTask: null, slayTask: { active: { taskId: 'denA', killTarget: 20, killCount: 12, nodeId: 'denA' } } });
+  w.state.taskQueue = [{ options: [w.fish('near'), w.kill('denA', 15)], selectedIndex: 0 }, { options: [w.fish('far'), w.kill('denB', 11)], selectedIndex: 0 }];
+  const plan = w.plannerOf({ near: 0, far: 0, denA: 5, denB: 6 }).buildPlan(w.mm);
+  // 11 kills need 20: that one fits, the 15-kill one is marked
+  assert.deepEqual(picked(plan).sort(), ['denB', 'fish']);
+  assert.deepEqual(plan.food, { budget: 20, used: 20, short: 0 });
+  const out = plan.rows[0].opts[1].value;
+  assert.ok(out.unsafe && out.noFood);
+  assert.match(out.parts[0].label, /needs ~60 HP of healing, 20 left/);
+});
+
+test('food: a row locked to a slay task the food cannot cover is said, and no other slay task is added to it', () => {
+  const w = foodWorld();
+  w.mm.combat.foods = () => [{ itemId: 'soup', qty: 7, heal: 10 }];
+  w.state.taskQueue = [{ options: [w.kill('denA', 17)], selectedIndex: 0 }, { options: [w.fish('far'), w.kill('denB', 10)], selectedIndex: 0 }];
+  const plan = w.plannerOf({ near: 0, far: 0, denA: 5, denB: 6 }).buildPlan(w.mm);
+  assert.deepEqual(picked(plan).sort(), ['denA', 'fish']);
+  assert.deepEqual(plan.food, { budget: 70, used: 80, short: 10 });
+});

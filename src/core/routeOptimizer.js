@@ -6,8 +6,18 @@
 //   pinnedAt — row must stay at this position; preds — rows that must come before this one.
 // cost(fromNode, toNode) — travel cost between nodes.
 // Returns { cost, order: [slotIndex], pick: { slotIndex: optIndex } } or null if constraints conflict.
+//
+// A budget the picks share (opts.budget, with each option's `need`, 0 when absent; app/routePlanner.js: the food the
+// slay tasks picked eat from): the picks' needs sum to at most the budget, as a hard rule and not a price on each
+// option. Solved by branching on the plain optimum: when its picks need more than the budget, one of its needy picks
+// has to go, so the i-th branch drops the i-th of them and keeps those before it; a branch whose plain optimum is no
+// better than the best plan within the budget is left (taking options away never lowers the optimum). Exact wherever
+// the plain optimizer is (up to EXACT_LIMIT rows). When even the least needy option of every row together needs more
+// than the budget (rows locked to needy options), the least total need stands in for the budget, so nothing is added
+// to what cannot be avoided. Then the result also has { need (the picks' total), short (need over the budget, or 0) }.
 
 export const EXACT_LIMIT = 13;
+const CHANGE_EPS = 0.001; // prefer keeping the current option on exact ties
 
 export function routeCost(cost, startNode, slots, order, pick) {
   let c = 0, prev = startNode;
@@ -20,10 +30,49 @@ export function routeCost(cost, startNode, slots, order, pick) {
   return c;
 }
 
-export function optimize(cost, startNode, slots, currentPick) {
+export function optimize(cost, startNode, slots, currentPick, opts = null) {
+  const budget = opts && typeof opts.budget === 'number' && !isNaN(opts.budget) ? opts.budget : null;
+  if (budget === null) return optimizeFree(cost, startNode, slots, currentPick);
+  return optimizeWithin(cost, startNode, slots, currentPick, budget);
+}
+
+function optimizeWithin(cost, startNode, slots, currentPick, budget) {
+  const TOL = 1e-9;
+  const needOf = a => (a && a.need > 0 ? a.need : 0);
+  const floorOf = sl => sl.reduce((t, s) => t + Math.min(...s.allowed.map(needOf)), 0);
+  const B = Math.max(budget, floorOf(slots));
+  // the optimizer's own measure: the route's cost and the tie-breaker for changed picks
+  const score = r => r.cost + CHANGE_EPS * r.order.filter(s => currentPick && currentPick[s] !== r.pick[s]).length;
+  let best = null;
+  const go = sl => {
+    if (floorOf(sl) > B + TOL) return; // what this branch keeps already needs too much
+    const r = optimizeFree(cost, startNode, sl, currentPick);
+    if (!r) return;
+    const sc = score(r);
+    if (best && sc >= best.score) return;
+    const used = [];
+    let need = 0;
+    for (const s of r.order) { const a = sl[s].allowed.find(x => x.optIndex === r.pick[s]); if (needOf(a) > 0) { used.push([s, a]); need += a.need; } }
+    if (need <= B + TOL) { best = { cost: r.cost, order: r.order, pick: r.pick, need, short: Math.max(0, need - budget), score: sc }; return; }
+    for (let i = 0; i < used.length; i++) {
+      const [s, a] = used[i];
+      const rest = sl[s].allowed.filter(x => x !== a);
+      if (!rest.length) continue;
+      const next = sl.slice();
+      next[s] = { ...sl[s], allowed: rest };
+      for (let j = 0; j < i; j++) next[used[j][0]] = { ...sl[used[j][0]], allowed: [used[j][1]] };
+      go(next);
+    }
+  };
+  go(slots);
+  if (!best) return null;
+  delete best.score;
+  return best;
+}
+
+function optimizeFree(cost, startNode, slots, currentPick) {
   const n = slots.length;
   if (n === 0) return { cost: 0, order: [], pick: {} };
-  const CHANGE_EPS = 0.001; // prefer keeping the current option on exact ties
   const optCost = (s, a) => (a.extra || 0) + (currentPick && currentPick[s] !== a.optIndex ? CHANGE_EPS : 0);
   const predMask = slots.map(s => (s.preds || []).reduce((m, p) => m | (1 << p), 0));
   const pinAt = new Array(n).fill(-1);

@@ -142,6 +142,12 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   function planHtml(plan) {
     if (!plan) return '';
     if (plan.error) return esc(plan.error);
+    // the food of the slay tasks picked (routePlanner buildPlan: plan.food): said when they use any, or when rows held
+    // to slay tasks need more than is held
+    const fd = plan.food;
+    const foodTxt = !fd || !(fd.used > 0 || fd.short > 0) ? '' : '<br><span class="help">' + (fd.short > 0
+      ? '<b>Not enough food:</b> the slay tasks this queue is held to need about ' + Math.round(fd.used) + ' HP of healing and you hold ' + Math.round(fd.budget) + '. No other slay task is added.'
+      : 'Food: the slay tasks picked need about ' + Math.round(fd.used) + ' of the ' + Math.round(fd.budget) + ' HP of healing you hold. Slay tasks are picked only while their food fits together.') + '</span>';
     const orderTxt = '<br><span class="help">Planned order: ' + plan.order.map(i => esc(plan.rows[i].opts[plan.pick[i]].name)).join(' → ') + '</span>';
     if (plan.mode === 'value') {
       const min = px => (px / plan.speed / 60).toFixed(1) + ' min';
@@ -160,7 +166,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
           (plan.planShown ? ' Each option\'s tooltip also shows its value at the prices of the solve of today\'s state' + (plan.pricesAt ? ' of ' + new Date(plan.pricesAt).toLocaleTimeString() : '') + ' (experimental, not used).' + later : '');
       return 'Walking <b>' + min(plan.walkNow) + '</b> → <b>' + min(plan.walk) + '</b> · task value <b>' + h(plan.valueHoursNow) + '</b> → <b>' + h(plan.valueHours) + '</b>' + est +
         (plan.teleports || plan.teleportsNow ? '<br>Teleport charges used: <b>' + plan.teleportsNow + '</b> → <b>' + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + ' of walking, what it saves on an average far trip, so only longer trips are worth one)</span>' : '') +
-        '<br><span class="help">' + src + '</span>' + orderTxt;
+        '<br><span class="help">' + src + '</span>' + foodTxt + orderTxt;
     }
     const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) — used distance for now.</span><br>' : '';
     const gain = plan.currentCost - plan.cost;
@@ -170,7 +176,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   }
 
   function valueTip(v) {
-    if (v.unsafe) return 'No loadout can do this safely with your current gear and food.';
+    if (v.unsafe) return v.noFood && v.parts && v.parts[0] ? v.parts[0].label + '.' : 'No loadout can do this safely with your current gear and food.';
     const sign = x => (x >= 0 ? '+' : '') + x.toFixed(3) + ' h';
     // a part that is a note (hours 0, note: true) is a line of its own, without a figure
     const partLines = parts => (parts || []).slice().sort((x, y) => Math.abs(y.hours) - Math.abs(x.hours)).map(x => (x.note ? x.label : sign(x.hours) + '  ' + x.label));

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.7
+// @version      0.51.8
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.7" : "dev";
+  var VERSION = true ? "0.51.8" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -705,6 +705,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/routeOptimizer.js
   var EXACT_LIMIT = 13;
+  var CHANGE_EPS = 1e-3;
   function routeCost(cost, startNode, slots, order, pick2) {
     let c = 0, prev = startNode;
     for (const s of order) {
@@ -715,10 +716,55 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return c;
   }
-  function optimize(cost, startNode, slots, currentPick) {
+  function optimize(cost, startNode, slots, currentPick, opts = null) {
+    const budget = opts && typeof opts.budget === "number" && !isNaN(opts.budget) ? opts.budget : null;
+    if (budget === null) return optimizeFree(cost, startNode, slots, currentPick);
+    return optimizeWithin(cost, startNode, slots, currentPick, budget);
+  }
+  function optimizeWithin(cost, startNode, slots, currentPick, budget) {
+    const TOL = 1e-9;
+    const needOf = (a) => a && a.need > 0 ? a.need : 0;
+    const floorOf = (sl) => sl.reduce((t, s) => t + Math.min(...s.allowed.map(needOf)), 0);
+    const B = Math.max(budget, floorOf(slots));
+    const score = (r) => r.cost + CHANGE_EPS * r.order.filter((s) => currentPick && currentPick[s] !== r.pick[s]).length;
+    let best = null;
+    const go = (sl) => {
+      if (floorOf(sl) > B + TOL) return;
+      const r = optimizeFree(cost, startNode, sl, currentPick);
+      if (!r) return;
+      const sc = score(r);
+      if (best && sc >= best.score) return;
+      const used = [];
+      let need = 0;
+      for (const s of r.order) {
+        const a = sl[s].allowed.find((x) => x.optIndex === r.pick[s]);
+        if (needOf(a) > 0) {
+          used.push([s, a]);
+          need += a.need;
+        }
+      }
+      if (need <= B + TOL) {
+        best = { cost: r.cost, order: r.order, pick: r.pick, need, short: Math.max(0, need - budget), score: sc };
+        return;
+      }
+      for (let i = 0; i < used.length; i++) {
+        const [s, a] = used[i];
+        const rest = sl[s].allowed.filter((x) => x !== a);
+        if (!rest.length) continue;
+        const next = sl.slice();
+        next[s] = { ...sl[s], allowed: rest };
+        for (let j = 0; j < i; j++) next[used[j][0]] = { ...sl[used[j][0]], allowed: [used[j][1]] };
+        go(next);
+      }
+    };
+    go(slots);
+    if (!best) return null;
+    delete best.score;
+    return best;
+  }
+  function optimizeFree(cost, startNode, slots, currentPick) {
     const n = slots.length;
     if (n === 0) return { cost: 0, order: [], pick: {} };
-    const CHANGE_EPS = 1e-3;
     const optCost = (s, a) => (a.extra || 0) + (currentPick && currentPick[s] !== a.optIndex ? CHANGE_EPS : 0);
     const predMask = slots.map((s) => (s.preds || []).reduce((m, p) => m | 1 << p, 0));
     const pinAt = new Array(n).fill(-1);
@@ -3136,7 +3182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       encounters: encounters || [],
       mobTypes: mobTypes || {},
       quests: quests || [],
-      optimize: (start, slots, currentPick) => optimize(geo2.travel, start, slots, currentPick),
+      optimize: (start, slots, currentPick, opts = null) => optimize(geo2.travel, start, slots, currentPick, opts),
       routeCost: (start, slots, order, pick2) => routeCost(geo2.travel, start, slots, order, pick2)
     };
   }
@@ -8912,7 +8958,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             v = null;
           }
           opt.estimate = v;
-          const noCheck = opt.slay && !c;
+          const noCheck = opt.slay && !v;
           const w = !live ? null : noCheck ? { unpriced: "the safety check of a slay task could not run" } : worthOf(opt.opt, { node: opt.node || void 0, stock });
           opt.planWorth = w;
           const goldOff = w && !w.unpriced && w.usesGold && !goldKnown;
@@ -8947,31 +8993,33 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const sel = r.opts.find((o) => o.selected);
         if (stock && sel) thread(sel.planWorth);
       }
+      let food = null;
       try {
         const p = c ? c.p : S.player;
         let budget = m.combat.foods(p).reduce((a, f) => a + f.qty * f.heal, 0);
-        const need = (o) => {
-          const t = o && o.opt && o.opt.task || {};
-          const f = m.combat.bestFight(p, t.taskId);
-          if (!f) return 0;
-          const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
-          return Math.max(0, f.dmgPerKill * kills - f.playerHP * 0.9);
+        const fightOf = (t) => {
+          const f = t && t.taskId ? m.combat.bestFight(p, t.taskId) : null;
+          return f && f.dmgPerKill >= 0 ? f : null;
         };
-        const cur = S.currentTask;
-        if (cur && cur.kind === "slay" && cur.task) budget -= need({ opt: cur });
-        for (const r of rows) {
-          for (const o of r.opts) {
-            if (!o.opt || o.opt.kind !== "slay" || !o.value || o.value.unsafe) continue;
-            const n = need(o);
-            if (n > budget) {
-              o.value = { hours: -50, spend: 0, unsafe: true, noFood: true, parts: [{ label: "Not enough food after the slay tasks before it (needs ~" + Math.round(n) + " HP of healing, " + Math.round(budget) + " left)", hours: -50 }] };
-              o.extra = o.value.hours * -perHour;
-            }
-          }
-          const sel = r.opts.find((o) => o.selected);
-          if (sel && sel.opt && sel.opt.kind === "slay" && sel.value && !sel.value.unsafe) budget -= need(sel);
+        const killsOf = (t) => Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
+        const head = headOption();
+        if (head && head.kind === "slay" && head.task) {
+          const f = fightOf(head.task);
+          if (f) budget = Math.max(0, budget - f.dmgPerKill * killsOf(head.task));
         }
+        for (const r of rows) for (const o of r.opts) {
+          if (!o.opt || o.opt.kind !== "slay") continue;
+          const t = o.opt.task || {}, f = fightOf(t);
+          o.foodNeed = f ? Math.max(0, f.dmgPerKill * killsOf(t) - f.playerHP * 0.9) : 0;
+          if (!o.value || o.value.unsafe) continue;
+          if (o.foodNeed > budget) {
+            o.value = { hours: -50, spend: 0, unsafe: true, noFood: true, parts: [{ label: "Not enough food (needs ~" + Math.round(o.foodNeed) + " HP of healing, " + Math.round(budget) + " left" + (head && head.kind === "slay" ? " after the slay task running" : "") + ")", hours: -50 }] };
+            o.extra = o.value.hours * -perHour;
+          }
+        }
+        food = { budget };
       } catch (e) {
+        food = null;
       }
       for (const r of rows) {
         r.bestRate = Math.max(...(r.allowed || r.opts).map(rate2));
@@ -8989,6 +9037,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         shown,
         pricesAt: live ? live.at : null,
         later: later2,
+        food,
         // why the picks are not by the plan though the setting asks for it
         planOff: cfg.planPrices === true && !byPlan ? !live ? "no plan prices yet" : "walking pays for itself at the plan's prices, so pixels can't be the route's unit" : null
       };
@@ -8999,7 +9048,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const val = cfg.mode === "value" ? valueOptions(m, rows) : false;
       const ex = (o) => val ? o.extra || 0 : 0;
       const slots = rows.map((r, i) => ({
-        allowed: r.allowed.map((o) => ({ optIndex: o.k, node: o.node, extra: ex(o) })),
+        allowed: r.allowed.map((o) => ({ optIndex: o.k, node: o.node, extra: ex(o), need: val && val.food && o.foodNeed || 0 })),
         pinnedAt: r.pinned ? i : null,
         preds: r.preds.slice()
       }));
@@ -9010,8 +9059,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       });
       const curSlots = rows.map((r) => ({ allowed: r.opts.map((o) => ({ optIndex: o.k, node: o.node, extra: ex(o) })) }));
       const currentCost = m.routeCost(start, curSlots, rows.map((r, i) => i), curPick);
-      const res = m.optimize(start, slots, curPick);
+      const res = m.optimize(start, slots, curPick, val && val.food ? { budget: val.food.budget } : null);
       if (!res) return { rows, error: "No valid order fits your locks, pins and quest order." };
+      const food = val && val.food ? { budget: val.food.budget, used: res.need || 0, short: res.short || 0 } : null;
+      if (food) for (const i of res.order) for (const o of rows[i].opts) {
+        const own = rows[i].opts.find((x) => x.k === res.pick[i]);
+        const left = food.budget - food.used + (own && own.foodNeed || 0);
+        if (o !== own && o.foodNeed > left && o.value && !o.value.unsafe) o.value = { ...o.value, notes: [...o.value.notes || [], "does not fit the food beside the slay tasks picked: needs ~" + Math.round(o.foodNeed) + " HP of healing, " + Math.round(Math.max(0, left)) + " left"] };
+      }
       const placed = /* @__PURE__ */ new Set();
       const currentValid = rows.every((r, i) => {
         const ok = r.allowed.some((o) => o.k === curPick[i]) && slots[i].preds.every((p) => placed.has(p));
@@ -9052,6 +9107,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         order: res.order,
         pick: res.pick,
         headKey: headKey(),
+        food,
         mode: val ? "value" : "distance",
         walk: legsPlan.px,
         walkNow: legsNow.px,
@@ -19298,6 +19354,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function planHtml(plan) {
       if (!plan) return "";
       if (plan.error) return esc(plan.error);
+      const fd = plan.food;
+      const foodTxt = !fd || !(fd.used > 0 || fd.short > 0) ? "" : '<br><span class="help">' + (fd.short > 0 ? "<b>Not enough food:</b> the slay tasks this queue is held to need about " + Math.round(fd.used) + " HP of healing and you hold " + Math.round(fd.budget) + ". No other slay task is added." : "Food: the slay tasks picked need about " + Math.round(fd.used) + " of the " + Math.round(fd.budget) + " HP of healing you hold. Slay tasks are picked only while their food fits together.") + "</span>";
       const orderTxt = '<br><span class="help">Planned order: ' + plan.order.map((i) => esc(plan.rows[i].opts[plan.pick[i]].name)).join(" \\u2192 ") + "</span>";
       if (plan.mode === "value") {
         const min = (px) => (px / plan.speed / 60).toFixed(1) + " min";
@@ -19306,14 +19364,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const later2 = plan.pricesLater ? " <b>These are the prices of a later state</b>" + (plan.pricesLater.t > 0 ? ", " + plan.pricesLater.t.toFixed(2) + " h ahead" : "") + (plan.pricesLater.before.length ? ": the simulator first does what the bank already allows (" + esc(plan.pricesLater.before.slice(0, 4).map((e) => e.kind + (e.key ? " " + e.key : "")).join(", ")) + (plan.pricesLater.before.length > 4 ? ", \\u2026" : "") + ")" : "") + "." : "";
         const err = sim && sim.nowError ? sim.nowError() : null;
         const src = plan.source === "plan" ? "Picks by the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental: they do not yet include future speed-ups): the hours each task saves the rest of the game at today's rates (what it gives at those prices, minus the hours it takes)." + later2 + (plan.pricedByEstimate ? " " + plan.pricedByEstimate + " option" + (plan.pricedByEstimate === 1 ? "" : "s") + " the plan can't price " + (plan.pricedByEstimate === 1 ? "keeps" : "keep") + " the old estimate." : "") + (cfg.allowRerolls ? cfg.planRerolls ? " Rerolls by the plan's prices too." : " Rerolls by the old rule." : "") : "Picks by the old estimate: hours of your best training each task is worth, minus the hours it takes." + (plan.planOff ? " Plan prices are on but not used: " + esc(plan.planOff + (err ? " (" + err + ")" : "")) + "." : "") + (plan.planShown ? " Each option's tooltip also shows its value at the prices of the solve of today's state" + (plan.pricesAt ? " of " + new Date(plan.pricesAt).toLocaleTimeString() : "") + " (experimental, not used)." + later2 : "");
-        return "Walking <b>" + min(plan.walkNow) + "</b> \\u2192 <b>" + min(plan.walk) + "</b> \\xB7 task value <b>" + h(plan.valueHoursNow) + "</b> \\u2192 <b>" + h(plan.valueHours) + "</b>" + est + (plan.teleports || plan.teleportsNow ? "<br>Teleport charges used: <b>" + plan.teleportsNow + "</b> \\u2192 <b>" + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + " of walking, what it saves on an average far trip, so only longer trips are worth one)</span>" : "") + '<br><span class="help">' + src + "</span>" + orderTxt;
+        return "Walking <b>" + min(plan.walkNow) + "</b> \\u2192 <b>" + min(plan.walk) + "</b> \\xB7 task value <b>" + h(plan.valueHoursNow) + "</b> \\u2192 <b>" + h(plan.valueHours) + "</b>" + est + (plan.teleports || plan.teleportsNow ? "<br>Teleport charges used: <b>" + plan.teleportsNow + "</b> \\u2192 <b>" + plan.teleports + '</b> <span class="help">(a charge is priced at ' + min(plan.chargeWorth) + " of walking, what it saves on an average far trip, so only longer trips are worth one)</span>" : "") + '<br><span class="help">' + src + "</span>" + foodTxt + orderTxt;
       }
       const fb = plan.valueFallback ? '<span class="help">Value mode needs skill data from the game (arrives a few seconds after login) \\u2014 used distance for now.</span><br>' : "";
       const gain = plan.currentCost - plan.cost;
       return fb + "Route now <b>" + fmt(plan.currentCost) + "</b> \\u2192 best <b>" + fmt(plan.cost) + "</b>" + (gain > 0.5 ? " (\\u2212" + fmt(gain) + ")" : gain < -0.5 ? " (+" + fmt(-gain) + " to respect your locks)" : "") + orderTxt;
     }
     function valueTip(v) {
-      if (v.unsafe) return "No loadout can do this safely with your current gear and food.";
+      if (v.unsafe) return v.noFood && v.parts && v.parts[0] ? v.parts[0].label + "." : "No loadout can do this safely with your current gear and food.";
       const sign = (x) => (x >= 0 ? "+" : "") + x.toFixed(3) + " h";
       const partLines = (parts) => (parts || []).slice().sort((x, y) => Math.abs(y.hours) - Math.abs(x.hours)).map((x) => x.note ? x.label : sign(x.hours) + "  " + x.label);
       const EXP = "experimental: without future speed-ups";
@@ -20054,7 +20112,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.7" : "dev";
+  var VERSION = true ? "0.51.8" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -20327,6 +20385,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/routeOptimizer.js
   var EXACT_LIMIT = 13;
+  var CHANGE_EPS = 1e-3;
   function routeCost(cost, startNode, slots, order, pick2) {
     let c = 0, prev = startNode;
     for (const s of order) {
@@ -20337,10 +20396,55 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return c;
   }
-  function optimize(cost, startNode, slots, currentPick) {
+  function optimize(cost, startNode, slots, currentPick, opts = null) {
+    const budget = opts && typeof opts.budget === "number" && !isNaN(opts.budget) ? opts.budget : null;
+    if (budget === null) return optimizeFree(cost, startNode, slots, currentPick);
+    return optimizeWithin(cost, startNode, slots, currentPick, budget);
+  }
+  function optimizeWithin(cost, startNode, slots, currentPick, budget) {
+    const TOL = 1e-9;
+    const needOf = (a) => a && a.need > 0 ? a.need : 0;
+    const floorOf = (sl) => sl.reduce((t, s) => t + Math.min(...s.allowed.map(needOf)), 0);
+    const B = Math.max(budget, floorOf(slots));
+    const score = (r) => r.cost + CHANGE_EPS * r.order.filter((s) => currentPick && currentPick[s] !== r.pick[s]).length;
+    let best = null;
+    const go = (sl) => {
+      if (floorOf(sl) > B + TOL) return;
+      const r = optimizeFree(cost, startNode, sl, currentPick);
+      if (!r) return;
+      const sc = score(r);
+      if (best && sc >= best.score) return;
+      const used = [];
+      let need = 0;
+      for (const s of r.order) {
+        const a = sl[s].allowed.find((x) => x.optIndex === r.pick[s]);
+        if (needOf(a) > 0) {
+          used.push([s, a]);
+          need += a.need;
+        }
+      }
+      if (need <= B + TOL) {
+        best = { cost: r.cost, order: r.order, pick: r.pick, need, short: Math.max(0, need - budget), score: sc };
+        return;
+      }
+      for (let i = 0; i < used.length; i++) {
+        const [s, a] = used[i];
+        const rest = sl[s].allowed.filter((x) => x !== a);
+        if (!rest.length) continue;
+        const next = sl.slice();
+        next[s] = { ...sl[s], allowed: rest };
+        for (let j = 0; j < i; j++) next[used[j][0]] = { ...sl[used[j][0]], allowed: [used[j][1]] };
+        go(next);
+      }
+    };
+    go(slots);
+    if (!best) return null;
+    delete best.score;
+    return best;
+  }
+  function optimizeFree(cost, startNode, slots, currentPick) {
     const n = slots.length;
     if (n === 0) return { cost: 0, order: [], pick: {} };
-    const CHANGE_EPS = 1e-3;
     const optCost = (s, a) => (a.extra || 0) + (currentPick && currentPick[s] !== a.optIndex ? CHANGE_EPS : 0);
     const predMask = slots.map((s) => (s.preds || []).reduce((m, p) => m | 1 << p, 0));
     const pinAt = new Array(n).fill(-1);
@@ -22728,7 +22832,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       encounters: encounters || [],
       mobTypes: mobTypes || {},
       quests: quests || [],
-      optimize: (start2, slots, currentPick) => optimize(geo.travel, start2, slots, currentPick),
+      optimize: (start2, slots, currentPick, opts = null) => optimize(geo.travel, start2, slots, currentPick, opts),
       routeCost: (start2, slots, order, pick2) => routeCost(geo.travel, start2, slots, order, pick2)
     };
   }
