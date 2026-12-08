@@ -190,8 +190,9 @@ test('combat tracks: best safe fight per style family and XP toggle, lucky slay 
   for (const tg of ['accuracy', 'strength']) {
     const t = r['combat:magic:' + tg];
     assert.equal(t.known, true);
-    // the only safe monster: its fight with this toggle (the magic loadout is the only one)
-    const f = mC.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: tg, potions: {} });
+    // the only safe monster: its fight with this toggle (the magic loadout is the only one), firing no ammunition
+    // (the plain tracks': ammunition is a supply, rates.js fightAmmoChoices)
+    const f = mC.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: tg, potions: {}, noAmmo: true });
     const focus = tg === 'accuracy' ? 'focus' : 'surge', secondary = tg === 'accuracy' ? 'dodge' : 'defend';
     assert.deepEqual(Object.keys(t.xp).sort(), [focus, 'life', secondary, 'spirit', 'slay'].sort());
     for (const [s, x] of Object.entries(f.xpPerKill)) {
@@ -226,7 +227,7 @@ test('a lucky slay tool raises the slay luck chance and Luck XP', () => {
   const pp = toPlayer(sT, pT);
   const c = luckChanceFor(pp, 0, true, 'slay', items);
   assert.ok(Math.abs(c - luckChanceFor(toPlayer(stC, pC), 0, true, 'slay', mC.items) - 0.005) < 1e-12);
-  const f = mT.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: 'strength', potions: {} });
+  const f = mT.combat.fight(pp, A, { loadoutId: 'magic_1', xpToggle: 'strength', potions: {}, noAmmo: true });
   const focus = STYLE_MAP[f.style].str;
   near(t.luckXp, c * 2 * (f.xpPerKill.slay + f.xpPerKill[focus]) * f.killsPerHour);
   assert.ok(t.luckXp > base.luckXp);
@@ -493,7 +494,7 @@ test('a monster\'s raw and processed loot goes to its tier\'s material pool, at 
   const sL = initState(pC, mL);
   const base = fightTrack(stC, pC, mC, ctxC, A), t = fightTrack(sL, pC, mL, ctxC, A);
   const W = cfx.encounters.find(e => e.taskId === A).lootTable.reduce((s, x) => s + (x.weight || 0), 0);
-  const f = mL.combat.fight(toPlayer(sL, pC), A, { loadoutId: base.src.loadoutId, xpToggle: base.src.xpToggle, potions: {} });
+  const f = mL.combat.fight(toPlayer(sL, pC), A, { loadoutId: base.src.loadoutId, xpToggle: base.src.xpToggle, potions: {}, noAmmo: true }); // a farm detour fires none
   const rolls = f.killsPerHour * (1 + 2 * (f.corrupt || 0));
   near(t.src.makes['raw:mine:t0'], rolls * 11 / (W + 11) * 3);
   near(t.src.makes['made:smith:t0'], rolls / 50);

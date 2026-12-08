@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, fightTrack } from '../src/core/sim/rates.js';
+import { trackRates, fightTrack, materialStock, ammoSaver } from '../src/core/sim/rates.js';
 import { dropRates, pricedLogKeys } from '../src/core/sim/drops.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { luckChanceFor } from '../src/core/rules.js';
@@ -35,6 +35,7 @@ const LOADOUT = { melee: 'melee_1', range: 'range_1', magic: 'magic_1' };
 test('six combat tracks, one per style family and XP toggle, each paying its chosen skill and secondary', () => {
   const { m, p, ctx } = threeStyles();
   const st = initState(p, m), pp = toPlayer(st, p);
+  // (no stock in the state: no ammunition to supply, so only the plain tracks, which fire none)
   const r = trackRates(st, p, m, ctx);
   const ids = Object.keys(r).filter(k => k.startsWith('combat:'));
   assert.deepEqual(ids, ['combat:melee:accuracy', 'combat:melee:strength', 'combat:range:accuracy', 'combat:range:strength', 'combat:magic:accuracy', 'combat:magic:strength']);
@@ -48,7 +49,7 @@ test('six combat tracks, one per style family and XP toggle, each paying its cho
       // loadout and toggle, the highest total XP per hour
       let best = null;
       for (const e of m.encounters) {
-        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg, potions: {} }); // the plain track drinks nothing
+        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg, potions: {}, noAmmo: true }); // the plain track drinks nothing and fires nothing
         if (!f || !f.safe) continue;
         const score = Object.values(f.xpPerKill).reduce((a, v) => a + v, 0) * f.killsPerHour;
         if (!best || score > best.score) best = { f, score, id: e.taskId };
@@ -61,6 +62,60 @@ test('six combat tracks, one per style family and XP toggle, each paying its cho
     }
   }
   // the uncached path agrees
+  assert.deepStrictEqual(trackRates(st, p, m, { ...ctx }, { nocache: true }), r);
+});
+
+test('ammoSaver: 5% per Alms level of the row reached, 10% per Enchanted Feather or Shard, 75% at most', () => {
+  const at = (alms, unlocks) => ({ skills: { alms: { level: alms } }, unlocks });
+  assert.equal(ammoSaver(at(4), 'arrow'), 0);
+  assert.equal(ammoSaver(at(5), 'arrow'), 0.05);
+  assert.equal(ammoSaver(at(9), 'missile'), 0);
+  assert.equal(ammoSaver(at(31), 'missile'), 0.1); // levels 10 and 20
+  assert.equal(ammoSaver(at(31), 'arrow'), 0.1); // levels 5 and 15
+  assert.ok(Math.abs(ammoSaver(at(85), 'missile') - 0.25) < 1e-15 && Math.abs(ammoSaver(at(80), 'arrow') - 0.25) < 1e-15);
+  // the items of the other row do not count; five of the row's own and every level is the cap
+  const five = n => Object.fromEntries([1, 2, 3, 4, 5].map(i => [n + '_' + i, true]));
+  assert.ok(Math.abs(ammoSaver(at(1, { feathers: { enchanted_feather_1: true }, shards: five('enchanted_shard') }), 'arrow') - 0.1) < 1e-15);
+  assert.ok(Math.abs(ammoSaver(at(1, { shards: five('enchanted_shard') }), 'missile') - 0.5) < 1e-15);
+  assert.equal(ammoSaver(at(120, { shards: five('enchanted_shard') }), 'missile'), 0.75);
+  assert.equal(ammoSaver(at(120), 'whetstone'), 0);
+  assert.equal(ammoSaver(null, 'arrow'), 0);
+});
+
+for (const [name, alms, unlocks] of [['no saver', 1, {}], ['Alms 31 and an Enchanted Shard', 31, { shards: { enchanted_shard_1: true } }]]) test('held ammunition (' + name + '): a track per kind that fires it, drawing on its stack per attack less the saver; the plain track fires none', () => {
+  const T = threeStyles(), m = T.m, ctx = T.ctx;
+  const p = { ...T.p, skills: { ...T.p.skills, alms: { level: alms, xp: X(alms) || 0 } }, unlocks: { ...(T.p.unlocks || {}), ...unlocks } };
+  const st = { ...initState(p, m), stock: materialStock(p, ctx, m.items) }, pp = toPlayer(st, p);
+  assert.equal(st.stock['item:test_arrow'], 50000);
+  const r = trackRates(st, p, m, ctx);
+  const c = luckChanceFor(pp, 0, true, 'slay', m.items);
+  const save = { range: alms >= 15 ? 0.1 : 0, magic: alms >= 20 ? 0.2 : 0 };
+  assert.deepEqual([ammoSaver(pp, 'arrow'), ammoSaver(pp, 'missile')].map(v => +v.toFixed(12)), [save.range, save.magic]);
+  for (const [fam, ammo] of [['range', 'test_arrow'], ['magic', p.equipmentLoadouts.magic_1.ammo]]) {
+    for (const tg of ['accuracy', 'strength']) {
+      const t = r['combat:' + fam + ':' + tg + ':ammo:' + ammo], plain = r['combat:' + fam + ':' + tg], chosen = CHOSEN[fam][tg];
+      assert.equal(t.known, true, fam + ' ' + tg);
+      let best = null;
+      for (const e of m.encounters) {
+        const f = m.combat.fight(pp, e.taskId, { loadoutId: LOADOUT[fam], xpToggle: tg, potions: {} });
+        if (!f || !f.safe) continue;
+        const score = Object.values(f.xpPerKill).reduce((a, v) => a + v, 0) * f.killsPerHour;
+        if (!best || score > best.score) best = { f, score, id: e.taskId };
+      }
+      const f = best.f;
+      assert.equal(f.ammoId, ammo);
+      assert.equal(t.src.taskId, best.id);
+      assert.ok(rel(t.src.killsPerHour, f.killsPerHour) < 1e-12);
+      assert.ok(rel(t.xp[chosen], f.xpPerKill[chosen] * f.killsPerHour * (1 + c)) < 1e-12);
+      // one arrow or missile per attack unless the saver spares it, from the held stack
+      assert.deepEqual(Object.keys(t.src.uses), ['item:' + ammo]);
+      assert.ok(rel(t.src.uses['item:' + ammo], f.attacksPerKill * f.killsPerHour * (1 - save[fam])) < 1e-12);
+      assert.ok(rel(t.src.ammo.perHour, f.attacksPerKill * f.killsPerHour) < 1e-12);
+      assert.deepEqual(t.src.ammo, { id: ammo, made: false, perHour: t.src.ammo.perHour });
+      // the plain track is the fight with the slot empty: slower, and it draws on nothing
+      assert.ok(plain.known && plain.src.score < t.src.score && !plain.src.uses);
+    }
+  }
   assert.deepStrictEqual(trackRates(st, p, m, { ...ctx }, { nocache: true }), r);
 });
 
@@ -80,9 +135,11 @@ function bigSlime(slayRequired) {
   const mobTypes = { ...cfx.mobTypes, big_slime: { ...slime, life: slime.life * 2 } };
   const encounters = [...cfx.encounters.map(e => (e.taskId === A && slayRequired ? { ...e, slayRequired } : e)), { ...cfx.encounters[0], taskId: 'big_slime', name: 'Big slime', mobs: [{ mobType: 'big_slime' }], rareDrops: [] }];
   const m = createModel({ nodes: [], paths: [], encounters, mobTypes, items: cfx.items, xpTable });
-  const skills = Object.fromEntries(Object.entries({ ...cfx.player.skills, slay: { level: 10 } }).map(([s, v]) => [s, { level: v.level, xp: X(v.level) || 0 }]));
+  // (Surge 12: the big slime is then the best fight with no ammunition too, which is what the plain tracks fight)
+  const skills = Object.fromEntries(Object.entries({ ...cfx.player.skills, slay: { level: 10 }, surge: { level: 12 } }).map(([s, v]) => [s, { level: v.level, xp: X(v.level) || 0 }]));
   const pets = Object.fromEntries([...Object.keys(skills), 'allSkills'].map(s => [s, { normal: 1, shiny: 1 }]));
-  const p = { ...cfx.player, skills, pets };
+  // (no missiles held: these tests are about which monster is fought, not about ammunition)
+  const p = { ...cfx.player, skills, pets, bank: cfx.player.bank.filter(b => b.itemId !== 'dim_missile') };
   return { m, p, ctx: { ad: {}, levers: {}, measured: {} } };
 }
 const GEM = 'log:' + A + ':feeble_gem';
@@ -94,7 +151,7 @@ test("fight:<taskId>: the monster's fight with the most kills per hour, from any
   for (const tg of ['accuracy', 'strength']) assert.equal(r['combat:magic:' + tg].src.taskId, 'big_slime');
   const t = fightTrack(st, p, m, ctx, A);
   assert.equal(t.known, true);
-  const opts = m.combat.fightOptions(pp, A, undefined, {}); // no potion: farm detours fight plain
+  const opts = m.combat.fightOptions(pp, A, undefined, {}, true).filter(f => !f.ammoId); // no potion, no ammunition: farm detours fight plain
   const most = Math.max(...opts.map(f => f.killsPerHour));
   assert.equal(t.src.kind, 'fight');
   assert.equal(t.src.taskId, A);
@@ -159,7 +216,7 @@ test("a monster rare no family's best fight drops gets a share of the split on '
 
 test('a monster rare above your Slay level: unreachable with the reason; a train detour on Slay reaches it', () => {
   const { m, p, ctx } = bigSlime(12);
-  const goals = { surge: X(10) };
+  const goals = { surge: X(14) };
   const r = simulate(m, p, empty, { ...ctx, goals, log: true });
   const n = 'log ' + GEM + ': no known track drops it (fight:' + A + ': needs Slay 12)';
   assert.ok(r.blocking.includes(n) && r.excluded.includes(n), JSON.stringify(r.blocking));

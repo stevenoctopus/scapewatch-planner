@@ -67,6 +67,8 @@ test('parallelFamilies: every family is rolled by dropRates in the fixed proport
 });
 
 // A slime with three rares (1/100, 1/100, 1/400), fought on its own fight track; a bigger slime is the best XP fight.
+// The bank holds no missiles: these tests are about the expected finish, and a held stack that runs out part way
+// makes the plan's fights faster than the farm's (a farm fires no ammunition: rates.js AMMO_FARM_NOTE).
 function threeRares() {
   const slime = cfx.mobTypes[A];
   const mobTypes = { ...cfx.mobTypes, big_slime: { ...slime, life: slime.life * 2 } };
@@ -75,7 +77,7 @@ function threeRares() {
   const m = createModel({ nodes: [], paths: [], encounters, mobTypes, items: cfx.items, xpTable });
   const skills = Object.fromEntries(Object.entries({ ...cfx.player.skills, slay: { level: 10 } }).map(([s, v]) => [s, { level: v.level, xp: X(v.level) || 0 }]));
   const pets = Object.fromEntries([...Object.keys(skills), 'allSkills'].map(s => [s, { normal: 1, shiny: 1 }]));
-  return { m, p: { ...cfx.player, skills, pets }, ctx: { ad: {}, levers: {}, measured: {} } };
+  return { m, p: { ...cfx.player, bank: cfx.player.bank.filter(b => b.itemId !== 'dim_missile'), skills, pets }, ctx: { ad: {}, levers: {}, measured: {} } };
 }
 const K = id => 'log:' + A + ':' + id;
 // hand-computed: E[T_(1)] = 1/(1/100 + 1/100 + 1/400) = 400/9; E[T_(3)] = 100 + 100 + 400 − 50 − 80 − 80 + 400/9;

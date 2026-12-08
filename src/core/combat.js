@@ -382,8 +382,10 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
 
   // Everything fight reads from player p for one loadout, except the collector share (p.collectionsCount /
   // collectionsTotal), which enters the crit chance, the crit damage and the XP bonuses later (fightCore, fightOut).
+  // noAmmo: false (the worn ammunition counts while the bank holds some), true (the fight with the ammunition slot
+  // empty) or 'plan' (the worn ammunition counts whatever the bank holds: the plan supplies it, sim/rates.js).
   function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
-    const ls = loadoutStats(p, loadoutId);
+    let ls = loadoutStats(p, loadoutId);
     const style = resolveStyle(ls.attackStyle, loadoutId);
     const sm = STYLE_MAP[style];
     const inEffect = potionsInEffect(p, usePotions, potions);
@@ -395,8 +397,16 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const crit = critSources(p);
     const sh = shardEffects(p), gl = globeBonuses(p); // slates: crit; Globes of Skills: min/max hit, crit damage
     const ammoQty = bankQty(p, ls.ammo);
-    // (noAmmo: the fight with the ammunition slot empty. Only a style that takes ammunition has the penalty.)
-    const hasAmmo = !sm.ammo || (!noAmmo && !!(ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0));
+    // Only a style that takes ammunition has the penalty. A stack that has run out leaves the slot empty (the client's
+    // patch note: the next lower tier is put in, or nothing), so ammunition that does not count gives no bonus either.
+    const worn = !!(sm.ammo && ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo);
+    const hasAmmo = !sm.ammo || (noAmmo === 'plan' ? worn : !noAmmo && worn && ammoQty > 0);
+    const ammoId = sm.ammo && hasAmmo ? ls.ammo : null;
+    if (worn && !hasAmmo) {
+      const it = itemsById[ls.ammo];
+      ls = { ...ls, ammo: null };
+      for (const k of STAT_KEYS) if (it[k]) ls[k] -= it[k];
+    }
     // Spirit modifier (game: spiritModifier): 1 + min(40%, 10% + 2.5% per source) while you have Spirit. Sources: Spirit
     // pet, shiny pet, cape, trimmed cape, max cape, trimmed max cape, all-skills pet and its shiny.
     const sp = (p.pets && p.pets.spirit) || {}, sc = (p.capes && p.capes.spirit) || {}, ap = (p.pets && p.pets.allSkills) || {};
@@ -418,7 +428,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // (bonusMemo: a caller's Map for this same player, so that many fights of one player work the parts out once)
     const bonusParts = bonusMemo || new Map();
     return {
-      loadoutId, ls, style, sm, hasAmmo, ammoQty, spiritMod, spiritOn, att, fx: fx || null,
+      loadoutId, ls, style, sm, hasAmmo, ammoId, ammoQty, spiritMod, spiritOn, att, fx: fx || null,
       // crit chance = min(1, cc0 + share × 10 / 100); crit damage = cm0 + share × 10 + cmSh + cmGl (fightCore)
       cc0: (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit + sh.critChance) / 100 + (tal.critChancePct || 0) / 100,
       cm0: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0), cmSh: sh.critDamage, cmGl: gl.critDamagePct,
@@ -525,7 +535,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
       player: core.pSwing, mob: core.mSwing, mobHP: mc.mobHP, playerHP: pc.playerHP, ttk: core.ttk, respawn: pc.respawn, secPerKill: core.secPerKill,
       killsPerHour: core.killsPerHour,
       xpPerKill, dmgPerKill: core.dmgPerKill, foodPerKill: core.foodPerKill, totalFood: pc.totalFood, totalHeal: pc.totalHeal, maxKills: core.maxKills,
-      safe: core.safe, fed: core.fed, risk: core.risk, hasAmmo: pc.hasAmmo, corrupt: pc.corrupt,
+      safe: core.safe, fed: core.fed, risk: core.risk, hasAmmo: pc.hasAmmo, ammoId: pc.ammoId, corrupt: pc.corrupt,
       attacksPerKill: core.attacksPerKill, mobAttacksPerKill: core.mobAttacksPerKill, spiritChargesPerKill: core.spiritChargesPerKill, potions: pc.inEffect,
     };
   }
@@ -560,14 +570,15 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
    * → { playerHP, mobHP, maxSpirit, mobSpirit, spiritOnKill, critChance, critMultPct,
    *     player[ps][ms], mob[ms][ps] } with ps / ms = 1 while that side has Spirit, else 0; each swing is
    *     { hit, interval, maxHit, d: [damage…], q: [chance of each, given it lands] }.
-   * opts: loadoutId, usePotions, potions, noAmmo.
+   * opts: loadoutId, usePotions, potions, noAmmo, planAmmo (fightSetup's: the worn ammunition counts whatever the bank
+   * holds).
    */
   function duel(p, taskId, opts = {}) {
     let mc = mobCtx(taskId);
     if (!mc) return null;
     if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
     const loadoutId = opts.loadoutId || p.equippedLoadout || 'melee_1';
-    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, false, opts.potions || null, null);
+    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), opts.planAmmo ? 'plan' : !!opts.noAmmo, false, opts.potions || null, null);
     const pre = fightPre(pc, mc), share = shareOf(p);
     const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
     const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
@@ -621,28 +632,40 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
    * 'strength' then 'accuracy', each with its score); the last answer per monster is kept, so asking again at the same
    * shares (and kill factor) returns the same array. p must not change afterwards (the simulator's players don't).
    * potions: { queue: potionId }, the potions in effect instead of the player's active ones (as fight's opts.potions).
+   * planAmmo: the ammunition the loadout wears counts whatever the bank holds (each fight names it, `ammoId`, and
+   * uses one per attack, attacksPerKill), and a loadout that wears none fights at the penalty: the plan supplies the
+   * ammunition as it does potions (sim/rates.js). planAmmo 'both': a loadout that fires also lists, after those, the
+   * fights of the same set with the ammunition slot empty (ammoId null).
    */
-  function fightSetup(p, loadoutId, potions) {
-    const pc = playerCtx(p, loadoutId, usesPotions(p), false, true, potions || null);
+  function fightSetup(p, loadoutId, potions, planAmmo) {
+    const pc = playerCtx(p, loadoutId, usesPotions(p), planAmmo ? 'plan' : false, true, potions || null);
     let pcNoAmmo = null;
     const byMob = new Map(), NONE = [];
     const ammoStyle = !!(STYLE_MAP[pc.style] && STYLE_MAP[pc.style].ammo);
     function make(mc, e, share, xpShare, weightOf) {
-      let use = pc, core = fightCore(pc, mc, e.pre || (e.pre = fightPre(pc, mc)), share);
-      if (!core.safe || !isFinite(core.ttk)) return NONE;
-      // not enough ammo for a whole task (~60 kills)? then judge it as the game would fight once ammo runs out
-      if (ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) {
-        use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true, potions || null));
-        core = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
-        if (!core.safe || !isFinite(core.ttk)) return NONE;
-      }
       const out = [];
-      for (const xpToggle of XP_TOGGLES) {
-        const f = fightOut(use, mc, core, xpToggle, xpShare);
-        f.score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
-        out.push(f);
+      const put = (use, core) => {
+        for (const xpToggle of XP_TOGGLES) {
+          const f = fightOut(use, mc, core, xpToggle, xpShare);
+          f.score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
+          out.push(f);
+        }
+      };
+      const bare = () => {
+        const use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true, potions || null));
+        const core = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
+        if (core.safe && isFinite(core.ttk)) put(use, core);
+      };
+      const core = fightCore(pc, mc, e.pre || (e.pre = fightPre(pc, mc)), share);
+      if (core.safe && isFinite(core.ttk)) {
+        // not enough ammo for a whole task (~60 kills)? then judge it as the game would fight once ammo runs out
+        // (not the plan's: it supplies the ammunition)
+        if (!planAmmo && ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) bare();
+        else put(pc, core);
       }
-      return out;
+      // planAmmo 'both': the same set with the ammunition slot empty, after the fights that fire
+      if (planAmmo === 'both' && pc.ammoId) bare();
+      return out.length ? out : NONE;
     }
     function options(taskId, share, xpShare, weightOf) {
       const mc = mobCtx(taskId);
@@ -682,11 +705,12 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
    * Every safe fight against this monster: one per combat loadout (melee_/range_/magic_ with a mainhand; else the
    * equipped one) and XP toggle ('strength', then 'accuracy'), in that order, each with its score = Σ XP per kill ×
    * weightOf(skill) (1 without weightOf) × kills per hour. A ranged/magic fight without ammo for a whole task (~60
-   * kills) is judged as the game fights once the ammo runs out. potions: as fightSetup's.
+   * kills) is judged as the game fights once the ammo runs out. potions: as fightSetup's. planAmmo: the plan's
+   * supply (fightSetup's 'both': every loadout that fires lists its fights with and without its ammunition).
    */
-  function fightOptions(p, taskId, weightOf, potions) {
+  function fightOptions(p, taskId, weightOf, potions, planAmmo) {
     const out = [], share = shareOf(p), xpShare = xpShareOf(p);
-    for (const id of loadoutIds(p)) for (const f of fightSetup(p, id, potions).options(taskId, share, xpShare, weightOf)) out.push(f);
+    for (const id of loadoutIds(p)) for (const f of fightSetup(p, id, potions, planAmmo ? 'both' : false).options(taskId, share, xpShare, weightOf)) out.push(f);
     return out;
   }
   function bestFightRaw(p, taskId, weightOf) {

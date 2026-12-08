@@ -211,7 +211,16 @@ export function snapshotOf(fs, walk = null) {
     const f = { hoursPerUnit, hour, task, uses, pools };
     const L = pr.lucky ? 'l' : 'n';
     // (rollsPerKill: the loot rolls a kill makes, 3 on its corrupted share: boosts.js reads it for a drop's chance)
-    if (src.kind === 'fight') (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1 }))[L] = f;
+    // (a monster has a probe per way of fighting it, with no ammunition or with one the plan supplies: the way that
+    // nets the most per task at the split's prices is the one a rolled task of it is worth. For a way the split itself
+    // plays that is the monster's rent, and no other way nets more: its column's reduced cost is ≤ 0.)
+    if (src.kind === 'fight') {
+      const e = mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1, net: {} });
+      let sum = 0;
+      for (const k in a.col.terms) sum += a.col.terms[k];
+      const net = (sum - 1) / rho;
+      if (!(L in e.net) || net > e.net[L]) { e.net[L] = net; e[L] = src.ammo ? { ...f, ammo: { id: src.ammo.id, made: src.ammo.made } } : f; }
+    }
     else {
       const key = src.skill + ':' + src.activityId;
       const e = acts[key] || (acts[key] = { skill: src.skill, activityId: src.activityId, tier: src.tier, range: pr.range, chance: pr.chance, succ: pr.succ });

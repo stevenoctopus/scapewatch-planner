@@ -76,6 +76,7 @@ import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
 import { potionDuration, potionEfficiency, almsOf, potionKind, potionRecipes, combatPotionsOf, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE } from './potions.js';
 import { stallGoldPerItem, NOTES as BARTER_NOTES } from './barter.js';
 import { plunderFailDamage } from './food.js';
+import { craftWays, craftPools } from './crafting.js';
 
 // Skills trained by something other than a skilling task: combat (fights), Slay (slay tasks), Luck (lucky tasks and
 // log entries), Alms (gold donated), Delve (dungeons), Fortify (the Fortress).
@@ -213,7 +214,8 @@ export const PRODUCT_NOTE = 'unmodelled: processed products are counted, not use
  * (ctx.measured.recipes, 'skill:activityId' → { input, output }) of a paired skill goes to that activity's tier's pool
  * (a processing input to its gathering skill's raw pool, a processing output to its product pool, a gathering output
  * to its raw pool). 'scrap_loot' is Scrap, never a raw. The bank is p.bank ([{ itemId, qty }], or count for qty).
- * With `items` (m.items), banked fight materials (gems: isFightMaterial) go to their 'item:<id>' pool too, and so does
+ * With `items` (m.items), banked fight materials (gems: isFightMaterial) and arrows and missiles (isAmmo) go to their
+ * 'item:<id>' pool too, and so does
  * banked food to the pool it is eaten from (foodPools: a cooked fish to its Cook tier's, a Life Soup to its own).
  */
 export function materialStock(p, ctx, items) {
@@ -221,7 +223,7 @@ export function materialStock(p, ctx, items) {
   if (!p || !Array.isArray(p.bank)) return out;
   const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
   for (const b of p.bank) {
-    const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
+    const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) || isAmmo(items, b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
     if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
   }
   // the combat, spirit and discovery potions being drunk (and queued behind them): their attacks / charges / tasks
@@ -645,11 +647,14 @@ export function queuePool(QC) {
 
 /**
  * Best safe fight per style family and XP toggle over the monsters your Slay level allows (score = total XP per hour;
- * ties: the first monster, then the first option, in combat.fightOptions order). `slay` is the Slay level;
+ * ties: the first monster, then the first option, in combat.fightOptions order), and per ammunition fired: `best` is
+ * keyed '<family>:<toggle>' for the fights that fire none and '<family>:<toggle>:ammo:<itemId>' for those that fire
+ * that arrow or missile (fightKey). `slay` is the Slay level;
  * optsOf(taskId) gives a monster's fight options (combat.fightOptions with weight 1), or, with firstTied, those of the
  * loadouts no other beats everywhere (fightBoard). pool (queuePool; null: every monster): only the monsters the task
  * queue hands out, since a combat track is fought as slay tasks (a best monster outside the pool would never come).
  */
+const fightKey = (fam, f) => fam + ':' + f.xpToggle + (f.ammoId ? ':ammo:' + f.ammoId : '');
 function combatFights(m, slay, optsOf, firstTied, pool = null) {
   const best = {}, bestId = {};
   for (const e of m.encounters || []) {
@@ -658,14 +663,14 @@ function combatFights(m, slay, optsOf, firstTied, pool = null) {
       if (!(f.killsPerHour > 0)) continue;
       const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
       if (!fam) continue;
-      const k = fam + ':' + f.xpToggle;
+      const k = fightKey(fam, f);
       if (!best[k] || f.score > best[k].score) { best[k] = f; bestId[k] = e.taskId; }
     }
   }
   // optsOf left out the loadouts another one beats everywhere (fightBoard): one of those is the pick only when it ties
   if (firstTied) for (const k in best) {
     const f = best[k];
-    best[k] = firstTied(bestId[k], f, o => o.killsPerHour > 0 && o.xpToggle === f.xpToggle && FAMILY[(STYLE_MAP[o.style] || {}).acc] + ':' + o.xpToggle === k && o.score === f.score);
+    best[k] = firstTied(bestId[k], f, o => o.killsPerHour > 0 && o.xpToggle === f.xpToggle && fightKey(FAMILY[(STYLE_MAP[o.style] || {}).acc], o) === k && o.score === f.score);
   }
   return { best, bestId };
 }
@@ -849,19 +854,27 @@ export function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
  * The potion variants of the combat tracks: { id: track } for every family and toggle whose plain track is known and
  * each potion set (potionSets) whose fight beats the plain one (a different monster, or more kills or a higher score
  * per hour; otherwise the potions only cost). fightsWith(set, fam) → combatFights' { best, bestId } for that family
- * with those potions in effect.
+ * with those potions in effect. With `ammo` (fightAmmoChoices) every ammunition variant of the plain tracks gets its
+ * potion variants too ('combat:<fam>:<toggle>:ammo:<id>[:make]:pot:<sig>').
  */
-function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
+function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1, ammo = NO_AMMO) {
   const out = {};
+  const ammoIds = Object.keys(ammo).sort();
   for (const fam of FAMILIES) {
     for (const set of potionSets(fam, choices)) {
       const { best, bestId } = fightsWith(set, fam);
       for (const tg of COMBAT_TOGGLES) {
-        const k = fam + ':' + tg, f = best[k], base = plain['combat:' + k];
-        if (!f) continue;
-        if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) continue;
-        const t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
-        if (t) out['combat:' + k + ':pot:' + set.sig] = t;
+        // the fight that fires nothing, then each ammunition's, each way of supplying it (combatTracks' variants)
+        const one = (k, baseId, a, o) => {
+          const f = best[k], base = plain[baseId];
+          if (!f) return;
+          if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) return;
+          let t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
+          if (t && o) t = ammoFightTrack(t, f, a, o);
+          if (t) out[baseId + ':pot:' + set.sig] = t;
+        };
+        one(fam + ':' + tg, 'combat:' + fam + ':' + tg, null, null);
+        for (const a of ammoIds) { const k = fam + ':' + tg + ':ammo:' + a; for (const o of ammo[a]) one(k, ammoTrackId(k, o), a, o); }
       }
     }
   }
@@ -916,35 +929,163 @@ export function makersOf(tracks) {
   return out;
 }
 
-/** Combat tracks from the best fights per family and toggle, with lucky slay tasks (c: the slay luck chance). */
-function combatTracks(c, { best, bestId }, m, purse = 1) {
+// Ammunition in fights. An attack with a ranged or magic weapon fires one arrow or missile, used up unless the Arrow
+// or Missile Saver spares it (ammoSaver: the Alms Path's perk rows; the client's AMMO_SAVE_BASE_CHANCE is 0, so
+// that is all the saving there is; seen on the owner's account, 8 Dec 2026, Alms 31 and no Enchanted Shard, so a
+// Missile Saver of 10%: 157 of 172 swings of a party took a missile, 155 expected); a ranged or magic set that
+// wears none fights at the game's penalty. So the plan supplies ammunition as it does potions: the plain tracks 'combat:<fam>:<toggle>' fire
+// none, and per ammunition the plan can supply (fightAmmoChoices) there is
+//  - 'combat:<fam>:<toggle>:ammo:<id>': the best fight of the gear sets that fire it (sim/gear.js builds a kind of
+//    set per ammunition), drawing on the held stack (pool 'item:<id>') at attacks per hour;
+//  - 'combat:<fam>:<toggle>:ammo:<id>:make': the same fight with the ammunition made as it goes (a craft is instant
+//    and made from the bank, crafting.js): 1 / batch of the recipe's material per attack from its material pool
+//    (a missile: its tier's Charged Essence, 12 a craft to T4, 8 to T8, 4 above; an arrow: its tier's strips or
+//    thread, 15 / 10 / 5), paying the craft's XP (base XP: crafting.CRAFT_XP_BONUS_NOTE).
+// The split's LP weighs them against the fight without ammunition and the material's other uses. Whetstones are
+// equipment, not used up (items.json: not stackable). A craft makes a whole batch: the last batch's leftover is at
+// most batch − 1 pieces per kind (AMMO_BATCH_NOTE).
+export const AMMO_USE_NOTE = 'published: an attack uses one arrow or missile unless the Arrow or Missile Saver spares it (Alms Path: +5% at five Alms levels, +10% per Enchanted Feather or Shard, 75% at most); the plan counts the expected use per attack';
+export const AMMO_BATCH_NOTE = 'ammunition made as it goes is counted by the piece (a craft makes a whole batch: at most one batch less one piece per kind is made beyond what the fights use)';
+export const AMMO_FARM_NOTE = 'unmodelled: a farm detour on one monster (all the time on its fight) and a quest\'s kills fire no ammunition; the split\'s own monster fights can';
+export const AMMO_NOTES = [AMMO_USE_NOTE, AMMO_BATCH_NOTE, AMMO_FARM_NOTE, 'unknown: whether XP bonuses apply to crafting XP (the base XP of the ammunition crafts is counted)'];
+/**
+ * Arrow Saver and Missile Saver (game.js ARROW_SAVER_ALMS_TIERS, MISSILE_SAVER_ALMS_TIERS, FEATHER_SAVER_ITEMS,
+ * SHARD_SAVER_ITEMS; the Alms Path's perk rows read "levels +5%, items +10%, max 75%").
+ */
+export const AMMO_SAVER = Object.freeze({
+  arrow: Object.freeze({ levels: Object.freeze([5, 15, 40, 65, 80]), bucket: 'feathers', perItem: R.FEATHER_SAVE }),
+  missile: Object.freeze({ levels: Object.freeze([10, 20, 45, 70, 85]), bucket: 'shards', perItem: R.SHARD_SAVE }),
+  PER_LEVEL: 0.05, MAX: 0.75,
+});
+/** The chance an attack of player p does not use its ammunition up; type: 'arrow' | 'missile' (items[id].ammoType). */
+export function ammoSaver(p, type) {
+  const k = AMMO_SAVER[type];
+  if (!k) return 0;
+  const alms = (p && p.skills && p.skills.alms && p.skills.alms.level) || 1;
+  return Math.min(AMMO_SAVER.MAX, k.levels.filter(l => alms >= l).length * AMMO_SAVER.PER_LEVEL + unlockCount(p || {}, k.bucket) * k.perItem);
+}
+/** Whether item `id` is ammunition that is used up: an arrow or a missile (items[id].ammoType). */
+export const isAmmo = (items, id) => !!(items && items[id] && items[id].slot === 'ammo' && items[id].ammoType);
+// The arrows and missiles with a recipe the plan can follow, per (recipe book, items): [{ id, skill, level, pool
+// (the one material's pool), qty (of it per craft), batch, xp }] — a way with one material that has a pool and no
+// gate but its skill's level (every arrow and missile of items.json: one Charged Essence, strips or thread).
+const ammoWaysMemo = new WeakMap();
+function ammoWays(ctx, items) {
+  const book = ctx && ctx.recipeBook;
+  if (!book || !items) return NO_AMMO_WAYS;
+  let byItems = ammoWaysMemo.get(book); if (!byItems) ammoWaysMemo.set(book, byItems = new WeakMap());
+  let e = byItems.get(items);
+  const recipes = ctx.measured && ctx.measured.recipes, ad = ctx.ad;
+  if (e && e.recipes === recipes && e.ad === ad) return e.ways;
+  const poolOf = craftPools(ctx, items).poolOf, ways = [];
+  for (const id of Object.keys(items).sort()) {
+    if (!isAmmo(items, id)) continue;
+    for (const w of craftWays(book, items, id)) {
+      if (w.kind !== 'equipment' || w.uses.length !== 1 || w.trimmedCape || w.blueprints || w.alms || !(w.makes > 0)) continue;
+      const pool = poolOf[w.uses[0].itemId];
+      if (pool) ways.push({ id, skill: w.skill, level: w.level, pool, qty: w.uses[0].qty || 1, batch: w.makes, xp: w.xp || 0 });
+    }
+  }
+  byItems.set(items, e = { recipes, ad, ways });
+  return ways;
+}
+const NO_AMMO_WAYS = [];
+/**
+ * The ammunition the plan can supply at state st: { itemId: [{ made, per: { pool: units per attack }, xp: { skill: XP
+ * per attack } }] } — held (its stack: pool 'item:<id>' has stock) and / or made as it goes (the first way whose
+ * skill level is reached and whose material has stock or a track making it). An attack uses 1 − saver of a piece
+ * in expectation (ammoSaver of the player at the state, playerOf(): asked for only when there is a choice).
+ * levelOf(skill) gives the level; makers: the pools some track makes. Without stock (ctx.noStock is the caller's:
+ * st.stock is then empty) only the made options are there.
+ */
+export function fightAmmoChoices(st, ctx, items, levelOf, makers, playerOf) {
+  const stock = st.stock || {}, out = {};
+  const has = pl => stock[pl] > 0 || makers.has(pl);
+  let pl = null;
+  const use = id => 1 - ammoSaver(pl || (pl = playerOf()), items[id].ammoType);
+  for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, per: { [itemPool(id)]: use(id) }, xp: {} }];
+  for (const w of ammoWays(ctx, items)) {
+    if (levelOf(w.skill) < w.level || !has(w.pool) || (out[w.id] && out[w.id].some(o => o.made))) continue;
+    const u = use(w.id);
+    (out[w.id] || (out[w.id] = [])).push({ made: true, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
+  }
+  return out;
+}
+/**
+ * The ammunition gear sets are built for at state st (sim/gear.js gearLoadouts' ammoIds): what is held (`held`: the
+ * item ids, the caller's; a stack that runs out stays listed, so the sets do not change with it) and what a way's
+ * skill level allows making. Sorted.
+ */
+export function planAmmoIds(st, ctx, items, held = []) {
+  const out = new Set(held);
+  for (const w of ammoWays(ctx, items)) if (((st.skills[w.skill] && st.skills[w.skill].level) || 1) >= w.level) out.add(w.id);
+  return [...out].sort();
+}
+/**
+ * Fight track t (of fight f) firing ammunition `id` supplied as option o (fightAmmoChoices): its draw and XP per hour.
+ * src.ammo: { id, made, perHour: the attacks an hour that fire it (the pieces used are fewer by the saver: src.uses) }.
+ */
+function ammoFightTrack(t, f, id, o) {
+  const n = f.attacksPerKill > 0 && isFinite(f.attacksPerKill) ? f.attacksPerKill * f.killsPerHour : 0;
+  if (!(n > 0)) return null;
+  const add = x => {
+    const uses = { ...(x.src.uses || {}) }, xp = { ...x.xp };
+    for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
+    for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
+    return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n } } };
+  };
+  const out = add(t);
+  // (the stamped tasks are the same kills: the same attacks)
+  if (out.src.stamp && out.src.stamp.known && out.src.stamp.src) out.src.stamp = add(out.src.stamp);
+  return out;
+}
+/** The id of a combat track's ammunition variant: key '<fam>:<toggle>:ammo:<id>' (fightKey), option o. */
+const ammoTrackId = (key, o) => 'combat:' + key + (o.made ? ':make' : '');
+
+/**
+ * Combat tracks from the best fights per family and toggle, with lucky slay tasks (c: the slay luck chance): the plain
+ * ones (no ammunition fired) and, per ammunition in `ammo` (fightAmmoChoices) and way of supplying it, the best fight
+ * that fires it.
+ */
+function combatTracks(c, { best, bestId }, m, purse = 1, ammo = NO_AMMO) {
   const out = {};
   for (const fam of FAMILIES) {
     for (const tg of COMBAT_TOGGLES) {
       const id = 'combat:' + fam + ':' + tg, f = best[fam + ':' + tg];
       out[id] = f ? fightTrackOf(f, bestId[fam + ':' + tg], c, m, true, purse) : unknown(id + ': no safe fight at your Slay level and gear');
+      for (const a of Object.keys(ammo).sort()) {
+        const k = fam + ':' + tg + ':ammo:' + a, fa = best[k];
+        if (!fa) continue;
+        for (const o of ammo[a]) { const t = ammoFightTrack(fightTrackOf(fa, bestId[k], c, m, true, purse), fa, a, o); if (t) out[ammoTrackId(k, o)] = t; }
+      }
     }
   }
   return out;
 }
+const NO_AMMO = Object.freeze({});
 
 /**
  * The fight track for one monster, 'fight:<taskId>' (Ruling Z: a farm detour on a monster rare fights that monster):
  * of its safe fights (every loadout and toggle) the one with the most kills per hour (ties: the higher total XP per
- * hour, then the first), on slay tasks (corruption, lucky slay) as the combat tracks. Unknown when the monster isn't
+ * hour, then the first; the fights that fire no ammunition, AMMO_FARM_NOTE), on slay tasks (corruption, lucky slay) as
+ * the combat tracks. Unknown when the monster isn't
  * a slay task, your Slay level (`slay`) is below its requirement, or no fight is safe. optsOf and firstTied as
  * combatFights'; luckOf() gives the slay luck chance.
  */
-function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1) {
+function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1, ammoId = null, ammoOpt = null) {
   const id = 'fight:' + taskId, e = encounterOf(m, taskId);
   if (!e) return unknown(id + ': no such monster');
   if (e.isSlay === false) return unknown(id + ': not a slay task');
   if (!slayOk(e, slay)) return unknown(id + ': needs Slay ' + (e.slayRequired || 1));
   let f = null;
-  for (const o of optsOf(taskId)) if (o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || (o.killsPerHour === f.killsPerHour && o.score > f.score))) f = o;
+  // (the fights that fire no ammunition, AMMO_FARM_NOTE; or, for a task probe, those that fire ammoId, supplied as
+  // ammoOpt: fightAmmoChoices')
+  const fires = o => (o.ammoId || null) === ammoId;
+  for (const o of optsOf(taskId)) if (fires(o) && o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || (o.killsPerHour === f.killsPerHour && o.score > f.score))) f = o;
   if (!f) return unknown(id + ': no safe fight with your gear');
-  if (firstTied) { const g = f; f = firstTied(taskId, g, o => o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score); }
-  return fightTrackOf(f, taskId, luckOf(), m, true, purse);
+  if (firstTied) { const g = f; f = firstTied(taskId, g, o => fires(o) && o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score); }
+  const t = fightTrackOf(f, taskId, luckOf(), m, true, purse);
+  return ammoId ? ammoFightTrack(t, f, ammoId, ammoOpt) || unknown(id + ': no attacks') : t;
 }
 // The first encounter with a task id (m.encounters.find), by a map per encounters array.
 const encIndex = new WeakMap();
@@ -988,7 +1129,7 @@ function raidRespawnReduction(st, alms) {
  *        figures), swingsPerHour (the party's: DUNGEON_PLAN_NOTE), rares: [{ itemId, p }], se: { xpPerHour, clearChance } }
  */
 export const DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2000, seed: 1 });
-export const DUNGEON_PLAN_NOTE = 'unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (the plan does not count ammunition yet, and in a dungeon every swing of the five uses one of yours: a ranged or magic set is planned at the game\'s halved accuracy and max hit without it)';
+export const DUNGEON_PLAN_NOTE = 'unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (dungeon runs that fire the plan\'s ammunition are not offered yet; seen once: every swing of the five uses one of yours, less the saver; a ranged or magic set is planned at the game\'s halved scores without it)';
 export const DUNGEON_PICK_NOTE = 'a dungeon\'s loadout is the best of sampled means over your gear sets (' + DUNGEON_RUNS.pilot + ' runs each, then ' + DUNGEON_RUNS.short + ' of the best ' + DUNGEON_RUNS.keep + '): another set may be better by about that pass\'s standard error, a few percent of the Delve XP per hour at most';
 function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
   const out = {};
@@ -1004,7 +1145,11 @@ function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
       const s = dungeonStats(v.setup, { runs, seed, overhead: RUN_OVERHEAD });
       v.s = s; v.per = 3600 / (s.seconds + RUN_OVERHEAD); v.xp = s.xpPerHour + done * s.clearChance * v.per; v.clears = s.clearChance * v.per;
     };
+    // (no ammunition worn: two sets that differ only in the ammunition slot are the same run)
+    const bare = new Set();
     for (const lo of loadoutIds) {
+      const set = (pl.equipmentLoadouts || {})[lo];
+      if (set) { const sig = Object.keys(set).filter(k => k !== 'ammo' && set[k]).sort().map(k => k + '=' + set[k]).join('|'); if (bare.has(sig)) continue; bare.add(sig); }
       const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
       if (!setup) continue;
       const v = { lo, setup };
@@ -1038,7 +1183,7 @@ function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
 function freshOptions(m, p, potions = NO_POTIONS) {
   const memo = new Map();
   return id => {
-    if (!memo.has(id)) memo.set(id, m.combat.fightOptions(p, id, () => 1, potions));
+    if (!memo.has(id)) memo.set(id, m.combat.fightOptions(p, id, () => 1, potions, true));
     return memo.get(id);
   };
 }
@@ -1369,7 +1514,15 @@ function loadoutPlan(m, p) {
     keep.push(i);
     for (let b = 0; b < i; b++) if (out[b] && ge(prof[i], prof[b])) { ties[i].push(b); anyTies = true; }
   }
-  byP.set(p, plan = { ids, keep, ties, anyTies, index });
+  // Ammunition is the plan's supply (fightAmmoChoices): a kept loadout that fires is also fought with its ammunition
+  // slot empty (combat.fightSetup 'both'), once per set of other items: `both[i]` for the first kept loadout with
+  // those items, unless a kept loadout wears them with the slot empty already. (A loadout left out is beaten by a
+  // kept one with the same ammunition, whose bonuses without it are then ≥ too, so its bare fight is covered.)
+  const both = ids.map(() => false), bareSig = i => { const set = (p.equipmentLoadouts || {})[ids[i]] || {}; return Object.keys(set).filter(k => k !== 'ammo' && set[k]).sort().map(k => k + '=' + set[k]).join('|'); };
+  const seenBare = new Set();
+  for (const i of keep) if (!prof[i].ammo) seenBare.add(bareSig(i));
+  for (const i of keep) if (prof[i].ammo) { const sg = bareSig(i); if (!seenBare.has(sg)) { seenBare.add(sg); both[i] = true; } }
+  byP.set(p, plan = { ids, keep, ties, anyTies, index, both });
   return plan;
 }
 
@@ -1391,7 +1544,7 @@ function fightBoard(m, p, st, get, parts, player, pot = null) {
   const share = total > 0 ? count / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count / total)) : 0; // combat.js fight; skilling.collector
   const kf = C.getKillFactor ? C.getKillFactor() : 1;
   const famOf = new Map();
-  const setup = i => get('fset|' + i + '|' + (famOf.get(i) || famKeyOf(i)) + psig, () => C.fightSetup(player(), plan.ids[i], potions));
+  const setup = i => get('fset|' + i + '|' + (famOf.get(i) || famKeyOf(i)) + psig, () => C.fightSetup(player(), plan.ids[i], potions, plan.both[i] ? 'both' : true));
   // a loadout's family is its style's (fixed for the loadout): read off a setup under the three keys together
   const famKeyOf = i => {
     const st0 = get('fstyle|' + i, () => C.loadoutProfile(p, plan.ids[i]).style);
@@ -1461,16 +1614,30 @@ export function fightTrack(st, p, m, ctx, taskId, opts) {
   return fightTracks(st, p, m, ctx, [taskId], opts)[taskId];
 }
 
+// The ammunition ways at a state, as [ammoId, option, tag] with tag ':ammo:<id>' or ':ammo:<id>:make'; tracks: the
+// state's tracks (the pools they make decide what can be made as it goes).
+function ammoWaysAt(st, ctx, items, levelOf, tracks, playerOf) {
+  const ammo = fightAmmoChoices(st, ctx, items, levelOf, makersOf(tracks), playerOf), out = [];
+  for (const a of Object.keys(ammo).sort()) for (const o of ammo[a]) out.push([a, o, ':ammo:' + a + (o.made ? ':make' : '')]);
+  return out;
+}
 /**
  * fightTrack for several monsters at one state: { [taskId]: track }. The state's key pieces (stateParts) and the fight
  * key are worked out once for the batch, so the auto-farm's per-pick offer of every monster rare's track costs one
- * stateParts, not one per monster; each track is the same object fightTrack returns.
+ * stateParts, not one per monster; each track is the same object fightTrack returns. opts.ammo: also the monster's
+ * fight with each ammunition the plan can supply, each way (fightAmmoChoices over the pools the state's tracks make),
+ * under '<taskId>:ammo:<itemId>' and '<taskId>:ammo:<itemId>:make' (the split's 'fight:<taskId>:ammo:…' tracks).
  */
 export function fightTracks(st, p, m, ctx, taskIds, opts) {
   const out = {};
   if (opts && opts.nocache) {
     const pp = toPlayer(st, p), optsOf = freshOptions(m, pp), slay = (pp.skills.slay && pp.skills.slay.level) || 1;
-    for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay, taskId, optsOf, null, () => luckChanceFor(pp, 0, true, 'slay', m.items), purseOf(pp));
+    const luck = () => luckChanceFor(pp, 0, true, 'slay', m.items);
+    const ways = opts.ammo ? ammoWaysAt(st, ctx, m.items, s => (pp.skills[s] && pp.skills[s].level) || 1, trackRates(st, p, m, ctx, { nocache: true }), () => pp) : [];
+    for (const taskId of taskIds) {
+      out[taskId] = monsterTrack(m, slay, taskId, optsOf, null, luck, purseOf(pp));
+      for (const [a, o, tag] of ways) { const t = monsterTrack(m, slay, taskId, optsOf, null, luck, purseOf(pp), a, o); if (t.known) out[taskId + tag] = t; }
+    }
     return sizedTracks(out, st, p, ctx);
   }
   const cache = cacheFor(m, p, ctx.ad);
@@ -1482,10 +1649,15 @@ export function fightTracks(st, p, m, ctx, taskIds, opts) {
   const parts = stateParts(st, p, m, idsOf(cache));
   const board = fightBoard(m, p, st, get, parts, player), luckOf = slayLuck(m, get, parts, player);
   const slay = parts.lv.slay || 1;
+  const ways = opts && opts.ammo ? ammoWaysAt(st, ctx, m.items, s => parts.lv[s] || 1, trackRates(st, p, m, ctx), player) : [];
   for (const taskId of taskIds) {
     const e = encounterOf(m, taskId);
     const ok = e ? (slayOk(e, slay) ? 1 : 0) : -1;
     out[taskId] = slot('ft|' + taskId, ok + '|' + luckOf() + '|' + board.sig + '|' + parts.purse, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse));
+    for (const [a, o, tag] of ways) {
+      const t = slot('ft|' + taskId + tag, ok + '|' + luckOf() + '|' + board.sig + '|' + parts.purse + '|' + JSON.stringify(o), () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse, a, o));
+      if (t.known) out[taskId + tag] = t;
+    }
   }
   return sizedTracks(out, st, p, ctx);
 }
@@ -1505,12 +1677,14 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
     const optsOf = freshOptions(m, player()), slay = (player().skills.slay && player().skills.slay.level) || 1;
     const pool = queuePool(ctx.taskQueue);
-    const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
+    const ammo = fightAmmoChoices(st, ctx, m.items, s => (player().skills[s] && player().skills[s].level) || 1, makersOf(tracks), player);
+    if (Object.keys(ammo).length) notes.push(...AMMO_NOTES);
+    const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()), ammo);
     Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: (player().skills.delve && player().skills.delve.level) || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
     if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
     const choices = fightPotionChoices(st, ctx, m.items, (player().skills.brew && player().skills.brew.level) || 1, makersOf(tracks));
     const famOpts = (set, fam) => { const o = freshOptions(m, player(), set.potions); return id => o(id).filter(f => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam); };
-    const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()));
+    const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()), ammo);
     Object.assign(tracks, pots);
     if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
@@ -1555,15 +1729,18 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     let gate = 0;
     for (const e of m.encounters || []) if (slayOk(e, slay) && (!pool || pool.has(e.taskId))) gate++;
     if (pool) gate += '@' + pool.key;
-    const plain = slot('combat', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse));
+    // the ammunition the plan can supply (fightAmmoChoices): held stacks and the kinds a track's product makes
+    const ammo = fightAmmoChoices(st, ctx, m.items, s => lv[s] || 1, makersOf(tracks), player), asig = JSON.stringify(ammo);
+    if (asig.length > 2) notes.push(...AMMO_NOTES);
+    const plain = slot('combat', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse + '|' + asig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse, ammo));
     Object.assign(tracks, plain);
     // potion variants (fightPotionTracks): keyed on the plain key, the potion choices and Potion Efficiency
     const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
     const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
-    const pots = slot('combat|pot', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse + '|' + csig + '|' + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
+    const pots = slot('combat|pot', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse + '|' + csig + '|' + eff + '|' + asig, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
       const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
       return combatFights(m, slay, b.optsOf, b.firstTied, pool);
-    }, parts.purse));
+    }, parts.purse, ammo));
     Object.assign(tracks, pots);
     if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
     // The dungeons (dungeonTracks): the runs of the state's player with each loadout the board keeps, no potion in
@@ -1606,7 +1783,8 @@ export function trackRates(st, p, m, ctx = {}, opts) {
 // Probe tracks for pricing one task (Task LP; optionValue.js): the same activity or fight as a track of the split, but
 // one kind of task only, so that a rolled task's own figures can be read off the simulator's rate code:
 //  - every unlocked activity of every skilling skill (all of a tier's activities, as ctx.queueAll lists them) and every
-//    monster the Slay level allows (monsterTrack: its fight with the most kills per hour, as the fight tracks);
+//    monster the Slay level allows (monsterTrack: its fight with the most kills per hour, as the fight tracks), with
+//    no ammunition and with each ammunition the plan can supply (ids: the task id + '~ammo:<id>[:make]');
 //  - all tasks normal (lucky chance 0) or all lucky (chance 1), not the average: a rolled task is one or the other;
 //  - no walking (walk null): a rolled task's walk is its own node's (optionValue.js costs it with walking.js);
 //  - at the task size of the track (mult 1: the game's mean size; a fight: the default 40 kills) and at twice it (mult
@@ -1651,17 +1829,23 @@ export function taskProbes(st, p, m, ctx = {}) {
   const parts = stateParts(st, p, m, idsOf(cache));
   const board = fightBoard(m, p, st, get, parts, player), chance = slayLuck(m, get, parts, player)();
   const slay = parts.lv.slay || 1;
+  // A slay task is fought as the split fights: with no ammunition, or with each kind the plan can supply, each way
+  // (the split's own choices: fightAmmoChoices over the pools its tracks make). optionValue.js prices each and takes,
+  // per monster, the way that nets the most.
+  const ammo = fightAmmoChoices(st, ctx, m.items, s => parts.lv[s] || 1, makersOf(trackRates(st, p, m, ctx)), player);
+  const ways = [[null, null, '']];
+  for (const a of Object.keys(ammo).sort()) for (const o of ammo[a]) ways.push([a, o, '~ammo:' + a + (o.made ? ':make' : '')]);
   for (const e of m.encounters || []) {
     if (!e.taskId || !slayOk(e, slay)) continue;
     const range = gameTaskRange('slay', e.taskId, total, taskWeightsOf(ctx));
-    for (const lucky of [0, 1]) {
-      const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
+    for (const [a, o, tag] of ways) for (const lucky of [0, 1]) {
+      const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse, a, o);
       if (!t.known) continue;
       for (const mult of PROBE_MULTS) {
         // the per-task figures at `mult` times the default size, as sizedTrack scales them
         const { stamp, ...src } = t.src;
         void stamp;
-        out[probeId('fight', 'slay', e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
+        out[probeId('fight', 'slay', e.taskId + tag, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
       }
     }
   }

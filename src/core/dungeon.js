@@ -339,7 +339,7 @@ export function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
     for (const { id, scale } of w) {
       if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
       const k = id + '|' + scale;
-      if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...(opts.potions ? { potions: opts.potions } : {}), ...(opts.noAmmo ? { noAmmo: true } : {}) }));
+      if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...(opts.potions ? { potions: opts.potions } : {}), ...(opts.noAmmo ? { noAmmo: true } : {}), ...(opts.planAmmo ? { planAmmo: true } : {}) }));
       const d = duels.get(k);
       if (!d) return null;
       if (!party) {

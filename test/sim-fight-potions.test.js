@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { initState, toPlayer } from '../src/core/sim/state.js';
-import { trackRates, potionPool, potionPoolOf, materialStock, madePool, rawPool, fightPotionChoices, potionFightTrack } from '../src/core/sim/rates.js';
+import { trackRates, potionPool, potionPoolOf, materialStock, madePool, rawPool, fightPotionChoices, potionFightTrack, ammoSaver } from '../src/core/sim/rates.js';
 import { potionDuration } from '../src/core/sim/potions.js';
 import { realisticAccount } from './realistic-account.js';
 
@@ -16,11 +16,12 @@ function account(bank = [], extra = {}) {
   const p = { ...p0, bank: [...p0.bank, ...bank], activePotions: {}, ...extra };
   return { m, p, ctx };
 }
-// the best safe magic fight with potions `potions` in effect and toggle tg (combatFights' rule: the highest score)
-function bestMagic(m, pp, tg, potions) {
+// the best safe magic fight with potions `potions` in effect and toggle tg (combatFights' rule: the highest score),
+// firing ammunition `ammo` (null: none, the plain tracks' fight)
+function bestMagic(m, pp, tg, potions, ammo = null) {
   let best = null;
-  for (const e of m.encounters) for (const f of m.combat.fightOptions(pp, e.taskId, () => 1, potions)) {
-    if (f.xpToggle !== tg || !(f.killsPerHour > 0) || !/^magic/.test(f.loadoutId)) continue;
+  for (const e of m.encounters) for (const f of m.combat.fightOptions(pp, e.taskId, () => 1, potions, true)) {
+    if (f.xpToggle !== tg || !(f.killsPerHour > 0) || !/^magic/.test(f.loadoutId) || (f.ammoId || null) !== ammo) continue;
     if (!best || f.score > best.f.score) best = { f, id: e.taskId };
   }
   return best;
@@ -57,6 +58,12 @@ test('a banked combat potion gives a variant track drawing attacks ÷ duration p
   const alms = (pp.skills.alms && pp.skills.alms.level) || 1;
   assert.ok(rel(t.src.uses[potionPool('mystic_potion_t2')], b.f.attacksPerKill * b.f.killsPerHour / potionDuration('mystic_potion_t2', alms)) < 1e-12);
   assert.deepEqual(t.src.potions, { magic: { potion: 'mystic_potion_t2', brewed: false } });
+  // the held missiles' track has the potion variant too: both supplies drawn, each per attack
+  const ammo = p.equipmentLoadouts.magic_1.ammo, ta = r['combat:magic:strength:ammo:' + ammo + ':pot:magic=mystic_potion_t2'], ba = bestMagic(m, pp, 'strength', { magic: 'mystic_potion_t2' }, ammo);
+  assert.ok(ta && ta.known && st.stock['item:' + ammo] > 0);
+  assert.equal(ta.src.killsPerHour, ba.f.killsPerHour);
+  assert.ok(rel(ta.src.uses['item:' + ammo], ba.f.attacksPerKill * ba.f.killsPerHour * (1 - ammoSaver(pp, 'missile'))) < 1e-12);
+  assert.ok(rel(ta.src.uses[potionPool('mystic_potion_t2')], ba.f.attacksPerKill * ba.f.killsPerHour / potionDuration('mystic_potion_t2', alms)) < 1e-12);
   // a melee potion is no use to the magic tracks; cached and uncached agree
   assert.deepEqual(Object.keys(r).filter(k => k.includes(':pot:')).sort(), Object.keys(fresh).filter(k => k.includes(':pot:')).sort());
   assert.ok(rel(fresh[id].src.uses[potionPool('mystic_potion_t2')], t.src.uses[potionPool('mystic_potion_t2')]) < 1e-12);

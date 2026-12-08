@@ -506,7 +506,12 @@ test('real account: the first split\'s prices and every task\'s figures (timing)
     // a fight track: the average rolled slay task of its monster (review: fights were not covered)
     if (src && src.kind === 'fight' && id.startsWith('fight:') && !src.stampOf && !src.potion && !src.discovery && snap.mobs[src.taskId]) {
       const w = rollWorth(rm, p, ctx, snap, src.taskId, { mob: true, kills: src.taskSize });
-      near(w.net, w.rent, 1e-9, id + ' E[net] = rent');
+      // a task is priced at the way of fighting that nets the most, chosen apart for a lucky task and a normal one
+      // (ammunition: rates.js taskProbes); the track fights both one way. So E[net] = rent when both are the
+      // track's way, and E[net] > rent when a task of either kind does better another way.
+      const wayOf = a => (a ? a.id + (a.made ? ':make' : '') : ''), mob = snap.mobs[src.taskId], mine = wayOf(src.ammo);
+      if (wayOf(mob.n && mob.n.ammo) === mine && wayOf(mob.l && mob.l.ammo) === mine) near(w.net, w.rent, 1e-9, id + ' E[net] = rent');
+      else assert.ok(w.net > w.rent - 1e-9 * Math.abs(w.rent), id + ' E[net] ≥ rent: ' + w.net + ' vs ' + w.rent);
       fights++;
       continue;
     }

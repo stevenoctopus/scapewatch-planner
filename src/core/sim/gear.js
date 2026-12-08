@@ -84,15 +84,19 @@ function front(points) {
  * Weapons are grouped by what a fight reads from them besides their bonuses: style, attack speed and whether they are
  * two-handed (which empties the offhand). Within a group, and for a defence style k, every slot (the weapon's
  * included) adds its item's (acc, str, def_k) to the loadout's, so the front is built slot by slot (the front of a sum
- * is within the sums of the fronts). Ranged and magic loadouts are built twice: firing ammunition of the weapon's type
- * (then the ammo's owned count is a fourth coordinate, since a loadout without enough for a whole task fights as if it
- * had none: combat.fightSetup) and with none (combat's ammo penalty). Melee loadouts may hold a whetstone.
+ * is within the sums of the fronts). Ammunition is the plan's supply (sim/rates.js: a fight uses one per attack from
+ * its pool, and a set that wears none fights at combat's penalty), so it is not a slot to optimise but a kind of set:
+ * a ranged or magic weapon group is built once per ammunition of its type in `ammoIds` (the kinds the plan can
+ * supply: held or makeable; default: the owned ones), each with that item in the slot, or once with the slot empty
+ * when there is no such kind. Which of them is worth its ammunition, and whether to fire at all, is the split's
+ * choice. Melee loadouts may hold a whetstone (not used up).
  */
-export function gearLoadouts(items, owned, STYLE_MAP) {
+export function gearLoadouts(items, owned, STYLE_MAP, ammoIds = null) {
   const famOf = s => (STYLE_MAP[s] ? FAMILY_OF_STR[STYLE_MAP[s].strBonus] || null : null);
   const ids = Object.keys(owned).filter(id => items[id] && items[id].slot).sort();
   const bySlot = {};
   for (const id of ids) (bySlot[items[id].slot] = bySlot[items[id].slot] || []).push(id);
+  const fired = (ammoIds ? [...new Set(ammoIds)].filter(a => items[a] && items[a].ammoType) : (bySlot.ammo || []).filter(a => items[a].ammoType)).sort();
   // the passive effects (combat.itemPassives) some owned item has: [effect, param, value when absent]
   const fxKeys = FX_PARAMS.filter(([e]) => ids.some(id => fxOf(items[id], e, null, null) !== null));
   const groups = new Map();
@@ -106,41 +110,36 @@ export function gearLoadouts(items, owned, STYLE_MAP) {
   const loadouts = {}, perFamily = {}, seen = new Set();
   for (const [, weapons] of [...groups].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     const wi = items[weapons[0]], fam = famOf(wi.attackStyle), sm = STYLE_MAP[wi.attackStyle];
-    const modes = sm.ammo ? ['ammo', 'none'] : ['melee'];
-    for (const mode of modes) {
-      const ammoIds = mode === 'ammo' ? (bySlot.ammo || []).filter(a => items[a].ammoType === sm.ammo)
-        : mode === 'melee' ? (bySlot.ammo || []).filter(a => items[a].meleeOnly) : [];
-      if (mode === 'ammo' && !ammoIds.length) continue;
+    // a mode is the ammunition slot's candidates: none, one fired kind, or (melee) the owned whetstones or none
+    // (the sets with no ammunition are the fired kinds' sets with the slot empty: the other slots' front does not move
+    // with a fixed item in one slot. The board fights each firing set both ways, rates.js fightBoard; so sets with an
+    // empty slot are built only when there is no kind to fire.)
+    const kinds = sm.ammo ? fired.filter(a => items[a].ammoType === sm.ammo) : [];
+    const modes = sm.ammo ? (kinds.length ? kinds.map(a => [a]) : [[null]]) : [[null, ...(bySlot.ammo || []).filter(a => items[a].meleeOnly)]];
+    for (const ammoCands of modes) {
       const slots = ['mainhand', 'ammo', ...SLOTS.filter(s => s !== 'mainhand' && s !== 'ammo' && !(s === 'offhand' && wi.twoHanded))];
       for (const dk of DEF_KEYS) {
-        // Without ammunition a loadout fights with combat's ammo penalty. Adding an owned ammo of the weapon's type
-        // whose (acc, str, def_k) are all ≥ 0 gives a set at least as good either way: with enough of it, no penalty
-        // and the bonuses ≥; with too little, the same penalty and the bonuses ≥ (combat.fightSetup falls back to
-        // fighting without ammo). And that set is matched or beaten by an 'ammo' set (≥ bonuses, passives, count). So
-        // the 'none' sets are built only when no such ammo is owned.
-        if (mode === 'none' && (bySlot.ammo || []).some(a => items[a].ammoType === sm.ammo && (items[a][sm.accBonus] || 0) >= 0 && (items[a][sm.strBonus] || 0) >= 0 && (items[a][dk] || 0) >= 0)) continue;
-        // coordinates: acc, str, def_k (summed), the passives some owned item has (the largest counts), and when
-        // firing the ammo's count (the one ammo item's)
-        const nFx = fxKeys.length, qi = 3 + nFx;
-        const vec = (id, s) => {
+        // coordinates: acc, str, def_k (summed) and the passives some owned item has (the largest counts)
+        const vec = id => {
           const v = [0, 0, 0];
           const it = id && items[id];
           if (it) { v[0] = it[sm.accBonus] || 0; v[1] = it[sm.strBonus] || 0; v[2] = it[dk] || 0; }
           for (const [e, k, base] of fxKeys) v.push(it ? fxOf(it, e, k, base) : base);
-          if (mode === 'ammo') v.push(s === 'ammo' ? (id ? owned[id] : 0) : Infinity);
           return v;
         };
-        const add = (a, b) => a.map((x, i) => (i < 3 ? x + b[i] : i < qi ? Math.max(x, b[i]) : Math.min(x, b[i])));
-        let pts = [{ v: vec(null, ''), set: {} }];
-        if (mode === 'ammo') pts[0].v[qi] = Infinity;
+        const add = (a, b) => a.map((x, i) => (i < 3 ? x + b[i] : Math.max(x, b[i])));
+        let pts = [{ v: vec(null), set: {} }];
         for (const s of slots) {
-          const pool = s === 'mainhand' ? weapons : s === 'ammo' ? ammoIds : bySlot[s] || [];
-          const cands = front(pool.map(id => ({ v: vec(id, s), set: id }))).map(x => x.set);
-          // the weapon and (when firing) the ammunition must be there; every other slot may stay empty
-          if (!(s === 'mainhand' || (s === 'ammo' && mode === 'ammo'))) cands.unshift(null);
+          let cands;
+          if (s === 'ammo') cands = ammoCands.length > 1 ? [null, ...front(ammoCands.filter(Boolean).map(id => ({ v: vec(id), set: id }))).map(x => x.set)] : ammoCands;
+          else {
+            cands = front((s === 'mainhand' ? weapons : bySlot[s] || []).map(id => ({ v: vec(id), set: id }))).map(x => x.set);
+            // the weapon must be there; every other slot may stay empty
+            if (s !== 'mainhand') cands.unshift(null);
+          }
           if (!cands.length) { pts = []; break; }
           const next = [];
-          for (const pt of pts) for (const id of cands) next.push({ v: add(pt.v, vec(id, s)), set: { ...pt.set, [s]: id } });
+          for (const pt of pts) for (const id of cands) next.push({ v: add(pt.v, vec(id)), set: { ...pt.set, [s]: id } });
           pts = front(next);
         }
         for (const pt of pts) {
@@ -159,11 +158,11 @@ export function gearLoadouts(items, owned, STYLE_MAP) {
 
 /**
  * The base player with the gear: p with its combat loadouts replaced by gearLoadouts' sets and `extra` equipment
- * added to the bank (so ammunition counts are the owned ones). Non-combat loadouts (pvp_) are kept.
+ * added to the bank. Non-combat loadouts (pvp_) are kept. ammoIds: gearLoadouts' (the ammunition the plan can supply).
  */
-export function gearPlayer(p, items, STYLE_MAP, extra) {
+export function gearPlayer(p, items, STYLE_MAP, extra, ammoIds = null) {
   const owned = ownedEquipment(p, items, extra);
-  const { loadouts, perFamily } = gearLoadouts(items, owned, STYLE_MAP);
+  const { loadouts, perFamily } = gearLoadouts(items, owned, STYLE_MAP, ammoIds);
   const keep = Object.fromEntries(Object.entries(p.equipmentLoadouts || {}).filter(([id]) => !/^(melee|range|magic)_/.test(id)));
   const bank = (p.bank || []).map(b => (b ? { ...b } : b));
   for (const [id, q] of Object.entries(extra || {})) {

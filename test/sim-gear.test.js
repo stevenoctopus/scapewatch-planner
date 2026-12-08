@@ -49,11 +49,12 @@ function* allSets(items, owned) {
     for (const a of ammo) yield* rec(0, { mainhand: w, ammo: a });
   }
 }
-// combat.loadoutProfile's numbers for a set, against defence style dk, plus the ammo count it fires with
+// combat.loadoutProfile's numbers for a set, against defence style dk, plus the ammunition it fires ('' none; null: melee)
 function profile(items, owned, set, dk) {
   const w = items[set.mainhand], sm = STYLE_MAP[w.attackStyle];
   const sum = k => Object.values(set).reduce((a, id) => a + ((id && items[id][k]) || 0), 0);
-  return { style: w.attackStyle, speed: w.attackSpeed, fires: !!(sm.ammo && set.ammo), v: [sum(sm.accBonus), sum(sm.strBonus), sum(dk)], ammoQty: set.ammo ? owned[set.ammo] : Infinity };
+  return { style: w.attackStyle, speed: w.attackSpeed, ammo: sm.ammo ? set.ammo || '' : null, v: [sum(sm.accBonus), sum(sm.strBonus), sum(dk)],
+    bare: [sm.accBonus, sm.strBonus, dk].map(k => sum(k) - ((sm.ammo && set.ammo && items[set.ammo][k]) || 0)) };
 }
 
 test('gearLoadouts: every way to wear the owned gear is matched or beaten by a built set (same weapon kind)', () => {
@@ -65,10 +66,11 @@ test('gearLoadouts: every way to wear the owned gear is matched or beaten by a b
       for (const set of allSets(items, owned)) {
         const a = profile(items, owned, set, dk);
         const ok = bp.some(b => b.style === a.style && b.speed === a.speed && !!items[set.mainhand].twoHanded === !!items[built[bp.indexOf(b)].mainhand].twoHanded
-          && b.v.every((x, i) => x >= a.v[i])
-          // a firing set needs one that fires at least as long; a set without ammo is beaten by one that fires
-          // (gear.js: no penalty, or the same penalty, and bonuses ≥) or matched by one that doesn't
-          && (a.fires ? b.fires && b.ammoQty >= a.ammoQty : true));
+          && (a.ammo === '' ? b.bare : b.v).every((x, i) => x >= a.v[i])
+          // ammunition is the plan's supply: a set is matched by one that fires the same kind; a set with the slot
+          // empty by one with it empty or by any firing set fought with its slot empty (rates.js fightBoard), whose
+          // other items must then match it alone
+          && (a.ammo ? b.ammo === a.ammo : true));
         assert.ok(ok, 'seed ' + seed + ' ' + dk + ': no built set at least as good as ' + JSON.stringify(set));
       }
     }
@@ -133,4 +135,15 @@ test('simulate: a gear drop owned in the run is worn from then on (a gear event,
   assert.ok(!r.blocking.some(b => /brute.*no safe fight/.test(b)), 'the brute is no longer blocked: ' + r.blocking.join(' | '));
   const off = simulate(m, p, {}, { goals, log: true }, { maxSteps: 400, noGear: true });
   assert.ok(!off.timeline.some(e => e.kind === 'gear'));
+});
+
+test('gearLoadouts: a ranged or magic weapon gets sets per ammunition the plan can supply (owned or named), or sets with none when there is no kind', () => {
+  const { items, owned } = randomGear(3);
+  const kinds = l => [...new Set(Object.values(l.loadouts).filter(s => STYLE_MAP[items[s.mainhand].attackStyle].ammo).map(s => items[s.mainhand].attackStyle + ':' + (s.ammo || '')))].sort();
+  assert.deepEqual(kinds(gearLoadouts(items, owned, STYLE_MAP)), ['magic:missile', 'range:arrow_a', 'range:arrow_b']);
+  // ammunition that can be made but is not held (named), and held ammunition left out (not named)
+  items.missile2 = { type: 'equipment', slot: 'ammo', ammoType: 'missile', magicStrength: 9 };
+  assert.deepEqual(kinds(gearLoadouts(items, owned, STYLE_MAP, ['missile2', 'arrow_b'])), ['magic:missile2', 'range:arrow_b']);
+  // no kind to fire: the sets with the slot empty
+  assert.deepEqual(kinds(gearLoadouts(items, owned, STYLE_MAP, [])), ['magic:', 'range:']);
 });

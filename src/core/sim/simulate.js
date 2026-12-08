@@ -315,7 +315,7 @@
 // blocks too).
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
-import { trackRates, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
+import { trackRates, isAmmo, itemPool, planAmmoIds, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
@@ -442,7 +442,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // again (the rates cache is per base player). opts.noGear (tests) keeps the account's own loadouts.
   const p0 = p, gearOn = !opts.noGear, gearGot = {};
   let gearNew = [];
-  if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
+  // Ammunition is the plan's supply (rates.js fightAmmoChoices), so the sets are built per kind it can supply: the
+  // stacks held at the start and every kind a craft's level allows (planAmmoIds); a level that opens a new kind makes
+  // a new base player, as a new piece does.
+  const ammoHeld = Object.keys(m.items).filter(id => isAmmo(m.items, id) && st.stock[itemPool(id)] > 0);
+  let ammoIds = planAmmoIds(st, ctx, m.items, ammoHeld), ammoKey = ammoIds.join(',');
+  if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
   const gearKey = key => {
     if (!gearOn || !key.startsWith('log:')) return;
     const id = key.slice(key.lastIndexOf(':') + 1), it = m.items[id];
@@ -639,7 +644,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // lever phases: one rates ctx per phase, so rates.js memoises by identity
   const baseLevers = ctx.levers || {};
-  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...(QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {}) });
+  // (recipeBook: the rates read the ammunition crafts and the potion finishes from it, rates.js fightAmmoChoices / fightPotionChoices)
+  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, recipeBook: ctx.recipeBook, ...(QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {}) });
   const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map(ph => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;
@@ -904,9 +910,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         again = true;
       }
     }
-    if (gearNew.length) {
-      p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
-      push('gear', { items: gearNew });
+    const ammoNow = gearOn ? planAmmoIds(st, ctx, m.items, ammoHeld) : ammoIds;
+    if (gearNew.length || ammoNow.join(',') !== ammoKey) {
+      const newAmmo = ammoNow.filter(a => !ammoIds.includes(a));
+      ammoIds = ammoNow; ammoKey = ammoNow.join(',');
+      p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
+      push('gear', { items: gearNew, ...(newAmmo.length ? { ammo: newAmmo } : {}) });
       gearNew = [];
       dirty = hard = true;
     }
@@ -972,12 +981,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let lastLp = null, gearWant = null, gearWantKey = null;
   const gearHaz = {};
   function wearable(offers) {
-    const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(',') + '|' + offers.map(e => e.id).join(',');
+    const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(',') + '|' + ammoKey + '|' + offers.map(e => e.id).join(',');
     if (key === gearWantKey) return gearWant;
     gearWantKey = key; gearWant = new Set();
     for (const e of offers) {
       if (own[e.id] > 0) continue;
-      const { loadouts } = gearLoadouts(m.items, { ...own, [e.id]: 1 }, STYLE_MAP);
+      const { loadouts } = gearLoadouts(m.items, { ...own, [e.id]: 1 }, STYLE_MAP, ammoIds);
       if (Object.values(loadouts).some(lo => Object.values(lo).includes(e.id))) gearWant.add(e.id);
     }
     return gearWant;
@@ -1001,16 +1010,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     for (const g of want) {
       // the base player wearing it, one object per piece while the gear got stays the same: the rates' cache is kept
       // by base player (rates.js cacheFor), so the piece's tracks are worked out afresh only where the state moved
-      const gk = JSON.stringify(gearGot);
+      const gk = JSON.stringify(gearGot) + '|' + ammoKey;
       let e = gearBase.get(g);
-      if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player });
+      if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }, ammoIds).player });
       const pG = e.pG;
       // the fights re-rated wearing it: the combat training tracks (trackRates) and the monster tracks (fightTracks)
       const pp = pG, tr = fights.some(id => !id.startsWith('fight:')) ? trackRates(st, pp, m, rctx, { noDelve: true }) : {};
-      const mon = fights.filter(id => id.startsWith('fight:')), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map(id => active[id].src.taskId)) : {};
+      const mon = fights.filter(id => id.startsWith('fight:')), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map(id => active[id].src.taskId), { ammo: mon.some(id => id.includes(':ammo:')) }) : {};
       const repl = {};
       for (const id of fights) {
-        const t = id.startsWith('fight:') ? ft[active[id].src.taskId] : tr[id];
+        const t = id.startsWith('fight:') ? ft[id.slice(6)] : tr[id];
         if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
       }
       // pieces that re-rate the fights to the same tracks (most armour of a tier does) are one programme: solved once
@@ -1335,9 +1344,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let out = null, ft = null;
     for (const id of ids) {
       if (tr['fight:' + id]) continue;
-      if (!out) { out = { ...tr }; ft = fightTracks(st, p, m, rctx, ids); }
+      if (!out) { out = { ...tr }; ft = fightTracks(st, p, m, rctx, ids, { ammo: true }); }
       out['fight:' + id] = capped.size ? applyCaps({ t: ft[id] }).t : ft[id];
     }
+    // the same fights with each ammunition the plan can supply (rates.js fightTracks opts.ammo)
+    if (ft) for (const k in ft) if (k.includes(':ammo:') && !out['fight:' + k]) out['fight:' + k] = capped.size ? applyCaps({ t: ft[k] }).t : ft[k];
     return out || tr;
   }
 
@@ -3074,7 +3085,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     if (hit.panel) dirty = true;
     if (hit.burst && panelBank) { burstPanels(panelBank.v); panelBank = null; }
-    if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) { gearGot[hit.gearBuy] = 1; p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player; push('gear', { items: [hit.gearBuy], barter: true }); dirty = hard = true; }
+    if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) { gearGot[hit.gearBuy] = 1; p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player; push('gear', { items: [hit.gearBuy], barter: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
     if (hit.questFree) dirty = true;
     // a craft's materials reached: each pool within round-off of its need lands on it

@@ -56,3 +56,23 @@ test('duel: noAmmo is the penalty of a style that takes ammunition; a melee set 
   const withAmmo = combat.duel(p, 'feeble_acid_slime', { loadoutId: 'magic_1' }), without = combat.duel(p, 'feeble_acid_slime', { loadoutId: 'magic_1', noAmmo: true });
   assert.ok(without.player[1][0].maxHit < withAmmo.player[1][0].maxHit);
 });
+
+test('planned ammunition: a worn missile counts with none in the bank, names itself and is used once per attack; a set without one has the penalty and no ammunition bonus', () => {
+  const bare = { ...fx.player, bank: fx.player.bank.filter(b => b.itemId !== 'dim_missile') };
+  const none = { ...bare, equipmentLoadouts: { magic_1: { ...fx.player.equipmentLoadouts.magic_1, ammo: null } } };
+  const share = 0, id = 'feeble_acid_slime';
+  const fire = combat.fightSetup(bare, 'magic_1', {}, true).options(id, share, share)[0];
+  const held = combat.fightSetup(fx.player, 'magic_1', {}).options(id, share, share)[0];
+  assert.equal(fire.ammoId, 'dim_missile');
+  assert.equal(fire.player.maxHit, held.player.maxHit); // the same fight as with a bank full of missiles
+  assert.ok(fire.attacksPerKill > 0);
+  // none in the bank and not planned: the penalty, and the same fight as the set with the slot empty
+  const out = combat.fightSetup(bare, 'magic_1', {}).options(id, share, share)[0], empty = combat.fightSetup(none, 'magic_1', {}, true).options(id, share, share)[0];
+  assert.equal(out.ammoId, null);
+  assert.equal(empty.ammoId, null);
+  assert.ok(empty.player.maxHit < fire.player.maxHit);
+  assert.equal(out.player.maxHit, empty.player.maxHit);
+  assert.equal(out.player.hitChance, empty.player.hitChance);
+  // the duel takes the same switch
+  assert.deepEqual(combat.duel(bare, id, { loadoutId: 'magic_1', planAmmo: true }).player, combat.duel(fx.player, id, { loadoutId: 'magic_1' }).player);
+});

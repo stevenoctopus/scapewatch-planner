@@ -206,9 +206,10 @@ test('real account: the combat tracks are fights of the slay master\'s own monst
       assert.ok(ids.length > 0, 'L' + L + ' ' + k + ': combat is trained');
       for (const id of ids) assert.ok(sd.tierEncounters[k].includes(id), 'L' + L + ' ' + k + ': ' + id + ' is one of the master\'s monsters');
     }
-    // without a queue any monster the Slay level allows can be the best fight (here: none of tier 1's)
+    // without a queue any monster the Slay level allows can be the best fight (here: monsters past tier 1's for most
+    // tracks; the plain tracks fire no ammunition, and a bow without arrows can do best on one of tier 1's)
     const free = famOf({ ...ctx, taskQueue: null });
-    assert.ok(free.length > 0 && !free.some(id => sd.tierEncounters.tier1.includes(id)));
+    assert.ok(free.length > 0 && free.some(id => !sd.tierEncounters.tier1.includes(id)));
   }
 });
 

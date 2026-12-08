@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.26
+// @version      0.51.27
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.26" : "dev";
+  var VERSION = true ? "0.51.27" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1793,7 +1793,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
     }
     function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
-      const ls = loadoutStats(p, loadoutId);
+      let ls = loadoutStats(p, loadoutId);
       const style = resolveStyle(ls.attackStyle, loadoutId);
       const sm = STYLE_MAP[style];
       const inEffect = potionsInEffect(p, usePotions, potions);
@@ -1804,7 +1804,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const crit = critSources(p);
       const sh = shardEffects(p), gl = globeBonuses(p);
       const ammoQty = bankQty(p, ls.ammo);
-      const hasAmmo = !sm.ammo || !noAmmo && !!(ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
+      const worn = !!(sm.ammo && ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo);
+      const hasAmmo = !sm.ammo || (noAmmo === "plan" ? worn : !noAmmo && worn && ammoQty > 0);
+      const ammoId = sm.ammo && hasAmmo ? ls.ammo : null;
+      if (worn && !hasAmmo) {
+        const it = itemsById[ls.ammo];
+        ls = { ...ls, ammo: null };
+        for (const k of STAT_KEYS) if (it[k]) ls[k] -= it[k];
+      }
       const sp = p.pets && p.pets.spirit || {}, sc = p.capes && p.capes.spirit || {}, ap = p.pets && p.pets.allSkills || {};
       const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
       const spiritOn = 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources);
@@ -1839,6 +1846,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         style,
         sm,
         hasAmmo,
+        ammoId,
         ammoQty,
         spiritMod,
         spiritOn,
@@ -1969,6 +1977,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         fed: core.fed,
         risk: core.risk,
         hasAmmo: pc.hasAmmo,
+        ammoId: pc.ammoId,
         corrupt: pc.corrupt,
         attacksPerKill: core.attacksPerKill,
         mobAttacksPerKill: core.mobAttacksPerKill,
@@ -1993,7 +2002,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!mc) return null;
       if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
       const loadoutId = opts.loadoutId || p.equippedLoadout || "melee_1";
-      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, false, opts.potions || null, null);
+      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), opts.planAmmo ? "plan" : !!opts.noAmmo, false, opts.potions || null, null);
       const pre = fightPre(pc, mc), share = shareOf(p);
       const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
       const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
@@ -2024,7 +2033,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
     }
     const fightCache = /* @__PURE__ */ new Map();
-    const fightKey = (p) => JSON.stringify([
+    const fightKey2 = (p) => JSON.stringify([
       Object.entries(p.skills || {}).map(([k, v]) => v.level),
       p.equipmentLoadouts,
       p.activePotions && Object.keys(p.activePotions).map((k) => (p.activePotions[k] || []).map((x) => x && x.potionId)),
@@ -2050,7 +2059,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const now2 = Date.now();
       if (!weightOf) {
         if (now2 - cacheAt > 5e3) {
-          const k = fightKey(p);
+          const k = fightKey2(p);
           if (k !== cacheKey) {
             fightCache.clear();
             cacheKey = k;
@@ -2069,26 +2078,32 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return ids.length ? ids : [p.equippedLoadout || "melee_1"];
     }
     const XP_TOGGLES = ["strength", "accuracy"];
-    function fightSetup(p, loadoutId, potions) {
-      const pc = playerCtx(p, loadoutId, usesPotions(p), false, true, potions || null);
+    function fightSetup(p, loadoutId, potions, planAmmo) {
+      const pc = playerCtx(p, loadoutId, usesPotions(p), planAmmo ? "plan" : false, true, potions || null);
       let pcNoAmmo = null;
       const byMob = /* @__PURE__ */ new Map(), NONE = [];
       const ammoStyle = !!(STYLE_MAP[pc.style] && STYLE_MAP[pc.style].ammo);
       function make(mc, e, share, xpShare, weightOf) {
-        let use = pc, core = fightCore(pc, mc, e.pre || (e.pre = fightPre(pc, mc)), share);
-        if (!core.safe || !isFinite(core.ttk)) return NONE;
-        if (ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) {
-          use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true, potions || null));
-          core = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
-          if (!core.safe || !isFinite(core.ttk)) return NONE;
-        }
         const out = [];
-        for (const xpToggle of XP_TOGGLES) {
-          const f = fightOut(use, mc, core, xpToggle, xpShare);
-          f.score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
-          out.push(f);
+        const put = (use, core2) => {
+          for (const xpToggle of XP_TOGGLES) {
+            const f = fightOut(use, mc, core2, xpToggle, xpShare);
+            f.score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
+            out.push(f);
+          }
+        };
+        const bare = () => {
+          const use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true, potions || null));
+          const core2 = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
+          if (core2.safe && isFinite(core2.ttk)) put(use, core2);
+        };
+        const core = fightCore(pc, mc, e.pre || (e.pre = fightPre(pc, mc)), share);
+        if (core.safe && isFinite(core.ttk)) {
+          if (!planAmmo && ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) bare();
+          else put(pc, core);
         }
-        return out;
+        if (planAmmo === "both" && pc.ammoId) bare();
+        return out.length ? out : NONE;
       }
       function options(taskId, share, xpShare, weightOf) {
         const mc = mobCtx(taskId);
@@ -2120,9 +2135,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         fx: [fx.pen || 0, fx.ccd || 0, fx.critFloorPct || 0, fx.postReduction || 0, fx.reductionMult || 1, fx.critTaken || 0]
       };
     }
-    function fightOptions(p, taskId, weightOf, potions) {
+    function fightOptions(p, taskId, weightOf, potions, planAmmo) {
       const out = [], share = shareOf(p), xpShare = xpShareOf(p);
-      for (const id of loadoutIds(p)) for (const f of fightSetup(p, id, potions).options(taskId, share, xpShare, weightOf)) out.push(f);
+      for (const id of loadoutIds(p)) for (const f of fightSetup(p, id, potions, planAmmo ? "both" : false).options(taskId, share, xpShare, weightOf)) out.push(f);
       return out;
     }
     function bestFightRaw(p, taskId, weightOf) {
@@ -5874,7 +5889,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const { id, scale } of w) {
         if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
         const k = id + "|" + scale;
-        if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {} }));
+        if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {}, ...opts.planAmmo ? { planAmmo: true } : {} }));
         const d = duels.get(k);
         if (!d) return null;
         if (!party) {
@@ -7905,6 +7920,78 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     startCredits: um4("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
   });
 
+  // src/core/sim/crafting.js
+  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; the base XP is counted, which a bonus could only add to)";
+  var GOD_TIER = 12;
+  function recipeMaterialsFor(r, s) {
+    if (!r) return [];
+    const a = (r.materials || []).slice(), n = r.materialsBySkill && r.materialsBySkill[s];
+    if (!n) return a;
+    const list = typeof n === "string" ? [{ itemId: n, qty: 1, at: "start" }] : Array.isArray(n) ? n : [n];
+    for (const x of list) {
+      const e = { itemId: x.itemId, qty: x.qty || 1 };
+      if (x.at === "start") {
+        a.unshift(e);
+        continue;
+      }
+      let o = -1;
+      if (x.after) {
+        for (let c = 0; c < a.length; c++) if (a[c].itemId === x.after) {
+          o = c;
+          break;
+        }
+      }
+      if (o >= 0) a.splice(o + 1, 0, e);
+      else a.push(e);
+    }
+    return a;
+  }
+  function craftWays(book, items, itemId) {
+    const out = [], it = items[itemId];
+    const r = book && book.equipment && book.equipment[itemId];
+    if (r && it && (it.type === "equipment" || it.type === "processed")) {
+      const tier = it.tier || 0, bp = book.whetstoneBp && book.whetstoneBp[itemId] || 0;
+      const almsReq = book.blueprintAlms || R.BLUEPRINT_ALMS_REQUIREMENTS;
+      for (const skill of r.skills || [r.skill]) {
+        const uses = recipeMaterialsFor(r, skill);
+        out.push({
+          kind: "equipment",
+          skill,
+          uses,
+          makes: it.batchSize || 1,
+          xp: r.xpPerCraft || 0,
+          level: R.TIER_LEVELS[tier] || 1,
+          trimmedCape: !!r.requiresTrimmedCape || tier >= GOD_TIER,
+          blueprints: bp,
+          alms: bp > 0 ? almsReq[bp - 1] : 0,
+          oneAtATime: uses.length > 1 || bp > 0
+        });
+      }
+    }
+    for (const f of book && book.finishing || []) {
+      if (f.resultId !== itemId) continue;
+      const uses = [{ itemId: f.unfPotionId, qty: 1 }, { itemId: f.rawId, qty: f.rawCount || 1 }];
+      if (f.procId) uses.push({ itemId: f.procId, qty: 1 });
+      out.push({ kind: "potion", skill: "brew", uses, makes: 1, xp: f.xp || 0, level: R.TIER_LEVELS[f.tier] || 1, trimmedCape: false, blueprints: 0, alms: 0, oneAtATime: false });
+    }
+    return out;
+  }
+  var GATHER_OF = null;
+  var gatherOf = () => GATHER_OF || (GATHER_OF = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) => [g, p])));
+  function craftPools(ctx, items) {
+    const poolOf = { ...poolOfItems(ctx) }, inferred = /* @__PURE__ */ new Set(), ad = ctx && ctx.ad || {};
+    for (const skill of Object.keys(ad).sort()) {
+      const pool = PROCESS_PAIRS[skill] ? madePool : gatherOf()[skill] ? rawPool : null;
+      if (!pool) continue;
+      for (const a of ad[skill].activities || []) {
+        if (!a || !items[a.id] || poolOf[a.id]) continue;
+        poolOf[a.id] = pool(skill, a.tier || 0);
+        inferred.add(a.id);
+      }
+    }
+    return { poolOf, inferred };
+  }
+
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
   var GOLD_SKILLS = /* @__PURE__ */ new Set(["plunder", "bard"]);
@@ -7981,7 +8068,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!p || !Array.isArray(p.bank)) return out;
     const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
     for (const b of p.bank) {
-      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
+      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) || isAmmo(items, b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
       if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
     }
     for (const q of ["melee", "ranged", "magic", "defensive", "spirit", "discovery"]) {
@@ -8297,6 +8384,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const set = new Set(ids);
     return { key: master, ids, chaos: !!cfg.isChaos, has: (id) => set.has(id) };
   }
+  var fightKey = (fam, f) => fam + ":" + f.xpToggle + (f.ammoId ? ":ammo:" + f.ammoId : "");
   function combatFights(m, slay, optsOf, firstTied, pool = null) {
     const best = {}, bestId = {};
     for (const e of m.encounters || []) {
@@ -8305,7 +8393,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (!(f.killsPerHour > 0)) continue;
         const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
         if (!fam) continue;
-        const k = fam + ":" + f.xpToggle;
+        const k = fightKey(fam, f);
         if (!best[k] || f.score > best[k].score) {
           best[k] = f;
           bestId[k] = e.taskId;
@@ -8314,7 +8402,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     if (firstTied) for (const k in best) {
       const f = best[k];
-      best[k] = firstTied(bestId[k], f, (o) => o.killsPerHour > 0 && o.xpToggle === f.xpToggle && FAMILY[(STYLE_MAP[o.style] || {}).acc] + ":" + o.xpToggle === k && o.score === f.score);
+      best[k] = firstTied(bestId[k], f, (o) => o.killsPerHour > 0 && o.xpToggle === f.xpToggle && fightKey(FAMILY[(STYLE_MAP[o.style] || {}).acc], o) === k && o.score === f.score);
     }
     return { best, bestId };
   }
@@ -8473,17 +8561,26 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
     return { ...t, xp, src: { ...t.src, uses, potions } };
   }
-  function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
+  function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1, ammo = NO_AMMO) {
     const out = {};
+    const ammoIds = Object.keys(ammo).sort();
     for (const fam of FAMILIES) {
       for (const set of potionSets(fam, choices)) {
         const { best, bestId } = fightsWith(set, fam);
         for (const tg of COMBAT_TOGGLES) {
-          const k = fam + ":" + tg, f = best[k], base = plain["combat:" + k];
-          if (!f) continue;
-          if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) continue;
-          const t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
-          if (t) out["combat:" + k + ":pot:" + set.sig] = t;
+          const one = (k, baseId, a, o) => {
+            const f = best[k], base = plain[baseId];
+            if (!f) return;
+            if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) return;
+            let t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
+            if (t && o) t = ammoFightTrack(t, f, a, o);
+            if (t) out[baseId + ":pot:" + set.sig] = t;
+          };
+          one(fam + ":" + tg, "combat:" + fam + ":" + tg, null, null);
+          for (const a of ammoIds) {
+            const k = fam + ":" + tg + ":ammo:" + a;
+            for (const o of ammo[a]) one(k, ammoTrackId(k, o), a, o);
+          }
         }
       }
     }
@@ -8531,29 +8628,111 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  function combatTracks(c, { best, bestId }, m, purse = 1) {
+  var AMMO_USE_NOTE = "published: an attack uses one arrow or missile unless the Arrow or Missile Saver spares it (Alms Path: +5% at five Alms levels, +10% per Enchanted Feather or Shard, 75% at most); the plan counts the expected use per attack";
+  var AMMO_BATCH_NOTE = "ammunition made as it goes is counted by the piece (a craft makes a whole batch: at most one batch less one piece per kind is made beyond what the fights use)";
+  var AMMO_FARM_NOTE = "unmodelled: a farm detour on one monster (all the time on its fight) and a quest's kills fire no ammunition; the split's own monster fights can";
+  var AMMO_NOTES = [AMMO_USE_NOTE, AMMO_BATCH_NOTE, AMMO_FARM_NOTE, "unknown: whether XP bonuses apply to crafting XP (the base XP of the ammunition crafts is counted)"];
+  var AMMO_SAVER = Object.freeze({
+    arrow: Object.freeze({ levels: Object.freeze([5, 15, 40, 65, 80]), bucket: "feathers", perItem: R.FEATHER_SAVE }),
+    missile: Object.freeze({ levels: Object.freeze([10, 20, 45, 70, 85]), bucket: "shards", perItem: R.SHARD_SAVE }),
+    PER_LEVEL: 0.05,
+    MAX: 0.75
+  });
+  function ammoSaver(p, type) {
+    const k = AMMO_SAVER[type];
+    if (!k) return 0;
+    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
+    return Math.min(AMMO_SAVER.MAX, k.levels.filter((l) => alms >= l).length * AMMO_SAVER.PER_LEVEL + unlockCount(p || {}, k.bucket) * k.perItem);
+  }
+  var isAmmo = (items, id) => !!(items && items[id] && items[id].slot === "ammo" && items[id].ammoType);
+  var ammoWaysMemo = /* @__PURE__ */ new WeakMap();
+  function ammoWays(ctx, items) {
+    const book = ctx && ctx.recipeBook;
+    if (!book || !items) return NO_AMMO_WAYS;
+    let byItems = ammoWaysMemo.get(book);
+    if (!byItems) ammoWaysMemo.set(book, byItems = /* @__PURE__ */ new WeakMap());
+    let e = byItems.get(items);
+    const recipes = ctx.measured && ctx.measured.recipes, ad = ctx.ad;
+    if (e && e.recipes === recipes && e.ad === ad) return e.ways;
+    const poolOf = craftPools(ctx, items).poolOf, ways = [];
+    for (const id of Object.keys(items).sort()) {
+      if (!isAmmo(items, id)) continue;
+      for (const w of craftWays(book, items, id)) {
+        if (w.kind !== "equipment" || w.uses.length !== 1 || w.trimmedCape || w.blueprints || w.alms || !(w.makes > 0)) continue;
+        const pool = poolOf[w.uses[0].itemId];
+        if (pool) ways.push({ id, skill: w.skill, level: w.level, pool, qty: w.uses[0].qty || 1, batch: w.makes, xp: w.xp || 0 });
+      }
+    }
+    byItems.set(items, e = { recipes, ad, ways });
+    return ways;
+  }
+  var NO_AMMO_WAYS = [];
+  function fightAmmoChoices(st, ctx, items, levelOf2, makers, playerOf) {
+    const stock = st.stock || {}, out = {};
+    const has2 = (pl2) => stock[pl2] > 0 || makers.has(pl2);
+    let pl = null;
+    const use = (id) => 1 - ammoSaver(pl || (pl = playerOf()), items[id].ammoType);
+    for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, per: { [itemPool(id)]: use(id) }, xp: {} }];
+    for (const w of ammoWays(ctx, items)) {
+      if (levelOf2(w.skill) < w.level || !has2(w.pool) || out[w.id] && out[w.id].some((o) => o.made)) continue;
+      const u = use(w.id);
+      (out[w.id] || (out[w.id] = [])).push({ made: true, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
+    }
+    return out;
+  }
+  function planAmmoIds(st, ctx, items, held = []) {
+    const out = new Set(held);
+    for (const w of ammoWays(ctx, items)) if ((st.skills[w.skill] && st.skills[w.skill].level || 1) >= w.level) out.add(w.id);
+    return [...out].sort();
+  }
+  function ammoFightTrack(t, f, id, o) {
+    const n = f.attacksPerKill > 0 && isFinite(f.attacksPerKill) ? f.attacksPerKill * f.killsPerHour : 0;
+    if (!(n > 0)) return null;
+    const add = (x) => {
+      const uses = { ...x.src.uses || {} }, xp = { ...x.xp };
+      for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
+      for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
+      return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n } } };
+    };
+    const out = add(t);
+    if (out.src.stamp && out.src.stamp.known && out.src.stamp.src) out.src.stamp = add(out.src.stamp);
+    return out;
+  }
+  var ammoTrackId = (key, o) => "combat:" + key + (o.made ? ":make" : "");
+  function combatTracks(c, { best, bestId }, m, purse = 1, ammo = NO_AMMO) {
     const out = {};
     for (const fam of FAMILIES) {
       for (const tg of COMBAT_TOGGLES) {
         const id = "combat:" + fam + ":" + tg, f = best[fam + ":" + tg];
         out[id] = f ? fightTrackOf(f, bestId[fam + ":" + tg], c, m, true, purse) : unknown(id + ": no safe fight at your Slay level and gear");
+        for (const a of Object.keys(ammo).sort()) {
+          const k = fam + ":" + tg + ":ammo:" + a, fa = best[k];
+          if (!fa) continue;
+          for (const o of ammo[a]) {
+            const t = ammoFightTrack(fightTrackOf(fa, bestId[k], c, m, true, purse), fa, a, o);
+            if (t) out[ammoTrackId(k, o)] = t;
+          }
+        }
       }
     }
     return out;
   }
-  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1) {
+  var NO_AMMO = Object.freeze({});
+  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1, ammoId = null, ammoOpt = null) {
     const id = "fight:" + taskId, e = encounterOf(m, taskId);
     if (!e) return unknown(id + ": no such monster");
     if (e.isSlay === false) return unknown(id + ": not a slay task");
     if (!slayOk(e, slay)) return unknown(id + ": needs Slay " + (e.slayRequired || 1));
     let f = null;
-    for (const o of optsOf(taskId)) if (o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || o.killsPerHour === f.killsPerHour && o.score > f.score)) f = o;
+    const fires = (o) => (o.ammoId || null) === ammoId;
+    for (const o of optsOf(taskId)) if (fires(o) && o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || o.killsPerHour === f.killsPerHour && o.score > f.score)) f = o;
     if (!f) return unknown(id + ": no safe fight with your gear");
     if (firstTied) {
       const g = f;
-      f = firstTied(taskId, g, (o) => o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score);
+      f = firstTied(taskId, g, (o) => fires(o) && o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score);
     }
-    return fightTrackOf(f, taskId, luckOf(), m, true, purse);
+    const t = fightTrackOf(f, taskId, luckOf(), m, true, purse);
+    return ammoId ? ammoFightTrack(t, f, ammoId, ammoOpt) || unknown(id + ": no attacks") : t;
   }
   var encIndex = /* @__PURE__ */ new WeakMap();
   function encounterOf(m, taskId) {
@@ -8575,7 +8754,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return r;
   }
   var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
-  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (the plan does not count ammunition yet, and in a dungeon every swing of the five uses one of yours: a ranged or magic set is planned at the game's halved accuracy and max hit without it)";
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (dungeon runs that fire the plan's ammunition are not offered yet; seen once: every swing of the five uses one of yours, less the saver; a ranged or magic set is planned at the game's halved scores without it)";
   var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
   function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     const out = {};
@@ -8592,7 +8771,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         v.xp = s.xpPerHour + done * s.clearChance * v.per;
         v.clears = s.clearChance * v.per;
       };
+      const bare = /* @__PURE__ */ new Set();
       for (const lo of loadoutIds) {
+        const set = (pl.equipmentLoadouts || {})[lo];
+        if (set) {
+          const sig = Object.keys(set).filter((k) => k !== "ammo" && set[k]).sort().map((k) => k + "=" + set[k]).join("|");
+          if (bare.has(sig)) continue;
+          bare.add(sig);
+        }
         const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
         if (!setup) continue;
         const v = { lo, setup };
@@ -8633,7 +8819,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function freshOptions(m, p, potions = NO_POTIONS) {
     const memo6 = /* @__PURE__ */ new Map();
     return (id) => {
-      if (!memo6.has(id)) memo6.set(id, m.combat.fightOptions(p, id, () => 1, potions));
+      if (!memo6.has(id)) memo6.set(id, m.combat.fightOptions(p, id, () => 1, potions, true));
       return memo6.get(id);
     };
   }
@@ -8891,7 +9077,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         anyTies = true;
       }
     }
-    byP.set(p, plan = { ids, keep, ties, anyTies, index });
+    const both = ids.map(() => false), bareSig = (i) => {
+      const set = (p.equipmentLoadouts || {})[ids[i]] || {};
+      return Object.keys(set).filter((k) => k !== "ammo" && set[k]).sort().map((k) => k + "=" + set[k]).join("|");
+    };
+    const seenBare = /* @__PURE__ */ new Set();
+    for (const i of keep) if (!prof[i].ammo) seenBare.add(bareSig(i));
+    for (const i of keep) if (prof[i].ammo) {
+      const sg = bareSig(i);
+      if (!seenBare.has(sg)) {
+        seenBare.add(sg);
+        both[i] = true;
+      }
+    }
+    byP.set(p, plan = { ids, keep, ties, anyTies, index, both });
     return plan;
   }
   function fightBoard(m, p, st, get, parts, player, pot = null) {
@@ -8901,7 +9100,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const share = total > 0 ? count2 / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count2 / total)) : 0;
     const kf = C2.getKillFactor ? C2.getKillFactor() : 1;
     const famOf = /* @__PURE__ */ new Map();
-    const setup = (i) => get("fset|" + i + "|" + (famOf.get(i) || famKeyOf(i)) + psig, () => C2.fightSetup(player(), plan.ids[i], potions));
+    const setup = (i) => get("fset|" + i + "|" + (famOf.get(i) || famKeyOf(i)) + psig, () => C2.fightSetup(player(), plan.ids[i], potions, plan.both[i] ? "both" : true));
     const famKeyOf = (i) => {
       const st0 = get("fstyle|" + i, () => C2.loadoutProfile(p, plan.ids[i]).style);
       const k = parts.fam[FAMILY[(STYLE_MAP[st0] || {}).acc]] || parts.fam.melee + "/" + parts.fam.range + "/" + parts.fam.magic;
@@ -8968,11 +9167,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function fightTrack(st, p, m, ctx, taskId, opts) {
     return fightTracks(st, p, m, ctx, [taskId], opts)[taskId];
   }
+  function ammoWaysAt(st, ctx, items, levelOf2, tracks, playerOf) {
+    const ammo = fightAmmoChoices(st, ctx, items, levelOf2, makersOf(tracks), playerOf), out = [];
+    for (const a of Object.keys(ammo).sort()) for (const o of ammo[a]) out.push([a, o, ":ammo:" + a + (o.made ? ":make" : "")]);
+    return out;
+  }
   function fightTracks(st, p, m, ctx, taskIds, opts) {
     const out = {};
     if (opts && opts.nocache) {
       const pp2 = toPlayer(st, p), optsOf = freshOptions(m, pp2), slay2 = pp2.skills.slay && pp2.skills.slay.level || 1;
-      for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, () => luckChanceFor(pp2, 0, true, "slay", m.items), purseOf(pp2));
+      const luck = () => luckChanceFor(pp2, 0, true, "slay", m.items);
+      const ways2 = opts.ammo ? ammoWaysAt(st, ctx, m.items, (s) => pp2.skills[s] && pp2.skills[s].level || 1, trackRates(st, p, m, ctx, { nocache: true }), () => pp2) : [];
+      for (const taskId of taskIds) {
+        out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, luck, purseOf(pp2));
+        for (const [a, o, tag] of ways2) {
+          const t = monsterTrack(m, slay2, taskId, optsOf, null, luck, purseOf(pp2), a, o);
+          if (t.known) out[taskId + tag] = t;
+        }
+      }
       return sizedTracks(out, st, p, ctx);
     }
     const cache = cacheFor(m, p, ctx.ad);
@@ -8988,10 +9200,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const parts = stateParts(st, p, m, idsOf(cache));
     const board = fightBoard(m, p, st, get, parts, player), luckOf = slayLuck(m, get, parts, player);
     const slay = parts.lv.slay || 1;
+    const ways = opts && opts.ammo ? ammoWaysAt(st, ctx, m.items, (s) => parts.lv[s] || 1, trackRates(st, p, m, ctx), player) : [];
     for (const taskId of taskIds) {
       const e = encounterOf(m, taskId);
       const ok = e ? slayOk(e, slay) ? 1 : 0 : -1;
       out[taskId] = slot("ft|" + taskId, ok + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse));
+      for (const [a, o, tag] of ways) {
+        const t = slot("ft|" + taskId + tag, ok + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + JSON.stringify(o), () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse, a, o));
+        if (t.known) out[taskId + tag] = t;
+      }
     }
     return sizedTracks(out, st, p, ctx);
   }
@@ -9003,7 +9220,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
       const pool = queuePool(ctx.taskQueue);
-      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
+      const ammo = fightAmmoChoices(st, ctx, m.items, (s) => player().skills[s] && player().skills[s].level || 1, makersOf(tracks), player);
+      if (Object.keys(ammo).length) notes.push(...AMMO_NOTES);
+      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()), ammo);
       Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
       if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
@@ -9011,7 +9230,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const o = freshOptions(m, player(), set.potions);
         return (id) => o(id).filter((f) => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam);
       };
-      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()));
+      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()), ammo);
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), "fortify")) : fortifyTrack(m, null, ctx, 0);
@@ -9054,14 +9273,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let gate = 0;
       for (const e of m.encounters || []) if (slayOk(e, slay) && (!pool || pool.has(e.taskId))) gate++;
       if (pool) gate += "@" + pool.key;
-      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse));
+      const ammo = fightAmmoChoices(st, ctx, m.items, (s) => lv[s] || 1, makersOf(tracks), player), asig = JSON.stringify(ammo);
+      if (asig.length > 2) notes.push(...AMMO_NOTES);
+      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + asig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse, ammo));
       Object.assign(tracks, plain);
       const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
       const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
-      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
+      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff + "|" + asig, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
         const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
         return combatFights(m, slay, b.optsOf, b.firstTied, pool);
-      }, parts.purse));
+      }, parts.purse, ammo));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
@@ -9133,16 +9354,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const parts = stateParts(st, p, m, idsOf(cache));
     const board = fightBoard(m, p, st, get, parts, player), chance = slayLuck(m, get, parts, player)();
     const slay = parts.lv.slay || 1;
+    const ammo = fightAmmoChoices(st, ctx, m.items, (s) => parts.lv[s] || 1, makersOf(trackRates(st, p, m, ctx)), player);
+    const ways = [[null, null, ""]];
+    for (const a of Object.keys(ammo).sort()) for (const o of ammo[a]) ways.push([a, o, "~ammo:" + a + (o.made ? ":make" : "")]);
     for (const e of m.encounters || []) {
       if (!e.taskId || !slayOk(e, slay)) continue;
       const range = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
-      for (const lucky of [0, 1]) {
-        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
+      for (const [a, o, tag] of ways) for (const lucky of [0, 1]) {
+        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse, a, o);
         if (!t.known) continue;
         for (const mult of PROBE_MULTS) {
           const { stamp, ...src } = t.src;
           void stamp;
-          out[probeId("fight", "slay", e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
+          out[probeId("fight", "slay", e.taskId + tag, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
         }
       }
     }
@@ -14629,77 +14853,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return h;
   }
 
-  // src/core/sim/crafting.js
-  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; the base XP is counted, which a bonus could only add to)";
-  var GOD_TIER = 12;
-  function recipeMaterialsFor(r, s) {
-    if (!r) return [];
-    const a = (r.materials || []).slice(), n = r.materialsBySkill && r.materialsBySkill[s];
-    if (!n) return a;
-    const list = typeof n === "string" ? [{ itemId: n, qty: 1, at: "start" }] : Array.isArray(n) ? n : [n];
-    for (const x of list) {
-      const e = { itemId: x.itemId, qty: x.qty || 1 };
-      if (x.at === "start") {
-        a.unshift(e);
-        continue;
-      }
-      let o = -1;
-      if (x.after) {
-        for (let c = 0; c < a.length; c++) if (a[c].itemId === x.after) {
-          o = c;
-          break;
-        }
-      }
-      if (o >= 0) a.splice(o + 1, 0, e);
-      else a.push(e);
-    }
-    return a;
-  }
-  function craftWays(book, items, itemId) {
-    const out = [], it = items[itemId];
-    const r = book && book.equipment && book.equipment[itemId];
-    if (r && it && (it.type === "equipment" || it.type === "processed")) {
-      const tier = it.tier || 0, bp = book.whetstoneBp && book.whetstoneBp[itemId] || 0;
-      const almsReq = book.blueprintAlms || R.BLUEPRINT_ALMS_REQUIREMENTS;
-      for (const skill of r.skills || [r.skill]) {
-        const uses = recipeMaterialsFor(r, skill);
-        out.push({
-          kind: "equipment",
-          skill,
-          uses,
-          makes: it.batchSize || 1,
-          xp: r.xpPerCraft || 0,
-          level: R.TIER_LEVELS[tier] || 1,
-          trimmedCape: !!r.requiresTrimmedCape || tier >= GOD_TIER,
-          blueprints: bp,
-          alms: bp > 0 ? almsReq[bp - 1] : 0,
-          oneAtATime: uses.length > 1 || bp > 0
-        });
-      }
-    }
-    for (const f of book && book.finishing || []) {
-      if (f.resultId !== itemId) continue;
-      const uses = [{ itemId: f.unfPotionId, qty: 1 }, { itemId: f.rawId, qty: f.rawCount || 1 }];
-      if (f.procId) uses.push({ itemId: f.procId, qty: 1 });
-      out.push({ kind: "potion", skill: "brew", uses, makes: 1, xp: f.xp || 0, level: R.TIER_LEVELS[f.tier] || 1, trimmedCape: false, blueprints: 0, alms: 0, oneAtATime: false });
-    }
-    return out;
-  }
-  var GATHER_OF = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) => [g, p]));
-  function craftPools(ctx, items) {
-    const poolOf = { ...poolOfItems(ctx) }, inferred = /* @__PURE__ */ new Set(), ad = ctx && ctx.ad || {};
-    for (const skill of Object.keys(ad).sort()) {
-      const pool = PROCESS_PAIRS[skill] ? madePool : GATHER_OF[skill] ? rawPool : null;
-      if (!pool) continue;
-      for (const a of ad[skill].activities || []) {
-        if (!a || !items[a.id] || poolOf[a.id]) continue;
-        poolOf[a.id] = pool(skill, a.tier || 0);
-        inferred.add(a.id);
-      }
-    }
-    return { poolOf, inferred };
-  }
-
   // src/core/sim/craftLog.js
   var blueprintKey = (i) => "blueprints:whetstone_blueprint_" + i;
   var FINISH_XP_NOTE = "inferred: a finishing recipe's cookXP / bardXP / discoverXP is XP to Cook / Bard / Discover on each finish";
@@ -15398,11 +15551,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  function gearLoadouts(items, owned, STYLE_MAP2) {
+  function gearLoadouts(items, owned, STYLE_MAP2, ammoIds = null) {
     const famOf = (s) => STYLE_MAP2[s] ? FAMILY_OF_STR[STYLE_MAP2[s].strBonus] || null : null;
     const ids = Object.keys(owned).filter((id) => items[id] && items[id].slot).sort();
     const bySlot = {};
     for (const id of ids) (bySlot[items[id].slot] = bySlot[items[id].slot] || []).push(id);
+    const fired = (ammoIds ? [...new Set(ammoIds)].filter((a) => items[a] && items[a].ammoType) : (bySlot.ammo || []).filter((a) => items[a].ammoType)).sort();
     const fxKeys = FX_PARAMS.filter(([e]) => ids.some((id) => fxOf(items[id], e, null, null) !== null));
     const groups = /* @__PURE__ */ new Map();
     for (const w of bySlot.mainhand || []) {
@@ -15415,15 +15569,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const loadouts = {}, perFamily = {}, seen = /* @__PURE__ */ new Set();
     for (const [, weapons] of [...groups].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
       const wi = items[weapons[0]], fam = famOf(wi.attackStyle), sm = STYLE_MAP2[wi.attackStyle];
-      const modes = sm.ammo ? ["ammo", "none"] : ["melee"];
-      for (const mode of modes) {
-        const ammoIds = mode === "ammo" ? (bySlot.ammo || []).filter((a) => items[a].ammoType === sm.ammo) : mode === "melee" ? (bySlot.ammo || []).filter((a) => items[a].meleeOnly) : [];
-        if (mode === "ammo" && !ammoIds.length) continue;
+      const kinds = sm.ammo ? fired.filter((a) => items[a].ammoType === sm.ammo) : [];
+      const modes = sm.ammo ? kinds.length ? kinds.map((a) => [a]) : [[null]] : [[null, ...(bySlot.ammo || []).filter((a) => items[a].meleeOnly)]];
+      for (const ammoCands of modes) {
         const slots = ["mainhand", "ammo", ...SLOTS3.filter((s) => s !== "mainhand" && s !== "ammo" && !(s === "offhand" && wi.twoHanded))];
         for (const dk of DEF_KEYS) {
-          if (mode === "none" && (bySlot.ammo || []).some((a) => items[a].ammoType === sm.ammo && (items[a][sm.accBonus] || 0) >= 0 && (items[a][sm.strBonus] || 0) >= 0 && (items[a][dk] || 0) >= 0)) continue;
-          const nFx = fxKeys.length, qi = 3 + nFx;
-          const vec = (id, s) => {
+          const vec = (id) => {
             const v = [0, 0, 0];
             const it = id && items[id];
             if (it) {
@@ -15432,22 +15583,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
               v[2] = it[dk] || 0;
             }
             for (const [e, k, base] of fxKeys) v.push(it ? fxOf(it, e, k, base) : base);
-            if (mode === "ammo") v.push(s === "ammo" ? id ? owned[id] : 0 : Infinity);
             return v;
           };
-          const add = (a, b) => a.map((x, i) => i < 3 ? x + b[i] : i < qi ? Math.max(x, b[i]) : Math.min(x, b[i]));
-          let pts = [{ v: vec(null, ""), set: {} }];
-          if (mode === "ammo") pts[0].v[qi] = Infinity;
+          const add = (a, b) => a.map((x, i) => i < 3 ? x + b[i] : Math.max(x, b[i]));
+          let pts = [{ v: vec(null), set: {} }];
           for (const s of slots) {
-            const pool = s === "mainhand" ? weapons : s === "ammo" ? ammoIds : bySlot[s] || [];
-            const cands = front(pool.map((id) => ({ v: vec(id, s), set: id }))).map((x) => x.set);
-            if (!(s === "mainhand" || s === "ammo" && mode === "ammo")) cands.unshift(null);
+            let cands;
+            if (s === "ammo") cands = ammoCands.length > 1 ? [null, ...front(ammoCands.filter(Boolean).map((id) => ({ v: vec(id), set: id }))).map((x) => x.set)] : ammoCands;
+            else {
+              cands = front((s === "mainhand" ? weapons : bySlot[s] || []).map((id) => ({ v: vec(id), set: id }))).map((x) => x.set);
+              if (s !== "mainhand") cands.unshift(null);
+            }
             if (!cands.length) {
               pts = [];
               break;
             }
             const next = [];
-            for (const pt of pts) for (const id of cands) next.push({ v: add(pt.v, vec(id, s)), set: { ...pt.set, [s]: id } });
+            for (const pt of pts) for (const id of cands) next.push({ v: add(pt.v, vec(id)), set: { ...pt.set, [s]: id } });
             pts = front(next);
           }
           for (const pt of pts) {
@@ -15463,9 +15615,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { loadouts, perFamily };
   }
-  function gearPlayer(p, items, STYLE_MAP2, extra) {
+  function gearPlayer(p, items, STYLE_MAP2, extra, ammoIds = null) {
     const owned = ownedEquipment(p, items, extra);
-    const { loadouts, perFamily } = gearLoadouts(items, owned, STYLE_MAP2);
+    const { loadouts, perFamily } = gearLoadouts(items, owned, STYLE_MAP2, ammoIds);
     const keep = Object.fromEntries(Object.entries(p.equipmentLoadouts || {}).filter(([id]) => !/^(melee|range|magic)_/.test(id)));
     const bank = (p.bank || []).map((b) => b ? { ...b } : b);
     for (const [id, q] of Object.entries(extra || {})) {
@@ -15537,7 +15689,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     st.chestBonus = chestBonus();
     const p0 = p, gearOn = !opts.noGear, gearGot = {};
     let gearNew = [];
-    if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
+    const ammoHeld = Object.keys(m.items).filter((id) => isAmmo(m.items, id) && st.stock[itemPool(id)] > 0);
+    let ammoIds = planAmmoIds(st, ctx, m.items, ammoHeld), ammoKey = ammoIds.join(",");
+    if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
     const gearKey = (key) => {
       if (!gearOn || !key.startsWith("log:")) return;
       const id = key.slice(key.lastIndexOf(":") + 1), it = m.items[id];
@@ -15719,7 +15873,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const almsClaimed = new Set(Object.keys(p.collections && p.collections.alms_rewards || {}).filter((k) => p.collections.alms_rewards[k]));
     const goalDone = /* @__PURE__ */ new Set();
     const baseLevers = ctx.levers || {};
-    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {} });
+    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, recipeBook: ctx.recipeBook, ...QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {} });
     const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map((ph) => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
     let rctx = mkCtx({ ...baseLevers });
     let phaseIdx = 0;
@@ -16014,9 +16168,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           again = true;
         }
       }
-      if (gearNew.length) {
-        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
-        push("gear", { items: gearNew });
+      const ammoNow = gearOn ? planAmmoIds(st, ctx, m.items, ammoHeld) : ammoIds;
+      if (gearNew.length || ammoNow.join(",") !== ammoKey) {
+        const newAmmo = ammoNow.filter((a) => !ammoIds.includes(a));
+        ammoIds = ammoNow;
+        ammoKey = ammoNow.join(",");
+        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
+        push("gear", { items: gearNew, ...newAmmo.length ? { ammo: newAmmo } : {} });
         gearNew = [];
         dirty = hard = true;
       }
@@ -16063,13 +16221,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let lastLp = null, gearWant = null, gearWantKey = null;
     const gearHaz = {};
     function wearable(offers) {
-      const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(",") + "|" + offers.map((e) => e.id).join(",");
+      const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(",") + "|" + ammoKey + "|" + offers.map((e) => e.id).join(",");
       if (key === gearWantKey) return gearWant;
       gearWantKey = key;
       gearWant = /* @__PURE__ */ new Set();
       for (const e of offers) {
         if (own[e.id] > 0) continue;
-        const { loadouts } = gearLoadouts(m.items, { ...own, [e.id]: 1 }, STYLE_MAP);
+        const { loadouts } = gearLoadouts(m.items, { ...own, [e.id]: 1 }, STYLE_MAP, ammoIds);
         if (Object.values(loadouts).some((lo) => Object.values(lo).includes(e.id))) gearWant.add(e.id);
       }
       return gearWant;
@@ -16092,15 +16250,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (base == null) return gearWorthVal;
       const sameRepl = /* @__PURE__ */ new Map();
       for (const g of want) {
-        const gk = JSON.stringify(gearGot);
+        const gk = JSON.stringify(gearGot) + "|" + ammoKey;
         let e = gearBase.get(g);
-        if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player });
+        if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }, ammoIds).player });
         const pG = e.pG;
         const pp = pG, tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx, { noDelve: true }) : {};
-        const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId)) : {};
+        const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId), { ammo: mon.some((id) => id.includes(":ammo:")) }) : {};
         const repl = {};
         for (const id of fights) {
-          const t = id.startsWith("fight:") ? ft[active[id].src.taskId] : tr[id];
+          const t = id.startsWith("fight:") ? ft[id.slice(6)] : tr[id];
           if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
         }
         const rk = JSON.stringify(Object.keys(repl).sort().map((id) => [id, repl[id]]));
@@ -16476,9 +16634,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (tr["fight:" + id]) continue;
         if (!out) {
           out = { ...tr };
-          ft = fightTracks(st, p, m, rctx, ids);
+          ft = fightTracks(st, p, m, rctx, ids, { ammo: true });
         }
         out["fight:" + id] = capped.size ? applyCaps({ t: ft[id] }).t : ft[id];
+      }
+      if (ft) {
+        for (const k in ft) if (k.includes(":ammo:") && !out["fight:" + k]) out["fight:" + k] = capped.size ? applyCaps({ t: ft[k] }).t : ft[k];
       }
       return out || tr;
     }
@@ -18348,7 +18509,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) {
         gearGot[hit.gearBuy] = 1;
-        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
+        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
         push("gear", { items: [hit.gearBuy], barter: true });
         dirty = hard = true;
       }
@@ -18945,8 +19106,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const f = { hoursPerUnit, hour, task, uses, pools };
       const L = pr.lucky ? "l" : "n";
-      if (src.kind === "fight") (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1 }))[L] = f;
-      else {
+      if (src.kind === "fight") {
+        const e = mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1, net: {} });
+        let sum = 0;
+        for (const k in a.col.terms) sum += a.col.terms[k];
+        const net = (sum - 1) / rho;
+        if (!(L in e.net) || net > e.net[L]) {
+          e.net[L] = net;
+          e[L] = src.ammo ? { ...f, ammo: { id: src.ammo.id, made: src.ammo.made } } : f;
+        }
+      } else {
         const key = src.skill + ":" + src.activityId;
         const e = acts[key] || (acts[key] = { skill: src.skill, activityId: src.activityId, tier: src.tier, range: pr.range, chance: pr.chance, succ: pr.succ });
         const v = src.scrap ? "scrap" : "real";
@@ -20631,7 +20800,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.26" : "dev";
+  var VERSION = true ? "0.51.27" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -21992,7 +22161,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
     }
     function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
-      const ls = loadoutStats(p, loadoutId);
+      let ls = loadoutStats(p, loadoutId);
       const style = resolveStyle(ls.attackStyle, loadoutId);
       const sm = STYLE_MAP[style];
       const inEffect = potionsInEffect(p, usePotions, potions);
@@ -22003,7 +22172,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const crit = critSources(p);
       const sh = shardEffects(p), gl = globeBonuses(p);
       const ammoQty = bankQty(p, ls.ammo);
-      const hasAmmo = !sm.ammo || !noAmmo && !!(ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
+      const worn = !!(sm.ammo && ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo);
+      const hasAmmo = !sm.ammo || (noAmmo === "plan" ? worn : !noAmmo && worn && ammoQty > 0);
+      const ammoId = sm.ammo && hasAmmo ? ls.ammo : null;
+      if (worn && !hasAmmo) {
+        const it = itemsById[ls.ammo];
+        ls = { ...ls, ammo: null };
+        for (const k of STAT_KEYS) if (it[k]) ls[k] -= it[k];
+      }
       const sp = p.pets && p.pets.spirit || {}, sc = p.capes && p.capes.spirit || {}, ap = p.pets && p.pets.allSkills || {};
       const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
       const spiritOn = 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources);
@@ -22038,6 +22214,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         style,
         sm,
         hasAmmo,
+        ammoId,
         ammoQty,
         spiritMod,
         spiritOn,
@@ -22168,6 +22345,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         fed: core.fed,
         risk: core.risk,
         hasAmmo: pc.hasAmmo,
+        ammoId: pc.ammoId,
         corrupt: pc.corrupt,
         attacksPerKill: core.attacksPerKill,
         mobAttacksPerKill: core.mobAttacksPerKill,
@@ -22192,7 +22370,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!mc) return null;
       if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
       const loadoutId = opts.loadoutId || p.equippedLoadout || "melee_1";
-      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, false, opts.potions || null, null);
+      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), opts.planAmmo ? "plan" : !!opts.noAmmo, false, opts.potions || null, null);
       const pre = fightPre(pc, mc), share = shareOf(p);
       const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
       const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
@@ -22223,7 +22401,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
     }
     const fightCache = /* @__PURE__ */ new Map();
-    const fightKey = (p) => JSON.stringify([
+    const fightKey2 = (p) => JSON.stringify([
       Object.entries(p.skills || {}).map(([k, v]) => v.level),
       p.equipmentLoadouts,
       p.activePotions && Object.keys(p.activePotions).map((k) => (p.activePotions[k] || []).map((x) => x && x.potionId)),
@@ -22249,7 +22427,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const now2 = Date.now();
       if (!weightOf) {
         if (now2 - cacheAt > 5e3) {
-          const k = fightKey(p);
+          const k = fightKey2(p);
           if (k !== cacheKey) {
             fightCache.clear();
             cacheKey = k;
@@ -22268,26 +22446,32 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return ids.length ? ids : [p.equippedLoadout || "melee_1"];
     }
     const XP_TOGGLES = ["strength", "accuracy"];
-    function fightSetup(p, loadoutId, potions) {
-      const pc = playerCtx(p, loadoutId, usesPotions(p), false, true, potions || null);
+    function fightSetup(p, loadoutId, potions, planAmmo) {
+      const pc = playerCtx(p, loadoutId, usesPotions(p), planAmmo ? "plan" : false, true, potions || null);
       let pcNoAmmo = null;
       const byMob = /* @__PURE__ */ new Map(), NONE = [];
       const ammoStyle = !!(STYLE_MAP[pc.style] && STYLE_MAP[pc.style].ammo);
       function make(mc, e, share, xpShare, weightOf) {
-        let use = pc, core = fightCore(pc, mc, e.pre || (e.pre = fightPre(pc, mc)), share);
-        if (!core.safe || !isFinite(core.ttk)) return NONE;
-        if (ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) {
-          use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true, potions || null));
-          core = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
-          if (!core.safe || !isFinite(core.ttk)) return NONE;
-        }
         const out = [];
-        for (const xpToggle of XP_TOGGLES) {
-          const f = fightOut(use, mc, core, xpToggle, xpShare);
-          f.score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
-          out.push(f);
+        const put = (use, core2) => {
+          for (const xpToggle of XP_TOGGLES) {
+            const f = fightOut(use, mc, core2, xpToggle, xpShare);
+            f.score = Object.entries(f.xpPerKill).reduce((s, [sk, v]) => s + v * (weightOf ? weightOf(sk) : 1), 0) * f.killsPerHour;
+            out.push(f);
+          }
+        };
+        const bare = () => {
+          const use = pcNoAmmo || (pcNoAmmo = playerCtx(p, loadoutId, usesPotions(p), true, true, potions || null));
+          const core2 = fightCore(use, mc, e.preNoAmmo || (e.preNoAmmo = fightPre(use, mc)), share);
+          if (core2.safe && isFinite(core2.ttk)) put(use, core2);
+        };
+        const core = fightCore(pc, mc, e.pre || (e.pre = fightPre(pc, mc)), share);
+        if (core.safe && isFinite(core.ttk)) {
+          if (!planAmmo && ammoStyle && pc.hasAmmo && pc.ammoQty < core.ttk / Math.max(0.5, core.pSwing.interval) * 60) bare();
+          else put(pc, core);
         }
-        return out;
+        if (planAmmo === "both" && pc.ammoId) bare();
+        return out.length ? out : NONE;
       }
       function options(taskId, share, xpShare, weightOf) {
         const mc = mobCtx(taskId);
@@ -22319,9 +22503,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         fx: [fx.pen || 0, fx.ccd || 0, fx.critFloorPct || 0, fx.postReduction || 0, fx.reductionMult || 1, fx.critTaken || 0]
       };
     }
-    function fightOptions(p, taskId, weightOf, potions) {
+    function fightOptions(p, taskId, weightOf, potions, planAmmo) {
       const out = [], share = shareOf(p), xpShare = xpShareOf(p);
-      for (const id of loadoutIds(p)) for (const f of fightSetup(p, id, potions).options(taskId, share, xpShare, weightOf)) out.push(f);
+      for (const id of loadoutIds(p)) for (const f of fightSetup(p, id, potions, planAmmo ? "both" : false).options(taskId, share, xpShare, weightOf)) out.push(f);
       return out;
     }
     function bestFightRaw(p, taskId, weightOf) {
@@ -24036,7 +24220,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const { id, scale } of w) {
         if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
         const k = id + "|" + scale;
-        if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {} }));
+        if (!duels.has(k)) duels.set(k, combat.duel(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {}, ...opts.planAmmo ? { planAmmo: true } : {} }));
         const d = duels.get(k);
         if (!d) return null;
         if (!party) {
@@ -26809,6 +26993,78 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     startCredits: um4("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
   });
 
+  // src/core/sim/crafting.js
+  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; the base XP is counted, which a bonus could only add to)";
+  var GOD_TIER = 12;
+  function recipeMaterialsFor(r, s) {
+    if (!r) return [];
+    const a = (r.materials || []).slice(), n = r.materialsBySkill && r.materialsBySkill[s];
+    if (!n) return a;
+    const list = typeof n === "string" ? [{ itemId: n, qty: 1, at: "start" }] : Array.isArray(n) ? n : [n];
+    for (const x of list) {
+      const e = { itemId: x.itemId, qty: x.qty || 1 };
+      if (x.at === "start") {
+        a.unshift(e);
+        continue;
+      }
+      let o = -1;
+      if (x.after) {
+        for (let c = 0; c < a.length; c++) if (a[c].itemId === x.after) {
+          o = c;
+          break;
+        }
+      }
+      if (o >= 0) a.splice(o + 1, 0, e);
+      else a.push(e);
+    }
+    return a;
+  }
+  function craftWays(book, items, itemId) {
+    const out = [], it = items[itemId];
+    const r = book && book.equipment && book.equipment[itemId];
+    if (r && it && (it.type === "equipment" || it.type === "processed")) {
+      const tier = it.tier || 0, bp = book.whetstoneBp && book.whetstoneBp[itemId] || 0;
+      const almsReq = book.blueprintAlms || R.BLUEPRINT_ALMS_REQUIREMENTS;
+      for (const skill of r.skills || [r.skill]) {
+        const uses = recipeMaterialsFor(r, skill);
+        out.push({
+          kind: "equipment",
+          skill,
+          uses,
+          makes: it.batchSize || 1,
+          xp: r.xpPerCraft || 0,
+          level: R.TIER_LEVELS[tier] || 1,
+          trimmedCape: !!r.requiresTrimmedCape || tier >= GOD_TIER,
+          blueprints: bp,
+          alms: bp > 0 ? almsReq[bp - 1] : 0,
+          oneAtATime: uses.length > 1 || bp > 0
+        });
+      }
+    }
+    for (const f of book && book.finishing || []) {
+      if (f.resultId !== itemId) continue;
+      const uses = [{ itemId: f.unfPotionId, qty: 1 }, { itemId: f.rawId, qty: f.rawCount || 1 }];
+      if (f.procId) uses.push({ itemId: f.procId, qty: 1 });
+      out.push({ kind: "potion", skill: "brew", uses, makes: 1, xp: f.xp || 0, level: R.TIER_LEVELS[f.tier] || 1, trimmedCape: false, blueprints: 0, alms: 0, oneAtATime: false });
+    }
+    return out;
+  }
+  var GATHER_OF = null;
+  var gatherOf = () => GATHER_OF || (GATHER_OF = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) => [g, p])));
+  function craftPools(ctx, items) {
+    const poolOf = { ...poolOfItems(ctx) }, inferred = /* @__PURE__ */ new Set(), ad = ctx && ctx.ad || {};
+    for (const skill of Object.keys(ad).sort()) {
+      const pool = PROCESS_PAIRS[skill] ? madePool : gatherOf()[skill] ? rawPool : null;
+      if (!pool) continue;
+      for (const a of ad[skill].activities || []) {
+        if (!a || !items[a.id] || poolOf[a.id]) continue;
+        poolOf[a.id] = pool(skill, a.tier || 0);
+        inferred.add(a.id);
+      }
+    }
+    return { poolOf, inferred };
+  }
+
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
   var GOLD_SKILLS = /* @__PURE__ */ new Set(["plunder", "bard"]);
@@ -26885,7 +27141,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!p || !Array.isArray(p.bank)) return out;
     const poolOf = { ...movementPoolsOf(ctx), ...poolOfItems(ctx) };
     for (const b of p.bank) {
-      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
+      const pool = b && (poolOf[b.itemId] || (potionKind(b.itemId) ? potionPoolOf(b.itemId, ctx) : null) || (isFightMaterial(items, b.itemId) || DISCOVERY_INPUTS.has(b.itemId) || isAmmo(items, b.itemId) ? itemPool(b.itemId) : null) || foodPoolOf(items, ctx, poolOf, b.itemId)), q = b && (b.qty || b.count);
       if (pool && q > 0) out[pool] = (out[pool] || 0) + q;
     }
     for (const q of ["melee", "ranged", "magic", "defensive", "spirit", "discovery"]) {
@@ -27201,6 +27457,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const set = new Set(ids);
     return { key: master, ids, chaos: !!cfg.isChaos, has: (id) => set.has(id) };
   }
+  var fightKey = (fam, f) => fam + ":" + f.xpToggle + (f.ammoId ? ":ammo:" + f.ammoId : "");
   function combatFights(m, slay, optsOf, firstTied, pool = null) {
     const best = {}, bestId = {};
     for (const e of m.encounters || []) {
@@ -27209,7 +27466,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (!(f.killsPerHour > 0)) continue;
         const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
         if (!fam) continue;
-        const k = fam + ":" + f.xpToggle;
+        const k = fightKey(fam, f);
         if (!best[k] || f.score > best[k].score) {
           best[k] = f;
           bestId[k] = e.taskId;
@@ -27218,7 +27475,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     if (firstTied) for (const k in best) {
       const f = best[k];
-      best[k] = firstTied(bestId[k], f, (o) => o.killsPerHour > 0 && o.xpToggle === f.xpToggle && FAMILY[(STYLE_MAP[o.style] || {}).acc] + ":" + o.xpToggle === k && o.score === f.score);
+      best[k] = firstTied(bestId[k], f, (o) => o.killsPerHour > 0 && o.xpToggle === f.xpToggle && fightKey(FAMILY[(STYLE_MAP[o.style] || {}).acc], o) === k && o.score === f.score);
     }
     return { best, bestId };
   }
@@ -27377,17 +27634,26 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
     return { ...t, xp, src: { ...t.src, uses, potions } };
   }
-  function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
+  function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1, ammo = NO_AMMO) {
     const out = {};
+    const ammoIds = Object.keys(ammo).sort();
     for (const fam of FAMILIES) {
       for (const set of potionSets(fam, choices)) {
         const { best, bestId } = fightsWith(set, fam);
         for (const tg of COMBAT_TOGGLES) {
-          const k = fam + ":" + tg, f = best[k], base = plain["combat:" + k];
-          if (!f) continue;
-          if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) continue;
-          const t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
-          if (t) out["combat:" + k + ":pot:" + set.sig] = t;
+          const one = (k, baseId, a, o) => {
+            const f = best[k], base = plain[baseId];
+            if (!f) return;
+            if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) return;
+            let t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
+            if (t && o) t = ammoFightTrack(t, f, a, o);
+            if (t) out[baseId + ":pot:" + set.sig] = t;
+          };
+          one(fam + ":" + tg, "combat:" + fam + ":" + tg, null, null);
+          for (const a of ammoIds) {
+            const k = fam + ":" + tg + ":ammo:" + a;
+            for (const o of ammo[a]) one(k, ammoTrackId(k, o), a, o);
+          }
         }
       }
     }
@@ -27435,29 +27701,111 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  function combatTracks(c, { best, bestId }, m, purse = 1) {
+  var AMMO_USE_NOTE = "published: an attack uses one arrow or missile unless the Arrow or Missile Saver spares it (Alms Path: +5% at five Alms levels, +10% per Enchanted Feather or Shard, 75% at most); the plan counts the expected use per attack";
+  var AMMO_BATCH_NOTE = "ammunition made as it goes is counted by the piece (a craft makes a whole batch: at most one batch less one piece per kind is made beyond what the fights use)";
+  var AMMO_FARM_NOTE = "unmodelled: a farm detour on one monster (all the time on its fight) and a quest's kills fire no ammunition; the split's own monster fights can";
+  var AMMO_NOTES = [AMMO_USE_NOTE, AMMO_BATCH_NOTE, AMMO_FARM_NOTE, "unknown: whether XP bonuses apply to crafting XP (the base XP of the ammunition crafts is counted)"];
+  var AMMO_SAVER = Object.freeze({
+    arrow: Object.freeze({ levels: Object.freeze([5, 15, 40, 65, 80]), bucket: "feathers", perItem: R.FEATHER_SAVE }),
+    missile: Object.freeze({ levels: Object.freeze([10, 20, 45, 70, 85]), bucket: "shards", perItem: R.SHARD_SAVE }),
+    PER_LEVEL: 0.05,
+    MAX: 0.75
+  });
+  function ammoSaver(p, type) {
+    const k = AMMO_SAVER[type];
+    if (!k) return 0;
+    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
+    return Math.min(AMMO_SAVER.MAX, k.levels.filter((l) => alms >= l).length * AMMO_SAVER.PER_LEVEL + unlockCount(p || {}, k.bucket) * k.perItem);
+  }
+  var isAmmo = (items, id) => !!(items && items[id] && items[id].slot === "ammo" && items[id].ammoType);
+  var ammoWaysMemo = /* @__PURE__ */ new WeakMap();
+  function ammoWays(ctx, items) {
+    const book = ctx && ctx.recipeBook;
+    if (!book || !items) return NO_AMMO_WAYS;
+    let byItems = ammoWaysMemo.get(book);
+    if (!byItems) ammoWaysMemo.set(book, byItems = /* @__PURE__ */ new WeakMap());
+    let e = byItems.get(items);
+    const recipes = ctx.measured && ctx.measured.recipes, ad = ctx.ad;
+    if (e && e.recipes === recipes && e.ad === ad) return e.ways;
+    const poolOf = craftPools(ctx, items).poolOf, ways = [];
+    for (const id of Object.keys(items).sort()) {
+      if (!isAmmo(items, id)) continue;
+      for (const w of craftWays(book, items, id)) {
+        if (w.kind !== "equipment" || w.uses.length !== 1 || w.trimmedCape || w.blueprints || w.alms || !(w.makes > 0)) continue;
+        const pool = poolOf[w.uses[0].itemId];
+        if (pool) ways.push({ id, skill: w.skill, level: w.level, pool, qty: w.uses[0].qty || 1, batch: w.makes, xp: w.xp || 0 });
+      }
+    }
+    byItems.set(items, e = { recipes, ad, ways });
+    return ways;
+  }
+  var NO_AMMO_WAYS = [];
+  function fightAmmoChoices(st, ctx, items, levelOf2, makers, playerOf) {
+    const stock = st.stock || {}, out = {};
+    const has2 = (pl2) => stock[pl2] > 0 || makers.has(pl2);
+    let pl = null;
+    const use = (id) => 1 - ammoSaver(pl || (pl = playerOf()), items[id].ammoType);
+    for (const id in items) if (isAmmo(items, id) && stock[itemPool(id)] > 0) out[id] = [{ made: false, per: { [itemPool(id)]: use(id) }, xp: {} }];
+    for (const w of ammoWays(ctx, items)) {
+      if (levelOf2(w.skill) < w.level || !has2(w.pool) || out[w.id] && out[w.id].some((o) => o.made)) continue;
+      const u = use(w.id);
+      (out[w.id] || (out[w.id] = [])).push({ made: true, per: { [w.pool]: u * w.qty / w.batch }, xp: w.xp > 0 ? { [w.skill]: u * w.xp / w.batch } : {} });
+    }
+    return out;
+  }
+  function planAmmoIds(st, ctx, items, held = []) {
+    const out = new Set(held);
+    for (const w of ammoWays(ctx, items)) if ((st.skills[w.skill] && st.skills[w.skill].level || 1) >= w.level) out.add(w.id);
+    return [...out].sort();
+  }
+  function ammoFightTrack(t, f, id, o) {
+    const n = f.attacksPerKill > 0 && isFinite(f.attacksPerKill) ? f.attacksPerKill * f.killsPerHour : 0;
+    if (!(n > 0)) return null;
+    const add = (x) => {
+      const uses = { ...x.src.uses || {} }, xp = { ...x.xp };
+      for (const pl in o.per) uses[pl] = (uses[pl] || 0) + o.per[pl] * n;
+      for (const s in o.xp) xp[s] = (xp[s] || 0) + o.xp[s] * n;
+      return { ...x, xp, src: { ...x.src, uses, ammo: { id, made: o.made, perHour: n } } };
+    };
+    const out = add(t);
+    if (out.src.stamp && out.src.stamp.known && out.src.stamp.src) out.src.stamp = add(out.src.stamp);
+    return out;
+  }
+  var ammoTrackId = (key, o) => "combat:" + key + (o.made ? ":make" : "");
+  function combatTracks(c, { best, bestId }, m, purse = 1, ammo = NO_AMMO) {
     const out = {};
     for (const fam of FAMILIES) {
       for (const tg of COMBAT_TOGGLES) {
         const id = "combat:" + fam + ":" + tg, f = best[fam + ":" + tg];
         out[id] = f ? fightTrackOf(f, bestId[fam + ":" + tg], c, m, true, purse) : unknown(id + ": no safe fight at your Slay level and gear");
+        for (const a of Object.keys(ammo).sort()) {
+          const k = fam + ":" + tg + ":ammo:" + a, fa = best[k];
+          if (!fa) continue;
+          for (const o of ammo[a]) {
+            const t = ammoFightTrack(fightTrackOf(fa, bestId[k], c, m, true, purse), fa, a, o);
+            if (t) out[ammoTrackId(k, o)] = t;
+          }
+        }
       }
     }
     return out;
   }
-  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1) {
+  var NO_AMMO = Object.freeze({});
+  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1, ammoId = null, ammoOpt = null) {
     const id = "fight:" + taskId, e = encounterOf(m, taskId);
     if (!e) return unknown(id + ": no such monster");
     if (e.isSlay === false) return unknown(id + ": not a slay task");
     if (!slayOk(e, slay)) return unknown(id + ": needs Slay " + (e.slayRequired || 1));
     let f = null;
-    for (const o of optsOf(taskId)) if (o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || o.killsPerHour === f.killsPerHour && o.score > f.score)) f = o;
+    const fires = (o) => (o.ammoId || null) === ammoId;
+    for (const o of optsOf(taskId)) if (fires(o) && o.killsPerHour > 0 && (!f || o.killsPerHour > f.killsPerHour || o.killsPerHour === f.killsPerHour && o.score > f.score)) f = o;
     if (!f) return unknown(id + ": no safe fight with your gear");
     if (firstTied) {
       const g = f;
-      f = firstTied(taskId, g, (o) => o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score);
+      f = firstTied(taskId, g, (o) => fires(o) && o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score);
     }
-    return fightTrackOf(f, taskId, luckOf(), m, true, purse);
+    const t = fightTrackOf(f, taskId, luckOf(), m, true, purse);
+    return ammoId ? ammoFightTrack(t, f, ammoId, ammoOpt) || unknown(id + ": no attacks") : t;
   }
   var encIndex = /* @__PURE__ */ new WeakMap();
   function encounterOf(m, taskId) {
@@ -27479,7 +27827,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return r;
   }
   var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
-  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (the plan does not count ammunition yet, and in a dungeon every swing of the five uses one of yours: a ranged or magic set is planned at the game's halved accuracy and max hit without it)";
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (dungeon runs that fire the plan's ammunition are not offered yet; seen once: every swing of the five uses one of yours, less the saver; a ranged or magic set is planned at the game's halved scores without it)";
   var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
   function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     const out = {};
@@ -27496,7 +27844,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         v.xp = s.xpPerHour + done * s.clearChance * v.per;
         v.clears = s.clearChance * v.per;
       };
+      const bare = /* @__PURE__ */ new Set();
       for (const lo of loadoutIds) {
+        const set = (pl.equipmentLoadouts || {})[lo];
+        if (set) {
+          const sig = Object.keys(set).filter((k) => k !== "ammo" && set[k]).sort().map((k) => k + "=" + set[k]).join("|");
+          if (bare.has(sig)) continue;
+          bare.add(sig);
+        }
         const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
         if (!setup) continue;
         const v = { lo, setup };
@@ -27537,7 +27892,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function freshOptions(m, p, potions = NO_POTIONS) {
     const memo4 = /* @__PURE__ */ new Map();
     return (id) => {
-      if (!memo4.has(id)) memo4.set(id, m.combat.fightOptions(p, id, () => 1, potions));
+      if (!memo4.has(id)) memo4.set(id, m.combat.fightOptions(p, id, () => 1, potions, true));
       return memo4.get(id);
     };
   }
@@ -27795,7 +28150,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         anyTies = true;
       }
     }
-    byP.set(p, plan = { ids, keep, ties, anyTies, index });
+    const both = ids.map(() => false), bareSig = (i) => {
+      const set = (p.equipmentLoadouts || {})[ids[i]] || {};
+      return Object.keys(set).filter((k) => k !== "ammo" && set[k]).sort().map((k) => k + "=" + set[k]).join("|");
+    };
+    const seenBare = /* @__PURE__ */ new Set();
+    for (const i of keep) if (!prof[i].ammo) seenBare.add(bareSig(i));
+    for (const i of keep) if (prof[i].ammo) {
+      const sg = bareSig(i);
+      if (!seenBare.has(sg)) {
+        seenBare.add(sg);
+        both[i] = true;
+      }
+    }
+    byP.set(p, plan = { ids, keep, ties, anyTies, index, both });
     return plan;
   }
   function fightBoard(m, p, st, get, parts, player, pot = null) {
@@ -27805,7 +28173,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const share = total > 0 ? count2 / total : 0, xpShare = total > 0 ? Math.max(0, Math.min(1, count2 / total)) : 0;
     const kf = C2.getKillFactor ? C2.getKillFactor() : 1;
     const famOf = /* @__PURE__ */ new Map();
-    const setup = (i) => get("fset|" + i + "|" + (famOf.get(i) || famKeyOf(i)) + psig, () => C2.fightSetup(player(), plan.ids[i], potions));
+    const setup = (i) => get("fset|" + i + "|" + (famOf.get(i) || famKeyOf(i)) + psig, () => C2.fightSetup(player(), plan.ids[i], potions, plan.both[i] ? "both" : true));
     const famKeyOf = (i) => {
       const st0 = get("fstyle|" + i, () => C2.loadoutProfile(p, plan.ids[i]).style);
       const k = parts.fam[FAMILY[(STYLE_MAP[st0] || {}).acc]] || parts.fam.melee + "/" + parts.fam.range + "/" + parts.fam.magic;
@@ -27872,11 +28240,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function fightTrack(st, p, m, ctx, taskId, opts) {
     return fightTracks(st, p, m, ctx, [taskId], opts)[taskId];
   }
+  function ammoWaysAt(st, ctx, items, levelOf2, tracks, playerOf) {
+    const ammo = fightAmmoChoices(st, ctx, items, levelOf2, makersOf(tracks), playerOf), out = [];
+    for (const a of Object.keys(ammo).sort()) for (const o of ammo[a]) out.push([a, o, ":ammo:" + a + (o.made ? ":make" : "")]);
+    return out;
+  }
   function fightTracks(st, p, m, ctx, taskIds, opts) {
     const out = {};
     if (opts && opts.nocache) {
       const pp2 = toPlayer(st, p), optsOf = freshOptions(m, pp2), slay2 = pp2.skills.slay && pp2.skills.slay.level || 1;
-      for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, () => luckChanceFor(pp2, 0, true, "slay", m.items), purseOf(pp2));
+      const luck = () => luckChanceFor(pp2, 0, true, "slay", m.items);
+      const ways2 = opts.ammo ? ammoWaysAt(st, ctx, m.items, (s) => pp2.skills[s] && pp2.skills[s].level || 1, trackRates(st, p, m, ctx, { nocache: true }), () => pp2) : [];
+      for (const taskId of taskIds) {
+        out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, luck, purseOf(pp2));
+        for (const [a, o, tag] of ways2) {
+          const t = monsterTrack(m, slay2, taskId, optsOf, null, luck, purseOf(pp2), a, o);
+          if (t.known) out[taskId + tag] = t;
+        }
+      }
       return sizedTracks(out, st, p, ctx);
     }
     const cache = cacheFor(m, p, ctx.ad);
@@ -27892,10 +28273,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const parts = stateParts(st, p, m, idsOf(cache));
     const board = fightBoard(m, p, st, get, parts, player), luckOf = slayLuck(m, get, parts, player);
     const slay = parts.lv.slay || 1;
+    const ways = opts && opts.ammo ? ammoWaysAt(st, ctx, m.items, (s) => parts.lv[s] || 1, trackRates(st, p, m, ctx), player) : [];
     for (const taskId of taskIds) {
       const e = encounterOf(m, taskId);
       const ok = e ? slayOk(e, slay) ? 1 : 0 : -1;
       out[taskId] = slot("ft|" + taskId, ok + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse));
+      for (const [a, o, tag] of ways) {
+        const t = slot("ft|" + taskId + tag, ok + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + JSON.stringify(o), () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse, a, o));
+        if (t.known) out[taskId + tag] = t;
+      }
     }
     return sizedTracks(out, st, p, ctx);
   }
@@ -27907,7 +28293,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
       const pool = queuePool(ctx.taskQueue);
-      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
+      const ammo = fightAmmoChoices(st, ctx, m.items, (s) => player().skills[s] && player().skills[s].level || 1, makersOf(tracks), player);
+      if (Object.keys(ammo).length) notes.push(...AMMO_NOTES);
+      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()), ammo);
       Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
       if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
@@ -27915,7 +28303,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const o = freshOptions(m, player(), set.potions);
         return (id) => o(id).filter((f) => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam);
       };
-      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()));
+      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()), ammo);
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), "fortify")) : fortifyTrack(m, null, ctx, 0);
@@ -27958,14 +28346,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let gate = 0;
       for (const e of m.encounters || []) if (slayOk(e, slay) && (!pool || pool.has(e.taskId))) gate++;
       if (pool) gate += "@" + pool.key;
-      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse));
+      const ammo = fightAmmoChoices(st, ctx, m.items, (s) => lv[s] || 1, makersOf(tracks), player), asig = JSON.stringify(ammo);
+      if (asig.length > 2) notes.push(...AMMO_NOTES);
+      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + asig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse, ammo));
       Object.assign(tracks, plain);
       const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
       const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
-      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
+      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff + "|" + asig, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
         const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
         return combatFights(m, slay, b.optsOf, b.firstTied, pool);
-      }, parts.purse));
+      }, parts.purse, ammo));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
@@ -28037,16 +28427,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const parts = stateParts(st, p, m, idsOf(cache));
     const board = fightBoard(m, p, st, get, parts, player), chance = slayLuck(m, get, parts, player)();
     const slay = parts.lv.slay || 1;
+    const ammo = fightAmmoChoices(st, ctx, m.items, (s) => parts.lv[s] || 1, makersOf(trackRates(st, p, m, ctx)), player);
+    const ways = [[null, null, ""]];
+    for (const a of Object.keys(ammo).sort()) for (const o of ammo[a]) ways.push([a, o, "~ammo:" + a + (o.made ? ":make" : "")]);
     for (const e of m.encounters || []) {
       if (!e.taskId || !slayOk(e, slay)) continue;
       const range = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
-      for (const lucky of [0, 1]) {
-        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
+      for (const [a, o, tag] of ways) for (const lucky of [0, 1]) {
+        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse, a, o);
         if (!t.known) continue;
         for (const mult of PROBE_MULTS) {
           const { stamp, ...src } = t.src;
           void stamp;
-          out[probeId("fight", "slay", e.taskId, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
+          out[probeId("fight", "slay", e.taskId + tag, lucky, mult, false)] = { ...t, src: { ...src, slayTasksPerHour: src.slayTasksPerHour / mult, taskLuckXp: src.taskLuckXp * mult, taskSize: TASK_QTY.slay * mult, probe: { lucky: !!lucky, mult, size: TASK_QTY.slay * mult, chance, range: range ? { min: range.min, max: range.max } : null } } };
         }
       }
     }
@@ -29199,77 +29592,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return h;
   }
 
-  // src/core/sim/crafting.js
-  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; the base XP is counted, which a bonus could only add to)";
-  var GOD_TIER = 12;
-  function recipeMaterialsFor(r, s) {
-    if (!r) return [];
-    const a = (r.materials || []).slice(), n = r.materialsBySkill && r.materialsBySkill[s];
-    if (!n) return a;
-    const list = typeof n === "string" ? [{ itemId: n, qty: 1, at: "start" }] : Array.isArray(n) ? n : [n];
-    for (const x of list) {
-      const e = { itemId: x.itemId, qty: x.qty || 1 };
-      if (x.at === "start") {
-        a.unshift(e);
-        continue;
-      }
-      let o = -1;
-      if (x.after) {
-        for (let c = 0; c < a.length; c++) if (a[c].itemId === x.after) {
-          o = c;
-          break;
-        }
-      }
-      if (o >= 0) a.splice(o + 1, 0, e);
-      else a.push(e);
-    }
-    return a;
-  }
-  function craftWays(book, items, itemId) {
-    const out = [], it = items[itemId];
-    const r = book && book.equipment && book.equipment[itemId];
-    if (r && it && (it.type === "equipment" || it.type === "processed")) {
-      const tier = it.tier || 0, bp = book.whetstoneBp && book.whetstoneBp[itemId] || 0;
-      const almsReq = book.blueprintAlms || R.BLUEPRINT_ALMS_REQUIREMENTS;
-      for (const skill of r.skills || [r.skill]) {
-        const uses = recipeMaterialsFor(r, skill);
-        out.push({
-          kind: "equipment",
-          skill,
-          uses,
-          makes: it.batchSize || 1,
-          xp: r.xpPerCraft || 0,
-          level: R.TIER_LEVELS[tier] || 1,
-          trimmedCape: !!r.requiresTrimmedCape || tier >= GOD_TIER,
-          blueprints: bp,
-          alms: bp > 0 ? almsReq[bp - 1] : 0,
-          oneAtATime: uses.length > 1 || bp > 0
-        });
-      }
-    }
-    for (const f of book && book.finishing || []) {
-      if (f.resultId !== itemId) continue;
-      const uses = [{ itemId: f.unfPotionId, qty: 1 }, { itemId: f.rawId, qty: f.rawCount || 1 }];
-      if (f.procId) uses.push({ itemId: f.procId, qty: 1 });
-      out.push({ kind: "potion", skill: "brew", uses, makes: 1, xp: f.xp || 0, level: R.TIER_LEVELS[f.tier] || 1, trimmedCape: false, blueprints: 0, alms: 0, oneAtATime: false });
-    }
-    return out;
-  }
-  var GATHER_OF = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) => [g, p]));
-  function craftPools(ctx, items) {
-    const poolOf = { ...poolOfItems(ctx) }, inferred = /* @__PURE__ */ new Set(), ad = ctx && ctx.ad || {};
-    for (const skill of Object.keys(ad).sort()) {
-      const pool = PROCESS_PAIRS[skill] ? madePool : GATHER_OF[skill] ? rawPool : null;
-      if (!pool) continue;
-      for (const a of ad[skill].activities || []) {
-        if (!a || !items[a.id] || poolOf[a.id]) continue;
-        poolOf[a.id] = pool(skill, a.tier || 0);
-        inferred.add(a.id);
-      }
-    }
-    return { poolOf, inferred };
-  }
-
   // src/core/sim/craftLog.js
   var blueprintKey = (i) => "blueprints:whetstone_blueprint_" + i;
   var FINISH_XP_NOTE = "inferred: a finishing recipe's cookXP / bardXP / discoverXP is XP to Cook / Bard / Discover on each finish";
@@ -29985,11 +30307,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  function gearLoadouts(items, owned, STYLE_MAP2) {
+  function gearLoadouts(items, owned, STYLE_MAP2, ammoIds = null) {
     const famOf = (s) => STYLE_MAP2[s] ? FAMILY_OF_STR[STYLE_MAP2[s].strBonus] || null : null;
     const ids = Object.keys(owned).filter((id) => items[id] && items[id].slot).sort();
     const bySlot = {};
     for (const id of ids) (bySlot[items[id].slot] = bySlot[items[id].slot] || []).push(id);
+    const fired = (ammoIds ? [...new Set(ammoIds)].filter((a) => items[a] && items[a].ammoType) : (bySlot.ammo || []).filter((a) => items[a].ammoType)).sort();
     const fxKeys = FX_PARAMS.filter(([e]) => ids.some((id) => fxOf(items[id], e, null, null) !== null));
     const groups = /* @__PURE__ */ new Map();
     for (const w of bySlot.mainhand || []) {
@@ -30002,15 +30325,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const loadouts = {}, perFamily = {}, seen = /* @__PURE__ */ new Set();
     for (const [, weapons] of [...groups].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
       const wi = items[weapons[0]], fam = famOf(wi.attackStyle), sm = STYLE_MAP2[wi.attackStyle];
-      const modes = sm.ammo ? ["ammo", "none"] : ["melee"];
-      for (const mode of modes) {
-        const ammoIds = mode === "ammo" ? (bySlot.ammo || []).filter((a) => items[a].ammoType === sm.ammo) : mode === "melee" ? (bySlot.ammo || []).filter((a) => items[a].meleeOnly) : [];
-        if (mode === "ammo" && !ammoIds.length) continue;
+      const kinds = sm.ammo ? fired.filter((a) => items[a].ammoType === sm.ammo) : [];
+      const modes = sm.ammo ? kinds.length ? kinds.map((a) => [a]) : [[null]] : [[null, ...(bySlot.ammo || []).filter((a) => items[a].meleeOnly)]];
+      for (const ammoCands of modes) {
         const slots = ["mainhand", "ammo", ...SLOTS2.filter((s) => s !== "mainhand" && s !== "ammo" && !(s === "offhand" && wi.twoHanded))];
         for (const dk of DEF_KEYS) {
-          if (mode === "none" && (bySlot.ammo || []).some((a) => items[a].ammoType === sm.ammo && (items[a][sm.accBonus] || 0) >= 0 && (items[a][sm.strBonus] || 0) >= 0 && (items[a][dk] || 0) >= 0)) continue;
-          const nFx = fxKeys.length, qi = 3 + nFx;
-          const vec = (id, s) => {
+          const vec = (id) => {
             const v = [0, 0, 0];
             const it = id && items[id];
             if (it) {
@@ -30019,22 +30339,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
               v[2] = it[dk] || 0;
             }
             for (const [e, k, base] of fxKeys) v.push(it ? fxOf(it, e, k, base) : base);
-            if (mode === "ammo") v.push(s === "ammo" ? id ? owned[id] : 0 : Infinity);
             return v;
           };
-          const add = (a, b) => a.map((x, i) => i < 3 ? x + b[i] : i < qi ? Math.max(x, b[i]) : Math.min(x, b[i]));
-          let pts = [{ v: vec(null, ""), set: {} }];
-          if (mode === "ammo") pts[0].v[qi] = Infinity;
+          const add = (a, b) => a.map((x, i) => i < 3 ? x + b[i] : Math.max(x, b[i]));
+          let pts = [{ v: vec(null), set: {} }];
           for (const s of slots) {
-            const pool = s === "mainhand" ? weapons : s === "ammo" ? ammoIds : bySlot[s] || [];
-            const cands = front(pool.map((id) => ({ v: vec(id, s), set: id }))).map((x) => x.set);
-            if (!(s === "mainhand" || s === "ammo" && mode === "ammo")) cands.unshift(null);
+            let cands;
+            if (s === "ammo") cands = ammoCands.length > 1 ? [null, ...front(ammoCands.filter(Boolean).map((id) => ({ v: vec(id), set: id }))).map((x) => x.set)] : ammoCands;
+            else {
+              cands = front((s === "mainhand" ? weapons : bySlot[s] || []).map((id) => ({ v: vec(id), set: id }))).map((x) => x.set);
+              if (s !== "mainhand") cands.unshift(null);
+            }
             if (!cands.length) {
               pts = [];
               break;
             }
             const next = [];
-            for (const pt of pts) for (const id of cands) next.push({ v: add(pt.v, vec(id, s)), set: { ...pt.set, [s]: id } });
+            for (const pt of pts) for (const id of cands) next.push({ v: add(pt.v, vec(id)), set: { ...pt.set, [s]: id } });
             pts = front(next);
           }
           for (const pt of pts) {
@@ -30050,9 +30371,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { loadouts, perFamily };
   }
-  function gearPlayer(p, items, STYLE_MAP2, extra) {
+  function gearPlayer(p, items, STYLE_MAP2, extra, ammoIds = null) {
     const owned = ownedEquipment(p, items, extra);
-    const { loadouts, perFamily } = gearLoadouts(items, owned, STYLE_MAP2);
+    const { loadouts, perFamily } = gearLoadouts(items, owned, STYLE_MAP2, ammoIds);
     const keep = Object.fromEntries(Object.entries(p.equipmentLoadouts || {}).filter(([id]) => !/^(melee|range|magic)_/.test(id)));
     const bank = (p.bank || []).map((b) => b ? { ...b } : b);
     for (const [id, q] of Object.entries(extra || {})) {
@@ -30124,7 +30445,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     st.chestBonus = chestBonus();
     const p0 = p, gearOn = !opts.noGear, gearGot = {};
     let gearNew = [];
-    if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
+    const ammoHeld = Object.keys(m.items).filter((id) => isAmmo(m.items, id) && st.stock[itemPool(id)] > 0);
+    let ammoIds = planAmmoIds(st, ctx, m.items, ammoHeld), ammoKey = ammoIds.join(",");
+    if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
     const gearKey = (key) => {
       if (!gearOn || !key.startsWith("log:")) return;
       const id = key.slice(key.lastIndexOf(":") + 1), it = m.items[id];
@@ -30306,7 +30629,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const almsClaimed = new Set(Object.keys(p.collections && p.collections.alms_rewards || {}).filter((k) => p.collections.alms_rewards[k]));
     const goalDone = /* @__PURE__ */ new Set();
     const baseLevers = ctx.levers || {};
-    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {} });
+    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, recipeBook: ctx.recipeBook, ...QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {} });
     const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map((ph) => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
     let rctx = mkCtx({ ...baseLevers });
     let phaseIdx = 0;
@@ -30601,9 +30924,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           again = true;
         }
       }
-      if (gearNew.length) {
-        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
-        push("gear", { items: gearNew });
+      const ammoNow = gearOn ? planAmmoIds(st, ctx, m.items, ammoHeld) : ammoIds;
+      if (gearNew.length || ammoNow.join(",") !== ammoKey) {
+        const newAmmo = ammoNow.filter((a) => !ammoIds.includes(a));
+        ammoIds = ammoNow;
+        ammoKey = ammoNow.join(",");
+        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
+        push("gear", { items: gearNew, ...newAmmo.length ? { ammo: newAmmo } : {} });
         gearNew = [];
         dirty = hard = true;
       }
@@ -30650,13 +30977,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let lastLp = null, gearWant = null, gearWantKey = null;
     const gearHaz = {};
     function wearable(offers) {
-      const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(",") + "|" + offers.map((e) => e.id).join(",");
+      const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(",") + "|" + ammoKey + "|" + offers.map((e) => e.id).join(",");
       if (key === gearWantKey) return gearWant;
       gearWantKey = key;
       gearWant = /* @__PURE__ */ new Set();
       for (const e of offers) {
         if (own[e.id] > 0) continue;
-        const { loadouts } = gearLoadouts(m.items, { ...own, [e.id]: 1 }, STYLE_MAP);
+        const { loadouts } = gearLoadouts(m.items, { ...own, [e.id]: 1 }, STYLE_MAP, ammoIds);
         if (Object.values(loadouts).some((lo) => Object.values(lo).includes(e.id))) gearWant.add(e.id);
       }
       return gearWant;
@@ -30679,15 +31006,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (base == null) return gearWorthVal;
       const sameRepl = /* @__PURE__ */ new Map();
       for (const g of want) {
-        const gk = JSON.stringify(gearGot);
+        const gk = JSON.stringify(gearGot) + "|" + ammoKey;
         let e = gearBase.get(g);
-        if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }).player });
+        if (!e || e.key !== gk) gearBase.set(g, e = { key: gk, pG: gearPlayer(p0, m.items, STYLE_MAP, { ...gearGot, [g]: 1 }, ammoIds).player });
         const pG = e.pG;
         const pp = pG, tr = fights.some((id) => !id.startsWith("fight:")) ? trackRates(st, pp, m, rctx, { noDelve: true }) : {};
-        const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId)) : {};
+        const mon = fights.filter((id) => id.startsWith("fight:")), ft = mon.length ? fightTracks(st, pp, m, rctx, mon.map((id) => active[id].src.taskId), { ammo: mon.some((id) => id.includes(":ammo:")) }) : {};
         const repl = {};
         for (const id of fights) {
-          const t = id.startsWith("fight:") ? ft[active[id].src.taskId] : tr[id];
+          const t = id.startsWith("fight:") ? ft[id.slice(6)] : tr[id];
           if (t && t.known) repl[id] = capped.size ? applyCaps({ t }).t : t;
         }
         const rk = JSON.stringify(Object.keys(repl).sort().map((id) => [id, repl[id]]));
@@ -31063,9 +31390,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (tr["fight:" + id]) continue;
         if (!out) {
           out = { ...tr };
-          ft = fightTracks(st, p, m, rctx, ids);
+          ft = fightTracks(st, p, m, rctx, ids, { ammo: true });
         }
         out["fight:" + id] = capped.size ? applyCaps({ t: ft[id] }).t : ft[id];
+      }
+      if (ft) {
+        for (const k in ft) if (k.includes(":ammo:") && !out["fight:" + k]) out["fight:" + k] = capped.size ? applyCaps({ t: ft[k] }).t : ft[k];
       }
       return out || tr;
     }
@@ -32935,7 +33265,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) {
         gearGot[hit.gearBuy] = 1;
-        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
+        p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player;
         push("gear", { items: [hit.gearBuy], barter: true });
         dirty = hard = true;
       }
@@ -33520,8 +33850,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const f = { hoursPerUnit, hour, task, uses, pools };
       const L = pr.lucky ? "l" : "n";
-      if (src.kind === "fight") (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1 }))[L] = f;
-      else {
+      if (src.kind === "fight") {
+        const e = mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1, net: {} });
+        let sum = 0;
+        for (const k in a.col.terms) sum += a.col.terms[k];
+        const net = (sum - 1) / rho;
+        if (!(L in e.net) || net > e.net[L]) {
+          e.net[L] = net;
+          e[L] = src.ammo ? { ...f, ammo: { id: src.ammo.id, made: src.ammo.made } } : f;
+        }
+      } else {
         const key = src.skill + ":" + src.activityId;
         const e = acts[key] || (acts[key] = { skill: src.skill, activityId: src.activityId, tier: src.tier, range: pr.range, chance: pr.chance, succ: pr.succ });
         const v = src.scrap ? "scrap" : "real";

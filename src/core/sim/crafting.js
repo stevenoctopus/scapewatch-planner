@@ -116,7 +116,9 @@ export function craftOnce(book, items, p, itemId, poolOf) {
 }
 
 export const POOL_BY_ID_NOTE = 'inferred: an activity of a paired skill with no recorded recipe is taken to make the item named by its activity id (every recorded recipe of the paired skills does)';
-const GATHER_OF = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) => [g, p]));
+// (worked out when first asked for: rates.js imports this module too, and may still be loading when this one runs)
+let GATHER_OF = null;
+const gatherOf = () => GATHER_OF || (GATHER_OF = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) => [g, p])));
 /**
  * { poolOf: { itemId: pool }, inferred: Set of itemIds } for crafting materials: the recorded recipes
  * (rates.poolOfItems), and for an activity of a paired skill with no recorded recipe, the item its activity id names
@@ -126,7 +128,7 @@ const GATHER_OF = Object.fromEntries(Object.entries(PROCESS_PAIRS).map(([p, g]) 
 export function craftPools(ctx, items) {
   const poolOf = { ...poolOfItems(ctx) }, inferred = new Set(), ad = (ctx && ctx.ad) || {};
   for (const skill of Object.keys(ad).sort()) {
-    const pool = PROCESS_PAIRS[skill] ? madePool : GATHER_OF[skill] ? rawPool : null;
+    const pool = PROCESS_PAIRS[skill] ? madePool : gatherOf()[skill] ? rawPool : null;
     if (!pool) continue;
     for (const a of ad[skill].activities || []) {
       if (!a || !items[a.id] || poolOf[a.id]) continue;
