@@ -4,7 +4,8 @@
 import { loadModel } from '../core/model.js';
 import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
-import { nowPrices } from '../core/sim/optionValue.js';
+import { nowPrices, nowFinish } from '../core/sim/optionValue.js';
+import { boostWorths } from '../core/sim/boosts.js';
 
 let origin = null, modelP = null, gen = 0, run = null;
 const post = x => self.postMessage(x);
@@ -66,10 +67,27 @@ async function now(d) {
   } catch (e) { post({ t: 'now', nid: d.nid, error: msgOf(e) }); }
 }
 
+// The boosts' worth at the account's state (sim/boosts.js): one more solve per unlock drop still missing, a second
+// or so each. It gives the thread back between two solves, so a 'now' request is answered in between; a newer
+// 'boosts' request ends this one. The model is synced again before every solve (a 'now' in between may have synced
+// it to a newer state).
+let boostGen = 0;
+async function boosts(d) {
+  const my = ++boostGen;
+  try {
+    const m = await getModel();
+    const pause = () => new Promise((res, rej) => setTimeout(() => (my === boostGen ? res() : rej(new Error('superseded'))), 0));
+    const finish = q => { syncModel(m, d.ctx, d.modelState); return nowFinish(m, q, d.ctx); };
+    const val = await boostWorths(m, d.p, d.snap, finish, { pause });
+    if (my === boostGen) post({ t: 'boosts', bid: d.bid, val });
+  } catch (e) { post({ t: 'boosts', bid: d.bid, error: msgOf(e) }); }
+}
+
 self.onmessage = e => {
   const d = e.data || {};
   if (d.t === 'init') { origin = d.origin; return; }
   if (d.t === 'now') { now(d); return; }
+  if (d.t === 'boosts') { boosts(d); return; }
   if (d.t === 'cancel') { gen++; return; }
   if (d.t === 'start') { start(d); return; }
   if (d.t === 'prices') {

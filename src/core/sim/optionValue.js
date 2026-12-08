@@ -95,6 +95,7 @@
 import { simulate } from './simulate.js';
 import { taskProbes, walkEnv, TIME_PROBE, GOLD_POOL } from './rates.js';
 import { toPlayer } from './state.js';
+import { dropChance } from './boosts.js';
 import { activityNodes, bagKind, taskWalkPx, walkVigorXp } from './walking.js';
 import { QUEUE } from './taskQueue.js';
 
@@ -208,7 +209,8 @@ export function snapshotOf(fs, walk = null) {
     }
     const f = { hoursPerUnit, hour, task, uses, pools };
     const L = pr.lucky ? 'l' : 'n';
-    if (src.kind === 'fight') (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range }))[L] = f;
+    // (rollsPerKill: the loot rolls a kill makes, 3 on its corrupted share: boosts.js reads it for a drop's chance)
+    if (src.kind === 'fight') (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1 }))[L] = f;
     else {
       const key = src.skill + ':' + src.activityId;
       const e = acts[key] || (acts[key] = { skill: src.skill, activityId: src.activityId, tier: src.tier, range: pr.range, chance: pr.chance, succ: pr.succ });
@@ -279,7 +281,13 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
   return snap;
 }
 
-const LABEL = { xp: 'XP ', log: 'Log ', pool: 'Pool ', row: 'Row ' };
+/** The finish of the solve of today's state for an account, at its points as they are (boosts.js); null with none. */
+export function nowFinish(m, p, ctx = {}) {
+  const s = nowPrices(m, p, ctx);
+  return s && !s.error && s.finish > 0 ? s.finish : null;
+}
+
+const LABEL = { xp: 'XP ', log: 'Log ', pool: 'Pool ', row: 'Row ', boost: 'Boost ' };
 const labelOf = k => { const i = k.indexOf(':'); return i < 0 ? (k === 'luck' ? 'Luck XP' : k === 'gold' ? 'Gold' : k) : (LABEL[k.slice(0, i)] || '') + k.slice(i + 1); };
 function result(snap, hours, terms, rent, notes, variant, delta, more) {
   const time = snap.time;
@@ -338,6 +346,10 @@ export function optionWorth(m, p, ctx, option, snap, o = {}) {
     const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
     if (!(kills > 0)) return { unpriced: 'nothing left to do' };
     const hours = walkOf(travel, addFig(terms, delta, f, kills, 1));
+    // the monster's unlock drops still missing (boosts.js; snap.boosts is attached by the app when it has valued
+    // them): the chance these kills drop one, times the hours its effect saves from now
+    const bs = snap.boosts && snap.boosts.byMob && snap.boosts.byMob[t.taskId];
+    if (bs) for (const b of bs) if (b.worth > 0) terms['boost:' + b.itemId] = dropChance(kills, b.oneIn, b.rollsPerKill) * b.worth;
     notes.push(OPTION_NOTES.slay);
     return result(snap, hours, terms, snap.rent['mob:' + t.taskId], notes, null, delta);
   }

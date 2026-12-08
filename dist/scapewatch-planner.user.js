@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.9
+// @version      0.50.10
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.9" : "dev";
+  var VERSION = true ? "0.50.10" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -17546,6 +17546,68 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return items[rest] && BUCKETS[items[rest].unlockType] === kind ? id : null;
   }
 
+  // src/core/sim/boosts.js
+  var BOOST_NOTES = Object.freeze({
+    scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
+    levers: "unmodelled: the solve's weight points and rerolls do not chase a boost yet; the boost is in the worth of each slay task offered",
+    points: "a boost's worth is solved at the account's points as they are, not at the points the solve would set"
+  });
+  var hasUnlock = (p, bucket, id) => !!(p && p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+  var hasEntry = (p, taskId, id) => !!(p && p.collections && p.collections[taskId] && p.collections[taskId][id]);
+  function boostCandidates(m, p, snap) {
+    const out = [], items = m && m.items || {};
+    const mobs = snap && snap.mobs || {};
+    for (const e of m && m.encounters || []) {
+      if (!mobs[e.taskId] || e.isSlay === false) continue;
+      for (const d of e.rareDrops || []) {
+        if (!(d.oneInChance > 0)) continue;
+        const key = "log:" + e.taskId + ":" + d.itemId, u = unlockKeyOf(key, items);
+        if (!u) continue;
+        const bucket = u.slice(0, u.indexOf(":"));
+        if (hasEntry(p, e.taskId, d.itemId) || hasUnlock(p, bucket, d.itemId)) continue;
+        out.push({ key, taskId: e.taskId, itemId: d.itemId, oneIn: d.oneInChance, bucket, name: items[d.itemId] && items[d.itemId].name || d.itemId });
+      }
+    }
+    return out.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  }
+  function withEffect(p, c) {
+    const unlocks = { ...p.unlocks || {} };
+    unlocks[c.bucket] = { ...unlocks[c.bucket] || {}, [c.itemId]: true };
+    return { ...p, unlocks };
+  }
+  function killChance(oneIn, rollsPerKill = 1) {
+    const q = 1 / oneIn, c = Math.max(0, Math.min(1, ((rollsPerKill || 1) - 1) / 2));
+    return 1 - ((1 - c) * (1 - q) + c * Math.pow(1 - q, 3));
+  }
+  var dropChance = (kills, oneIn, rollsPerKill = 1) => 1 - Math.pow(1 - killChance(oneIn, rollsPerKill), Math.max(0, kills));
+  function boostEntry(c, base, withFinish, mob) {
+    const worth = base > 0 && withFinish > 0 ? Math.max(0, base - withFinish) : 0;
+    const f = mob && (mob.n || mob.l), rolls = mob && mob.rollsPerKill || 1;
+    const hoursToGet = f && f.hoursPerUnit > 0 ? f.hoursPerUnit / killChance(c.oneIn, rolls) : null;
+    return { ...c, worth, rollsPerKill: rolls, hoursToGet, perHour: hoursToGet > 0 ? worth / hoursToGet : null };
+  }
+  function boostTable(list) {
+    const byMob = {};
+    for (const b of list || []) if (b && b.worth > 0) (byMob[b.taskId] = byMob[b.taskId] || []).push(b);
+    const sorted = (list || []).filter((b) => b && b.worth > 0).sort((a, b) => (b.perHour || 0) - (a.perHour || 0) || (a.key < b.key ? -1 : 1));
+    return { byMob, list: sorted };
+  }
+  async function boostWorths(m, p, snap, finish, { each = null, pause = null } = {}) {
+    const cands = boostCandidates(m, p, snap);
+    if (!cands.length) return { base: null, list: [] };
+    const base = finish(p);
+    if (!(base > 0)) return { error: "the solve of today's state gave no finish" };
+    const list = [];
+    for (let i = 0; i < cands.length; i++) {
+      if (pause) await pause();
+      const c = cands[i];
+      const e = boostEntry(c, base, finish(withEffect(p, c)), snap.mobs[c.taskId]);
+      list.push(e);
+      if (each) each(e, i, cands.length);
+    }
+    return { base, list };
+  }
+
   // src/core/sim/optionValue.js
   var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:|t:|k\\d+:)/;
   var isQ = (id) => id.startsWith("q:");
@@ -17648,7 +17710,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const f = { hoursPerUnit, hour, task, uses, pools };
       const L = pr.lucky ? "l" : "n";
-      if (src.kind === "fight") (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range }))[L] = f;
+      if (src.kind === "fight") (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1 }))[L] = f;
       else {
         const key = src.skill + ":" + src.activityId;
         const e = acts[key] || (acts[key] = { skill: src.skill, activityId: src.activityId, tier: src.tier, range: pr.range, chance: pr.chance, succ: pr.succ });
@@ -17723,7 +17785,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
     return snap;
   }
-  var LABEL = { xp: "XP ", log: "Log ", pool: "Pool ", row: "Row " };
+  function nowFinish(m, p, ctx = {}) {
+    const s = nowPrices(m, p, ctx);
+    return s && !s.error && s.finish > 0 ? s.finish : null;
+  }
+  var LABEL = { xp: "XP ", log: "Log ", pool: "Pool ", row: "Row ", boost: "Boost " };
   var labelOf = (k) => {
     const i = k.indexOf(":");
     return i < 0 ? k === "luck" ? "Luck XP" : k === "gold" ? "Gold" : k : (LABEL[k.slice(0, i)] || "") + k.slice(i + 1);
@@ -17783,6 +17849,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const kills = Math.max(0, (t.killTarget || t.quantity || 0) - (t.killCount || 0));
       if (!(kills > 0)) return { unpriced: "nothing left to do" };
       const hours2 = walkOf(travel, addFig(terms, delta, f, kills, 1));
+      const bs = snap.boosts && snap.boosts.byMob && snap.boosts.byMob[t.taskId];
+      if (bs) {
+        for (const b of bs) if (b.worth > 0) terms["boost:" + b.itemId] = dropChance(kills, b.oneIn, b.rollsPerKill) * b.worth;
+      }
       notes.push(OPTION_NOTES.slay);
       return result(snap, hours2, terms, snap.rent["mob:" + t.taskId], notes, null, delta);
     }
@@ -18162,6 +18232,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           nowEnv = { m, ctx };
           nowError = null;
           nowFailed = null;
+          attachBoosts();
+          computeBoosts();
         } else {
           nowSnap = null;
           nowEnv = null;
@@ -18181,6 +18253,65 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (nowAgain) {
           nowAgain = false;
           requestNow();
+        }
+      }
+    }
+    let boostState = null, boostBusy = false, boostAgain = false, boostError = null;
+    const boostListeners = [];
+    function boostSig(ctx, p, cands) {
+      const lv = {};
+      for (const s in p.skills || {}) lv[s] = p.skills[s].level;
+      const q = conn.state.quests || {};
+      return JSON.stringify([lv, p.collectionsCount || 0, (q.completed || []).length, ctx.levers, ctx.taskQueue && ctx.taskQueue.weights || null, ctx.goals || null, cands.map((c) => c.key)]);
+    }
+    function attachBoosts() {
+      if (!nowSnap || !nowEnv) return;
+      const p = conn.state.player;
+      const live = boostState && p ? new Set(boostCandidates(nowEnv.m, p, nowSnap.snap).map((c) => c.key)) : null;
+      const table = live ? boostTable(boostState.list.filter((b) => live.has(b.key))) : null;
+      const { boosts: had, ...rest } = nowSnap.snap;
+      if (table && table.list.length) nowSnap.snap = { ...rest, boosts: table };
+      else if (had) nowSnap.snap = rest;
+    }
+    async function computeBoosts() {
+      if (!nowSnap || !nowEnv || !engine && !nowInline || engine && !engine.boosts) return;
+      if (boostBusy) {
+        boostAgain = true;
+        return;
+      }
+      const p = conn.state.player, { m, ctx } = nowEnv, snap = nowSnap.snap;
+      if (!p || !p.skills) return;
+      const cands = boostCandidates(m, p, snap), sig = boostSig(ctx, p, cands);
+      if (boostState && boostState.sig === sig) return;
+      if (!cands.length) {
+        boostState = { sig, at: /* @__PURE__ */ new Date(), base: null, list: [], ms: 0 };
+        boostError = null;
+        attachBoosts();
+        return;
+      }
+      boostBusy = true;
+      const t0 = now();
+      try {
+        const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs } };
+        const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, (q) => nowFinish(m, q, ctx));
+        if (r && !r.error) {
+          boostState = { sig, at: /* @__PURE__ */ new Date(), base: r.base, list: r.list, ms: now() - t0 };
+          boostError = null;
+        } else boostError = r && r.error || "the worker gave no boost values";
+        attachBoosts();
+        for (const fn of boostListeners) {
+          try {
+            fn(boostState);
+          } catch (e) {
+          }
+        }
+      } catch (e) {
+        if (!/superseded/.test(String(e && e.message || e))) boostError = String(e && e.message || e);
+      } finally {
+        boostBusy = false;
+        if (boostAgain) {
+          boostAgain = false;
+          computeBoosts();
         }
       }
     }
@@ -18269,6 +18400,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         nowFailed = null;
         return computeNow();
+      },
+      /** The missing unlock drops' worth at today's state (sim/boosts.js): { at, base, list (best per hour first), busy, error } or null before the first pass. */
+      getBoosts: () => boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null,
+      onBoosts(fn) {
+        boostListeners.push(fn);
+        return () => {
+          const i = boostListeners.indexOf(fn);
+          if (i >= 0) boostListeners.splice(i, 1);
+        };
       },
       onNowPrices(fn) {
         nowListeners.push(fn);
@@ -18471,8 +18611,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/app/simEngine.js
   function createSimEngine(worker, origin) {
-    let id = 0, onUpd = null, pid = 0, nid = 0;
-    const waits = /* @__PURE__ */ new Map(), nows = /* @__PURE__ */ new Map();
+    let id = 0, onUpd = null, pid = 0, nid = 0, bid = 0;
+    const waits = /* @__PURE__ */ new Map(), nows = /* @__PURE__ */ new Map(), boosts = /* @__PURE__ */ new Map();
     worker.onmessage = (e) => {
       const d = e.data || {};
       if (d.t === "update") {
@@ -18483,6 +18623,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const w = nows.get(d.nid);
         if (!w) return;
         nows.delete(d.nid);
+        if (d.error) w.reject(new Error(d.error));
+        else w.resolve(d.val);
+        return;
+      }
+      if (d.t === "boosts") {
+        const w = boosts.get(d.bid);
+        if (!w) return;
+        boosts.delete(d.bid);
         if (d.error) w.reject(new Error(d.error));
         else w.resolve(d.val);
         return;
@@ -18498,9 +18646,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     worker.onerror = (e) => {
       const msg = e && e.message || "the search worker failed";
       if (onUpd) onUpd({ id, fatal: msg, tried: 0, done: true });
-      for (const w of [...waits.values(), ...nows.values()]) w.reject(new Error(msg));
+      for (const w of [...waits.values(), ...nows.values(), ...boosts.values()]) w.reject(new Error(msg));
       waits.clear();
       nows.clear();
+      boosts.clear();
     };
     worker.postMessage({ t: "init", origin });
     return {
@@ -18533,6 +18682,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             worker.postMessage({ t: "now", nid: my, ...job });
           } catch (e) {
             nows.delete(my);
+            reject(new Error("could not send the account to the search worker (" + (e.message || e) + ")"));
+          }
+        });
+      },
+      /** boosts({ p, ctx, modelState, snap: { mobs } }) -> Promise of { base, list } (sim/boosts.js boostWorths). A newer call ends an older one. */
+      boosts(job) {
+        const my = ++bid;
+        for (const [k, w] of boosts) {
+          boosts.delete(k);
+          w.reject(new Error("superseded"));
+        }
+        return new Promise((resolve, reject) => {
+          boosts.set(my, { resolve, reject });
+          try {
+            worker.postMessage({ t: "boosts", bid: my, ...job });
+          } catch (e) {
+            boosts.delete(my);
             reject(new Error("could not send the account to the search worker (" + (e.message || e) + ")"));
           }
         });
@@ -18615,6 +18781,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Levers you locked in the Points table stay as they are.' + (lv.settings.length > 1 ? " The solve mixes " + lv.settings.length + " settings; this is the one it plays on " + Math.round(main.share * 100) + "% of the rows." : "") + (lv.settings.length === 1 && lv.finishNow > 0 && lv.finishSolve > 0 && lv.finishSolve < lv.finishNow ? " In the solve these points finish " + (100 * (1 - lv.finishSolve / lv.finishNow)).toFixed(2) + "% sooner than your points now." : "") + "</div>";
     h += '<div class="btns"><button class="go sl-apply" ' + (stale || busy ? "disabled" : "") + ">" + (busy ? "Setting weight points\\u2026" : stale ? "Your points changed; solving again\\u2026" : "Apply " + rows.length + " weight point" + (rows.length === 1 ? "" : "s")) + "</button></div>";
     return h + sw;
+  }
+  function boostsHtml(b) {
+    if (!b) return "";
+    let h = '<div class="sec">Boosts to get first</div>';
+    if (b.error) return h + '<div class="help">Could not be worked out: ' + esc(b.error) + "</div>";
+    if (!b.at) return h + '<div class="help">Working out what each missing boost is worth\\u2026</div>';
+    if (!b.list.length) return h + '<div class="help">' + (b.valued ? "No missing boost of a monster you can fight now would shorten the finish." : "No monster you can fight now drops a boost you are missing.") + "</div>";
+    const big = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1e4 ? Math.round(v / 1e3) + "k" : fmt(v);
+    const name = (id) => String(id).replace(/_/g, " ");
+    h += \`<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game's published drop rate per loot roll">Odds</th><th class="r" title="Hours its effect saves when it is on from now">Saves</th><th class="r" title="Expected hours of kills to the first drop, at your best safe fight">Kills take</th><th class="r" title="Hours saved per hour of those kills">Per hour</th></tr>\` + b.list.map((x) => \`<tr><td>\${esc(x.name || name(x.itemId))}</td><td>\${esc(name(x.taskId))}</td><td class="r">1 in \${fmt(x.oneIn)}</td><td class="r">\${big(x.worth)} h</td><td class="r">\${x.hoursToGet != null ? x.hoursToGet.toFixed(1) + " h" : "\\u2014"}</td><td class="r chg">\${x.perHour != null ? big(x.perHour) : "\\u2014"}</td></tr>\`).join("") + "</table>";
+    h += \`<div class="help">Each boost is solved exactly: the finish of today's solve with its effect on, against the finish without it, at your points as they are. A slay task's worth counts the chance its kills drop the boost. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points and rerolls do not chase a boost yet.\` + (b.busy ? " Updating\\u2026" : "") + "</div>";
+    return h;
   }
   function simPlanHtml(plan, st, m, manual = false) {
     let h = '<div class="sec">Whole-game plan</div>';
@@ -18770,6 +18948,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const sg = lazy("levers", () => levers.suggest(m));
       let h = wholeGameHtml(m);
       const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
+      h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
       const lvNow = np && np.snap && np.snap.levers;
       h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun });
       if (!sg) h += '<div class="help">' + (S.customState ? "Working out the plan\\u2026" : "Waiting for your point settings from the game (arrives a few seconds after login).") + "</div>";
@@ -19421,7 +19600,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.9" : "dev";
+  var VERSION = true ? "0.50.10" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -31374,6 +31553,61 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return items[rest] && BUCKETS[items[rest].unlockType] === kind ? id : null;
   }
 
+  // src/core/sim/boosts.js
+  var BOOST_NOTES = Object.freeze({
+    scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
+    levers: "unmodelled: the solve's weight points and rerolls do not chase a boost yet; the boost is in the worth of each slay task offered",
+    points: "a boost's worth is solved at the account's points as they are, not at the points the solve would set"
+  });
+  var hasUnlock = (p, bucket, id) => !!(p && p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
+  var hasEntry = (p, taskId, id) => !!(p && p.collections && p.collections[taskId] && p.collections[taskId][id]);
+  function boostCandidates(m, p, snap) {
+    const out = [], items = m && m.items || {};
+    const mobs = snap && snap.mobs || {};
+    for (const e of m && m.encounters || []) {
+      if (!mobs[e.taskId] || e.isSlay === false) continue;
+      for (const d of e.rareDrops || []) {
+        if (!(d.oneInChance > 0)) continue;
+        const key = "log:" + e.taskId + ":" + d.itemId, u = unlockKeyOf(key, items);
+        if (!u) continue;
+        const bucket = u.slice(0, u.indexOf(":"));
+        if (hasEntry(p, e.taskId, d.itemId) || hasUnlock(p, bucket, d.itemId)) continue;
+        out.push({ key, taskId: e.taskId, itemId: d.itemId, oneIn: d.oneInChance, bucket, name: items[d.itemId] && items[d.itemId].name || d.itemId });
+      }
+    }
+    return out.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  }
+  function withEffect(p, c) {
+    const unlocks = { ...p.unlocks || {} };
+    unlocks[c.bucket] = { ...unlocks[c.bucket] || {}, [c.itemId]: true };
+    return { ...p, unlocks };
+  }
+  function killChance(oneIn, rollsPerKill = 1) {
+    const q = 1 / oneIn, c = Math.max(0, Math.min(1, ((rollsPerKill || 1) - 1) / 2));
+    return 1 - ((1 - c) * (1 - q) + c * Math.pow(1 - q, 3));
+  }
+  function boostEntry(c, base, withFinish, mob) {
+    const worth = base > 0 && withFinish > 0 ? Math.max(0, base - withFinish) : 0;
+    const f = mob && (mob.n || mob.l), rolls = mob && mob.rollsPerKill || 1;
+    const hoursToGet = f && f.hoursPerUnit > 0 ? f.hoursPerUnit / killChance(c.oneIn, rolls) : null;
+    return { ...c, worth, rollsPerKill: rolls, hoursToGet, perHour: hoursToGet > 0 ? worth / hoursToGet : null };
+  }
+  async function boostWorths(m, p, snap, finish, { each = null, pause = null } = {}) {
+    const cands = boostCandidates(m, p, snap);
+    if (!cands.length) return { base: null, list: [] };
+    const base = finish(p);
+    if (!(base > 0)) return { error: "the solve of today's state gave no finish" };
+    const list = [];
+    for (let i = 0; i < cands.length; i++) {
+      if (pause) await pause();
+      const c = cands[i];
+      const e = boostEntry(c, base, finish(withEffect(p, c)), snap.mobs[c.taskId]);
+      list.push(e);
+      if (each) each(e, i, cands.length);
+    }
+    return { base, list };
+  }
+
   // src/core/sim/optionValue.js
   var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:|t:|k\\\\d+:)/;
   var isQ = (id) => id.startsWith("q:");
@@ -31476,7 +31710,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const f = { hoursPerUnit, hour, task, uses, pools };
       const L = pr.lucky ? "l" : "n";
-      if (src.kind === "fight") (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range }))[L] = f;
+      if (src.kind === "fight") (mobs[src.taskId] || (mobs[src.taskId] = { chance: pr.chance, range: pr.range, rollsPerKill: src.rollsPerKill || 1 }))[L] = f;
       else {
         const key = src.skill + ":" + src.activityId;
         const e = acts[key] || (acts[key] = { skill: src.skill, activityId: src.activityId, tier: src.tier, range: pr.range, chance: pr.chance, succ: pr.succ });
@@ -31550,6 +31784,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
     return snap;
+  }
+  function nowFinish(m, p, ctx = {}) {
+    const s = nowPrices(m, p, ctx);
+    return s && !s.error && s.finish > 0 ? s.finish : null;
   }
   var OPTION_NOTES = Object.freeze({
     slay: "not in the plan's model: a slay task's food, potions and ammo, and bank trips for its loot",
@@ -31626,6 +31864,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       post({ t: "now", nid: d.nid, error: msgOf(e) });
     }
   }
+  var boostGen = 0;
+  async function boosts(d) {
+    const my = ++boostGen;
+    try {
+      const m = await getModel();
+      const pause = () => new Promise((res, rej) => setTimeout(() => my === boostGen ? res() : rej(new Error("superseded")), 0));
+      const finish = (q) => {
+        syncModel(m, d.ctx, d.modelState);
+        return nowFinish(m, q, d.ctx);
+      };
+      const val = await boostWorths(m, d.p, d.snap, finish, { pause });
+      if (my === boostGen) post({ t: "boosts", bid: d.bid, val });
+    } catch (e) {
+      post({ t: "boosts", bid: d.bid, error: msgOf(e) });
+    }
+  }
   self.onmessage = (e) => {
     const d = e.data || {};
     if (d.t === "init") {
@@ -31634,6 +31888,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     if (d.t === "now") {
       now(d);
+      return;
+    }
+    if (d.t === "boosts") {
+      boosts(d);
       return;
     }
     if (d.t === "cancel") {
@@ -31669,6 +31927,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     sim.onNowPrices(() => {
       if (cfg.planPrices) auto.markDirty("plan prices");
       auto.solved();
+      if (panel) panel.scheduleRender();
+    });
+    sim.onBoosts(() => {
+      if (cfg.planPrices) auto.markDirty("boost values");
       if (panel) panel.scheduleRender();
     });
     panel = createPanel({

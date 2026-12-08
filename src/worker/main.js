@@ -113,6 +113,8 @@ export function startWorker(win, ui) {
   sim.onChange(() => panel && panel.scheduleRender());
   // (new prices re-plan the queue only when the picks go by them)
   sim.onNowPrices(() => { if (cfg.planPrices) auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
+  // new boost values: shown on the Plan tab, and the queue is planned again when the picks go by the solve's prices
+  sim.onBoosts(() => { if (cfg.planPrices) auto.markDirty('boost values'); if (panel) panel.scheduleRender(); });
   panel = createPanel({
     ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints, getModel, peekModel: () => model, version: VERSION,
     telemetry,

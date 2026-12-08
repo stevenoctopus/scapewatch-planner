@@ -57,3 +57,13 @@ test('now: the prices of the state sent, as nowPrices gives them on the same dat
   // each request gets its own answer
   assert.deepEqual(out.filter(x => x.t === 'now').map(x => x.nid), [7, 8, 9]);
 });
+
+// The `boosts` message (sim/boosts.js boostWorths on the worker's model): answered by its id; a world with no monster
+// has nothing to value, so no solve is made.
+test('boosts: answered by its id; nothing to value where no monster drops an unlock', async () => {
+  serve = true;
+  send({ t: 'boosts', bid: 4, p, ctx, snap: { mobs: {} } });
+  const r = await new Promise(res => { const chk = () => { const x = out.find(y => y.t === 'boosts' && y.bid === 4); if (x) res(x); else waiters.push(chk); }; chk(); });
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.val, { base: null, list: [] });
+});

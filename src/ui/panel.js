@@ -41,6 +41,24 @@ export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, a
   return h + sw;
 }
 
+/**
+ * The Plan tab's boosts (app/simApp.js getBoosts; sim/boosts.js): the unlock drops still missing of the monsters you
+ * can fight, by hours saved per hour of kills. Read-only.
+ */
+export function boostsHtml(b) {
+  if (!b) return '';
+  let h = '<div class="sec">Boosts to get first</div>';
+  if (b.error) return h + '<div class="help">Could not be worked out: ' + esc(b.error) + '</div>';
+  if (!b.at) return h + '<div class="help">Working out what each missing boost is worth…</div>';
+  if (!b.list.length) return h + '<div class="help">' + (b.valued ? 'No missing boost of a monster you can fight now would shorten the finish.' : 'No monster you can fight now drops a boost you are missing.') + '</div>';
+  const big = v => (v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'k' : fmt(v));
+  const name = id => String(id).replace(/_/g, ' ');
+  h += '<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game\'s published drop rate per loot roll">Odds</th><th class="r" title="Hours its effect saves when it is on from now">Saves</th><th class="r" title="Expected hours of kills to the first drop, at your best safe fight">Kills take</th><th class="r" title="Hours saved per hour of those kills">Per hour</th></tr>' +
+    b.list.map(x => `<tr><td>${esc(x.name || name(x.itemId))}</td><td>${esc(name(x.taskId))}</td><td class="r">1 in ${fmt(x.oneIn)}</td><td class="r">${big(x.worth)} h</td><td class="r">${x.hoursToGet != null ? x.hoursToGet.toFixed(1) + ' h' : '—'}</td><td class="r chg">${x.perHour != null ? big(x.perHour) : '—'}</td></tr>`).join('') + '</table>';
+  h += '<div class="help">Each boost is solved exactly: the finish of today\'s solve with its effect on, against the finish without it, at your points as they are. A slay task\'s worth counts the chance its kills drop the boost. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points and rerolls do not chase a boost yet.' + (b.busy ? ' Updating…' : '') + '</div>';
+  return h;
+}
+
 /** The whole-game plan block of the Plan tab (app/simApp.js getPlan / status): read-only, no settings. */
 export function simPlanHtml(plan, st, m, manual = false) {
   let h = '<div class="sec">Whole-game plan</div>';
@@ -195,6 +213,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const sg = lazy('levers', () => levers.suggest(m));
     let h = wholeGameHtml(m);
     const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
+    h += boostsHtml(sim && sim.getBoosts ? sim.getBoosts() : null);
     const lvNow = np && np.snap && np.snap.levers;
     h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun });
     if (!sg) h += '<div class="help">' + (S.customState ? 'Working out the plan…' : 'Waiting for your point settings from the game (arrives a few seconds after login).') + '</div>';

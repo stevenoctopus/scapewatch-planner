@@ -47,7 +47,8 @@ import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
 import { fortressCal } from './raidRates.js';
 import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS, GOLD_POOL } from '../core/sim/rates.js';
-import { nowPrices, optionWorth, rerollGain } from '../core/sim/optionValue.js';
+import { nowPrices, nowFinish, optionWorth, rerollGain } from '../core/sim/optionValue.js';
+import { boostWorths, boostTable, boostCandidates } from '../core/sim/boosts.js';
 import { AUTO_TRIGGERS } from './autoMode.js';
 
 const TRIGGERS = new Set(['level_up', 'collection_unlocked', 'unlocks_update', 'cape_unlock', 'game_init']);
@@ -315,7 +316,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       catch (e) { snap = { error: String((e && e.message) || e) }; }
       // a failure leaves no prices: the last ones were another state's, so the planner goes back to the old estimate
       // and nowError says why
-      if (snap && !snap.error) { nowSnap = { at, sig, snap, ms: now() - t0 }; nowEnv = { m, ctx }; nowError = null; nowFailed = null; }
+      if (snap && !snap.error) { nowSnap = { at, sig, snap, ms: now() - t0 }; nowEnv = { m, ctx }; nowError = null; nowFailed = null; attachBoosts(); computeBoosts(); }
       else { nowSnap = null; nowEnv = null; nowFailed = sig; nowError = (snap && snap.error) || 'the worker gave no prices'; }
       for (const fn of nowListeners) { try { fn(nowSnap); } catch (e) { /* a listener's problem */ } }
     } catch (e) {
@@ -323,6 +324,54 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     } finally {
       nowBusy = false;
       if (nowAgain) { nowAgain = false; requestNow(); }
+    }
+  }
+  // Boosts (sim/boosts.js): what each missing unlock drop of a monster the account can fight is worth, one more
+  // solve each, worked out after the solve of today's state and kept while what they depend on stands: the levels,
+  // the log count, the quests done, the points and the boosts themselves (boostSig; the bank and the reroll credits
+  // move every few actions and move a boost's worth little, so they do not start a new pass). The last pass's
+  // worths stay on the snapshot the picks read until the next pass is in, less the boosts collected since.
+  let boostState = null, boostBusy = false, boostAgain = false, boostError = null;
+  const boostListeners = [];
+  function boostSig(ctx, p, cands) {
+    const lv = {};
+    for (const s in p.skills || {}) lv[s] = p.skills[s].level;
+    const q = conn.state.quests || {};
+    return JSON.stringify([lv, p.collectionsCount || 0, (q.completed || []).length, ctx.levers, (ctx.taskQueue && ctx.taskQueue.weights) || null, ctx.goals || null, cands.map(c => c.key)]);
+  }
+  function attachBoosts() {
+    if (!nowSnap || !nowEnv) return;
+    const p = conn.state.player;
+    // (a new snapshot object whenever its boosts change: optionValue.js keeps its reroll figures per snapshot object)
+    const live = boostState && p ? new Set(boostCandidates(nowEnv.m, p, nowSnap.snap).map(c => c.key)) : null;
+    const table = live ? boostTable(boostState.list.filter(b => live.has(b.key))) : null;
+    const { boosts: had, ...rest } = nowSnap.snap;
+    if (table && table.list.length) nowSnap.snap = { ...rest, boosts: table };
+    else if (had) nowSnap.snap = rest;
+  }
+  async function computeBoosts() {
+    if (!nowSnap || !nowEnv || (!engine && !nowInline) || (engine && !engine.boosts)) return;
+    if (boostBusy) { boostAgain = true; return; }
+    const p = conn.state.player, { m, ctx } = nowEnv, snap = nowSnap.snap;
+    if (!p || !p.skills) return;
+    const cands = boostCandidates(m, p, snap), sig = boostSig(ctx, p, cands);
+    if (boostState && boostState.sig === sig) return;
+    if (!cands.length) { boostState = { sig, at: new Date(), base: null, list: [], ms: 0 }; boostError = null; attachBoosts(); return; }
+    boostBusy = true;
+    const t0 = now();
+    try {
+      const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs } };
+      const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, q => nowFinish(m, q, ctx));
+      if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, ms: now() - t0 }; boostError = null; }
+      else boostError = (r && r.error) || 'the worker gave no boost values';
+      attachBoosts();
+      for (const fn of boostListeners) { try { fn(boostState); } catch (e) { /* a listener's problem */ } }
+    } catch (e) {
+      // (a newer pass ended this one: nothing to report)
+      if (!/superseded/.test(String((e && e.message) || e))) boostError = String((e && e.message) || e);
+    } finally {
+      boostBusy = false;
+      if (boostAgain) { boostAgain = false; computeBoosts(); }
     }
   }
   function requestNow() {
@@ -387,6 +436,9 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     nowOn,
     /** Work them out now (no debounce); resolves when done. */
     refreshNow: () => { if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; } nowFailed = null; return computeNow(); },
+    /** The missing unlock drops' worth at today's state (sim/boosts.js): { at, base, list (best per hour first), busy, error } or null before the first pass. */
+    getBoosts: () => (boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null),
+    onBoosts(fn) { boostListeners.push(fn); return () => { const i = boostListeners.indexOf(fn); if (i >= 0) boostListeners.splice(i, 1); }; },
     onNowPrices(fn) { nowListeners.push(fn); return () => { const i = nowListeners.indexOf(fn); if (i >= 0) nowListeners.splice(i, 1); }; },
     /**
      * A pricer for the queue's options at the live prices, or null when there are none (or livePrices is off):
