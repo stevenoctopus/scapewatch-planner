@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.3
+// @version      0.50.4
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.3" : "dev";
+  var VERSION = true ? "0.50.4" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -13605,6 +13605,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var logRequiredOf = (ctx) => ctx.log != null ? !!ctx.log : !ctx.goals;
   var donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(ctx);
   var simulateStats = { plans: 0, kept: 0, carried: 0 };
+  var COARSE_NOTE = "estimate: the fast forecast plans afresh at milestones only; between them the last plan's rates and split stand";
   var QUEUE_POLICIES = rowPolicies({ maxS: 12, maxC: 6 });
   var QUEUE_POLICIES_FOURTH = rowPolicies({ maxS: 12, maxC: 6, fourth: QUEUE.FOURTH_OPTION_CHANCE });
   var QUEST_DRAW_NOTE = "unmodelled: Quests draws (a task at a quest visit node) run no track: they are spill rows, and the Quests share is in the draw while any quest is left";
@@ -13612,6 +13613,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var p0Credits = (p) => p && typeof p.rerollCredits === "number" ? p.rerollCredits : 0;
   function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const maxSteps = opts.maxSteps || 2e4;
+    const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
+    let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
     const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
     const allocLP = opts.allocate || allocate;
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
@@ -13888,6 +13891,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const luckXp = hasLuck ? gainLump("luck", collectionLuckXp(st.skills.luck.level)) : 0;
       push(kind, { key, logCount: st.logCount, luckXp });
       dirty = hard = true;
+      if (coarse && splitKeys.has(key)) coarseSolve = true;
     }
     const lvOf = (s) => st.skills[s] && st.skills[s].level || 1;
     const trimOf = (s) => !!(capes[s] && capes[s].trim);
@@ -15240,14 +15244,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let lpEval = null;
     let lpRes = null, lpBefore = null;
     function plan(pre, keep) {
-      tracks = pre || rates();
+      const hold = !!(coarseHold && staleActive && !pre);
+      if (!hold) tracks = pre || rates();
       for (const id in tracks) {
         const t = tracks[id];
         if (!t.known && String(t.missing).startsWith("unmodelled:") && !(id === "quests" && questsPriced)) info(t.missing);
       }
       if (donating) almsBonus = xpBonusAt(st, p, m, "alms");
       const left = gateLeft();
-      active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+      if (hold) active = staleActive;
+      else {
+        active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+        if (coarse && !pre) {
+          staleActive = active;
+          nextFresh = st.t + Math.max(coarse.minHours, coarse.grow * st.t);
+          info(COARSE_NOTE);
+        }
+      }
       const key = structKey(active), spec = chestSpec(active, st, true);
       if (quest) active = withQuestSeg(active);
       keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares) && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
@@ -16118,7 +16131,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         finishHours = reached = st.t;
         break;
       }
-      if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
+      if (coarse) coarseHold = !!staleActive && !!lastShares && st.t < nextFresh;
+      if (dirty && !plan(null, coarse ? coarseHold && !coarseSolve : !hard && !opts.replanAlways)) break;
+      coarseSolve = false;
       if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown: unknown2, blocking, excluded: [], steps };
       if (heldLamps.length && goalDone.size !== heldAt) {
         heldAt = goalDone.size;
@@ -18741,7 +18756,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.3" : "dev";
+  var VERSION = true ? "0.50.4" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -26860,6 +26875,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var logRequiredOf = (ctx) => ctx.log != null ? !!ctx.log : !ctx.goals;
   var donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(ctx);
   var simulateStats = { plans: 0, kept: 0, carried: 0 };
+  var COARSE_NOTE = "estimate: the fast forecast plans afresh at milestones only; between them the last plan's rates and split stand";
   var QUEUE_POLICIES = rowPolicies({ maxS: 12, maxC: 6 });
   var QUEUE_POLICIES_FOURTH = rowPolicies({ maxS: 12, maxC: 6, fourth: QUEUE.FOURTH_OPTION_CHANCE });
   var QUEST_DRAW_NOTE = "unmodelled: Quests draws (a task at a quest visit node) run no track: they are spill rows, and the Quests share is in the draw while any quest is left";
@@ -26867,6 +26883,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var p0Credits = (p) => p && typeof p.rerollCredits === "number" ? p.rerollCredits : 0;
   function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const maxSteps = opts.maxSteps || 2e4;
+    const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
+    let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
     const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
     const allocLP = opts.allocate || allocate;
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
@@ -27143,6 +27161,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const luckXp = hasLuck ? gainLump("luck", collectionLuckXp(st.skills.luck.level)) : 0;
       push(kind, { key, logCount: st.logCount, luckXp });
       dirty = hard = true;
+      if (coarse && splitKeys.has(key)) coarseSolve = true;
     }
     const lvOf = (s) => st.skills[s] && st.skills[s].level || 1;
     const trimOf = (s) => !!(capes[s] && capes[s].trim);
@@ -28495,14 +28514,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let lpEval = null;
     let lpRes = null, lpBefore = null;
     function plan(pre, keep) {
-      tracks = pre || rates();
+      const hold = !!(coarseHold && staleActive && !pre);
+      if (!hold) tracks = pre || rates();
       for (const id in tracks) {
         const t = tracks[id];
         if (!t.known && String(t.missing).startsWith("unmodelled:") && !(id === "quests" && questsPriced)) info(t.missing);
       }
       if (donating) almsBonus = xpBonusAt(st, p, m, "alms");
       const left = gateLeft();
-      active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+      if (hold) active = staleActive;
+      else {
+        active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+        if (coarse && !pre) {
+          staleActive = active;
+          nextFresh = st.t + Math.max(coarse.minHours, coarse.grow * st.t);
+          info(COARSE_NOTE);
+        }
+      }
       const key = structKey(active), spec = chestSpec(active, st, true);
       if (quest) active = withQuestSeg(active);
       keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares) && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
@@ -29373,7 +29401,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         finishHours = reached = st.t;
         break;
       }
-      if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
+      if (coarse) coarseHold = !!staleActive && !!lastShares && st.t < nextFresh;
+      if (dirty && !plan(null, coarse ? coarseHold && !coarseSolve : !hard && !opts.replanAlways)) break;
+      coarseSolve = false;
       if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown: unknown2, blocking, excluded: [], steps };
       if (heldLamps.length && goalDone.size !== heldAt) {
         heldAt = goalDone.size;

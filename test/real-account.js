@@ -4,7 +4,7 @@
 // The game's own data files (items, mobs, nodes, paths, quests, raids, raid-trees, skills, xp-table; gzipped JSON as
 // the game serves them) are read from the folder in env var SW_GAME_DATA (default /mnt/project-files/data/game-data),
 // and the account from the planner's "Export my data" file, env var SW_EXPORT (default
-// /mnt/project-files/data/scapewatch-data-2026-12-07.json). Neither is in the repository (the repository is public and
+// the newest /mnt/project-files/data/scapewatch-data-<date>.json). Neither is in the repository (the repository is public and
 // the files are the game's and Steven's): realDataMissing() says why a test that needs them should skip.
 //
 // Built the way the app builds them, through the app's own code, so the test account is what the planner sees live:
@@ -21,7 +21,7 @@
 //  - thanksInHours: the export holds only the last thanks_status message seen, with no time of arrival, so the hours
 //    to the next Thank You claim at export time are unknown. The simulator's default applies (12 h, just claimed)
 //    unless opts.thanksInHours is given.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { createModel } from '../src/core/model.js';
@@ -31,7 +31,14 @@ import { simContext, accountSnapshot } from '../src/app/simApp.js';
 import { recipeBookFrom } from '../src/core/gameScript.js';
 
 export const GAME_DATA_DIR = process.env.SW_GAME_DATA || '/mnt/project-files/data/game-data';
-export const EXPORT_FILE = process.env.SW_EXPORT || '/mnt/project-files/data/scapewatch-data-2026-12-07.json';
+// (the newest scapewatch-data-<date>.json in the data folder)
+const DATA_DIR = '/mnt/project-files/data';
+function newestExport() {
+  let files = [];
+  try { files = readdirSync(DATA_DIR).filter(f => /^scapewatch-data-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort(); } catch (e) { /* no data folder */ }
+  return join(DATA_DIR, files.length ? files[files.length - 1] : 'scapewatch-data-2026-12-07.json');
+}
+export const EXPORT_FILE = process.env.SW_EXPORT || newestExport();
 export const GAME_FILES = ['items', 'mobs', 'nodes', 'paths', 'quests', 'raids', 'raid-trees', 'skills', 'xp-table'];
 
 /** Why the real data can't be read (a reason for t.skip), or null when it can. */

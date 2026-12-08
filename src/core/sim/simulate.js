@@ -372,6 +372,7 @@ export const donatesGold = (goals, ctx) => goals.alms != null || logRequiredOf(c
 /** Counters for benchmarks (never read by the simulator): splits chosen (plans), splits kept at a level (kept) and
  * log-only ownership events whose owned-set structure was carried over (carried). */
 export const simulateStats = { plans: 0, kept: 0, carried: 0 };
+export const COARSE_NOTE = 'estimate: the fast forecast plans afresh at milestones only; between them the last plan\'s rates and split stand';
 
 // The task queue's row policies (taskQueue.rowPolicies: both lanes, up to 12 skilling and 6 slay rerolls a row), and
 // what the simulator takes as given about the queue beyond taskQueue.js's own notes.
@@ -383,6 +384,12 @@ const p0Credits = p => (p && typeof p.rerollCredits === 'number' ? p.rerollCredi
 
 export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   const maxSteps = opts.maxSteps || 20000;
+  // The fast forecast (opts.coarse: { grow, minHours }): the plan is made afresh (rates, walks, panels, the solve) when
+  // the run's time has grown by `grow` since the last fresh plan (at least minHours), and whenever the held plan can't
+  // go on (a goal met, a pool empty, a quest, a farm). Between those the last fresh plan's tracks and split stand:
+  // levels and unlocks gained in between raise no rate until the next fresh plan, so the finish is an estimate.
+  const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
+  let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
   // opts.allocate (tests only): stands in for allocate.js's allocate (the presolve's oracle test wraps it)
   // opts.firstSplit (Task LP, "First split" above): every programme solved is kept by its result's prices object
   // (calls), and while probing (probe: a list) nothing is solved: the programme is recorded and the split's own result
@@ -696,6 +703,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const luckXp = hasLuck ? gainLump('luck', collectionLuckXp(st.skills.luck.level)) : 0;
     push(kind, { key, logCount: st.logCount, luckXp });
     dirty = hard = true;
+    if (coarse && splitKeys.has(key)) coarseSolve = true; // the split served it: it is solved again without it
   }
   // Crafts (Task FA part 2, craftLog.js): a craft is instant and made from the bank, so a missing crafted entry is made
   // the moment a way of it is open (its gates met) and the bank holds its materials (settle, craftNow); it pays its
@@ -2000,18 +2008,27 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // S1 d): the event was a level and nothing else, so the split is kept when the structure it was chosen for stands
   // (the same tracks, goals, queue classification, pools fed); every rate under it is recomputed at the new levels.
   function plan(pre, keep) {
-    tracks = pre || rates();
+    // opts.coarse (the fast forecast): between its fresh plans the last plan's tracks stand as they were worked out
+    // (COARSE_NOTE), so a step costs neither the rates nor a solve
+    const hold = !!(coarseHold && staleActive && !pre);
+    if (!hold) tracks = pre || rates();
     // (rates.js still lists a 'quests' track as unmodelled; simulate runs the quests itself when there is quest data)
     for (const id in tracks) { const t = tracks[id]; if (!t.known && String(t.missing).startsWith('unmodelled:') && !(id === 'quests' && questsPriced)) info(t.missing); }
     if (donating) almsBonus = xpBonusAt(st, p, m, 'alms');
     // the tracks the time can go to: the fight tracks of the gated monster rares still missing (Ruling Z; the split's
     // candidates too, Ruling AA) and of the farm's target
     const left = gateLeft();
-    active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+    if (hold) active = staleActive;
+    else {
+      active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+      if (coarse && !pre) { staleActive = active; nextFresh = st.t + Math.max(coarse.minHours, coarse.grow * st.t); info(COARSE_NOTE); }
+    }
     const key = structKey(active), spec = chestSpec(active, st, true);
     if (quest) active = withQuestSeg(active);
     keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
       && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
+    // (a held plan the state has left (a goal met, a pool empty, the chest queue moved, an entry the split served now
+    // owned) is solved again on the tracks as they stand: the split moves on, the rates wait for the next fresh plan)
     simulateStats[keep ? 'kept' : 'plans']++;
     if (!keep) { items = dailyItems(); infeasible.clear(); splitKeys = EMPTY; }
     const stamped = !!(QC && dailyItems().stamp);
@@ -2754,7 +2771,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the skill goals are met: done once every gated log entry is owned (and no quest is running)
     const done = allMet(), left = done ? gateLeft() : null;
     if (done && !left.length && !quest) { finishHours = reached = st.t; break; }
-    if (dirty && !plan(null, !hard && !opts.replanAlways)) break;
+    if (coarse) coarseHold = !!staleActive && !!lastShares && st.t < nextFresh;
+    if (dirty && !plan(null, coarse ? coarseHold && !coarseSolve : !hard && !opts.replanAlways)) break;
+    coarseSolve = false;
     if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown, blocking, excluded: [], steps };
     if (heldLamps.length && goalDone.size !== heldAt) { heldAt = goalDone.size; pendingLamps.push(...heldLamps.splice(0)); }
     if (pendingLamps.length && lpEval) { heldAt = goalDone.size; questLamps(); if (dirty && !plan(null, false)) break; }
