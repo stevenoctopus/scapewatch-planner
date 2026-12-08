@@ -487,7 +487,8 @@ export function queueAux(tracks, spec, cuts) {
   cuts.forEach((ct, k) => {
     const set = new Set(ct.S), tr = {}, cc = {};
     for (const [id, rho] of Object.entries(rowT)) if (set.has(spec.typeOf[id])) tr[id] = -rho;
-    for (const pl of spec.policies) { const f = coverage(pl, ct.PS, ct.QS); if (f > 0) cc['q:pol:' + pl.id] = f; }
+    const fs = coverOf(ct, spec.policies);
+    for (let i = 0; i < fs.length; i++) if (fs[i] > 0) cc['q:pol:' + spec.policies[i].id] = fs[i];
     for (const [j, d] of Object.entries(daily.cols)) if (d.n && set.has(spec.typeOf[d.track])) cc[j] = -d.n;
     if (set.has(UNT_S)) cc['q:spillS'] = -1;
     if (set.has(UNT_C)) cc['q:spillC'] = -1;
@@ -571,6 +572,14 @@ export function mergeAux(a, b) {
   return { ...a, cols: { ...(a.cols || {}), ...(b.cols || {}) }, pools: { ...(a.pools || {}), ...(b.pools || {}) }, stock: { ...(a.stock || {}), ...(b.stock || {}) }, rows: { ...(a.rows || {}), ...(b.rows || {}) } };
 }
 
+// A cut's coverage under each policy of a list (coverage(pl, PS, QS)): worked out once per cut and list, kept on the cut.
+const coverMemo = new WeakMap();
+function coverOf(ct, policies) {
+  let e = coverMemo.get(ct);
+  if (!e || e.policies !== policies) coverMemo.set(ct, e = { policies, f: Float64Array.from(policies, pl => coverage(pl, ct.PS, ct.QS)) });
+  return e.f;
+}
+
 /**
  * allocate with the queue: the cutting-plane loop. alloc = allocate (passed in so this file has no LP dependency).
  * Returns allocate's result plus result.taskQueue = { cuts, rowsPerHour, spill: { skill, combat } (rows per hour of
@@ -594,12 +603,13 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
   // face is inside the relaxation's, and allocate's canonical point of the larger face lies in the smaller).
   const keep = (xs, w) => {
     if (!spec.cutPool) return;
-    const F = ct => spec.policies.reduce((s2, pl) => s2 + (w[pl.id] || 0) * coverage(pl, ct.PS, ct.QS), 0);
+    const F = ct => { const fs = coverOf(ct, spec.policies); let v = 0; for (let i = 0; i < fs.length; i++) { const wi = w[spec.policies[i].id]; if (wi) v += wi * fs[i]; } return v; };
     const tight = cuts.filter(ct => { let xS = 0; for (const t of ct.S) xS += xs[t] || 0; return xS - F(ct) >= -1e-7; });
     pool.length = 0;
     for (const ct of tight.slice(0, MAX_POOL)) pool.push(ct);
   };
   spec.bound = new Set();
+  const dropped = new Set();
   let res = null, info = null;
   for (let k = 0; k <= maxCuts; k++) {
     const qa = queueAux(tracks, spec, cuts);
@@ -655,6 +665,17 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     const key = cutKey(mv);
     if (have.has(key)) { info.converged = true; info.roundOff = mv.gap; keep(xs, info.w); break; }
     // the most violated set and the other violated sets the separation passed over (violatedSets): all valid, fewer solves
+    // A cut with slack at this split is taken out, once: if a later split of this call breaks it, it comes back and
+    // stays (dropped), so the loop still ends (each set leaves at most once) and the programme stays near the size of
+    // the tight cuts. Taking out a cut with slack leaves this split optimal for the smaller programme too.
+    const Fw = ct => { const fs = coverOf(ct, spec.policies); let v = 0; for (let i = 0; i < fs.length; i++) { const wi = info.w[spec.policies[i].id]; if (wi) v += wi * fs[i]; } return v; };
+    for (let c = cuts.length - 1; c >= 0; c--) {
+      const ct = cuts[c], k2 = cutKey(ct);
+      if (dropped.has(k2)) continue;
+      let xS = 0;
+      for (const t of ct.S) xS += xs[t] || 0;
+      if (xS - Fw(ct) < -1e-7) { dropped.add(k2); have.delete(k2); cuts.splice(c, 1); }
+    }
     for (const ct of [mv, ...violatedSets(xs, info.w, p, q, spec.policies, tol)]) {
       const k2 = cutKey(ct);
       if (have.has(k2)) continue;
