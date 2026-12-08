@@ -474,7 +474,13 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       // by 1 / (runs it still needs at the start) per run, so it reaches 1 on the last run (no chance in it)
       for (const e of dungeonMilestones(m)) {
         if (e.raidId !== src.raidId || ownedEntry(st, e)) continue;
-        if (e.kind === 'time') { if (glyphEarned(e, src.clearSeconds)) instant.add(e.keys[0]); continue; }
+        if (e.kind === 'time') {
+          // sampled runs (rates.js dungeonTracks): the glyph comes with the first run that finishes in time, at the
+          // share of the sampled runs that did, per attempt; a track with one clear time earns it at once or never
+          if (src.clearTimes) { let n = 0; for (const t of src.clearTimes) if (glyphEarned(e, t)) n++; if (n > 0) add(e.keys[0], s * src.attemptsPerHour * n / src.sampled); }
+          else if (glyphEarned(e, src.clearSeconds)) instant.add(e.keys[0]);
+          continue;
+        }
         const left = e.threshold - raidKc(p, src.raidId);
         if (left <= 0) instant.add(e.keys[0]); else add(e.keys[0], s * src.runsPerHour / left);
       }

@@ -29,6 +29,7 @@ import { createConnection } from '../src/game/connection.js';
 import { createKnowledge } from '../src/app/knowledge.js';
 import { simContext, accountSnapshot } from '../src/app/simApp.js';
 import { recipeBookFrom } from '../src/core/gameScript.js';
+import { SLOW, SLOW_REASON } from './slow.js';
 
 export const GAME_DATA_DIR = process.env.SW_GAME_DATA || '/mnt/project-files/data/game-data';
 // (the newest scapewatch-data-<date>.json in the data folder)
@@ -43,11 +44,18 @@ function newestExport() {
 export const EXPORT_FILE = process.env.SW_EXPORT || newestExport();
 export const GAME_FILES = ['items', 'mobs', 'nodes', 'paths', 'quests', 'raids', 'raid-trees', 'skills', 'xp-table'];
 
-/** Why the real data can't be read (a reason for t.skip), or null when it can. */
-export function realDataMissing() {
+// why the files can't be read, or null when they can
+function dataMissing() {
   const gone = GAME_FILES.map(f => join(GAME_DATA_DIR, f + '.json.gz')).filter(f => !existsSync(f));
   if (!existsSync(EXPORT_FILE)) gone.push(EXPORT_FILE);
   return gone.length ? 'real game data not found (set SW_GAME_DATA / SW_EXPORT): ' + gone.join(', ') : null;
+}
+/**
+ * Why a real-account test is skipped (a reason for t.skip), or null when it runs: the files can't be read, or this is
+ * the default run (slow.js: the exported account's tests run with `npm run test:slow` only, wherever the files are).
+ */
+export function realDataMissing() {
+  return dataMissing() || (SLOW ? null : SLOW_REASON);
 }
 
 const readGz = name => JSON.parse(gunzipSync(readFileSync(join(GAME_DATA_DIR, name + '.json.gz'))).toString('utf8'));
@@ -102,7 +110,7 @@ function knowledgeFrom(conn, k) {
  * first). opts.thanksInHours: hours to the next Thank You claim (unknown from the export; see the header).
  */
 export function realAccount(opts = {}) {
-  const why = realDataMissing();
+  const why = dataMissing();
   if (why) throw new Error(why);
   const files = loadGameFiles(), exported = loadExport();
   const cs = exported.customState || null;

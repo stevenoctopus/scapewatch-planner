@@ -87,6 +87,38 @@ test('raidWaves: the waves, then the corrupted wave (outer × 1.25, centre × 1.
   assert.deepEqual(raidWaves({ waves: [['a']] }).length, 1);
 });
 
+test('Delve XP: the multiplier × the damage each hit of the host takes off a monster, rounded hit by hit (a half up); a clone\'s hits pay nothing', () => {
+  // one member: hits of 5 on a monster of 12 HP take off 5, 5, 2: 2.5 → 3, 2.5 → 3, 1 = 7
+  const r = runDungeon({ party: party({ xpMult: 0.5 }), interval: 2, gap: 9, waves: [[mobOf({ hp: 12, interval: 100 })]] }, rand());
+  assert.equal(r.hostDamage, 12); assert.equal(r.hostRolled, 15); assert.equal(r.hostXp, 7);
+  // with an XP bonus in the multiplier (0.5 × 1.4): 3.5 → 4, 3.5 → 4, 1.4 → 1
+  assert.equal(runDungeon({ party: party({ xpMult: 0.7 }), interval: 2, gap: 9, waves: [[mobOf({ hp: 12, interval: 100 })]] }, rand()).hostXp, 9);
+  // a multiplier of 1 has nothing to round; without one the run counts no XP
+  assert.equal(runDungeon({ party: party({ xpMult: 1 }), interval: 2, gap: 9, waves: [[mobOf({ hp: 12, interval: 100 })]] }, rand()).hostXp, 12);
+  assert.equal(runDungeon({ party: party(), interval: 2, gap: 9, waves: [[mobOf({ hp: 12, interval: 100 })]] }, rand()).hostXp, 0);
+  // two members on one monster of 10 HP: the host's 5 pays 3, the clone's 5 nothing
+  const two = runDungeon({ party: party({ members: 2, xpMult: 0.5 }), interval: 2, gap: 9, waves: [[mobOf({ interval: 100 })]] }, rand());
+  assert.equal(two.damage, 10); assert.equal(two.hostXp, 3);
+});
+
+test('dungeonStats: XP per hour is mean XP over mean seconds plus the seconds between runs; the cleared runs\' times are kept', () => {
+  // certain swings: every run is the same 4 s, 10 damage, 6 XP (two hits of 5 at 0.5 each, rounded up)
+  const setup = { party: party({ xpMult: 0.5 }), interval: 2, gap: 9, waves: [[mobOf()]] };
+  const s = dungeonStats(setup, { runs: 20, seed: 2, overhead: 1 });
+  assert.equal(s.hostXp, 6); assert.equal(s.seconds, 4); assert.equal(s.clearChance, 1);
+  assert.equal(s.xpPerHour, 6 / 5 * 3600); assert.equal(s.se.xpPerHour, 0);
+  assert.deepEqual(s.clearTimes, new Array(20).fill(4));
+  assert.equal(dungeonStats(setup, { runs: 20, seed: 2 }).xpPerHour, 6 / 4 * 3600);
+  // chance in it: the error of the ratio is there, and two seeds agree within it
+  const cell = { hit: 0.5, d: [1, 3], q: [0.5, 0.5] };
+  const rnd = { party: party({ members: 2, hp: 12, xpMult: 0.5 }), interval: 2, gap: 9, waves: [[mobOf({ hp: 9, player: all(cell), mob: all(cell) }), mobOf({ hp: 9, player: all(cell), mob: all(cell) })]] };
+  const a = dungeonStats(rnd, { runs: 800, seed: 3, overhead: 0.5 }), b = dungeonStats(rnd, { runs: 800, seed: 4, overhead: 0.5 });
+  assert.ok(a.se.xpPerHour > 0 && a.se.hostXp > 0);
+  assert.ok(Math.abs(a.xpPerHour - b.xpPerHour) < 5 * (a.se.xpPerHour + b.se.xpPerHour));
+  assert.equal(a.clearTimes.length, Math.round(a.clearChance * 800));
+  assert.ok(a.clearTimes.every((t, k) => k === 0 || t >= a.clearTimes[k - 1]));
+});
+
 test('dungeonStats: the same seed gives the same figures; targets are one of the living, each as likely', () => {
   // two monsters, one swing kills either: the first swing picks each half the time
   const cell = { hit: 0.5, d: [1, 3], q: [0.5, 0.5] };

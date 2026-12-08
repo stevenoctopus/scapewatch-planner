@@ -27,10 +27,20 @@
 //  - A member at 0 HP is dead for the rest of the wave (seen). A wave is cleared when its five are dead; the next
 //    spawns `gap` seconds later (waveGap below). With no member left the run ends: a wipe costs nothing but the
 //    supplies used, gives no loot, and keeps the Delve XP already paid (seen).
-//  - Delve XP is paid on the host's own hits only: the tier's multiplier × the damage the server counts for the
-//    host (its raid_contrib_update damageDealt: each hit as rolled, the part past a monster's last HP included).
-//    Seen: 240 counted (224 of it taken off monsters), 120 XP on Feeble's 0.5 in 24 drops, one per hit; the clones'
-//    903 paid nothing. The single drops are not half their hit (DUNGEON_NOTES.xpDrops).
+//  - Delve XP is paid on the host's own hits only, one drop per hit; the clones' 903 damage paid nothing (seen).
+//    Seen, hit by hit (24 drops, Feeble's multiplier 0.5): 20 drops are half the damage the hit took off the monster,
+//    a half rounded up (16 → 8, 17 → 9, 5 → 3; a hit of 18 on a monster with 5 HP left → 3, of 5 on one with 4 → 2);
+//    the other 4 are 1 more than that (11 → 7, 3 → 3, 2 → 2, 15 taken off → 9), for a reason the record does not
+//    show. The account's XP bonus on Delve was 2.8% then (no Delve XP talent), which moves none of those 24 to another
+//    whole number, so the record neither shows nor rules out the bonus; it is published as on all XP and is applied.
+//    So a run's Delve XP is counted as Σ round(multiplier × (1 + XP bonus) × damage taken off), a half up, over the
+//    host's hits (hostXp: 116 of the 120 that run paid; DUNGEON_NOTES.xpDrops). The server's own count of the host's
+//    damage (raid_contrib_update damageDealt) is each hit as rolled, the part past a monster's last HP included: 240
+//    against 224 taken off.
+//  - Between runs (seen, the same run): the host's lobby starts the fight 0.36 s after raid_start, with no countdown
+//    (its startingIn stayed null); on entry the host is moved to the dungeon, and 0.15 s after the wipe it stood on
+//    the node it had left with its queued task running again and its HP full (38 of 38, half a minute after dying
+//    at 0); the lobby was back in its 'lobby' state with all five members. RUN_OVERHEAD is those two delays.
 //
 // Not known (DUNGEON_NOTES): whether dead members come back for the next wave; whether a bite is taken in the gap
 // between two waves; the order of a member tick and a monster tick at the same instant; the server's tick.
@@ -43,9 +53,15 @@ export const DUNGEON_NOTES = Object.freeze({
   gapBites: 'unknown: whether a member eats in the gap between two waves; taken as eating whenever it is at or below Eat below and its bite timer is ready',
   tie: 'unknown: the order of a party tick and a monster\'s swing at the same instant; the party\'s is taken first',
   tick: 'unmodelled: the server acts on its own tick, so a swing comes up to 0.3 s after its time (seen); here each swing comes at its time, and a bite 0.2 s after its hit (seen: 0.1 to 0.3 s) or when its timer is ready',
-  xpDrops: 'unknown: how a single hit\'s Delve XP drop is worked out (the recorded run\'s 24 drops sum to exactly half the host\'s counted damage, but 8 of them are not half their own hit); the run\'s XP is taken as the multiplier × the host\'s counted damage',
+  xpDrops: 'unknown: why 4 of the recorded run\'s 24 Delve XP drops were 1 more than half the damage their hit took off the monster (a half rounded up), which the other 20 are; a run\'s Delve XP is counted at that rule on every hit of the host (116 of the 120 XP the run paid), with the tier\'s multiplier and the published XP bonuses (which the record neither shows nor rules out), rounded to the nearest whole number hit by hit',
+  between: 'unknown: the Spirit and, after a cleared run, the HP the next run starts with; a run is taken to start with full HP (seen after a wipe) and no Spirit (the least it can be: the recorded run ended with none)',
+  overhead: 'unmodelled: the seconds between two runs are the two delays seen on one run (raid_start to the fight 0.36 s, the wipe to the queue 0.15 s); the lobby is taken to stand from run to run (seen: back in its lobby state with its five members after the wipe)',
+  sampled: 'a dungeon run\'s figures (seconds, Delve XP, bites, the chance to clear) are the means of seeded runs of the swing-by-swing rules, not exact: each carries its standard error (src.se)',
   supplies: 'unmodelled: the run is played with the potions and ammunition it starts with to its end; the charges and missiles it uses are counted, not run out',
 });
+
+/** Seconds a run costs beyond its fight (seen on one run: raid_start to combat_start 0.36 s, the end to the queued task 0.15 s). */
+export const RUN_OVERHEAD = 0.51;
 
 /** Seconds from the hit that brings a member under Eat below to its bite (the server's tick; a bite the timer was holding comes when the timer is ready, no later). Seen: 0.1 to 0.3 s on the host's bites; 0.2 replays the clones' 18 too. */
 export const EAT_DELAY = 0.2;
@@ -72,6 +88,8 @@ export function seeded(seed) {
  * The state of a run and the steps that move it. The timed loop (runDungeon) and the replay of a record both drive
  * these, so the replay checks the same rules the plan runs.
  *  party = { members (1 to 5), hp (max HP), spirit (Spirit points at the start), maxSpirit, spiritOnKill,
+ *            xpMult (Delve XP per damage the host takes off a monster: the tier's multiplier × (1 + the XP bonus);
+ *            hostXp counts it, each hit rounded to the nearest whole number, a half up),
  *            eat: { below (a bite is taken at or under this HP), cooldown (s), delay (s from the hit, or from the
  *                   timer, to the bite: EAT_DELAY), waste (0..1), saver (0..1), foods: [{ id, heal, qty }] } | null }
  */
@@ -82,10 +100,13 @@ export function createRun(party) {
     members: Array.from({ length: party.members }, (_, i) => ({ i, hp: party.hp, spirit: party.spirit, alive: true, eatReady: 0, lowSince: null })),
     mobs: [],
     foods: eat ? eat.foods.map(f => ({ ...f })) : [],
-    swings: 0, hostDamage: 0, hostRolled: 0, damage: 0, taken: 0, bites: {}, biteLog: [], deaths: [], kills: 0,
+    swings: 0, hostDamage: 0, hostRolled: 0, hostXp: 0, damage: 0, taken: 0, bites: {}, biteLog: [], deaths: [], kills: 0,
   };
   const livingMobs = () => S.mobs.filter(x => x.alive);
   const livingMembers = () => S.members.filter(x => x.alive);
+  // (the timed loop's own: how many live, and the k-th of them, without a list per swing)
+  const count = list => { let n = 0; for (let i = 0; i < list.length; i++) if (list[i].alive) n++; return n; };
+  const nth = (list, k) => { for (let i = 0; i < list.length; i++) if (list[i].alive && k-- === 0) return list[i]; return null; };
 
   /** A wave spawns at time t: specs = [{ hp, spirit, interval, swings? }]. */
   function spawn(t, specs) {
@@ -143,7 +164,7 @@ export function createRun(party) {
     const d = Math.min(dmg, mob.hp);
     if (d > 0) {
       mob.hp -= d; mob.spirit = Math.max(0, mob.spirit - 1);
-      S.damage += d; if (i === 0) { S.hostDamage += d; S.hostRolled += dmg; }
+      S.damage += d; if (i === 0) { S.hostDamage += d; S.hostRolled += dmg; S.hostXp += Math.floor(d * (party.xpMult || 0) + 0.5 + 1e-9); }
       if (mob.hp <= 0) { mob.alive = false; S.kills++; mb.spirit = Math.min(party.maxSpirit, mb.spirit + party.spiritOnKill); }
     }
     return d;
@@ -163,7 +184,7 @@ export function createRun(party) {
     }
     return d;
   }
-  return { S, spawn, bitesUntil, memberPay, memberHit, mobPay, mobHit, livingMobs, livingMembers };
+  return { S, spawn, bitesUntil, memberPay, memberHit, mobPay, mobHit, livingMobs, livingMembers, count, nth };
 }
 
 // one landed swing's damage from a cell's distribution ({ d: [damage], q: [chance] })
@@ -204,20 +225,20 @@ export function runDungeon(setup, rand) {
       if (who < 0) {
         for (const mb of S.members) {
           if (!mb.alive) continue;
-          const foes = run.livingMobs();
-          if (!foes.length) break;
-          const mob = foes[Math.floor(rand() * foes.length)];
+          const n = run.count(S.mobs);
+          if (!n) break;
+          const mob = run.nth(S.mobs, Math.floor(rand() * n));
           const aOn = run.memberPay(mb.i) ? 1 : 0, cell = mob.spec.player[aOn][mob.spirit > 0 ? 1 : 0];
           if (rand() < cell.hit) run.memberHit(mb.i, mob.j, draw(cell, rand));
         }
         nextParty = t + setup.interval;
-        if (!run.livingMobs().length) break;
+        if (!run.count(S.mobs)) break;
       } else {
         const mob = S.mobs[who];
         for (let s = 0; s < (mob.spec.swings || 1); s++) {
-          const foes = run.livingMembers();
-          if (!foes.length) break;
-          const mb = foes[Math.floor(rand() * foes.length)];
+          const n = run.count(S.members);
+          if (!n) break;
+          const mb = run.nth(S.members, Math.floor(rand() * n));
           const aOn = run.mobPay(who) ? 1 : 0, cell = mob.spec.mob[aOn][mb.spirit > 0 ? 1 : 0];
           if (rand() < cell.hit) {
             const first = s === 0 && (mob.spec.swings || 1) > 1 && cell.dCrit;
@@ -225,38 +246,48 @@ export function runDungeon(setup, rand) {
           }
         }
         nextMob[who] = t + mob.spec.interval;
-        if (!run.livingMembers().length) { wipeWave = w; break; }
+        if (!run.count(S.members)) { wipeWave = w; break; }
       }
     }
     if (wipeWave == null) waveEnds.push(t);
   }
-  return { cleared: wipeWave == null, wipeWave, wavesCleared: waveEnds.length, seconds: t, waveEnds, hostDamage: S.hostDamage, hostRolled: S.hostRolled, damage: S.damage, taken: S.taken,
-    swings: S.swings, bites: S.bites, deaths: S.deaths, alive: run.livingMembers().length };
+  return { cleared: wipeWave == null, wipeWave, wavesCleared: waveEnds.length, seconds: t, waveEnds, hostDamage: S.hostDamage, hostRolled: S.hostRolled, hostXp: S.hostXp, damage: S.damage, taken: S.taken,
+    swings: S.swings, bites: S.bites, deaths: S.deaths, alive: run.count(S.members) };
 }
 
 /**
  * `runs` runs from one seed: the means the plan needs and how sure they are.
- * -> { runs, clearChance, seconds, hostDamage, hostRolled, swings, wavesCleared (means), bites: { foodId: mean },
- *      se: { seconds, hostRolled, swings, clearChance } (standard errors of those means), wipes: { wave: share } }
+ * opts.overhead: the seconds between two runs (RUN_OVERHEAD), for xpPerHour.
+ * -> { runs, clearChance, seconds, hostDamage, hostRolled, hostXp, swings, wavesCleared (means), bites: { foodId: mean },
+ *      xpPerHour (the host's Delve XP per hour of runs back to back: mean XP ÷ (mean seconds + overhead)),
+ *      clearTimes: [the cleared runs' seconds, ascending],
+ *      se: { seconds, hostRolled, hostXp, swings, clearChance, xpPerHour } (standard errors), wipes: { wave: share } }
  */
-export function dungeonStats(setup, { runs = 2000, seed = 1 } = {}) {
+export function dungeonStats(setup, { runs = 2000, seed = 1, overhead = 0 } = {}) {
   const rand = seeded(seed);
-  const sum = { seconds: 0, hostDamage: 0, hostRolled: 0, swings: 0, wavesCleared: 0 }, sq = { seconds: 0, hostRolled: 0, swings: 0 };
-  const bites = {}, wipes = {};
-  let clears = 0;
+  const sum = { seconds: 0, hostDamage: 0, hostRolled: 0, hostXp: 0, swings: 0, wavesCleared: 0 }, sq = { seconds: 0, hostRolled: 0, hostXp: 0, swings: 0 };
+  const bites = {}, wipes = {}, clearTimes = [];
+  let clears = 0, xt = 0;
   for (let k = 0; k < runs; k++) {
     const r = runDungeon(setup, rand);
     for (const f in sum) sum[f] += r[f];
     for (const f in sq) sq[f] += r[f] * r[f];
+    xt += r.hostXp * r.seconds;
     for (const id in r.bites) bites[id] = (bites[id] || 0) + r.bites[id];
-    if (r.cleared) clears++; else wipes[r.wipeWave] = (wipes[r.wipeWave] || 0) + 1;
+    if (r.cleared) { clears++; clearTimes.push(r.seconds); } else wipes[r.wipeWave] = (wipes[r.wipeWave] || 0) + 1;
   }
-  const mean = f => sum[f] / runs, se = f => Math.sqrt(Math.max(0, sq[f] / runs - mean(f) * mean(f)) / runs);
+  const mean = f => sum[f] / runs, vr = f => Math.max(0, sq[f] / runs - mean(f) * mean(f)), se = f => Math.sqrt(vr(f) / runs);
   const pc = clears / runs;
   for (const id in bites) bites[id] /= runs;
   for (const w in wipes) wipes[w] /= runs;
-  return { runs, clearChance: pc, seconds: mean('seconds'), hostDamage: mean('hostDamage'), hostRolled: mean('hostRolled'), swings: mean('swings'), wavesCleared: mean('wavesCleared'), bites,
-    se: { seconds: se('seconds'), hostRolled: se('hostRolled'), swings: se('swings'), clearChance: Math.sqrt(pc * (1 - pc) / runs) }, wipes };
+  clearTimes.sort((a, b) => a - b);
+  // runs back to back: XP per second is mean XP ÷ mean seconds (each run a renewal); its standard error by the delta
+  // method on the two means, with their covariance
+  const X = mean('hostXp'), T = mean('seconds') + overhead, ratio = T > 0 ? X / T : 0, cov = xt / runs - X * mean('seconds');
+  const seRatio = T > 0 ? Math.sqrt(Math.max(0, vr('hostXp') - 2 * ratio * cov + ratio * ratio * vr('seconds')) / runs) / T : 0;
+  return { runs, clearChance: pc, seconds: mean('seconds'), hostDamage: mean('hostDamage'), hostRolled: mean('hostRolled'), hostXp: X, swings: mean('swings'), wavesCleared: mean('wavesCleared'), bites,
+    xpPerHour: ratio * 3600, clearTimes,
+    se: { seconds: se('seconds'), hostRolled: se('hostRolled'), hostXp: se('hostXp'), swings: se('swings'), clearChance: Math.sqrt(pc * (1 - pc) / runs), xpPerHour: seRatio * 3600 }, wipes };
 }
 
 /** A boss swings three times per attack, the first a crit when it lands (raids.json; seen for the Slime Monarch). */
@@ -293,26 +324,31 @@ export function partyEat(p, maxHP, items, talentFoodHeal = 0) {
 
 /**
  * The run of `raid` by account p and `clones` clones, as runDungeon and dungeonStats take it, or null when a monster
- * of it has no fight (combat.duel). opts: { clones (4), loadoutId, eat (partyEat's; null: no food) }.
+ * of it has no fight (combat.duel). opts: { clones (4), loadoutId, eat (partyEat's; null: no food), spirit (the
+ * Spirit each member starts with; default the account's now), reduction (the host's respawn reduction; default
+ * combat.respawnReduction(p)), potions (combat.duel's: the potions in effect; default the account's), xpMult (Delve
+ * XP per damage: the tier's multiplier × (1 + the XP bonus)) }.
  * `mobTypes` (mobs.json): a wave's monsters are mob types, given an encounter of their own here when they have none.
  */
 export function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
   const clones = opts.clones == null ? 4 : opts.clones;
   let party = null, interval = null;
-  const waves = [];
+  const waves = [], duels = new Map();
   for (const w of raidWaves(raid)) {
     const specs = [];
     for (const { id, scale } of w) {
       if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
-      const d = combat.duel(p, id, { scale, loadoutId: opts.loadoutId });
+      const k = id + '|' + scale;
+      if (!duels.has(k)) duels.set(k, combat.duel(p, id, opts.potions ? { scale, loadoutId: opts.loadoutId, potions: opts.potions } : { scale, loadoutId: opts.loadoutId }));
+      const d = duels.get(k);
       if (!d) return null;
       if (!party) {
-        party = { members: clones + 1, hp: d.playerHP, spirit: p.spiritPoints == null ? d.maxSpirit : Math.min(p.spiritPoints, d.maxSpirit), maxSpirit: d.maxSpirit, spiritOnKill: d.spiritOnKill, eat: opts.eat || null };
+        party = { members: clones + 1, hp: d.playerHP, spirit: Math.min(opts.spirit != null ? opts.spirit : p.spiritPoints == null ? d.maxSpirit : p.spiritPoints, d.maxSpirit), maxSpirit: d.maxSpirit, spiritOnKill: d.spiritOnKill, eat: opts.eat || null, xpMult: opts.xpMult || 0 };
         interval = d.player[0][0].interval;
       }
       specs.push({ id, scale, hp: d.mobHP, spirit: d.mobSpirit, interval: d.mob[0][0].interval, swings: isBoss(id) ? BOSS_SWINGS : 1, player: d.player, mob: d.mob });
     }
     waves.push(specs);
   }
-  return { party, interval, gap: waveGap(combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
+  return { party, interval, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
 }

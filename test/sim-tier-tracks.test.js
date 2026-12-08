@@ -13,6 +13,7 @@ import { luckChanceFor } from '../src/core/rules.js';
 import { scrollChance, scrollStepChance } from '../src/core/sim/scrolls.js';
 import { almanacOneIn, ALMANAC_LINES, RELIC_KINDS, RELIC_VARIANTS, TELESCOPE_TIERS, almanacItemId } from '../src/core/sim/taskDrops.js';
 import { realisticAccount, SK } from './realistic-account.js';
+import { slow } from './slow.js';
 
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
@@ -168,7 +169,7 @@ function taskItems() {
   return it;
 }
 
-test('realistic account with the real items: every telescope is reached (none blocks), the rest of the log is priced', () => {
+test('realistic account with the real items: every telescope is reached (none blocks), the rest of the log is priced', slow, () => {
   const R = realisticAccount({ extraItems: taskItems() });
   const X99 = R.xpTable.xpForLevel[99];
   const r = simulate(R.m, R.p, empty, { ...R.ctx, goals: { ...Object.fromEntries(SK.map(s => [s, X99])), luck: X99 }, log: true });
@@ -186,7 +187,7 @@ test('realistic account with the real items: every telescope is reached (none bl
 // rates per track object and ownership state. Neither may change a result: checked against opts.noPrune /
 // opts.noDropMemo, which do neither, bit for bit over the first 1000 events of the realistic account with the real items (with the game's task sizes the first tier is pruned after event 800; before them, at the
 // 498th split since Ruling AR: a tier's telescopes take 517 expected tasks, not ln 2 × 500).
-test('pruning dominated tiers and the drop memo change nothing (realistic account with items, first 1000 events)', () => {
+test('pruning dominated tiers and the drop memo change nothing (realistic account with items, first 1000 events)', slow, () => {
   const R = realisticAccount({ extraItems: taskItems() });
   const X99 = R.xpTable.xpForLevel[99];
   const ctx = { ...R.ctx, goals: { ...Object.fromEntries(SK.map(s => [s, X99])), luck: X99 }, log: true };

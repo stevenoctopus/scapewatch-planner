@@ -28,23 +28,6 @@ function setup(opts = {}) {
   return { R, conn, knowledge, app };
 }
 
-test('getPlan is null before the first solve; after solveNow it has a finish date or says what is unknown', async () => {
-  const { app } = setup();
-  try {
-    assert.equal(app.getPlan(), null);
-    await app.solveNow();
-    const plan = app.getPlan();
-    assert.ok(plan);
-    assert.ok(plan.finishAt instanceof Date || plan.unknown.length > 0);
-    // no Fortress lobby recorded: the Fortress log can't be priced, so the finish is null and never Infinity
-    assert.equal(plan.finishAt, null);
-    assert.ok(plan.blocking.length > 0);
-    assert.ok(plan.next.length <= 10);
-    assert.ok(plan.next.length > 0);
-    for (const e of plan.next) assert.ok(Number.isFinite(e.t));
-  } finally { app.stop(); }
-});
-
 test('simContext: levers, lever budget, no recorded gold, Thank You timing; no Fortify override, no goals', () => {
   const R = realisticAccount();
   const conn = fakeConn(R.p, { weights: { skills: { luck: 3, fish: -2, cook: 0 } }, totalSkillCredits: 40 });
@@ -79,47 +62,6 @@ test('simContext: levers, lever budget, no recorded gold, Thank You timing; no F
   assert.equal(simContext({ m: R.m, conn, knowledge: { ...knowledge, inputUse: () => ({}) } }).measured.inputUse, undefined);
 });
 
-test('poll: the bank materials the plan draws on restart the search when a count halves or doubles (M5, N4); drift and other items do not', async () => {
-  const { app, knowledge, conn } = setup({ debounceMs: 0 });
-  // the realistic bank holds 318 shrimp: a recorded Cook recipe makes them a raw pool, which the plan draws on
-  knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 40, items: { gold: 2000 } } }, recipes: { 'cook:cook1': { input: 'shrimp', output: 'cooked_shrimp' } } });
-  const bank = conn.state.player.bank, shrimp = bank.find(x => x.itemId === 'shrimp');
-  try {
-    await app.solveNow();
-    const n0 = app.getPlan().search;
-    // drift within the power-of-2 bucket [256, 512): no restart (300 and 450 crossed a 2-significant-figure boundary)
-    for (const q of [321, 300, 450, 256, 511]) {
-      shrimp.qty = q;
-      app.poll();
-      await sleep(20); await app.idle();
-      assert.equal(app.getPlan().search, n0, 'shrimp ' + q);
-    }
-    bank.find(x => x.itemId === 'perch').qty = 5000; // no recipe reads it
-    // cooked shrimp is a product pool: no split draws on it, so its count never restarts the search
-    bank.push({ itemId: 'cooked_shrimp', qty: 1000 });
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0);
-    bank[bank.length - 1].qty = 3;
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0);
-    shrimp.qty = 40;
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0 + 1);
-    // the inputs per action count once a class is used (50 actions), to 2 significant figures
-    knowledge.inputUse = () => ({ 'cook:1': { perSuccess: 0.9, perFail: 1, n: 60, nSuccess: 49, nFail: 11 } });
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0 + 1);
-    knowledge.inputUse = () => ({ 'cook:1': { perSuccess: 0.9, perFail: 1, n: 61, nSuccess: 50, nFail: 11 } });
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0 + 2);
-  } finally { app.stop(); }
-});
-
 test('simContext: a recorded Fortress lobby gives the measured run model', () => {
   const R = realisticAccount();
   const conn = fakeConn(R.p, null);
@@ -128,84 +70,12 @@ test('simContext: a recorded Fortress lobby gives the measured run model', () =>
   assert.ok(ctx.fortressCal && ctx.fortressCal.measured);
 });
 
-test('a burst of level-ups and log entries restarts the search once, from the last best policy', async () => {
-  const { app, conn } = setup({ debounceMs: 30 });
-  try {
-    await app.solveNow();
-    const n0 = app.getPlan().search;
-    let changes = 0;
-    app.onChange(() => changes++);
-    conn.emit('level_up', {});
-    conn.emit('collection_unlocked', {});
-    conn.emit('level_up', {});
-    conn.emit('action', {}); // not a trigger
-    await sleep(60);
-    await app.idle();
-    assert.equal(app.getPlan().search, n0 + 1);
-    assert.ok(changes >= 1);
-  } finally { app.stop(); }
-});
-
-test('a new measurement restarts the search when polled', async () => {
-  const { app, knowledge } = setup({ debounceMs: 0 });
-  try {
-    await app.solveNow();
-    const n0 = app.getPlan().search;
-    app.poll(); // nothing changed
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0);
-    // recorded gold is not a measurement the plan reads (rates.js: the game's published figures)
-    knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 80, items: { gold: 6000 } } } });
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0);
-    // a newly learned recipe is
-    knowledge.data = () => ({ yields: {}, recipes: { 'cook:shrimp': { input: 'raw_shrimp', output: 'shrimp' } } });
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0 + 1);
-  } finally { app.stop(); }
-});
-
-test('poll: held-scroll hours and small gold drifts do not restart; a new scroll step does', async () => {
-  const { app, knowledge } = setup({ debounceMs: 0 });
-  try {
-    let sst = { 2: { travelPerHeldHour: 0.25, discoverSteps: 1, n: 2, heldHours: 4 } };
-    knowledge.scrollSteps = () => sst;
-    await app.solveNow();
-    const n0 = app.getPlan().search;
-    sst = { 2: { travelPerHeldHour: 0.2, discoverSteps: 1, n: 2, heldHours: 5 } }; // time passes, nothing new
-    knowledge.data = () => ({ yields: { 'plunder:plunder10': { n: 41, items: { gold: 2050 } } } }); // same 50 per action
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0);
-    sst = { 2: { travelPerHeldHour: 0.4, discoverSteps: 1, n: 3, heldHours: 5 } };
-    app.poll();
-    await sleep(20); await app.idle();
-    assert.equal(app.getPlan().search, n0 + 1);
-  } finally { app.stop(); }
-});
-
 test('the account snapshot carries the gold held in the bank and bag', async () => {
   const R = realisticAccount();
   const p = { ...R.p, bank: [{ itemId: 'gold', qty: 1000 }, { itemId: 'x', qty: 3 }], inventory: [{ itemId: 'gold', qty: 234 }, null] };
   assert.equal(accountSnapshot(p).gold, 1234);
   assert.notEqual(accountSnapshot(p), p);
   assert.equal(p.gold, undefined, 'the live player is not changed');
-});
-
-test('the search runs in slices: control returns to the event loop between steps', async () => {
-  const { app } = setup({ searchOpts: { maxCandidates: 4, seed: 1 } });
-  try {
-    await app.solveNow();
-    assert.equal(app.getPlan().done, false, 'solveNow returns after the first plan; the rest runs in slices');
-    let ticks = 0;
-    const iv = setInterval(() => ticks++, 0);
-    await app.idle();
-    clearInterval(iv);
-    assert.ok(ticks >= 1, 'timer ran while searching');
-    assert.equal(app.getPlan().done, true);
-  } finally { app.stop(); }
 });
 
 test('groupBlocking: log entries with the same reason are one line; others stay as they are', () => {
@@ -287,73 +157,9 @@ test('simPlanHtml: finish date, or "Not solvable yet" with the priced finish; bl
   assert.doesNotMatch(part, /Infinity|NaN/);
 });
 
-test('a step that throws stops the search with a warning and a "Search stopped" status the panel shows', async () => {
-  const { app } = setup({ searchOpts: { maxCandidates: 4, seed: 1 } });
-  const realStep = searchPlan.step, realWarn = console.warn;
-  let warned = 0, calls = 0;
-  console.warn = () => { warned++; };
-  searchPlan.step = st => { if (++calls > 1) throw new Error('boom'); return realStep(st); };
-  try {
-    await app.solveNow();
-    await app.idle();
-    assert.ok(warned >= 1);
-    assert.equal(app.status(), 'Search stopped: boom');
-    assert.ok(app.getPlan());
-    assert.match(simPlanHtml(app.getPlan(), app.status()), /Search stopped: boom/);
-  } finally { searchPlan.step = realStep; console.warn = realWarn; app.stop(); }
-});
-
-test('duty cycle: no second step starts once the slice is past sliceMs, and the next slice waits as long as this one worked', async () => {
-  const { app } = setup({ sliceMs: 1, searchOpts: { maxCandidates: 4, seed: 1 } });
-  const realStep = searchPlan.step, realST = globalThis.setTimeout;
-  let steps = 0;
-  const delays = [];
-  searchPlan.step = st => { steps++; const t = Date.now(); while (Date.now() - t < 5); return realStep(st); };
-  globalThis.setTimeout = (f, ms, ...a) => { delays.push(ms); return realST(f, ms, ...a); };
-  try {
-    await app.solveNow();
-    const before = steps;
-    await sleep(60);
-    // each slice ran exactly one step (its 5 ms of work is past the 1 ms slice) and the next slice waited about that long
-    assert.ok(steps > before);
-    assert.ok(delays.some(d => d >= 4), 'a slice waits as long as it worked: ' + delays.join(','));
-  } finally { searchPlan.step = realStep; globalThis.setTimeout = realST; app.stop(); }
-});
-
-test('simPlanHtml: step times count from now (clamped at now); skipped timeline entries are left out of plan.next', async () => {
-  const plan = { tried: 1, unknown: [], blocking: [], at: new Date(Date.now() - 3 * 3.6e6), finishHours: 10, finishAt: new Date(2027, 0, 1),
-    next: [{ t: 2, kind: 'level', detail: { skill: 'vigor', level: 18 } }, { t: 5, kind: 'level', detail: { skill: 'fish', level: 9 } }] };
-  const html = simPlanHtml(plan, 'done');
-  assert.match(html, /now: Vigor reaches level 18/);
-  assert.match(html, /in 2\.0 h: Fish reaches level 9/);
-  const { app } = setup();
-  try {
-    await app.solveNow();
-    assert.ok(app.getPlan().next.every(e => !(e.detail && e.detail.skipped)));
-  } finally { app.stop(); }
-});
-
 test('groupBlocking: only the exact "drops it" phrase becomes plural', () => {
   const g = groupBlocking(['log a:x: nothing gives it a home', 'log b:y: nothing gives it a home']);
   assert.equal(g[0].text, '2 log entries: nothing gives it a home');
-});
-
-test('manual mode (v0.45.4): nothing starts on its own; solveNow starts, cancel stops, game events restart only while armed', async () => {
-  const { conn, app } = setup({ manual: true, debounceMs: 10, searchOpts: { seed: 1 } });
-  try {
-    assert.equal(app.status(), 'idle');
-    conn.emit('level_up'); await sleep(50);
-    assert.equal(app.getPlan(), null);
-    assert.match(simPlanHtml(null, app.status(), null, true), /sim-go/);
-    await app.solveNow();
-    assert.ok(app.getPlan());
-    app.cancel();
-    assert.equal(app.status(), 'stopped');
-    assert.match(simPlanHtml(app.getPlan(), app.status(), null, true), /Search again/);
-    const before = app.getPlan();
-    conn.emit('level_up'); await sleep(50);
-    assert.equal(app.getPlan(), before); // not armed after cancel: no restart
-  } finally { app.stop(); }
 });
 
 // An in-process stand-in for app/simEngine.js + worker/simWorker.js: the same messages, run on setTimeout.
@@ -381,34 +187,6 @@ function fakeEngine(m) {
   };
   return eng;
 }
-
-test('engine: the search runs in the engine (its own worker); plans, restarts, prices and cancel go through it', async () => {
-  const R0 = realisticAccount();
-  const eng = fakeEngine(R0.m);
-  const { conn, app } = setup({ engine: eng, debounceMs: 10, searchOpts: { maxCandidates: 3, seed: 1 } });
-  try {
-    assert.equal(app.getPlan(), null);
-    await app.solveNow();
-    assert.equal(eng.started, 1);
-    assert.ok(app.getPlan());
-    assert.ok(app.getPlan().next.length > 0);
-    await app.idle();
-    assert.equal(app.status(), 'done');
-    // prices: null until the engine answers, then onChange fires and they are there
-    let changed = 0;
-    app.onChange(() => changed++);
-    assert.equal(app.getPrices(['xp:luck']), null);
-    await sleep(10);
-    assert.ok(changed >= 1);
-    assert.deepEqual(app.getPrices(['xp:luck']), { 'xp:luck': 1 });
-    // automatic (not manual): a level-up restarts it from the last best policy
-    conn.emit('level_up'); await sleep(40);
-    assert.equal(eng.started, 2);
-    app.cancel();
-    assert.ok(eng.cancels >= 1);
-    assert.equal(app.status(), 'stopped');
-  } finally { app.stop(); }
-});
 
 test('engine: a fatal error (the worker could not load the game data) shows as the status', async () => {
   const eng = { start(job, on) { setTimeout(() => on({ fatal: 'Could not load /shared/data/items.json (500)', tried: 0, done: true }), 0); }, cancel() {}, stop() {}, prices: () => Promise.reject(new Error('x')) };

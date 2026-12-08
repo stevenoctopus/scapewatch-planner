@@ -1,4 +1,9 @@
 // Raids (Dungeons): run time, Delve XP, drops and collection-log items per run, from raids.json and the game's rules.
+// The plan's dungeon tracks no longer come from run() below: they are sampled from the swing-by-swing engine
+// (core/dungeon.js; sim/rates.js dungeonTracks), which a recorded run replays through. run() is an estimate (all
+// damage shared evenly, a wipe when it adds up past the HP) still read by the older panels (app/logCost.js,
+// app/raidRates.js, app/leverPlanner.js); its wave gap and boss escort differ from what that run showed
+// (dungeon.js waveGap, raidWaves).
 //
 // Rules used (raids.json comment + Constants):
 //  - 5-player party (clones fill empty seats); play order: waves, corrupted wave, boss wave; 30 s lobby countdown
@@ -20,11 +25,11 @@
 //  - Delve XP: damage dealt × tier multiplier (0.5 … 1.5) + completion XP (100 … 500).
 // Estimates: party damage = 5 × your own damage per second; you must be able to fight every mob safely.
 
-const RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
+export const RARE_ONE_IN = { feeble: 100, dire: 200, savage: 400, fell: 800, ancient: 1600 };
 /** The chance per finished run of rare `r` (a dropTable.rare entry) of the tiered dungeon `raidId`. */
 export const raidRareChance = (raidId, r) => 1 / (RARE_ONE_IN[raidId] || (r && r.oneInChance) || 100);
-const DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 };
-const DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
+export const DELVE_MULT = { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 };
+export const DELVE_DONE = { feeble: 100, dire: 200, savage: 300, fell: 400, ancient: 500 };
 const BOSS_MULT = { feeble: 5, dire: 5.625, savage: 6.25, fell: 6.875, ancient: 7.5 };
 const PARTY = 5;
 /** Client Constants: the lobby countdown and the dungeons' wave respawn rule. */

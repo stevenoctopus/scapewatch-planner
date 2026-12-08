@@ -14,7 +14,7 @@ const missing = existsSync(FILE) ? null : 'no recorded run at ' + FILE;
 
 // the account at the run (the server's own numbers in the record's combat_start): 38 HP, 15 of 15 Spirit, a swing
 // every 3.11 s; Eat below 60% (22.8 HP), perch heals 12, the bite timer 5 s; respawn reduction 1 (clones 0)
-const PARTY = { members: 5, hp: 38, spirit: 15, maxSpirit: 15, spiritOnKill: 3, eat: { below: 0.6 * 38, cooldown: 5, delay: EAT_DELAY, waste: 0.25, saver: 0, foods: [{ id: 'perch', heal: 12, qty: 34 }] } };
+const PARTY = { members: 5, hp: 38, spirit: 15, maxSpirit: 15, spiritOnKill: 3, xpMult: 0.5, eat: { below: 0.6 * 38, cooldown: 5, delay: EAT_DELAY, waste: 0.25, saver: 0, foods: [{ id: 'perch', heal: 12, qty: 34 }] } };
 const INTERVAL = 3.11, TOL = 0.36; // (the server acts on its tick: recorded times are up to 0.3 s late, and rounded to 0.1 s)
 
 function parse() {
@@ -41,7 +41,7 @@ function parse() {
 test('the recorded run replays: HP, Spirit, bites, deaths and waves are the engine\'s after every swing', { skip: missing || false }, () => {
   const ev = parse(), run = createRun(PARTY), S = run.S;
   const n = { p: 0, m: 0, eat: 0 };
-  let spawnAt = 0, hostBites = 0, xp = 0;
+  let spawnAt = 0, hostBites = 0, xp = 0, drop = null, dropsOver = 0, drops = 0;
   // the perch left in the bank after each of the host's bites (the server sends the bank with the host's own bites
   // only; read from the same recording): 34 at the start
   const PERCH_LEFT = [28, 23, 20, 17, 11];
@@ -64,8 +64,16 @@ test('the recorded run replays: HP, Spirit, bites, deaths and waves are the engi
       const on = run.memberPay(e.i);
       assert.equal(mb.spirit, e.spirit, at + ': member ' + e.i + ' Spirit after paying');
       assert.equal(e.o === 'm', e.dmg === 0, at);
+      const xpBefore = S.hostXp;
       run.memberHit(e.i, e.j, e.dmg);
       assert.equal(S.mobs[e.j].hp, e.mobHP, at + ': monster ' + e.j + ' HP');
+      // the host's hit and its Delve XP drop: half the damage taken off the monster (a half up), or 1 more
+      if (e.i === 0 && e.dmg > 0) {
+        assert.ok(drop != null, at + ': a Delve XP drop came with the host\'s hit');
+        const more = drop - (S.hostXp - xpBefore);
+        assert.ok(more === 0 || more === 1, at + ': the drop of ' + drop + ' against the rule\'s ' + (S.hostXp - xpBefore));
+        dropsOver += more; drops++; drop = null;
+      }
       if (e.maxHit != null) { const set = pOn.get(on) || new Set(); set.add(e.maxHit); pOn.set(on, set); }
       n.p++;
     } else if (e.kind === 'm') {
@@ -94,7 +102,7 @@ test('the recorded run replays: HP, Spirit, bites, deaths and waves are the engi
     } else if (e.kind === 'died') assert.equal(S.members[e.i].alive, false, at);
     else if (e.kind === 'clear') assert.equal(run.livingMobs().length, 0, at);
     else if (e.kind === 'end') { assert.equal(e.why, 'wipe'); assert.equal(run.livingMembers().length, 0, at); }
-    else if (e.kind === 'xp') xp += e.n;
+    else if (e.kind === 'xp') { xp += e.n; drop = e.n; }
   }
   assert.deepEqual(n, { p: 172, m: 124, eat: 5 });
   // the gaps between waves: waveGap(host's reduction 1, four clones)
@@ -106,11 +114,16 @@ test('the recorded run replays: HP, Spirit, bites, deaths and waves are the engi
   assert.equal(S.swings, 742 - 570);
   assert.equal(hostBites, 5);
   assert.equal(S.biteLog.length, 28);
-  // Delve XP: 0.5 × the host's damage as the server counts it (its hits as rolled: 240, of which 224 came off
-  // monsters); the clones' paid nothing
+  // Delve XP: one drop per hit of the host, the clones' hits paid nothing. 20 of the 24 drops are half the damage
+  // taken off the monster, rounded up (the engine's hostXp); 4 are 1 more (DUNGEON_NOTES.xpDrops). The server's own
+  // count of the host's damage is its hits as rolled (240, of which 224 came off monsters).
   assert.equal(S.hostDamage, 224);
   assert.equal(S.hostRolled, 240);
-  assert.equal(xp, S.hostRolled * 0.5);
+  assert.equal(drops, 24); assert.equal(dropsOver, 4);
+  assert.equal(S.hostXp, 116); assert.equal(xp, 120);
+  // the account's 2.8% XP bonus on Delve at the time moves none of the host's hits to another whole number: the
+  // record cannot show it
+  for (const e of ev) if (e.kind === 'p' && e.i === 0 && e.dmg > 0) for (let d = 1; d <= e.dmg; d++) assert.equal(Math.floor(d * 0.5 * 1.028285 + 0.5), Math.floor(d * 0.5 + 0.5), 'a hit of ' + d);
   // an attacker with Spirit left after paying never has the lower max hit of the two the server sent
   for (const [, set] of pOn) assert.equal(set.size, 1);
   assert.ok([...pOn.get(true)][0] > [...pOn.get(false)][0]);

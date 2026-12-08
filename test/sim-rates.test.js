@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
-import { trackRates, xpBonusAt, fightTrack, fightTracks, lootGoldPerRoll, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE, BARD_NOTES_NOTE } from '../src/core/sim/rates.js';
+import { DUNGEON_RUNS, trackRates, xpBonusAt, fightTrack, fightTracks, lootGoldPerRoll, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE, BARD_NOTES_NOTE } from '../src/core/sim/rates.js';
 import { bardNotesChance } from '../src/core/sim/scrolls.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { STYLE_MAP } from '../src/core/combat.js';
+import { dungeonSetup, dungeonStats, RUN_OVERHEAD } from '../src/core/dungeon.js';
+import { DELVE_MULT, DELVE_DONE } from '../src/core/raids.js';
 
 const fx = JSON.parse(readFileSync(new URL('./fixture-brew.json', import.meta.url)));
 const cfx = JSON.parse(readFileSync(new URL('./fixture-combat.json', import.meta.url)));
@@ -239,14 +241,31 @@ test('monsters above your Slay level are left out', () => {
   const s2 = initState(pHigh, mL);
   assert.equal(trackRates(s2, pHigh, mL, ctxC)['combat:magic:accuracy'].known, true);
 });
-test('delve track: Delve XP per hour of a safe, available dungeon run', () => {
+// the track's figures, worked out again from the engine: the final pass of the loadout the track names
+const delveOf = (mX, pp, t) => {
+  const bonus = 1 + mX.skilling.xpBonus(pp, 'delve');
+  const setup = dungeonSetup(mX.combat, mX.mobTypes, pp, mX.raids.list[0], { loadoutId: t.src.loadoutId, spirit: 0, potions: {}, xpMult: DELVE_MULT.feeble * bonus });
+  const s = dungeonStats(setup, { runs: DUNGEON_RUNS.final, seed: DUNGEON_RUNS.seed + 2, overhead: RUN_OVERHEAD });
+  return { s, per: 3600 / (s.seconds + RUN_OVERHEAD), done: DELVE_DONE.feeble * bonus };
+};
+test('delve track: Delve XP per hour of dungeon runs back to back, wipes and all, with the best loadout sampled', () => {
   const pp = toPlayer(stC, pC);
   const t = trackRates(stC, pC, mC, ctxC)['delve:feeble'];
-  const run = mC.raids.runs({ ...pp, activePotions: {} })[0]; // dungeons are fought with no potion
-  assert.ok(run.available && run.safe);
   assert.equal(t.known, true);
-  near(t.xp.delve, run.delveXp * 3600 / run.seconds);
+  assert.ok(mC.combat.loadoutIds(pp).includes(t.src.loadoutId));
+  const { s, per, done } = delveOf(mC, pp, t);
+  near(t.xp.delve, s.xpPerHour + done * s.clearChance * per);
+  near(t.src.attemptsPerHour, per); near(t.src.runsPerHour, s.clearChance * per);
+  assert.equal(t.src.sampled, DUNGEON_RUNS.final); assert.equal(t.src.clearTimes.length, Math.round(s.clearChance * DUNGEON_RUNS.final));
+  assert.ok(t.src.se.xpPerHour >= 0 && t.src.se.xpPerHour < 0.05 * t.xp.delve, 'the sampling error is carried and small');
   assert.equal(t.luckXp, 0);
+  assert.deepEqual(Object.keys(t.xp), ['delve']); // a run pays Delve XP only
+  // the uncached rates are the same figures (the same seeds)
+  assert.deepEqual(trackRates(stC, pC, mC, ctxC, { nocache: true })['delve:feeble'], t);
+  // a test's smaller passes give other figures under their own cache entry
+  const small = trackRates(stC, pC, mC, { ...ctxC, dungeonRuns: { pilot: 2, keep: 1, short: 2, final: 5, seed: 1 } })['delve:feeble'];
+  assert.equal(small.src.sampled, 5);
+  assert.deepEqual(trackRates(stC, pC, mC, ctxC)['delve:feeble'], t);
 });
 test('below the Slay requirement there is no delve track', () => {
   const pLow = { ...cp, skills: withXp({ ...cfx.player.skills, slay: { level: 3 } }) };
@@ -268,15 +287,15 @@ test('a stronger state right after a weaker one gets fresh fights (no 5-second f
   assert.equal(w['combat:magic:strength'].known, false);
   const s = trackRates(stC, pC, mF, ctxC);
   assert.equal(s['combat:magic:strength'].known, true);
-  // the same run worked out on a model that has never fought
+  // the same runs worked out on a model that has never fought
   const mN = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items: cfx.items, xpTable, raids });
-  const run = mN.raids.runs({ ...toPlayer(stC, pC), activePotions: {} })[0];
-  near(s['delve:feeble'].xp.delve, run.delveXp * 3600 / run.seconds);
-  // the weak state still has a delve track (a slower run), computed from its own player rather than the strong one
+  const strong = delveOf(mN, toPlayer(stC, pC), s['delve:feeble']);
+  near(s['delve:feeble'].xp.delve, strong.s.xpPerHour + strong.done * strong.s.clearChance * strong.per);
+  // the weak state still has a delve track (runs that pay less), computed from its own player rather than the strong one
   const mW = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items: cfx.items, xpTable, raids });
-  const runW = mW.raids.runs({ ...toPlayer(weak, pC), activePotions: {} })[0];
   assert.ok(w['delve:feeble'] && w['delve:feeble'].known);
-  near(w['delve:feeble'].xp.delve, runW.delveXp * 3600 / runW.seconds);
+  const wk = delveOf(mW, toPlayer(weak, pC), w['delve:feeble']);
+  near(w['delve:feeble'].xp.delve, wk.s.xpPerHour + wk.done * wk.s.clearChance * wk.per);
   assert.ok(w['delve:feeble'].xp.delve < s['delve:feeble'].xp.delve);
   assert.ok(s['delve:feeble'] && s['delve:feeble'].known);
 });
@@ -284,8 +303,9 @@ test('a stronger state right after a weaker one gets fresh fights (no 5-second f
 // Task 5b: per-track cache. Every track at every state of a seeded random walk must deep-equal (same numbers, same
 // key order, same gold notes) a fresh computation with no cache.
 import { realisticAccount, SK } from './realistic-account.js';
+import { slow } from './slow.js';
 
-test('per-track cache: a 1,000-state random walk and a one-change sweep match the uncached rates exactly', () => {
+test('per-track cache: a 1,000-state random walk and a one-change sweep match the uncached rates exactly', slow, () => {
   const tool = (unlockSkill, extra = {}) => ({ unlockType: 'tool', unlockSkill, tier: 0, ...extra });
   const extraItems = {
     fish_rod_t0: tool('fish'), fish_rod_t3: tool('fish', { tier: 3 }), fish_lucky: tool('fish', { lucky: true }),
@@ -303,6 +323,7 @@ test('per-track cache: a 1,000-state random walk and a one-change sweep match th
   };
   // map: tasks walk (sim/walking.js), so the walk's reads (Vigor, the move bonus, satchels, node levers) are checked too
   const { m, p: p0, ctx, xpTable } = realisticAccount({ extraItems, map: true });
+  ctx.dungeonRuns = { pilot: 2, keep: 1, short: 2, final: 4, seed: 1 }; // (a few runs a pass: the walk checks the cache, not the figures)
   // melee and range loadouts too, so every style's levels feed a fight
   const { ammo, mainhand, ...armour } = p0.equipmentLoadouts.magic_1;
   const p = { ...p0, equipmentLoadouts: { ...p0.equipmentLoadouts, melee_1: { ...armour, mainhand: 'test_club' }, range_1: { ...armour, mainhand: 'test_bow', ammo: 'test_arrow' } }, bank: [...p0.bank, { itemId: 'test_arrow', qty: 50000 }] };

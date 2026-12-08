@@ -403,7 +403,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     const creditHours = (pool && pool['q:credits']) || 0;
     try {
       const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, creditHours, respec };
-      const solve = q => { const s = nowBoosted(m, q, ctx, { staged: !ctx.goals && !!stageOf(m, q) }); return s ? s.finish : null; };
+      const solve = q => { const s = nowBoosted(m, q, ctx, { staged: !ctx.goals && !!stageOf(m, q) }); return s ? { finish: s.finish, sampling: s.sampling || 0 } : null; };
       const r = engine ? await engine.talents(job) : await talentPlan(m, job.p, solve, { creditHours, respec });
       if (talentBusy !== sig) return; // a newer request took over
       if (r && !r.error) { talentState = { sig, at: new Date(), plan: r, creditHours, respec, ms: now() - t0 }; talentError = null; }

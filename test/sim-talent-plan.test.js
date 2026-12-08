@@ -1,7 +1,7 @@
 // Talents by the plan's own solve (src/core/sim/talentPlan.js), on a made-up tree and a made-up solve.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { talentPlan, talentUnits, withTree, effectKey } from '../src/core/sim/talentPlan.js';
+import { talentPlan, talentUnits, withTree, effectKey, SAMPLING_SIGMAS } from '../src/core/sim/talentPlan.js';
 
 const node = (id, effect, value, requires = ['s'], more = {}) => ({ id, effect, value, requires, ...more });
 const m = { raidTrees: {
@@ -72,6 +72,22 @@ test('the decision is the two solves\', not the units\': a re-spec the units lik
   assert.equal(r.respec, false);
   assert.deepEqual(r.refunds, []);
   assert.ok(r.gain <= 0);
+});
+
+test('sampled solves: a re-spec counts only when its gain is above 3 standard errors of the difference of two finishes', async () => {
+  // the free re-spec gains 1.98 h; each finish carries a sampling error (hours)
+  const withErr = se => q => ({ finish: 100 - sumOf(q), sampling: se });
+  const sure = (await talentPlan(m, account(['x1', 'x2'], 2), withErr(0.1), { creditHours: 0, respec: { fortify: true } })).trees.fortify;
+  assert.equal(sure.respec, true);
+  assert.ok(Math.abs(sure.noise - SAMPLING_SIGMAS * 0.1) < 1e-12);
+  const inNoise = (await talentPlan(m, account(['x1', 'x2'], 2), withErr(0.5), { creditHours: 0, respec: { fortify: true } })).trees.fortify;
+  assert.equal(inNoise.weighed, true);
+  assert.equal(inNoise.respec, false); // 1.98 h against 3 × √2 × 0.5 = 2.12 h
+  assert.deepEqual(inNoise.refunds, []);
+  assert.ok(Math.abs(inNoise.gain - 1.98) < 1e-9);
+  // the free points still go on top
+  const grown = (await talentPlan(m, account(['x1'], 2), withErr(0.5), { creditHours: 0 })).trees.fortify;
+  assert.deepEqual(grown.allocations, ['g1']);
 });
 
 test('no finish: an error, no plan', async () => {

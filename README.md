@@ -51,7 +51,8 @@ Static game data (map, monsters, quests) is fetched live from the game's own `/s
 
 ```
 npm install
-npm test        # unit tests
+npm test        # the fast tests (seconds): our code on small hand-made inputs
+npm run test:slow  # also the heavy checks and the ones that read an exported account (minutes; not for every change)
 npm run build   # → dist/scapewatch-planner.user.js (+ .meta.js for update checks)
 ```
 

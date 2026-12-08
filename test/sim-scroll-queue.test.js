@@ -11,6 +11,7 @@ import { simulate } from '../src/core/sim/simulate.js';
 import { trackRates } from '../src/core/sim/rates.js';
 import { initState } from '../src/core/sim/state.js';
 import { realisticAccount, SK } from './realistic-account.js';
+import { slow } from './slow.js';
 
 const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 const arr = o => TIERS.map(t => o[t] || 0);
@@ -200,7 +201,7 @@ function chestCatalogItems() {
   return items;
 }
 
-test('realistic account with the chest items: every split\'s planned chests equal scrollQueue at that split (no trips; passive steps; directed trips)', () => {
+test('realistic account with the chest items: every split\'s planned chests equal scrollQueue at that split (no trips; passive steps; directed trips)', slow, () => {
   const R = realisticAccount({ extraItems: chestCatalogItems() });
   const goals = Object.fromEntries(SK.map(s => [s, X(99)]));
   const base = { ...R.ctx, goals: { ...goals, luck: X(99) }, log: true };
@@ -336,7 +337,7 @@ test('one Bard track with passive steps or directed trips: the enumeration is ne
   }
 });
 
-test('with passive steps (r_pass > 0), pruning changes nothing (realistic account with the chest items, first 400 events)', () => {
+test('with passive steps (r_pass > 0), pruning changes nothing (realistic account with the chest items, first 400 events)', slow, () => {
   // with r > 0 every track pays −r B |F| per hour into the steps row, so the 7g2 argument gives the same finish but
   // not the same canonical split: pruning is off there, and pruned == unpruned bit for bit
   const R = realisticAccount({ extraItems: chestCatalogItems() });

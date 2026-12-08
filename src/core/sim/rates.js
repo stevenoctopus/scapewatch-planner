@@ -54,7 +54,8 @@
 //    (the recipe note; the nodes it works at, simulate.js's scroll trips)
 //  - combat, fight: { kind: 'fight', taskId, killsPerHour, rollsPerKill (corrupted kills roll the loot 2 more times),
 //    slayTasksPerHour (kills per hour ÷ the slay task size 40), taskLuckXp }
-//  - delve:  { kind: 'raid', raidId, runsPerHour, rares: [{ itemId, p }] }
+//  - delve:  { kind: 'raid', raidId, loadoutId, runsPerHour (finished runs), attemptsPerHour, clearChance, clearTimes,
+//             sampled, rares: [{ itemId, p }], se } (dungeonTracks)
 //  - fortify: { kind: 'fortress', runsPerHour, seconds, waves, clears, deposits, rareShare, banners, ledgers, role,
 //    clones, rare } — the best party's run (fortress.js), rare = the recorded odds (cal.rare). See fortifyTrack.
 // taskLuckXp is the Luck XP of one lucky task of the default size (gather 60, process 40, slay 40 kills;
@@ -64,7 +65,8 @@
 import { toPlayer, levelFor, totalLevel, unlockKeyOf } from './state.js';
 import { luckChanceFor, R, unlockCount } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
-import { createRaidModel } from '../raids.js';
+import { RARE_ONE_IN, DELVE_MULT, DELVE_DONE, raidRareChance } from '../raids.js';
+import { dungeonSetup, dungeonStats, RUN_OVERHEAD, DUNGEON_NOTES } from '../dungeon.js';
 import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
 import { TIERS, scrollChance, scrollStepChance, bardNotesChance } from './scrolls.js';
 import { firstsLogOf, ownedEntry } from './drops.js';
@@ -773,7 +775,7 @@ export function fightMaterialSources(m, id) {
 // queues' first options together and their last options together.
 export const NO_POTIONS = Object.freeze({});
 export const FIGHT_POTION_CHOICE_NOTE = 'unmodelled: fights weigh only the highest-tier held and the highest-tier brewable potion per queue, alone or all queues together (not every tier or mix)';
-export const FIGHT_POTION_NOTES = [FIGHT_POTION_CHOICE_NOTE, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE, 'unmodelled: farm detours (fight:<monster>) and dungeons fight with no potion'];
+export const FIGHT_POTION_NOTES = [FIGHT_POTION_CHOICE_NOTE, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE, 'unmodelled: farm detours (fight:<monster>) fight with no potion'];
 const FAMILY_QUEUE = { melee: 'melee', range: 'ranged', magic: 'magic' };
 const SPIRIT_IDS = Object.keys(R.SPIRIT_POTION_LOOKUP).sort((a, b) => R.SPIRIT_POTION_LOOKUP[b].tier - R.SPIRIT_POTION_LOOKUP[a].tier);
 /**
@@ -963,29 +965,74 @@ function raidRespawnReduction(st, alms) {
   return r;
 }
 
-/** Delve XP per hour of every safe, available dungeon run (raids.js rules: you + 4 clones). The src carries what the
- *  drop model needs: the run's rares, its clear time (the glyph) and milestones (drops.js dungeonMilestones). */
-function delveTracks(m, pp, raidModel) {
+/**
+ * Dungeon runs back to back, you and four clones, played swing by swing (core/dungeon.js). A run that wipes is a run
+ * all the same: it pays the Delve XP of the host's hits and costs nothing (dungeon.js "seen"), so a party that cannot
+ * clear still trains Delve; rares, the tablet's count and the quests' clears come with the runs that finish, the
+ * glyph with the ones that finish in time. A run pays Delve XP only (seen: no other skill moved), so two loadouts
+ * differ only in Delve XP per hour and finished runs per hour: per open tiered dungeon the tracks are
+ *   'delve:<raid>'        the loadout with the most Delve XP per hour, and
+ *   'delve:<raid>:clear'  the one with the most finished runs per hour, when that is another loadout.
+ * The runs are made with no potion in effect and every food switched off (DUNGEON_PLAN_NOTE), from full HP and no
+ * Spirit (DUNGEON_NOTES.between). Their figures are sampled (DUNGEON_NOTES.sampled), in three passes (DUNGEON_RUNS):
+ * `pilot` seeded runs of every loadout; `short` more of the `keep` best by each of the two measures; then `final`
+ * fresh runs of the one best by each, which are the figures the track carries (fresh, so picking the best of many
+ * does not flatter them) with their standard errors (src.se). The loadout picked is the best of sampled means:
+ * another may be better by about the second pass's standard error (DUNGEON_PICK_NOTE).
+ *  pl: the player at the state; loadoutIds: the loadouts to try; lv: { slay, delve }; rr: the host's respawn
+ *  reduction (null: combat.respawnReduction(pl)); N: the passes' sizes (DUNGEON_RUNS; a test's own in ctx.dungeonRuns or
+ *  on the model, m.dungeonRuns).
+ * src: { kind: 'raid', raidId, loadoutId, runsPerHour (finished runs), attemptsPerHour, clearChance, seconds (mean,
+ *        of the fight), clearTimes: [the sampled finished runs' seconds, ascending], sampled (runs behind the
+ *        figures), swingsPerHour (the party's: DUNGEON_PLAN_NOTE), rares: [{ itemId, p }], se: { xpPerHour, clearChance } }
+ */
+export const DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2000, seed: 1 });
+export const DUNGEON_PLAN_NOTE = 'unmodelled: dungeon runs are planned with no potion in effect and every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet), and the missiles a ranged or magic party fires (one a swing of any member) are not counted, as in every fight';
+export const DUNGEON_PICK_NOTE = 'a dungeon\'s loadout is the best of sampled means over your gear sets (' + DUNGEON_RUNS.pilot + ' runs each, then ' + DUNGEON_RUNS.short + ' of the best ' + DUNGEON_RUNS.keep + '): another set may be better by about that pass\'s standard error, a few percent of the Delve XP per hour at most';
+function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
   const out = {};
-  if (!raidModel) return out;
-  for (const r of raidModel.runs(pp)) {
-    if (!r.available || !r.safe || !(r.seconds > 0)) continue;
-    out['delve:' + r.id] = known({ delve: r.delveXp * 3600 / r.seconds }, 0, 0, { kind: 'raid', raidId: r.id, runsPerHour: 3600 / r.seconds, clearSeconds: r.clearSeconds, rares: r.rares || [] });
+  if (!m.raids || !m.combat || !m.combat.duel) return out;
+  for (const raid of m.raids.list || []) {
+    if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) continue; // chaos / fortress: endless modes
+    if ((lv.slay || 1) < (raid.slayLevelRequired || 1) || (lv.delve || 1) < (raid.delveLevelRequired || 1)) continue;
+    // XP: the tier's multiplier on the host's damage and its completion XP, both with the XP bonus on Delve (pets,
+    // capes, medallions, the talents' Delve and all-XP shares: skilling.xpBonus)
+    const bonus = 1 + (m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(pl, 'delve') : 0);
+    const mult = DELVE_MULT[raid.id] * bonus, done = DELVE_DONE[raid.id] * bonus, vs = [];
+    const stats = (v, runs, seed) => {
+      const s = dungeonStats(v.setup, { runs, seed, overhead: RUN_OVERHEAD });
+      v.s = s; v.per = 3600 / (s.seconds + RUN_OVERHEAD); v.xp = s.xpPerHour + done * s.clearChance * v.per; v.clears = s.clearChance * v.per;
+    };
+    for (const lo of loadoutIds) {
+      const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, xpMult: mult });
+      if (!setup) continue;
+      const v = { lo, setup };
+      stats(v, N.pilot, N.seed);
+      vs.push(v);
+    }
+    if (!vs.length) continue;
+    // the best `keep` by each measure (ties: the earlier loadout), sampled again; then the best of each, afresh
+    const best = (list, f, n) => list.slice().sort((a, b) => f(b) - f(a) || vs.indexOf(a) - vs.indexOf(b)).slice(0, n);
+    const byXp = v => v.xp, byClears = v => v.clears;
+    const short = new Set([...best(vs, byXp, N.keep), ...best(vs.filter(v => v.clears > 0), byClears, N.keep)]);
+    for (const v of short) stats(v, N.short, N.seed + 1);
+    const top = best([...short], byXp, 1)[0], clr = best([...short].filter(v => v.clears > 0), byClears, 1)[0] || null;
+    const rares = ((raid.dropTable && raid.dropTable.rare) || []).map(r => ({ itemId: r.itemId, p: raidRareChance(raid.id, r) }));
+    const put = (id, v) => {
+      stats(v, N.final, N.seed + 2);
+      const s = v.s;
+      out[id] = known({ delve: v.xp }, 0, 0, {
+        kind: 'raid', raidId: raid.id, loadoutId: v.lo, runsPerHour: v.clears, attemptsPerHour: v.per, clearChance: s.clearChance, seconds: s.seconds,
+        clearTimes: s.clearTimes, sampled: s.runs, swingsPerHour: s.swings * v.per, rares,
+        se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance },
+      });
+    };
+    put('delve:' + raid.id, top);
+    if (clr && clr !== top) put('delve:' + raid.id + ':clear', clr);
   }
   return out;
 }
 
-// The raid model's fights go through combat.bestFight's 5-second cache, which keys on the player only every 5 s; in
-// a simulation that runs thousands of states a second it would return fights for an older state. This copy of the
-// raid model (same data, same rules) gets its fights from `fightOf` instead (fresh ones, or the rates cache's):
-// bestOf(the monster's fight options), which is combat.bestFight(p, id, () => 1).
-function raidModelWith(m, fightOf, fight) {
-  if (!m.raids || !m.combat || !(m.raids.list && m.raids.list.length)) return null;
-  const combat = Object.create(m.combat);
-  combat.bestFight = fightOf;
-  if (fight) combat.fight = fight;
-  return createRaidModel({ raids: { raids: m.raids.list }, combat, mobTypes: m.mobTypes || {} });
-}
 // Fresh fight options (combat.fightOptions, weight 1) of player p, memoised per monster.
 function freshOptions(m, p, potions = NO_POTIONS) {
   const memo = new Map();
@@ -1387,7 +1434,7 @@ function fightBoard(m, p, st, get, parts, player, pot = null) {
     }
     return e.best;
   };
-  return { optsOf, firstTied, fightOf, sig };
+  return { optsOf, firstTied, fightOf, sig, loadoutIds: keep.map(i => plan.ids[i]) };
 }
 // The slay luck chance (rules.luckChanceFor with slay), cached under what it reads: the Luck level, cape and pets, the
 // all-skills pets, Slay's own tools and every shared owned key (charms, lanterns, protractors, telescopes).
@@ -1458,7 +1505,8 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const optsOf = freshOptions(m, player()), slay = (player().skills.slay && player().skills.slay.level) || 1;
     const pool = queuePool(ctx.taskQueue);
     const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
-    Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
+    Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: (player().skills.delve && player().skills.delve.level) || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
+    if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
     const choices = fightPotionChoices(st, ctx, m.items, (player().skills.brew && player().skills.brew.level) || 1, makersOf(tracks));
     const famOpts = (set, fam) => { const o = freshOptions(m, player(), set.potions); return id => o(id).filter(f => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam); };
     const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()));
@@ -1517,23 +1565,16 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     }, parts.purse));
     Object.assign(tracks, pots);
     if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
-    // The dungeons: the raid model takes its fights from the board and reads only the Slay and Delve levels and the
-    // loadout ids from the player it is given (raids.js run), so that player is the base one with those two levels;
-    // its last resort, combat.fight on a monster with no safe fight, gets the state's real player.
+    // The dungeons (dungeonTracks): the runs of the state's player with each loadout the board keeps, no potion in
+    // effect. The key is the fights' (board.sig: what a duel reads, as a fight does), the Slay and Delve levels (which
+    // dungeons are open), the respawn perks (the gap between waves) and what the XP bonus on Delve reads (as a
+    // skill's: its cape and pets, and baseCommon).
     // opts.noDelve: the caller reads the fight tracks only (simulate.js gearWorth), so the dungeons are left out
     if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
       const rr = raidRespawnReduction(st, lv.alms || 1);
-      Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + rr + '|' + board.sig, () => {
-        const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
-        // the last-resort fight of a monster with one loadout is the same wherever the monster stands (the state's
-        // player, the monster, the loadout): worked out once for this evaluation of the dungeons
-        const raw = new Map(), bonusMemo = new Map();
-        return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => {
-          const k = id + '|' + JSON.stringify(o || null);
-          if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS, bonusMemo }));
-          return raw.get(k);
-        }));
-      }));
+      const N = ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS;
+      Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + rr + '|' + board.sig + '|' + cape.delve + '.' + own('delve') + '|' + baseCommon + (N === DUNGEON_RUNS ? '' : '|' + JSON.stringify(N)), () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N)));
+      notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
     }
     if (fortressModelled(m, ctx)) {
       const roles = ROLE_SKILLS.map(s => lv[s] + '.' + cape[s] + '.' + own(s)).join(',');

@@ -1,10 +1,11 @@
 {
   "name": "scapewatch-planner",
-  "version": "0.51.21",
+  "version": "0.51.22",
   "description": "Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).",
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.js",
+    "test:slow": "SW_SLOW=1 node --test test/*.test.js test/*.slow.js",
     "check": "npm test && npm run build"
   },
   "license": "MIT",

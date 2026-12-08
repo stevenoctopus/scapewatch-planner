@@ -98,7 +98,7 @@ import { toPlayer } from './state.js';
 import { dropChance } from './boosts.js';
 import { activityNodes, bagKind, taskWalkPx, walkVigorXp } from './walking.js';
 import { QUEUE } from './taskQueue.js';
-import { stageOf, stagePrices, splitRolls, chainFinish, stageGear, stageCtx, gearMade } from './stages.js';
+import { stageOf, stagePrices, splitRolls, splitSampling, chainFinish, stageGear, stageCtx, gearMade } from './stages.js';
 
 /** The task queue's structural rows (taskQueue.queueAux): not part of an offered option's worth (see the header). */
 // (with lever planning, taskQueue.allocateLevered: 'q:t:<type>' and each setting's 'q:k<n>:rows' and 'q:k<n>:cut<c>')
@@ -231,7 +231,7 @@ export function snapshotOf(fs, walk = null) {
   // each monster's loot rolls per hour under the split's own shares (its fight tracks' kills × rolls per kill:
   // drops.js counts a rare at rolls / oneInChance): boosts.js reads when a missing unlock would drop anyway
   const rolls = splitRolls(fs);
-  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
 }
 
 /**
@@ -316,12 +316,13 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
 }
 
 /**
- * The solve of today's state for an account, at its points as they are: { finish, rolls } (boosts.js); null with none.
+ * The solve of today's state for an account, at its points as they are: { finish, rolls, sampling (stages.js
+ * splitSampling: the finish's sampling error, hours) } (boosts.js); null with none.
  * opts.staged as nowPrices (the same stage's programme, without the next stage's prices: only the finish is read).
  */
 export function nowBoosted(m, p, ctx = {}, opts = {}) {
   const s = nowPrices(m, p, ctx, { ...(opts.staged ? { staged: true, stageNext: false } : {}) });
-  return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
+  return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {}, sampling: s.sampling || 0 } : null;
 }
 
 /** How many stages a boost's two solves are compared over (stages.js chainFinish): today's and the ones after it. */

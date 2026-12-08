@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.21
+// @version      0.51.22
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.21" : "dev";
+  var VERSION = true ? "0.51.22" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -5492,6 +5492,412 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { pets, unlocks, collections };
   }
 
+  // src/core/sim/food.js
+  var FOOD = Object.freeze({
+    HP_PER_SUCCESS: 1,
+    EAT_BELOW: 0.75,
+    MAX_WASTE: 0.25,
+    HEAL_BONUS_MAX: 20,
+    SAVER_ALMS_LEVELS: Object.freeze([10, 35, 45, 55, 80]),
+    SAVER_PER_LEVEL: 0.02,
+    SAVER_MAX: 0.35
+  });
+  var plunderFailDamage = (tier) => tier + 1;
+  var HEAL_ROW = "food:heal";
+  var REGEN_ROW = "food:regen";
+  var TASKS_ROW = "food:tasks";
+  var capRow = (id) => "food:cap:" + id;
+  var eatCol = (pool) => "eat:" + pool;
+  var refillCol = (id) => "refill:" + id;
+  var um2 = (x) => "unmodelled: " + x;
+  var BITE_NOTE = um2("a bite is taken at exactly the HP its rule names (HP falls a hit at a time, so a bite comes up to one hit later and wastes up to that much less)");
+  var MEAN_NOTE = um2("the damage of a fight task is its kills \\xD7 the mean damage per kill (the spread of hits is not counted; no bound)");
+  var SIZE_NOTE = um2("a refill needs its skilling task to give at least the HP missing (true while tasks are longer than the HP above Eat below)");
+  var PLUNDER_NOTE = um2("a Plunder tier that loses HP eats the whole difference (the full bar it may start on is not counted: it never needs less food than counted)");
+  var EAT_BELOW_NOTE = um2("Eat below and the waste limit are taken as set in the game (a lower Eat below eats less food and risks more; choosing it needs the chance of dying, not modelled)");
+  var FARM_FOOD_NOTE = um2("a fight given all the time on its own (a farm detour, a train) and dungeon runs eat no food");
+  var NO_SAVING_NOTE = um2("a fight task that starts above the HP it eats at eats that much less; the plan counts none of it (at most that many HP of food too much per fight task, never too little)");
+  var FOOD_NOTES = Object.freeze([BITE_NOTE, MEAN_NOTE, NO_SAVING_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
+  var has = (o, k) => !!(o && o[k]);
+  var count = (o, k) => o && o[k] >= 1 ? 1 : 0;
+  function healBonus(p, talentFoodHeal = 0) {
+    const pets = p && p.pets || {}, capes = p && p.capes || {};
+    const n = count(pets.life, "normal") + count(pets.life, "shiny") + (has(capes.life, "skillCape") ? 1 : 0) + (has(capes.life, "trimmedCape") ? 1 : 0) + (capes.maxCape ? 1 : 0) + (capes.trimmedMaxCape ? 1 : 0) + count(pets.allSkills, "normal") + count(pets.allSkills, "shiny") + (talentFoodHeal || 0);
+    return Math.min(n, FOOD.HEAL_BONUS_MAX);
+  }
+  function healPerBite(healHP, p, talentFoodHeal = 0) {
+    return Math.floor((healHP + healBonus(p, talentFoodHeal)) * (1 + unlockCount(p, "spices") * R.SPICE_FOOD_HEAL_BONUS) + 1e-9);
+  }
+  function foodSaver(p) {
+    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
+    return Math.min(FOOD.SAVER_MAX, FOOD.SAVER_ALMS_LEVELS.filter((l) => alms >= l).length * FOOD.SAVER_PER_LEVEL + unlockCount(p, "sweets") * R.SWEET_SAVE);
+  }
+  function eatSettings(p) {
+    const s = p && p.autoEatSettings || {};
+    return { below: typeof s.hpThreshold === "number" ? s.hpThreshold : FOOD.EAT_BELOW, waste: typeof s.maxWaste === "number" ? s.maxWaste : FOOD.MAX_WASTE };
+  }
+  function biteRule(e, M, { below, waste }) {
+    const trigger = Math.max(M - Math.floor(below * M + 1e-9), Math.ceil(e * (1 - waste) - 1e-9), 1);
+    return { trigger, gain: Math.min(e, trigger) };
+  }
+  var bites = (D, { trigger, gain }) => D < trigger ? 0 : Math.floor((D - trigger) / gain + 1e-9) + 1;
+  var saving = (D, rule) => D - rule.gain * bites(D, rule);
+  function refillSaving(dmgPerKill, min, max, rule) {
+    if (!(dmgPerKill > 0) || !(max >= min)) return 0;
+    let s = 0;
+    for (let k = min; k <= max; k++) s += saving(k * dmgPerKill, rule);
+    return s / (max - min + 1);
+  }
+  var killRange = (b) => ({ min: Math.round(b / 2), max: Math.round(b * 1.5) });
+  function foodRows(tracks, foods, p, maxHP = 0, opts = null) {
+    const refill = !!(opts && opts.refill);
+    const set = eatSettings(p), saver = foodSaver(p);
+    const heal = {}, regen = {}, tasks = {}, rows = {}, cols = {};
+    let any = false, M = maxHP;
+    for (const id in tracks) {
+      const s = tracks[id] && tracks[id].known && tracks[id].src;
+      if (s && s.kind === "fight" && s.playerHP > 0) {
+        M = s.playerHP;
+        break;
+      }
+    }
+    if (!(M > 0)) return null;
+    const rules = foods.map((f) => ({ ...f, rule: biteRule(f.heal, M, set) })).filter((f) => f.heal > 0);
+    const biteRules = rules.length ? rules.map((f) => f.rule) : [biteRule(1, M, set)];
+    for (const id of Object.keys(tracks).sort()) {
+      const t = tracks[id], s = t && t.known && t.src;
+      if (!s) continue;
+      if (s.kind === "fight" && s.dmgPerKill > 0 && s.killsPerHour > 0) {
+        any = true;
+        heal[id] = -s.dmgPerKill * s.killsPerHour;
+        if (!refill || s.probe || !(s.slayTasksPerHour > 0)) continue;
+        const r = killRange(s.taskSize || s.killsPerHour / s.slayTasksPerHour);
+        const A = Math.min(...biteRules.map((b) => refillSaving(s.dmgPerKill, r.min, r.max, b)));
+        if (!(A > 0)) continue;
+        cols[refillCol(id)] = {};
+        rows[capRow(id)] = { tracks: { [id]: s.slayTasksPerHour }, cols: { [refillCol(id)]: -1 } };
+        (heal.cols || (heal.cols = {}))[refillCol(id)] = A;
+        (regen.cols || (regen.cols = {}))[refillCol(id)] = -A;
+        (tasks.cols || (tasks.cols = {}))[refillCol(id)] = -1;
+      } else if (s.kind === "skill" && s.successActionsPerHour > 0) {
+        const net = s.successActionsPerHour * FOOD.HP_PER_SUCCESS - (s.failDamagePerHour || 0);
+        if (net < 0) {
+          any = true;
+          heal[id] = net;
+          continue;
+        }
+        if (!refill) continue;
+        regen[id] = net;
+        if (s.tasksPerHour > 0) tasks[id] = s.tasksPerHour;
+      }
+    }
+    if (!any) return null;
+    const split = (o) => {
+      const { cols: c, ...tr } = o;
+      return { tracks: tr, cols: c || {} };
+    };
+    const H2 = split(heal), G = split(regen), T = split(tasks);
+    const pools = [];
+    for (const f of rules) {
+      cols[eatCol(f.pool)] = { uses: { [f.pool]: 1 } };
+      H2.cols[eatCol(f.pool)] = f.rule.gain / (1 - saver);
+      pools.push(f.pool);
+    }
+    rows[HEAL_ROW] = H2;
+    if (Object.keys(G.cols).length) {
+      rows[REGEN_ROW] = G;
+      rows[TASKS_ROW] = T;
+    }
+    return { rows, cols, pools, maxHP: M };
+  }
+
+  // src/core/dungeon.js
+  var DUNGEON_NOTES = Object.freeze({
+    revive: "unknown: whether a member that died comes back for the next wave (the recorded run lost its members in one wave); taken as staying dead",
+    gapBites: "unknown: whether a member eats in the gap between two waves; taken as eating whenever it is at or below Eat below and its bite timer is ready",
+    tie: "unknown: the order of a party tick and a monster's swing at the same instant; the party's is taken first",
+    tick: "unmodelled: the server acts on its own tick, so a swing comes up to 0.3 s after its time (seen); here each swing comes at its time, and a bite 0.2 s after its hit (seen: 0.1 to 0.3 s) or when its timer is ready",
+    xpDrops: "unknown: why 4 of the recorded run's 24 Delve XP drops were 1 more than half the damage their hit took off the monster (a half rounded up), which the other 20 are; a run's Delve XP is counted at that rule on every hit of the host (116 of the 120 XP the run paid), with the tier's multiplier and the published XP bonuses (which the record neither shows nor rules out), rounded to the nearest whole number hit by hit",
+    between: "unknown: the Spirit and, after a cleared run, the HP the next run starts with; a run is taken to start with full HP (seen after a wipe) and no Spirit (the least it can be: the recorded run ended with none)",
+    overhead: "unmodelled: the seconds between two runs are the two delays seen on one run (raid_start to the fight 0.36 s, the wipe to the queue 0.15 s); the lobby is taken to stand from run to run (seen: back in its lobby state with its five members after the wipe)",
+    sampled: "a dungeon run's figures (seconds, Delve XP, bites, the chance to clear) are the means of seeded runs of the swing-by-swing rules, not exact: each carries its standard error (src.se)",
+    supplies: "unmodelled: the run is played with the potions and ammunition it starts with to its end; the charges and missiles it uses are counted, not run out"
+  });
+  var RUN_OVERHEAD = 0.51;
+  var waveGap = (hostReduction, clones) => {
+    const r = Math.max(0, hostReduction || 0);
+    return Math.max(3, 10 - (r + clones * Math.max(0, r - 1)));
+  };
+  function seeded(seed) {
+    let a = seed >>> 0 || 1;
+    return () => {
+      a = a + 1831565813 >>> 0;
+      let t = a;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function createRun(party) {
+    const eat = party.eat || null;
+    const S = {
+      t: 0,
+      wave: -1,
+      members: Array.from({ length: party.members }, (_, i) => ({ i, hp: party.hp, spirit: party.spirit, alive: true, eatReady: 0, lowSince: null })),
+      mobs: [],
+      foods: eat ? eat.foods.map((f) => ({ ...f })) : [],
+      swings: 0,
+      hostDamage: 0,
+      hostRolled: 0,
+      hostXp: 0,
+      damage: 0,
+      taken: 0,
+      bites: {},
+      biteLog: [],
+      deaths: [],
+      kills: 0
+    };
+    const livingMobs = () => S.mobs.filter((x) => x.alive);
+    const livingMembers = () => S.members.filter((x) => x.alive);
+    const count2 = (list) => {
+      let n = 0;
+      for (let i = 0; i < list.length; i++) if (list[i].alive) n++;
+      return n;
+    };
+    const nth = (list, k) => {
+      for (let i = 0; i < list.length; i++) if (list[i].alive && k-- === 0) return list[i];
+      return null;
+    };
+    function spawn(t, specs) {
+      S.t = t;
+      S.wave++;
+      S.mobs = specs.map((sp, j) => ({ j, hp: sp.hp, spirit: sp.spirit || 0, alive: true, spec: sp }));
+    }
+    function pickFood(mb) {
+      const missing = party.hp - mb.hp;
+      let best = null;
+      for (const f of S.foods) {
+        if (!(f.qty > 0) || !(f.heal > 0)) continue;
+        const wasted = Math.max(0, f.heal - missing);
+        if (wasted > eat.waste * f.heal + 1e-9) continue;
+        const got = f.heal - wasted;
+        if (!best || got > best.got || got === best.got && wasted < best.wasted) best = { f, got, wasted };
+      }
+      return best;
+    }
+    function bitesUntil(t, rand2 = null) {
+      if (!eat) return;
+      for (const mb of S.members) {
+        while (mb.alive && mb.hp <= eat.below && mb.lowSince != null) {
+          const at = Math.max(mb.eatReady, mb.lowSince + (eat.delay || 0));
+          if (!(at < t - 1e-9)) break;
+          const b = pickFood(mb);
+          if (!b) break;
+          mb.hp += b.got;
+          mb.eatReady = at + eat.cooldown;
+          if (!(eat.saver > 0 && rand2 && rand2() < eat.saver)) b.f.qty--;
+          S.bites[b.f.id] = (S.bites[b.f.id] || 0) + 1;
+          S.biteLog.push({ t: at, member: mb.i, id: b.f.id, heal: b.got, hp: mb.hp });
+          if (mb.hp > eat.below) mb.lowSince = null;
+          else mb.lowSince = at - (eat.delay || 0);
+        }
+      }
+    }
+    function memberPay(i) {
+      const mb = S.members[i];
+      mb.spirit = Math.max(0, mb.spirit - 2);
+      S.swings++;
+      return mb.spirit > 0;
+    }
+    function memberHit(i, j, dmg) {
+      const mb = S.members[i], mob = S.mobs[j];
+      const d = Math.min(dmg, mob.hp);
+      if (d > 0) {
+        mob.hp -= d;
+        mob.spirit = Math.max(0, mob.spirit - 1);
+        S.damage += d;
+        if (i === 0) {
+          S.hostDamage += d;
+          S.hostRolled += dmg;
+          S.hostXp += Math.floor(d * (party.xpMult || 0) + 0.5 + 1e-9);
+        }
+        if (mob.hp <= 0) {
+          mob.alive = false;
+          S.kills++;
+          mb.spirit = Math.min(party.maxSpirit, mb.spirit + party.spiritOnKill);
+        }
+      }
+      return d;
+    }
+    function mobPay(j) {
+      const mob = S.mobs[j];
+      mob.spirit = Math.max(0, mob.spirit - 2);
+      return mob.spirit > 0;
+    }
+    function mobHit(j, i, dmg, t) {
+      const mb = S.members[i];
+      const d = Math.min(dmg, mb.hp);
+      if (d > 0) {
+        mb.hp -= d;
+        mb.spirit = Math.max(0, mb.spirit - 1);
+        S.taken += d;
+        if (mb.hp <= 0) {
+          mb.alive = false;
+          mb.lowSince = null;
+          S.deaths.push({ t, member: i, wave: S.wave });
+        } else if (eat && mb.hp <= eat.below) mb.lowSince = t;
+      }
+      return d;
+    }
+    return { S, spawn, bitesUntil, memberPay, memberHit, mobPay, mobHit, livingMobs, livingMembers, count: count2, nth };
+  }
+  function draw(cell, rand2) {
+    let u = rand2(), k = 0;
+    for (; k < cell.q.length - 1; k++) {
+      u -= cell.q[k];
+      if (u < 0) break;
+    }
+    return cell.d[k];
+  }
+  function runDungeon(setup, rand2) {
+    const run = createRun(setup.party), S = run.S;
+    const waveEnds = [];
+    let t = 0, wipeWave = null;
+    for (let w = 0; w < setup.waves.length && wipeWave == null; w++) {
+      if (w > 0) {
+        t += setup.gap;
+        run.bitesUntil(t, rand2);
+      }
+      run.spawn(t, setup.waves[w]);
+      let nextParty = t + setup.interval;
+      const nextMob = S.mobs.map((m) => t + m.spec.interval);
+      for (; ; ) {
+        let who = -1, at = nextParty;
+        for (const m of S.mobs) if (m.alive && nextMob[m.j] < at - 1e-9) {
+          at = nextMob[m.j];
+          who = m.j;
+        }
+        run.bitesUntil(at, rand2);
+        t = at;
+        if (who < 0) {
+          for (const mb of S.members) {
+            if (!mb.alive) continue;
+            const n = run.count(S.mobs);
+            if (!n) break;
+            const mob = run.nth(S.mobs, Math.floor(rand2() * n));
+            const aOn = run.memberPay(mb.i) ? 1 : 0, cell = mob.spec.player[aOn][mob.spirit > 0 ? 1 : 0];
+            if (rand2() < cell.hit) run.memberHit(mb.i, mob.j, draw(cell, rand2));
+          }
+          nextParty = t + setup.interval;
+          if (!run.count(S.mobs)) break;
+        } else {
+          const mob = S.mobs[who];
+          for (let s = 0; s < (mob.spec.swings || 1); s++) {
+            const n = run.count(S.members);
+            if (!n) break;
+            const mb = run.nth(S.members, Math.floor(rand2() * n));
+            const aOn = run.mobPay(who) ? 1 : 0, cell = mob.spec.mob[aOn][mb.spirit > 0 ? 1 : 0];
+            if (rand2() < cell.hit) {
+              const first = s === 0 && (mob.spec.swings || 1) > 1 && cell.dCrit;
+              run.mobHit(who, mb.i, first ? draw({ d: cell.dCrit, q: cell.qCrit }, rand2) : draw(cell, rand2), t);
+            }
+          }
+          nextMob[who] = t + mob.spec.interval;
+          if (!run.count(S.members)) {
+            wipeWave = w;
+            break;
+          }
+        }
+      }
+      if (wipeWave == null) waveEnds.push(t);
+    }
+    return {
+      cleared: wipeWave == null,
+      wipeWave,
+      wavesCleared: waveEnds.length,
+      seconds: t,
+      waveEnds,
+      hostDamage: S.hostDamage,
+      hostRolled: S.hostRolled,
+      hostXp: S.hostXp,
+      damage: S.damage,
+      taken: S.taken,
+      swings: S.swings,
+      bites: S.bites,
+      deaths: S.deaths,
+      alive: run.count(S.members)
+    };
+  }
+  function dungeonStats(setup, { runs = 2e3, seed = 1, overhead = 0 } = {}) {
+    const rand2 = seeded(seed);
+    const sum = { seconds: 0, hostDamage: 0, hostRolled: 0, hostXp: 0, swings: 0, wavesCleared: 0 }, sq = { seconds: 0, hostRolled: 0, hostXp: 0, swings: 0 };
+    const bites2 = {}, wipes = {}, clearTimes = [];
+    let clears = 0, xt = 0;
+    for (let k = 0; k < runs; k++) {
+      const r = runDungeon(setup, rand2);
+      for (const f in sum) sum[f] += r[f];
+      for (const f in sq) sq[f] += r[f] * r[f];
+      xt += r.hostXp * r.seconds;
+      for (const id in r.bites) bites2[id] = (bites2[id] || 0) + r.bites[id];
+      if (r.cleared) {
+        clears++;
+        clearTimes.push(r.seconds);
+      } else wipes[r.wipeWave] = (wipes[r.wipeWave] || 0) + 1;
+    }
+    const mean = (f) => sum[f] / runs, vr = (f) => Math.max(0, sq[f] / runs - mean(f) * mean(f)), se = (f) => Math.sqrt(vr(f) / runs);
+    const pc = clears / runs;
+    for (const id in bites2) bites2[id] /= runs;
+    for (const w in wipes) wipes[w] /= runs;
+    clearTimes.sort((a, b) => a - b);
+    const X = mean("hostXp"), T = mean("seconds") + overhead, ratio = T > 0 ? X / T : 0, cov2 = xt / runs - X * mean("seconds");
+    const seRatio = T > 0 ? Math.sqrt(Math.max(0, vr("hostXp") - 2 * ratio * cov2 + ratio * ratio * vr("seconds")) / runs) / T : 0;
+    return {
+      runs,
+      clearChance: pc,
+      seconds: mean("seconds"),
+      hostDamage: mean("hostDamage"),
+      hostRolled: mean("hostRolled"),
+      hostXp: X,
+      swings: mean("swings"),
+      wavesCleared: mean("wavesCleared"),
+      bites: bites2,
+      xpPerHour: ratio * 3600,
+      clearTimes,
+      se: { seconds: se("seconds"), hostRolled: se("hostRolled"), hostXp: se("hostXp"), swings: se("swings"), clearChance: Math.sqrt(pc * (1 - pc) / runs), xpPerHour: seRatio * 3600 },
+      wipes
+    };
+  }
+  var BOSS_SWINGS = 3;
+  var isBoss = (id) => /(^|_)boss$/.test(id);
+  function raidWaves(raid) {
+    const out = (raid.waves || []).map((w) => w.map((id) => ({ id, scale: 1 })));
+    if (raid.corruptedWave && raid.corruptedWave.length) out.push(raid.corruptedWave.map((id, s) => ({ id, scale: s === 2 ? 1.5 : 1.25 })));
+    if (raid.bossWave && raid.bossWave.length) out.push(raid.bossWave.map((id, s) => ({ id, scale: s === 2 ? 1 : s === 1 || s === 3 ? 1.5 : 1.25 })));
+    return out;
+  }
+  function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
+    const clones = opts.clones == null ? 4 : opts.clones;
+    let party = null, interval = null;
+    const waves = [], duels = /* @__PURE__ */ new Map();
+    for (const w of raidWaves(raid)) {
+      const specs = [];
+      for (const { id, scale } of w) {
+        if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
+        const k = id + "|" + scale;
+        if (!duels.has(k)) duels.set(k, combat.duel(p, id, opts.potions ? { scale, loadoutId: opts.loadoutId, potions: opts.potions } : { scale, loadoutId: opts.loadoutId }));
+        const d = duels.get(k);
+        if (!d) return null;
+        if (!party) {
+          party = { members: clones + 1, hp: d.playerHP, spirit: Math.min(opts.spirit != null ? opts.spirit : p.spiritPoints == null ? d.maxSpirit : p.spiritPoints, d.maxSpirit), maxSpirit: d.maxSpirit, spiritOnKill: d.spiritOnKill, eat: opts.eat || null, xpMult: opts.xpMult || 0 };
+          interval = d.player[0][0].interval;
+        }
+        specs.push({ id, scale, hp: d.mobHP, spirit: d.mobSpirit, interval: d.mob[0][0].interval, swings: isBoss(id) ? BOSS_SWINGS : 1, player: d.player, mob: d.mob });
+      }
+      waves.push(specs);
+    }
+    return { party, interval, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
+  }
+
   // src/core/sim/taskDrops.js
   var ALMANAC_SKILLS = Object.freeze(["farm", "brew"]);
   var ALMANAC_ITEM_PREFIX = Object.freeze({ farm: "farmers_almanac", brew: "brewers_almanac" });
@@ -5734,17 +6140,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     firsts: "first create entries (gear, potions, soups, Chaos/God materials made in a modal) and the first gold, Jar of Sweat and Jar of Dirt: model crafting and those drops"
   });
   var UNPRICED_SET = new Set(Object.values(UNPRICED));
-  var um2 = (x) => "unmodelled: " + x;
-  var SCROLL_QUEUE_NOTE = um2(\`Discover steps land uniformly on held scrolls (the client's "a random step on one of your treasure scrolls" could also mean uniform over the steps left; the client bundle could not be read to settle it)\`);
-  var SCROLL_LIMIT_NOTE = um2("a Treasure Scroll dropped at the holding limit (1 + Discover tools per tier) is lost; the client does not say");
-  var SCROLL_LUCKY_NOTE = um2("a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder's per-action side roll, which a lucky action doubles); the client does not say it doubles");
-  var CHEST_XP_NOTE = um2("the XP bonus on chest-opening Discover XP (the client constant is used as is)");
-  var TASK_LUCKY_NOTE = um2("a lucky task is one task completion: one task automater and telescope roll (its 2x rewards are not taken to double it); the client does not say");
-  var TASK_BONUS_ROLL_NOTE = um2('the "+1 Task Automater and Telescope roll per task" item / potion bonus');
-  var TELESCOPE_SHINY_NOTE = um2("a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client");
-  var TASK_SIZE_NOTE = um2("task automater and telescope rolls from tasks of a skill with no default task size");
-  var SCROLL_PASS_NOTE = um2("scroll steps completed in passing by ordinary travel (r_pass = 0: chests come a bit sooner in the game)");
-  var SCROLL_TRIP_NOTE = um2("directed scroll trips (no map node where the tracks work to cost them: no trips)");
+  var um3 = (x) => "unmodelled: " + x;
+  var SCROLL_QUEUE_NOTE = um3(\`Discover steps land uniformly on held scrolls (the client's "a random step on one of your treasure scrolls" could also mean uniform over the steps left; the client bundle could not be read to settle it)\`);
+  var SCROLL_LIMIT_NOTE = um3("a Treasure Scroll dropped at the holding limit (1 + Discover tools per tier) is lost; the client does not say");
+  var SCROLL_LUCKY_NOTE = um3("a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder's per-action side roll, which a lucky action doubles); the client does not say it doubles");
+  var CHEST_XP_NOTE = um3("the XP bonus on chest-opening Discover XP (the client constant is used as is)");
+  var TASK_LUCKY_NOTE = um3("a lucky task is one task completion: one task automater and telescope roll (its 2x rewards are not taken to double it); the client does not say");
+  var TASK_BONUS_ROLL_NOTE = um3('the "+1 Task Automater and Telescope roll per task" item / potion bonus');
+  var TELESCOPE_SHINY_NOTE = um3("a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client");
+  var TASK_SIZE_NOTE = um3("task automater and telescope rolls from tasks of a skill with no default task size");
+  var SCROLL_PASS_NOTE = um3("scroll steps completed in passing by ordinary travel (r_pass = 0: chests come a bit sooner in the game)");
+  var SCROLL_TRIP_NOTE = um3("directed scroll trips (no map node where the tracks work to cost them: no trips)");
   var FORTRESS_NOTE = "fortress: ";
   var isUnpriced = (note) => UNPRICED_SET.has(note) || String(note).startsWith(FORTRESS_NOTE);
   function unpricedLogSections(m, st, fortressPriced = false, questsPriced = false, craft = null, skillYields = null) {
@@ -6076,7 +6482,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const e of dungeonMilestones(m)) {
           if (e.raidId !== src.raidId || ownedEntry(st, e)) continue;
           if (e.kind === "time") {
-            if (glyphEarned(e, src.clearSeconds)) instant.add(e.keys[0]);
+            if (src.clearTimes) {
+              let n = 0;
+              for (const t2 of src.clearTimes) if (glyphEarned(e, t2)) n++;
+              if (n > 0) add(e.keys[0], s * src.attemptsPerHour * n / src.sampled);
+            } else if (glyphEarned(e, src.clearSeconds)) instant.add(e.keys[0]);
             continue;
           }
           const left = e.threshold - raidKc(p, src.raidId);
@@ -7488,142 +7898,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const sd = Math.sqrt(Math.max(0, m2 - m * m)), h = Z95 * sd / Math.sqrt(mix.items);
     return { mean: m, lo: Math.max(0, m - h), hi: m + h };
   }
-  var um3 = (x) => "unmodelled: " + x;
-  var NOTES3 = Object.freeze({
-    stallMix: (activityId) => um3("Barter " + activityId + ": which items its actions buy is rolled by the server; record " + MIN_STALL_ITEMS + "+ purchases to price its gold (its track runs on Scrap coins until then)"),
-    stallMeasured: (activityId, mix, g) => "measured: Barter " + activityId + " buys " + mix.items + " items recorded; gold per item " + g.mean.toFixed(2) + " (95% interval " + g.lo.toFixed(2) + "\\u2013" + g.hi.toFixed(2) + ") = \\u03A3 share \\xD7 barterCost(value, level), the client rule checked on the recorded gold",
-    scrapAlmanac: um3("a Barter action on Scrap coins is taken to roll the almanacs like any successful Barter action (the client does not say)"),
-    luckyCost: um3("a lucky Barter action buys 2 items (2x rewards) and is taken to pay for both"),
-    stallLog: um3("items bought at a Barter stall are taken not to log their first-action entries (the client names only the activity)"),
-    panel: um3("Barter panel XP: what finishing a panel costs (rows, sides and prices are rolled by the server) needs recorded panels with buy rows"),
-    panelBound: um3("Barter panel XP is paid for with the cheapest buy row of the recorded panels (sell rows not used: an upper bound on the gold)"),
-    panelGear: um3("gear bought at the Barter panel: its equipment rows are rolled by the server; the recorded panels give the odds (panelStats), not yet applied to gear upgrades"),
-    luckyCredit: um3("a lucky Barter task is taken to pay 2 barter reroll credits, as a normal one (the client does not say 2x rewards double them)"),
-    charm: um3("Trader's Charm (flip one row per panel) changes which trades a panel offers; it has no value while the panel's rows are unmeasured"),
-    panelNotes: um3("the talent barterPanelXp (raid talents) is taken as 0 for panel XP (Trader's Notes are counted)"),
-    panelSplit: um3("a panel is priced at the state and prices of the last split (its worth moves the split only at the next replan)"),
-    panelGearCombat: um3("gear bought at a panel is used only as the piece a gear upgrade draws on, not worn for combat before it is crafted"),
-    startCredits: um3("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
-  });
-
-  // src/core/sim/food.js
-  var FOOD = Object.freeze({
-    HP_PER_SUCCESS: 1,
-    EAT_BELOW: 0.75,
-    MAX_WASTE: 0.25,
-    HEAL_BONUS_MAX: 20,
-    SAVER_ALMS_LEVELS: Object.freeze([10, 35, 45, 55, 80]),
-    SAVER_PER_LEVEL: 0.02,
-    SAVER_MAX: 0.35
-  });
-  var plunderFailDamage = (tier) => tier + 1;
-  var HEAL_ROW = "food:heal";
-  var REGEN_ROW = "food:regen";
-  var TASKS_ROW = "food:tasks";
-  var capRow = (id) => "food:cap:" + id;
-  var eatCol = (pool) => "eat:" + pool;
-  var refillCol = (id) => "refill:" + id;
   var um4 = (x) => "unmodelled: " + x;
-  var BITE_NOTE = um4("a bite is taken at exactly the HP its rule names (HP falls a hit at a time, so a bite comes up to one hit later and wastes up to that much less)");
-  var MEAN_NOTE = um4("the damage of a fight task is its kills \\xD7 the mean damage per kill (the spread of hits is not counted; no bound)");
-  var SIZE_NOTE = um4("a refill needs its skilling task to give at least the HP missing (true while tasks are longer than the HP above Eat below)");
-  var PLUNDER_NOTE = um4("a Plunder tier that loses HP eats the whole difference (the full bar it may start on is not counted: it never needs less food than counted)");
-  var EAT_BELOW_NOTE = um4("Eat below and the waste limit are taken as set in the game (a lower Eat below eats less food and risks more; choosing it needs the chance of dying, not modelled)");
-  var FARM_FOOD_NOTE = um4("a fight given all the time on its own (a farm detour, a train) and dungeon runs eat no food");
-  var NO_SAVING_NOTE = um4("a fight task that starts above the HP it eats at eats that much less; the plan counts none of it (at most that many HP of food too much per fight task, never too little)");
-  var FOOD_NOTES = Object.freeze([BITE_NOTE, MEAN_NOTE, NO_SAVING_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
-  var has = (o, k) => !!(o && o[k]);
-  var count = (o, k) => o && o[k] >= 1 ? 1 : 0;
-  function healBonus(p, talentFoodHeal = 0) {
-    const pets = p && p.pets || {}, capes = p && p.capes || {};
-    const n = count(pets.life, "normal") + count(pets.life, "shiny") + (has(capes.life, "skillCape") ? 1 : 0) + (has(capes.life, "trimmedCape") ? 1 : 0) + (capes.maxCape ? 1 : 0) + (capes.trimmedMaxCape ? 1 : 0) + count(pets.allSkills, "normal") + count(pets.allSkills, "shiny") + (talentFoodHeal || 0);
-    return Math.min(n, FOOD.HEAL_BONUS_MAX);
-  }
-  function healPerBite(healHP, p, talentFoodHeal = 0) {
-    return Math.floor((healHP + healBonus(p, talentFoodHeal)) * (1 + unlockCount(p, "spices") * R.SPICE_FOOD_HEAL_BONUS) + 1e-9);
-  }
-  function foodSaver(p) {
-    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
-    return Math.min(FOOD.SAVER_MAX, FOOD.SAVER_ALMS_LEVELS.filter((l) => alms >= l).length * FOOD.SAVER_PER_LEVEL + unlockCount(p, "sweets") * R.SWEET_SAVE);
-  }
-  function eatSettings(p) {
-    const s = p && p.autoEatSettings || {};
-    return { below: typeof s.hpThreshold === "number" ? s.hpThreshold : FOOD.EAT_BELOW, waste: typeof s.maxWaste === "number" ? s.maxWaste : FOOD.MAX_WASTE };
-  }
-  function biteRule(e, M, { below, waste }) {
-    const trigger = Math.max(M - Math.floor(below * M + 1e-9), Math.ceil(e * (1 - waste) - 1e-9), 1);
-    return { trigger, gain: Math.min(e, trigger) };
-  }
-  var bites = (D, { trigger, gain }) => D < trigger ? 0 : Math.floor((D - trigger) / gain + 1e-9) + 1;
-  var saving = (D, rule) => D - rule.gain * bites(D, rule);
-  function refillSaving(dmgPerKill, min, max, rule) {
-    if (!(dmgPerKill > 0) || !(max >= min)) return 0;
-    let s = 0;
-    for (let k = min; k <= max; k++) s += saving(k * dmgPerKill, rule);
-    return s / (max - min + 1);
-  }
-  var killRange = (b) => ({ min: Math.round(b / 2), max: Math.round(b * 1.5) });
-  function foodRows(tracks, foods, p, maxHP = 0, opts = null) {
-    const refill = !!(opts && opts.refill);
-    const set = eatSettings(p), saver = foodSaver(p);
-    const heal = {}, regen = {}, tasks = {}, rows = {}, cols = {};
-    let any = false, M = maxHP;
-    for (const id in tracks) {
-      const s = tracks[id] && tracks[id].known && tracks[id].src;
-      if (s && s.kind === "fight" && s.playerHP > 0) {
-        M = s.playerHP;
-        break;
-      }
-    }
-    if (!(M > 0)) return null;
-    const rules = foods.map((f) => ({ ...f, rule: biteRule(f.heal, M, set) })).filter((f) => f.heal > 0);
-    const biteRules = rules.length ? rules.map((f) => f.rule) : [biteRule(1, M, set)];
-    for (const id of Object.keys(tracks).sort()) {
-      const t = tracks[id], s = t && t.known && t.src;
-      if (!s) continue;
-      if (s.kind === "fight" && s.dmgPerKill > 0 && s.killsPerHour > 0) {
-        any = true;
-        heal[id] = -s.dmgPerKill * s.killsPerHour;
-        if (!refill || s.probe || !(s.slayTasksPerHour > 0)) continue;
-        const r = killRange(s.taskSize || s.killsPerHour / s.slayTasksPerHour);
-        const A = Math.min(...biteRules.map((b) => refillSaving(s.dmgPerKill, r.min, r.max, b)));
-        if (!(A > 0)) continue;
-        cols[refillCol(id)] = {};
-        rows[capRow(id)] = { tracks: { [id]: s.slayTasksPerHour }, cols: { [refillCol(id)]: -1 } };
-        (heal.cols || (heal.cols = {}))[refillCol(id)] = A;
-        (regen.cols || (regen.cols = {}))[refillCol(id)] = -A;
-        (tasks.cols || (tasks.cols = {}))[refillCol(id)] = -1;
-      } else if (s.kind === "skill" && s.successActionsPerHour > 0) {
-        const net = s.successActionsPerHour * FOOD.HP_PER_SUCCESS - (s.failDamagePerHour || 0);
-        if (net < 0) {
-          any = true;
-          heal[id] = net;
-          continue;
-        }
-        if (!refill) continue;
-        regen[id] = net;
-        if (s.tasksPerHour > 0) tasks[id] = s.tasksPerHour;
-      }
-    }
-    if (!any) return null;
-    const split = (o) => {
-      const { cols: c, ...tr } = o;
-      return { tracks: tr, cols: c || {} };
-    };
-    const H2 = split(heal), G = split(regen), T = split(tasks);
-    const pools = [];
-    for (const f of rules) {
-      cols[eatCol(f.pool)] = { uses: { [f.pool]: 1 } };
-      H2.cols[eatCol(f.pool)] = f.rule.gain / (1 - saver);
-      pools.push(f.pool);
-    }
-    rows[HEAL_ROW] = H2;
-    if (Object.keys(G.cols).length) {
-      rows[REGEN_ROW] = G;
-      rows[TASKS_ROW] = T;
-    }
-    return { rows, cols, pools, maxHP: M };
-  }
+  var NOTES3 = Object.freeze({
+    stallMix: (activityId) => um4("Barter " + activityId + ": which items its actions buy is rolled by the server; record " + MIN_STALL_ITEMS + "+ purchases to price its gold (its track runs on Scrap coins until then)"),
+    stallMeasured: (activityId, mix, g) => "measured: Barter " + activityId + " buys " + mix.items + " items recorded; gold per item " + g.mean.toFixed(2) + " (95% interval " + g.lo.toFixed(2) + "\\u2013" + g.hi.toFixed(2) + ") = \\u03A3 share \\xD7 barterCost(value, level), the client rule checked on the recorded gold",
+    scrapAlmanac: um4("a Barter action on Scrap coins is taken to roll the almanacs like any successful Barter action (the client does not say)"),
+    luckyCost: um4("a lucky Barter action buys 2 items (2x rewards) and is taken to pay for both"),
+    stallLog: um4("items bought at a Barter stall are taken not to log their first-action entries (the client names only the activity)"),
+    panel: um4("Barter panel XP: what finishing a panel costs (rows, sides and prices are rolled by the server) needs recorded panels with buy rows"),
+    panelBound: um4("Barter panel XP is paid for with the cheapest buy row of the recorded panels (sell rows not used: an upper bound on the gold)"),
+    panelGear: um4("gear bought at the Barter panel: its equipment rows are rolled by the server; the recorded panels give the odds (panelStats), not yet applied to gear upgrades"),
+    luckyCredit: um4("a lucky Barter task is taken to pay 2 barter reroll credits, as a normal one (the client does not say 2x rewards double them)"),
+    charm: um4("Trader's Charm (flip one row per panel) changes which trades a panel offers; it has no value while the panel's rows are unmeasured"),
+    panelNotes: um4("the talent barterPanelXp (raid talents) is taken as 0 for panel XP (Trader's Notes are counted)"),
+    panelSplit: um4("a panel is priced at the state and prices of the last split (its worth moves the split only at the next replan)"),
+    panelGearCombat: um4("gear bought at a panel is used only as the piece a gear upgrade draws on, not worn for combat before it is crafted"),
+    startCredits: um4("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
+  });
 
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
@@ -8118,7 +8409,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   var NO_POTIONS = Object.freeze({});
   var FIGHT_POTION_CHOICE_NOTE = "unmodelled: fights weigh only the highest-tier held and the highest-tier brewable potion per queue, alone or all queues together (not every tier or mix)";
-  var FIGHT_POTION_NOTES = [FIGHT_POTION_CHOICE_NOTE, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE, "unmodelled: farm detours (fight:<monster>) and dungeons fight with no potion"];
+  var FIGHT_POTION_NOTES = [FIGHT_POTION_CHOICE_NOTE, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE, "unmodelled: farm detours (fight:<monster>) fight with no potion"];
   var FAMILY_QUEUE = { melee: "melee", range: "ranged", magic: "magic" };
   var SPIRIT_IDS = Object.keys(R.SPIRIT_POTION_LOOKUP).sort((a, b) => R.SPIRIT_POTION_LOOKUP[b].tier - R.SPIRIT_POTION_LOOKUP[a].tier);
   function fightPotionChoices(st, ctx, items, brewLevel, makers) {
@@ -8294,21 +8585,60 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (st.own["chaosShards:chaos_slate"] >= 0.5) r++;
     return r;
   }
-  function delveTracks(m, pp, raidModel) {
+  var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect and every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet), and the missiles a ranged or magic party fires (one a swing of any member) are not counted, as in every fight";
+  var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
+  function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     const out = {};
-    if (!raidModel) return out;
-    for (const r of raidModel.runs(pp)) {
-      if (!r.available || !r.safe || !(r.seconds > 0)) continue;
-      out["delve:" + r.id] = known({ delve: r.delveXp * 3600 / r.seconds }, 0, 0, { kind: "raid", raidId: r.id, runsPerHour: 3600 / r.seconds, clearSeconds: r.clearSeconds, rares: r.rares || [] });
+    if (!m.raids || !m.combat || !m.combat.duel) return out;
+    for (const raid of m.raids.list || []) {
+      if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) continue;
+      if ((lv.slay || 1) < (raid.slayLevelRequired || 1) || (lv.delve || 1) < (raid.delveLevelRequired || 1)) continue;
+      const bonus = 1 + (m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(pl, "delve") : 0);
+      const mult = DELVE_MULT[raid.id] * bonus, done = DELVE_DONE[raid.id] * bonus, vs = [];
+      const stats = (v, runs, seed) => {
+        const s = dungeonStats(v.setup, { runs, seed, overhead: RUN_OVERHEAD });
+        v.s = s;
+        v.per = 3600 / (s.seconds + RUN_OVERHEAD);
+        v.xp = s.xpPerHour + done * s.clearChance * v.per;
+        v.clears = s.clearChance * v.per;
+      };
+      for (const lo of loadoutIds) {
+        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, xpMult: mult });
+        if (!setup) continue;
+        const v = { lo, setup };
+        stats(v, N.pilot, N.seed);
+        vs.push(v);
+      }
+      if (!vs.length) continue;
+      const best = (list, f, n) => list.slice().sort((a, b) => f(b) - f(a) || vs.indexOf(a) - vs.indexOf(b)).slice(0, n);
+      const byXp = (v) => v.xp, byClears = (v) => v.clears;
+      const short = /* @__PURE__ */ new Set([...best(vs, byXp, N.keep), ...best(vs.filter((v) => v.clears > 0), byClears, N.keep)]);
+      for (const v of short) stats(v, N.short, N.seed + 1);
+      const top = best([...short], byXp, 1)[0], clr = best([...short].filter((v) => v.clears > 0), byClears, 1)[0] || null;
+      const rares = (raid.dropTable && raid.dropTable.rare || []).map((r) => ({ itemId: r.itemId, p: raidRareChance(raid.id, r) }));
+      const put = (id, v) => {
+        stats(v, N.final, N.seed + 2);
+        const s = v.s;
+        out[id] = known({ delve: v.xp }, 0, 0, {
+          kind: "raid",
+          raidId: raid.id,
+          loadoutId: v.lo,
+          runsPerHour: v.clears,
+          attemptsPerHour: v.per,
+          clearChance: s.clearChance,
+          seconds: s.seconds,
+          clearTimes: s.clearTimes,
+          sampled: s.runs,
+          swingsPerHour: s.swings * v.per,
+          rares,
+          se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance }
+        });
+      };
+      put("delve:" + raid.id, top);
+      if (clr && clr !== top) put("delve:" + raid.id + ":clear", clr);
     }
     return out;
-  }
-  function raidModelWith(m, fightOf, fight) {
-    if (!m.raids || !m.combat || !(m.raids.list && m.raids.list.length)) return null;
-    const combat = Object.create(m.combat);
-    combat.bestFight = fightOf;
-    if (fight) combat.fight = fight;
-    return createRaidModel({ raids: { raids: m.raids.list }, combat, mobTypes: m.mobTypes || {} });
   }
   function freshOptions(m, p, potions = NO_POTIONS) {
     const memo6 = /* @__PURE__ */ new Map();
@@ -8634,7 +8964,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return e.best;
     };
-    return { optsOf, firstTied, fightOf, sig };
+    return { optsOf, firstTied, fightOf, sig, loadoutIds: keep.map((i) => plan.ids[i]) };
   }
   function slayLuck(m, get, parts, player) {
     const { lv, cape, per, shared } = parts, own = (s) => per[s] === void 0 ? "" : per[s];
@@ -8684,7 +9014,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
       const pool = queuePool(ctx.taskQueue);
       const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
-      Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
+      Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
+      if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
@@ -8745,15 +9076,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
         const rr = raidRespawnReduction(st, lv.alms || 1);
-        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig, () => {
-          const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
-          const raw = /* @__PURE__ */ new Map(), bonusMemo = /* @__PURE__ */ new Map();
-          return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => {
-            const k = id + "|" + JSON.stringify(o || null);
-            if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS, bonusMemo }));
-            return raw.get(k);
-          }));
-        }));
+        const N = ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS;
+        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig + "|" + cape.delve + "." + own("delve") + "|" + baseCommon + (N === DUNGEON_RUNS ? "" : "|" + JSON.stringify(N)), () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N)));
+        notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
       }
       if (fortressModelled(m, ctx)) {
         const roles = ROLE_SKILLS.map((s) => lv[s] + "." + cape[s] + "." + own(s)).join(",");
@@ -12274,11 +12599,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out;
   }
   var NOISE = 1e-7;
+  var SAMPLING_SIGMAS = 3 * Math.SQRT2;
   async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pause = null } = {}) {
-    let solves = 0;
+    let solves = 0, sampling = 0;
     const run = async (q2) => {
       solves++;
-      const f = await solve(q2);
+      const s = await solve(q2), f = s && typeof s === "object" ? s.finish : s;
+      if (s && typeof s === "object" && s.sampling > sampling) sampling = s.sampling;
       return f > 0 ? f : null;
     };
     const base = await run(p);
@@ -12290,7 +12617,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!tree) continue;
       const held = heldOf(q, t).filter((id) => tree.nodes.some((n) => n.id === id)), level = levelOf(q, t);
       const weigh = !!respec[t] && held.length > 0;
-      const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, grown: [] };
+      const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, noise: 0, grown: [] };
       if (!(level > held.length) && !weigh) continue;
       const units = r.units = await talentUnits(m, q, t, F, run, { pause });
       const nodeValue = (n) => (units[effectKey(n)] || 0) * (n.value || 0);
@@ -12313,7 +12640,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           r.credits = re.refunds.length * REFUND_CREDITS;
           r.cost = r.credits * creditHours;
           r.gain = Fr > 0 ? Fk - Fr : 0;
-          if (Fr > 0 && r.gain > r.cost && r.gain > NOISE * Fk) {
+          r.noise = Math.max(NOISE * Fk, SAMPLING_SIGMAS * sampling);
+          if (Fr > 0 && r.gain > r.cost && r.gain > r.noise) {
             pick2 = re;
             r.respec = true;
           }
@@ -15593,7 +15921,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (name === "luck") return ["luck: no track gives Luck XP"];
       const out = [];
       for (const [id, t] of Object.entries(tracks)) if (!t.known && trainsSkill(id, name) && !out.includes(t.missing)) out.push(t.missing);
-      if (!out.length) out.push(name === "delve" ? "delve: no safe dungeon open" : name + ": no track trains it");
+      if (!out.length) out.push(name === "delve" ? "delve: no dungeon open" : name + ": no track trains it");
       return out;
     }
     const capMemo = /* @__PURE__ */ new WeakMap();
@@ -18418,6 +18746,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return rolls;
   }
+  function splitSampling(fs) {
+    const tracks = fs && fs.lp && fs.lp.tracks || {};
+    let rel = 0;
+    for (const id in tracks) {
+      const t = tracks[id], sh = (fs.shares || {})[id], se = t && t.known && t.src && t.src.se && t.src.se.xpPerHour;
+      if (!(sh > 0) || !(se > 0)) continue;
+      let xp = 0;
+      for (const s in t.xp) xp += t.xp[s];
+      if (xp > 0) rel += sh * se / xp;
+    }
+    return rel * (fs && fs.finish || 0);
+  }
   var PLAIN_POOL = /^(raw|made):/;
   function stageGear(m, q, ctx) {
     if (!ctx || !ctx.recipeBook || !m || !m.items) return [];
@@ -18687,7 +19027,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -18772,7 +19112,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function nowBoosted(m, p, ctx = {}, opts = {}) {
     const s = nowPrices(m, p, ctx, { ...opts.staged ? { staged: true, stageNext: false } : {} });
-    return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
+    return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {}, sampling: s.sampling || 0 } : null;
   }
   var BOOST_STAGES = 3;
   async function nowBoostedStages(m, p, ctx = {}, pause = null) {
@@ -18893,7 +19233,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!byLane) atomMemo.set(snap, byLane = /* @__PURE__ */ new Map());
     const key = lane + "|" + stockKey(snap, stock);
     if (byLane.has(key)) return byLane.get(key);
-    const draw = lane === "slay" ? snap.queue.q : snap.queue.p;
+    const draw2 = lane === "slay" ? snap.queue.q : snap.queue.p;
     const atoms = [];
     let rest = 1;
     const put = (type, pr, opt, o) => {
@@ -18902,8 +19242,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       atoms.push({ net: r.net, firm: r.firm, pr, type });
       rest -= pr;
     };
-    for (const type of Object.keys(draw).sort()) {
-      const pi = draw[type];
+    for (const type of Object.keys(draw2).sort()) {
+      const pi = draw2[type];
       if (!(pi > 0)) continue;
       if (type.startsWith("mob:")) {
         const id = type.slice(4), e = snap.mobs[id];
@@ -19338,7 +19678,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, creditHours, respec };
         const solve = (q) => {
           const s = nowBoosted(m, q, ctx, { staged: !ctx.goals && !!stageOf(m, q) });
-          return s ? s.finish : null;
+          return s ? { finish: s.finish, sampling: s.sampling || 0 } : null;
         };
         const r = engine ? await engine.talents(job) : await talentPlan(m, job.p, solve, { creditHours, respec });
         if (talentBusy !== sig) return;
@@ -20707,7 +21047,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.21" : "dev";
+  var VERSION = true ? "0.51.22" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -23718,6 +24058,412 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { pets, unlocks, collections };
   }
 
+  // src/core/sim/food.js
+  var FOOD = Object.freeze({
+    HP_PER_SUCCESS: 1,
+    EAT_BELOW: 0.75,
+    MAX_WASTE: 0.25,
+    HEAL_BONUS_MAX: 20,
+    SAVER_ALMS_LEVELS: Object.freeze([10, 35, 45, 55, 80]),
+    SAVER_PER_LEVEL: 0.02,
+    SAVER_MAX: 0.35
+  });
+  var plunderFailDamage = (tier) => tier + 1;
+  var HEAL_ROW = "food:heal";
+  var REGEN_ROW = "food:regen";
+  var TASKS_ROW = "food:tasks";
+  var capRow = (id) => "food:cap:" + id;
+  var eatCol = (pool) => "eat:" + pool;
+  var refillCol = (id) => "refill:" + id;
+  var um = (x) => "unmodelled: " + x;
+  var BITE_NOTE = um("a bite is taken at exactly the HP its rule names (HP falls a hit at a time, so a bite comes up to one hit later and wastes up to that much less)");
+  var MEAN_NOTE = um("the damage of a fight task is its kills \\\\xD7 the mean damage per kill (the spread of hits is not counted; no bound)");
+  var SIZE_NOTE = um("a refill needs its skilling task to give at least the HP missing (true while tasks are longer than the HP above Eat below)");
+  var PLUNDER_NOTE = um("a Plunder tier that loses HP eats the whole difference (the full bar it may start on is not counted: it never needs less food than counted)");
+  var EAT_BELOW_NOTE = um("Eat below and the waste limit are taken as set in the game (a lower Eat below eats less food and risks more; choosing it needs the chance of dying, not modelled)");
+  var FARM_FOOD_NOTE = um("a fight given all the time on its own (a farm detour, a train) and dungeon runs eat no food");
+  var NO_SAVING_NOTE = um("a fight task that starts above the HP it eats at eats that much less; the plan counts none of it (at most that many HP of food too much per fight task, never too little)");
+  var FOOD_NOTES = Object.freeze([BITE_NOTE, MEAN_NOTE, NO_SAVING_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
+  var has = (o, k) => !!(o && o[k]);
+  var count = (o, k) => o && o[k] >= 1 ? 1 : 0;
+  function healBonus(p, talentFoodHeal = 0) {
+    const pets = p && p.pets || {}, capes = p && p.capes || {};
+    const n = count(pets.life, "normal") + count(pets.life, "shiny") + (has(capes.life, "skillCape") ? 1 : 0) + (has(capes.life, "trimmedCape") ? 1 : 0) + (capes.maxCape ? 1 : 0) + (capes.trimmedMaxCape ? 1 : 0) + count(pets.allSkills, "normal") + count(pets.allSkills, "shiny") + (talentFoodHeal || 0);
+    return Math.min(n, FOOD.HEAL_BONUS_MAX);
+  }
+  function healPerBite(healHP, p, talentFoodHeal = 0) {
+    return Math.floor((healHP + healBonus(p, talentFoodHeal)) * (1 + unlockCount(p, "spices") * R.SPICE_FOOD_HEAL_BONUS) + 1e-9);
+  }
+  function foodSaver(p) {
+    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
+    return Math.min(FOOD.SAVER_MAX, FOOD.SAVER_ALMS_LEVELS.filter((l) => alms >= l).length * FOOD.SAVER_PER_LEVEL + unlockCount(p, "sweets") * R.SWEET_SAVE);
+  }
+  function eatSettings(p) {
+    const s = p && p.autoEatSettings || {};
+    return { below: typeof s.hpThreshold === "number" ? s.hpThreshold : FOOD.EAT_BELOW, waste: typeof s.maxWaste === "number" ? s.maxWaste : FOOD.MAX_WASTE };
+  }
+  function biteRule(e, M, { below, waste }) {
+    const trigger = Math.max(M - Math.floor(below * M + 1e-9), Math.ceil(e * (1 - waste) - 1e-9), 1);
+    return { trigger, gain: Math.min(e, trigger) };
+  }
+  var bites = (D, { trigger, gain }) => D < trigger ? 0 : Math.floor((D - trigger) / gain + 1e-9) + 1;
+  var saving = (D, rule) => D - rule.gain * bites(D, rule);
+  function refillSaving(dmgPerKill, min, max, rule) {
+    if (!(dmgPerKill > 0) || !(max >= min)) return 0;
+    let s = 0;
+    for (let k = min; k <= max; k++) s += saving(k * dmgPerKill, rule);
+    return s / (max - min + 1);
+  }
+  var killRange = (b) => ({ min: Math.round(b / 2), max: Math.round(b * 1.5) });
+  function foodRows(tracks, foods, p, maxHP = 0, opts = null) {
+    const refill = !!(opts && opts.refill);
+    const set = eatSettings(p), saver = foodSaver(p);
+    const heal = {}, regen = {}, tasks = {}, rows = {}, cols = {};
+    let any = false, M = maxHP;
+    for (const id in tracks) {
+      const s = tracks[id] && tracks[id].known && tracks[id].src;
+      if (s && s.kind === "fight" && s.playerHP > 0) {
+        M = s.playerHP;
+        break;
+      }
+    }
+    if (!(M > 0)) return null;
+    const rules = foods.map((f) => ({ ...f, rule: biteRule(f.heal, M, set) })).filter((f) => f.heal > 0);
+    const biteRules = rules.length ? rules.map((f) => f.rule) : [biteRule(1, M, set)];
+    for (const id of Object.keys(tracks).sort()) {
+      const t = tracks[id], s = t && t.known && t.src;
+      if (!s) continue;
+      if (s.kind === "fight" && s.dmgPerKill > 0 && s.killsPerHour > 0) {
+        any = true;
+        heal[id] = -s.dmgPerKill * s.killsPerHour;
+        if (!refill || s.probe || !(s.slayTasksPerHour > 0)) continue;
+        const r = killRange(s.taskSize || s.killsPerHour / s.slayTasksPerHour);
+        const A = Math.min(...biteRules.map((b) => refillSaving(s.dmgPerKill, r.min, r.max, b)));
+        if (!(A > 0)) continue;
+        cols[refillCol(id)] = {};
+        rows[capRow(id)] = { tracks: { [id]: s.slayTasksPerHour }, cols: { [refillCol(id)]: -1 } };
+        (heal.cols || (heal.cols = {}))[refillCol(id)] = A;
+        (regen.cols || (regen.cols = {}))[refillCol(id)] = -A;
+        (tasks.cols || (tasks.cols = {}))[refillCol(id)] = -1;
+      } else if (s.kind === "skill" && s.successActionsPerHour > 0) {
+        const net = s.successActionsPerHour * FOOD.HP_PER_SUCCESS - (s.failDamagePerHour || 0);
+        if (net < 0) {
+          any = true;
+          heal[id] = net;
+          continue;
+        }
+        if (!refill) continue;
+        regen[id] = net;
+        if (s.tasksPerHour > 0) tasks[id] = s.tasksPerHour;
+      }
+    }
+    if (!any) return null;
+    const split = (o) => {
+      const { cols: c, ...tr } = o;
+      return { tracks: tr, cols: c || {} };
+    };
+    const H2 = split(heal), G = split(regen), T = split(tasks);
+    const pools = [];
+    for (const f of rules) {
+      cols[eatCol(f.pool)] = { uses: { [f.pool]: 1 } };
+      H2.cols[eatCol(f.pool)] = f.rule.gain / (1 - saver);
+      pools.push(f.pool);
+    }
+    rows[HEAL_ROW] = H2;
+    if (Object.keys(G.cols).length) {
+      rows[REGEN_ROW] = G;
+      rows[TASKS_ROW] = T;
+    }
+    return { rows, cols, pools, maxHP: M };
+  }
+
+  // src/core/dungeon.js
+  var DUNGEON_NOTES = Object.freeze({
+    revive: "unknown: whether a member that died comes back for the next wave (the recorded run lost its members in one wave); taken as staying dead",
+    gapBites: "unknown: whether a member eats in the gap between two waves; taken as eating whenever it is at or below Eat below and its bite timer is ready",
+    tie: "unknown: the order of a party tick and a monster's swing at the same instant; the party's is taken first",
+    tick: "unmodelled: the server acts on its own tick, so a swing comes up to 0.3 s after its time (seen); here each swing comes at its time, and a bite 0.2 s after its hit (seen: 0.1 to 0.3 s) or when its timer is ready",
+    xpDrops: "unknown: why 4 of the recorded run's 24 Delve XP drops were 1 more than half the damage their hit took off the monster (a half rounded up), which the other 20 are; a run's Delve XP is counted at that rule on every hit of the host (116 of the 120 XP the run paid), with the tier's multiplier and the published XP bonuses (which the record neither shows nor rules out), rounded to the nearest whole number hit by hit",
+    between: "unknown: the Spirit and, after a cleared run, the HP the next run starts with; a run is taken to start with full HP (seen after a wipe) and no Spirit (the least it can be: the recorded run ended with none)",
+    overhead: "unmodelled: the seconds between two runs are the two delays seen on one run (raid_start to the fight 0.36 s, the wipe to the queue 0.15 s); the lobby is taken to stand from run to run (seen: back in its lobby state with its five members after the wipe)",
+    sampled: "a dungeon run's figures (seconds, Delve XP, bites, the chance to clear) are the means of seeded runs of the swing-by-swing rules, not exact: each carries its standard error (src.se)",
+    supplies: "unmodelled: the run is played with the potions and ammunition it starts with to its end; the charges and missiles it uses are counted, not run out"
+  });
+  var RUN_OVERHEAD = 0.51;
+  var waveGap = (hostReduction, clones) => {
+    const r = Math.max(0, hostReduction || 0);
+    return Math.max(3, 10 - (r + clones * Math.max(0, r - 1)));
+  };
+  function seeded(seed) {
+    let a = seed >>> 0 || 1;
+    return () => {
+      a = a + 1831565813 >>> 0;
+      let t = a;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function createRun(party) {
+    const eat = party.eat || null;
+    const S = {
+      t: 0,
+      wave: -1,
+      members: Array.from({ length: party.members }, (_, i) => ({ i, hp: party.hp, spirit: party.spirit, alive: true, eatReady: 0, lowSince: null })),
+      mobs: [],
+      foods: eat ? eat.foods.map((f) => ({ ...f })) : [],
+      swings: 0,
+      hostDamage: 0,
+      hostRolled: 0,
+      hostXp: 0,
+      damage: 0,
+      taken: 0,
+      bites: {},
+      biteLog: [],
+      deaths: [],
+      kills: 0
+    };
+    const livingMobs = () => S.mobs.filter((x) => x.alive);
+    const livingMembers = () => S.members.filter((x) => x.alive);
+    const count2 = (list) => {
+      let n = 0;
+      for (let i = 0; i < list.length; i++) if (list[i].alive) n++;
+      return n;
+    };
+    const nth = (list, k) => {
+      for (let i = 0; i < list.length; i++) if (list[i].alive && k-- === 0) return list[i];
+      return null;
+    };
+    function spawn(t, specs) {
+      S.t = t;
+      S.wave++;
+      S.mobs = specs.map((sp, j) => ({ j, hp: sp.hp, spirit: sp.spirit || 0, alive: true, spec: sp }));
+    }
+    function pickFood(mb) {
+      const missing = party.hp - mb.hp;
+      let best = null;
+      for (const f of S.foods) {
+        if (!(f.qty > 0) || !(f.heal > 0)) continue;
+        const wasted = Math.max(0, f.heal - missing);
+        if (wasted > eat.waste * f.heal + 1e-9) continue;
+        const got = f.heal - wasted;
+        if (!best || got > best.got || got === best.got && wasted < best.wasted) best = { f, got, wasted };
+      }
+      return best;
+    }
+    function bitesUntil(t, rand2 = null) {
+      if (!eat) return;
+      for (const mb of S.members) {
+        while (mb.alive && mb.hp <= eat.below && mb.lowSince != null) {
+          const at = Math.max(mb.eatReady, mb.lowSince + (eat.delay || 0));
+          if (!(at < t - 1e-9)) break;
+          const b = pickFood(mb);
+          if (!b) break;
+          mb.hp += b.got;
+          mb.eatReady = at + eat.cooldown;
+          if (!(eat.saver > 0 && rand2 && rand2() < eat.saver)) b.f.qty--;
+          S.bites[b.f.id] = (S.bites[b.f.id] || 0) + 1;
+          S.biteLog.push({ t: at, member: mb.i, id: b.f.id, heal: b.got, hp: mb.hp });
+          if (mb.hp > eat.below) mb.lowSince = null;
+          else mb.lowSince = at - (eat.delay || 0);
+        }
+      }
+    }
+    function memberPay(i) {
+      const mb = S.members[i];
+      mb.spirit = Math.max(0, mb.spirit - 2);
+      S.swings++;
+      return mb.spirit > 0;
+    }
+    function memberHit(i, j, dmg) {
+      const mb = S.members[i], mob = S.mobs[j];
+      const d = Math.min(dmg, mob.hp);
+      if (d > 0) {
+        mob.hp -= d;
+        mob.spirit = Math.max(0, mob.spirit - 1);
+        S.damage += d;
+        if (i === 0) {
+          S.hostDamage += d;
+          S.hostRolled += dmg;
+          S.hostXp += Math.floor(d * (party.xpMult || 0) + 0.5 + 1e-9);
+        }
+        if (mob.hp <= 0) {
+          mob.alive = false;
+          S.kills++;
+          mb.spirit = Math.min(party.maxSpirit, mb.spirit + party.spiritOnKill);
+        }
+      }
+      return d;
+    }
+    function mobPay(j) {
+      const mob = S.mobs[j];
+      mob.spirit = Math.max(0, mob.spirit - 2);
+      return mob.spirit > 0;
+    }
+    function mobHit(j, i, dmg, t) {
+      const mb = S.members[i];
+      const d = Math.min(dmg, mb.hp);
+      if (d > 0) {
+        mb.hp -= d;
+        mb.spirit = Math.max(0, mb.spirit - 1);
+        S.taken += d;
+        if (mb.hp <= 0) {
+          mb.alive = false;
+          mb.lowSince = null;
+          S.deaths.push({ t, member: i, wave: S.wave });
+        } else if (eat && mb.hp <= eat.below) mb.lowSince = t;
+      }
+      return d;
+    }
+    return { S, spawn, bitesUntil, memberPay, memberHit, mobPay, mobHit, livingMobs, livingMembers, count: count2, nth };
+  }
+  function draw(cell, rand2) {
+    let u = rand2(), k = 0;
+    for (; k < cell.q.length - 1; k++) {
+      u -= cell.q[k];
+      if (u < 0) break;
+    }
+    return cell.d[k];
+  }
+  function runDungeon(setup, rand2) {
+    const run2 = createRun(setup.party), S = run2.S;
+    const waveEnds = [];
+    let t = 0, wipeWave = null;
+    for (let w = 0; w < setup.waves.length && wipeWave == null; w++) {
+      if (w > 0) {
+        t += setup.gap;
+        run2.bitesUntil(t, rand2);
+      }
+      run2.spawn(t, setup.waves[w]);
+      let nextParty = t + setup.interval;
+      const nextMob = S.mobs.map((m) => t + m.spec.interval);
+      for (; ; ) {
+        let who = -1, at = nextParty;
+        for (const m of S.mobs) if (m.alive && nextMob[m.j] < at - 1e-9) {
+          at = nextMob[m.j];
+          who = m.j;
+        }
+        run2.bitesUntil(at, rand2);
+        t = at;
+        if (who < 0) {
+          for (const mb of S.members) {
+            if (!mb.alive) continue;
+            const n = run2.count(S.mobs);
+            if (!n) break;
+            const mob = run2.nth(S.mobs, Math.floor(rand2() * n));
+            const aOn = run2.memberPay(mb.i) ? 1 : 0, cell = mob.spec.player[aOn][mob.spirit > 0 ? 1 : 0];
+            if (rand2() < cell.hit) run2.memberHit(mb.i, mob.j, draw(cell, rand2));
+          }
+          nextParty = t + setup.interval;
+          if (!run2.count(S.mobs)) break;
+        } else {
+          const mob = S.mobs[who];
+          for (let s = 0; s < (mob.spec.swings || 1); s++) {
+            const n = run2.count(S.members);
+            if (!n) break;
+            const mb = run2.nth(S.members, Math.floor(rand2() * n));
+            const aOn = run2.mobPay(who) ? 1 : 0, cell = mob.spec.mob[aOn][mb.spirit > 0 ? 1 : 0];
+            if (rand2() < cell.hit) {
+              const first = s === 0 && (mob.spec.swings || 1) > 1 && cell.dCrit;
+              run2.mobHit(who, mb.i, first ? draw({ d: cell.dCrit, q: cell.qCrit }, rand2) : draw(cell, rand2), t);
+            }
+          }
+          nextMob[who] = t + mob.spec.interval;
+          if (!run2.count(S.members)) {
+            wipeWave = w;
+            break;
+          }
+        }
+      }
+      if (wipeWave == null) waveEnds.push(t);
+    }
+    return {
+      cleared: wipeWave == null,
+      wipeWave,
+      wavesCleared: waveEnds.length,
+      seconds: t,
+      waveEnds,
+      hostDamage: S.hostDamage,
+      hostRolled: S.hostRolled,
+      hostXp: S.hostXp,
+      damage: S.damage,
+      taken: S.taken,
+      swings: S.swings,
+      bites: S.bites,
+      deaths: S.deaths,
+      alive: run2.count(S.members)
+    };
+  }
+  function dungeonStats(setup, { runs = 2e3, seed = 1, overhead = 0 } = {}) {
+    const rand2 = seeded(seed);
+    const sum = { seconds: 0, hostDamage: 0, hostRolled: 0, hostXp: 0, swings: 0, wavesCleared: 0 }, sq = { seconds: 0, hostRolled: 0, hostXp: 0, swings: 0 };
+    const bites2 = {}, wipes = {}, clearTimes = [];
+    let clears = 0, xt = 0;
+    for (let k = 0; k < runs; k++) {
+      const r = runDungeon(setup, rand2);
+      for (const f in sum) sum[f] += r[f];
+      for (const f in sq) sq[f] += r[f] * r[f];
+      xt += r.hostXp * r.seconds;
+      for (const id in r.bites) bites2[id] = (bites2[id] || 0) + r.bites[id];
+      if (r.cleared) {
+        clears++;
+        clearTimes.push(r.seconds);
+      } else wipes[r.wipeWave] = (wipes[r.wipeWave] || 0) + 1;
+    }
+    const mean = (f) => sum[f] / runs, vr = (f) => Math.max(0, sq[f] / runs - mean(f) * mean(f)), se = (f) => Math.sqrt(vr(f) / runs);
+    const pc = clears / runs;
+    for (const id in bites2) bites2[id] /= runs;
+    for (const w in wipes) wipes[w] /= runs;
+    clearTimes.sort((a, b) => a - b);
+    const X = mean("hostXp"), T = mean("seconds") + overhead, ratio = T > 0 ? X / T : 0, cov2 = xt / runs - X * mean("seconds");
+    const seRatio = T > 0 ? Math.sqrt(Math.max(0, vr("hostXp") - 2 * ratio * cov2 + ratio * ratio * vr("seconds")) / runs) / T : 0;
+    return {
+      runs,
+      clearChance: pc,
+      seconds: mean("seconds"),
+      hostDamage: mean("hostDamage"),
+      hostRolled: mean("hostRolled"),
+      hostXp: X,
+      swings: mean("swings"),
+      wavesCleared: mean("wavesCleared"),
+      bites: bites2,
+      xpPerHour: ratio * 3600,
+      clearTimes,
+      se: { seconds: se("seconds"), hostRolled: se("hostRolled"), hostXp: se("hostXp"), swings: se("swings"), clearChance: Math.sqrt(pc * (1 - pc) / runs), xpPerHour: seRatio * 3600 },
+      wipes
+    };
+  }
+  var BOSS_SWINGS = 3;
+  var isBoss = (id) => /(^|_)boss$/.test(id);
+  function raidWaves(raid) {
+    const out = (raid.waves || []).map((w) => w.map((id) => ({ id, scale: 1 })));
+    if (raid.corruptedWave && raid.corruptedWave.length) out.push(raid.corruptedWave.map((id, s) => ({ id, scale: s === 2 ? 1.5 : 1.25 })));
+    if (raid.bossWave && raid.bossWave.length) out.push(raid.bossWave.map((id, s) => ({ id, scale: s === 2 ? 1 : s === 1 || s === 3 ? 1.5 : 1.25 })));
+    return out;
+  }
+  function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
+    const clones = opts.clones == null ? 4 : opts.clones;
+    let party = null, interval = null;
+    const waves = [], duels = /* @__PURE__ */ new Map();
+    for (const w of raidWaves(raid)) {
+      const specs = [];
+      for (const { id, scale } of w) {
+        if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
+        const k = id + "|" + scale;
+        if (!duels.has(k)) duels.set(k, combat.duel(p, id, opts.potions ? { scale, loadoutId: opts.loadoutId, potions: opts.potions } : { scale, loadoutId: opts.loadoutId }));
+        const d = duels.get(k);
+        if (!d) return null;
+        if (!party) {
+          party = { members: clones + 1, hp: d.playerHP, spirit: Math.min(opts.spirit != null ? opts.spirit : p.spiritPoints == null ? d.maxSpirit : p.spiritPoints, d.maxSpirit), maxSpirit: d.maxSpirit, spiritOnKill: d.spiritOnKill, eat: opts.eat || null, xpMult: opts.xpMult || 0 };
+          interval = d.player[0][0].interval;
+        }
+        specs.push({ id, scale, hp: d.mobHP, spirit: d.mobSpirit, interval: d.mob[0][0].interval, swings: isBoss(id) ? BOSS_SWINGS : 1, player: d.player, mob: d.mob });
+      }
+      waves.push(specs);
+    }
+    return { party, interval, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
+  }
+
   // src/core/sim/scrolls.js
   var BARD_NON_SCROLL_WEIGHT_TOTAL = 297;
   var BARD_SCROLL_WEIGHT_PER_TIER = 1;
@@ -24176,17 +24922,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     firsts: "first create entries (gear, potions, soups, Chaos/God materials made in a modal) and the first gold, Jar of Sweat and Jar of Dirt: model crafting and those drops"
   });
   var UNPRICED_SET = new Set(Object.values(UNPRICED));
-  var um = (x) => "unmodelled: " + x;
-  var SCROLL_QUEUE_NOTE = um(\\\`Discover steps land uniformly on held scrolls (the client's "a random step on one of your treasure scrolls" could also mean uniform over the steps left; the client bundle could not be read to settle it)\\\`);
-  var SCROLL_LIMIT_NOTE = um("a Treasure Scroll dropped at the holding limit (1 + Discover tools per tier) is lost; the client does not say");
-  var SCROLL_LUCKY_NOTE = um("a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder's per-action side roll, which a lucky action doubles); the client does not say it doubles");
-  var CHEST_XP_NOTE = um("the XP bonus on chest-opening Discover XP (the client constant is used as is)");
-  var TASK_LUCKY_NOTE = um("a lucky task is one task completion: one task automater and telescope roll (its 2x rewards are not taken to double it); the client does not say");
-  var TASK_BONUS_ROLL_NOTE = um('the "+1 Task Automater and Telescope roll per task" item / potion bonus');
-  var TELESCOPE_SHINY_NOTE = um("a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client");
-  var TASK_SIZE_NOTE = um("task automater and telescope rolls from tasks of a skill with no default task size");
-  var SCROLL_PASS_NOTE = um("scroll steps completed in passing by ordinary travel (r_pass = 0: chests come a bit sooner in the game)");
-  var SCROLL_TRIP_NOTE = um("directed scroll trips (no map node where the tracks work to cost them: no trips)");
+  var um2 = (x) => "unmodelled: " + x;
+  var SCROLL_QUEUE_NOTE = um2(\\\`Discover steps land uniformly on held scrolls (the client's "a random step on one of your treasure scrolls" could also mean uniform over the steps left; the client bundle could not be read to settle it)\\\`);
+  var SCROLL_LIMIT_NOTE = um2("a Treasure Scroll dropped at the holding limit (1 + Discover tools per tier) is lost; the client does not say");
+  var SCROLL_LUCKY_NOTE = um2("a lucky Discover action rolls the scroll step chance once (a step is not a reward, unlike Plunder's per-action side roll, which a lucky action doubles); the client does not say it doubles");
+  var CHEST_XP_NOTE = um2("the XP bonus on chest-opening Discover XP (the client constant is used as is)");
+  var TASK_LUCKY_NOTE = um2("a lucky task is one task completion: one task automater and telescope roll (its 2x rewards are not taken to double it); the client does not say");
+  var TASK_BONUS_ROLL_NOTE = um2('the "+1 Task Automater and Telescope roll per task" item / potion bonus');
+  var TELESCOPE_SHINY_NOTE = um2("a shiny telescope rolls independently of the normal one (like pets: 1/500 per matching-tier skilling task); whether it can drop first is not in the client");
+  var TASK_SIZE_NOTE = um2("task automater and telescope rolls from tasks of a skill with no default task size");
+  var SCROLL_PASS_NOTE = um2("scroll steps completed in passing by ordinary travel (r_pass = 0: chests come a bit sooner in the game)");
+  var SCROLL_TRIP_NOTE = um2("directed scroll trips (no map node where the tracks work to cost them: no trips)");
   var FORTRESS_NOTE = "fortress: ";
   var isUnpriced = (note) => UNPRICED_SET.has(note) || String(note).startsWith(FORTRESS_NOTE);
   function unpricedLogSections(m, st, fortressPriced = false, questsPriced = false, craft = null, skillYields = null) {
@@ -24518,7 +25264,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const e of dungeonMilestones(m)) {
           if (e.raidId !== src.raidId || ownedEntry(st, e)) continue;
           if (e.kind === "time") {
-            if (glyphEarned(e, src.clearSeconds)) instant.add(e.keys[0]);
+            if (src.clearTimes) {
+              let n = 0;
+              for (const t2 of src.clearTimes) if (glyphEarned(e, t2)) n++;
+              if (n > 0) add(e.keys[0], s * src.attemptsPerHour * n / src.sampled);
+            } else if (glyphEarned(e, src.clearSeconds)) instant.add(e.keys[0]);
             continue;
           }
           const left = e.threshold - raidKc(p, src.raidId);
@@ -24626,14 +25376,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var VIGOR_XP_PER_PIXELS = 500;
   var QUEST_CAPE_KEY = "questCape:quest_cape";
   var QUEST_WALK = "quest:walk";
-  var um2 = (x) => "unmodelled: " + x;
+  var um3 = (x) => "unmodelled: " + x;
   var NOTES = Object.freeze({
-    kill: um2("a quest kill step is one kill on the monster's fight track (the owner, 7 Dec; decided by the server, not provable from the client)"),
-    bonus: um2("quest reward XP gets the Alms quest bonus only (the owner, 7 Dec; decided by the server, not provable from the client)"),
-    items: um2("quest reward items (not valued yet)"),
-    passing: um2("quest steps done in passing by tasks at the step's node (the Quests lever routes tasks there); each quest is walked as its own trip, which costs at least as much"),
-    scrapCoins: um2("scrap coins from quests have no value in the model: they are virtual Scrap (client VIRTUAL_SCRAP_IDS), which the model already treats as unlimited"),
-    raidWalk: um2("a quest's dungeon or Fortress step walks to the raid's node first (whether a raid is entered from anywhere is not in the game data)")
+    kill: um3("a quest kill step is one kill on the monster's fight track (the owner, 7 Dec; decided by the server, not provable from the client)"),
+    bonus: um3("quest reward XP gets the Alms quest bonus only (the owner, 7 Dec; decided by the server, not provable from the client)"),
+    items: um3("quest reward items (not valued yet)"),
+    passing: um3("quest steps done in passing by tasks at the step's node (the Quests lever routes tasks there); each quest is walked as its own trip, which costs at least as much"),
+    scrapCoins: um3("scrap coins from quests have no value in the model: they are virtual Scrap (client VIRTUAL_SCRAP_IDS), which the model already treats as unlimited"),
+    raidWalk: um3("a quest's dungeon or Fortress step walks to the raid's node first (whether a raid is entered from anywhere is not in the game data)")
   });
   function questXpBonus(alms) {
     let b = 0;
@@ -26468,142 +27218,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const sd = Math.sqrt(Math.max(0, m2 - m * m)), h = Z95 * sd / Math.sqrt(mix.items);
     return { mean: m, lo: Math.max(0, m - h), hi: m + h };
   }
-  var um3 = (x) => "unmodelled: " + x;
-  var NOTES3 = Object.freeze({
-    stallMix: (activityId) => um3("Barter " + activityId + ": which items its actions buy is rolled by the server; record " + MIN_STALL_ITEMS + "+ purchases to price its gold (its track runs on Scrap coins until then)"),
-    stallMeasured: (activityId, mix, g) => "measured: Barter " + activityId + " buys " + mix.items + " items recorded; gold per item " + g.mean.toFixed(2) + " (95% interval " + g.lo.toFixed(2) + "\\\\u2013" + g.hi.toFixed(2) + ") = \\\\u03A3 share \\\\xD7 barterCost(value, level), the client rule checked on the recorded gold",
-    scrapAlmanac: um3("a Barter action on Scrap coins is taken to roll the almanacs like any successful Barter action (the client does not say)"),
-    luckyCost: um3("a lucky Barter action buys 2 items (2x rewards) and is taken to pay for both"),
-    stallLog: um3("items bought at a Barter stall are taken not to log their first-action entries (the client names only the activity)"),
-    panel: um3("Barter panel XP: what finishing a panel costs (rows, sides and prices are rolled by the server) needs recorded panels with buy rows"),
-    panelBound: um3("Barter panel XP is paid for with the cheapest buy row of the recorded panels (sell rows not used: an upper bound on the gold)"),
-    panelGear: um3("gear bought at the Barter panel: its equipment rows are rolled by the server; the recorded panels give the odds (panelStats), not yet applied to gear upgrades"),
-    luckyCredit: um3("a lucky Barter task is taken to pay 2 barter reroll credits, as a normal one (the client does not say 2x rewards double them)"),
-    charm: um3("Trader's Charm (flip one row per panel) changes which trades a panel offers; it has no value while the panel's rows are unmeasured"),
-    panelNotes: um3("the talent barterPanelXp (raid talents) is taken as 0 for panel XP (Trader's Notes are counted)"),
-    panelSplit: um3("a panel is priced at the state and prices of the last split (its worth moves the split only at the next replan)"),
-    panelGearCombat: um3("gear bought at a panel is used only as the piece a gear upgrade draws on, not worn for combat before it is crafted"),
-    startCredits: um3("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
-  });
-
-  // src/core/sim/food.js
-  var FOOD = Object.freeze({
-    HP_PER_SUCCESS: 1,
-    EAT_BELOW: 0.75,
-    MAX_WASTE: 0.25,
-    HEAL_BONUS_MAX: 20,
-    SAVER_ALMS_LEVELS: Object.freeze([10, 35, 45, 55, 80]),
-    SAVER_PER_LEVEL: 0.02,
-    SAVER_MAX: 0.35
-  });
-  var plunderFailDamage = (tier) => tier + 1;
-  var HEAL_ROW = "food:heal";
-  var REGEN_ROW = "food:regen";
-  var TASKS_ROW = "food:tasks";
-  var capRow = (id) => "food:cap:" + id;
-  var eatCol = (pool) => "eat:" + pool;
-  var refillCol = (id) => "refill:" + id;
   var um4 = (x) => "unmodelled: " + x;
-  var BITE_NOTE = um4("a bite is taken at exactly the HP its rule names (HP falls a hit at a time, so a bite comes up to one hit later and wastes up to that much less)");
-  var MEAN_NOTE = um4("the damage of a fight task is its kills \\\\xD7 the mean damage per kill (the spread of hits is not counted; no bound)");
-  var SIZE_NOTE = um4("a refill needs its skilling task to give at least the HP missing (true while tasks are longer than the HP above Eat below)");
-  var PLUNDER_NOTE = um4("a Plunder tier that loses HP eats the whole difference (the full bar it may start on is not counted: it never needs less food than counted)");
-  var EAT_BELOW_NOTE = um4("Eat below and the waste limit are taken as set in the game (a lower Eat below eats less food and risks more; choosing it needs the chance of dying, not modelled)");
-  var FARM_FOOD_NOTE = um4("a fight given all the time on its own (a farm detour, a train) and dungeon runs eat no food");
-  var NO_SAVING_NOTE = um4("a fight task that starts above the HP it eats at eats that much less; the plan counts none of it (at most that many HP of food too much per fight task, never too little)");
-  var FOOD_NOTES = Object.freeze([BITE_NOTE, MEAN_NOTE, NO_SAVING_NOTE, EAT_BELOW_NOTE, FARM_FOOD_NOTE]);
-  var has = (o, k) => !!(o && o[k]);
-  var count = (o, k) => o && o[k] >= 1 ? 1 : 0;
-  function healBonus(p, talentFoodHeal = 0) {
-    const pets = p && p.pets || {}, capes = p && p.capes || {};
-    const n = count(pets.life, "normal") + count(pets.life, "shiny") + (has(capes.life, "skillCape") ? 1 : 0) + (has(capes.life, "trimmedCape") ? 1 : 0) + (capes.maxCape ? 1 : 0) + (capes.trimmedMaxCape ? 1 : 0) + count(pets.allSkills, "normal") + count(pets.allSkills, "shiny") + (talentFoodHeal || 0);
-    return Math.min(n, FOOD.HEAL_BONUS_MAX);
-  }
-  function healPerBite(healHP, p, talentFoodHeal = 0) {
-    return Math.floor((healHP + healBonus(p, talentFoodHeal)) * (1 + unlockCount(p, "spices") * R.SPICE_FOOD_HEAL_BONUS) + 1e-9);
-  }
-  function foodSaver(p) {
-    const alms = p && p.skills && p.skills.alms && p.skills.alms.level || 1;
-    return Math.min(FOOD.SAVER_MAX, FOOD.SAVER_ALMS_LEVELS.filter((l) => alms >= l).length * FOOD.SAVER_PER_LEVEL + unlockCount(p, "sweets") * R.SWEET_SAVE);
-  }
-  function eatSettings(p) {
-    const s = p && p.autoEatSettings || {};
-    return { below: typeof s.hpThreshold === "number" ? s.hpThreshold : FOOD.EAT_BELOW, waste: typeof s.maxWaste === "number" ? s.maxWaste : FOOD.MAX_WASTE };
-  }
-  function biteRule(e, M, { below, waste }) {
-    const trigger = Math.max(M - Math.floor(below * M + 1e-9), Math.ceil(e * (1 - waste) - 1e-9), 1);
-    return { trigger, gain: Math.min(e, trigger) };
-  }
-  var bites = (D, { trigger, gain }) => D < trigger ? 0 : Math.floor((D - trigger) / gain + 1e-9) + 1;
-  var saving = (D, rule) => D - rule.gain * bites(D, rule);
-  function refillSaving(dmgPerKill, min, max, rule) {
-    if (!(dmgPerKill > 0) || !(max >= min)) return 0;
-    let s = 0;
-    for (let k = min; k <= max; k++) s += saving(k * dmgPerKill, rule);
-    return s / (max - min + 1);
-  }
-  var killRange = (b) => ({ min: Math.round(b / 2), max: Math.round(b * 1.5) });
-  function foodRows(tracks, foods, p, maxHP = 0, opts = null) {
-    const refill = !!(opts && opts.refill);
-    const set = eatSettings(p), saver = foodSaver(p);
-    const heal = {}, regen = {}, tasks = {}, rows = {}, cols = {};
-    let any = false, M = maxHP;
-    for (const id in tracks) {
-      const s = tracks[id] && tracks[id].known && tracks[id].src;
-      if (s && s.kind === "fight" && s.playerHP > 0) {
-        M = s.playerHP;
-        break;
-      }
-    }
-    if (!(M > 0)) return null;
-    const rules = foods.map((f) => ({ ...f, rule: biteRule(f.heal, M, set) })).filter((f) => f.heal > 0);
-    const biteRules = rules.length ? rules.map((f) => f.rule) : [biteRule(1, M, set)];
-    for (const id of Object.keys(tracks).sort()) {
-      const t = tracks[id], s = t && t.known && t.src;
-      if (!s) continue;
-      if (s.kind === "fight" && s.dmgPerKill > 0 && s.killsPerHour > 0) {
-        any = true;
-        heal[id] = -s.dmgPerKill * s.killsPerHour;
-        if (!refill || s.probe || !(s.slayTasksPerHour > 0)) continue;
-        const r = killRange(s.taskSize || s.killsPerHour / s.slayTasksPerHour);
-        const A = Math.min(...biteRules.map((b) => refillSaving(s.dmgPerKill, r.min, r.max, b)));
-        if (!(A > 0)) continue;
-        cols[refillCol(id)] = {};
-        rows[capRow(id)] = { tracks: { [id]: s.slayTasksPerHour }, cols: { [refillCol(id)]: -1 } };
-        (heal.cols || (heal.cols = {}))[refillCol(id)] = A;
-        (regen.cols || (regen.cols = {}))[refillCol(id)] = -A;
-        (tasks.cols || (tasks.cols = {}))[refillCol(id)] = -1;
-      } else if (s.kind === "skill" && s.successActionsPerHour > 0) {
-        const net = s.successActionsPerHour * FOOD.HP_PER_SUCCESS - (s.failDamagePerHour || 0);
-        if (net < 0) {
-          any = true;
-          heal[id] = net;
-          continue;
-        }
-        if (!refill) continue;
-        regen[id] = net;
-        if (s.tasksPerHour > 0) tasks[id] = s.tasksPerHour;
-      }
-    }
-    if (!any) return null;
-    const split = (o) => {
-      const { cols: c, ...tr } = o;
-      return { tracks: tr, cols: c || {} };
-    };
-    const H2 = split(heal), G = split(regen), T = split(tasks);
-    const pools = [];
-    for (const f of rules) {
-      cols[eatCol(f.pool)] = { uses: { [f.pool]: 1 } };
-      H2.cols[eatCol(f.pool)] = f.rule.gain / (1 - saver);
-      pools.push(f.pool);
-    }
-    rows[HEAL_ROW] = H2;
-    if (Object.keys(G.cols).length) {
-      rows[REGEN_ROW] = G;
-      rows[TASKS_ROW] = T;
-    }
-    return { rows, cols, pools, maxHP: M };
-  }
+  var NOTES3 = Object.freeze({
+    stallMix: (activityId) => um4("Barter " + activityId + ": which items its actions buy is rolled by the server; record " + MIN_STALL_ITEMS + "+ purchases to price its gold (its track runs on Scrap coins until then)"),
+    stallMeasured: (activityId, mix, g) => "measured: Barter " + activityId + " buys " + mix.items + " items recorded; gold per item " + g.mean.toFixed(2) + " (95% interval " + g.lo.toFixed(2) + "\\\\u2013" + g.hi.toFixed(2) + ") = \\\\u03A3 share \\\\xD7 barterCost(value, level), the client rule checked on the recorded gold",
+    scrapAlmanac: um4("a Barter action on Scrap coins is taken to roll the almanacs like any successful Barter action (the client does not say)"),
+    luckyCost: um4("a lucky Barter action buys 2 items (2x rewards) and is taken to pay for both"),
+    stallLog: um4("items bought at a Barter stall are taken not to log their first-action entries (the client names only the activity)"),
+    panel: um4("Barter panel XP: what finishing a panel costs (rows, sides and prices are rolled by the server) needs recorded panels with buy rows"),
+    panelBound: um4("Barter panel XP is paid for with the cheapest buy row of the recorded panels (sell rows not used: an upper bound on the gold)"),
+    panelGear: um4("gear bought at the Barter panel: its equipment rows are rolled by the server; the recorded panels give the odds (panelStats), not yet applied to gear upgrades"),
+    luckyCredit: um4("a lucky Barter task is taken to pay 2 barter reroll credits, as a normal one (the client does not say 2x rewards double them)"),
+    charm: um4("Trader's Charm (flip one row per panel) changes which trades a panel offers; it has no value while the panel's rows are unmeasured"),
+    panelNotes: um4("the talent barterPanelXp (raid talents) is taken as 0 for panel XP (Trader's Notes are counted)"),
+    panelSplit: um4("a panel is priced at the state and prices of the last split (its worth moves the split only at the next replan)"),
+    panelGearCombat: um4("gear bought at a panel is used only as the piece a gear upgrade draws on, not worn for combat before it is crafted"),
+    startCredits: um4("barter reroll credits held at the start are not spent (they would pay a few panels of XP)")
+  });
 
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
@@ -27098,7 +27729,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   var NO_POTIONS = Object.freeze({});
   var FIGHT_POTION_CHOICE_NOTE = "unmodelled: fights weigh only the highest-tier held and the highest-tier brewable potion per queue, alone or all queues together (not every tier or mix)";
-  var FIGHT_POTION_NOTES = [FIGHT_POTION_CHOICE_NOTE, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE, "unmodelled: farm detours (fight:<monster>) and dungeons fight with no potion"];
+  var FIGHT_POTION_NOTES = [FIGHT_POTION_CHOICE_NOTE, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE, "unmodelled: farm detours (fight:<monster>) fight with no potion"];
   var FAMILY_QUEUE = { melee: "melee", range: "ranged", magic: "magic" };
   var SPIRIT_IDS = Object.keys(R.SPIRIT_POTION_LOOKUP).sort((a, b) => R.SPIRIT_POTION_LOOKUP[b].tier - R.SPIRIT_POTION_LOOKUP[a].tier);
   function fightPotionChoices(st, ctx, items, brewLevel, makers) {
@@ -27274,21 +27905,60 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (st.own["chaosShards:chaos_slate"] >= 0.5) r++;
     return r;
   }
-  function delveTracks(m, pp, raidModel) {
+  var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect and every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet), and the missiles a ranged or magic party fires (one a swing of any member) are not counted, as in every fight";
+  var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
+  function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     const out = {};
-    if (!raidModel) return out;
-    for (const r of raidModel.runs(pp)) {
-      if (!r.available || !r.safe || !(r.seconds > 0)) continue;
-      out["delve:" + r.id] = known({ delve: r.delveXp * 3600 / r.seconds }, 0, 0, { kind: "raid", raidId: r.id, runsPerHour: 3600 / r.seconds, clearSeconds: r.clearSeconds, rares: r.rares || [] });
+    if (!m.raids || !m.combat || !m.combat.duel) return out;
+    for (const raid of m.raids.list || []) {
+      if (!raid.waves || !raid.waves.length || !RARE_ONE_IN[raid.id]) continue;
+      if ((lv.slay || 1) < (raid.slayLevelRequired || 1) || (lv.delve || 1) < (raid.delveLevelRequired || 1)) continue;
+      const bonus = 1 + (m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(pl, "delve") : 0);
+      const mult = DELVE_MULT[raid.id] * bonus, done = DELVE_DONE[raid.id] * bonus, vs = [];
+      const stats = (v, runs, seed) => {
+        const s = dungeonStats(v.setup, { runs, seed, overhead: RUN_OVERHEAD });
+        v.s = s;
+        v.per = 3600 / (s.seconds + RUN_OVERHEAD);
+        v.xp = s.xpPerHour + done * s.clearChance * v.per;
+        v.clears = s.clearChance * v.per;
+      };
+      for (const lo of loadoutIds) {
+        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, xpMult: mult });
+        if (!setup) continue;
+        const v = { lo, setup };
+        stats(v, N.pilot, N.seed);
+        vs.push(v);
+      }
+      if (!vs.length) continue;
+      const best = (list, f, n) => list.slice().sort((a, b) => f(b) - f(a) || vs.indexOf(a) - vs.indexOf(b)).slice(0, n);
+      const byXp = (v) => v.xp, byClears = (v) => v.clears;
+      const short = /* @__PURE__ */ new Set([...best(vs, byXp, N.keep), ...best(vs.filter((v) => v.clears > 0), byClears, N.keep)]);
+      for (const v of short) stats(v, N.short, N.seed + 1);
+      const top = best([...short], byXp, 1)[0], clr = best([...short].filter((v) => v.clears > 0), byClears, 1)[0] || null;
+      const rares = (raid.dropTable && raid.dropTable.rare || []).map((r) => ({ itemId: r.itemId, p: raidRareChance(raid.id, r) }));
+      const put = (id, v) => {
+        stats(v, N.final, N.seed + 2);
+        const s = v.s;
+        out[id] = known({ delve: v.xp }, 0, 0, {
+          kind: "raid",
+          raidId: raid.id,
+          loadoutId: v.lo,
+          runsPerHour: v.clears,
+          attemptsPerHour: v.per,
+          clearChance: s.clearChance,
+          seconds: s.seconds,
+          clearTimes: s.clearTimes,
+          sampled: s.runs,
+          swingsPerHour: s.swings * v.per,
+          rares,
+          se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance }
+        });
+      };
+      put("delve:" + raid.id, top);
+      if (clr && clr !== top) put("delve:" + raid.id + ":clear", clr);
     }
     return out;
-  }
-  function raidModelWith(m, fightOf, fight) {
-    if (!m.raids || !m.combat || !(m.raids.list && m.raids.list.length)) return null;
-    const combat = Object.create(m.combat);
-    combat.bestFight = fightOf;
-    if (fight) combat.fight = fight;
-    return createRaidModel({ raids: { raids: m.raids.list }, combat, mobTypes: m.mobTypes || {} });
   }
   function freshOptions(m, p, potions = NO_POTIONS) {
     const memo4 = /* @__PURE__ */ new Map();
@@ -27614,7 +28284,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return e.best;
     };
-    return { optsOf, firstTied, fightOf, sig };
+    return { optsOf, firstTied, fightOf, sig, loadoutIds: keep.map((i) => plan.ids[i]) };
   }
   function slayLuck(m, get, parts, player) {
     const { lv, cape, per, shared } = parts, own = (s) => per[s] === void 0 ? "" : per[s];
@@ -27664,7 +28334,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
       const pool = queuePool(ctx.taskQueue);
       const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
-      Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
+      Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
+      if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
@@ -27725,15 +28396,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
         const rr = raidRespawnReduction(st, lv.alms || 1);
-        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig, () => {
-          const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
-          const raw = /* @__PURE__ */ new Map(), bonusMemo = /* @__PURE__ */ new Map();
-          return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => {
-            const k = id + "|" + JSON.stringify(o || null);
-            if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS, bonusMemo }));
-            return raw.get(k);
-          }));
-        }));
+        const N = ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS;
+        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig + "|" + cape.delve + "." + own("delve") + "|" + baseCommon + (N === DUNGEON_RUNS ? "" : "|" + JSON.stringify(N)), () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N)));
+        notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
       }
       if (fortressModelled(m, ctx)) {
         const roles = ROLE_SKILLS.map((s) => lv[s] + "." + cape[s] + "." + own(s)).join(",");
@@ -30627,7 +31292,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (name === "luck") return ["luck: no track gives Luck XP"];
       const out = [];
       for (const [id, t] of Object.entries(tracks)) if (!t.known && trainsSkill(id, name) && !out.includes(t.missing)) out.push(t.missing);
-      if (!out.length) out.push(name === "delve" ? "delve: no safe dungeon open" : name + ": no track trains it");
+      if (!out.length) out.push(name === "delve" ? "delve: no dungeon open" : name + ": no track trains it");
       return out;
     }
     const capMemo = /* @__PURE__ */ new WeakMap();
@@ -33440,6 +34105,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return rolls;
   }
+  function splitSampling(fs) {
+    const tracks = fs && fs.lp && fs.lp.tracks || {};
+    let rel = 0;
+    for (const id in tracks) {
+      const t = tracks[id], sh = (fs.shares || {})[id], se = t && t.known && t.src && t.src.se && t.src.se.xpPerHour;
+      if (!(sh > 0) || !(se > 0)) continue;
+      let xp = 0;
+      for (const s in t.xp) xp += t.xp[s];
+      if (xp > 0) rel += sh * se / xp;
+    }
+    return rel * (fs && fs.finish || 0);
+  }
   var PLAIN_POOL = /^(raw|made):/;
   function stageGear(m, q, ctx) {
     if (!ctx || !ctx.recipeBook || !m || !m.items) return [];
@@ -33709,7 +34386,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -33794,7 +34471,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function nowBoosted(m, p, ctx = {}, opts = {}) {
     const s = nowPrices(m, p, ctx, { ...opts.staged ? { staged: true, stageNext: false } : {} });
-    return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
+    return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {}, sampling: s.sampling || 0 } : null;
   }
   var BOOST_STAGES = 3;
   async function nowBoostedStages(m, p, ctx = {}, pause = null) {
@@ -33939,11 +34616,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out;
   }
   var NOISE = 1e-7;
+  var SAMPLING_SIGMAS = 3 * Math.SQRT2;
   async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pause = null } = {}) {
-    let solves = 0;
+    let solves = 0, sampling = 0;
     const run2 = async (q2) => {
       solves++;
-      const f = await solve(q2);
+      const s = await solve(q2), f = s && typeof s === "object" ? s.finish : s;
+      if (s && typeof s === "object" && s.sampling > sampling) sampling = s.sampling;
       return f > 0 ? f : null;
     };
     const base = await run2(p);
@@ -33955,7 +34634,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!tree) continue;
       const held = heldOf(q, t).filter((id) => tree.nodes.some((n) => n.id === id)), level = levelOf(q, t);
       const weigh = !!respec[t] && held.length > 0;
-      const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, grown: [] };
+      const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, noise: 0, grown: [] };
       if (!(level > held.length) && !weigh) continue;
       const units = r.units = await talentUnits(m, q, t, F, run2, { pause });
       const nodeValue = (n) => (units[effectKey(n)] || 0) * (n.value || 0);
@@ -33978,7 +34657,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           r.credits = re.refunds.length * REFUND_CREDITS;
           r.cost = r.credits * creditHours;
           r.gain = Fr > 0 ? Fk - Fr : 0;
-          if (Fr > 0 && r.gain > r.cost && r.gain > NOISE * Fk) {
+          r.noise = Math.max(NOISE * Fk, SAMPLING_SIGMAS * sampling);
+          if (Fr > 0 && r.gain > r.cost && r.gain > r.noise) {
             pick2 = re;
             r.respec = true;
           }
@@ -34107,7 +34787,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const solve = (q) => {
         syncModel(m, d.ctx, d.modelState);
         const s = nowBoosted(m, q, d.ctx, { staged: staged && !!stageOf(m, q) });
-        return s ? s.finish : null;
+        return s ? { finish: s.finish, sampling: s.sampling || 0 } : null;
       };
       const val = await talentPlan(m, d.p, solve, { creditHours: d.creditHours || 0, respec: d.respec || {}, pause });
       if (my === talentGen) post({ t: "talents", tid: d.tid, val });

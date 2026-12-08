@@ -5,6 +5,7 @@ import { allocate as oracle } from './allocate-663cc9a.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { realisticAccount, SK } from './realistic-account.js';
 import { standInAccount } from './standin-account.js';
+import { slow } from './slow.js';
 
 // Task S1 c (Ruling AQ): the presolve (a single-supplier row is a lower bound on its track; rows that are multiples of
 // one another are one row) and the hinted cold start must give the split the solver gave before them. The oracle is
@@ -215,14 +216,14 @@ function runBoth(name, m, p, ctx, maxSteps) {
   assert.ok(calls > 100, name + ': ' + calls + ' solves');
   return { calls, steps: r.steps };
 }
-test('presolve: every split of the realistic fixture (chest items, trips) is the parent solver\'s', t => {
+test('presolve: every split of the realistic fixture (chest items, trips) is the parent solver\'s', slow, t => {
   const A = realisticAccount({ extraItems: standInAccount({ monsters: 1 }).m.items });
   const X99 = A.xpTable.xpForLevel[99];
   const ctx = { ...A.ctx, goals: { ...Object.fromEntries(SK.map(s => [s, X99])), luck: X99 }, log: true, scrollTrip: { px: 1000 } };
   const r = runBoth('realistic', A.m, A.p, ctx);
   t.diagnostic(r.calls + ' solves in ' + r.steps + ' steps');
 });
-test('presolve: every split of the stand-in\'s first 500 steps (74 monsters, 819 rares) is the parent solver\'s', t => {
+test('presolve: every split of the stand-in\'s first 500 steps (74 monsters, 819 rares) is the parent solver\'s', slow, t => {
   const A = standInAccount({ loadouts: 2 });
   const r = runBoth('stand-in', A.m, A.p, { ...A.ctx }, 500);
   t.diagnostic(r.calls + ' solves in ' + r.steps + ' steps');

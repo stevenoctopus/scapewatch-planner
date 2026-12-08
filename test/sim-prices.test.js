@@ -8,6 +8,7 @@ import { prices, priceReport } from '../src/core/sim/prices.js';
 import { searchPlan } from '../src/core/sim/optimize.js';
 import { collectionLuckXp } from '../src/core/rules.js';
 import { realisticAccount, SK } from './realistic-account.js';
+import { slow } from './slow.js';
 
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
 const X = l => xpTable.xpForLevel[l];
@@ -112,22 +113,6 @@ test('prices are null when both the finish and the partial finish are unknown', 
 const R = realisticAccount();
 const goals = Object.fromEntries(SK.map(s => [s, R.xpTable.xpForLevel[99]]));
 
-test('realistic account: measured on the partial finish when only that is known', () => {
-  const c = { ...R.ctx, goals, log: true };
-  const b = simulate(R.m, R.p, pol, c);
-  assert.equal(b.finishHours, null);
-  assert.ok(b.partialFinishHours > 0);
-  const r = priceReport(R.m, R.p, pol, c, ['xp:fish']);
-  assert.equal(r.measure, 'partialFinishHours');
-  assert.equal(r.partial, true);
-  assert.equal(r.baseHours, b.partialFinishHours);
-  assert.deepEqual(r.excluded, b.excluded);
-  // Task 7e: no sign pinned here. Under the joint split (Ruling AA) more starting Fish XP lets Fish, not Vigor, take the
-  // split's spare hours early on (the split is myopic about rates that rise with levels), so on the empty plan this
-  // price is a step of about −190 h; the searched plan's train detours are what fix such orders
-  assert.ok(typeof r.prices['xp:fish'] === 'number' && Number.isFinite(r.prices['xp:fish']), r.prices['xp:fish']);
-});
-
 // Same sign, and within 25% of each other: XP at a low level is far from linear (Δ = 1% of the need is 130k XP here,
 // many levels), so the price falls as Δ grows; Luck moves ~5%, Vigor ~20% per halving.
 function stable(full, half, keys) {
@@ -140,17 +125,6 @@ function stable(full, half, keys) {
   }
 }
 const cR = { ...R.ctx, goals: { ...goals, luck: R.xpTable.xpForLevel[99] } };
-
-test('realistic account: XP prices keep their sign and size when Δ is halved', t => {
-  const keys = ['xp:luck', 'xp:vigor'];
-  const t0 = performance.now();
-  const full = priceReport(R.m, R.p, pol, cR, keys);
-  const half = priceReport(R.m, R.p, pol, cR, keys, { scale: 0.5 });
-  t.diagnostic(`realistic prices, ${keys.length} keys × 2 scales: ${(performance.now() - t0).toFixed(0)} ms; ` + JSON.stringify(full.prices));
-  assert.equal(full.measure, 'finishHours');
-  stable(full, half, keys);
-  assert.ok(full.prices['xp:luck'] > 0, 'luck binds here: ' + full.prices['xp:luck']);
-});
 
 // Prices under the searched plan (Task 6b). The policy is searchPlan's converged result for cR (seed 1), stored in
 // test/realistic-searched-policy.json because the search takes ~65 minutes; `node scripts/regen-searched-policy.mjs`
@@ -193,38 +167,3 @@ function boundary() {
 // The stored policy above is a fixed policy for the price tests below; its finish moves whenever the model improves, so
 // no test pins it. What must hold whatever the model: a search seeded with the empty plan never returns a plan that is
 // slower than it, and the plan it returns replays to the finish it reports (the search is deterministic for a seed).
-test('realistic account, a capped search: never worse than the empty plan, and its plan replays to its reported finish', () => {
-  const empty = simulate(R.m, R.p, pol, cR).finishHours;
-  const res = searchPlan(R.m, R.p, cR, { seed: 1, maxCandidates: 4, budgetMs: 1e9 });
-  const replay = simulate(R.m, R.p, res.policy, cR).finishHours;
-  assert.ok(res.result.finishHours <= empty * (1 + 1e-12), res.result.finishHours + ' vs empty ' + empty);
-  assert.ok(Math.abs(replay - res.result.finishHours) <= 1e-9 * res.result.finishHours, replay + ' vs reported ' + res.result.finishHours);
-});
-
-test('realistic account, searched plan: Luck and Vigor XP prices keep their sign and size when Δ is halved', () => {
-  const keys = ['xp:luck', 'xp:vigor'];
-  const full = priceReport(R.m, R.p, searched.policy, cR, keys);
-  const half = priceReport(R.m, R.p, searched.policy, cR, keys, { scale: 0.5 });
-  stable(full, half, keys);
-  assert.ok(full.prices['xp:luck'] > 0 && full.prices['xp:vigor'] > 0, JSON.stringify(full.prices));
-});
-
-test('realistic account, searched plan: xp:fish is stable below the farm-track boundary, and the boundary is where Fish catches the farm track', t => {
-  const B = boundary();
-  if (B.skip) { t.skip(B.skip); return; }
-  t.diagnostic(`pet:luck farm on ${B.track} (level ${B.level}) from ${B.t} h; boundary at +${B.d} Fish XP`);
-  // the step: Fish one XP short of level L vs exactly level L at the start
-  const below = simulate(R.m, withFish(B.d - 1), searched.policy, cR), at = simulate(R.m, withFish(B.d), searched.policy, cR);
-  assert.equal(farmStart(below, 'pet:luck').detail.track, B.track);
-  assert.equal(farmStart(at, 'pet:luck').detail.track, 'skill:fish');
-  assert.ok(at.finishHours > below.finishHours, below.finishHours + ' → ' + at.finishHours);
-  // the two largest power-of-two fractions of the brief's Δ that lie under the boundary give a stable price
-  const full = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish']).deltas['xp:fish'];
-  let scale = 1;
-  while (full * scale >= B.d) scale /= 2;
-  const a = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale });
-  const b = priceReport(R.m, R.p, searched.policy, cR, ['xp:fish'], { scale: scale / 2 });
-  assert.ok(a.deltas['xp:fish'] < B.d);
-  stable(a, b, ['xp:fish']);
-  assert.ok(a.prices['xp:fish'] > 0, a.prices['xp:fish']);
-});

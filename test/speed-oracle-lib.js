@@ -1,6 +1,6 @@
-// Task S1 (Ruling AQ): the oracle of the speed pass. Everything here is worked out twice, once by the parent commit
-// (663cc9a, before the speed pass; scripts/gen-speed-golden.mjs writes test/speed-golden.json from it) and once by the
-// code under test (test/sim-speed-oracle.test.js), by the same functions below on whichever modules they are given:
+// Fixtures and digests first written for the speed pass (Task S1, Ruling AQ), which compared whole simulations with
+// the commit before it. That comparison went with the old whole-game search's tests (v0.51.22); test/sim-coarse.test.js
+// still reads the cases here. The functions below work on whichever modules they are given:
 //  - fights: combat.fight / fightOptions over a grid of players, loadouts and options (hashed: bit for bit);
 //  - rates: trackRates and fightTracks over a seeded walk of simulation-like states on the stand-in account with
 //    mixed loadouts (hashed: bit for bit), and the skilling model's own functions at every 10th of them;

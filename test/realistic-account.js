@@ -50,5 +50,8 @@ export function realisticAccount({ extraItems = {}, map = false } = {}) {
   skills.slay = { level: 10, xp: xpTable.xpForLevel[10] };
   const p = { ...cfx.player, skills };
   const ctx = { ad, levers: { luck: 3 }, measured: { goldPerAction: { 'plunder:10': 50 }, fortify: { xpPerHour: 200000 } } };
+  // dungeon runs are sampled (rates.js dungeonTracks): a few runs a pass here, so a simulation over many states stays
+  // fast (the figures are not what these fixtures test)
+  m.dungeonRuns = { pilot: 2, keep: 1, short: 2, final: 4, seed: 1 };
   return { m, p, ctx, xpTable };
 }

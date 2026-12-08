@@ -74,22 +74,32 @@ export async function talentUnits(m, p, t, F, solve, { pause = null } = {}) {
 
 // The solver's noise on a finish: two solves of one programme agree to about 1e-9 of it; a gain below this is none.
 const NOISE = 1e-7;
+// Sampled rates in the solve (stages.js splitSampling: the dungeon runs): the difference of two finishes carries both
+// their sampling errors, so a gain counts only above 3 standard errors of that difference, 3 × √2 of the larger one.
+export const SAMPLING_SIGMAS = 3 * Math.SQRT2;
 
 /**
  * Where the free points go and whether a re-spec pays, for both trees.
- *  solve(q): the finish (hours) of account q, or null (it may be async).
+ *  solve(q): the finish (hours) of account q, or { finish, sampling (its sampling error, hours) }, or null (it may
+ *  be async).
  *  opts.creditHours: the plan's price of a reroll credit (hours); opts.respec: { tree: weigh a re-spec of it now };
  *  opts.pause (optional, async) between two solves.
  * -> { base (finish of p), solves, trees: { [tree]: {
  *        level, held, units: { key: hours per unit } | null (nothing to decide: no solve was made),
  *        refunds: [ids, leaf first], allocations: [ids, prerequisites first], respec: bool,
  *        weighed: bool (a re-spec was compared by two solves), keepHours, respecHours (their finishes), gain (hours
- *        the re-spec saves; 0 when not weighed), credits (its refunds × 3), cost (hours at creditHours),
+ *        the re-spec saves; 0 when not weighed), credits (its refunds × 3), cost (hours at creditHours), noise (hours
+ *        a gain must pass to count: the solver's and SAMPLING_SIGMAS × the solves' sampling error),
  *        grown: [ids] (what the tree without a refund adds) } } } or { error }.
  */
 export async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pause = null } = {}) {
-  let solves = 0;
-  const run = async q => { solves++; const f = await solve(q); return f > 0 ? f : null; };
+  let solves = 0, sampling = 0;
+  const run = async q => {
+    solves++;
+    const s = await solve(q), f = s && typeof s === 'object' ? s.finish : s;
+    if (s && typeof s === 'object' && s.sampling > sampling) sampling = s.sampling;
+    return f > 0 ? f : null;
+  };
   const base = await run(p);
   if (!(base > 0)) return { error: 'the solve of today\'s state gave no finish' };
   const out = { base, solves: 0, trees: {} };
@@ -99,7 +109,7 @@ export async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pa
     if (!tree) continue;
     const held = heldOf(q, t).filter(id => tree.nodes.some(n => n.id === id)), level = levelOf(q, t);
     const weigh = !!respec[t] && held.length > 0;
-    const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, grown: [] };
+    const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, noise: 0, grown: [] };
     if (!(level > held.length) && !weigh) continue; // no point to place and no re-spec due: the tree stays as it is
     const units = r.units = await talentUnits(m, q, t, F, run, { pause });
     const nodeValue = n => (units[effectKey(n)] || 0) * (n.value || 0);
@@ -117,7 +127,8 @@ export async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pa
         r.weighed = true; r.respecHours = Fr;
         r.credits = re.refunds.length * REFUND_CREDITS; r.cost = r.credits * creditHours;
         r.gain = Fr > 0 ? Fk - Fr : 0;
-        if (Fr > 0 && r.gain > r.cost && r.gain > NOISE * Fk) { pick = re; r.respec = true; }
+        r.noise = Math.max(NOISE * Fk, SAMPLING_SIGMAS * sampling);
+        if (Fr > 0 && r.gain > r.cost && r.gain > r.noise) { pick = re; r.respec = true; }
       }
     }
     r.refunds = r.respec ? pick.refunds : [];

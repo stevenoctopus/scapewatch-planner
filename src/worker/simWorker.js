@@ -108,7 +108,7 @@ async function talents(d) {
     const m = await getModel();
     const pause = () => new Promise((res, rej) => setTimeout(() => (my === talentGen ? res() : rej(new Error('superseded'))), 0));
     const staged = !d.ctx.goals;
-    const solve = q => { syncModel(m, d.ctx, d.modelState); const s = nowBoosted(m, q, d.ctx, { staged: staged && !!stageOf(m, q) }); return s ? s.finish : null; };
+    const solve = q => { syncModel(m, d.ctx, d.modelState); const s = nowBoosted(m, q, d.ctx, { staged: staged && !!stageOf(m, q) }); return s ? { finish: s.finish, sampling: s.sampling || 0 } : null; };
     const val = await talentPlan(m, d.p, solve, { creditHours: d.creditHours || 0, respec: d.respec || {}, pause });
     if (my === talentGen) post({ t: 'talents', tid: d.tid, val });
   } catch (e) { post({ t: 'talents', tid: d.tid, error: msgOf(e) }); }

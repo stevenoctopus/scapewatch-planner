@@ -76,3 +76,21 @@ test('dropRates: the glyph is certain once a run clears in time; the tablet arri
   const p2 = { ...p, raidStats: { feeble: { kc: 100 } } };
   assert.ok(dropRates(initState(p2, m), p2, m, { 'delve:feeble': 1 }, track(200)).find(d => d.key === 'tablets:dungeon_tablet_t1').instant);
 });
+
+test('dropRates: sampled runs (rates.js dungeonTracks) earn the glyph at the share of runs that finish in time, per attempt', () => {
+  const m = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, raids: { raids: [feeble, chaos] } });
+  const p = { pets: {}, capes: {}, unlocks: {}, collectionsCount: 5, collectionsTotal: 2368, skills: {}, raidStats: { feeble: { kc: 40 } } };
+  const st = initState(p, m);
+  // 10 sampled runs, 4 finished, 3 of them under 2:30; 30 attempts an hour, so 12 finished runs an hour
+  const src = { kind: 'raid', raidId: 'feeble', runsPerHour: 12, attemptsPerHour: 30, clearChance: 0.4, clearTimes: [120, 140, 149.9, 150], sampled: 10, rares: [{ itemId: 'x', p: 0.01 }] };
+  const d = dropRates(st, p, m, { 'delve:feeble': 0.5 }, { 'delve:feeble': { known: true, xp: {}, src } });
+  const g = d.find(x => x.key === 'glyphs:dungeon_glyph_t1');
+  assert.ok(g && !g.instant);
+  assert.ok(Math.abs(g.perHour - 0.5 * 30 * 3 / 10) < 1e-12);
+  // the tablet and the rares count finished runs
+  assert.equal(d.find(x => x.key === 'tablets:dungeon_tablet_t1').perHour, 0.5 * 12 / 60);
+  assert.ok(Math.abs(d.find(x => x.key === 'log:raid_feeble:x').perHour - 0.5 * 12 * 0.01) < 1e-12);
+  // a party that never finishes earns none of the three
+  const none = dropRates(st, p, m, { 'delve:feeble': 1 }, { 'delve:feeble': { known: true, xp: {}, src: { ...src, runsPerHour: 0, clearChance: 0, clearTimes: [] } } });
+  assert.ok(!none.some(x => x.key === 'glyphs:dungeon_glyph_t1' || (x.key === 'tablets:dungeon_tablet_t1' && x.perHour > 0) || (x.key === 'log:raid_feeble:x' && x.perHour > 0)));
+});

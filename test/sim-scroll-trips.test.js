@@ -9,6 +9,7 @@ import { createModel } from '../src/core/model.js';
 import { simulate } from '../src/core/sim/simulate.js';
 import { trackRates } from '../src/core/sim/rates.js';
 import { initState } from '../src/core/sim/state.js';
+import { slow } from './slow.js';
 
 const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 const arr = o => TIERS.map(t => o[t] || 0);
@@ -222,7 +223,7 @@ test('τ from the map: the extra travel of the work nodes over the simulated pla
   near(s2[0].queue.tau, 5000 / mC.valuation.moveSpeed(p) / 3600);
 });
 
-test('with directed trips, pruning changes nothing (realistic account with the chest items, τ from 1,000 map units, 700 events: trips from the 602nd split)', async () => {
+test('with directed trips, pruning changes nothing (realistic account with the chest items, τ from 1,000 map units, 700 events: trips from the 602nd split)', slow, async () => {
   // the trip tracks join after the pruning and have no XP, Λ or pool row: a pruned tier has no coefficient in the queue
   // rows (r_pass = 0), so the 7g2 argument holds and the splits agree on every track with time
   const { realisticAccount, SK } = await import('./realistic-account.js');

@@ -137,6 +137,24 @@ export function splitRolls(fs) {
   return rolls;
 }
 
+/**
+ * The sampling error of a split's finish, in hours (one standard error): some tracks carry sampled rates (rates.js
+ * dungeonTracks: src.se.xpPerHour), and a rate that is a share r off moves the hours given to its track by that share,
+ * so the finish by Σ (the track's share of the time) × r × the finish. 0 when no sampled track has time.
+ */
+export function splitSampling(fs) {
+  const tracks = (fs && fs.lp && fs.lp.tracks) || {};
+  let rel = 0;
+  for (const id in tracks) {
+    const t = tracks[id], sh = (fs.shares || {})[id], se = t && t.known && t.src && t.src.se && t.src.se.xpPerHour;
+    if (!(sh > 0) || !(se > 0)) continue;
+    let xp = 0;
+    for (const s in t.xp) xp += t.xp[s];
+    if (xp > 0) rel += sh * se / xp;
+  }
+  return rel * ((fs && fs.finish) || 0);
+}
+
 const PLAIN_POOL = /^(raw|made):/;
 
 /**

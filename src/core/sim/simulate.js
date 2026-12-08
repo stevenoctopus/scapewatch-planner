@@ -548,7 +548,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the members missing at the start in arrival order, last: the last of them, fold: its row is its skill's XP row }.
   // opts.medianRule (tests only): the rule before Ruling AR, an entry owned from its median arrival (Λ = ln 2, a
   // group's j-th item at poissonMedian(j), one row per entry, no family and no fold). The speed oracle's golden runs
-  // are the parent commit's under that rule (sim-speed-oracle.test.js).
+  // are the parent commit's under that rule (sim-speed-oracle.slow.js).
   const median = !!opts.medianRule, ONE = median ? Math.LN2 : 1;
   const hitsFor = median ? poissonMedian : j => j; // the group hits at which its j-th item is owned
   const thr = new Map(), famOf = new Map();
@@ -1170,7 +1170,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (name === 'luck') return ['luck: no track gives Luck XP'];
     const out = [];
     for (const [id, t] of Object.entries(tracks)) if (!t.known && trainsSkill(id, name) && !out.includes(t.missing)) out.push(t.missing);
-    if (!out.length) out.push(name === 'delve' ? 'delve: no safe dungeon open' : name + ': no track trains it');
+    if (!out.length) out.push(name === 'delve' ? 'delve: no dungeon open' : name + ': no track trains it');
     return out;
   }
 
