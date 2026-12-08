@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.49.1
+// @version      0.50.0
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.49.1" : "dev";
+  var VERSION = true ? "0.50.0" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -6821,6 +6821,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
   var GOLD_SKILLS = /* @__PURE__ */ new Set(["plunder", "bard"]);
+  var PLUNDER_GOLD2 = Object.freeze({ weight: 101, common: 50, jackpot: 1, commonT0: 7.5, commonT10: 145, jackpotT0: 250, jackpotT10: 4e3 });
+  var PLUNDER_TIER_NOTE = "unmodelled: Plunder's gold amounts are published for T0 and T10 only; the tiers between are a straight line by tier";
+  var PLUNDER_MEAN_NOTE = "unmodelled: a Plunder gold roll pays the middle of its published range (how the server spreads it is not published)";
+  var BARD_GOLD_NOTE = "unmodelled: what a Bard gold roll pays is not published; Bard gold counts as 0 (a lower bound)";
+  function plunderGoldPerSuccess(t) {
+    const G = PLUNDER_GOLD2, x = Math.max(0, Math.min(10, t || 0)) / 10;
+    const common = G.commonT0 + (G.commonT10 - G.commonT0) * x, jackpot = G.jackpotT0 + (G.jackpotT10 - G.jackpotT0) * x;
+    return (G.common * common + G.jackpot * jackpot) / G.weight;
+  }
   var FAMILY = { strike: "melee", sight: "range", focus: "magic" };
   var FAMILIES = ["melee", "range", "magic"];
   var unknown = (missing) => ({ known: false, missing });
@@ -6983,7 +6992,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!(ctx.ad && ctx.ad[skill])) return { track: unknown(skill + ": no activity data") };
     let total = 0;
     for (const s in pp.skills || {}) total += pp.skills[s].level || 0;
-    return skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx, total);
+    return pursed(skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx, total), skill, purseOf(pp));
+  }
+  function pursed(bases, skill, purse) {
+    if (GOLD_SKILLS.has(skill) && Array.isArray(bases)) for (const b of bases) b.purse = purse;
+    return bases;
   }
   function skillBasesAt(m, k, share, skill, ctx, total = 0, sizeMult = 1) {
     const sd = ctx.ad && ctx.ad[skill];
@@ -7099,12 +7112,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
     const successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH;
     let gold = 0;
-    if (GOLD_SKILLS.has(skill)) {
-      const key = skill + ":" + tier;
-      const gpa = ctx.measured && ctx.measured.goldPerAction && ctx.measured.goldPerAction[key];
-      if (gpa > 0) gold = gpa / succ * successPerHour;
-      else notes.push(key + ": record gold per action");
-    }
+    if (skill === "plunder") {
+      gold = plunderGoldPerSuccess(tier) * (b.purse || 1) * successPerHour;
+      notes.push(PLUNDER_MEAN_NOTE);
+      if (tier > 0 && tier < 10) notes.push(PLUNDER_TIER_NOTE);
+    } else if (skill === "bard") notes.push(BARD_GOLD_NOTE);
     const src = { kind: "skill", skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
     src.successActionsPerHour = successActionsPerHour;
     const sy = SKILL_YIELDS[skill] && ctx.measured && ctx.measured.skillYields && ctx.measured.skillYields[skill];
@@ -7182,13 +7194,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { best, bestId };
   }
-  function fightTrackOf(f, taskId, c, m, stampable = true) {
+  function fightTrackOf(f, taskId, c, m, stampable = true, purse = 1) {
     const sm = STYLE_MAP[f.style];
     const focus = f.xpToggle === "accuracy" ? sm.acc : sm.str;
     const xp = {};
     for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === "slay" || s === focus ? 1 + c : 1);
     const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
-    return known(xp, luckXp, 0, {
+    const gold = f.killsPerHour * (1 + 2 * (f.corrupt || 0)) * lootGoldPerRoll(m, taskId) * purse;
+    return known(xp, luckXp, gold, {
       kind: "fight",
       taskId,
       killsPerHour: f.killsPerHour,
@@ -7199,9 +7212,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
       // the Lucky Stamp on a slay task ("2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both"): the
       // same fight with every slay task lucky (simulate withStamps)
-      ...stampable ? { stamp: fightTrackOf(f, taskId, 1, m, false) } : {},
+      ...stampable ? { stamp: fightTrackOf(f, taskId, 1, m, false, purse) } : {},
       ...fightItemsOf(m, taskId, f.killsPerHour * (1 + 2 * (f.corrupt || 0)))
     });
+  }
+  var lootGoldMemo = /* @__PURE__ */ new WeakMap();
+  function lootGoldPerRoll(m, taskId) {
+    const e = m && encounterOf(m, taskId);
+    if (!e) return 0;
+    let g = lootGoldMemo.get(e);
+    if (g === void 0) {
+      let W3 = 0, sum = 0;
+      for (const x of e.lootTable || []) {
+        W3 += x.weight || 0;
+        if (x.itemId === "gold" && x.weight > 0) sum += x.weight * (Array.isArray(x.quantity) ? (x.quantity[0] + x.quantity[1]) / 2 : x.quantity || 1);
+      }
+      lootGoldMemo.set(e, g = W3 > 0 ? sum / W3 : 0);
+    }
+    return g;
+  }
+  function purseOf(pp) {
+    let n = 0;
+    const b = pp && pp.unlocks && pp.unlocks.coinPurses || {};
+    for (const id in b) if (b[id]) n++;
+    return 1 + R.COIN_PURSE_GOLD_BONUS_PER * n;
   }
   var JAR_LUCKY_NOTE = "unmodelled: Jars of Sweat and gems from a lucky slay task's doubled loot (fights supply the base rate)";
   var isFightMaterial = (items, id) => id === "jar_of_sweat" || !!(items && items[id] && items[id].type === "gem");
@@ -7290,8 +7324,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return sets;
   }
-  function potionFightTrack(f, taskId, c, m, set, alms) {
-    const t = fightTrackOf(f, taskId, c, m);
+  function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
+    const t = fightTrackOf(f, taskId, c, m, true, purse);
     const uses = {}, xp = { ...t.xp };
     for (const q in set.opts) {
       const o = set.opts[q], d = potionDuration(o.potion, alms);
@@ -7305,7 +7339,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
     return { ...t, xp, src: { ...t.src, uses, potions } };
   }
-  function fightPotionTracks(plain, choices, c, m, alms, fightsWith) {
+  function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
     const out = {};
     for (const fam of FAMILIES) {
       for (const set of potionSets(fam, choices)) {
@@ -7314,7 +7348,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           const k = fam + ":" + tg, f = best[k], base = plain["combat:" + k];
           if (!f) continue;
           if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) continue;
-          const t = potionFightTrack(f, bestId[k], c, m, set, alms);
+          const t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
           if (t) out["combat:" + k + ":pot:" + set.sig] = t;
         }
       }
@@ -7363,17 +7397,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  function combatTracks(c, { best, bestId }, m) {
+  function combatTracks(c, { best, bestId }, m, purse = 1) {
     const out = {};
     for (const fam of FAMILIES) {
       for (const tg of COMBAT_TOGGLES) {
         const id = "combat:" + fam + ":" + tg, f = best[fam + ":" + tg];
-        out[id] = f ? fightTrackOf(f, bestId[fam + ":" + tg], c, m) : unknown(id + ": no safe fight at your Slay level and gear");
+        out[id] = f ? fightTrackOf(f, bestId[fam + ":" + tg], c, m, true, purse) : unknown(id + ": no safe fight at your Slay level and gear");
       }
     }
     return out;
   }
-  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf) {
+  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1) {
     const id = "fight:" + taskId, e = encounterOf(m, taskId);
     if (!e) return unknown(id + ": no such monster");
     if (e.isSlay === false) return unknown(id + ": not a slay task");
@@ -7385,7 +7419,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const g = f;
       f = firstTied(taskId, g, (o) => o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score);
     }
-    return fightTrackOf(f, taskId, luckOf(), m);
+    return fightTrackOf(f, taskId, luckOf(), m, true, purse);
   }
   var encIndex = /* @__PURE__ */ new WeakMap();
   function encounterOf(m, taskId) {
@@ -7464,11 +7498,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function ctxPart(ctx) {
     let c = ctxParts.get(ctx);
     if (!c) {
-      const g = ctx.measured && ctx.measured.goldPerAction, iu = ctx.measured && ctx.measured.inputUse;
+      const iu = ctx.measured && ctx.measured.inputUse;
       const exact = (k, v) => typeof v === "number" ? "n" + String(v) : v;
       ctxParts.set(ctx, c = {
         luck: String(ctx.levers && ctx.levers.luck || 0),
-        gold: JSON.stringify(g || null, exact),
         input: iu ? JSON.stringify(Object.keys(iu).sort().map((k) => [k, iu[k]]), exact) : "",
         barter: JSON.stringify(ctx.measured && ctx.measured.barterStalls || null, exact),
         walk: ctx.noWalk ? "x" : "",
@@ -7503,7 +7536,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       lv[s] = st.xpTable ? fastLevel(v.xp, st.xpTable, s) : v.level;
       cape[s] = capeTier(v.xp);
     }
-    const { shared, per } = ownParts(st, m, ids);
+    const { shared, per, purse } = ownParts(st, m, ids);
     const luck = lv.luck || 1, alms = lv.alms || 1;
     let perk = "";
     R.ALMS_LUCK_PERK_XP_TIERS.forEach((t, i) => {
@@ -7518,7 +7551,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const common = "|" + lv.vigor + "," + lv.spirit + "," + lv.dodge + "," + lv.defend + "," + lv.life + "|" + respawn + "|" + perk + "|" + fcapes + "|" + fown;
     const fam = {};
     for (const F of FAMILIES) fam[F] = lv[FAMILY_SKILLS[F].accuracy] + "," + lv[FAMILY_SKILLS[F].strength] + common;
-    return { lv, cape, shared, per, log: st.logCount + "/" + st.logTotal, perk, fam };
+    return { lv, cape, shared, per, purse, log: st.logCount + "/" + st.logTotal, perk, fam };
   }
   var ownMemo = /* @__PURE__ */ new WeakMap();
   function ownParts(st, m, ids) {
@@ -7532,6 +7565,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return i;
     };
     const shared = [], perList = {};
+    let purses = 0;
     const items = m.items || NO_AD;
     for (let k of Object.keys(st.own)) {
       if (!(st.own[k] >= 0.5)) continue;
@@ -7539,13 +7573,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         k = unlockKeyOf(k, m.items);
         if (k === null || st.own[k] >= 0.5) continue;
       }
+      if (k.startsWith("coinPurses:")) purses++;
       const o = ownerOf(k, items);
       if (o === null) shared.push(k);
       else (perList[o] || (perList[o] = [])).push(k);
     }
     const per = {};
     for (const o in perList) per[o] = id(perList[o].sort().join(","));
-    e = { rev, own: st.own, shared: id(shared.sort().join(",")), per };
+    e = { rev, own: st.own, shared: id(shared.sort().join(",")), per, purse: 1 + R.COIN_PURSE_GOLD_BONUS_PER * purses };
     if (rev !== void 0) {
       if (!byIds) ownMemo.set(st, byIds = /* @__PURE__ */ new Map());
       byIds.set(ids, e);
@@ -7763,7 +7798,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const out = {};
     if (opts && opts.nocache) {
       const pp2 = toPlayer(st, p), optsOf = freshOptions(m, pp2), slay2 = pp2.skills.slay && pp2.skills.slay.level || 1;
-      for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, () => luckChanceFor(pp2, 0, true, "slay", m.items));
+      for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, () => luckChanceFor(pp2, 0, true, "slay", m.items), purseOf(pp2));
       return sizedTracks(out, st, p, ctx);
     }
     const cache = cacheFor(m, p, ctx.ad);
@@ -7782,7 +7817,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const taskId of taskIds) {
       const e = encounterOf(m, taskId);
       const ok = e ? slayOk(e, slay) ? 1 : 0 : -1;
-      out[taskId] = slot("ft|" + taskId, ok + "|" + luckOf() + "|" + board.sig, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf));
+      out[taskId] = slot("ft|" + taskId, ok + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse));
     }
     return sizedTracks(out, st, p, ctx);
   }
@@ -7793,14 +7828,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (opts && opts.nocache) {
       for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
-      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m);
+      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m, purseOf(player()));
       Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
         return (id) => o(id).filter((f) => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam);
       };
-      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)));
+      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)), purseOf(player()));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), "fortify")) : fortifyTrack(m, null, ctx, 0);
@@ -7827,10 +7862,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const s of Object.keys(st.skills)) {
         if (NOT_SKILLING.has(s)) continue;
         const kitKey = "kit:" + s + "|" + lv[s] + "|" + cape[s] + "|" + own(s) + "|" + kitCommon;
-        const hit = slot("skill|" + s, luckCommon + "|" + (GOLD_SKILLS.has(s) ? cp.gold : "") + "|" + (PROCESS_PAIRS[s] ? cp.input : "") + (s === "barter" ? cp.barter : "") + "|" + kitKey + "|" + xpShare + "|" + cp.walk + (cp.nodes[s] || "") + (ctx.queueAll ? "|Q" : "") + "|" + sizeKey(s), () => {
+        const hit = slot("skill|" + s, luckCommon + "|" + (PROCESS_PAIRS[s] ? cp.input : "") + (s === "barter" ? cp.barter : "") + "|" + kitKey + "|" + xpShare + "|" + cp.walk + (cp.nodes[s] || "") + (ctx.queueAll ? "|Q" : "") + "|" + sizeKey(s), () => {
           const n = [];
           if (!(ctx.ad && ctx.ad[s])) return { tracks: skillTracksOf(s, ctx, n, { track: unknown(s + ": no activity data") }, 0), notes: n };
-          const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv);
+          const bases = pursed(skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv), s, parts.purse);
           const c = bases.track ? 0 : get("luckc|" + s + "|" + own(s) + "|" + luckCommon, () => luckChanceFor(player(), ctx.levers && ctx.levers.luck || 0, false, s, m.items));
           return { tracks: skillTracksOf(s, ctx, n, bases, c, bases.track ? null : walkEnv(m, player(), ctx, s)), notes: n };
         });
@@ -7841,14 +7876,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const slay = lv.slay || 1;
       let gate = 0;
       for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m));
+      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m, parts.purse));
       Object.assign(tracks, plain);
       const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
       const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
-      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
+      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
         const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
         return combatFights(m, slay, b.optsOf, b.firstTied);
-      }));
+      }, parts.purse));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
@@ -7902,7 +7937,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const kit = m.skilling.skillKit(pp, s);
       const chance2 = luckChanceFor(pp, ctx.levers && ctx.levers.luck || 0, false, s, m.items);
       for (const mult of PROBE_MULTS) {
-        const bases = skillBasesAt(m, kit, share, s, all, total, mult);
+        const bases = pursed(skillBasesAt(m, kit, share, s, all, total, mult), s, purseOf(pp));
         if (bases.track) break;
         for (const b of bases) {
           if (b.track || !b.qty) continue;
@@ -7930,7 +7965,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!e.taskId || !slayOk(e, slay)) continue;
       const range2 = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
       for (const lucky of [0, 1]) {
-        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky);
+        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
         if (!t.known) continue;
         for (const mult of PROBE_MULTS) {
           const { stamp, ...src } = t.src;
@@ -17195,26 +17230,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/app/simApp.js
-  var MIN_GOLD_ACTIONS = 20;
   var TRIGGERS = /* @__PURE__ */ new Set(["level_up", "collection_unlocked", "unlocks_update", "cape_unlock", "game_init"]);
-  function measuredGoldPerAction(ad, yields) {
-    const sum = {};
-    for (const [id, y] of Object.entries(yields || {})) {
-      const gold = y && y.items && y.items.gold;
-      if (!(gold > 0) || !(y.n > 0)) continue;
-      const i = id.indexOf(":");
-      const skill = id.slice(0, i), act = id.slice(i + 1);
-      const a = ad && ad[skill] && (ad[skill].activities || []).find((x) => x.id === act);
-      if (!a) continue;
-      const key = skill + ":" + (a.tier || 0);
-      const s = sum[key] || (sum[key] = { n: 0, gold: 0 });
-      s.n += y.n;
-      s.gold += gold;
-    }
-    const out = {};
-    for (const [k, s] of Object.entries(sum)) if (s.n >= MIN_GOLD_ACTIONS) out[k] = s.gold / s.n;
-    return out;
-  }
   function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
     const ad = m.skilling && m.skilling.getActivitiesData ? m.skilling.getActivitiesData() : null;
     const cs = conn.state.customState;
@@ -17227,7 +17243,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const sk = skillEarned(cs);
     if (sk) ctx.skillCredits = sk;
     const k = knowledge && knowledge.data ? knowledge.data() : null;
-    ctx.measured = { goldPerAction: measuredGoldPerAction(ad, k && k.yields) };
+    ctx.measured = {};
     const sy = skillYieldRates(k && k.yields);
     if (Object.keys(sy).length) ctx.measured.skillYields = sy;
     const bs = stallMixes(k && k.yields);
@@ -17255,7 +17271,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var sig2 = (v) => typeof v === "number" && v > 0 ? Number(v.toPrecision(2)) : v;
   function ctxSig(ctx) {
     const c = ctx.fortressCal, me = ctx.measured || {};
-    const gold = Object.fromEntries(Object.entries(me.goldPerAction || {}).map(([k, v]) => [k, sig2(v)]));
     const steps = Object.fromEntries(Object.entries(me.scrollSteps || {}).map(([k, v]) => [k, v && v.n]));
     const recipes = Object.keys(me.recipes || {}).length;
     const yields = Object.fromEntries(Object.entries(me.skillYields || {}).map(([k, v]) => [k, sig2(v.p)]));
@@ -17264,7 +17279,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return [k, u.nSuccess >= MIN_INPUT_ACTIONS ? sig2(u.perSuccess) : null, u.nFail >= MIN_INPUT_ACTIONS ? sig2(u.perFail) : null];
     }).filter((x) => x[1] != null || x[2] != null);
     const stalls = Object.fromEntries(Object.entries(me.barterStalls || {}).map(([k, v]) => [k, sig2(v.items)]));
-    return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, ctx.skillCredits || null, gold, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
+    return JSON.stringify([!!ctx.ad, !!ctx.recipeBook, ctx.levers, ctx.nodeLevers || null, ctx.leverBudget, ctx.skillCredits || null, steps, c && [c.steps, c.bag, c.rare, c.xpCheck, c.moveBonus, c.satchels, c.lastWaves], recipes, inputs, yields, stalls]);
   }
   var bucket2 = (v) => v >= 1 ? Math.floor(Math.log2(v)) : null;
   function bankSig(ctx, p) {
@@ -18686,7 +18701,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.49.1" : "dev";
+  var VERSION = true ? "0.50.0" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -23777,6 +23792,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/rates.js
   var NOT_SKILLING = /* @__PURE__ */ new Set([...COMBAT_SKILLS, "slay", "luck", "alms", "delve", "fortify"]);
   var GOLD_SKILLS = /* @__PURE__ */ new Set(["plunder", "bard"]);
+  var PLUNDER_GOLD = Object.freeze({ weight: 101, common: 50, jackpot: 1, commonT0: 7.5, commonT10: 145, jackpotT0: 250, jackpotT10: 4e3 });
+  var PLUNDER_TIER_NOTE = "unmodelled: Plunder's gold amounts are published for T0 and T10 only; the tiers between are a straight line by tier";
+  var PLUNDER_MEAN_NOTE = "unmodelled: a Plunder gold roll pays the middle of its published range (how the server spreads it is not published)";
+  var BARD_GOLD_NOTE = "unmodelled: what a Bard gold roll pays is not published; Bard gold counts as 0 (a lower bound)";
+  function plunderGoldPerSuccess(t) {
+    const G = PLUNDER_GOLD, x = Math.max(0, Math.min(10, t || 0)) / 10;
+    const common = G.commonT0 + (G.commonT10 - G.commonT0) * x, jackpot = G.jackpotT0 + (G.jackpotT10 - G.jackpotT0) * x;
+    return (G.common * common + G.jackpot * jackpot) / G.weight;
+  }
   var FAMILY = { strike: "melee", sight: "range", focus: "magic" };
   var FAMILIES = ["melee", "range", "magic"];
   var unknown = (missing) => ({ known: false, missing });
@@ -23939,7 +23963,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!(ctx.ad && ctx.ad[skill])) return { track: unknown(skill + ": no activity data") };
     let total = 0;
     for (const s in pp.skills || {}) total += pp.skills[s].level || 0;
-    return skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx, total);
+    return pursed(skillBasesAt(m, m.skilling.skillKit(pp, skill), m.skilling.collector(pp), skill, ctx, total), skill, purseOf(pp));
+  }
+  function pursed(bases, skill, purse) {
+    if (GOLD_SKILLS.has(skill) && Array.isArray(bases)) for (const b of bases) b.purse = purse;
+    return bases;
   }
   function skillBasesAt(m, k, share, skill, ctx, total = 0, sizeMult = 1) {
     const sd = ctx.ad && ctx.ad[skill];
@@ -24055,12 +24083,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const successPerHour = ((1 - c) * succ * n.actions + c * 2 * l.actions) * perH;
     const successActionsPerHour = ((1 - c) * succ * n.actions + c * l.actions) * perH;
     let gold = 0;
-    if (GOLD_SKILLS.has(skill)) {
-      const key = skill + ":" + tier;
-      const gpa = ctx.measured && ctx.measured.goldPerAction && ctx.measured.goldPerAction[key];
-      if (gpa > 0) gold = gpa / succ * successPerHour;
-      else notes.push(key + ": record gold per action");
-    }
+    if (skill === "plunder") {
+      gold = plunderGoldPerSuccess(tier) * (b.purse || 1) * successPerHour;
+      notes.push(PLUNDER_MEAN_NOTE);
+      if (tier > 0 && tier < 10) notes.push(PLUNDER_TIER_NOTE);
+    } else if (skill === "bard") notes.push(BARD_GOLD_NOTE);
     const src = { kind: "skill", skill, tier, successPerHour, taskLuckXp: qty ? l.xp : null, tasksPerHour: qty ? perH : null, taskSize: qty || null, activityId: b.a.id };
     src.successActionsPerHour = successActionsPerHour;
     const sy = SKILL_YIELDS[skill] && ctx.measured && ctx.measured.skillYields && ctx.measured.skillYields[skill];
@@ -24138,13 +24165,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { best, bestId };
   }
-  function fightTrackOf(f, taskId, c, m, stampable = true) {
+  function fightTrackOf(f, taskId, c, m, stampable = true, purse = 1) {
     const sm = STYLE_MAP[f.style];
     const focus = f.xpToggle === "accuracy" ? sm.acc : sm.str;
     const xp = {};
     for (const [s, x] of Object.entries(f.xpPerKill)) xp[s] = x * f.killsPerHour * (s === "slay" || s === focus ? 1 + c : 1);
     const luckXp = c * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)) * f.killsPerHour;
-    return known(xp, luckXp, 0, {
+    const gold = f.killsPerHour * (1 + 2 * (f.corrupt || 0)) * lootGoldPerRoll(m, taskId) * purse;
+    return known(xp, luckXp, gold, {
       kind: "fight",
       taskId,
       killsPerHour: f.killsPerHour,
@@ -24155,9 +24183,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       taskLuckXp: TASK_QTY.slay * R.LUCK_TASK_XP_MULT * ((f.xpPerKill.slay || 0) + (f.xpPerKill[focus] || 0)),
       // the Lucky Stamp on a slay task ("2x slay XP, 2x combat XP for your training focus, +Luck XP equal to both"): the
       // same fight with every slay task lucky (simulate withStamps)
-      ...stampable ? { stamp: fightTrackOf(f, taskId, 1, m, false) } : {},
+      ...stampable ? { stamp: fightTrackOf(f, taskId, 1, m, false, purse) } : {},
       ...fightItemsOf(m, taskId, f.killsPerHour * (1 + 2 * (f.corrupt || 0)))
     });
+  }
+  var lootGoldMemo = /* @__PURE__ */ new WeakMap();
+  function lootGoldPerRoll(m, taskId) {
+    const e = m && encounterOf(m, taskId);
+    if (!e) return 0;
+    let g = lootGoldMemo.get(e);
+    if (g === void 0) {
+      let W2 = 0, sum = 0;
+      for (const x of e.lootTable || []) {
+        W2 += x.weight || 0;
+        if (x.itemId === "gold" && x.weight > 0) sum += x.weight * (Array.isArray(x.quantity) ? (x.quantity[0] + x.quantity[1]) / 2 : x.quantity || 1);
+      }
+      lootGoldMemo.set(e, g = W2 > 0 ? sum / W2 : 0);
+    }
+    return g;
+  }
+  function purseOf(pp) {
+    let n = 0;
+    const b = pp && pp.unlocks && pp.unlocks.coinPurses || {};
+    for (const id in b) if (b[id]) n++;
+    return 1 + R.COIN_PURSE_GOLD_BONUS_PER * n;
   }
   var JAR_LUCKY_NOTE = "unmodelled: Jars of Sweat and gems from a lucky slay task's doubled loot (fights supply the base rate)";
   var isFightMaterial = (items, id) => id === "jar_of_sweat" || !!(items && items[id] && items[id].type === "gem");
@@ -24246,8 +24295,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return sets;
   }
-  function potionFightTrack(f, taskId, c, m, set, alms) {
-    const t = fightTrackOf(f, taskId, c, m);
+  function potionFightTrack(f, taskId, c, m, set, alms, purse = 1) {
+    const t = fightTrackOf(f, taskId, c, m, true, purse);
     const uses = {}, xp = { ...t.xp };
     for (const q in set.opts) {
       const o = set.opts[q], d = potionDuration(o.potion, alms);
@@ -24261,7 +24310,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const q in set.opts) potions[q] = { potion: set.opts[q].potion, brewed: set.opts[q].brewed };
     return { ...t, xp, src: { ...t.src, uses, potions } };
   }
-  function fightPotionTracks(plain, choices, c, m, alms, fightsWith) {
+  function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
     const out = {};
     for (const fam of FAMILIES) {
       for (const set of potionSets(fam, choices)) {
@@ -24270,7 +24319,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           const k = fam + ":" + tg, f = best[k], base = plain["combat:" + k];
           if (!f) continue;
           if (base && base.known && base.src.taskId === bestId[k] && f.killsPerHour <= base.src.killsPerHour && f.score <= base.src.score) continue;
-          const t = potionFightTrack(f, bestId[k], c, m, set, alms);
+          const t = potionFightTrack(f, bestId[k], c, m, set, alms, purse);
           if (t) out["combat:" + k + ":pot:" + set.sig] = t;
         }
       }
@@ -24319,17 +24368,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  function combatTracks(c, { best, bestId }, m) {
+  function combatTracks(c, { best, bestId }, m, purse = 1) {
     const out = {};
     for (const fam of FAMILIES) {
       for (const tg of COMBAT_TOGGLES) {
         const id = "combat:" + fam + ":" + tg, f = best[fam + ":" + tg];
-        out[id] = f ? fightTrackOf(f, bestId[fam + ":" + tg], c, m) : unknown(id + ": no safe fight at your Slay level and gear");
+        out[id] = f ? fightTrackOf(f, bestId[fam + ":" + tg], c, m, true, purse) : unknown(id + ": no safe fight at your Slay level and gear");
       }
     }
     return out;
   }
-  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf) {
+  function monsterTrack(m, slay, taskId, optsOf, firstTied, luckOf, purse = 1) {
     const id = "fight:" + taskId, e = encounterOf(m, taskId);
     if (!e) return unknown(id + ": no such monster");
     if (e.isSlay === false) return unknown(id + ": not a slay task");
@@ -24341,7 +24390,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const g = f;
       f = firstTied(taskId, g, (o) => o.killsPerHour > 0 && o.killsPerHour === g.killsPerHour && o.score === g.score);
     }
-    return fightTrackOf(f, taskId, luckOf(), m);
+    return fightTrackOf(f, taskId, luckOf(), m, true, purse);
   }
   var encIndex = /* @__PURE__ */ new WeakMap();
   function encounterOf(m, taskId) {
@@ -24420,11 +24469,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function ctxPart(ctx) {
     let c = ctxParts.get(ctx);
     if (!c) {
-      const g = ctx.measured && ctx.measured.goldPerAction, iu = ctx.measured && ctx.measured.inputUse;
+      const iu = ctx.measured && ctx.measured.inputUse;
       const exact = (k, v) => typeof v === "number" ? "n" + String(v) : v;
       ctxParts.set(ctx, c = {
         luck: String(ctx.levers && ctx.levers.luck || 0),
-        gold: JSON.stringify(g || null, exact),
         input: iu ? JSON.stringify(Object.keys(iu).sort().map((k) => [k, iu[k]]), exact) : "",
         barter: JSON.stringify(ctx.measured && ctx.measured.barterStalls || null, exact),
         walk: ctx.noWalk ? "x" : "",
@@ -24459,7 +24507,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       lv[s] = st.xpTable ? fastLevel(v.xp, st.xpTable, s) : v.level;
       cape[s] = capeTier(v.xp);
     }
-    const { shared, per } = ownParts(st, m, ids);
+    const { shared, per, purse } = ownParts(st, m, ids);
     const luck = lv.luck || 1, alms = lv.alms || 1;
     let perk = "";
     R.ALMS_LUCK_PERK_XP_TIERS.forEach((t, i) => {
@@ -24474,7 +24522,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const common = "|" + lv.vigor + "," + lv.spirit + "," + lv.dodge + "," + lv.defend + "," + lv.life + "|" + respawn + "|" + perk + "|" + fcapes + "|" + fown;
     const fam = {};
     for (const F of FAMILIES) fam[F] = lv[FAMILY_SKILLS[F].accuracy] + "," + lv[FAMILY_SKILLS[F].strength] + common;
-    return { lv, cape, shared, per, log: st.logCount + "/" + st.logTotal, perk, fam };
+    return { lv, cape, shared, per, purse, log: st.logCount + "/" + st.logTotal, perk, fam };
   }
   var ownMemo = /* @__PURE__ */ new WeakMap();
   function ownParts(st, m, ids) {
@@ -24488,6 +24536,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return i;
     };
     const shared = [], perList = {};
+    let purses = 0;
     const items = m.items || NO_AD;
     for (let k of Object.keys(st.own)) {
       if (!(st.own[k] >= 0.5)) continue;
@@ -24495,13 +24544,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         k = unlockKeyOf(k, m.items);
         if (k === null || st.own[k] >= 0.5) continue;
       }
+      if (k.startsWith("coinPurses:")) purses++;
       const o = ownerOf(k, items);
       if (o === null) shared.push(k);
       else (perList[o] || (perList[o] = [])).push(k);
     }
     const per = {};
     for (const o in perList) per[o] = id(perList[o].sort().join(","));
-    e = { rev, own: st.own, shared: id(shared.sort().join(",")), per };
+    e = { rev, own: st.own, shared: id(shared.sort().join(",")), per, purse: 1 + R.COIN_PURSE_GOLD_BONUS_PER * purses };
     if (rev !== void 0) {
       if (!byIds) ownMemo.set(st, byIds = /* @__PURE__ */ new Map());
       byIds.set(ids, e);
@@ -24719,7 +24769,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const out = {};
     if (opts && opts.nocache) {
       const pp2 = toPlayer(st, p), optsOf = freshOptions(m, pp2), slay2 = pp2.skills.slay && pp2.skills.slay.level || 1;
-      for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, () => luckChanceFor(pp2, 0, true, "slay", m.items));
+      for (const taskId of taskIds) out[taskId] = monsterTrack(m, slay2, taskId, optsOf, null, () => luckChanceFor(pp2, 0, true, "slay", m.items), purseOf(pp2));
       return sizedTracks(out, st, p, ctx);
     }
     const cache = cacheFor(m, p, ctx.ad);
@@ -24738,7 +24788,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const taskId of taskIds) {
       const e = encounterOf(m, taskId);
       const ok = e ? slayOk(e, slay) ? 1 : 0 : -1;
-      out[taskId] = slot("ft|" + taskId, ok + "|" + luckOf() + "|" + board.sig, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf));
+      out[taskId] = slot("ft|" + taskId, ok + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => monsterTrack(m, slay, taskId, board.optsOf, board.firstTied, luckOf, parts.purse));
     }
     return sizedTracks(out, st, p, ctx);
   }
@@ -24749,14 +24799,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (opts && opts.nocache) {
       for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
-      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m);
+      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m, purseOf(player()));
       Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
         return (id) => o(id).filter((f) => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam);
       };
-      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)));
+      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)), purseOf(player()));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), "fortify")) : fortifyTrack(m, null, ctx, 0);
@@ -24783,10 +24833,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const s of Object.keys(st.skills)) {
         if (NOT_SKILLING.has(s)) continue;
         const kitKey = "kit:" + s + "|" + lv[s] + "|" + cape[s] + "|" + own(s) + "|" + kitCommon;
-        const hit = slot("skill|" + s, luckCommon + "|" + (GOLD_SKILLS.has(s) ? cp.gold : "") + "|" + (PROCESS_PAIRS[s] ? cp.input : "") + (s === "barter" ? cp.barter : "") + "|" + kitKey + "|" + xpShare + "|" + cp.walk + (cp.nodes[s] || "") + (ctx.queueAll ? "|Q" : "") + "|" + sizeKey(s), () => {
+        const hit = slot("skill|" + s, luckCommon + "|" + (PROCESS_PAIRS[s] ? cp.input : "") + (s === "barter" ? cp.barter : "") + "|" + kitKey + "|" + xpShare + "|" + cp.walk + (cp.nodes[s] || "") + (ctx.queueAll ? "|Q" : "") + "|" + sizeKey(s), () => {
           const n = [];
           if (!(ctx.ad && ctx.ad[s])) return { tracks: skillTracksOf(s, ctx, n, { track: unknown(s + ": no activity data") }, 0), notes: n };
-          const bases = skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv);
+          const bases = pursed(skillBasesAt(m, get(kitKey, () => m.skilling.skillKit(player(), s)), xpShare, s, ctx, totalLv), s, parts.purse);
           const c = bases.track ? 0 : get("luckc|" + s + "|" + own(s) + "|" + luckCommon, () => luckChanceFor(player(), ctx.levers && ctx.levers.luck || 0, false, s, m.items));
           return { tracks: skillTracksOf(s, ctx, n, bases, c, bases.track ? null : walkEnv(m, player(), ctx, s)), notes: n };
         });
@@ -24797,14 +24847,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const slay = lv.slay || 1;
       let gate = 0;
       for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m));
+      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m, parts.purse));
       Object.assign(tracks, plain);
       const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
       const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
-      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
+      const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
         const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
         return combatFights(m, slay, b.optsOf, b.firstTied);
-      }));
+      }, parts.purse));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
@@ -24858,7 +24908,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const kit = m.skilling.skillKit(pp, s);
       const chance2 = luckChanceFor(pp, ctx.levers && ctx.levers.luck || 0, false, s, m.items);
       for (const mult of PROBE_MULTS) {
-        const bases = skillBasesAt(m, kit, share, s, all, total, mult);
+        const bases = pursed(skillBasesAt(m, kit, share, s, all, total, mult), s, purseOf(pp));
         if (bases.track) break;
         for (const b of bases) {
           if (b.track || !b.qty) continue;
@@ -24886,7 +24936,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!e.taskId || !slayOk(e, slay)) continue;
       const range2 = gameTaskRange("slay", e.taskId, total, taskWeightsOf(ctx));
       for (const lucky of [0, 1]) {
-        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky);
+        const t = monsterTrack(m, slay, e.taskId, board.optsOf, board.firstTied, () => lucky, parts.purse);
         if (!t.known) continue;
         for (const mult of PROBE_MULTS) {
           const { stamp, ...src } = t.src;
