@@ -122,3 +122,41 @@ export function createRaidModel({ raids, combat, mobTypes }) {
 
   return { runs, run, runsToCollect, list };
 }
+
+// ---- The Chaos Dungeon's special drops, as the Atlas raids calculator has them ----------------------------------------
+// Source: scapewatchatlas.com/drops, Raids, Chaos Dungeon (read 8 Dec 2026; the owner: "atlas dungeon calculator is
+// most likely correct"). Its words: "the base rate of 0.00476% per kill is from a developer comment, and the ramp
+// (× waves into the band, capped at 64) is assumed to match the Fortress; the real roller is server-side. Each wave is
+// 5 kills and every kill rolls each unlocked band. Bands start where the Fortress bands do." "Materials roll at the
+// band rate ÷ 5. A component hit is one of three at random. This page treats the God Gem and the God components as
+// separate rolls". The client agrees on what it shows: one roll per kill, the band starts, CHAOS_RAID_MATERIAL_RATE_DIV
+// 5, Chaos components from wave 101, the God Gem and God components from wave 121, Extender and Reducer never drop.
+// Pools: T1..T5 and Chaos T6, the 18 specials of that tier; Chaos T7, the C-tier tool of the 10 combat skills and
+// Delve (11). A dead player earns no specials (client; the Atlas death page).
+export const CHAOS_DUNGEON = Object.freeze({
+  BASE_PER_KILL: 0.00004762,
+  KILLS_PER_WAVE: 5,
+  RAMP_CAP: 64,
+  MATERIAL_DIV: 5,
+  BAND_START: Object.freeze({ t1: 1, t2: 21, t3: 41, t4: 61, t5: 81, c: 101, c7: 121 }),
+  /** Materials: each its own roll per kill at its band's rate ÷ MATERIAL_DIV, from the band's first wave. */
+  MATERIAL_BAND: Object.freeze({ chaosComponent: 'c', godGem: 'c7', godComponent: 'c7' }),
+  NOTE: 'unmodelled: the Chaos Dungeon\'s special odds are the Atlas calculator\'s (base rate from a developer comment, the ramp taken to match the Fortress; the server\'s roller is not public)',
+});
+/** The chance one kill on wave `wave` drops a special of band `band` ('t1'..'t5', 'c', 'c7'): 0 before the band opens. */
+export function chaosBandKillChance(wave, band) {
+  const start = CHAOS_DUNGEON.BAND_START[band];
+  if (!start || !(wave >= start)) return 0;
+  return CHAOS_DUNGEON.BASE_PER_KILL * Math.min(wave - start + 1, CHAOS_DUNGEON.RAMP_CAP);
+}
+/** The chance one kill on wave `wave` drops material `kind` ('chaosComponent' | 'godGem' | 'godComponent'). */
+export function chaosMaterialKillChance(wave, kind) {
+  const band = CHAOS_DUNGEON.MATERIAL_BAND[kind];
+  return band ? chaosBandKillChance(wave, band) / CHAOS_DUNGEON.MATERIAL_DIV : 0;
+}
+/** Expected specials of band `band` from a run that clears waves 1..endWave (every kill of every wave rolls it). */
+export function chaosBandRunDrops(endWave, band) {
+  let s = 0;
+  for (let w = 1; w <= endWave; w++) s += chaosBandKillChance(w, band);
+  return s * CHAOS_DUNGEON.KILLS_PER_WAVE;
+}

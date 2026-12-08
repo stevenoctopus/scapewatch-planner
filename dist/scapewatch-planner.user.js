@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.17
+// @version      0.51.18
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.17" : "dev";
+  var VERSION = true ? "0.51.18" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -2818,6 +2818,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { runs, run, runsToCollect, list };
   }
+  var CHAOS_DUNGEON = Object.freeze({
+    BASE_PER_KILL: 4762e-8,
+    KILLS_PER_WAVE: 5,
+    RAMP_CAP: 64,
+    MATERIAL_DIV: 5,
+    BAND_START: Object.freeze({ t1: 1, t2: 21, t3: 41, t4: 61, t5: 81, c: 101, c7: 121 }),
+    /** Materials: each its own roll per kill at its band's rate \xF7 MATERIAL_DIV, from the band's first wave. */
+    MATERIAL_BAND: Object.freeze({ chaosComponent: "c", godGem: "c7", godComponent: "c7" }),
+    NOTE: "unmodelled: the Chaos Dungeon's special odds are the Atlas calculator's (base rate from a developer comment, the ramp taken to match the Fortress; the server's roller is not public)"
+  });
 
   // src/core/fortress.js
   var ROLES = { fish: ["fish", "cook", "health"], mine: ["mine", "smith", "melee"], forage: ["forage", "craft", "range"], invoke: ["invoke", "imbue", "magic"], farm: ["farm", "brew", "defense"] };
@@ -20405,7 +20415,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.17" : "dev";
+  var VERSION = true ? "0.51.18" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -22789,6 +22799,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { runs, run: run2, runsToCollect, list };
   }
+  var CHAOS_DUNGEON = Object.freeze({
+    BASE_PER_KILL: 4762e-8,
+    KILLS_PER_WAVE: 5,
+    RAMP_CAP: 64,
+    MATERIAL_DIV: 5,
+    BAND_START: Object.freeze({ t1: 1, t2: 21, t3: 41, t4: 61, t5: 81, c: 101, c7: 121 }),
+    /** Materials: each its own roll per kill at its band's rate \\xF7 MATERIAL_DIV, from the band's first wave. */
+    MATERIAL_BAND: Object.freeze({ chaosComponent: "c", godGem: "c7", godComponent: "c7" }),
+    NOTE: "unmodelled: the Chaos Dungeon's special odds are the Atlas calculator's (base rate from a developer comment, the ramp taken to match the Fortress; the server's roller is not public)"
+  });
 
   // src/core/fortress.js
   var ROLES = { fish: ["fish", "cook", "health"], mine: ["mine", "smith", "melee"], forage: ["forage", "craft", "range"], invoke: ["invoke", "imbue", "magic"], farm: ["farm", "brew", "defense"] };
