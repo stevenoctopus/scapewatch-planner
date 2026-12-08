@@ -287,7 +287,8 @@ export function oneSidedTerms(fs) {
 /**
  * The dungeon runs the split gives time (the Automator's dungeon runner plays them: app/dungeonRunner.js):
  * [{ id (the track), raidId, loadoutId, set ({ slot: itemId }: the gear set all five wear, rates.js dungeonTracks),
- *    hours (the split's hours on the track), xpPerHour (its Delve XP per hour), attemptsPerHour, clearChance }],
+ *    hours (the split's hours on the track), xpPerHour (its Delve XP per hour), attemptsPerHour, clearChance,
+ *    ammo ({ id, made, perRun: the pieces a run uses on average }: a set that fires, rates.js DUNGEON_AMMO_NOTE) }],
  * most hours first.
  */
 export function raidsOf(fs) {
@@ -296,7 +297,8 @@ export function raidsOf(fs) {
   for (const id in tracks) {
     const t = tracks[id], src = t && t.src;
     if (!src || src.kind !== 'raid' || !(sh[id] > 0)) continue;
-    out.push({ id, raidId: src.raidId, loadoutId: src.loadoutId, set: src.set || null, hours: sh[id] * fs.finish, xpPerHour: (t.xp && t.xp.delve) || 0, attemptsPerHour: src.attemptsPerHour, clearChance: src.clearChance });
+    out.push({ id, raidId: src.raidId, loadoutId: src.loadoutId, set: src.set || null, hours: sh[id] * fs.finish, xpPerHour: (t.xp && t.xp.delve) || 0, attemptsPerHour: src.attemptsPerHour, clearChance: src.clearChance,
+      ...(src.ammo ? { ammo: { id: src.ammo.id, made: !!src.ammo.made, perRun: src.ammo.perRun * src.ammo.use } } : {}) });
   }
   return out.sort((a, b) => b.hours - a.hours || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -348,11 +350,17 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
       const now = new Set(((res.firstSplit && res.firstSplit.before) || []).filter(b => b && b.kind === 'own').map(b => b.key));
       snap.stage.gear = { open: gear.map(g => g.id), made: made.map(g => g.id), now: gear.filter(g => now.has(g.key)).map(g => g.id) };
     }
-    const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made);
+    // (it starts from what today's split leaves of each pool: stages.js, materials today's stage has no use for)
+    const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made, (res.firstSplit && res.firstSplit.left) || {});
     if (nx) {
       const priced = [];
       for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) { snap.prices.xp[s] = nx.prices[s]; priced.push(s); }
-      snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+      // what a unit of each pool is worth to the stage after where today's stage puts no price on it, and what
+      // that stage draws down of each pool: what today's panels keep (simApp.js priorOf)
+      const pools = {}, need = {};
+      for (const pl of Object.keys(nx.pools || {}).sort()) if (nx.pools[pl] > 0 && !(snap.prices.pool && snap.prices.pool[pl] > 0)) pools[pl] = nx.pools[pl];
+      for (const pl of Object.keys(nx.need || {}).sort()) if (nx.need[pl] > 1e-9) need[pl] = nx.need[pl];
+      snap.stage.next = { hours: nx.hours, levels: nx.levels, priced, pools, need };
       // the slay master the stage after is solved on, when it is not the account's (stages.js: the best one open then)
       const QC = ctx.taskQueue, cur = (QC && QC.master) || 'tier1';
       if (nx.master && nx.master !== cur) snap.stage.next.master = { id: nx.master, name: (((QC.slayData || {}).tierConfig || {})[nx.master] || {}).master || nx.master };

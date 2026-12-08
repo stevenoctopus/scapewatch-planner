@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer, levelFor } from '../src/core/sim/state.js';
-import { DUNGEON_RUNS, trackRates, xpBonusAt, fightTrack, fightTracks, lootGoldPerRoll, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE, BARD_NOTES_NOTE } from '../src/core/sim/rates.js';
+import { DUNGEON_RUNS, DUNGEON_AMMO_NOTE, trackRates, materialStock, ammoSaver, xpBonusAt, fightTrack, fightTracks, lootGoldPerRoll, plunderGoldPerSuccess, PLUNDER_MEAN_NOTE, PLUNDER_TIER_NOTE, BARD_GOLD_NOTE, BARD_NOTES_NOTE } from '../src/core/sim/rates.js';
 import { bardNotesChance } from '../src/core/sim/scrolls.js';
 import { luckChanceFor } from '../src/core/rules.js';
 import { STYLE_MAP } from '../src/core/combat.js';
@@ -271,6 +271,50 @@ test('delve track: Delve XP per hour of dungeon runs back to back, wipes and all
   const small = trackRates(stC, pC, mC, { ...ctxC, dungeonRuns: { pilot: 2, keep: 1, short: 2, final: 5, seed: 1 } })['delve:feeble'];
   assert.equal(small.src.sampled, 5);
   assert.deepEqual(trackRates(stC, pC, mC, ctxC)['delve:feeble'], t);
+});
+// A set that fires ammunition the plan can supply (here the held stack of the magic loadout's missiles).
+const SMALL = { pilot: 4, keep: 2, short: 20, final: 60, seed: 1 };
+test('delve track with ammunition: the firing set has its own track when it pays more, drawing on the stack by the party\'s swings less the saver', () => {
+  const ctxA = { ...ctxC, dungeonRuns: SMALL, unknownGold: [] };
+  const stA = { ...stC, stock: materialStock(pC, ctxA, mC.items) }, pp = toPlayer(stA, pC);
+  const ammo = pC.equipmentLoadouts.magic_1.ammo, pool = 'item:' + ammo;
+  assert.ok(stA.stock[pool] > 0);
+  const r = trackRates(stA, pC, mC, ctxA), bare = r['delve:feeble'], t = r['delve:feeble:ammo:' + ammo];
+  assert.equal(t.known, true);
+  assert.equal(r['delve:feeble:ammo:' + ammo + ':make'], undefined); // (nothing here makes missiles)
+  // the bare track still wears none; the firing one wears the loadout's
+  assert.equal(bare.src.set.ammo, null); assert.equal(bare.src.uses, undefined); assert.equal(bare.src.ammo, undefined);
+  assert.deepEqual(t.src.set, pp.equipmentLoadouts.magic_1);
+  assert.ok(t.xp.delve > bare.xp.delve);
+  // its figures are the final pass of the set with its ammunition on
+  const bonus = 1 + mC.skilling.xpBonus(pp, 'delve');
+  const setup = dungeonSetup(mC.combat, mC.mobTypes, pp, mC.raids.list[0], { loadoutId: 'magic_1', spirit: 0, potions: {}, planAmmo: true, xpMult: DELVE_MULT.feeble * bonus });
+  assert.equal(setup.ammoId, ammo);
+  const s = dungeonStats(setup, { runs: SMALL.final, seed: SMALL.seed + 2, overhead: RUN_OVERHEAD }), per = 3600 / (s.seconds + RUN_OVERHEAD);
+  near(t.xp.delve, s.xpPerHour + DELVE_DONE.feeble * bonus * s.clearChance * per);
+  near(t.src.swingsPerHour, s.swings * per);
+  // every swing of the five uses one, less the saver
+  const use = 1 - ammoSaver(pp, mC.items[ammo].ammoType);
+  assert.deepEqual(Object.keys(t.src.uses), [pool]);
+  near(t.src.uses[pool], s.swings * per * use);
+  assert.deepEqual(t.src.ammo, { id: ammo, made: false, perHour: s.swings * per, perRun: s.swings, use });
+  assert.deepEqual(Object.keys(t.xp), ['delve']);
+  // the uncached rates are the same figures; with no stack held there is no firing track
+  assert.deepEqual(trackRates(stA, pC, mC, ctxA, { nocache: true })['delve:feeble:ammo:' + ammo], t);
+  assert.ok(ctxA.unknownGold.includes(DUNGEON_AMMO_NOTE), 'the observation the count rests on is listed');
+  const ctxB = { ...ctxC, dungeonRuns: SMALL, unknownGold: [] };
+  assert.equal(trackRates(stC, pC, mC, ctxB)['delve:feeble:ammo:' + ammo], undefined);
+  assert.ok(!ctxB.unknownGold.includes(DUNGEON_AMMO_NOTE));
+});
+test('delve track with ammunition: a firing set that neither pays more nor finishes more runs than the best bare set has no track', () => {
+  const items = { ...cfx.items, test_club: { slot: 'mainhand', crushAttack: 400, meleeStrength: 400, attackSpeed: 2, attackStyle: 'crush' } };
+  const mS = createModel({ nodes: [], paths: [], encounters: cfx.encounters, mobTypes: cfx.mobTypes, items, xpTable, raids });
+  const { ammo, mainhand, ...armour } = pC.equipmentLoadouts.magic_1;
+  const pS = { ...pC, equipmentLoadouts: { ...pC.equipmentLoadouts, melee_1: { ...armour, mainhand: 'test_club' } } };
+  const ctxA = { ...ctxC, dungeonRuns: SMALL }, s0 = initState(pS, mS), stS = { ...s0, stock: materialStock(pS, ctxA, mS.items) };
+  const r = trackRates(stS, pS, mS, ctxA);
+  assert.equal(r['delve:feeble'].src.loadoutId, 'melee_1');
+  assert.deepEqual(Object.keys(r).filter(id => id.startsWith('delve:')), ['delve:feeble']);
 });
 test('below the Slay requirement there is no delve track', () => {
   const pLow = { ...cp, skills: withXp({ ...cfx.player.skills, slay: { level: 3 } }) };

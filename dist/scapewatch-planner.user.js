@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.30
+// @version      0.51.31
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.30" : "dev";
+  var VERSION = true ? "0.51.31" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1997,7 +1997,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null, opts.bonusMemo || null);
       return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
     }
-    function duel(p, taskId, opts = {}) {
+    function duelIn(p, taskId, opts) {
       let mc = mobCtx(taskId);
       if (!mc) return null;
       if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
@@ -2007,6 +2007,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
       const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
       const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
+      const nc = pc.conduits, maxSpirit = p.maxSpirit || 0, mobSpirit = mc.mob.spirit || 0;
+      const spiritOnKill = Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1)));
+      return { loadoutId, pc, mc, pre, critChance, critMultPct, pMods, mMods, maxSpirit, mobSpirit, spiritOnKill };
+    }
+    const sigNum = (k, v) => typeof v === "number" && !Number.isFinite(v) ? String(v) : v;
+    function duelSig(p, taskId, opts = {}) {
+      const x = duelIn(p, taskId, opts);
+      if (!x) return null;
+      const ammoId = x.pc.ammoId || null;
+      return { ammoId, sig: JSON.stringify([x.pc.att, x.pre.mobDef, x.mc.att, x.pre.playerDef, x.critChance, x.critMultPct, x.pMods, x.mMods, x.pc.playerHP, x.mc.mobHP, x.maxSpirit, x.mobSpirit, x.spiritOnKill, ammoId], sigNum) };
+    }
+    function duel(p, taskId, opts = {}) {
+      const x = duelIn(p, taskId, opts);
+      if (!x) return null;
+      const { pc, mc, pre, critChance, critMultPct, pMods, mMods } = x;
       const one = (sw, cc, cm, crit = false) => {
         const c = crit ? landDist(sw.pre, 1, cm) : null, l = landDist(sw.pre, cc, cm);
         const o = { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
@@ -2018,14 +2033,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
       const player = [0, 1].map((ps) => [0, 1].map((ms) => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
       const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct, true)));
-      const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
       return {
-        loadoutId,
+        loadoutId: x.loadoutId,
+        ammoId: pc.ammoId || null,
         playerHP: pc.playerHP,
         mobHP: mc.mobHP,
-        maxSpirit,
-        mobSpirit: mc.mob.spirit || 0,
-        spiritOnKill: Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1))),
+        maxSpirit: x.maxSpirit,
+        mobSpirit: x.mobSpirit,
+        spiritOnKill: x.spiritOnKill,
         critChance,
         critMultPct,
         player,
@@ -2145,7 +2160,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const f of fightOptions(p, taskId, weightOf)) if (!best || f.score > best.score) best = f;
       return best;
     }
-    return { setKillFactor, getKillFactor: () => killFactor, fight, duel, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
+    return { setKillFactor, getKillFactor: () => killFactor, fight, duel, duelSig, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
   }
 
   // src/core/valuation.js
@@ -3932,7 +3947,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       k.barter.sig = sig;
       k.barter.items = items;
-      const kept = [], all = [];
+      const kept2 = [], all = [];
       bp.slots.forEach((x, i) => {
         if (!x || !x.unlocked || !x.itemId) return;
         all.push({ slot: i, type: x.type || SLOT_TYPES[i] || null, itemId: x.itemId, side: x.xpOnBuy ? "buy" : "sell", price: x.price, baseValue: x.baseValue, modifier: x.modifier, ...x.charmed ? { charmed: true } : {} });
@@ -3947,7 +3962,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (eq === false) continue;
         const row = { itemId: x.itemId, side: x.xpOnBuy ? "buy" : "sell", price: x.price };
         if (eq !== true) row.equip = null;
-        kept.push(row);
+        kept2.push(row);
       }
       const sk = S.player && S.player.skills || {};
       const level = sk.barter && sk.barter.level || null;
@@ -3955,7 +3970,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const s of POOL_SKILLS) if (sk[s] && sk[s].level) lv[s] = sk[s].level;
       const nt = S.player && S.player.unlocks && S.player.unlocks.notes;
       const notes = nt ? Object.values(nt).filter(Boolean).length : 0;
-      k.barter.panels.push({ at: now2(), level, slots: rows.length, rows: kept, all, lv, notes, charges: typeof bp.remainingQty === "number" ? bp.remainingQty : null });
+      k.barter.panels.push({ at: now2(), level, slots: rows.length, rows: kept2, all, lv, notes, charges: typeof bp.remainingQty === "number" ? bp.remainingQty : null });
       if (k.barter.panels.length > MAX_BARTER_PANELS) k.barter.panels.shift();
       dirty = true;
     }
@@ -5875,6 +5890,72 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       wipes
     };
   }
+  var STATS_KEPT = 6e3;
+  var kept = /* @__PURE__ */ new Map();
+  function hash53(str, seed) {
+    let h1 = 3735928559 ^ seed, h2 = 1103547991 ^ seed;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ h1 >>> 16, 2246822507) ^ Math.imul(h2 ^ h2 >>> 13, 3266489909);
+    h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
+    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  }
+  function dungeonStatsKept(plan, { runs = 2e3, seed = 1, overhead = 0 } = {}) {
+    if (!plan.key) return dungeonStats(plan.setup(), { runs, seed, overhead });
+    const key = plan.key + "|" + runs + "|" + seed + "|" + overhead;
+    let s = kept.get(key);
+    if (s) {
+      kept.delete(key);
+      kept.set(key, s);
+      return s;
+    }
+    s = dungeonStats(plan.setup(), { runs, seed, overhead });
+    kept.set(key, s);
+    if (kept.size > STATS_KEPT) kept.delete(kept.keys().next().value);
+    return s;
+  }
+  function dungeonPlan(combat, mobTypes, p, raid, opts = {}) {
+    let built, done = false;
+    const setup = () => {
+      if (!done) {
+        built = dungeonSetup(combat, mobTypes, p, raid, opts);
+        done = true;
+      }
+      return built;
+    };
+    if (!combat.duelSig) {
+      const s = setup();
+      return s && { key: null, ammoId: s.ammoId, setup };
+    }
+    const clones = opts.clones == null ? 4 : opts.clones;
+    const sigs = [], at = /* @__PURE__ */ new Map(), waves = [];
+    let ammoId = null, first = true;
+    for (const w of raidWaves(raid)) {
+      const row = [];
+      for (const { id, scale } of w) {
+        if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
+        const k = id + "|" + scale;
+        if (!at.has(k)) {
+          const d = combat.duelSig(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {}, ...opts.planAmmo ? { planAmmo: true } : {} });
+          if (!d) return null;
+          if (first) {
+            ammoId = d.ammoId;
+            first = false;
+          }
+          at.set(k, sigs.length);
+          sigs.push(d.sig);
+        }
+        row.push([id, scale, at.get(k)]);
+      }
+      waves.push(row);
+    }
+    const reduction = opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0;
+    const content = JSON.stringify([clones, opts.spirit != null ? opts.spirit : p.spiritPoints == null ? null : p.spiritPoints, opts.eat || null, opts.xpMult || 0, reduction, waves, sigs]);
+    return { key: content.length + ":" + hash53(content, 1) + ":" + hash53(content, 2), ammoId, setup };
+  }
   var BOSS_SWINGS = 3;
   var isBoss = (id) => /(^|_)boss$/.test(id);
   function raidWaves(raid) {
@@ -5885,7 +5966,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
     const clones = opts.clones == null ? 4 : opts.clones;
-    let party = null, interval = null;
+    let party = null, interval = null, ammoId = null;
     const waves = [], duels = /* @__PURE__ */ new Map();
     for (const w of raidWaves(raid)) {
       const specs = [];
@@ -5898,12 +5979,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (!party) {
           party = { members: clones + 1, hp: d.playerHP, spirit: Math.min(opts.spirit != null ? opts.spirit : p.spiritPoints == null ? d.maxSpirit : p.spiritPoints, d.maxSpirit), maxSpirit: d.maxSpirit, spiritOnKill: d.spiritOnKill, eat: opts.eat || null, xpMult: opts.xpMult || 0 };
           interval = d.player[0][0].interval;
+          ammoId = d.ammoId || null;
         }
         specs.push({ id, scale, hp: d.mobHP, spirit: d.mobSpirit, interval: d.mob[0][0].interval, swings: isBoss(id) ? BOSS_SWINGS : 1, player: d.player, mob: d.mob });
       }
       waves.push(specs);
     }
-    return { party, interval, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
+    return { party, interval, ammoId, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
   }
 
   // src/core/sim/taskDrops.js
@@ -8850,9 +8932,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return r;
   }
   var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
-  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (dungeon runs that fire the plan's ammunition are not offered yet; seen once: every swing of the five uses one of yours, less the saver; a ranged or magic set is planned at the game's halved scores without it)";
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and, on the plain dungeon tracks, no ammunition worn (a ranged or magic set is then planned at the game's halved scores; the sets that fire ammunition the plan can supply have tracks of their own when they pay more: DUNGEON_AMMO_NOTE)";
+  var DUNGEON_AMMO_NOTE = "seen once (one Feeble Dungeon run with a magic set, 8 Dec 2026): every swing of the five uses one of your ammunition, less the saver; a dungeon set that fires is planned to draw on your stack, or on what makes it, by the whole party's swings";
   var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
-  function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
+  function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS, ammo = null) {
     const out = {};
     if (!m.raids || !m.combat || !m.combat.duel) return out;
     for (const raid of m.raids.list || []) {
@@ -8861,7 +8944,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const bonus = 1 + (m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(pl, "delve") : 0);
       const mult = DELVE_MULT[raid.id] * bonus, done = DELVE_DONE[raid.id] * bonus, vs = [];
       const stats = (v, runs, seed) => {
-        const s = dungeonStats(v.setup, { runs, seed, overhead: RUN_OVERHEAD });
+        const s = dungeonStatsKept(v.plan, { runs, seed, overhead: RUN_OVERHEAD });
         v.s = s;
         v.per = 3600 / (s.seconds + RUN_OVERHEAD);
         v.xp = s.xpPerHour + done * s.clearChance * v.per;
@@ -8875,9 +8958,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (bare.has(sig)) continue;
           bare.add(sig);
         }
-        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
-        if (!setup) continue;
-        const v = { lo, setup };
+        const plan = dungeonPlan(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
+        if (!plan) continue;
+        const v = { lo, plan };
         stats(v, N.pilot, N.seed);
         vs.push(v);
       }
@@ -8888,27 +8971,64 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const v of short) stats(v, N.short, N.seed + 1);
       const top = best([...short], byXp, 1)[0], clr = best([...short].filter((v) => v.clears > 0), byClears, 1)[0] || null;
       const rares = (raid.dropTable && raid.dropTable.rare || []).map((r) => ({ itemId: r.itemId, p: raidRareChance(raid.id, r) }));
-      const put = (id, v) => {
-        stats(v, N.final, N.seed + 2);
-        const s = v.s;
-        out[id] = known({ delve: v.xp }, 0, 0, {
+      const put = (id, v, o = null) => {
+        if (!v.final) {
+          stats(v, N.final, N.seed + 2);
+          v.final = true;
+        }
+        const s = v.s, swings = s.swings * v.per, xp = { delve: v.xp }, uses = {};
+        if (o) {
+          for (const pool in o.per) uses[pool] = o.per[pool] * swings;
+          for (const sk in o.xp) xp[sk] = (xp[sk] || 0) + o.xp[sk] * swings;
+        }
+        out[id] = known(xp, 0, 0, {
           kind: "raid",
           raidId: raid.id,
           loadoutId: v.lo,
-          set: { ...(pl.equipmentLoadouts || {})[v.lo] || {}, ammo: null },
+          set: { ...(pl.equipmentLoadouts || {})[v.lo] || {}, ammo: o ? v.ammoId : null },
           runsPerHour: v.clears,
           attemptsPerHour: v.per,
           clearChance: s.clearChance,
           seconds: s.seconds,
           clearTimes: s.clearTimes,
           sampled: s.runs,
-          swingsPerHour: s.swings * v.per,
+          swingsPerHour: swings,
           rares,
-          se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance }
+          se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance },
+          // (ammo: the swings an hour and a run that fire it, and the pieces a swing uses: 1 \u2212 the saver)
+          ...o ? { uses, ammo: { id: v.ammoId, made: o.made, perHour: swings, perRun: s.swings, use: 1 - ammoSaver(pl, m.items[v.ammoId].ammoType) } } : {}
         });
       };
       put("delve:" + raid.id, top);
       if (clr && clr !== top) put("delve:" + raid.id + ":clear", clr);
+      if (ammo && Object.keys(ammo).length) {
+        const fired = [], seen = /* @__PURE__ */ new Set();
+        for (const lo of loadoutIds) {
+          const set = (pl.equipmentLoadouts || {})[lo], a = set && set.ammo;
+          if (!a || !ammo[a]) continue;
+          const sig = Object.keys(set).filter((k) => set[k]).sort().map((k) => k + "=" + set[k]).join("|");
+          if (seen.has(sig)) continue;
+          seen.add(sig);
+          const plan = dungeonPlan(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, planAmmo: true, xpMult: mult });
+          if (!plan || plan.ammoId !== a) continue;
+          const v = { lo, plan, ammoId: a };
+          stats(v, N.pilot, N.seed);
+          fired.push(v);
+        }
+        const ord = (list, f, n) => list.slice().sort((x, y) => f(y) - f(x) || fired.indexOf(x) - fired.indexOf(y)).slice(0, n);
+        const again = /* @__PURE__ */ new Set([...ord(fired, byXp, N.keep), ...ord(fired.filter((v) => v.clears > 0), byClears, N.keep)]);
+        for (const v of again) stats(v, N.short, N.seed + 1);
+        for (const a of Object.keys(ammo).sort()) {
+          const mine = [...again].filter((v) => v.ammoId === a);
+          const tA = ord(mine, byXp, 1)[0], cA = ord(mine.filter((v) => v.clears > 0), byClears, 1)[0] || null;
+          const more = tA && tA.xp > top.xp, moreClears = cA && cA.clears > (clr ? clr.clears : 0);
+          for (const o of ammo[a]) {
+            const tail = ":ammo:" + a + (o.made ? ":make" : "");
+            if (more) put("delve:" + raid.id + tail, tA, o);
+            if (moreClears && !(more && cA === tA)) put("delve:" + raid.id + ":clear" + tail, cA, o);
+          }
+        }
+      }
     }
     return out;
   }
@@ -9319,8 +9439,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const ammo = fightAmmoChoices(st, ctx, m.items, (s) => player().skills[s] && player().skills[s].level || 1, makersOf(tracks), player);
       if (Object.keys(ammo).length) notes.push(...AMMO_NOTES);
       const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()), ammo);
-      Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
+      Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS, ammo));
       if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
+      if (Object.keys(tracks).some((id) => tracks[id].src && tracks[id].src.kind === "raid" && tracks[id].src.ammo)) notes.push(DUNGEON_AMMO_NOTE);
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
@@ -9384,8 +9505,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
         const rr = raidRespawnReduction(st, lv.alms || 1);
         const N = ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS;
-        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig + "|" + cape.delve + "." + own("delve") + "|" + baseCommon + (N === DUNGEON_RUNS ? "" : "|" + JSON.stringify(N)), () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N)));
+        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig + "|" + cape.delve + "." + own("delve") + "|" + baseCommon + (N === DUNGEON_RUNS ? "" : "|" + JSON.stringify(N)) + "|" + asig, () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N, ammo)));
         notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
+        if (Object.keys(tracks).some((id) => tracks[id].src && tracks[id].src.kind === "raid" && tracks[id].src.ammo)) notes.push(DUNGEON_AMMO_NOTE);
       }
       if (fortressModelled(m, ctx)) {
         const roles = ROLE_SKILLS.map((s) => lv[s] + "." + cape[s] + "." + own(s)).join(",");
@@ -13658,14 +13780,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (miss.length) return { entry: e, blocked: "its gear set needs " + miss.join(", ") + ", which you do not hold yet" };
         const lo = loadoutFor(p, e.loadoutId, e.set);
         if (!lo) return { entry: e, blocked: "you have no " + String(e.loadoutId).split("_")[0] + " loadout to wear its gear set on" };
+        const short = ammoShort(e);
+        if (short) return { entry: e, blocked: short };
         return { entry: e, lo };
       }
       return null;
     }
+    function ammoShort(e) {
+      if (!e || !e.ammo || !e.ammo.id) return null;
+      const need = Math.ceil(e.ammo.perRun || 0), held = bankQty(e.ammo.id);
+      return held >= need ? null : "a run uses about " + need + " " + e.ammo.id + " and you hold " + held + (e.ammo.made ? " (the plan makes them as it goes: craft more first)" : "");
+    }
+    const bankQty = (id) => (S.player && S.player.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
     function keepGoing() {
       if (!ses || ses.stopping) return false;
       const e = (planned() || []).find((x) => x.id === ses.entry.id);
-      return !!e && setSig(e.set) === ses.sig && delveXp() < e.untilXp;
+      return !!e && setSig(e.set) === ses.sig && delveXp() < e.untilXp && !ammoShort(e);
     }
     function beginRun() {
       if (timer) {
@@ -14106,19 +14236,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const X = auxColumns(aux, ids, col, logCol, c);
     const a = X.cols.length, P = X.pools.length;
     const usePre = !(opts && opts.noPresolve);
-    const kept = usePre && warm instanceof Basis && warm.struct && sameStruct(warm.struct, ids, n, a, c, raw, X, cand) ? warm.struct : null;
+    const kept2 = usePre && warm instanceof Basis && warm.struct && sameStruct(warm.struct, ids, n, a, c, raw, X, cand) ? warm.struct : null;
     let reqs = [], best = [], from = [];
     const infeasible = [];
     let anyNeed = false;
-    if (kept) {
-      best = kept.best;
-      from = kept.from;
+    if (kept2) {
+      best = kept2.best;
+      from = kept2.from;
       for (let q = 0; q < from.length; q++) {
         const r2 = cand[from[q]];
         reqs.push(r2);
         if (r2.need > 0) anyNeed = true;
       }
-      for (const k of kept.unsupplied) if (cand[k].need > 0) infeasible.push(cand[k].name);
+      for (const k of kept2.unsupplied) if (cand[k].need > 0) infeasible.push(cand[k].name);
     } else for (let k = 0; k < c; k++) {
       let mx = 0;
       for (let i = 0; i < n; i++) if (raw[i * c + k] > mx) mx = raw[i * c + k];
@@ -14134,7 +14264,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!anyNeed) return { shares: {}, finish: 0, production: {}, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} } };
     const lp = { ids, n, a, c, raw, X, reqs, best, from, mReq: reqs.length };
     if (usePre) {
-      const pre = presolve(lp, cand, kept);
+      const pre = presolve(lp, cand, kept2);
       if (pre) {
         const r2 = solveLP(lp, warm, pre);
         if (r2.finish !== null) return r2;
@@ -14255,9 +14385,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (let q = 0, e = n * P; q < e; q++) if (Y.S[q] !== X.S[q]) return false;
     return true;
   }
-  function presolve(lp, cand, kept) {
-    const hit = !!kept;
-    const st = kept || presolveStruct(lp, cand);
+  function presolve(lp, cand, kept2) {
+    const hit = !!kept2;
+    const st = kept2 || presolveStruct(lp, cand);
     if (!st) return null;
     const { n, c, raw, X, reqs, best, from, mReq } = lp;
     const L = new Float64Array(n), { single, singleK, singleTrack, classes } = st;
@@ -14341,10 +14471,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const obj = new Float64Array(m);
     for (let k = 0; k < m; k++) obj[k] = k < mReq ? objReq[k] : reqs[k].need ? reqs[k].need / best[k] : 0;
     let S = warm instanceof Basis ? warm : null;
-    const kept = !!pre && pre.hit && S.struct === pre.st && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
-    let hot = kept;
+    const kept2 = !!pre && pre.hit && S.struct === pre.st && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
+    let hot = kept2;
     let A = null;
-    if (!kept) {
+    if (!kept2) {
       if (scratchA.length < N * m) scratchA = new Float64Array(2 * N * m);
       A = scratchA;
       for (let i = 0; i < n; i++) {
@@ -15947,7 +16077,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const cutPool = ctx.cutPool || sharedCutPool;
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
-    st.stock = ctx.noStock ? {} : materialStock(p, ctx, m.items);
+    st.stock = ctx.stockAt ? { ...ctx.stockAt } : ctx.noStock ? {} : materialStock(p, ctx, m.items);
     const chestBonus = () => {
       if (opts.noDiscovery) return 0;
       const pp = toPlayer(st, p, true);
@@ -18731,6 +18861,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         // what the split draws down of each pool over its hours (used less made, where that is positive), for the
         // next solve's panels (ctx.panelPrices.need)
         need: Object.fromEntries(Object.keys(matRate).filter((pl) => matRate[pl] < 0).map((pl) => [pl, -matRate[pl] * lpRes.finish])),
+        // what the split leaves of each pool after its hours when its panels trade none of it (the stock it was given
+        // and its net make or use, the panels' units taken back out): the stock the stage after starts from
+        // (stages.js stagePrices), so that what a panel sells is weighed against what the stage after would pay
+        left: (() => {
+          const out2 = {}, pp = panelRate && panelRate.pools || {};
+          for (const pl of /* @__PURE__ */ new Set([...Object.keys(st.stock), ...Object.keys(matRate)])) {
+            if (pl === GOLD_POOL) continue;
+            const v = (st.stock[pl] || 0) + ((matRate[pl] || 0) - (pp[pl] || 0)) * lpRes.finish;
+            if (v > 1e-9) out2[pl] = v;
+          }
+          return out2;
+        })(),
         levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {} } : null
       };
       if (QC) {
@@ -19268,6 +19410,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var STAGE_NOTES = Object.freeze({
     later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log's late-game cost is not priced yet)",
     bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it",
+    kept: "a material today's stage has no use for is valued at what the stage after would pay for it (its price there, starting from what today's stage leaves), and a Barter panel sells it only for more; what the stages after that would pay is not counted, and today's programme itself (its crafts for XP) still takes such a material for nothing",
     gear: "a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (the gear list costs the stage next to nothing: its crafts are crafts the split would make for their XP anyway)"
   });
   var TIERS3 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
@@ -19361,7 +19504,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const fs = res.firstSplit;
       if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
       const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear), credit: fs.prices && fs.prices.pool && fs.prices.pool["q:credits"] || 0 };
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear), pools: { ...fs.prices && fs.prices.pool || {} }, need: { ...fs.need || {} }, credit: fs.prices && fs.prices.pool && fs.prices.pool["q:credits"] || 0 };
     };
     const all = mastersOf(ctx, q), list = later2 ? all : all.slice(0, 1);
     if (!list.length) return at(ctx);
@@ -19378,8 +19521,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { ...best, masters: tried };
   }
-  function stagePrices(m, p, ctx, stage, left = [], gear = []) {
-    const r = solveStage(m, stageEnd(p, stage, left, gear), ctx, { later: true });
+  function stagePrices(m, p, ctx, stage, left = [], gear = [], stock = null) {
+    const r = solveStage(m, stageEnd(p, stage, left, gear), stock ? { ...ctx, stockAt: stock } : ctx, { later: true });
     return r && !r.error ? r : null;
   }
   async function stageChain(m, p, ctx, opts = {}) {
@@ -19650,7 +19793,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const id in tracks) {
       const t = tracks[id], src = t && t.src;
       if (!src || src.kind !== "raid" || !(sh[id] > 0)) continue;
-      out.push({ id, raidId: src.raidId, loadoutId: src.loadoutId, set: src.set || null, hours: sh[id] * fs.finish, xpPerHour: t.xp && t.xp.delve || 0, attemptsPerHour: src.attemptsPerHour, clearChance: src.clearChance });
+      out.push({
+        id,
+        raidId: src.raidId,
+        loadoutId: src.loadoutId,
+        set: src.set || null,
+        hours: sh[id] * fs.finish,
+        xpPerHour: t.xp && t.xp.delve || 0,
+        attemptsPerHour: src.attemptsPerHour,
+        clearChance: src.clearChance,
+        ...src.ammo ? { ammo: { id: src.ammo.id, made: !!src.ammo.made, perRun: src.ammo.perRun * src.ammo.use } } : {}
+      });
     }
     return out.sort((a, b) => b.hours - a.hours || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
@@ -19694,14 +19847,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const now2 = new Set((res.firstSplit && res.firstSplit.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
         snap.stage.gear = { open: gear.map((g) => g.id), made: made.map((g) => g.id), now: gear.filter((g) => now2.has(g.key)).map((g) => g.id) };
       }
-      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made);
+      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made, res.firstSplit && res.firstSplit.left || {});
       if (nx) {
         const priced = [];
         for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) {
           snap.prices.xp[s] = nx.prices[s];
           priced.push(s);
         }
-        snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+        const pools = {}, need = {};
+        for (const pl of Object.keys(nx.pools || {}).sort()) if (nx.pools[pl] > 0 && !(snap.prices.pool && snap.prices.pool[pl] > 0)) pools[pl] = nx.pools[pl];
+        for (const pl of Object.keys(nx.need || {}).sort()) if (nx.need[pl] > 1e-9) need[pl] = nx.need[pl];
+        snap.stage.next = { hours: nx.hours, levels: nx.levels, priced, pools, need };
         const QC = ctx.taskQueue, cur = QC && QC.master || "tier1";
         if (nx.master && nx.master !== cur) snap.stage.next.master = { id: nx.master, name: (((QC.slayData || {}).tierConfig || {})[nx.master] || {}).master || nx.master };
       }
@@ -19863,17 +20019,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     byLane.set(key, out);
     return out;
   }
-  function expectedBest2(atoms, rest, f, kept, usable) {
+  function expectedBest2(atoms, rest, f, kept2, usable) {
     let F = rest, out = rest;
     const above = [];
     for (const a of atoms) {
       if (usable && !usable(a.type)) {
         F += a.pr;
         out += a.pr;
-      } else if (a[f] <= kept) F += a.pr;
+      } else if (a[f] <= kept2) F += a.pr;
       else above.push(a);
     }
-    let expected = kept * F * F;
+    let expected = kept2 * F * F;
     for (const a of above) {
       const G = F + a.pr;
       expected += a[f] * (G * G - F * F);
@@ -19881,13 +20037,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { expected, rest: out };
   }
-  function rerollGain(m, p, ctx, snap, { lane = "skills", kept, best = kept, keptFirm = kept, bestFirm = keptFirm, usable = null, stock = null } = {}) {
-    if (!snap || snap.error || !snap.queue || !(kept > -Infinity) || !(best > -Infinity)) return null;
+  function rerollGain(m, p, ctx, snap, { lane = "skills", kept: kept2, best = kept2, keptFirm = kept2, bestFirm = keptFirm, usable = null, stock = null } = {}) {
+    if (!snap || snap.error || !snap.queue || !(kept2 > -Infinity) || !(best > -Infinity)) return null;
     const A = rollAtoms(m, p, ctx, snap, lane, stock);
     const credits = lane === "slay" ? QUEUE.SLAY_REROLL_COST : QUEUE.REROLL_COST;
     const creditHours = snap.prices.pool && snap.prices.pool["q:credits"] || 0;
     const cost = credits * creditHours;
-    const full = expectedBest2(A.atoms, A.rest, "net", kept, usable);
+    const full = expectedBest2(A.atoms, A.rest, "net", kept2, usable);
     const gain = full.expected - best;
     const soft = (snap.oneSided || []).length > 0;
     let firm = null;
@@ -20010,7 +20166,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const lent = snap.stage && snap.stage.next && snap.stage.next.priced || [];
       const xp = { ...snap.prices.xp || {} };
       for (const s of lent) delete xp[s];
-      return { prices: { ...snap.prices, xp }, finish: snap.finish, need: snap.need || {} };
+      const nx = snap.stage && snap.stage.next || {}, pool = { ...snap.prices.pool || {} }, need = { ...snap.need || {} };
+      for (const pl in nx.pools || {}) if (!(pool[pl] > 0)) pool[pl] = nx.pools[pl];
+      for (const pl in nx.need || {}) need[pl] = (need[pl] || 0) + nx.need[pl];
+      return { prices: { ...snap.prices, xp, pool }, finish: snap.finish, need };
     }
     async function computeNow() {
       if (nowBusy) {
@@ -20480,7 +20639,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const hrs = (v) => (v >= 10 ? Math.round(v) : v.toFixed(1)) + " hours";
     let h = '<div class="sec">Dungeon runs</div>';
     for (const r of raids) {
-      h += '<div class="help">The solve plans about ' + hrs(r.hours) + " of the " + esc(name(r.raidId)) + " dungeon, to " + fmt(Math.round(r.untilXp)) + " Delve XP: about " + fmt(Math.round(r.hours * r.attemptsPerHour)) + " runs with four clones at " + fmt(Math.round(r.xpPerHour)) + " Delve XP an hour" + (r.clearChance > 0 ? ", " + (r.clearChance * 100).toFixed(r.clearChance < 0.1 ? 1 : 0) + "% of them finished" : ", every one a wipe (a wipe pays the XP of your hits and costs nothing)") + ".</div>";
+      h += '<div class="help">The solve plans about ' + hrs(r.hours) + " of the " + esc(name(r.raidId)) + " dungeon, to " + fmt(Math.round(r.untilXp)) + " Delve XP: about " + fmt(Math.round(r.hours * r.attemptsPerHour)) + " runs with four clones at " + fmt(Math.round(r.xpPerHour)) + " Delve XP an hour" + (r.clearChance > 0 ? ", " + (r.clearChance * 100).toFixed(r.clearChance < 0.1 ? 1 : 0) + "% of them finished" : ", every one a wipe (a wipe pays the XP of your hits and costs nothing)") + (r.ammo ? ". The five fire your " + esc(name(r.ammo.id)) + ", about " + fmt(Math.ceil(r.ammo.perRun)) + " a run" + (r.ammo.made ? " (made as it goes)" : "") : "") + ".</div>";
     }
     const w = o.want;
     if (o.on && st) {
@@ -21291,7 +21450,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.30" : "dev";
+  var VERSION = true ? "0.51.31" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -22856,7 +23015,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null, opts.bonusMemo || null);
       return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
     }
-    function duel(p, taskId, opts = {}) {
+    function duelIn(p, taskId, opts) {
       let mc = mobCtx(taskId);
       if (!mc) return null;
       if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
@@ -22866,6 +23025,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
       const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
       const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
+      const nc = pc.conduits, maxSpirit = p.maxSpirit || 0, mobSpirit = mc.mob.spirit || 0;
+      const spiritOnKill = Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1)));
+      return { loadoutId, pc, mc, pre, critChance, critMultPct, pMods, mMods, maxSpirit, mobSpirit, spiritOnKill };
+    }
+    const sigNum = (k, v) => typeof v === "number" && !Number.isFinite(v) ? String(v) : v;
+    function duelSig(p, taskId, opts = {}) {
+      const x = duelIn(p, taskId, opts);
+      if (!x) return null;
+      const ammoId = x.pc.ammoId || null;
+      return { ammoId, sig: JSON.stringify([x.pc.att, x.pre.mobDef, x.mc.att, x.pre.playerDef, x.critChance, x.critMultPct, x.pMods, x.mMods, x.pc.playerHP, x.mc.mobHP, x.maxSpirit, x.mobSpirit, x.spiritOnKill, ammoId], sigNum) };
+    }
+    function duel(p, taskId, opts = {}) {
+      const x = duelIn(p, taskId, opts);
+      if (!x) return null;
+      const { pc, mc, pre, critChance, critMultPct, pMods, mMods } = x;
       const one = (sw, cc, cm, crit = false) => {
         const c = crit ? landDist(sw.pre, 1, cm) : null, l = landDist(sw.pre, cc, cm);
         const o = { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
@@ -22877,14 +23051,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
       const player = [0, 1].map((ps) => [0, 1].map((ms) => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
       const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct, true)));
-      const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
       return {
-        loadoutId,
+        loadoutId: x.loadoutId,
+        ammoId: pc.ammoId || null,
         playerHP: pc.playerHP,
         mobHP: mc.mobHP,
-        maxSpirit,
-        mobSpirit: mc.mob.spirit || 0,
-        spiritOnKill: Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1))),
+        maxSpirit: x.maxSpirit,
+        mobSpirit: x.mobSpirit,
+        spiritOnKill: x.spiritOnKill,
         critChance,
         critMultPct,
         player,
@@ -23004,7 +23178,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const f of fightOptions(p, taskId, weightOf)) if (!best || f.score > best.score) best = f;
       return best;
     }
-    return { setKillFactor, getKillFactor: () => killFactor, fight, duel, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
+    return { setKillFactor, getKillFactor: () => killFactor, fight, duel, duelSig, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
   }
 
   // src/core/valuation.js
@@ -24694,6 +24868,72 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       wipes
     };
   }
+  var STATS_KEPT = 6e3;
+  var kept = /* @__PURE__ */ new Map();
+  function hash53(str, seed) {
+    let h1 = 3735928559 ^ seed, h2 = 1103547991 ^ seed;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ h1 >>> 16, 2246822507) ^ Math.imul(h2 ^ h2 >>> 13, 3266489909);
+    h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
+    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  }
+  function dungeonStatsKept(plan, { runs = 2e3, seed = 1, overhead = 0 } = {}) {
+    if (!plan.key) return dungeonStats(plan.setup(), { runs, seed, overhead });
+    const key = plan.key + "|" + runs + "|" + seed + "|" + overhead;
+    let s = kept.get(key);
+    if (s) {
+      kept.delete(key);
+      kept.set(key, s);
+      return s;
+    }
+    s = dungeonStats(plan.setup(), { runs, seed, overhead });
+    kept.set(key, s);
+    if (kept.size > STATS_KEPT) kept.delete(kept.keys().next().value);
+    return s;
+  }
+  function dungeonPlan(combat, mobTypes, p, raid, opts = {}) {
+    let built, done = false;
+    const setup = () => {
+      if (!done) {
+        built = dungeonSetup(combat, mobTypes, p, raid, opts);
+        done = true;
+      }
+      return built;
+    };
+    if (!combat.duelSig) {
+      const s = setup();
+      return s && { key: null, ammoId: s.ammoId, setup };
+    }
+    const clones = opts.clones == null ? 4 : opts.clones;
+    const sigs = [], at = /* @__PURE__ */ new Map(), waves = [];
+    let ammoId = null, first = true;
+    for (const w of raidWaves(raid)) {
+      const row = [];
+      for (const { id, scale } of w) {
+        if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
+        const k = id + "|" + scale;
+        if (!at.has(k)) {
+          const d = combat.duelSig(p, id, { scale, loadoutId: opts.loadoutId, ...opts.potions ? { potions: opts.potions } : {}, ...opts.noAmmo ? { noAmmo: true } : {}, ...opts.planAmmo ? { planAmmo: true } : {} });
+          if (!d) return null;
+          if (first) {
+            ammoId = d.ammoId;
+            first = false;
+          }
+          at.set(k, sigs.length);
+          sigs.push(d.sig);
+        }
+        row.push([id, scale, at.get(k)]);
+      }
+      waves.push(row);
+    }
+    const reduction = opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0;
+    const content = JSON.stringify([clones, opts.spirit != null ? opts.spirit : p.spiritPoints == null ? null : p.spiritPoints, opts.eat || null, opts.xpMult || 0, reduction, waves, sigs]);
+    return { key: content.length + ":" + hash53(content, 1) + ":" + hash53(content, 2), ammoId, setup };
+  }
   var BOSS_SWINGS = 3;
   var isBoss = (id) => /(^|_)boss$/.test(id);
   function raidWaves(raid) {
@@ -24704,7 +24944,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
     const clones = opts.clones == null ? 4 : opts.clones;
-    let party = null, interval = null;
+    let party = null, interval = null, ammoId = null;
     const waves = [], duels = /* @__PURE__ */ new Map();
     for (const w of raidWaves(raid)) {
       const specs = [];
@@ -24717,12 +24957,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (!party) {
           party = { members: clones + 1, hp: d.playerHP, spirit: Math.min(opts.spirit != null ? opts.spirit : p.spiritPoints == null ? d.maxSpirit : p.spiritPoints, d.maxSpirit), maxSpirit: d.maxSpirit, spiritOnKill: d.spiritOnKill, eat: opts.eat || null, xpMult: opts.xpMult || 0 };
           interval = d.player[0][0].interval;
+          ammoId = d.ammoId || null;
         }
         specs.push({ id, scale, hp: d.mobHP, spirit: d.mobSpirit, interval: d.mob[0][0].interval, swings: isBoss(id) ? BOSS_SWINGS : 1, player: d.player, mob: d.mob });
       }
       waves.push(specs);
     }
-    return { party, interval, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
+    return { party, interval, ammoId, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
   }
 
   // src/core/sim/scrolls.js
@@ -28358,9 +28599,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return r;
   }
   var DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2e3, seed: 1 });
-  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (dungeon runs that fire the plan's ammunition are not offered yet; seen once: every swing of the five uses one of yours, less the saver; a ranged or magic set is planned at the game's halved scores without it)";
+  var DUNGEON_PLAN_NOTE = "unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and, on the plain dungeon tracks, no ammunition worn (a ranged or magic set is then planned at the game's halved scores; the sets that fire ammunition the plan can supply have tracks of their own when they pay more: DUNGEON_AMMO_NOTE)";
+  var DUNGEON_AMMO_NOTE = "seen once (one Feeble Dungeon run with a magic set, 8 Dec 2026): every swing of the five uses one of your ammunition, less the saver; a dungeon set that fires is planned to draw on your stack, or on what makes it, by the whole party's swings";
   var DUNGEON_PICK_NOTE = "a dungeon's loadout is the best of sampled means over your gear sets (" + DUNGEON_RUNS.pilot + " runs each, then " + DUNGEON_RUNS.short + " of the best " + DUNGEON_RUNS.keep + "): another set may be better by about that pass's standard error, a few percent of the Delve XP per hour at most";
-  function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
+  function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS, ammo = null) {
     const out = {};
     if (!m.raids || !m.combat || !m.combat.duel) return out;
     for (const raid of m.raids.list || []) {
@@ -28369,7 +28611,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const bonus = 1 + (m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(pl, "delve") : 0);
       const mult = DELVE_MULT[raid.id] * bonus, done = DELVE_DONE[raid.id] * bonus, vs = [];
       const stats = (v, runs, seed) => {
-        const s = dungeonStats(v.setup, { runs, seed, overhead: RUN_OVERHEAD });
+        const s = dungeonStatsKept(v.plan, { runs, seed, overhead: RUN_OVERHEAD });
         v.s = s;
         v.per = 3600 / (s.seconds + RUN_OVERHEAD);
         v.xp = s.xpPerHour + done * s.clearChance * v.per;
@@ -28383,9 +28625,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (bare.has(sig)) continue;
           bare.add(sig);
         }
-        const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
-        if (!setup) continue;
-        const v = { lo, setup };
+        const plan = dungeonPlan(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
+        if (!plan) continue;
+        const v = { lo, plan };
         stats(v, N.pilot, N.seed);
         vs.push(v);
       }
@@ -28396,27 +28638,64 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const v of short) stats(v, N.short, N.seed + 1);
       const top = best([...short], byXp, 1)[0], clr = best([...short].filter((v) => v.clears > 0), byClears, 1)[0] || null;
       const rares = (raid.dropTable && raid.dropTable.rare || []).map((r) => ({ itemId: r.itemId, p: raidRareChance(raid.id, r) }));
-      const put = (id, v) => {
-        stats(v, N.final, N.seed + 2);
-        const s = v.s;
-        out[id] = known({ delve: v.xp }, 0, 0, {
+      const put = (id, v, o = null) => {
+        if (!v.final) {
+          stats(v, N.final, N.seed + 2);
+          v.final = true;
+        }
+        const s = v.s, swings = s.swings * v.per, xp = { delve: v.xp }, uses = {};
+        if (o) {
+          for (const pool in o.per) uses[pool] = o.per[pool] * swings;
+          for (const sk in o.xp) xp[sk] = (xp[sk] || 0) + o.xp[sk] * swings;
+        }
+        out[id] = known(xp, 0, 0, {
           kind: "raid",
           raidId: raid.id,
           loadoutId: v.lo,
-          set: { ...(pl.equipmentLoadouts || {})[v.lo] || {}, ammo: null },
+          set: { ...(pl.equipmentLoadouts || {})[v.lo] || {}, ammo: o ? v.ammoId : null },
           runsPerHour: v.clears,
           attemptsPerHour: v.per,
           clearChance: s.clearChance,
           seconds: s.seconds,
           clearTimes: s.clearTimes,
           sampled: s.runs,
-          swingsPerHour: s.swings * v.per,
+          swingsPerHour: swings,
           rares,
-          se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance }
+          se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance },
+          // (ammo: the swings an hour and a run that fire it, and the pieces a swing uses: 1 \\u2212 the saver)
+          ...o ? { uses, ammo: { id: v.ammoId, made: o.made, perHour: swings, perRun: s.swings, use: 1 - ammoSaver(pl, m.items[v.ammoId].ammoType) } } : {}
         });
       };
       put("delve:" + raid.id, top);
       if (clr && clr !== top) put("delve:" + raid.id + ":clear", clr);
+      if (ammo && Object.keys(ammo).length) {
+        const fired = [], seen = /* @__PURE__ */ new Set();
+        for (const lo of loadoutIds) {
+          const set = (pl.equipmentLoadouts || {})[lo], a = set && set.ammo;
+          if (!a || !ammo[a]) continue;
+          const sig = Object.keys(set).filter((k) => set[k]).sort().map((k) => k + "=" + set[k]).join("|");
+          if (seen.has(sig)) continue;
+          seen.add(sig);
+          const plan = dungeonPlan(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, planAmmo: true, xpMult: mult });
+          if (!plan || plan.ammoId !== a) continue;
+          const v = { lo, plan, ammoId: a };
+          stats(v, N.pilot, N.seed);
+          fired.push(v);
+        }
+        const ord = (list, f, n) => list.slice().sort((x, y) => f(y) - f(x) || fired.indexOf(x) - fired.indexOf(y)).slice(0, n);
+        const again = /* @__PURE__ */ new Set([...ord(fired, byXp, N.keep), ...ord(fired.filter((v) => v.clears > 0), byClears, N.keep)]);
+        for (const v of again) stats(v, N.short, N.seed + 1);
+        for (const a of Object.keys(ammo).sort()) {
+          const mine = [...again].filter((v) => v.ammoId === a);
+          const tA = ord(mine, byXp, 1)[0], cA = ord(mine.filter((v) => v.clears > 0), byClears, 1)[0] || null;
+          const more = tA && tA.xp > top.xp, moreClears = cA && cA.clears > (clr ? clr.clears : 0);
+          for (const o of ammo[a]) {
+            const tail = ":ammo:" + a + (o.made ? ":make" : "");
+            if (more) put("delve:" + raid.id + tail, tA, o);
+            if (moreClears && !(more && cA === tA)) put("delve:" + raid.id + ":clear" + tail, cA, o);
+          }
+        }
+      }
     }
     return out;
   }
@@ -28827,8 +29106,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const ammo = fightAmmoChoices(st, ctx, m.items, (s) => player().skills[s] && player().skills[s].level || 1, makersOf(tracks), player);
       if (Object.keys(ammo).length) notes.push(...AMMO_NOTES);
       const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()), ammo);
-      Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
+      Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: player().skills.delve && player().skills.delve.level || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS, ammo));
       if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
+      if (Object.keys(tracks).some((id) => tracks[id].src && tracks[id].src.kind === "raid" && tracks[id].src.ammo)) notes.push(DUNGEON_AMMO_NOTE);
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
@@ -28892,8 +29172,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
         const rr = raidRespawnReduction(st, lv.alms || 1);
         const N = ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS;
-        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig + "|" + cape.delve + "." + own("delve") + "|" + baseCommon + (N === DUNGEON_RUNS ? "" : "|" + JSON.stringify(N)), () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N)));
+        Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig + "|" + cape.delve + "." + own("delve") + "|" + baseCommon + (N === DUNGEON_RUNS ? "" : "|" + JSON.stringify(N)) + "|" + asig, () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N, ammo)));
         notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
+        if (Object.keys(tracks).some((id) => tracks[id].src && tracks[id].src.kind === "raid" && tracks[id].src.ammo)) notes.push(DUNGEON_AMMO_NOTE);
       }
       if (fortressModelled(m, ctx)) {
         const roles = ROLE_SKILLS.map((s) => lv[s] + "." + cape[s] + "." + own(s)).join(",");
@@ -29110,19 +29391,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const X = auxColumns(aux, ids, col, logCol, c);
     const a = X.cols.length, P = X.pools.length;
     const usePre = !(opts && opts.noPresolve);
-    const kept = usePre && warm instanceof Basis && warm.struct && sameStruct(warm.struct, ids, n, a, c, raw, X, cand) ? warm.struct : null;
+    const kept2 = usePre && warm instanceof Basis && warm.struct && sameStruct(warm.struct, ids, n, a, c, raw, X, cand) ? warm.struct : null;
     let reqs = [], best = [], from = [];
     const infeasible = [];
     let anyNeed = false;
-    if (kept) {
-      best = kept.best;
-      from = kept.from;
+    if (kept2) {
+      best = kept2.best;
+      from = kept2.from;
       for (let q = 0; q < from.length; q++) {
         const r2 = cand[from[q]];
         reqs.push(r2);
         if (r2.need > 0) anyNeed = true;
       }
-      for (const k of kept.unsupplied) if (cand[k].need > 0) infeasible.push(cand[k].name);
+      for (const k of kept2.unsupplied) if (cand[k].need > 0) infeasible.push(cand[k].name);
     } else for (let k = 0; k < c; k++) {
       let mx = 0;
       for (let i = 0; i < n; i++) if (raw[i * c + k] > mx) mx = raw[i * c + k];
@@ -29138,7 +29419,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!anyNeed) return { shares: {}, finish: 0, production: {}, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} } };
     const lp = { ids, n, a, c, raw, X, reqs, best, from, mReq: reqs.length };
     if (usePre) {
-      const pre = presolve(lp, cand, kept);
+      const pre = presolve(lp, cand, kept2);
       if (pre) {
         const r2 = solveLP(lp, warm, pre);
         if (r2.finish !== null) return r2;
@@ -29259,9 +29540,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (let q = 0, e = n * P; q < e; q++) if (Y.S[q] !== X.S[q]) return false;
     return true;
   }
-  function presolve(lp, cand, kept) {
-    const hit = !!kept;
-    const st = kept || presolveStruct(lp, cand);
+  function presolve(lp, cand, kept2) {
+    const hit = !!kept2;
+    const st = kept2 || presolveStruct(lp, cand);
     if (!st) return null;
     const { n, c, raw, X, reqs, best, from, mReq } = lp;
     const L = new Float64Array(n), { single, singleK, singleTrack, classes } = st;
@@ -29345,10 +29626,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const obj = new Float64Array(m);
     for (let k = 0; k < m; k++) obj[k] = k < mReq ? objReq[k] : reqs[k].need ? reqs[k].need / best[k] : 0;
     let S = warm instanceof Basis ? warm : null;
-    const kept = !!pre && pre.hit && S.struct === pre.st && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
-    let hot = kept;
+    const kept2 = !!pre && pre.hit && S.struct === pre.st && S.n === N && S.m === m && S.tracks === n && S.pivots < REFRESH_PIVOTS;
+    let hot = kept2;
     let A = null;
-    if (!kept) {
+    if (!kept2) {
       if (scratchA.length < N * m) scratchA = new Float64Array(2 * N * m);
       A = scratchA;
       for (let i = 0; i < n; i++) {
@@ -30968,7 +31249,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const cutPool = ctx.cutPool || sharedCutPool;
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
-    st.stock = ctx.noStock ? {} : materialStock(p, ctx, m.items);
+    st.stock = ctx.stockAt ? { ...ctx.stockAt } : ctx.noStock ? {} : materialStock(p, ctx, m.items);
     const chestBonus = () => {
       if (opts.noDiscovery) return 0;
       const pp = toPlayer(st, p, true);
@@ -33752,6 +34033,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         // what the split draws down of each pool over its hours (used less made, where that is positive), for the
         // next solve's panels (ctx.panelPrices.need)
         need: Object.fromEntries(Object.keys(matRate).filter((pl) => matRate[pl] < 0).map((pl) => [pl, -matRate[pl] * lpRes.finish])),
+        // what the split leaves of each pool after its hours when its panels trade none of it (the stock it was given
+        // and its net make or use, the panels' units taken back out): the stock the stage after starts from
+        // (stages.js stagePrices), so that what a panel sells is weighed against what the stage after would pay
+        left: (() => {
+          const out2 = {}, pp = panelRate && panelRate.pools || {};
+          for (const pl of /* @__PURE__ */ new Set([...Object.keys(st.stock), ...Object.keys(matRate)])) {
+            if (pl === GOLD_POOL) continue;
+            const v = (st.stock[pl] || 0) + ((matRate[pl] || 0) - (pp[pl] || 0)) * lpRes.finish;
+            if (v > 1e-9) out2[pl] = v;
+          }
+          return out2;
+        })(),
         levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {} } : null
       };
       if (QC) {
@@ -34277,6 +34570,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var STAGE_NOTES = Object.freeze({
     later: "today's solve plans every skill to its next tier at today's rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today's values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log's late-game cost is not priced yet)",
     bound: "the stages' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it",
+    kept: "a material today's stage has no use for is valued at what the stage after would pay for it (its price there, starting from what today's stage leaves), and a Barter panel sells it only for more; what the stages after that would pay is not counted, and today's programme itself (its crafts for XP) still takes such a material for nothing",
     gear: "a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (the gear list costs the stage next to nothing: its crafts are crafts the split would make for their XP anyway)"
   });
   var TIERS2 = [...new Set(R.TIER_LEVELS)].sort((a, b) => a - b);
@@ -34370,7 +34664,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const fs = res.firstSplit;
       if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
       const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear), credit: fs.prices && fs.prices.pool && fs.prices.pool["q:credits"] || 0 };
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear), pools: { ...fs.prices && fs.prices.pool || {} }, need: { ...fs.need || {} }, credit: fs.prices && fs.prices.pool && fs.prices.pool["q:credits"] || 0 };
     };
     const all = mastersOf(ctx, q), list = later2 ? all : all.slice(0, 1);
     if (!list.length) return at(ctx);
@@ -34387,8 +34681,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { ...best, masters: tried };
   }
-  function stagePrices(m, p, ctx, stage, left = [], gear = []) {
-    const r = solveStage(m, stageEnd(p, stage, left, gear), ctx, { later: true });
+  function stagePrices(m, p, ctx, stage, left = [], gear = [], stock = null) {
+    const r = solveStage(m, stageEnd(p, stage, left, gear), stock ? { ...ctx, stockAt: stock } : ctx, { later: true });
     return r && !r.error ? r : null;
   }
   async function stageChain(m, p, ctx, opts = {}) {
@@ -34659,7 +34953,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const id in tracks) {
       const t = tracks[id], src = t && t.src;
       if (!src || src.kind !== "raid" || !(sh[id] > 0)) continue;
-      out.push({ id, raidId: src.raidId, loadoutId: src.loadoutId, set: src.set || null, hours: sh[id] * fs.finish, xpPerHour: t.xp && t.xp.delve || 0, attemptsPerHour: src.attemptsPerHour, clearChance: src.clearChance });
+      out.push({
+        id,
+        raidId: src.raidId,
+        loadoutId: src.loadoutId,
+        set: src.set || null,
+        hours: sh[id] * fs.finish,
+        xpPerHour: t.xp && t.xp.delve || 0,
+        attemptsPerHour: src.attemptsPerHour,
+        clearChance: src.clearChance,
+        ...src.ammo ? { ammo: { id: src.ammo.id, made: !!src.ammo.made, perRun: src.ammo.perRun * src.ammo.use } } : {}
+      });
     }
     return out.sort((a, b) => b.hours - a.hours || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
@@ -34703,14 +35007,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const now2 = new Set((res.firstSplit && res.firstSplit.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
         snap.stage.gear = { open: gear.map((g) => g.id), made: made.map((g) => g.id), now: gear.filter((g) => now2.has(g.key)).map((g) => g.id) };
       }
-      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made);
+      const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made, res.firstSplit && res.firstSplit.left || {});
       if (nx) {
         const priced = [];
         for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) {
           snap.prices.xp[s] = nx.prices[s];
           priced.push(s);
         }
-        snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+        const pools = {}, need = {};
+        for (const pl of Object.keys(nx.pools || {}).sort()) if (nx.pools[pl] > 0 && !(snap.prices.pool && snap.prices.pool[pl] > 0)) pools[pl] = nx.pools[pl];
+        for (const pl of Object.keys(nx.need || {}).sort()) if (nx.need[pl] > 1e-9) need[pl] = nx.need[pl];
+        snap.stage.next = { hours: nx.hours, levels: nx.levels, priced, pools, need };
         const QC = ctx.taskQueue, cur = QC && QC.master || "tier1";
         if (nx.master && nx.master !== cur) snap.stage.next.master = { id: nx.master, name: (((QC.slayData || {}).tierConfig || {})[nx.master] || {}).master || nx.master };
       }

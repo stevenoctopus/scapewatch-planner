@@ -140,6 +140,25 @@ test('a session: foods and potions off, the set on, a closed lobby of five on th
   assert.ok(s.seconds > 0 && s.xpPerHour > 0);
 });
 
+test('a set that fires: a run starts only with an average run\'s ammunition in the bank, and the session ends when it runs short', async () => {
+  const g = game(); // (900 air missiles held)
+  const ammo = { id: 'air_missile', made: false, perRun: 120.4 };
+  const { r, snap } = runner(g, [entry({ id: 'delve:feeble:ammo:air_missile', ammo: { ...ammo, perRun: 900.5 } })]);
+  assert.match(r.want().blocked, /about 901 air_missile and you hold 900/);
+  snap.raids = [entry({ id: 'delve:feeble:ammo:air_missile:make', ammo: { ...ammo, made: true, perRun: 2000 } })];
+  assert.match(r.want().blocked, /craft more first/);
+  snap.raids = [entry({ id: 'delve:feeble:ammo:air_missile', ammo })];
+  assert.equal(r.want().blocked, undefined);
+  await r.start(r.want());
+  assert.equal(r.isActive(), true);
+  g.player.bank.find(b => b.itemId === 'air_missile').qty = 100; // (the run used them up)
+  g.wipe(10);
+  await sleep(40);
+  assert.equal(r.isActive(), false);
+  assert.equal(g.types().filter(t => t === 'raid_start').length, 1);
+  assert.match(r.want().blocked, /about 121 air_missile and you hold 100/);
+});
+
 test('the solve drops the dungeon, or plans another gear set: the session ends after the run in progress', async () => {
   const g = game();
   const { r, snap } = runner(g, [entry()]);
@@ -299,6 +318,8 @@ test('dungeonHtml: the plan\'s runs, the runner\'s state and its figures in plai
   const idle = dungeonHtml({ raids, want: { entry: raids[0], lo }, auto: true, autoOn: false });
   assert.match(idle, /about 1\.2 hours of the feeble dungeon, to 4,100 Delve XP: about 43 runs with four clones at 3,000 Delve XP an hour, every one a wipe/);
   assert.match(idle, /on magic_1 \(1 piece to change\)/);
+  assert.doesNotMatch(idle, /fire your/);
+  assert.match(dungeonHtml({ raids: [entry({ ammo: { id: 'air_missile', made: true, perRun: 108.2 } })] }), /a wipe pays the XP of your hits and costs nothing\)\. The five fire your air missile, about 109 a run \(made as it goes\)\./);
   assert.match(idle, /data-k="autoDungeon" checked/);
   assert.match(idle, /automatic mode is off/);
   assert.match(idle, /dg-start/);

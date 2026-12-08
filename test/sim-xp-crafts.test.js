@@ -98,3 +98,40 @@ test('the solve of today\'s state lists the crafts for XP alone its split makes 
   assert.ok(c.crafts > 8 && c.crafts * 20 < X(8), String(c.crafts));
   assert.deepEqual(nowPrices(model(), player(80), { ...ctx, noXpCrafts: true }).xpCrafts, []);
 });
+
+// What today's stage leaves over and the stage after (stages.js: materials today's stage has no use for).
+import { stageOf, stageCtx, stagePrices } from '../src/core/sim/stages.js';
+test('the stage after starts from what today\'s stage leaves: its price of a left-over material and its draw are in the snapshot', () => {
+  const m = model(), c = { ...ctx, goals: undefined };
+  const at = bars => {
+    const p = player(bars), s = nowPrices(m, p, c, { staged: true });
+    const fs = simulate(m, p, {}, stageCtx(m, p, c, stageOf(m, p)), { expected: false, firstSplit: {} }).firstSplit;
+    return { p, s, fs, bare: stagePrices(m, p, c, stageOf(m, p), s.stage.left, []) };
+  };
+  // 3,000 bars: today's stage crafts some of them and has no price for them; the stage after uses the rest up
+  const A = at(3000), BAR = 'made:smith:t0';
+  assert.ok(!(A.s.prices.pool[BAR] > 0));
+  near(A.fs.left[BAR], 3000 - A.s.need[BAR]);
+  assert.ok(A.fs.left[BAR] > 100);
+  const nx = A.s.stage.next;
+  assert.ok(nx.pools[BAR] > 0);
+  near(nx.need[BAR], A.fs.left[BAR], 1e-6);
+  // it is the stage after solved from that stock, which is faster than from none, by at least the price of each unit
+  // (its hours are convex in its stock: the price at the stock left is the least a unit is worth to it)
+  const with_ = stagePrices(m, A.p, c, stageOf(m, A.p), A.s.stage.left, [], A.fs.left);
+  near(nx.hours, with_.hours);
+  near(nx.pools[BAR], with_.pools[BAR]);
+  assert.ok(A.bare.hours - nx.hours >= nx.pools[BAR] * A.fs.left[BAR] * (1 - 1e-9));
+  // a solve told its starting stock starts from it
+  const q = simulate(m, A.p, {}, { ...stageCtx(m, A.p, c, stageOf(m, A.p)), stockAt: { [BAR]: 7 } }, { expected: false, firstSplit: {} }).firstSplit;
+  assert.equal(q.stock[BAR], 7);
+  // 50,000 bars: more than the stage after uses, so its price there is 0, and what it draws down is still named
+  const B = at(50000), nb = B.s.stage.next;
+  assert.equal(nb.pools[BAR], undefined);
+  assert.ok(nb.need[BAR] > 1000 && nb.need[BAR] < B.fs.left[BAR]);
+  assert.ok(nb.hours < B.bare.hours);
+  // no bank: nothing is left, and the stage after is the one from no stock
+  const Z = at(0);
+  assert.deepEqual(Z.fs.left, {}); assert.deepEqual(Z.s.stage.next.pools, {}); assert.deepEqual(Z.s.stage.next.need, {});
+  near(Z.s.stage.next.hours, Z.bare.hours);
+});

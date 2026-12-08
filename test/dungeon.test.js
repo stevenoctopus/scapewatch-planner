@@ -149,3 +149,40 @@ test('dungeonSetup: noAmmo asks every duel for the fight without ammunition (the
   dungeonSetup(combat, {}, {}, raid, { loadoutId: 'magic_g1' });
   assert.ok(seen.length > 0 && seen.every(o => !('noAmmo' in o)));
 });
+
+test('dungeonPlan / dungeonStatsKept: a run named by its inputs; the same run\'s figures are worked out once, another run\'s are its own', async () => {
+  const { dungeonSetup, dungeonPlan, dungeonStatsKept } = await import('../src/core/dungeon.js');
+  const side = dmg => all({ ...sure(dmg), interval: 3, maxHit: dmg });
+  let duels = 0;
+  // (a stand-in for combat: a loadout's duel is its number; its sig names it)
+  const combat = {
+    encById: { a: {}, x_boss: {} },
+    duel: (p, id, o) => { duels++; return { playerHP: 30, maxSpirit: 10, spiritOnKill: 3, player: side(p.hit[o.loadoutId]), mob: side(1), mobHP: 40, mobSpirit: 0, ammoId: o.planAmmo ? 'arrow' : null }; },
+    duelSig: (p, id, o) => ({ sig: JSON.stringify([p.hit[o.loadoutId], id, o.scale, !!o.planAmmo]), ammoId: o.planAmmo ? 'arrow' : null }),
+  };
+  const raid = { waves: [['a', 'a', 'a', 'a', 'a']], bossWave: ['a', 'a', 'x_boss', 'a', 'a'] };
+  const p = { hit: { one: 5, two: 7, same: 5 } };
+  const plan = (lo, o = {}) => dungeonPlan(combat, {}, p, raid, { loadoutId: lo, spirit: 0, xpMult: 2, ...o });
+  const A = plan('one'), N = { runs: 12, seed: 3, overhead: 0.5 };
+  assert.equal(duels, 0); // (naming a run builds no swing)
+  assert.equal(A.ammoId, null); assert.equal(plan('one', { planAmmo: true }).ammoId, 'arrow');
+  const s = dungeonStatsKept(A, N);
+  assert.deepEqual(s, dungeonStats(dungeonSetup(combat, {}, p, raid, { loadoutId: 'one', spirit: 0, xpMult: 2 }), N));
+  // the same inputs under another loadout's name are the same run: handed out again, nothing built
+  duels = 0;
+  const B = plan('same');
+  assert.equal(B.key, A.key);
+  assert.equal(dungeonStatsKept(B, N), s); assert.equal(duels, 0);
+  // any other input is another run: the swings, the passes, the Spirit, the XP multiplier, the food, the reduction
+  for (const other of [plan('two'), plan('one', { planAmmo: true }), plan('one', { spirit: 4 }), plan('one', { xpMult: 3 }), plan('one', { eat: { below: 5, foods: [] } }), plan('one', { reduction: 0.5 }), plan('one', { clones: 2 })]) assert.notEqual(other.key, A.key);
+  assert.notEqual(dungeonStatsKept(A, { ...N, seed: 4 }), s);
+  assert.notEqual(dungeonStatsKept(A, { ...N, runs: 13 }), s);
+  assert.deepEqual(dungeonStatsKept(plan('two'), N), dungeonStats(dungeonSetup(combat, {}, p, raid, { loadoutId: 'two', spirit: 0, xpMult: 2 }), N));
+  // a combat without duelSig: the run is built and sampled every time
+  const { duelSig, ...plainCombat } = combat;
+  const C = dungeonPlan(plainCombat, {}, p, raid, { loadoutId: 'one', spirit: 0, xpMult: 2 });
+  assert.equal(C.key, null);
+  assert.deepEqual(dungeonStatsKept(C, N), s); assert.notEqual(dungeonStatsKept(C, N), s);
+  // a monster with no fight: no run
+  assert.equal(dungeonPlan({ ...combat, duelSig: () => null }, {}, p, raid, { loadoutId: 'one' }), null);
+});

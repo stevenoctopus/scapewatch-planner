@@ -76,3 +76,22 @@ test('planned ammunition: a worn missile counts with none in the bank, names its
   // the duel takes the same switch
   assert.deepEqual(combat.duel(bare, id, { loadoutId: 'magic_1', planAmmo: true }).player, combat.duel(fx.player, id, { loadoutId: 'magic_1' }).player);
 });
+
+test('duelSig: a duel\'s inputs as one string: the same sig is the same duel, and anything that moves the duel moves the sig', () => {
+  const p = { ...fx.player, equipmentLoadouts: { ...fx.player.equipmentLoadouts, melee_1: {}, magic_2: { ...fx.player.equipmentLoadouts.magic_1 } } };
+  const sig = (o, id = 'feeble_acid_slime', pp = p) => combat.duelSig(pp, id, o), duel = (o, id = 'feeble_acid_slime', pp = p) => { const { loadoutId, ...d } = combat.duel(pp, id, o); return d; };
+  assert.equal(combat.duelSig(p, 'no_such_monster'), null);
+  // (two loadouts wearing the same set: one sig, one duel)
+  assert.equal(sig({ loadoutId: 'magic_2', planAmmo: true }).sig, sig({ loadoutId: 'magic_1', planAmmo: true }).sig);
+  assert.deepEqual(duel({ loadoutId: 'magic_2', planAmmo: true }), duel({ loadoutId: 'magic_1', planAmmo: true }));
+  assert.equal(sig({ loadoutId: 'magic_1', planAmmo: true }).ammoId, p.equipmentLoadouts.magic_1.ammo);
+  assert.equal(sig({ loadoutId: 'magic_1', noAmmo: true }).ammoId, null);
+  // (a melee set swings the same with or without the ammunition rule: one sig, as its duels are one)
+  assert.equal(sig({ loadoutId: 'melee_1', noAmmo: true }).sig, sig({ loadoutId: 'melee_1' }).sig);
+  const base = { loadoutId: 'magic_1', planAmmo: true }, stronger = { ...p, skills: { ...p.skills, focus: { ...(p.skills.focus || {}), level: ((p.skills.focus && p.skills.focus.level) || 1) + 10 } } };
+  const others = [[{ loadoutId: 'magic_1', noAmmo: true }], [{ ...base, scale: 1.5 }], [{ loadoutId: 'melee_1', planAmmo: true }], [base, 'feeble_acid_slime', stronger], [base, 'feeble_acid_slime', { ...p, maxSpirit: (p.maxSpirit || 0) + 30 }]];
+  for (const [o, id, pp] of others) {
+    assert.notEqual(sig(o, id, pp).sig, sig(base).sig, JSON.stringify(o));
+    assert.notDeepEqual(duel(o, id, pp), duel(base), JSON.stringify(o));
+  }
+});

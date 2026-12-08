@@ -165,14 +165,20 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
     return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), ctx.goals || null, ctx.taskQueue || null]);
   }
   // the prices a solve hands the next one for its panels: today's stage's own (the XP prices the stage after lent
-  // the snapshot, stage.next.priced, are another state's and are left out), and what it draws down of each pool
+  // the snapshot, stage.next.priced, are another state's and are left out), what it draws down of each pool, and
+  // for the pools it has no use for the stage after's price and draw (stage.next.pools, .need)
   let panelPrior = null, nowUnpriced = false;
   function priorOf(snap) {
     if (!snap || !snap.prices || !(snap.finish > 0)) return null;
     const lent = (snap.stage && snap.stage.next && snap.stage.next.priced) || [];
     const xp = { ...(snap.prices.xp || {}) };
     for (const s of lent) delete xp[s];
-    return { prices: { ...snap.prices, xp }, finish: snap.finish, need: snap.need || {} };
+    // a material today's stage has no use for is worth what the stage after pays for it, and the units that stage
+    // draws down are kept (stages.js: materials today's stage has no use for)
+    const nx = (snap.stage && snap.stage.next) || {}, pool = { ...(snap.prices.pool || {}) }, need = { ...(snap.need || {}) };
+    for (const pl in nx.pools || {}) if (!(pool[pl] > 0)) pool[pl] = nx.pools[pl];
+    for (const pl in nx.need || {}) need[pl] = (need[pl] || 0) + nx.need[pl];
+    return { prices: { ...snap.prices, xp, pool }, finish: snap.finish, need };
   }
   async function computeNow() {
     if (nowBusy) { nowAgain = true; return; }

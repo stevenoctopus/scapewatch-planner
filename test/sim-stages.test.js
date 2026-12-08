@@ -142,7 +142,8 @@ test('real account: a chain of stages starts at today\'s stage and each stage st
   const snap = nowPrices(m, p, ctx, { staged: true });
   assert.ok(Math.abs(a.hours - snap.finish) <= 1e-9 * snap.finish);
   assert.deepEqual(a.rolls, snap.rolls);
-  assert.ok(Math.abs(b.hours - snap.stage.next.hours) <= 1e-9 * b.hours);
+  // (the snapshot's stage after starts from what today's stage leaves, the chain's from no stock: never slower)
+  assert.ok(snap.stage.next.hours <= b.hours * (1 + 1e-9));
   assert.ok(Math.abs(c.hours - (a.hours + b.hours)) <= 1e-9 * c.hours);
   for (const s in b.levels) if (!a.left.includes(s)) assert.equal(b.levels[s], nextTier(a.levels[s] || p.skills[s].level));
   // as boosts.js reads it
@@ -316,8 +317,10 @@ test('real account: today\'s stage makes the gear its levels open, and the stage
   const q = stageEnd(p, { ...stage, gear: made }, snap.stage.left);
   const after = stageGear(m, q, ctx);
   for (const g of made) assert.ok(!after.some(x => x.id === g.id), g.id + ' is not made twice');
-  const nx = stagePrices(m, p, ctx, stage, snap.stage.left, made);
+  // (the snapshot's stage after starts from what today's split leaves; the chain's stages from no stock)
+  const nx = stagePrices(m, p, ctx, stage, snap.stage.left, made, fs.left);
   assert.ok(Math.abs(nx.hours - snap.stage.next.hours) <= 1e-9 * nx.hours);
+  assert.ok(nx.hours <= stagePrices(m, p, ctx, stage, snap.stage.left, made).hours * (1 + 1e-9));
   const later = simulate(m, q, {}, stageCtx(m, q, ctx, stageOf(m, q), { later: true }), { expected: false, firstSplit: {} }).firstSplit;
   for (const pl in later.stock) if (/^(raw|made|potion):/.test(pl)) assert.ok(!(later.stock[pl] > 0), pl + ': the bank\'s stock is not counted after today\'s stage');
   // The gear list is a requirement (one of each piece): it cannot shorten the stage that makes it, and it costs

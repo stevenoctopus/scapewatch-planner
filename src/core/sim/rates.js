@@ -66,7 +66,7 @@ import { toPlayer, levelFor, totalLevel, unlockKeyOf } from './state.js';
 import { luckChanceFor, R, unlockCount } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
 import { RARE_ONE_IN, DELVE_MULT, DELVE_DONE, raidRareChance } from '../raids.js';
-import { dungeonSetup, dungeonStats, RUN_OVERHEAD, DUNGEON_NOTES } from '../dungeon.js';
+import { dungeonPlan, dungeonStatsKept, RUN_OVERHEAD, DUNGEON_NOTES } from '../dungeon.js';
 import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
 import { TIERS, scrollChance, scrollStepChance, bardNotesChance } from './scrolls.js';
 import { firstsLogOf, ownedEntry } from './drops.js';
@@ -1114,8 +1114,11 @@ function raidRespawnReduction(st, alms) {
  * differ only in Delve XP per hour and finished runs per hour: per open tiered dungeon the tracks are
  *   'delve:<raid>'        the loadout with the most Delve XP per hour, and
  *   'delve:<raid>:clear'  the one with the most finished runs per hour, when that is another loadout.
- * The runs are made with no potion in effect, every food switched off and no ammunition worn (DUNGEON_PLAN_NOTE:
- * src.set has no ammo, and a ranged or magic set fights at the game's penalty for that), from full HP and no
+ * and, per kind of ammunition the plan can supply (`ammo`: fightAmmoChoices) whose best firing set beats those,
+ *   'delve:<raid>:ammo:<id>[:make]' and 'delve:<raid>:clear:ammo:<id>[:make]' (held, or made as it goes), which
+ *   draw on the ammunition by the party's swings (src.uses, src.ammo { id, made, perHour, perRun, use }; DUNGEON_AMMO_NOTE).
+ * The runs are made with no potion in effect and every food switched off; on the plain tracks no ammunition is worn
+ * (DUNGEON_PLAN_NOTE: src.set has no ammo, and a ranged or magic set fights at the game's penalty for that), from full HP and no
  * Spirit (DUNGEON_NOTES.between). Their figures are sampled (DUNGEON_NOTES.sampled), in three passes (DUNGEON_RUNS):
  * `pilot` seeded runs of every loadout; `short` more of the `keep` best by each of the two measures; then `final`
  * fresh runs of the one best by each, which are the figures the track carries (fresh, so picking the best of many
@@ -1129,9 +1132,10 @@ function raidRespawnReduction(st, alms) {
  *        figures), swingsPerHour (the party's: DUNGEON_PLAN_NOTE), rares: [{ itemId, p }], se: { xpPerHour, clearChance } }
  */
 export const DUNGEON_RUNS = Object.freeze({ pilot: 30, keep: 6, short: 250, final: 2000, seed: 1 });
-export const DUNGEON_PLAN_NOTE = 'unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and no ammunition worn (dungeon runs that fire the plan\'s ammunition are not offered yet; seen once: every swing of the five uses one of yours, less the saver; a ranged or magic set is planned at the game\'s halved scores without it)';
+export const DUNGEON_PLAN_NOTE = 'unmodelled: dungeon runs are planned with no potion in effect, every food switched off (a wipe costs nothing, so food buys only longer runs: the food variants are not offered yet) and, on the plain dungeon tracks, no ammunition worn (a ranged or magic set is then planned at the game\'s halved scores; the sets that fire ammunition the plan can supply have tracks of their own when they pay more: DUNGEON_AMMO_NOTE)';
+export const DUNGEON_AMMO_NOTE = 'seen once (one Feeble Dungeon run with a magic set, 8 Dec 2026): every swing of the five uses one of your ammunition, less the saver; a dungeon set that fires is planned to draw on your stack, or on what makes it, by the whole party\'s swings';
 export const DUNGEON_PICK_NOTE = 'a dungeon\'s loadout is the best of sampled means over your gear sets (' + DUNGEON_RUNS.pilot + ' runs each, then ' + DUNGEON_RUNS.short + ' of the best ' + DUNGEON_RUNS.keep + '): another set may be better by about that pass\'s standard error, a few percent of the Delve XP per hour at most';
-function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
+function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS, ammo = null) {
   const out = {};
   if (!m.raids || !m.combat || !m.combat.duel) return out;
   for (const raid of m.raids.list || []) {
@@ -1142,7 +1146,7 @@ function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     const bonus = 1 + (m.skilling && m.skilling.xpBonus ? m.skilling.xpBonus(pl, 'delve') : 0);
     const mult = DELVE_MULT[raid.id] * bonus, done = DELVE_DONE[raid.id] * bonus, vs = [];
     const stats = (v, runs, seed) => {
-      const s = dungeonStats(v.setup, { runs, seed, overhead: RUN_OVERHEAD });
+      const s = dungeonStatsKept(v.plan, { runs, seed, overhead: RUN_OVERHEAD });
       v.s = s; v.per = 3600 / (s.seconds + RUN_OVERHEAD); v.xp = s.xpPerHour + done * s.clearChance * v.per; v.clears = s.clearChance * v.per;
     };
     // (no ammunition worn: two sets that differ only in the ammunition slot are the same run)
@@ -1150,9 +1154,9 @@ function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     for (const lo of loadoutIds) {
       const set = (pl.equipmentLoadouts || {})[lo];
       if (set) { const sig = Object.keys(set).filter(k => k !== 'ammo' && set[k]).sort().map(k => k + '=' + set[k]).join('|'); if (bare.has(sig)) continue; bare.add(sig); }
-      const setup = dungeonSetup(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
-      if (!setup) continue;
-      const v = { lo, setup };
+      const plan = dungeonPlan(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, noAmmo: true, xpMult: mult });
+      if (!plan) continue;
+      const v = { lo, plan };
       stats(v, N.pilot, N.seed);
       vs.push(v);
     }
@@ -1164,17 +1168,54 @@ function dungeonTracks(m, pl, loadoutIds, lv, rr = null, N = DUNGEON_RUNS) {
     for (const v of short) stats(v, N.short, N.seed + 1);
     const top = best([...short], byXp, 1)[0], clr = best([...short].filter(v => v.clears > 0), byClears, 1)[0] || null;
     const rares = ((raid.dropTable && raid.dropTable.rare) || []).map(r => ({ itemId: r.itemId, p: raidRareChance(raid.id, r) }));
-    const put = (id, v) => {
-      stats(v, N.final, N.seed + 2);
-      const s = v.s;
-      out[id] = known({ delve: v.xp }, 0, 0, {
-        kind: 'raid', raidId: raid.id, loadoutId: v.lo, set: { ...((pl.equipmentLoadouts || {})[v.lo] || {}), ammo: null }, runsPerHour: v.clears, attemptsPerHour: v.per, clearChance: s.clearChance, seconds: s.seconds,
-        clearTimes: s.clearTimes, sampled: s.runs, swingsPerHour: s.swings * v.per, rares,
+    // (o: the ammunition's supply, fightAmmoChoices' option, for a set that fires: its draw and craft XP per swing)
+    const put = (id, v, o = null) => {
+      if (!v.final) { stats(v, N.final, N.seed + 2); v.final = true; }
+      const s = v.s, swings = s.swings * v.per, xp = { delve: v.xp }, uses = {};
+      if (o) { for (const pool in o.per) uses[pool] = o.per[pool] * swings; for (const sk in o.xp) xp[sk] = (xp[sk] || 0) + o.xp[sk] * swings; }
+      out[id] = known(xp, 0, 0, {
+        kind: 'raid', raidId: raid.id, loadoutId: v.lo, set: { ...((pl.equipmentLoadouts || {})[v.lo] || {}), ammo: o ? v.ammoId : null }, runsPerHour: v.clears, attemptsPerHour: v.per, clearChance: s.clearChance, seconds: s.seconds,
+        clearTimes: s.clearTimes, sampled: s.runs, swingsPerHour: swings, rares,
         se: { xpPerHour: Math.hypot(s.se.xpPerHour, done * s.se.clearChance * v.per), clearChance: s.se.clearChance },
+        // (ammo: the swings an hour and a run that fire it, and the pieces a swing uses: 1 − the saver)
+        ...(o ? { uses, ammo: { id: v.ammoId, made: o.made, perHour: swings, perRun: s.swings, use: 1 - ammoSaver(pl, m.items[v.ammoId].ammoType) } } : {}),
       });
     };
     put('delve:' + raid.id, top);
     if (clr && clr !== top) put('delve:' + raid.id + ':clear', clr);
+    // The sets that fire ammunition the plan can supply (`ammo`: fightAmmoChoices; DUNGEON_AMMO_NOTE): every swing
+    // of the five fires one of yours, less the saver (seen in one run), so a firing set draws on the stack or on
+    // its material by the party's swings. Sampled as the sets above (the same passes and seeds); a kind gets a
+    // track only when its best set pays more Delve XP an hour than the best set without ammunition, or finishes
+    // more runs an hour ('…:clear'): a set that does neither costs ammunition for nothing.
+    if (ammo && Object.keys(ammo).length) {
+      const fired = [], seen = new Set();
+      for (const lo of loadoutIds) {
+        const set = (pl.equipmentLoadouts || {})[lo], a = set && set.ammo;
+        if (!a || !ammo[a]) continue;
+        const sig = Object.keys(set).filter(k => set[k]).sort().map(k => k + '=' + set[k]).join('|');
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        const plan = dungeonPlan(m.combat, m.mobTypes || {}, pl, raid, { loadoutId: lo, spirit: 0, reduction: rr, potions: NO_POTIONS, planAmmo: true, xpMult: mult });
+        if (!plan || plan.ammoId !== a) continue; // (its style takes no such ammunition: the run is the bare one)
+        const v = { lo, plan, ammoId: a };
+        stats(v, N.pilot, N.seed);
+        fired.push(v);
+      }
+      const ord = (list, f, n) => list.slice().sort((x, y) => f(y) - f(x) || fired.indexOf(x) - fired.indexOf(y)).slice(0, n);
+      const again = new Set([...ord(fired, byXp, N.keep), ...ord(fired.filter(v => v.clears > 0), byClears, N.keep)]);
+      for (const v of again) stats(v, N.short, N.seed + 1);
+      for (const a of Object.keys(ammo).sort()) {
+        const mine = [...again].filter(v => v.ammoId === a);
+        const tA = ord(mine, byXp, 1)[0], cA = ord(mine.filter(v => v.clears > 0), byClears, 1)[0] || null;
+        const more = tA && tA.xp > top.xp, moreClears = cA && cA.clears > (clr ? clr.clears : 0);
+        for (const o of ammo[a]) {
+          const tail = ':ammo:' + a + (o.made ? ':make' : '');
+          if (more) put('delve:' + raid.id + tail, tA, o);
+          if (moreClears && !(more && cA === tA)) put('delve:' + raid.id + ':clear' + tail, cA, o);
+        }
+      }
+    }
   }
   return out;
 }
@@ -1680,8 +1721,9 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     const ammo = fightAmmoChoices(st, ctx, m.items, s => (player().skills[s] && player().skills[s].level) || 1, makersOf(tracks), player);
     if (Object.keys(ammo).length) notes.push(...AMMO_NOTES);
     const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()), ammo);
-    Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: (player().skills.delve && player().skills.delve.level) || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS));
+    Object.assign(tracks, plain, dungeonTracks(m, player(), m.combat.loadoutIds ? m.combat.loadoutIds(player()) : [], { slay, delve: (player().skills.delve && player().skills.delve.level) || 1 }, null, ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS, ammo));
     if (m.raids && m.raids.list && m.raids.list.length) notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
+    if (Object.keys(tracks).some(id => tracks[id].src && tracks[id].src.kind === 'raid' && tracks[id].src.ammo)) notes.push(DUNGEON_AMMO_NOTE);
     const choices = fightPotionChoices(st, ctx, m.items, (player().skills.brew && player().skills.brew.level) || 1, makersOf(tracks));
     const famOpts = (set, fam) => { const o = freshOptions(m, player(), set.potions); return id => o(id).filter(f => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam); };
     const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()), ammo);
@@ -1751,8 +1793,9 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     if (m.raids && m.raids.list && m.raids.list.length && !(opts && opts.noDelve)) {
       const rr = raidRespawnReduction(st, lv.alms || 1);
       const N = ctx.dungeonRuns || m.dungeonRuns || DUNGEON_RUNS;
-      Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + rr + '|' + board.sig + '|' + cape.delve + '.' + own('delve') + '|' + baseCommon + (N === DUNGEON_RUNS ? '' : '|' + JSON.stringify(N)), () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N)));
+      Object.assign(tracks, slot('delve', slay + '|' + lv.delve + '|' + rr + '|' + board.sig + '|' + cape.delve + '.' + own('delve') + '|' + baseCommon + (N === DUNGEON_RUNS ? '' : '|' + JSON.stringify(N)) + '|' + asig, () => dungeonTracks(m, player(), board.loadoutIds, { slay, delve: lv.delve || 1 }, rr, N, ammo)));
       notes.push(DUNGEON_PLAN_NOTE, DUNGEON_PICK_NOTE, DUNGEON_NOTES.sampled, DUNGEON_NOTES.between, DUNGEON_NOTES.overhead, DUNGEON_NOTES.xpDrops);
+      if (Object.keys(tracks).some(id => tracks[id].src && tracks[id].src.kind === 'raid' && tracks[id].src.ammo)) notes.push(DUNGEON_AMMO_NOTE);
     }
     if (fortressModelled(m, ctx)) {
       const roles = ROLE_SKILLS.map(s => lv[s] + '.' + cape[s] + '.' + own(s)).join(',');

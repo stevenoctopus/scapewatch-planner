@@ -429,7 +429,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the bank's raws and products by pool (Task 7i; rates.materialStock)
   // ctx.noStock (stages.js: a stage after today's): the bank's materials and potions are not counted, since the
   // stages before may have used them (leaving them unused is always playable)
-  st.stock = ctx.noStock ? {} : materialStock(p, ctx, m.items);
+  st.stock = ctx.stockAt ? { ...ctx.stockAt } : ctx.noStock ? {} : materialStock(p, ctx, m.items);
   // chests are opened while the best Potion of Discovery the account holds or can brew is active (chestBonus): its
   // chestBonusRolls more loot rolls per chest, no charge spent (scrolls.chestRolls; CHEST_BONUS_NOTE)
   const chestBonus = () => {
@@ -3081,6 +3081,18 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // what the split draws down of each pool over its hours (used less made, where that is positive), for the
       // next solve's panels (ctx.panelPrices.need)
       need: Object.fromEntries(Object.keys(matRate).filter(pl => matRate[pl] < 0).map(pl => [pl, -matRate[pl] * lpRes.finish])),
+      // what the split leaves of each pool after its hours when its panels trade none of it (the stock it was given
+      // and its net make or use, the panels' units taken back out): the stock the stage after starts from
+      // (stages.js stagePrices), so that what a panel sells is weighed against what the stage after would pay
+      left: (() => {
+        const out = {}, pp = (panelRate && panelRate.pools) || {};
+        for (const pl of new Set([...Object.keys(st.stock), ...Object.keys(matRate)])) {
+          if (pl === GOLD_POOL) continue;
+          const v = (st.stock[pl] || 0) + ((matRate[pl] || 0) - (pp[pl] || 0)) * lpRes.finish;
+          if (v > 1e-9) out[pl] = v;
+        }
+        return out;
+      })(),
       levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter(x => x.share > 1e-9).map(x => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...(LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {}) } : null,
     };
     // (the spec of the programme that was solved: its fight tracks are in it)

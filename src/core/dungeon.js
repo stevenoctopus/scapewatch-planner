@@ -290,6 +290,67 @@ export function dungeonStats(setup, { runs = 2000, seed = 1, overhead = 0 } = {}
     se: { seconds: se('seconds'), hostRolled: se('hostRolled'), hostXp: se('hostXp'), swings: se('swings'), clearChance: Math.sqrt(pc * (1 - pc) / runs), xpPerHour: seRatio * 3600 }, wipes };
 }
 
+/**
+ * dungeonStats, kept: the same run, runs, seed and overhead are the same seeded runs, so their figures are worked
+ * out once and handed out again (read-only: the callers share them). Solve after solve of an account that has not
+ * changed asks for the same runs. `plan` is dungeonPlan's: its key names everything the runs read, and a kept answer
+ * is found by it without building the run's swings at all. (The key is kept as two 53-bit hashes of that content
+ * with its length: two different runs share one with a chance of about 1 in 10^31 a pair.) The newest STATS_KEPT
+ * answers are kept.
+ */
+const STATS_KEPT = 6000, kept = new Map();
+function hash53(str, seed) {
+  let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+export function dungeonStatsKept(plan, { runs = 2000, seed = 1, overhead = 0 } = {}) {
+  if (!plan.key) return dungeonStats(plan.setup(), { runs, seed, overhead });
+  const key = plan.key + '|' + runs + '|' + seed + '|' + overhead;
+  let s = kept.get(key);
+  if (s) { kept.delete(key); kept.set(key, s); return s; }
+  s = dungeonStats(plan.setup(), { runs, seed, overhead });
+  kept.set(key, s);
+  if (kept.size > STATS_KEPT) kept.delete(kept.keys().next().value);
+  return s;
+}
+
+/**
+ * A run of `raid` named before it is built: { key, ammoId, setup() } or null as dungeonSetup (same arguments).
+ * `key` is everything dungeonSetup's answer is worked out from: the party's size, the Spirit it starts with, its
+ * food, the XP multiplier, the respawn reduction, each wave's monsters with their scale, and each monster's duel by
+ * its inputs (combat.duelSig); null when `combat` has no duelSig (the run is then not kept). `ammoId` is the
+ * ammunition the swings fire, and setup() builds the run (dungeonSetup) when its swings are needed.
+ */
+export function dungeonPlan(combat, mobTypes, p, raid, opts = {}) {
+  let built, done = false;
+  const setup = () => { if (!done) { built = dungeonSetup(combat, mobTypes, p, raid, opts); done = true; } return built; };
+  if (!combat.duelSig) { const s = setup(); return s && { key: null, ammoId: s.ammoId, setup }; }
+  const clones = opts.clones == null ? 4 : opts.clones;
+  const sigs = [], at = new Map(), waves = [];
+  let ammoId = null, first = true;
+  for (const w of raidWaves(raid)) {
+    const row = [];
+    for (const { id, scale } of w) {
+      if (!combat.encById[id] && mobTypes && mobTypes[id]) combat.encById[id] = { taskId: id, name: id, mobs: [{ mobType: id }] };
+      const k = id + '|' + scale;
+      if (!at.has(k)) {
+        const d = combat.duelSig(p, id, { scale, loadoutId: opts.loadoutId, ...(opts.potions ? { potions: opts.potions } : {}), ...(opts.noAmmo ? { noAmmo: true } : {}), ...(opts.planAmmo ? { planAmmo: true } : {}) });
+        if (!d) return null;
+        if (first) { ammoId = d.ammoId; first = false; }
+        at.set(k, sigs.length); sigs.push(d.sig);
+      }
+      row.push([id, scale, at.get(k)]);
+    }
+    waves.push(row);
+  }
+  const reduction = opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0;
+  const content = JSON.stringify([clones, opts.spirit != null ? opts.spirit : p.spiritPoints == null ? null : p.spiritPoints, opts.eat || null, opts.xpMult || 0, reduction, waves, sigs]);
+  return { key: content.length + ':' + hash53(content, 1) + ':' + hash53(content, 2), ammoId, setup };
+}
+
 /** A boss swings three times per attack, the first a crit when it lands (raids.json; seen for the Slime Monarch). */
 export const BOSS_SWINGS = 3;
 export const isBoss = id => /(^|_)boss$/.test(id);
@@ -332,7 +393,7 @@ export function partyEat(p, maxHP, items, talentFoodHeal = 0) {
  */
 export function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
   const clones = opts.clones == null ? 4 : opts.clones;
-  let party = null, interval = null;
+  let party = null, interval = null, ammoId = null;
   const waves = [], duels = new Map();
   for (const w of raidWaves(raid)) {
     const specs = [];
@@ -345,10 +406,12 @@ export function dungeonSetup(combat, mobTypes, p, raid, opts = {}) {
       if (!party) {
         party = { members: clones + 1, hp: d.playerHP, spirit: Math.min(opts.spirit != null ? opts.spirit : p.spiritPoints == null ? d.maxSpirit : p.spiritPoints, d.maxSpirit), maxSpirit: d.maxSpirit, spiritOnKill: d.spiritOnKill, eat: opts.eat || null, xpMult: opts.xpMult || 0 };
         interval = d.player[0][0].interval;
+        ammoId = d.ammoId || null;
       }
       specs.push({ id, scale, hp: d.mobHP, spirit: d.mobSpirit, interval: d.mob[0][0].interval, swings: isBoss(id) ? BOSS_SWINGS : 1, player: d.player, mob: d.mob });
     }
     waves.push(specs);
   }
-  return { party, interval, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
+  // (ammoId: the ammunition every swing of the party fires, with opts.planAmmo and a set that wears one its style takes)
+  return { party, interval, ammoId, gap: waveGap(opts.reduction != null ? opts.reduction : combat.respawnReduction ? combat.respawnReduction(p) : 0, clones), waves };
 }

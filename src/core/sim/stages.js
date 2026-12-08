@@ -62,6 +62,18 @@
 // Left to the log's end game: upgrades that use up another piece or gems, and pieces behind a trimmed cape.
 // A stage after today's starts without the bank's materials and potions (ctx.noStock): the stages before may have
 // used them, and leaving stock unused is always playable, so the stages' sum stays a plan the account can play.
+// The one stage after today's that today's solve prices (stagePrices, for the snapshot's stage.next) is the
+// exception: it starts from what today's stage leaves (ctx.stockAt: the bank and today's programme's net make and
+// use over its hours, its Barter panels' trades left out), so that its prices say what a kept unit is worth there.
+//
+// Materials today's stage has no use for (STAGE_NOTES.kept). A unit today's programme leaves over is stock of the
+// stage after, as its spare XP is XP the stage after need not make: it is worth that stage's price of its pool, and
+// the units that stage draws down are not spare even when its price is 0 (there are then a few more than it uses,
+// and the first ones sold cost nothing, the rest do). So a Barter panel sells a unit only when its gold and Barter
+// XP are worth more than that price, and never the units the stage after draws down at price 0 (simApp.js priorOf
+// hands both to the next solve's panels). The stage after is one programme, so its hours are convex in the stock it
+// starts with: the price at the stock left unsold is the least a sold unit costs it, and each further unit sold
+// costs as much or more. What the stages after that would pay is not counted (a unit neither stage uses sells free).
 // Making a piece in the stage that opens it is a rule, not a solved choice: a piece could wait for a later stage's
 // faster rates. Both are plans the account can play; which is shorter is measured, not proven (STAGE_NOTES.gear).
 //
@@ -83,6 +95,7 @@ export const STAGE_LATER = Object.freeze(['luck', 'alms']);
 export const STAGE_NOTES = Object.freeze({
   later: 'today\'s solve plans every skill to its next tier at today\'s rates; Luck XP, gold for Alms and collection log entries are left for later stages and count for nothing in today\'s values (Luck XP and gold are checked against their highest possible late-game price: stageLater; the log\'s late-game cost is not priced yet)',
   bound: 'the stages\' hours are an upper bound: each stage is solved at the rates of its start, and the account only gets faster inside it',
+  kept: 'a material today\'s stage has no use for is valued at what the stage after would pay for it (its price there, starting from what today\'s stage leaves), and a Barter panel sells it only for more; what the stages after that would pay is not counted, and today\'s programme itself (its crafts for XP) still takes such a material for nothing',
   gear: 'a stage makes the gear pieces its levels open at its start (plain crafts from raws and products) and they are worn from the next stage on, or at once when the bank already holds the materials; whether a piece would better wait for a later stage is not solved (the gear list costs the stage next to nothing: its crafts are crafts the split would make for their XP anyway)',
 });
 
@@ -217,7 +230,8 @@ export function mastersOf(ctx, q) {
  * -> null when q has no stage (every staged skill at its last tier);
  *    { error } when the stage has no split (nothing trains any of its skills, or the programme failed);
  *    { levels, goals, hours, left: [skills nothing trains], prices: { skill: hours per XP }, rolls: { monster: loot
- *      rolls per hour }, gear: [{ id, key }] (the gear pieces it has made by its end), credit (its price of a reroll
+ *      rolls per hour }, gear: [{ id, key }] (the gear pieces it has made by its end), pools: { pool: hours per
+ *      unit }, need: { pool: units its programme draws down over its hours }, credit (its price of a reroll
  *      credit, hours; 0 when it has credits to spare) } otherwise, and with a task
  *      queue: master (the slay master it is solved on) and masters ([{ id, hours, left (count) } | { id, error }],
  *      each one tried).
@@ -233,7 +247,7 @@ export function solveStage(m, q, ctx, opts = null) {
     const fs = res.firstSplit;
     if (!fs || !(fs.finish > 0)) return { error: (res.blocking && res.blocking.find(b => b.startsWith('error:'))) || 'no split' };
     const left = Object.keys(stage.goals).filter(s => (fs.infeasible || []).includes(s));
-    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs), gear: gearMade(fs, gear), credit: (fs.prices && fs.prices.pool && fs.prices.pool['q:credits']) || 0 };
+    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs), gear: gearMade(fs, gear), pools: { ...((fs.prices && fs.prices.pool) || {}) }, need: { ...(fs.need || {}) }, credit: (fs.prices && fs.prices.pool && fs.prices.pool['q:credits']) || 0 };
   };
   const all = mastersOf(ctx, q), list = later ? all : all.slice(0, 1);
   if (!list.length) return at(ctx);
@@ -250,11 +264,13 @@ export function solveStage(m, q, ctx, opts = null) {
 }
 
 /**
- * The stage after `stage` (stage 2 when `stage` is today's): what a unit of each skill's XP is worth there.
- * -> { hours, prices, levels, left } or null (no further stage, or it has no split).
+ * The stage after `stage` (stage 2 when `stage` is today's): what a unit of each skill's XP is worth there, and with
+ * `stock` ({ pool: units }: what the stage before leaves, simulate.js firstSplit.left; default none, as the stages of
+ * the chain) what a unit of each pool is worth there (`pools`) and how much of each it draws down (`need`).
+ * -> { hours, prices, pools, need, levels, left } or null (no further stage, or it has no split).
  */
-export function stagePrices(m, p, ctx, stage, left = [], gear = []) {
-  const r = solveStage(m, stageEnd(p, stage, left, gear), ctx, { later: true });
+export function stagePrices(m, p, ctx, stage, left = [], gear = [], stock = null) {
+  const r = solveStage(m, stageEnd(p, stage, left, gear), stock ? { ...ctx, stockAt: stock } : ctx, { later: true });
   return r && !r.error ? r : null;
 }
 

@@ -107,7 +107,8 @@ export function dungeonHtml(o = {}) {
   let h = '<div class="sec">Dungeon runs</div>';
   for (const r of raids) {
     h += '<div class="help">The solve plans about ' + hrs(r.hours) + ' of the ' + esc(name(r.raidId)) + ' dungeon, to ' + fmt(Math.round(r.untilXp)) + ' Delve XP: about ' + fmt(Math.round(r.hours * r.attemptsPerHour)) + ' runs with four clones at ' + fmt(Math.round(r.xpPerHour)) + ' Delve XP an hour' +
-      (r.clearChance > 0 ? ', ' + (r.clearChance * 100).toFixed(r.clearChance < 0.1 ? 1 : 0) + '% of them finished' : ', every one a wipe (a wipe pays the XP of your hits and costs nothing)') + '.</div>';
+      (r.clearChance > 0 ? ', ' + (r.clearChance * 100).toFixed(r.clearChance < 0.1 ? 1 : 0) + '% of them finished' : ', every one a wipe (a wipe pays the XP of your hits and costs nothing)') +
+      (r.ammo ? '. The five fire your ' + esc(name(r.ammo.id)) + ', about ' + fmt(Math.ceil(r.ammo.perRun)) + ' a run' + (r.ammo.made ? ' (made as it goes)' : '') : '') + '.</div>';
   }
   const w = o.want;
   if (o.on && st) {

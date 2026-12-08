@@ -573,7 +573,11 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
    * opts: loadoutId, usePotions, potions, noAmmo, planAmmo (fightSetup's: the worn ammunition counts whatever the bank
    * holds).
    */
-  function duel(p, taskId, opts = {}) {
+  // The inputs of a duel: the two sides as the swings read them. `sig` names them all (every number duel's answer is
+  // worked out from: the attacker and defender numbers of both swings, the crit chance and damage, the Spirit
+  // modifiers, HP and Spirit of both, the kill's Spirit, the ammunition fired), so two duels with one sig are the
+  // same duel: core/dungeon.js keeps a dungeon's sampled runs by it.
+  function duelIn(p, taskId, opts) {
     let mc = mobCtx(taskId);
     if (!mc) return null;
     if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
@@ -583,6 +587,22 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
     const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
     const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
+    const nc = pc.conduits, maxSpirit = p.maxSpirit || 0, mobSpirit = mc.mob.spirit || 0;
+    const spiritOnKill = Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1)));
+    return { loadoutId, pc, mc, pre, critChance, critMultPct, pMods, mMods, maxSpirit, mobSpirit, spiritOnKill };
+  }
+  const sigNum = (k, v) => (typeof v === 'number' && !Number.isFinite(v) ? String(v) : v);
+  /** A duel's inputs as one string and the ammunition it fires (duelIn), without working its swings out; null as duel. */
+  function duelSig(p, taskId, opts = {}) {
+    const x = duelIn(p, taskId, opts);
+    if (!x) return null;
+    const ammoId = x.pc.ammoId || null;
+    return { ammoId, sig: JSON.stringify([x.pc.att, x.pre.mobDef, x.mc.att, x.pre.playerDef, x.critChance, x.critMultPct, x.pMods, x.mMods, x.pc.playerHP, x.mc.mobHP, x.maxSpirit, x.mobSpirit, x.spiritOnKill, ammoId], sigNum) };
+  }
+  function duel(p, taskId, opts = {}) {
+    const x = duelIn(p, taskId, opts);
+    if (!x) return null;
+    const { pc, mc, pre, critChance, critMultPct, pMods, mMods } = x;
     // (crit: also the damage of a landed crit, for a boss's first swing; the swing's own distribution is asked for
     // last, so the one kept on `pre` is the one the kill time reads)
     const one = (sw, cc, cm, crit = false) => {
@@ -593,9 +613,9 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     };
     const player = [0, 1].map(ps => [0, 1].map(ms => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
     const mob = [0, 1].map(ms => [0, 1].map(ps => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct, true)));
-    const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
-    return { loadoutId, playerHP: pc.playerHP, mobHP: mc.mobHP, maxSpirit, mobSpirit: mc.mob.spirit || 0,
-      spiritOnKill: Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1))), critChance, critMultPct, player, mob };
+    // (ammoId: the ammunition the swings fire: the worn one when it counts, playerCtx; null with none)
+    return { loadoutId: x.loadoutId, ammoId: pc.ammoId || null, playerHP: pc.playerHP, mobHP: mc.mobHP, maxSpirit: x.maxSpirit, mobSpirit: x.mobSpirit,
+      spiritOnKill: x.spiritOnKill, critChance, critMultPct, player, mob };
   }
 
   /** Best loadout (of the player's combat loadouts) for this mob, by total useful XP per hour. */
@@ -719,5 +739,5 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return best;
   }
 
-  return { setKillFactor, getKillFactor: () => killFactor, fight, duel, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
+  return { setKillFactor, getKillFactor: () => killFactor, fight, duel, duelSig, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
 }

@@ -105,16 +105,30 @@ export function createDungeonRunner({ win, conn, cfg, sim, getModel, status = ()
       if (miss.length) return { entry: e, blocked: 'its gear set needs ' + miss.join(', ') + ', which you do not hold yet' };
       const lo = loadoutFor(p, e.loadoutId, e.set);
       if (!lo) return { entry: e, blocked: 'you have no ' + String(e.loadoutId).split('_')[0] + ' loadout to wear its gear set on' };
+      // a set that fires: the ammunition an average run uses is in the bank before a run starts
+      const short = ammoShort(e);
+      if (short) return { entry: e, blocked: short };
       return { entry: e, lo };
     }
     return null;
   }
 
-  // the session goes on while the solve still plans this dungeon in this gear set and its XP is not reached
+  // A planned run that fires ammunition (entry.ammo: all five use yours, the plan's count) needs what an average
+  // run uses in the bank: why it can't start, or null. (Run out mid-run and the game goes on without it, at the
+  // halved scores: a weaker run than the plan counted, so the next one waits for the stack.)
+  function ammoShort(e) {
+    if (!e || !e.ammo || !e.ammo.id) return null;
+    const need = Math.ceil(e.ammo.perRun || 0), held = bankQty(e.ammo.id);
+    return held >= need ? null : 'a run uses about ' + need + ' ' + e.ammo.id + ' and you hold ' + held + (e.ammo.made ? ' (the plan makes them as it goes: craft more first)' : '');
+  }
+  const bankQty = id => ((S.player && S.player.bank) || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || b.count || 0), 0);
+
+  // the session goes on while the solve still plans this dungeon in this gear set, its XP is not reached and, for a
+  // set that fires, the bank still holds a run's ammunition
   function keepGoing() {
     if (!ses || ses.stopping) return false;
     const e = (planned() || []).find(x => x.id === ses.entry.id);
-    return !!e && setSig(e.set) === ses.sig && delveXp() < e.untilXp;
+    return !!e && setSig(e.set) === ses.sig && delveXp() < e.untilXp && !ammoShort(e);
   }
 
   function beginRun() {
