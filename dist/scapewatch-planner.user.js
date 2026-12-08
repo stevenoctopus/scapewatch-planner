@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.49.0
+// @version      0.49.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.49.0" : "dev";
+  var VERSION = true ? "0.49.1" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -5202,6 +5202,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   var levelCap = (s) => EXT2.includes(s) ? MAX_LEVEL : 99;
   var skillLevel = (s, xp, xpTable) => Math.min(levelFor(xp, xpTable), levelCap(s));
+  var unlockMemo = /* @__PURE__ */ new WeakMap();
+  function unlockKeyOf(key, items) {
+    if (!items || key.charCodeAt(0) !== 108 || !key.startsWith("log:")) return null;
+    let mp = unlockMemo.get(items);
+    if (!mp) unlockMemo.set(items, mp = /* @__PURE__ */ new Map());
+    let u = mp.get(key);
+    if (u !== void 0) return u;
+    const id = key.slice(key.indexOf(":", 4) + 1), it = items[id], b = it && it.unlockType && BUCKETS[it.unlockType];
+    mp.set(key, u = b ? b + ":" + id : null);
+    return u;
+  }
   function initState(p, m) {
     const xpTable = m && m.xpTable || null;
     const skills = {};
@@ -5231,8 +5242,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       stock: {},
       // raws and products by pool (Task 7i): simulate.js fills it from the bank (rates.materialStock)
       done: /* @__PURE__ */ new Set(),
-      xpTable
+      xpTable,
       // lets toPlayer recompute levels from XP
+      items: m && m.items || null
+      // lets toPlayer turn an owned log key into its unlock (unlockKeyOf)
     };
   }
   function totalLevel(st, p) {
@@ -5280,6 +5293,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } else if (kind === "log") {
         const j = rest.indexOf(":");
         (collections[rest.slice(0, j)] = collections[rest.slice(0, j)] || {})[rest.slice(j + 1)] = true;
+        const u = unlockKeyOf(key, st.items);
+        if (u) {
+          const b = u.slice(0, u.indexOf(":"));
+          (unlocks[b] = unlocks[b] || {})[rest.slice(j + 1)] = true;
+        }
       } else {
         (unlocks[kind] = unlocks[kind] || {})[rest] = true;
       }
@@ -7515,8 +7533,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     };
     const shared = [], perList = {};
     const items = m.items || NO_AD;
-    for (const k of Object.keys(st.own)) {
-      if (!(st.own[k] >= 0.5) || k.startsWith("log:")) continue;
+    for (let k of Object.keys(st.own)) {
+      if (!(st.own[k] >= 0.5)) continue;
+      if (k.startsWith("log:")) {
+        k = unlockKeyOf(k, m.items);
+        if (k === null || st.own[k] >= 0.5) continue;
+      }
       const o = ownerOf(k, items);
       if (o === null) shared.push(k);
       else (perList[o] || (perList[o] = [])).push(k);
@@ -13742,7 +13764,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let itemsAt = -1, itemsNow = null;
     let leftIds = null, leftIdsAt = -1;
     const logOnly = (key) => {
-      if (opts.noCarry || !key.startsWith("log:")) return false;
+      if (opts.noCarry || !key.startsWith("log:") || unlockKeyOf(key, st.items)) return false;
       const f = famOf.get(key);
       return !!f && f.last !== key && !got.has(f.last) && (f.id.startsWith("kill:") || f.id.startsWith("raid:"));
     };
@@ -18664,7 +18686,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.49.0" : "dev";
+  var VERSION = true ? "0.49.1" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -21357,6 +21379,45 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     });
   }
 
+  // src/core/endState.js
+  var BUCKETS = {
+    tool: "tools",
+    feather: "feathers",
+    shard: "shards",
+    sweet: "sweets",
+    blueprint: "blueprints",
+    conduit: "conduits",
+    medallion: "medallions",
+    compass: "compasses",
+    relic: "relics",
+    glyph: "glyphs",
+    tablet: "tablets",
+    banner: "banners",
+    ledger: "ledgers",
+    beacon: "beacons",
+    satchel: "satchels",
+    spice: "spices",
+    notes: "notes",
+    corruption: "corruptions",
+    hotsauce: "hotsauces",
+    coin_purse: "coinPurses",
+    looters_sack: "lootersSacks",
+    barter_charm: "barterCharms",
+    queue_row: "queueRows",
+    queue_insert: "queueInserts",
+    lucky_stamp: "luckyStamps",
+    bounty_seal: "bountySeals",
+    masters_writ: "mastersWrits",
+    fourth_option: "fourthOptions",
+    globe: "globes",
+    quest_cape: "questCape",
+    almanac: "almanacs",
+    ancient_shard: "ancientShards",
+    ancient_slate: "ancientShards",
+    chaos_shard: "chaosShards",
+    chaos_slate: "chaosShards"
+  };
+
   // src/core/sim/state.js
   var EXT = ["slay", "delve", "fortify", "luck", "alms"];
   var SKILL_CAPE_XP = 5e7;
@@ -21374,6 +21435,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   var levelCap = (s) => EXT.includes(s) ? MAX_LEVEL : 99;
   var skillLevel = (s, xp, xpTable) => Math.min(levelFor(xp, xpTable), levelCap(s));
+  var unlockMemo = /* @__PURE__ */ new WeakMap();
+  function unlockKeyOf(key, items) {
+    if (!items || key.charCodeAt(0) !== 108 || !key.startsWith("log:")) return null;
+    let mp = unlockMemo.get(items);
+    if (!mp) unlockMemo.set(items, mp = /* @__PURE__ */ new Map());
+    let u = mp.get(key);
+    if (u !== void 0) return u;
+    const id = key.slice(key.indexOf(":", 4) + 1), it = items[id], b = it && it.unlockType && BUCKETS[it.unlockType];
+    mp.set(key, u = b ? b + ":" + id : null);
+    return u;
+  }
   function initState(p, m) {
     const xpTable = m && m.xpTable || null;
     const skills = {};
@@ -21403,8 +21475,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       stock: {},
       // raws and products by pool (Task 7i): simulate.js fills it from the bank (rates.materialStock)
       done: /* @__PURE__ */ new Set(),
-      xpTable
+      xpTable,
       // lets toPlayer recompute levels from XP
+      items: m && m.items || null
+      // lets toPlayer turn an owned log key into its unlock (unlockKeyOf)
     };
   }
   function totalLevel(st, p) {
@@ -21452,6 +21526,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } else if (kind === "log") {
         const j = rest.indexOf(":");
         (collections[rest.slice(0, j)] = collections[rest.slice(0, j)] || {})[rest.slice(j + 1)] = true;
+        const u = unlockKeyOf(key, st.items);
+        if (u) {
+          const b = u.slice(0, u.indexOf(":"));
+          (unlocks[b] = unlocks[b] || {})[rest.slice(j + 1)] = true;
+        }
       } else {
         (unlocks[kind] = unlocks[kind] || {})[rest] = true;
       }
@@ -21698,45 +21777,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const l = cls.lambda;
     return k + ":" + (Number.isFinite(l) ? Number(l.toPrecision(9)) : String(l));
   }
-
-  // src/core/endState.js
-  var BUCKETS = {
-    tool: "tools",
-    feather: "feathers",
-    shard: "shards",
-    sweet: "sweets",
-    blueprint: "blueprints",
-    conduit: "conduits",
-    medallion: "medallions",
-    compass: "compasses",
-    relic: "relics",
-    glyph: "glyphs",
-    tablet: "tablets",
-    banner: "banners",
-    ledger: "ledgers",
-    beacon: "beacons",
-    satchel: "satchels",
-    spice: "spices",
-    notes: "notes",
-    corruption: "corruptions",
-    hotsauce: "hotsauces",
-    coin_purse: "coinPurses",
-    looters_sack: "lootersSacks",
-    barter_charm: "barterCharms",
-    queue_row: "queueRows",
-    queue_insert: "queueInserts",
-    lucky_stamp: "luckyStamps",
-    bounty_seal: "bountySeals",
-    masters_writ: "mastersWrits",
-    fourth_option: "fourthOptions",
-    globe: "globes",
-    quest_cape: "questCape",
-    almanac: "almanacs",
-    ancient_shard: "ancientShards",
-    ancient_slate: "ancientShards",
-    chaos_shard: "chaosShards",
-    chaos_slate: "chaosShards"
-  };
 
   // src/core/sim/taskDrops.js
   var ALMANAC_SKILLS = Object.freeze(["farm", "brew"]);
@@ -24449,8 +24489,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     };
     const shared = [], perList = {};
     const items = m.items || NO_AD;
-    for (const k of Object.keys(st.own)) {
-      if (!(st.own[k] >= 0.5) || k.startsWith("log:")) continue;
+    for (let k of Object.keys(st.own)) {
+      if (!(st.own[k] >= 0.5)) continue;
+      if (k.startsWith("log:")) {
+        k = unlockKeyOf(k, m.items);
+        if (k === null || st.own[k] >= 0.5) continue;
+      }
       const o = ownerOf(k, items);
       if (o === null) shared.push(k);
       else (perList[o] || (perList[o] = [])).push(k);
@@ -26920,7 +26964,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let itemsAt = -1, itemsNow = null;
     let leftIds = null, leftIdsAt = -1;
     const logOnly = (key) => {
-      if (opts.noCarry || !key.startsWith("log:")) return false;
+      if (opts.noCarry || !key.startsWith("log:") || unlockKeyOf(key, st.items)) return false;
       const f = famOf.get(key);
       return !!f && f.last !== key && !got.has(f.last) && (f.id.startsWith("kill:") || f.id.startsWith("raid:"));
     };
