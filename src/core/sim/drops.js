@@ -219,7 +219,7 @@ export function xpChanceKeys(m, skills) {
  * lines, D-tools). A family here must list exactly the keys dropRates gives in that proportion: the two are kept in
  * step by sim-expect-rows.test.js.
  */
-export function parallelFamilies(m, skills) {
+export function parallelFamilies(m, skills, chestBonus = 0) {
   const out = [], x = xpChanceKeys(m, skills);
   for (const [s, es] of x.list) out.push({ id: 'xp:' + s, members: es.map(e => ({ key: e.key, p: 1 / e.div })) });
   out.push({ id: 'xp:any', members: x.any.map(e => ({ key: e.key, p: 1 / e.div })) });
@@ -253,7 +253,7 @@ export function parallelFamilies(m, skills) {
   for (const t of TIERS) {
     const ms = [];
     if (L.chests[t]) ms.push({ key: L.chests[t].keys[0], p: 1, keys: L.chests[t].keys });
-    for (const e of L.unlocks[t]) ms.push({ key: e.keys[0], p: chestRolls(t) / chestUnlockOneIn(t), keys: e.keys });
+    for (const e of L.unlocks[t]) ms.push({ key: e.keys[0], p: chestRolls(t, chestBonus) / chestUnlockOneIn(t), keys: e.keys });
     if (ms.length) out.push({ id: 'chest:t' + t, members: ms });
   }
   return out;
@@ -544,7 +544,7 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       const c = chests[t];
       if (!(c > 0)) continue;
       any = true;
-      const y = chestYield(L, +t, own);
+      const y = chestYield(L, +t, own, st.chestBonus || 0);
       for (const e of y.singles) add(e.key, c * e.perUnit);
       for (const g of y.groups) addGroup(g.key.slice('group:'.length), g.keys, c * g.perUnit);
     }

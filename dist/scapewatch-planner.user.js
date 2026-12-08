@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.5
+// @version      0.50.6
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.5" : "dev";
+  var VERSION = true ? "0.50.6" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -3259,7 +3259,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var scrollSteps = (t) => Math.ceil((t + 1) / 2);
   var scrollStepChance = (lv) => 0.02 + (Math.min(99, Math.max(1, lv || 1)) - 1) / 98 * 0.08;
   var chestCompletionXP = (t) => (t + 1) * 250;
-  var chestRolls = (t) => Math.ceil((t + 1) / 2);
+  var chestRolls = (t, bonus = 0) => Math.ceil((t + 1) / 2) + bonus;
   var chestUnlockOneIn = (t) => 100 + 50 * t;
   var chestSpecialOneIn = (t) => 300 - 20 * t;
   var chestDToolOneIn = (t, d) => d === 2 ? 1500 - 100 * t : 300 - 20 * t;
@@ -3310,8 +3310,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     L.chests.forEach(add);
     return out;
   }
-  function chestYield(L, t, owned) {
-    const singles = [], groups = [], rolls = chestRolls(t);
+  function chestYield(L, t, owned, bonus = 0) {
+    const singles = [], groups = [], rolls = chestRolls(t, bonus);
     if (L.chests[t] && !owned(L.chests[t])) singles.push({ key: L.chests[t].keys[0], perUnit: 1 });
     for (const e of L.unlocks[t]) if (!owned(e)) singles.push({ key: e.keys[0], perUnit: rolls / chestUnlockOneIn(t) });
     if (t % 2 === 0) {
@@ -5678,7 +5678,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     byM.last = { skills: skills.slice(), out };
     return out;
   }
-  function parallelFamilies(m, skills) {
+  function parallelFamilies(m, skills, chestBonus = 0) {
     const out = [], x = xpChanceKeys(m, skills);
     for (const [s, es] of x.list) out.push({ id: "xp:" + s, members: es.map((e) => ({ key: e.key, p: 1 / e.div })) });
     out.push({ id: "xp:any", members: x.any.map((e) => ({ key: e.key, p: 1 / e.div })) });
@@ -5714,7 +5714,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const t of TIERS) {
       const ms = [];
       if (L.chests[t]) ms.push({ key: L.chests[t].keys[0], p: 1, keys: L.chests[t].keys });
-      for (const e of L.unlocks[t]) ms.push({ key: e.keys[0], p: chestRolls(t) / chestUnlockOneIn(t), keys: e.keys });
+      for (const e of L.unlocks[t]) ms.push({ key: e.keys[0], p: chestRolls(t, chestBonus) / chestUnlockOneIn(t), keys: e.keys });
       if (ms.length) out.push({ id: "chest:t" + t, members: ms });
     }
     return out;
@@ -6004,7 +6004,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const c = chests[t];
         if (!(c > 0)) continue;
         any = true;
-        const y = chestYield(L, +t, own);
+        const y = chestYield(L, +t, own, st.chestBonus || 0);
         for (const e of y.singles) add(e.key, c * e.perUnit);
         for (const g of y.groups) addGroup(g.key.slice("group:".length), g.keys, c * g.perUnit);
       }
@@ -6436,8 +6436,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const combat = spec.combat && spec.combat.has(id);
     return (combat ? QUEUE.CREDIT_PER_COMBAT_TASK : QUEUE.CREDIT_PER_SKILL_TASK) + (spec.discovery && spec.discovery[id] || 0);
   }
-  var DISCOVERY_SLAY_NOTE = 'unknown: whether a slay task drinks a Potion of Discovery charge and earns its +1 reroll credit (the tooltip says "per task"; the server applies it): read as yes';
-  var DISCOVERY_CHEST_NOTE = "unmodelled: a Potion of Discovery's extra treasure chest loot rolls (+1 at T5, +2 at T8; whether opening a chest spends a charge is server-side) and its +1 skill credit per task (the sim does not plan skill levers over time yet)";
+  var DISCOVERY_SLAY_NOTE = "unknown: whether a slay task's Discovery charge also pays the +1 reroll credit (Steven: it spends a charge and pays +1 slay point; the credit read as yes)";
+  var DISCOVERY_CHEST_NOTE = "unmodelled: a Potion of Discovery's +1 skill credit per task is counted in the skill's credit pool (simulate credits), spent by the lever plan";
+  var CHEST_BONUS_NOTE = "unknown: a treasure chest opened while a Potion of Discovery is active rolls +1 (T5) / +2 (T8) loot rolls and spends no charge (other players, via Steven; server-side): the sim opens every chest under the best potion held or brewable, at no cost";
   var SPILL_NOTE = "unmodelled: rows where the queue offered only tasks no track runs (spill) take no time in the split";
   var UNT_S = "~untracked:skill";
   var UNT_C = "~untracked:combat";
@@ -6929,7 +6930,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var rowValueOf = (p, q, v, lambda, policies, spillValue) => rowValue(p, q, v, lambda, policies, coverage, spillValue);
 
   // src/core/sim/potions.js
-  var POTION_ATTACK_NOTE = "unknown: whether a monster's missed attack spends a defend potion charge (Steven: being attacked spends them; read as every attack) and that style potions count only your own attacks of their style (Steven; server-side)";
+  var POTION_ATTACK_NOTE = "unknown (server-side, per Steven): style potions count only your own attacks of their style; a defend potion every monster attack on you, dodged ones included";
   var SPIRIT_POTION_NOTE = "unknown: exactly when a spirit potion charge fires (server-side; tooltip: below 10% Spirit in combat)";
   var POTION_EFFICIENCY_NOTE = "unmodelled: Potion Efficiency counted at the Alms level when the potion is used (the server applies it when one is drunk)";
   function potionEfficiency(alms) {
@@ -14070,6 +14071,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
     st.stock = materialStock(p, ctx, m.items);
+    const chestBonus = () => {
+      if (opts.noDiscovery) return 0;
+      const pp = toPlayer(st, p, true);
+      let b = 0;
+      for (const o of discoveryChoices(st, ctx, pp.skills.brew && pp.skills.brew.level || 1, /* @__PURE__ */ new Set())) b = Math.max(b, R.DISCOVERY_POTION_LOOKUP[o.potion].chestBonusRolls || 0);
+      return b;
+    };
+    st.chestBonus = chestBonus();
     const p0 = p, gearOn = !opts.noGear, gearGot = {};
     let gearNew = [];
     if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
@@ -14182,7 +14191,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const trueGoals = { ...goals };
     if (!median) {
       const gated = new Set(gate);
-      for (const f of parallelFamilies(m, skills)) {
+      for (const f of parallelFamilies(m, skills, st.chestBonus)) {
         const miss = f.members.filter((e) => !(e.keys || [e.key]).some((k) => st.own[k] >= 0.5));
         if (miss.length < 2 && !(miss.length && f.id.startsWith("xp:"))) continue;
         miss.sort((a, b) => b.p - a.p || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -15209,6 +15218,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     function withDiscovery(act) {
+      st.chestBonus = chestBonus();
+      if (st.chestBonus > 0) info(CHEST_BONUS_NOTE);
       if (opts.noDiscovery) return act;
       const pp = toPlayer(st, p, true);
       const opt = discoveryChoices(st, ctx, pp.skills.brew && pp.skills.brew.level || 1, makersOf(act));
@@ -15337,7 +15348,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         out.need[key] = need;
       };
       for (const j of spec.tiers) {
-        const log = {}, y = chestYield(L, j, own);
+        const log = {}, y = chestYield(L, j, own, st.chestBonus || 0);
         for (const e of y.singles) if (want.has(e.key)) {
           const f = famOf.get(e.key);
           if (f && f.last !== e.key) {
@@ -16394,7 +16405,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const { itemId, quantity: n } of list) {
         const c = /^treasure_chest_t(\\d+)$/.exec(itemId);
         if (c && n > 0) {
-          const t = +c[1], L = chestLogOf(m), y = chestYield(L, t, (e) => ownedEntry(st, e) || e.keys.some((k) => got.has(k)));
+          const t = +c[1], L = chestLogOf(m), y = chestYield(L, t, (e) => ownedEntry(st, e) || e.keys.some((k) => got.has(k)), st.chestBonus || 0);
           (out.chests || (out.chests = {}))[t] = (out.chests && out.chests[t] || 0) + n;
           if (st.skills.discover) gainLump("discover", n * chestCompletionXP(t), true);
           for (const e of y.singles) {
@@ -16926,7 +16937,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         let v = own === un && best.has(key) ? best.get(key).perHour : 0;
         const owned = (e2) => ownedEntry({ own }, e2);
         for (const t in cFarm) {
-          const y = chestYield(CL, +t, owned);
+          const y = chestYield(CL, +t, owned, st.chestBonus || 0);
           for (const e2 of y.singles) if (e2.key === key) v = Math.max(v, cFarm[t] * e2.perUnit);
           for (const g of y.groups) if (g.key === key) v = Math.max(v, cFarm[t] * g.perUnit);
         }
@@ -19257,7 +19268,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.5" : "dev";
+  var VERSION = true ? "0.50.6" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -22134,7 +22145,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var scrollSteps = (t) => Math.ceil((t + 1) / 2);
   var scrollStepChance = (lv) => 0.02 + (Math.min(99, Math.max(1, lv || 1)) - 1) / 98 * 0.08;
   var chestCompletionXP = (t) => (t + 1) * 250;
-  var chestRolls = (t) => Math.ceil((t + 1) / 2);
+  var chestRolls = (t, bonus = 0) => Math.ceil((t + 1) / 2) + bonus;
   var chestUnlockOneIn = (t) => 100 + 50 * t;
   var chestSpecialOneIn = (t) => 300 - 20 * t;
   var chestDToolOneIn = (t, d) => d === 2 ? 1500 - 100 * t : 300 - 20 * t;
@@ -22185,8 +22196,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     L.chests.forEach(add);
     return out;
   }
-  function chestYield(L, t, owned) {
-    const singles = [], groups = [], rolls = chestRolls(t);
+  function chestYield(L, t, owned, bonus = 0) {
+    const singles = [], groups = [], rolls = chestRolls(t, bonus);
     if (L.chests[t] && !owned(L.chests[t])) singles.push({ key: L.chests[t].keys[0], perUnit: 1 });
     for (const e of L.unlocks[t]) if (!owned(e)) singles.push({ key: e.keys[0], perUnit: rolls / chestUnlockOneIn(t) });
     if (t % 2 === 0) {
@@ -22666,7 +22677,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     byM.last = { skills: skills.slice(), out };
     return out;
   }
-  function parallelFamilies(m, skills) {
+  function parallelFamilies(m, skills, chestBonus = 0) {
     const out = [], x = xpChanceKeys(m, skills);
     for (const [s, es] of x.list) out.push({ id: "xp:" + s, members: es.map((e) => ({ key: e.key, p: 1 / e.div })) });
     out.push({ id: "xp:any", members: x.any.map((e) => ({ key: e.key, p: 1 / e.div })) });
@@ -22702,7 +22713,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const t of TIERS) {
       const ms = [];
       if (L.chests[t]) ms.push({ key: L.chests[t].keys[0], p: 1, keys: L.chests[t].keys });
-      for (const e of L.unlocks[t]) ms.push({ key: e.keys[0], p: chestRolls(t) / chestUnlockOneIn(t), keys: e.keys });
+      for (const e of L.unlocks[t]) ms.push({ key: e.keys[0], p: chestRolls(t, chestBonus) / chestUnlockOneIn(t), keys: e.keys });
       if (ms.length) out.push({ id: "chest:t" + t, members: ms });
     }
     return out;
@@ -22992,7 +23003,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const c = chests[t];
         if (!(c > 0)) continue;
         any = true;
-        const y = chestYield(L, +t, own);
+        const y = chestYield(L, +t, own, st.chestBonus || 0);
         for (const e of y.singles) add(e.key, c * e.perUnit);
         for (const g of y.groups) addGroup(g.key.slice("group:".length), g.keys, c * g.perUnit);
       }
@@ -23991,8 +24002,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const combat = spec.combat && spec.combat.has(id);
     return (combat ? QUEUE.CREDIT_PER_COMBAT_TASK : QUEUE.CREDIT_PER_SKILL_TASK) + (spec.discovery && spec.discovery[id] || 0);
   }
-  var DISCOVERY_SLAY_NOTE = 'unknown: whether a slay task drinks a Potion of Discovery charge and earns its +1 reroll credit (the tooltip says "per task"; the server applies it): read as yes';
-  var DISCOVERY_CHEST_NOTE = "unmodelled: a Potion of Discovery's extra treasure chest loot rolls (+1 at T5, +2 at T8; whether opening a chest spends a charge is server-side) and its +1 skill credit per task (the sim does not plan skill levers over time yet)";
+  var DISCOVERY_SLAY_NOTE = "unknown: whether a slay task's Discovery charge also pays the +1 reroll credit (Steven: it spends a charge and pays +1 slay point; the credit read as yes)";
+  var DISCOVERY_CHEST_NOTE = "unmodelled: a Potion of Discovery's +1 skill credit per task is counted in the skill's credit pool (simulate credits), spent by the lever plan";
+  var CHEST_BONUS_NOTE = "unknown: a treasure chest opened while a Potion of Discovery is active rolls +1 (T5) / +2 (T8) loot rolls and spends no charge (other players, via Steven; server-side): the sim opens every chest under the best potion held or brewable, at no cost";
   var SPILL_NOTE = "unmodelled: rows where the queue offered only tasks no track runs (spill) take no time in the split";
   var UNT_S = "~untracked:skill";
   var UNT_C = "~untracked:combat";
@@ -24484,7 +24496,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var rowValueOf = (p, q, v, lambda, policies, spillValue) => rowValue(p, q, v, lambda, policies, coverage, spillValue);
 
   // src/core/sim/potions.js
-  var POTION_ATTACK_NOTE = "unknown: whether a monster's missed attack spends a defend potion charge (Steven: being attacked spends them; read as every attack) and that style potions count only your own attacks of their style (Steven; server-side)";
+  var POTION_ATTACK_NOTE = "unknown (server-side, per Steven): style potions count only your own attacks of their style; a defend potion every monster attack on you, dodged ones included";
   var SPIRIT_POTION_NOTE = "unknown: exactly when a spirit potion charge fires (server-side; tooltip: below 10% Spirit in combat)";
   var POTION_EFFICIENCY_NOTE = "unmodelled: Potion Efficiency counted at the Alms level when the potion is used (the server applies it when one is drunk)";
   function potionEfficiency(alms) {
@@ -27841,6 +27853,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
     st.stock = materialStock(p, ctx, m.items);
+    const chestBonus = () => {
+      if (opts.noDiscovery) return 0;
+      const pp = toPlayer(st, p, true);
+      let b = 0;
+      for (const o of discoveryChoices(st, ctx, pp.skills.brew && pp.skills.brew.level || 1, /* @__PURE__ */ new Set())) b = Math.max(b, R.DISCOVERY_POTION_LOOKUP[o.potion].chestBonusRolls || 0);
+      return b;
+    };
+    st.chestBonus = chestBonus();
     const p0 = p, gearOn = !opts.noGear, gearGot = {};
     let gearNew = [];
     if (gearOn) p = gearPlayer(p0, m.items, STYLE_MAP, gearGot).player;
@@ -27953,7 +27973,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const trueGoals = { ...goals };
     if (!median) {
       const gated = new Set(gate);
-      for (const f of parallelFamilies(m, skills)) {
+      for (const f of parallelFamilies(m, skills, st.chestBonus)) {
         const miss = f.members.filter((e) => !(e.keys || [e.key]).some((k) => st.own[k] >= 0.5));
         if (miss.length < 2 && !(miss.length && f.id.startsWith("xp:"))) continue;
         miss.sort((a, b) => b.p - a.p || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -28980,6 +29000,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     function withDiscovery(act) {
+      st.chestBonus = chestBonus();
+      if (st.chestBonus > 0) info(CHEST_BONUS_NOTE);
       if (opts.noDiscovery) return act;
       const pp = toPlayer(st, p, true);
       const opt = discoveryChoices(st, ctx, pp.skills.brew && pp.skills.brew.level || 1, makersOf(act));
@@ -29108,7 +29130,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         out.need[key] = need;
       };
       for (const j of spec.tiers) {
-        const log = {}, y = chestYield(L, j, own);
+        const log = {}, y = chestYield(L, j, own, st.chestBonus || 0);
         for (const e of y.singles) if (want.has(e.key)) {
           const f = famOf.get(e.key);
           if (f && f.last !== e.key) {
@@ -30165,7 +30187,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const { itemId, quantity: n } of list) {
         const c = /^treasure_chest_t(\\\\d+)$/.exec(itemId);
         if (c && n > 0) {
-          const t = +c[1], L = chestLogOf(m), y = chestYield(L, t, (e) => ownedEntry(st, e) || e.keys.some((k) => got.has(k)));
+          const t = +c[1], L = chestLogOf(m), y = chestYield(L, t, (e) => ownedEntry(st, e) || e.keys.some((k) => got.has(k)), st.chestBonus || 0);
           (out.chests || (out.chests = {}))[t] = (out.chests && out.chests[t] || 0) + n;
           if (st.skills.discover) gainLump("discover", n * chestCompletionXP(t), true);
           for (const e of y.singles) {
@@ -30697,7 +30719,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         let v = own === un && best.has(key) ? best.get(key).perHour : 0;
         const owned = (e2) => ownedEntry({ own }, e2);
         for (const t in cFarm) {
-          const y = chestYield(CL, +t, owned);
+          const y = chestYield(CL, +t, owned, st.chestBonus || 0);
           for (const e2 of y.singles) if (e2.key === key) v = Math.max(v, cFarm[t] * e2.perUnit);
           for (const g of y.groups) if (g.key === key) v = Math.max(v, cFarm[t] * g.perUnit);
         }

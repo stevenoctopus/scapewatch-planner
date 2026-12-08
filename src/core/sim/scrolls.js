@@ -21,7 +21,7 @@
 //    .08 per successful Discover action (lv = the Discover level).
 //  - A finished scroll is treasure_chest_t<t>; opening it gives chestCompletionXP(t) = (t + 1) × 250 Discover XP and
 //    ceil((t + 1) / 2) loot rolls (+ chestBonusRolls of a Potion of Discovery: t2 0, t5 1, t8 2; potions are not
-//    modelled, so none).
+//    modelled, so none): chestBonus in simulate.js, Steven).
 //  - Per loot roll: each of enchanted_compass_t, coin_purse_t, looters_sack_t, wayfarer_wrap_t (the chest's tier) at
 //    1 / chestUnlockOneIn(t) = 1 / (100 + 50t); on even tiers also extender_ and reducer_<CHEST_SPECIAL_TIER_KEYS[t/2]>
 //    (t1, t2, t3, t4, t5, c) at 1 / chestSpecialOneIn(t) = 1 / (300 − 20t), "a hit fills the family from its lowest
@@ -83,7 +83,9 @@ export const bardGoldChance = t => 195 / (BARD_NON_SCROLL_WEIGHT_TOTAL + (bardSc
 export const scrollSteps = t => Math.ceil((t + 1) / 2);
 export const scrollStepChance = lv => 0.02 + (Math.min(99, Math.max(1, lv || 1)) - 1) / 98 * 0.08;
 export const chestCompletionXP = t => (t + 1) * 250;
-export const chestRolls = t => Math.ceil((t + 1) / 2);
+// a chest opened while a Potion of Discovery is active rolls its chestBonusRolls more (+1 at T5, +2 at T8), and opening
+// spends no charge (Steven, 7 Dec 2026, from other players; the client only shows "+N treasure chest rolls")
+export const chestRolls = (t, bonus = 0) => Math.ceil((t + 1) / 2) + bonus;
 export const chestUnlockOneIn = t => 100 + 50 * t;
 export const chestSpecialOneIn = t => 300 - 20 * t;
 export const chestDToolOneIn = (t, d) => (d === 2 ? 1500 - 100 * t : 300 - 20 * t);
@@ -147,8 +149,8 @@ export function chestKeys(m, keyOf) {
  * What one chest of tier t gives the entries `owned` (e => boolean) says you lack: { singles: [{ key, perUnit }],
  * groups: [{ key: 'group:chest_d<d>', group: true, keys, perUnit }] } (perUnit: Λ per chest; a group's hits per chest).
  */
-export function chestYield(L, t, owned) {
-  const singles = [], groups = [], rolls = chestRolls(t);
+export function chestYield(L, t, owned, bonus = 0) {
+  const singles = [], groups = [], rolls = chestRolls(t, bonus);
   if (L.chests[t] && !owned(L.chests[t])) singles.push({ key: L.chests[t].keys[0], perUnit: 1 });
   for (const e of L.unlocks[t]) if (!owned(e)) singles.push({ key: e.keys[0], perUnit: rolls / chestUnlockOneIn(t) });
   if (t % 2 === 0) {

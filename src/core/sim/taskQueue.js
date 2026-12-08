@@ -445,8 +445,10 @@ export function creditPerTask(spec, id) {
   const combat = spec.combat && spec.combat.has(id);
   return (combat ? QUEUE.CREDIT_PER_COMBAT_TASK : QUEUE.CREDIT_PER_SKILL_TASK) + ((spec.discovery && spec.discovery[id]) || 0);
 }
-export const DISCOVERY_SLAY_NOTE = 'unknown: whether a slay task drinks a Potion of Discovery charge and earns its +1 reroll credit (the tooltip says "per task"; the server applies it): read as yes';
-export const DISCOVERY_CHEST_NOTE = 'unmodelled: a Potion of Discovery\'s extra treasure chest loot rolls (+1 at T5, +2 at T8; whether opening a chest spends a charge is server-side) and its +1 skill credit per task (the sim does not plan skill levers over time yet)';
+// Steven (7 Dec 2026): a slay task spends a Discovery charge (it pays one more slay point), so it earns the +1 too
+export const DISCOVERY_SLAY_NOTE = 'unknown: whether a slay task\'s Discovery charge also pays the +1 reroll credit (Steven: it spends a charge and pays +1 slay point; the credit read as yes)';
+export const DISCOVERY_CHEST_NOTE = 'unmodelled: a Potion of Discovery\'s +1 skill credit per task is counted in the skill\'s credit pool (simulate credits), spent by the lever plan';
+export const CHEST_BONUS_NOTE = 'unknown: a treasure chest opened while a Potion of Discovery is active rolls +1 (T5) / +2 (T8) loot rolls and spends no charge (other players, via Steven; server-side): the sim opens every chest under the best potion held or brewable, at no cost';
 // Bloodcoins (the potion's "+1 bloodcoin per task"): items.json value 0, no shop and no collection-log entry; the client
 // only stakes them in PvP and clan coffers. They change no finish time, so the sim leaves them out (exactly 0).
 

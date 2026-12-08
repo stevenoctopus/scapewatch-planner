@@ -100,3 +100,12 @@ test('Barter reroll credits: +1 per Barter task on a Potion of Discovery, on top
   assert.equal(creditsPerHour({ barterTasks: 3 }, false), 6);
   assert.equal(creditsPerHour({ barterTasks: 3, discoveryBarterTasks: 2 }, false), 8);
 });
+
+test('a chest opened under a Potion of Discovery rolls chestBonusRolls more (T5 +1, T8 +2; no charge: Steven)', async () => {
+  const { chestRolls, chestYield, chestUnlockOneIn } = await import('../src/core/sim/scrolls.js');
+  assert.equal(chestRolls(8), 5); assert.equal(chestRolls(8, 2), 7); assert.equal(chestRolls(3, 1), 3);
+  const L = { chests: [], unlocks: { 4: [{ keys: ['u4'] }] }, families: { extender: [], reducer: [] }, d: { 1: [], 2: [] } };
+  const y0 = chestYield(L, 4, () => false), y2 = chestYield(L, 4, () => false, 2);
+  assert.equal(y0.singles[0].perUnit, 3 / chestUnlockOneIn(4));
+  assert.equal(y2.singles[0].perUnit, 5 / chestUnlockOneIn(4));
+});
