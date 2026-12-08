@@ -285,11 +285,14 @@ export function bestTrades(segs, caps, C, B) {
  * gear: { id: chance bought }, crafted: { id: crafts made (the sold ones and the kept one) }, xpHalfWidth, samples }.
  */
 export const CRAFT_SELL_NOTE = 'a Barter panel\'s sell row for a piece you can craft is supplied by crafting it then (a craft is instant): each unit sold is worth its price in gold plus the craft\'s XP less its materials at the plan\'s prices; rows share the materials held, the dearest sale first, and a sale keeps one piece in the bank (one more craft when none is held)';
-export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
-  const C = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
-  const R = { buy: priceRange('buy', notes), sell: priceRange('sell', notes) };
-  const types = BARTER.SLOT_TYPES, r = rng(seed);
-  const price = (e, side, u) => { const [lo, hi] = R[side]; return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u))); };
+/**
+ * The solver of one panel as rolled, for panelOptimal's inputs: C charges, B the panel XP's worth, goldP the hours
+ * a gold got from a sale is worth and goldBuyP the hours a gold paid for a buy is worth (the same price unless the
+ * caller holds two: seenPanel). fill false: no buy is made only to use up a charge. Returns solve(drawn), drawn:
+ * [{ e: { id }, side, price } | null] by row -> { worth, finish, take: [units per seg], segs, kept: [cap kinds of
+ * the crafted sales that keep one more piece] }.
+ */
+export function panelSolver({ C, B, info = {}, mats = {}, gear = new Set(), goldP = 0, goldBuyP = goldP, fill = true }) {
   // the units a row (item e, side, price) offers, as segments and caps
   const segsOf = (row, e, side, pr, segs, caps) => {
     const x = info[e.id] || null, h = x ? x.held || 0 : 0, nd = x ? Math.max(0, x.need || 0) : 0, ip = x ? x.price || 0 : 0;
@@ -301,13 +304,13 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mat
       if (x && x.craft) segs.push({ v: pr * goldP - x.craft.cost, k: 'craft:' + e.id, row, id: e.id, side, price: pr, craft: x.craft });
     } else {
       const want = Math.max(0, Math.floor(nd - h));
-      if (want > 0 && ip > 0) { segs.push({ v: ip - pr * goldP, k: 'want:' + e.id, row, id: e.id, side, price: pr }); caps['want:' + e.id] = want; }
+      if (want > 0 && ip > 0) { segs.push({ v: ip - pr * goldBuyP, k: 'want:' + e.id, row, id: e.id, side, price: pr }); caps['want:' + e.id] = want; }
       const gw = gear instanceof Set ? (gear.has(e.id) ? 1e12 : null) : gear[e.id];
-      if (gw > 0) { segs.push({ v: gw - pr * goldP, k: 'gear:' + e.id, row, id: e.id, side, price: pr }); caps['gear:' + e.id] = 1; }
-      segs.push({ v: -pr * goldP, k: 'fill:' + row, row, id: e.id, side, price: pr });
+      if (gw > 0) { segs.push({ v: gw - pr * goldBuyP, k: 'gear:' + e.id, row, id: e.id, side, price: pr }); caps['gear:' + e.id] = 1; }
+      if (fill) segs.push({ v: -pr * goldBuyP, k: 'fill:' + row, row, id: e.id, side, price: pr });
     }
   };
-  const solve = drawn => {
+  return drawn => {
     for (let skip = null; ;) {
       const segs = [], caps = {};
       drawn.forEach((d, i) => { if (d) segsOf(i, d.e, d.side, d.price, segs, caps); });
@@ -335,6 +338,61 @@ export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mat
       return { ...res, worth: res.worth - fixed, segs, kept: Object.keys(sold) };
     }
   };
+}
+/**
+ * The best trades of a panel as it stands in the game (the Automator's panel step). rows: [{ id, side: 'buy' |
+ * 'sell', price } | null] by slot; charges: those left; xp: the Barter XP its last charge pays; xpP, info, mats,
+ * gear, goldP, goldBuyP: as panelSolver (the plan's: a split's `panel`); gold: the gold held (Infinity: not
+ * limiting). Buys are paid from the gold held and what the panel's own sells bring; when that does not cover the
+ * best trades, no buy is made only to use up a charge and the other buys are cut to the gold, dearest worth first.
+ * -> { worth (hours), finish (every charge used: the XP is paid), short (the gold did not cover the best trades),
+ *      trades: [{ row, id, side, price, qty, crafted (units to craft first; a sell), keep (1: one more craft, kept) }]
+ *      (sells first) }.
+ */
+export function seenPanel({ rows, charges, xp = 0, xpP = 0, info = {}, mats = {}, gear = {}, goldP = 0, goldBuyP = goldP, gold = Infinity }) {
+  const C = Math.max(0, Math.floor(charges || 0)), B = xpP * xp;
+  if (!(C > 0)) return { worth: 0, finish: false, short: false, trades: [] };
+  const drawn = (rows || []).map(r => (r && r.id && r.price > 0 ? { e: { id: r.id }, side: r.side, price: r.price } : null));
+  const paid = res => { let g = 0; res.segs.forEach((sg, i) => { g += (sg.side === 'sell' ? 1 : -1) * res.take[i] * sg.price; }); return g; };
+  let res = panelSolver({ C, B, info, mats, gear, goldP, goldBuyP })(drawn), short = false;
+  if (gold + paid(res) < 0) {
+    short = true;
+    res = panelSolver({ C, B, info, mats, gear, goldP, goldBuyP, fill: false })(drawn);
+    let left = gold;
+    res.segs.forEach((sg, i) => { if (sg.side === 'sell') left += res.take[i] * sg.price; });
+    const take = res.take.slice();
+    let worth = res.worth, used = 0;
+    for (const i of res.segs.map((_, j) => j).filter(j => res.segs[j].side === 'buy' && take[j] > 0).sort((a, b) => res.segs[b].v - res.segs[a].v || a - b)) {
+      const sg = res.segs[i], q = Math.min(take[i], Math.max(0, Math.floor(left / sg.price)));
+      worth -= (take[i] - q) * sg.v; left -= q * sg.price; take[i] = q;
+    }
+    for (const q of take) used += q;
+    const finish = used >= C && C > 0;
+    if (res.finish && !finish) worth -= B;
+    res = { ...res, take, worth, finish };
+  }
+  const by = new Map();
+  res.segs.forEach((sg, i) => {
+    const q = res.take[i];
+    if (!(q > 0)) return;
+    const key = sg.row + ':' + sg.side;
+    const t = by.get(key) || { row: sg.row, id: sg.id, side: sg.side, price: sg.price, qty: 0, crafted: 0, keep: 0 };
+    t.qty += q;
+    if (sg.craft) { t.crafted += q; if (res.kept.includes(sg.k)) t.keep = 1; }
+    by.set(key, t);
+  });
+  // (an item on two sell rows keeps its one more craft once)
+  const keptSeen = new Set();
+  const trades = [...by.values()].sort((a, b) => (a.side === b.side ? a.row - b.row : a.side === 'sell' ? -1 : 1));
+  for (const t of trades) if (t.keep) { if (keptSeen.has(t.id)) t.keep = 0; else keptSeen.add(t.id); }
+  return { worth: res.worth, finish: !!res.finish && C > 0, short, trades };
+}
+export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+  const C = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
+  const R = { buy: priceRange('buy', notes), sell: priceRange('sell', notes) };
+  const types = BARTER.SLOT_TYPES, r = rng(seed);
+  const price = (e, side, u) => { const [lo, hi] = R[side]; return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u))); };
+  const solve = panelSolver({ C, B, info, mats, gear, goldP });
   const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, crafted: {}, worth: 0 };
   for (let n = 0; n < samples; n++) {
     const drawn = rows.slots.map(i => {

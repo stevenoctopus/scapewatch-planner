@@ -29,7 +29,7 @@
 
 import { skillEarned } from '../core/sim/credits.js';
 import { skillYieldRates } from '../core/sim/firsts.js';
-import { stallMixes } from '../core/sim/barter.js';
+import { stallMixes, panelOpen } from '../core/sim/barter.js';
 import { leverCost } from '../core/points.js';
 import { fortressCal } from './raidRates.js';
 import { materialStock, MIN_INPUT_ACTIONS, GOLD_POOL } from '../core/sim/rates.js';
@@ -164,6 +164,16 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
     const q = conn.state.quests || {};
     return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), ctx.goals || null, ctx.taskQueue || null]);
   }
+  // the prices a solve hands the next one for its panels: today's stage's own (the XP prices the stage after lent
+  // the snapshot, stage.next.priced, are another state's and are left out)
+  let panelPrior = null, nowUnpriced = false;
+  function priorOf(snap) {
+    if (!snap || !snap.prices || !(snap.finish > 0)) return null;
+    const lent = (snap.stage && snap.stage.next && snap.stage.next.priced) || [];
+    const xp = { ...(snap.prices.xp || {}) };
+    for (const s of lent) delete xp[s];
+    return { prices: { ...snap.prices, xp }, finish: snap.finish };
+  }
   async function computeNow() {
     if (nowBusy) { nowAgain = true; return; }
     nowBusy = true;
@@ -175,16 +185,26 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
       if (!ctx.ad) return;
       // (the solve is the account's as it stands, with the context's own levers, the live ones)
       const sig = nowSigOf(ctx, p);
-      if (nowSnap && nowSnap.sig === sig) return;
+      if (nowSnap && nowSnap.sig === sig && !nowUnpriced) return;
       if (nowFailed === sig) return; // this state's prices failed: not asked again until it moves (or refreshNow)
       const t0 = now(), at = new Date();
       const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
       let snap = null;
-      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true, staged: true }); }
+      // the Barter panels of this solve are traded at the last solve's prices (simulate.js PANEL_PRIOR_NOTE: a solve
+      // has no prices of its own when it prices its panels). The first solve has none, so with panels open it is
+      // made once more with its own prices.
+      const prior = panelPrior, ctxNow = prior ? { ...ctx, panelPrices: prior } : ctx;
+      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx: ctxNow, modelState }) : nowPrices(m, accountSnapshot(p), ctxNow, { planLevers: true, staged: true }); }
       catch (e) { snap = { error: String((e && e.message) || e) }; }
       // a failure leaves no prices: the last ones were another state's, so the planner goes back to the old estimate
       // and nowError says why
-      if (snap && !snap.error) { nowSnap = { at, sig, snap, ms: now() - t0 }; nowEnv = { m, ctx }; nowError = null; nowFailed = null; attachBoosts(); computeBoosts(); }
+      if (snap && !snap.error) {
+        nowSnap = { at, sig, snap, ms: now() - t0 }; nowEnv = { m, ctx: ctxNow }; nowError = null; nowFailed = null;
+        panelPrior = priorOf(snap);
+        nowUnpriced = !prior && !!panelPrior && panelOpen((p.skills.barter && p.skills.barter.level) || 1);
+        if (nowUnpriced) nowAgain = true;
+        attachBoosts(); computeBoosts();
+      }
       else { nowSnap = null; nowEnv = null; nowFailed = sig; nowError = (snap && snap.error) || 'the worker gave no prices'; }
       for (const fn of nowListeners) { try { fn(nowSnap); } catch (e) { /* a listener's problem */ } }
     } catch (e) {
@@ -224,15 +244,16 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
     if (!p || !p.skills) return;
     const cands = boostCandidates(m, p, snap), sig = boostSig(ctx, p, cands);
     if (boostState && boostState.sig === sig) return;
-    if (!cands.length) { boostState = { sig, at: new Date(), base: null, list: [], ms: 0 }; boostError = null; attachBoosts(); return; }
+    // (with no candidate the worker is still asked: its answer carries the late-game price bounds, stages.js laterBounds)
+    if (!cands.length && !engine) { boostState = { sig, at: new Date(), base: null, list: [], ms: 0 }; boostError = null; attachBoosts(); return; }
     boostBusy = true;
     const t0 = now();
     try {
       const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs, rolls: snap.rolls || {} } };
       const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, q => nowBoostedStages(m, q, ctx));
       // (without the worker: the same check the worker adds to its answer, stages.js stageLater)
-      if (!engine && r && !r.error && !ctx.goals) { try { r.later = stageLater(m, job.p, ctx, laterBounds(m, job.p, ctx)); } catch (e) { r.later = null; } }
-      if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, later: r.later || null, ms: now() - t0 }; boostError = null; }
+      if (!engine && r && !r.error && !ctx.goals) { try { const b = laterBounds(m, job.p, ctx); r.later = stageLater(m, job.p, ctx, b); r.bounds = b ? { gold: b.gold, luck: b.luck } : null; } catch (e) { r.later = null; } }
+      if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, later: r.later || null, bounds: r.bounds || null, ms: now() - t0 }; boostError = null; }
       else boostError = (r && r.error) || 'the worker gave no boost values';
       attachBoosts();
       for (const fn of boostListeners) { try { fn(boostState); } catch (e) { /* a listener's problem */ } }
@@ -338,6 +359,10 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
       return {
         at: nowSnap.at, snap,
         stock: () => liveStock(),
+        // the most a gold or a Luck XP made today can be worth later, in hours (stages.js laterBounds, worked out
+        // with the boosts pass): { gold, luck } (0: that goal is met; null: not known), or undefined before that
+        // pass is in or when it gave none
+        later: () => (boostState && boostState.bounds ? { gold: boostState.bounds.gold, luck: boostState.bounds.luck } : undefined),
         worth: (option, o) => optionWorth(m, p, ctx, option, snap, { ...(stock ? { stock } : {}), ...(o || {}) }),
         reroll: args => rerollGain(m, p, ctx, snap, args),
       };

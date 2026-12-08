@@ -6,11 +6,12 @@ import { readFileSync } from 'node:fs';
 import {
   BARTER, barterDiscount, barterCost, panelCharges, panelXp, panelOpen, panelRows, priceRange, poolTier, poolAccess,
   creditsPerHour, panelsPerHour, wilson, stallMix, stallMixes, stallGoldPerItem, panelStats, panelBuyCosts, MIN_STALL_ITEMS, NOTES,
+  seenPanel,
 } from '../src/core/sim/barter.js';
 import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, rawPool, madePool, GOLD_POOL, stallPools } from '../src/core/sim/rates.js';
-import { simulate, DONATE_COL } from '../src/core/sim/simulate.js';
+import { simulate, DONATE_COL, PANEL_PRIOR_NOTE } from '../src/core/sim/simulate.js';
 
 const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 
@@ -168,6 +169,22 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
   assert.equal(d.r.barterPanels, undefined);
 });
 
+test('the first split prices its panels by prices handed in (ctx.panelPrices); without them its panels trade nothing', () => {
+  const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  const ctx = (extra = {}) => ({ ad, levers: {}, goals: { barter: X(25) }, log: false, measured: { barterStalls: { fish_stall: stall } }, ...extra });
+  const p = { ...player({ barter: 17 }), gold: 1e6 };
+  const first = c => simulate(m, p, { detours: [], levers: [] }, c, { noGear: true, expected: false, firstSplit: {} });
+  const a = first(ctx()), fa = a.firstSplit;
+  const b = first(ctx({ panelPrices: { prices: fa.prices, finish: fa.finish } })), fb = b.firstSplit;
+  const T = 'skill:barter:t0';
+  // the same credits either way; with prices a panel's XP is in the track's hour, and the split finishes sooner
+  near(fb.lp.tracks[T].panels, fa.lp.tracks[T].panels);
+  assert.ok(fa.lp.tracks[T].panels > 0);
+  assert.ok(fb.lp.tracks[T].xp.barter > fa.lp.tracks[T].xp.barter, fb.lp.tracks[T].xp.barter + ' vs ' + fa.lp.tracks[T].xp.barter);
+  assert.ok(fb.finish < fa.finish, fb.finish + ' vs ' + fa.finish);
+  assert.ok(b.unknown.includes(PANEL_PRIOR_NOTE) && !a.unknown.includes(PANEL_PRIOR_NOTE));
+});
+
 test('the gold split: Alms and Barter share the gold earned; never slower than donating it all, never below 0 gold', () => {
   // Plunder pays gold (its published figure); Barter's fish stall spends it; Alms needs donated gold
   const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
@@ -309,4 +326,33 @@ test('optimal panel: a sell row of a piece you can craft is supplied by crafting
   const pH = 1 - 9 / 16, pC = 9 / 16 - 1 / 4;
   assert.ok(Math.abs(e.sold.copper_helmet / 60 - pH) < sd(pH, e.samples), String(e.sold.copper_helmet));
   assert.ok(Math.abs(e.sold.copper_cap / 150 - pC) < sd(pC, e.samples), String(e.sold.copper_cap));
+});
+
+test('a panel as it stands (seenPanel): the plan\'s solver on the rows rolled; sells first; buys within the gold', () => {
+  const info = { perch: { held: 10, need: 0, price: 0 }, dagger: { held: 0, need: 0, price: 0, craft: { cost: -0.05, pools: { bars: 10 }, keep: 1 } } };
+  const base = { charges: 12, xp: 100, xpP: 0.01, info, mats: { bars: 35 }, goldP: 0.001, goldBuyP: 0.002 };
+  const rows = buy => [{ id: 'perch', side: 'sell', price: 5 }, { id: 'shrimp', side: 'buy', price: buy }, { id: 'dagger', side: 'sell', price: 30 }];
+  // 9 perch (one stays), 2 daggers crafted from 35 bars (a third craft is the one the bank keeps), and 1 buy to use
+  // the last charge: the panel XP (worth 1 h) pays for it
+  const a = seenPanel({ ...base, rows: rows(20) });
+  assert.deepEqual(a.trades, [
+    { row: 0, id: 'perch', side: 'sell', price: 5, qty: 9, crafted: 0, keep: 0 },
+    { row: 2, id: 'dagger', side: 'sell', price: 30, qty: 2, crafted: 2, keep: 1 },
+    { row: 1, id: 'shrimp', side: 'buy', price: 20, qty: 1, crafted: 0, keep: 0 },
+  ]);
+  assert.equal(a.finish, true); assert.equal(a.short, false);
+  near(a.worth, 9 * 0.005 + 2 * (0.03 + 0.05) + 0.05 - 20 * 0.002 + 1);
+  // the sells' gold pays the buy with none held
+  assert.deepEqual(seenPanel({ ...base, rows: rows(20), gold: 0 }).trades, a.trades);
+  // a buy the gold held and the sells' gold (105) do not cover is not made to use up a charge: the panel is not finished
+  const b = seenPanel({ ...base, rows: rows(200), gold: 0 });
+  assert.equal(b.short, true); assert.equal(b.finish, false);
+  assert.deepEqual(b.trades.map(t => [t.id, t.side, t.qty]), [['perch', 'sell', 9], ['dagger', 'sell', 2]]);
+  near(b.worth, 9 * 0.005 + 2 * 0.08 + 0.05);
+  // with the gold it is: one buy at 200 costs 0.4 h, the XP is worth 1 h
+  assert.equal(seenPanel({ ...base, rows: rows(200), gold: 1000 }).finish, true);
+  // a buy priced dearer than the XP is worth is not made, whatever the gold
+  assert.equal(seenPanel({ ...base, rows: rows(600), gold: 1e6 }).finish, false);
+  // no charges left: nothing to trade
+  assert.deepEqual(seenPanel({ ...base, rows: rows(20), charges: 0 }), { worth: 0, finish: false, short: false, trades: [] });
 });

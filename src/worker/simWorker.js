@@ -61,6 +61,8 @@ async function boosts(d) {
       try { bounds = laterBounds(m, d.p, d.ctx); } catch (e) { bounds = null; }
       await pause(); sync();
       try { val.later = bounds ? stageLater(m, d.p, d.ctx, bounds) : null; } catch (e) { val.later = null; }
+      // (the bounds themselves: the Automator's Barter panel step charges a buy's gold at its highest late price)
+      val.bounds = bounds ? { gold: bounds.gold, luck: bounds.luck } : null;
     }
     if (my === boostGen) post({ t: 'boosts', bid: d.bid, val });
   } catch (e) { post({ t: 'boosts', bid: d.bid, error: msgOf(e) }); }

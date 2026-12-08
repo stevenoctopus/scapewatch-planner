@@ -176,11 +176,12 @@ export function stageGear(m, q, ctx) {
 
 /**
  * The context a stage of account q is solved in: the stage's goals, no log, its gear to make (stageGear), and for a
- * stage after today's (opts.later) no bank stock. `gear` (stageGear's, worked out once) may be handed in.
+ * stage after today's (opts.later) no bank stock and no prices from outside for its panels (ctx.panelPrices are
+ * today's state's). `gear` (stageGear's, worked out once) may be handed in.
  */
 export function stageCtx(m, q, ctx, stage, opts = null) {
   const gear = (opts && opts.gear) || stageGear(m, q, ctx);
-  return { ...ctx, goals: stage.goals, log: false, ...(gear.length ? { craftOnly: gear.map(g => g.id) } : {}), ...(opts && opts.later ? { noStock: true } : {}) };
+  return { ...ctx, goals: stage.goals, log: false, ...(gear.length ? { craftOnly: gear.map(g => g.id) } : {}), ...(opts && opts.later ? { noStock: true, panelPrices: null } : {}) };
 }
 
 /**
@@ -313,7 +314,7 @@ export function laterBounds(m, p, ctx) {
   const price = (skill, read) => {
     const goal = m.valuation.targetXp(skill);
     if (!(goal > (own[skill] || 0))) return 0;
-    const fs = simulate(m, q, {}, { ...ctx, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+    const fs = simulate(m, q, {}, { ...ctx, panelPrices: null, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
     const v = fs && fs.finish > 0 ? read(fs.prices || {}) : null;
     return v > 0 ? v : null;
   };

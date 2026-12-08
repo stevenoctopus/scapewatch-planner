@@ -17,8 +17,11 @@ function fakeConn(p, customState) {
 }
 const fakeKnowledge = (yields = {}, scrollSteps = {}) => ({ data: () => ({ yields }), fortress: () => ({ runs: [], odds: {}, curve: {} }), scrollSteps: () => scrollSteps });
 
-function setup(opts = {}) {
+// (panels: false puts Barter below 10, so a first solve is not made a second time for its panels' prices: the tests
+// that count solves)
+function setup({ panels = true, ...opts } = {}) {
   const R = realisticAccount();
+  if (!panels) R.p.skills.barter = { level: 9, xp: 0 };
   const conn = fakeConn(R.p, { weights: { skills: { luck: 3, fish: 1 } }, totalSkillCredits: 40 });
   const knowledge = fakeKnowledge({ 'plunder:plunder10': { n: 40, items: { gold: 2000 } } });
   const rewards = { status: () => ({ thanksReady: false, thanksIn: 5 }) };
@@ -97,7 +100,7 @@ test('live prices: off unless asked for; on the Automator\'s triggers, one reque
   const snap = { t: 0, finish: 12, prices: { xp: { fish: 0.001 }, luck: 0, gold: 0, log: {}, pool: {}, row: {} }, walk: { v: 10, B: 28 }, time: {}, stock: {}, acts: {}, mobs: {}, rent: {}, queue: null };
   const engine = { stop() {}, now: async job => { jobs.push(job); return snap; } };
   let on = false;
-  const { app, conn } = setup({ engine, livePrices: () => on, nowDebounceMs: 20 });
+  const { app, conn } = setup({ engine, livePrices: () => on, nowDebounceMs: 20, panels: false });
   try {
     conn.emit('task_complete');
     await sleep(60);
@@ -167,6 +170,43 @@ test('live prices: off unless asked for; on the Automator\'s triggers, one reque
   } finally { app.stop(); }
 });
 
+test('live prices: a solve hands its prices to the next one for its Barter panels; the first is made once more with its own', async () => {
+  const jobs = [];
+  const snap = { t: 0, finish: 12, prices: { xp: { fish: 0.001, barter: 0.002, mine: 0.5 }, luck: 0, gold: 0, log: {}, pool: { 'raw:fish:t0': 0.01 }, row: {} }, stage: { next: { priced: ['mine'] } }, walk: { v: 10, B: 28 }, time: {}, stock: {}, acts: {}, mobs: {}, rent: {}, queue: null };
+  const engine = { stop() {}, now: async job => { jobs.push(job); return snap; } };
+  const { app, conn } = setup({ engine, livePrices: () => true, nowDebounceMs: 10 });
+  try {
+    // panels not open (Barter below 10): one solve, nothing to price
+    conn.state.player.skills.barter = { level: 9, xp: 1000 };
+    await app.refreshNow();
+    await sleep(60);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].ctx.panelPrices, undefined);
+    // the next state's solve gets the last solve's prices: today's own (the XP price the stage after lent is left out)
+    conn.state.player.collectionsCount = (conn.state.player.collectionsCount || 0) + 1;
+    await app.refreshNow();
+    await sleep(60);
+    assert.equal(jobs.length, 2);
+    assert.deepEqual(jobs[1].ctx.panelPrices, { prices: { ...snap.prices, xp: { fish: 0.001, barter: 0.002 } }, finish: 12 });
+  } finally { app.stop(); }
+  // panels open and no solve before: the first solve has no prices for them, so it is made once more with its own
+  const jobs2 = [];
+  const engine2 = { stop() {}, now: async job => { jobs2.push(job); return snap; } };
+  const s2 = setup({ engine: engine2, livePrices: () => true, nowDebounceMs: 10 });
+  try {
+    s2.conn.state.player.skills.barter = { level: 10, xp: 2000 };
+    await s2.app.refreshNow();
+    await sleep(80);
+    assert.equal(jobs2.length, 2);
+    assert.equal(jobs2[0].ctx.panelPrices, undefined);
+    assert.equal(jobs2[1].ctx.panelPrices.finish, 12);
+    // and then the state is cached as before
+    s2.conn.emit('task_complete');
+    await sleep(60);
+    assert.equal(jobs2.length, 2);
+  } finally { s2.app.stop(); }
+});
+
 test('live prices need the solve\'s worker: without one nothing is worked out on this thread', async () => {
   const { app, conn } = setup({ livePrices: () => true, nowDebounceMs: 5 });
   try {
@@ -192,7 +232,7 @@ test('boosts: valued once per state after the live prices, on the snapshot the p
     now: async job => { nows.push(job); return mk(); },
     boosts: async job => { jobs.push(job); return { base: 100, list: [{ key: 'log:test_slime:test_lantern', taskId: 'test_slime', itemId: 'test_lantern', oneIn: 500, bucket: 'tools', name: 'Test Lantern', worth: 40, rollsPerKill: 1, hoursToGet: 2.5, lossPerHour: 0.4, hazard: 0.08, hoursUntil: 12.5, dropWorth: 5 }] }; },
   };
-  const { app, conn } = setup({ engine, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(m2) });
+  const { app, conn } = setup({ engine, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(m2), panels: false });
   try {
     let told = 0;
     app.onBoosts(() => { told++; });
@@ -220,7 +260,8 @@ test('boosts: valued once per state after the live prices, on the snapshot the p
     p.collectionsCount = (p.collectionsCount || 0) + 1;
     conn.emit('collection_unlocked');
     await sleep(60);
-    assert.equal(nows.length, 3); assert.equal(jobs.length, 1);
+    // (the worker is still asked with no candidate left: its answer carries the late-game price bounds)
+    assert.equal(nows.length, 3); assert.equal(jobs.length, 2);
     assert.deepEqual(app.getBoosts().list, []);
     assert.equal(app.pricer().worth({ kind: 'slay', task: { taskId: 'test_slime', killTarget: 50 } }).terms['boost:test_lantern'], undefined);
   } finally { app.stop(); }

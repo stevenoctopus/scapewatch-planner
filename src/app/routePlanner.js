@@ -705,5 +705,5 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     }
   }
 
-  return { analyse, valueOptions, valueContext, setGoals, setCraftCost, goldModel, rerollPolicy, goldRatesBySkill, goldEndRate, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+  return { analyse, valueOptions, valueContext, livePricer, setGoals, setCraftCost, goldModel, rerollPolicy, goldRatesBySkill, goldEndRate, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
 }

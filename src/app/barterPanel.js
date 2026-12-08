@@ -8,6 +8,20 @@
 // materials, craft and sell at the Barter menu; a craft is instant): each crafted unit is worth its price in gold
 // less what the craft costs (its materials at their value less its XP). The row keeps one piece in the bank, so
 // one more is crafted when the bank holds none.
+//
+// With the plan's prices on (planner.livePricer(): the solve of today's state), the panel as rolled is solved by the
+// plan's own panel model (sim/barter.js seenPanel) with the inputs that solve priced its panels with (its `panel`:
+// what a unit of each item is worth to the stage, what the stage still needs, what can be crafted and at what cost,
+// the Barter XP's price), on the bank as it is now:
+// - a sale's gold counts at the plan's price for gold (nothing in a stage that leaves Alms for later), a buy's gold
+//   at the most a gold can be worth later (stages.js laterBounds), so a trade made is worth making at any price of
+//   gold in between. Until that bound is known no buy is made.
+// - the plan banks the reroll credits while a panel rolled at the Barter goal's last level is worth more (BANK_NOTE):
+//   then a used-up panel is not rerolled.
+// - before that solve has priced its panels (its first pass) nothing is traded.
+// Without the plan's prices the old estimate below stands.
+
+import { seenPanel, panelXp, panelOpen } from '../core/sim/barter.js';
 
 export function createBarterPanel({ conn, cfg, planner, status, crafting = null }) {
   const S = conn.state;
@@ -15,9 +29,52 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
   const bankQty = (p, id) => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
 
+  // The panel at the plan's prices (see the header): the same shape as plan()'s answer, with source 'plan'.
+  function planAtPrices(m, pr) {
+    const p = S.player, bp = p && p.barterPanel, pn = pr.snap.panel;
+    if (!bp || !bp.slots) return null;
+    const lvl = (p.skills.barter && p.skills.barter.level) || 1;
+    if (!panelOpen(lvl)) return null;
+    const charges = Math.max(0, bp.remainingQty | 0);
+    const xp = panelXp(lvl, pn ? pn.xpN : 0);
+    if (!pn) return { charges, trades: [], reroll: false, panelXp: xp, source: 'plan', wait: 'the solve has not priced its panels yet' };
+    let stock = null;
+    try { stock = pr.stock ? pr.stock() : null; } catch (e) { stock = null; }
+    const info = {};
+    for (const id in pn.info) {
+      const x = pn.info[id], held = bankQty(p, id);
+      // (a priced unit is one the stage uses up: every unit held is needed)
+      info[id] = { held, need: x.price > 0 ? Math.max(x.need || 0, held) : x.need || 0, price: x.price || 0 };
+      // crafted to sell: only with the crafting step, and a recipe the game has for it now
+      const rc = x.craft && crafting && crafting.recipeOf ? crafting.recipeOf(m, id) : null;
+      if (rc) info[id].craft = { cost: x.craft.cost, pools: x.craft.pools, keep: held >= 1 ? 0 : 1, recipe: rc };
+    }
+    const mats = {};
+    for (const pl in pn.mats) mats[pl] = Math.max(0, stock && pl in stock ? stock[pl] : pn.mats[pl]);
+    // a gear piece the plan would wear, unless the bank has one by now
+    const gear = {};
+    for (const id in pn.gear || {}) if (!(bankQty(p, id) >= 1)) gear[id] = pn.gear[id];
+    // a buy's gold: at the most a gold can be worth later; not known yet: no buy
+    let lt;
+    try { lt = pr.later ? pr.later() : undefined; } catch (e) { lt = undefined; }
+    const bound = lt && typeof lt.gold === 'number' ? lt.gold : null;
+    const rows = bp.slots.map(s => {
+      if (!s || !s.unlocked || !s.itemId || !(s.price > 0)) return null;
+      if (s.xpOnBuy && bound === null) return null;
+      return { id: s.itemId, side: s.xpOnBuy ? 'buy' : 'sell', price: s.price };
+    });
+    const r = seenPanel({ rows, charges, xp, xpP: pn.xpP || 0, info, mats, gear, goldP: pn.goldP || 0, goldBuyP: Math.max(pn.goldP || 0, bound || 0), gold: bankQty(p, 'gold') });
+    const trades = r.trades.map(t => ({ i: t.row, side: t.side, itemId: t.id, price: t.price, qty: t.qty, ...(t.crafted > 0 ? { craft: info[t.id].craft.recipe, crafted: t.crafted, keep: t.keep } : {}) }));
+    const banking = !!(pn.bank && lvl < pn.bank.level);
+    const reroll = charges <= 0 && (p.barterRerollCredits || 0) >= 10 && !banking;
+    return { charges, trades, reroll, panelXp: xp, source: 'plan', worth: r.worth, finish: r.finish, banking, ...(bound === null ? { wait: 'buys wait for the late-game price of gold' } : {}) };
+  }
+
   function plan(m) {
     const p = S.player;
     const bp = p && p.barterPanel;
+    const pr = planner.livePricer ? planner.livePricer() : null;
+    if (pr) return planAtPrices(m, pr);
     const ctx = planner.valueContext(m);
     if (!bp || !bp.slots || !ctx) return null;
     const lvl = (p.skills.barter && p.skills.barter.level) || 1;
@@ -75,7 +132,8 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
       await pace();
       if (t.craft) {
         // craft what the sale needs (and the one the bank keeps), then sell what the bank can spare
-        const want = t.qty + t.keep;
+        // (the plan's trade may sell held units too: crafted is the part to craft; the old estimate crafts them all)
+        const want = (t.crafted != null ? t.crafted : t.qty) + t.keep;
         if (!(await crafting.craftFor(m, t.craft, want, 'to sell at the barter panel'))) continue;
         await sleep(800);
         t.qty = Math.min(t.qty, Math.max(0, bankQty(S.player, t.itemId) - 1));

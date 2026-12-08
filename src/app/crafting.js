@@ -449,6 +449,18 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     if (r.xpPerCraft > 0 && ctx.rates[r.skill] && ((p.skills[r.skill] && p.skills[r.skill].xp) || 0) < m.valuation.targetXp(r.skill)) cost -= r.xpPerCraft / ctx.rates[r.skill];
     return { id, name: it.name || id, skill: r.skill, materials: r.materials, xp: r.xpPerCraft || 0, max: Math.max(0, max), cost };
   }
+  /**
+   * The game's recipe of piece `id` when it can be crafted now from plain materials (no valuation: the plan's panel
+   * step prices the craft itself): { id, name, skill, materials } or null (also while the recipes are loading).
+   */
+  function recipeOf(m, id) {
+    if (!recipes) { load().catch(() => {}); return null; }
+    const p = S.player, r = recipes[id], it = m.items && m.items[id];
+    if (!p || !r || !it || !r.materials || !r.materials.length || r.materialsBySkill || r.requiresTrimmedCape || !r.skill) return null;
+    if (!levelOk(p, r, it, id)) return null;
+    if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) return null;
+    return { id, name: it.name || id, skill: r.skill, materials: r.materials };
+  }
   /** Craft `count` of c (craftable's) for a sale. True when the game made them. */
   const craftFor = (m, c, count, what) => craftSend(m, { ...c, count }, what);
 
@@ -564,7 +576,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     return n;
   }
 
-  return { feedCurve: m => { if (!recipes) { load().catch(() => {}); return; } feedCurve(m); }, craftCost, advise, apply, xpCrafts, applyXpCrafts, craftable, craftFor, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)),
+  return { feedCurve: m => { if (!recipes) { load().catch(() => {}); return; } feedCurve(m); }, craftCost, advise, apply, xpCrafts, applyXpCrafts, craftable, recipeOf, craftFor, reservations, scrapPlan, applyScrap, load, goals, goalValues, finishingRecipes: () => (recipes ? finishing : (load().catch(() => {}), null)),
     // the recipe book in gameScript.recipeBookFrom's shape (the simulator's ctx.recipeBook), or null while it loads
     recipeBook: () => (recipes ? { equipment: recipes, finishing: finishing || [], whetstoneBp: whetBp || {}, blueprintAlms } : (load().catch(() => {}), null)) };
 }

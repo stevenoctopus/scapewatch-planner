@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.28
+// @version      0.51.29
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.28" : "dev";
+  var VERSION = true ? "0.51.29" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7767,14 +7767,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { worth: a.worth + (a.left === 0 ? B : 0), finish: a.left === 0, take: a.take };
   }
   var CRAFT_SELL_NOTE = "a Barter panel's sell row for a piece you can craft is supplied by crafting it then (a craft is instant): each unit sold is worth its price in gold plus the craft's XP less its materials at the plan's prices; rows share the materials held, the dearest sale first, and a sale keeps one piece in the bank (one more craft when none is held)";
-  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
-    const C2 = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
-    const R2 = { buy: priceRange("buy", notes), sell: priceRange("sell", notes) };
-    const types = BARTER.SLOT_TYPES, r = rng(seed);
-    const price = (e, side, u) => {
-      const [lo, hi] = R2[side];
-      return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u)));
-    };
+  function panelSolver({ C: C2, B, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, goldBuyP = goldP, fill = true }) {
     const segsOf = (row, e, side, pr, segs, caps) => {
       const x = info[e.id] || null, h = x ? x.held || 0 : 0, nd = x ? Math.max(0, x.need || 0) : 0, ip = x ? x.price || 0 : 0;
       if (side === "sell") {
@@ -7791,18 +7784,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } else {
         const want = Math.max(0, Math.floor(nd - h));
         if (want > 0 && ip > 0) {
-          segs.push({ v: ip - pr * goldP, k: "want:" + e.id, row, id: e.id, side, price: pr });
+          segs.push({ v: ip - pr * goldBuyP, k: "want:" + e.id, row, id: e.id, side, price: pr });
           caps["want:" + e.id] = want;
         }
         const gw = gear instanceof Set ? gear.has(e.id) ? 1e12 : null : gear[e.id];
         if (gw > 0) {
-          segs.push({ v: gw - pr * goldP, k: "gear:" + e.id, row, id: e.id, side, price: pr });
+          segs.push({ v: gw - pr * goldBuyP, k: "gear:" + e.id, row, id: e.id, side, price: pr });
           caps["gear:" + e.id] = 1;
         }
-        segs.push({ v: -pr * goldP, k: "fill:" + row, row, id: e.id, side, price: pr });
+        if (fill) segs.push({ v: -pr * goldBuyP, k: "fill:" + row, row, id: e.id, side, price: pr });
       }
     };
-    const solve = (drawn) => {
+    return (drawn) => {
       for (let skip = null; ; ) {
         const segs = [], caps = {};
         drawn.forEach((d, i) => {
@@ -7839,6 +7832,69 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return { ...res, worth: res.worth - fixed, segs, kept: Object.keys(sold) };
       }
     };
+  }
+  function seenPanel({ rows, charges, xp = 0, xpP = 0, info = {}, mats = {}, gear = {}, goldP = 0, goldBuyP = goldP, gold = Infinity }) {
+    const C2 = Math.max(0, Math.floor(charges || 0)), B = xpP * xp;
+    if (!(C2 > 0)) return { worth: 0, finish: false, short: false, trades: [] };
+    const drawn = (rows || []).map((r) => r && r.id && r.price > 0 ? { e: { id: r.id }, side: r.side, price: r.price } : null);
+    const paid = (res2) => {
+      let g = 0;
+      res2.segs.forEach((sg, i) => {
+        g += (sg.side === "sell" ? 1 : -1) * res2.take[i] * sg.price;
+      });
+      return g;
+    };
+    let res = panelSolver({ C: C2, B, info, mats, gear, goldP, goldBuyP })(drawn), short = false;
+    if (gold + paid(res) < 0) {
+      short = true;
+      res = panelSolver({ C: C2, B, info, mats, gear, goldP, goldBuyP, fill: false })(drawn);
+      let left = gold;
+      res.segs.forEach((sg, i) => {
+        if (sg.side === "sell") left += res.take[i] * sg.price;
+      });
+      const take = res.take.slice();
+      let worth = res.worth, used = 0;
+      for (const i of res.segs.map((_, j) => j).filter((j) => res.segs[j].side === "buy" && take[j] > 0).sort((a, b) => res.segs[b].v - res.segs[a].v || a - b)) {
+        const sg = res.segs[i], q = Math.min(take[i], Math.max(0, Math.floor(left / sg.price)));
+        worth -= (take[i] - q) * sg.v;
+        left -= q * sg.price;
+        take[i] = q;
+      }
+      for (const q of take) used += q;
+      const finish = used >= C2 && C2 > 0;
+      if (res.finish && !finish) worth -= B;
+      res = { ...res, take, worth, finish };
+    }
+    const by = /* @__PURE__ */ new Map();
+    res.segs.forEach((sg, i) => {
+      const q = res.take[i];
+      if (!(q > 0)) return;
+      const key = sg.row + ":" + sg.side;
+      const t = by.get(key) || { row: sg.row, id: sg.id, side: sg.side, price: sg.price, qty: 0, crafted: 0, keep: 0 };
+      t.qty += q;
+      if (sg.craft) {
+        t.crafted += q;
+        if (res.kept.includes(sg.k)) t.keep = 1;
+      }
+      by.set(key, t);
+    });
+    const keptSeen = /* @__PURE__ */ new Set();
+    const trades = [...by.values()].sort((a, b) => a.side === b.side ? a.row - b.row : a.side === "sell" ? -1 : 1);
+    for (const t of trades) if (t.keep) {
+      if (keptSeen.has(t.id)) t.keep = 0;
+      else keptSeen.add(t.id);
+    }
+    return { worth: res.worth, finish: !!res.finish && C2 > 0, short, trades };
+  }
+  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+    const C2 = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
+    const R2 = { buy: priceRange("buy", notes), sell: priceRange("sell", notes) };
+    const types = BARTER.SLOT_TYPES, r = rng(seed);
+    const price = (e, side, u) => {
+      const [lo, hi] = R2[side];
+      return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u)));
+    };
+    const solve = panelSolver({ C: C2, B, info, mats, gear, goldP });
     const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, crafted: {}, worth: 0 };
     for (let n = 0; n < samples; n++) {
       const drawn = rows.slots.map((i) => {
@@ -10170,7 +10226,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         run.stop = false;
       }
     }
-    return { analyse, valueOptions, valueContext, setGoals, setCraftCost, goldModel, rerollPolicy, goldRatesBySkill, goldEndRate, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
+    return { analyse, valueOptions, valueContext, livePricer, setGoals, setCraftCost, goldModel, rerollPolicy, goldRatesBySkill, goldEndRate, rerollCandidates, buildPlan, execute, describeOption, filledSlots, headOption, isRunning: () => run.active };
   }
 
   // src/core/points.js
@@ -12144,6 +12200,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (r.xpPerCraft > 0 && ctx.rates[r.skill] && (p.skills[r.skill] && p.skills[r.skill].xp || 0) < m.valuation.targetXp(r.skill)) cost -= r.xpPerCraft / ctx.rates[r.skill];
       return { id, name: it.name || id, skill: r.skill, materials: r.materials, xp: r.xpPerCraft || 0, max: Math.max(0, max), cost };
     }
+    function recipeOf(m, id) {
+      if (!recipes) {
+        load().catch(() => {
+        });
+        return null;
+      }
+      const p = S.player, r = recipes[id], it = m.items && m.items[id];
+      if (!p || !r || !it || !r.materials || !r.materials.length || r.materialsBySkill || r.requiresTrimmedCape || !r.skill) return null;
+      if (!levelOk(p, r, it, id)) return null;
+      if (r.materials.some((x) => {
+        const mi = m.items[x.itemId];
+        return !mi || mi.slot || /_gem$/.test(x.itemId);
+      })) return null;
+      return { id, name: it.name || id, skill: r.skill, materials: r.materials };
+    }
     const craftFor = (m, c, count2, what) => craftSend(m, { ...c, count: count2 }, what);
     async function applyXpCrafts(m) {
       let n = 0;
@@ -12281,6 +12352,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       xpCrafts,
       applyXpCrafts,
       craftable,
+      recipeOf,
       craftFor,
       reservations,
       scrapPlan,
@@ -12716,9 +12788,54 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
     const bankQty = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
+    function planAtPrices(m, pr) {
+      const p = S.player, bp = p && p.barterPanel, pn = pr.snap.panel;
+      if (!bp || !bp.slots) return null;
+      const lvl = p.skills.barter && p.skills.barter.level || 1;
+      if (!panelOpen(lvl)) return null;
+      const charges = Math.max(0, bp.remainingQty | 0);
+      const xp = panelXp(lvl, pn ? pn.xpN : 0);
+      if (!pn) return { charges, trades: [], reroll: false, panelXp: xp, source: "plan", wait: "the solve has not priced its panels yet" };
+      let stock = null;
+      try {
+        stock = pr.stock ? pr.stock() : null;
+      } catch (e) {
+        stock = null;
+      }
+      const info = {};
+      for (const id in pn.info) {
+        const x = pn.info[id], held = bankQty(p, id);
+        info[id] = { held, need: x.price > 0 ? Math.max(x.need || 0, held) : x.need || 0, price: x.price || 0 };
+        const rc = x.craft && crafting && crafting.recipeOf ? crafting.recipeOf(m, id) : null;
+        if (rc) info[id].craft = { cost: x.craft.cost, pools: x.craft.pools, keep: held >= 1 ? 0 : 1, recipe: rc };
+      }
+      const mats = {};
+      for (const pl in pn.mats) mats[pl] = Math.max(0, stock && pl in stock ? stock[pl] : pn.mats[pl]);
+      const gear = {};
+      for (const id in pn.gear || {}) if (!(bankQty(p, id) >= 1)) gear[id] = pn.gear[id];
+      let lt;
+      try {
+        lt = pr.later ? pr.later() : void 0;
+      } catch (e) {
+        lt = void 0;
+      }
+      const bound = lt && typeof lt.gold === "number" ? lt.gold : null;
+      const rows = bp.slots.map((s) => {
+        if (!s || !s.unlocked || !s.itemId || !(s.price > 0)) return null;
+        if (s.xpOnBuy && bound === null) return null;
+        return { id: s.itemId, side: s.xpOnBuy ? "buy" : "sell", price: s.price };
+      });
+      const r = seenPanel({ rows, charges, xp, xpP: pn.xpP || 0, info, mats, gear, goldP: pn.goldP || 0, goldBuyP: Math.max(pn.goldP || 0, bound || 0), gold: bankQty(p, "gold") });
+      const trades = r.trades.map((t) => ({ i: t.row, side: t.side, itemId: t.id, price: t.price, qty: t.qty, ...t.crafted > 0 ? { craft: info[t.id].craft.recipe, crafted: t.crafted, keep: t.keep } : {} }));
+      const banking = !!(pn.bank && lvl < pn.bank.level);
+      const reroll = charges <= 0 && (p.barterRerollCredits || 0) >= 10 && !banking;
+      return { charges, trades, reroll, panelXp: xp, source: "plan", worth: r.worth, finish: r.finish, banking, ...bound === null ? { wait: "buys wait for the late-game price of gold" } : {} };
+    }
     function plan(m) {
       const p = S.player;
       const bp = p && p.barterPanel;
+      const pr = planner.livePricer ? planner.livePricer() : null;
+      if (pr) return planAtPrices(m, pr);
       const ctx = planner.valueContext(m);
       if (!bp || !bp.slots || !ctx) return null;
       const lvl = p.skills.barter && p.skills.barter.level || 1;
@@ -12789,7 +12906,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const t of pl.trades) {
         await pace();
         if (t.craft) {
-          const want = t.qty + t.keep;
+          const want = (t.crafted != null ? t.crafted : t.qty) + t.keep;
           if (!await crafting.craftFor(m, t.craft, want, "to sell at the barter panel")) continue;
           await sleep(800);
           t.qty = Math.min(t.qty, Math.max(0, bankQty(S.player, t.itemId) - 1));
@@ -15750,6 +15867,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/simulate.js
   var DONATE_COL = "donate:gold";
   var XPC = "xpc:";
+  var PANEL_PRIOR_NOTE = "the first split's Barter panels are traded at the prices of the solve before this one (ctx.panelPrices): any prices give trades the account can make, and the split counts what those trades give and take";
   var XP_CRAFT_NOTE = "crafts for XP alone: a craft takes no time, so the split can turn materials it holds or makes into any open recipe's XP (the pieces made are not counted again: not sold, not worn)";
   var EXT3 = /* @__PURE__ */ new Set(["slay", "delve", "fortify", "luck", "alms"]);
   var SKILL_CAPE_XP2 = 5e7;
@@ -16425,7 +16543,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const c in panelCat) for (const e of panelCat[c]) for (const pl in stallPools(m.items, { [e.id]: 1 })) (per[pl] || (per[pl] = [])).push(e.id);
       for (const pl in per) if (per[pl].length === 1) panelItemOf[pl] = per[pl][0];
     }
-    let lastLp = null, gearWant = null, gearWantKey = null;
+    let lastLp = ctx.panelPrices && ctx.panelPrices.prices ? { prices: ctx.panelPrices.prices, finish: ctx.panelPrices.finish, prior: true } : null, gearWant = null, gearWantKey = null;
     const gearHaz = {};
     function wearable(offers) {
       const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(",") + "|" + ammoKey + "|" + offers.map((e) => e.id).join(",");
@@ -16515,7 +16633,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const items2 = {}, poolOf = {};
       const add = (id, pl) => {
         poolOf[id] = pl;
-        items2[id] = { held: st.stock[pl] || 0, need: (craftNeed[pl] || 0) + (matUse[pl] || 0) * fin, price: P && P.pool && P.pool[pl] || 0 };
+        const price = P && P.pool && P.pool[pl] || 0, held = st.stock[pl] || 0;
+        items2[id] = { held, need: Math.max((craftNeed[pl] || 0) + (matUse[pl] || 0) * fin, price > 0 ? held : 0), price };
       };
       for (const e of offers.resource) {
         const pl = Object.keys(stallPools(m.items, { [e.id]: 1 }))[0];
@@ -16571,6 +16690,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
+      if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
       if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
       info(UNIFORM_NOTE);
       info(NOTES3.panelSplit);
@@ -16588,7 +16708,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const sk2 in w.xp) craftXp[sk2] = (craftXp[sk2] || 0) + n * w.xp[sk2];
       }
       for (const pl in pools) if (!pools[pl]) delete pools[pl];
-      return { v, pools, craftXp };
+      const ways = {};
+      for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
+      return { v, pools, craftXp, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     function withPanels(tr) {
@@ -18563,6 +18685,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         queue: null,
         // lever planning (opts.planLevers): the settings the split plays with their share of the queue's rows, the
         // account's own setting and what the pools can pay
+        // the Barter panel's inputs at the split's prices (panelPer; null when the split had no prices for it: without
+        // ctx.panelPrices), and the level the credits are banked for (BANK_NOTE), for the Automator's panel as rolled
+        panel: panelNow && panelNow.opt && panelNow.opt.priced ? { ...panelNow.opt, bank: panelBank ? { level: panelBank.Lb } : null } : null,
         levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {} } : null
       };
       if (QC) {
@@ -19167,7 +19292,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function stageCtx(m, q, ctx, stage, opts = null) {
     const gear = opts && opts.gear || stageGear(m, q, ctx);
-    return { ...ctx, goals: stage.goals, log: false, ...gear.length ? { craftOnly: gear.map((g) => g.id) } : {}, ...opts && opts.later ? { noStock: true } : {} };
+    return { ...ctx, goals: stage.goals, log: false, ...gear.length ? { craftOnly: gear.map((g) => g.id) } : {}, ...opts && opts.later ? { noStock: true, panelPrices: null } : {} };
   }
   function gearMade(fs, gear) {
     if (!fs || !gear || !gear.length) return [];
@@ -19255,7 +19380,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const price = (skill, read) => {
       const goal = m.valuation.targetXp(skill);
       if (!(goal > (own[skill] || 0))) return 0;
-      const fs = simulate(m, q, {}, { ...ctx, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+      const fs = simulate(m, q, {}, { ...ctx, panelPrices: null, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
       const v = fs && fs.finish > 0 ? read(fs.prices || {}) : null;
       return v > 0 ? v : null;
     };
@@ -19429,7 +19554,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -19829,6 +19954,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const q = conn.state.quests || {};
       return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), ctx.goals || null, ctx.taskQueue || null]);
     }
+    let panelPrior = null, nowUnpriced = false;
+    function priorOf(snap) {
+      if (!snap || !snap.prices || !(snap.finish > 0)) return null;
+      const lent = snap.stage && snap.stage.next && snap.stage.next.priced || [];
+      const xp = { ...snap.prices.xp || {} };
+      for (const s of lent) delete xp[s];
+      return { prices: { ...snap.prices, xp }, finish: snap.finish };
+    }
     async function computeNow() {
       if (nowBusy) {
         nowAgain = true;
@@ -19842,21 +19975,25 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
         if (!ctx.ad) return;
         const sig = nowSigOf(ctx, p);
-        if (nowSnap && nowSnap.sig === sig) return;
+        if (nowSnap && nowSnap.sig === sig && !nowUnpriced) return;
         if (nowFailed === sig) return;
         const t0 = now(), at = /* @__PURE__ */ new Date();
         const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
         let snap = null;
+        const prior = panelPrior, ctxNow = prior ? { ...ctx, panelPrices: prior } : ctx;
         try {
-          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true, staged: true });
+          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx: ctxNow, modelState }) : nowPrices(m, accountSnapshot(p), ctxNow, { planLevers: true, staged: true });
         } catch (e) {
           snap = { error: String(e && e.message || e) };
         }
         if (snap && !snap.error) {
           nowSnap = { at, sig, snap, ms: now() - t0 };
-          nowEnv = { m, ctx };
+          nowEnv = { m, ctx: ctxNow };
           nowError = null;
           nowFailed = null;
+          panelPrior = priorOf(snap);
+          nowUnpriced = !prior && !!panelPrior && panelOpen(p.skills.barter && p.skills.barter.level || 1);
+          if (nowUnpriced) nowAgain = true;
           attachBoosts();
           computeBoosts();
         } else {
@@ -19908,7 +20045,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!p || !p.skills) return;
       const cands = boostCandidates(m, p, snap), sig = boostSig(ctx, p, cands);
       if (boostState && boostState.sig === sig) return;
-      if (!cands.length) {
+      if (!cands.length && !engine) {
         boostState = { sig, at: /* @__PURE__ */ new Date(), base: null, list: [], ms: 0 };
         boostError = null;
         attachBoosts();
@@ -19921,13 +20058,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, (q) => nowBoostedStages(m, q, ctx));
         if (!engine && r && !r.error && !ctx.goals) {
           try {
-            r.later = stageLater(m, job.p, ctx, laterBounds(m, job.p, ctx));
+            const b = laterBounds(m, job.p, ctx);
+            r.later = stageLater(m, job.p, ctx, b);
+            r.bounds = b ? { gold: b.gold, luck: b.luck } : null;
           } catch (e) {
             r.later = null;
           }
         }
         if (r && !r.error) {
-          boostState = { sig, at: /* @__PURE__ */ new Date(), base: r.base, list: r.list, later: r.later || null, ms: now() - t0 };
+          boostState = { sig, at: /* @__PURE__ */ new Date(), base: r.base, list: r.list, later: r.later || null, bounds: r.bounds || null, ms: now() - t0 };
           boostError = null;
         } else boostError = r && r.error || "the worker gave no boost values";
         attachBoosts();
@@ -20080,6 +20219,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           at: nowSnap.at,
           snap,
           stock: () => liveStock(),
+          // the most a gold or a Luck XP made today can be worth later, in hours (stages.js laterBounds, worked out
+          // with the boosts pass): { gold, luck } (0: that goal is met; null: not known), or undefined before that
+          // pass is in or when it gave none
+          later: () => boostState && boostState.bounds ? { gold: boostState.bounds.gold, luck: boostState.bounds.luck } : void 0,
           worth: (option, o) => optionWorth(m, p, ctx, option, snap, { ...stock ? { stock } : {}, ...o || {} }),
           reroll: (args) => rerollGain(m, p, ctx, snap, args)
         };
@@ -21098,7 +21241,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.28" : "dev";
+  var VERSION = true ? "0.51.29" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -27163,14 +27306,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { worth: a.worth + (a.left === 0 ? B : 0), finish: a.left === 0, take: a.take };
   }
   var CRAFT_SELL_NOTE = "a Barter panel's sell row for a piece you can craft is supplied by crafting it then (a craft is instant): each unit sold is worth its price in gold plus the craft's XP less its materials at the plan's prices; rows share the materials held, the dearest sale first, and a sale keeps one piece in the bank (one more craft when none is held)";
-  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
-    const C2 = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
-    const R2 = { buy: priceRange("buy", notes), sell: priceRange("sell", notes) };
-    const types = BARTER.SLOT_TYPES, r = rng(seed);
-    const price = (e, side, u) => {
-      const [lo, hi] = R2[side];
-      return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u)));
-    };
+  function panelSolver({ C: C2, B, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, goldBuyP = goldP, fill = true }) {
     const segsOf = (row, e, side, pr, segs, caps) => {
       const x = info[e.id] || null, h = x ? x.held || 0 : 0, nd = x ? Math.max(0, x.need || 0) : 0, ip = x ? x.price || 0 : 0;
       if (side === "sell") {
@@ -27187,18 +27323,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       } else {
         const want = Math.max(0, Math.floor(nd - h));
         if (want > 0 && ip > 0) {
-          segs.push({ v: ip - pr * goldP, k: "want:" + e.id, row, id: e.id, side, price: pr });
+          segs.push({ v: ip - pr * goldBuyP, k: "want:" + e.id, row, id: e.id, side, price: pr });
           caps["want:" + e.id] = want;
         }
         const gw = gear instanceof Set ? gear.has(e.id) ? 1e12 : null : gear[e.id];
         if (gw > 0) {
-          segs.push({ v: gw - pr * goldP, k: "gear:" + e.id, row, id: e.id, side, price: pr });
+          segs.push({ v: gw - pr * goldBuyP, k: "gear:" + e.id, row, id: e.id, side, price: pr });
           caps["gear:" + e.id] = 1;
         }
-        segs.push({ v: -pr * goldP, k: "fill:" + row, row, id: e.id, side, price: pr });
+        if (fill) segs.push({ v: -pr * goldBuyP, k: "fill:" + row, row, id: e.id, side, price: pr });
       }
     };
-    const solve = (drawn) => {
+    return (drawn) => {
       for (let skip = null; ; ) {
         const segs = [], caps = {};
         drawn.forEach((d, i) => {
@@ -27235,6 +27371,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return { ...res, worth: res.worth - fixed, segs, kept: Object.keys(sold) };
       }
     };
+  }
+  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+    const C2 = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
+    const R2 = { buy: priceRange("buy", notes), sell: priceRange("sell", notes) };
+    const types = BARTER.SLOT_TYPES, r = rng(seed);
+    const price = (e, side, u) => {
+      const [lo, hi] = R2[side];
+      return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u)));
+    };
+    const solve = panelSolver({ C: C2, B, info, mats, gear, goldP });
     const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, crafted: {}, worth: 0 };
     for (let n = 0; n < samples; n++) {
       const drawn = rows.slots.map((i) => {
@@ -30723,6 +30869,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/core/sim/simulate.js
   var DONATE_COL = "donate:gold";
   var XPC = "xpc:";
+  var PANEL_PRIOR_NOTE = "the first split's Barter panels are traded at the prices of the solve before this one (ctx.panelPrices): any prices give trades the account can make, and the split counts what those trades give and take";
   var XP_CRAFT_NOTE = "crafts for XP alone: a craft takes no time, so the split can turn materials it holds or makes into any open recipe's XP (the pieces made are not counted again: not sold, not worn)";
   var EXT2 = /* @__PURE__ */ new Set(["slay", "delve", "fortify", "luck", "alms"]);
   var SKILL_CAPE_XP2 = 5e7;
@@ -31398,7 +31545,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const c in panelCat) for (const e of panelCat[c]) for (const pl in stallPools(m.items, { [e.id]: 1 })) (per[pl] || (per[pl] = [])).push(e.id);
       for (const pl in per) if (per[pl].length === 1) panelItemOf[pl] = per[pl][0];
     }
-    let lastLp = null, gearWant = null, gearWantKey = null;
+    let lastLp = ctx.panelPrices && ctx.panelPrices.prices ? { prices: ctx.panelPrices.prices, finish: ctx.panelPrices.finish, prior: true } : null, gearWant = null, gearWantKey = null;
     const gearHaz = {};
     function wearable(offers) {
       const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(",") + "|" + ammoKey + "|" + offers.map((e) => e.id).join(",");
@@ -31488,7 +31635,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const items2 = {}, poolOf = {};
       const add = (id, pl) => {
         poolOf[id] = pl;
-        items2[id] = { held: st.stock[pl] || 0, need: (craftNeed[pl] || 0) + (matUse[pl] || 0) * fin, price: P && P.pool && P.pool[pl] || 0 };
+        const price = P && P.pool && P.pool[pl] || 0, held = st.stock[pl] || 0;
+        items2[id] = { held, need: Math.max((craftNeed[pl] || 0) + (matUse[pl] || 0) * fin, price > 0 ? held : 0), price };
       };
       for (const e of offers.resource) {
         const pl = Object.keys(stallPools(m.items, { [e.id]: 1 }))[0];
@@ -31544,6 +31692,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
+      if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
       if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
       info(UNIFORM_NOTE);
       info(NOTES3.panelSplit);
@@ -31561,7 +31710,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const sk2 in w.xp) craftXp[sk2] = (craftXp[sk2] || 0) + n * w.xp[sk2];
       }
       for (const pl in pools) if (!pools[pl]) delete pools[pl];
-      return { v, pools, craftXp };
+      const ways = {};
+      for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
+      return { v, pools, craftXp, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     function withPanels(tr) {
@@ -33536,6 +33687,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         queue: null,
         // lever planning (opts.planLevers): the settings the split plays with their share of the queue's rows, the
         // account's own setting and what the pools can pay
+        // the Barter panel's inputs at the split's prices (panelPer; null when the split had no prices for it: without
+        // ctx.panelPrices), and the level the credits are banked for (BANK_NOTE), for the Automator's panel as rolled
+        panel: panelNow && panelNow.opt && panelNow.opt.priced ? { ...panelNow.opt, bank: panelBank ? { level: panelBank.Lb } : null } : null,
         levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {} } : null
       };
       if (QC) {
@@ -34128,7 +34282,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function stageCtx(m, q, ctx, stage, opts = null) {
     const gear = opts && opts.gear || stageGear(m, q, ctx);
-    return { ...ctx, goals: stage.goals, log: false, ...gear.length ? { craftOnly: gear.map((g) => g.id) } : {}, ...opts && opts.later ? { noStock: true } : {} };
+    return { ...ctx, goals: stage.goals, log: false, ...gear.length ? { craftOnly: gear.map((g) => g.id) } : {}, ...opts && opts.later ? { noStock: true, panelPrices: null } : {} };
   }
   function gearMade(fs, gear) {
     if (!fs || !gear || !gear.length) return [];
@@ -34216,7 +34370,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const price = (skill, read) => {
       const goal = m.valuation.targetXp(skill);
       if (!(goal > (own[skill] || 0))) return 0;
-      const fs = simulate(m, q, {}, { ...ctx, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+      const fs = simulate(m, q, {}, { ...ctx, panelPrices: null, goals: { ...own, [skill]: goal }, log: false }, { expected: false, firstSplit: {} }).firstSplit;
       const v = fs && fs.finish > 0 ? read(fs.prices || {}) : null;
       return v > 0 ? v : null;
     };
@@ -34390,7 +34544,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -34762,6 +34916,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         } catch (e) {
           val.later = null;
         }
+        val.bounds = bounds ? { gold: bounds.gold, luck: bounds.luck } : null;
       }
       if (my === boostGen) post({ t: "boosts", bid: d.bid, val });
     } catch (e) {
