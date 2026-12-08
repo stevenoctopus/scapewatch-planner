@@ -73,7 +73,7 @@ import { R } from '../rules.js';
 import { simulate } from './simulate.js';
 import { withLater } from './allocate.js';
 import { GOLD_POOL } from './rates.js';
-import { craftLog, openWay } from './craftLog.js';
+import { craftLog, openWay, blueprintKey } from './craftLog.js';
 import { logKeyOf, ownedEntry } from './drops.js';
 import { initState } from './state.js';
 
@@ -150,7 +150,7 @@ export function stageGear(m, q, ctx) {
   const out = [];
   for (const c of L.priced) {
     if (!(m.items[c.id] && m.items[c.id].slot) || ownedEntry(st, c)) continue;
-    const w = openWay(c, lv, () => false);
+    const w = openWay(c, lv, () => false, i => (st.own[blueprintKey(i)] || 0) >= 0.5);
     if (w && Object.keys(w.pools).every(pl => PLAIN_POOL.test(pl))) out.push({ id: c.id, key: c.keys[0] });
   }
   return out;

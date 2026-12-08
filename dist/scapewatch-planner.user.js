@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.11
+// @version      0.51.12
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.11" : "dev";
+  var VERSION = true ? "0.51.12" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -13615,7 +13615,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/craftLog.js
-  var BLUEPRINT_NOTE = "inferred: the Alms Path gives whetstone_blueprint_i at its Alms level (client _almsPathCache), so a whetstone needs only that Alms level";
+  var blueprintKey = (i) => "blueprints:whetstone_blueprint_" + i;
   var FINISH_XP_NOTE = "inferred: a finishing recipe's cookXP / bardXP / discoverXP is XP to Cook / Bard / Discover on each finish";
   var SAVE_NOTE = "unmodelled: a craft's chance to save a material (craft_result savedMatId; the chance is not in the client)";
   var piecePool = (id) => "piece:" + id;
@@ -13669,7 +13669,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             const f = (book.finishing || []).find((x) => x.resultId === id && x.unfPotionId === w.uses[0].itemId);
             for (const k in EXTRA_XP) if (f && f[k] > 0) xp[EXTRA_XP[k]] = (xp[EXTRA_XP[k]] || 0) + f[k];
           }
-          const way = { skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, kind: w.kind };
+          const way = { skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, blueprints: w.blueprints || 0, kind: w.kind };
           if (isPiece.has(id) && w.kind === "equipment") way.makes = { [piecePool(id)]: w.makes || 1 };
           ways.push(way);
         }
@@ -13688,11 +13688,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return L;
   }
   var NO_CTX = {};
-  function openWay(c, lv, trim) {
-    for (const w of c.ways) {
+  function openWay(c, lv, trim, bp = null) {
+    next: for (const w of c.ways) {
       if (lv(w.skill) < w.level) continue;
       if (w.trimmedCape && !trim(w.skill)) continue;
       if (w.alms && lv("alms") < w.alms) continue;
+      for (let i = 1; i <= (w.blueprints || 0); i++) if (!bp || !bp(i)) continue next;
       return w;
     }
     return null;
@@ -14420,7 +14421,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const maxSteps = opts.maxSteps || 2e4;
     const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
     let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
-    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
+    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
     const allocLP = opts.allocate || allocate;
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
       if (lpLog.probe) {
@@ -14711,7 +14712,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const lvOf = (s) => st.skills[s] && st.skills[s].level || 1;
     const trimOf = (s) => !!(capes[s] && capes[s].trim);
-    const openCraft = (c) => got.has(c.key) ? null : openWay(c, lvOf, trimOf);
+    const bpOf = (i) => (st.own[blueprintKey(i)] || 0) >= 0.5;
+    const openCraft = (c) => got.has(c.key) ? null : openWay(c, lvOf, trimOf, bpOf);
     function craftNow() {
       let made = false;
       for (const c of crafts) {
@@ -14747,7 +14749,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const s in w.xp) gainLump(s, w.xp[s]);
         info(CRAFT_XP_BONUS_NOTE);
         info(SAVE_NOTE);
-        if (w.alms) info(BLUEPRINT_NOTE);
         if (Object.keys(w.xp).some((s) => s !== w.skill)) info(FINISH_XP_NOTE);
         if (rec) {
           recInstant.add(c.key);
@@ -15313,6 +15314,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         info(QUEST_DRAW_NOTE);
         info(COMBAT_CHOICE_NOTE);
         if (!noStock) lastQueue = r.taskQueue;
+        if (lpLog && r.prices) lpLog.queueOf.set(r.prices, r.taskQueue);
       }
       return r;
     }
@@ -16961,7 +16963,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
       if (QC) {
         const q = queueSpec(real ? real.tracks : tracks);
-        out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat] };
+        out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat], w: (lpLog.queueOf.get(lpRes.prices) || {}).w || null };
       }
       const extra = real && typeof opts.firstSplit.tracks === "function" ? opts.firstSplit.tracks(st, p, m, rctx) : null;
       if (extra) {
@@ -17260,7 +17262,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (fk.has(k) && fortressNotes.length) continue;
         const mon = rareMonster.get(k), ft = mon ? fightTrack(st, p, m, rctx, mon) : null;
         const cw = craftKeys.has(k) ? crafts.find((c) => c.key === k) : null;
-        const n = cw ? "log " + k + ": craft " + (openCraft(cw) ? "its materials are never made" : "needs " + cw.ways.map((w) => w.skill + " " + w.level + (w.trimmedCape ? " and the trimmed cape" : "") + (w.alms ? " and Alms " + w.alms : "")).join(" or ")) : "log " + k + ": no known track drops it" + (ft && !ft.known ? " (" + ft.missing + ")" : "");
+        const n = cw ? "log " + k + ": craft " + (openCraft(cw) ? "its materials are never made" : "needs " + cw.ways.map((w) => w.skill + " " + w.level + (w.trimmedCape ? " and the trimmed cape" : "") + (w.alms ? " and Alms " + w.alms : "") + (w.blueprints ? " and whetstone blueprint" + (w.blueprints > 1 ? "s 1-" + w.blueprints : " 1") + " (a dungeon rare)" : "")).join(" or ")) : "log " + k + ": no known track drops it" + (ft && !ft.known ? " (" + ft.missing + ")" : "");
         if (!excluded.includes(n)) excluded.push(n);
         block(n);
       }
@@ -17952,7 +17954,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const out = [];
     for (const c of L.priced) {
       if (!(m.items[c.id] && m.items[c.id].slot) || ownedEntry(st, c)) continue;
-      const w = openWay(c, lv, () => false);
+      const w = openWay(c, lv, () => false, (i) => (st.own[blueprintKey(i)] || 0) >= 0.5);
       if (w && Object.keys(w.pools).every((pl) => PLAIN_POOL.test(pl))) out.push({ id: c.id, key: c.keys[0] });
     }
     return out;
@@ -18213,7 +18215,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];
@@ -20145,7 +20147,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.11" : "dev";
+  var VERSION = true ? "0.51.12" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -28180,7 +28182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/craftLog.js
-  var BLUEPRINT_NOTE = "inferred: the Alms Path gives whetstone_blueprint_i at its Alms level (client _almsPathCache), so a whetstone needs only that Alms level";
+  var blueprintKey = (i) => "blueprints:whetstone_blueprint_" + i;
   var FINISH_XP_NOTE = "inferred: a finishing recipe's cookXP / bardXP / discoverXP is XP to Cook / Bard / Discover on each finish";
   var SAVE_NOTE = "unmodelled: a craft's chance to save a material (craft_result savedMatId; the chance is not in the client)";
   var piecePool = (id) => "piece:" + id;
@@ -28234,7 +28236,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             const f = (book.finishing || []).find((x) => x.resultId === id && x.unfPotionId === w.uses[0].itemId);
             for (const k in EXTRA_XP) if (f && f[k] > 0) xp[EXTRA_XP[k]] = (xp[EXTRA_XP[k]] || 0) + f[k];
           }
-          const way = { skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, kind: w.kind };
+          const way = { skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, blueprints: w.blueprints || 0, kind: w.kind };
           if (isPiece.has(id) && w.kind === "equipment") way.makes = { [piecePool(id)]: w.makes || 1 };
           ways.push(way);
         }
@@ -28253,11 +28255,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return L;
   }
   var NO_CTX = {};
-  function openWay(c, lv, trim) {
-    for (const w of c.ways) {
+  function openWay(c, lv, trim, bp = null) {
+    next: for (const w of c.ways) {
       if (lv(w.skill) < w.level) continue;
       if (w.trimmedCape && !trim(w.skill)) continue;
       if (w.alms && lv("alms") < w.alms) continue;
+      for (let i = 1; i <= (w.blueprints || 0); i++) if (!bp || !bp(i)) continue next;
       return w;
     }
     return null;
@@ -29004,7 +29007,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const maxSteps = opts.maxSteps || 2e4;
     const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
     let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
-    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
+    const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
     const allocLP = opts.allocate || allocate;
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
       if (lpLog.probe) {
@@ -29295,7 +29298,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     const lvOf = (s) => st.skills[s] && st.skills[s].level || 1;
     const trimOf = (s) => !!(capes[s] && capes[s].trim);
-    const openCraft = (c) => got.has(c.key) ? null : openWay(c, lvOf, trimOf);
+    const bpOf = (i) => (st.own[blueprintKey(i)] || 0) >= 0.5;
+    const openCraft = (c) => got.has(c.key) ? null : openWay(c, lvOf, trimOf, bpOf);
     function craftNow() {
       let made = false;
       for (const c of crafts) {
@@ -29331,7 +29335,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const s in w.xp) gainLump(s, w.xp[s]);
         info(CRAFT_XP_BONUS_NOTE);
         info(SAVE_NOTE);
-        if (w.alms) info(BLUEPRINT_NOTE);
         if (Object.keys(w.xp).some((s) => s !== w.skill)) info(FINISH_XP_NOTE);
         if (rec) {
           recInstant.add(c.key);
@@ -29897,6 +29900,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         info(QUEST_DRAW_NOTE);
         info(COMBAT_CHOICE_NOTE);
         if (!noStock) lastQueue = r.taskQueue;
+        if (lpLog && r.prices) lpLog.queueOf.set(r.prices, r.taskQueue);
       }
       return r;
     }
@@ -31545,7 +31549,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
       if (QC) {
         const q = queueSpec(real ? real.tracks : tracks);
-        out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat] };
+        out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat], w: (lpLog.queueOf.get(lpRes.prices) || {}).w || null };
       }
       const extra = real && typeof opts.firstSplit.tracks === "function" ? opts.firstSplit.tracks(st, p, m, rctx) : null;
       if (extra) {
@@ -31844,7 +31848,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (fk.has(k) && fortressNotes.length) continue;
         const mon = rareMonster.get(k), ft = mon ? fightTrack(st, p, m, rctx, mon) : null;
         const cw = craftKeys.has(k) ? crafts.find((c) => c.key === k) : null;
-        const n = cw ? "log " + k + ": craft " + (openCraft(cw) ? "its materials are never made" : "needs " + cw.ways.map((w) => w.skill + " " + w.level + (w.trimmedCape ? " and the trimmed cape" : "") + (w.alms ? " and Alms " + w.alms : "")).join(" or ")) : "log " + k + ": no known track drops it" + (ft && !ft.known ? " (" + ft.missing + ")" : "");
+        const n = cw ? "log " + k + ": craft " + (openCraft(cw) ? "its materials are never made" : "needs " + cw.ways.map((w) => w.skill + " " + w.level + (w.trimmedCape ? " and the trimmed cape" : "") + (w.alms ? " and Alms " + w.alms : "") + (w.blueprints ? " and whetstone blueprint" + (w.blueprints > 1 ? "s 1-" + w.blueprints : " 1") + " (a dungeon rare)" : "")).join(" or ")) : "log " + k + ": no known track drops it" + (ft && !ft.known ? " (" + ft.missing + ")" : "");
         if (!excluded.includes(n)) excluded.push(n);
         block(n);
       }
@@ -32524,7 +32528,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const out = [];
     for (const c of L.priced) {
       if (!(m.items[c.id] && m.items[c.id].slot) || ownedEntry(st, c)) continue;
-      const w = openWay(c, lv, () => false);
+      const w = openWay(c, lv, () => false, (i) => (st.own[blueprintKey(i)] || 0) >= 0.5);
       if (w && Object.keys(w.pools).every((pl) => PLAIN_POOL.test(pl))) out.push({ id: c.id, key: c.keys[0] });
     }
     return out;
@@ -32785,7 +32789,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
     const rolls = splitRolls(fs);
-    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+    return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
   }
   function oneSidedTerms(fs) {
     const lp = fs && fs.lp, out = [];

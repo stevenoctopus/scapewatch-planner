@@ -231,7 +231,7 @@ export function snapshotOf(fs, walk = null) {
   // each monster's loot rolls per hour under the split's own shares (its fight tracks' kills × rolls per kill:
   // drops.js counts a rare at rolls / oneInChance): boosts.js reads when a missing unlock would drop anyway
   const rolls = splitRolls(fs);
-  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
 }
 
 /**

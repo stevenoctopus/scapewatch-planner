@@ -319,7 +319,7 @@ import { trackRates, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBo
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
-import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
+import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, blueprintKey, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote, JAR_SKILLS, JAR_PUBLISHED_NOTE } from './firsts.js';
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
@@ -395,7 +395,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // opts.firstSplit (Task LP, "First split" above): every programme solved is kept by its result's prices object
   // (calls), and while probing (probe: a list) nothing is solved: the programme is recorded and the split's own result
   // is handed back
-  const lpLog = opts.firstSplit ? { calls: new WeakMap(), probe: null, canned: null } : null;
+  const lpLog = opts.firstSplit ? { calls: new WeakMap(), queueOf: new WeakMap(), probe: null, canned: null } : null;
   const allocLP = opts.allocate || allocateLP;
   const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
     if (lpLog.probe) { lpLog.probe.push({ tracks: tr, need, logRates: lr, aux }); return { ...lpLog.canned }; }
@@ -736,7 +736,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // (plan, craftCols), and the stock reaching a craft's materials is an event.
   const lvOf = s => (st.skills[s] && st.skills[s].level) || 1;
   const trimOf = s => !!(capes[s] && capes[s].trim);
-  const openCraft = c => (got.has(c.key) ? null : openWay(c, lvOf, trimOf));
+  // (a whetstone's blueprints: owned at the start or dropped by a dungeon since, st.own)
+  const bpOf = i => (st.own[blueprintKey(i)] || 0) >= 0.5;
+  const openCraft = c => (got.has(c.key) ? null : openWay(c, lvOf, trimOf, bpOf));
   function craftNow() {
     let made = false;
     for (const c of crafts) {
@@ -769,7 +771,6 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       logEntry('own', c.key);
       for (const s in w.xp) gainLump(s, w.xp[s]);
       info(CRAFT_XP_BONUS_NOTE); info(SAVE_NOTE);
-      if (w.alms) info(BLUEPRINT_NOTE);
       if (Object.keys(w.xp).some(s => s !== w.skill)) info(FINISH_XP_NOTE);
       if (rec) { recInstant.add(c.key); tCertain = Math.max(tCertain, st.t); }
       made = true;
@@ -1271,6 +1272,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       for (const n of r.taskQueue.unknown) info(n);
       info(QUEST_DRAW_NOTE); info(COMBAT_CHOICE_NOTE);
       if (!noStock) lastQueue = r.taskQueue;
+      // (the first split's report reads the row-policy shares of the solve it reports: firstSplit's queue.w)
+      if (lpLog && r.prices) lpLog.queueOf.set(r.prices, r.taskQueue);
     }
     return r;
   }
@@ -2808,7 +2811,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter(x => x.share > 1e-9).map(x => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...(LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {}) } : null,
     };
     // (the spec of the programme that was solved: its fight tracks are in it)
-    if (QC) { const q = queueSpec(real ? real.tracks : tracks); out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat] }; }
+    if (QC) { const q = queueSpec(real ? real.tracks : tracks); out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat], w: (lpLog.queueOf.get(lpRes.prices) || {}).w || null }; }
     const extra = real && typeof opts.firstSplit.tracks === 'function' ? opts.firstSplit.tracks(st, p, m, rctx) : null;
     if (extra) {
       lpLog.probe = []; lpLog.canned = real.raw;
@@ -3074,7 +3077,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // a monster rare whose own fight is unknown (a Slay level too low, no safe fight) says why
       const mon = rareMonster.get(k), ft = mon ? fightTrack(st, p, m, rctx, mon) : null;
       const cw = craftKeys.has(k) ? crafts.find(c => c.key === k) : null;
-      const n = cw ? 'log ' + k + ': craft ' + (openCraft(cw) ? 'its materials are never made' : 'needs ' + cw.ways.map(w => w.skill + ' ' + w.level + (w.trimmedCape ? ' and the trimmed cape' : '') + (w.alms ? ' and Alms ' + w.alms : '')).join(' or '))
+      const n = cw ? 'log ' + k + ': craft ' + (openCraft(cw) ? 'its materials are never made' : 'needs ' + cw.ways.map(w => w.skill + ' ' + w.level + (w.trimmedCape ? ' and the trimmed cape' : '') + (w.alms ? ' and Alms ' + w.alms : '') + (w.blueprints ? ' and whetstone blueprint' + (w.blueprints > 1 ? 's 1-' + w.blueprints : ' 1') + ' (a dungeon rare)' : '')).join(' or '))
         : 'log ' + k + ': no known track drops it' + (ft && !ft.known ? ' (' + ft.missing + ')' : '');
       if (!excluded.includes(n)) excluded.push(n);
       block(n);

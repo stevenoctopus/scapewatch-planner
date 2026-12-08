@@ -13,9 +13,11 @@
 // Chaos and God pieces (Chaos Dungeon parts, gold, chests, gauntlets), the discovery potions (Jars of Dirt, Barding
 // Notes), the Chaos/God processed items (gold and Chaos/God raws).
 // Gates (crafting.craftWays, the client's crafting panel): the crafting skill's level, the trimmed cape where the recipe
-// or the God tier asks it, and for whetstones blueprints 1..b and Alms at BLUEPRINT_ALMS_REQUIREMENTS[b − 1]. The Alms
-// Path gives whetstone_blueprint_i at Alms BLUEPRINT_ALMS_REQUIREMENTS[i − 1] (the client's _almsPathCache: kind
-// 'blueprint', tier i), and those levels rise with i, so the Alms gate alone stands for the blueprints (BLUEPRINT_NOTE).
+// or the God tier asks it, and for whetstones blueprints 1..b and Alms at BLUEPRINT_ALMS_REQUIREMENTS[b − 1]. A
+// blueprint is an item, not an Alms reward: the client's Alms Path lists it with gate 'item' (_perkState: at the Alms
+// level without the item the perk reads "needs"), _canCraftWhetstone asks unlocks.blueprints for each of 1..b, and
+// whetstone_blueprint_i is a rare of the tier-i dungeon (raids.json; changelog v0.9.27: "Whetstone Blueprints now drop
+// only from raids"). So a whetstone is open only with its blueprints owned and the Alms level reached (openWay).
 // XP: one craft pays the way's xp to its skill (gem upgrades, Chaos/God pieces and whetstones pay 0); a finishing
 // recipe's cookXP, bardXP and discoverXP fields are read as XP to Cook, Bard and Discover (FINISH_XP_NOTE). Whether
 // XP bonuses apply is not in the client (crafting.CRAFT_XP_BONUS_NOTE): the base XP is paid. A craft's chance to save
@@ -25,7 +27,8 @@ import { craftWays, craftPools, CRAFT_XP_BONUS_NOTE } from './crafting.js';
 import { createEntries, firstsLog } from './firsts.js';
 import { JAR_POOL, itemPool, isFightMaterial, fightMaterialSources } from './rates.js';
 
-export const BLUEPRINT_NOTE = 'inferred: the Alms Path gives whetstone_blueprint_i at its Alms level (client _almsPathCache), so a whetstone needs only that Alms level';
+/** The unlock key of whetstone blueprint i (state.js own keys: '<bucket>:<item>'; drops.js gives a dungeon's blueprint under it). */
+export const blueprintKey = i => 'blueprints:whetstone_blueprint_' + i;
 export const FINISH_XP_NOTE = 'inferred: a finishing recipe\'s cookXP / bardXP / discoverXP is XP to Cook / Bard / Discover on each finish';
 export const SAVE_NOTE = 'unmodelled: a craft\'s chance to save a material (craft_result savedMatId; the chance is not in the client)';
 export { CRAFT_XP_BONUS_NOTE };
@@ -93,7 +96,7 @@ export function craftLog(m, book, ctx, keyOf) {
           const f = (book.finishing || []).find(x => x.resultId === id && x.unfPotionId === w.uses[0].itemId);
           for (const k in EXTRA_XP) if (f && f[k] > 0) xp[EXTRA_XP[k]] = (xp[EXTRA_XP[k]] || 0) + f[k];
         }
-        const way = { skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, kind: w.kind };
+        const way = { skill: w.skill, pools, xp, level: w.level, trimmedCape: w.trimmedCape, alms: w.alms, blueprints: w.blueprints || 0, kind: w.kind };
         if (isPiece.has(id) && w.kind === 'equipment') way.makes = { [piecePool(id)]: w.makes || 1 };
         ways.push(way);
       }
@@ -111,13 +114,15 @@ const NO_CTX = {};
 
 /**
  * The first way of crafted entry `c` whose gates are met: `lv(skill)` the level, `trim(skill)` whether the trimmed cape
- * of the skill is held. Null when none is.
+ * of the skill is held, `bp(i)` whether whetstone blueprint i is owned (a way that needs blueprints is closed when no
+ * `bp` is given). Null when none is.
  */
-export function openWay(c, lv, trim) {
-  for (const w of c.ways) {
+export function openWay(c, lv, trim, bp = null) {
+  next: for (const w of c.ways) {
     if (lv(w.skill) < w.level) continue;
     if (w.trimmedCape && !trim(w.skill)) continue;
     if (w.alms && lv('alms') < w.alms) continue;
+    for (let i = 1; i <= (w.blueprints || 0); i++) if (!bp || !bp(i)) continue next;
     return w;
   }
   return null;

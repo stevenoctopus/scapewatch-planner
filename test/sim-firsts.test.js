@@ -194,8 +194,9 @@ test('createEntries: the client\'s Creating rows from the recipe book (kinds, ge
 test('craftLog: a way whose every material is a pool is priced; a gem upgrade is not', () => {
   const m = sModel(), L = craftLog(m, sBook, { ad: sAd, measured: {} }, logKeyOf);
   assert.deepEqual(L.priced.map(c => c.id), ['copper_helmet', 'copper_platebody', 'copper_whetstone', 'copper_dagger']);
-  assert.deepEqual(L.priced[0].ways[0], { skill: 'smith', pools: { 'made:smith:t0': 8 }, xp: { smith: 16 }, level: 1, trimmedCape: false, alms: 0, kind: 'equipment' });
+  assert.deepEqual(L.priced[0].ways[0], { skill: 'smith', pools: { 'made:smith:t0': 8 }, xp: { smith: 16 }, level: 1, trimmedCape: false, alms: 0, blueprints: 0, kind: 'equipment' });
   assert.equal(L.priced[2].ways[0].alms, 15);
+  assert.equal(L.priced[2].ways[0].blueprints, 1);
   assert.deepEqual(L.unpriced.map(c => c.id), ['feeble_copper_dagger']);
 });
 
@@ -206,16 +207,32 @@ test('simulate: a craft is made the moment its gates are met and the bank holds 
   const base = { ...player({ mine: 1, smith: 1, alms: 1 }, owned), bank: [{ itemId: 'copper_bar', qty: 8 }] };
   const ctx = { ad: sAd, levers: {}, measured: { recipes }, log: true, goals: {}, recipeBook: sBook };
   const r = simulate(m, base, { detours: [], levers: [] }, ctx);
-  // the helmet at once from the bank (8 bars), with its 16 Smith XP; the whetstone waits for Alms 15
+  // the helmet at once from the bank (8 bars), with its 16 Smith XP; the whetstone waits for Alms 15 and its blueprint
   const h = r.timeline.find(x => x.kind === 'own' && x.detail.key === C('copper_helmet'));
   assert.ok(h && h.t === 0, JSON.stringify(h));
-  assert.ok(r.blocking.some(b => b.startsWith('log ' + C('copper_whetstone') + ': craft needs smith 1 and Alms 15')), JSON.stringify(r.blocking));
+  assert.ok(r.blocking.some(b => b.startsWith('log ' + C('copper_whetstone') + ': craft needs smith 1 and Alms 15 and whetstone blueprint 1 (a dungeon rare)')), JSON.stringify(r.blocking));
   // with no bars, the split makes them: owned when the stock reaches 8 (bars made = smith's successful actions)
   const r2 = simulate(m, { ...base, bank: [], collections: { ...owned, skilling_create: { ...owned.skilling_create, copper_whetstone: 1 } } }, { detours: [], levers: [] }, ctx);
   const h2 = r2.timeline.find(x => x.kind === 'own' && x.detail.key === C('copper_helmet'));
   assert.ok(h2 && h2.t > 0, JSON.stringify(r2.blocking));
   assert.equal(r2.partialFinishHours, h2.t, JSON.stringify(r2.blocking));
   assert.ok(Math.abs(r2.stock['made:smith:t0']) < 1e-6, 'the bars made are the 8 used: ' + r2.stock['made:smith:t0']);
+});
+
+test('simulate: a whetstone is crafted only with its blueprint owned, whatever the Alms level (Steven, 8 Dec 2026: blueprints are dungeon drops)', () => {
+  const m = sModel();
+  const recipes = { 'smith:copper_bar': { input: 'copper_ore', output: 'copper_bar' }, 'mine:copper_ore': { output: 'copper_ore' } };
+  const owned = { skilling_create: { copper_platebody: 1, copper_dagger: 1, copper_helmet: 1, feeble_copper_dagger: 1 }, skilling_gather: { copper_ore: 1, copper_bar: 1 } };
+  const base = { ...player({ mine: 1, smith: 1, alms: 20 }, owned), bank: [{ itemId: 'copper_bar', qty: 10 }] };
+  const ctx = { ad: sAd, levers: {}, measured: { recipes }, log: true, goals: {}, recipeBook: sBook };
+  const made = r => r.timeline.find(x => x.kind === 'own' && x.detail.key === C('copper_whetstone'));
+  // Alms 20 is past the blueprint's Alms level (15), the bars are in the bank, and still nothing is crafted
+  const r = simulate(m, base, { detours: [], levers: [] }, ctx);
+  assert.equal(made(r), undefined);
+  assert.ok(r.blocking.some(b => b.includes('whetstone blueprint 1 (a dungeon rare)')), JSON.stringify(r.blocking));
+  // with the blueprint it is made at once
+  const r2 = simulate(m, { ...base, unlocks: { blueprints: { whetstone_blueprint_1: true } } }, { detours: [], levers: [] }, ctx);
+  assert.ok(made(r2) && made(r2).t === 0, JSON.stringify(r2.blocking));
 });
 
 test('simulate: a gear upgrade draws the piece it upgrades (piece pool), made by that piece\'s craft or held in a loadout', () => {
