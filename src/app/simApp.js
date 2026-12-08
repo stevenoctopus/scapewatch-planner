@@ -165,14 +165,14 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
     return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), ctx.goals || null, ctx.taskQueue || null]);
   }
   // the prices a solve hands the next one for its panels: today's stage's own (the XP prices the stage after lent
-  // the snapshot, stage.next.priced, are another state's and are left out)
+  // the snapshot, stage.next.priced, are another state's and are left out), and what it draws down of each pool
   let panelPrior = null, nowUnpriced = false;
   function priorOf(snap) {
     if (!snap || !snap.prices || !(snap.finish > 0)) return null;
     const lent = (snap.stage && snap.stage.next && snap.stage.next.priced) || [];
     const xp = { ...(snap.prices.xp || {}) };
     for (const s of lent) delete xp[s];
-    return { prices: { ...snap.prices, xp }, finish: snap.finish };
+    return { prices: { ...snap.prices, xp }, finish: snap.finish, need: snap.need || {} };
   }
   async function computeNow() {
     if (nowBusy) { nowAgain = true; return; }

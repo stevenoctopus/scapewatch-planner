@@ -92,7 +92,7 @@
 //   counts as no better than the kept option (`rest`: its probability), so gain is a lower bound in that respect.
 //   null without the queue model (no ctx.taskQueue) or when the kept option has no net.
 
-import { simulate } from './simulate.js';
+import { simulate, XPC } from './simulate.js';
 import { taskProbes, walkEnv, TIME_PROBE, GOLD_POOL } from './rates.js';
 import { toPlayer } from './state.js';
 import { dropChance } from './boosts.js';
@@ -240,7 +240,17 @@ export function snapshotOf(fs, walk = null) {
   // each monster's loot rolls per hour under the split's own shares (its fight tracks' kills × rolls per kill:
   // drops.js counts a rare at rolls / oneInChance): boosts.js reads when a missing unlock would drop anyway
   const rolls = splitRolls(fs);
-  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
+  // the crafts for XP alone the split makes over its hours (simulate.js XP_CRAFT_NOTE: its XP columns), for the
+  // Automator's crafting step: [{ id: the piece, skill, crafts (in all, from what is held and what will be made),
+  // uses: { pool: units a craft }, xp: { skill: XP a craft } }]
+  const xpCrafts = [];
+  for (const j of Object.keys(real.production || {}).sort()) {
+    const n = real.production[j] * fs.finish, col = ((real.aux || {}).cols || {})[j];
+    if (!j.startsWith(XPC) || !col || !(n > 1e-9)) continue;
+    const [id, skill] = j.slice(XPC.length).split(':');
+    xpCrafts.push({ id, skill, crafts: n, uses: { ...col.uses }, xp: { ...col.xp } });
+  }
+  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, panel: fs.panel || null, need: fs.need || {}, xpCrafts, acts, mobs, rent, rolls, sampling: splitSampling(fs), infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill, w: q.w || null } : null };
 }
 
 /**

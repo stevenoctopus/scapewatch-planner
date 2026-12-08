@@ -299,7 +299,9 @@ export function panelSolver({ C, B, info = {}, mats = {}, gear = new Set(), gold
     if (side === 'sell') {
       const sellable = Math.max(0, Math.floor(h) - 1), spare = Math.max(0, Math.min(sellable, Math.floor(h - nd)));
       if (spare > 0) { segs.push({ v: pr * goldP, k: 'spare:' + e.id, row, id: e.id, side, price: pr }); caps['spare:' + e.id] = spare; }
-      if (sellable - spare > 0) { segs.push({ v: pr * goldP - ip, k: 'held:' + e.id, row, id: e.id, side, price: pr }); caps['held:' + e.id] = sellable - spare; }
+      // (a needed unit with no price is not sold: its pool had slack when it was priced, and what a unit beyond
+      // the slack costs is not known from that price)
+      if (sellable - spare > 0 && ip > 0) { segs.push({ v: pr * goldP - ip, k: 'held:' + e.id, row, id: e.id, side, price: pr }); caps['held:' + e.id] = sellable - spare; }
       // crafted to sell (the cap is set by solve: the rows share the materials)
       if (x && x.craft) segs.push({ v: pr * goldP - x.craft.cost, k: 'craft:' + e.id, row, id: e.id, side, price: pr, craft: x.craft });
     } else {

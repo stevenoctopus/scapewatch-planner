@@ -7,7 +7,7 @@
 //  uses:  its materials at their value (gems are worth the combat XP you'd get from using them instead).
 
 import { grabObject } from '../core/gameScript.js';
-import { craftsToMake } from '../core/craftHold.js';
+import { craftsToMake, plannedCrafts } from '../core/craftHold.js';
 
 export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status }) {
   const S = conn.state;
@@ -376,10 +376,27 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
       out.push({ id, name: it.name || id, skill: r.skill, count: 1, xp: r.xpPerCraft || 0, materials: r.materials, net: 0, log: true, hold: false });
     }
     const cands = [];
+    // With the plan's prices on (planner.livePricer(): the solve of today's state) the crafts for XP alone are the
+    // plan's own: the recipes its split crafts (snapshot xpCrafts), each as many times as the split makes it over
+    // its hours, from what the bank holds now (a craft is instant, so the ones the bank covers can be made at any
+    // time; materials the plan keeps for something else are outside its count). Ammunition is still chosen below
+    // by the old estimate.
+    const pr = planner.livePricer ? planner.livePricer() : null;
+    const planned = pr && pr.snap && Array.isArray(pr.snap.xpCrafts) ? pr.snap.xpCrafts : null;
+    if (planned) {
+      const open = (id, skill) => {
+        const r = recipes[id], it = m.items[id];
+        if (!r || !it || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || r.skill !== skill || !levelOk(p, r, it, id)) return null;
+        return r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); }) ? null : r;
+      };
+      for (const c of plannedCrafts(planned, open, avail, (id, n) => { left[id] -= n; }, pr.snap.prices || {})) out.push({ ...c, name: (m.items[c.id] && m.items[c.id].name) || c.id, net: c.count * c.each, plan: true });
+    }
     for (const [id, r] of Object.entries(recipes)) {
       const it = m.items[id];
       const sk = r.skill;
       if (!it || !(r.xpPerCraft > 0) || !r.materials || r.materialsBySkill || r.requiresTrimmedCape || !sk) continue;
+      // (with the plan's prices on only ammunition is chosen here)
+      if (planned && !((it.batchSize || 1) > 1 || it.slot === 'ammo')) continue;
       if (((p.skills[sk] && p.skills[sk].xp) || 0) >= m.valuation.targetXp(sk) || !ctx.rates[sk]) continue;
       if (!levelOk(p, r, it, id)) continue;
       if (r.materials.some(x => { const mi = m.items[x.itemId]; return !mi || mi.slot || /_gem$/.test(x.itemId); })) continue; // never use up gear or gems

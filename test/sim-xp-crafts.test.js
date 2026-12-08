@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModel } from '../src/core/model.js';
 import { simulate, XPC } from '../src/core/sim/simulate.js';
+import { nowPrices } from '../src/core/sim/optionValue.js';
 
 const xpTable = JSON.parse(readFileSync(new URL('./xp-table.json', import.meta.url)));
 const X = l => xpTable.xpForLevel[l];
@@ -85,4 +86,15 @@ test('bars that cover the whole goal: no hour is needed, the crafts are made and
   const fs = simulate(model(), player(5000), none, ctx, { firstSplit: {} });
   assert.equal(fs.firstSplit, undefined);
   assert.equal(crafts(fs).length, 1);
+});
+
+test('the solve of today\'s state lists the crafts for XP alone its split makes (the snapshot\'s xpCrafts), for the Automator\'s crafting step', () => {
+  const s = nowPrices(model(), player(80), ctx);
+  assert.equal(s.error, undefined);
+  assert.equal(s.xpCrafts.length, 1);
+  const c = s.xpCrafts[0];
+  assert.deepEqual([c.id, c.skill, c.uses, c.xp], ['copper_dagger', 'smith', { 'made:smith:t0': 10 }, { smith: 20 }]);
+  // in all over the split's hours: the 8 the bank's 80 bars cover and the ones from the bars it will make
+  assert.ok(c.crafts > 8 && c.crafts * 20 < X(8), String(c.crafts));
+  assert.deepEqual(nowPrices(model(), player(80), { ...ctx, noXpCrafts: true }).xpCrafts, []);
 });

@@ -172,7 +172,7 @@ test('live prices: off unless asked for; on the Automator\'s triggers, one reque
 
 test('live prices: a solve hands its prices to the next one for its Barter panels; the first is made once more with its own', async () => {
   const jobs = [];
-  const snap = { t: 0, finish: 12, prices: { xp: { fish: 0.001, barter: 0.002, mine: 0.5 }, luck: 0, gold: 0, log: {}, pool: { 'raw:fish:t0': 0.01 }, row: {} }, stage: { next: { priced: ['mine'] } }, walk: { v: 10, B: 28 }, time: {}, stock: {}, acts: {}, mobs: {}, rent: {}, queue: null };
+  const snap = { t: 0, finish: 12, prices: { xp: { fish: 0.001, barter: 0.002, mine: 0.5 }, luck: 0, gold: 0, log: {}, pool: { 'raw:fish:t0': 0.01 }, row: {} }, stage: { next: { priced: ['mine'] } }, need: { 'raw:fish:t0': 40 }, walk: { v: 10, B: 28 }, time: {}, stock: {}, acts: {}, mobs: {}, rent: {}, queue: null };
   const engine = { stop() {}, now: async job => { jobs.push(job); return snap; } };
   const { app, conn } = setup({ engine, livePrices: () => true, nowDebounceMs: 10 });
   try {
@@ -187,7 +187,7 @@ test('live prices: a solve hands its prices to the next one for its Barter panel
     await app.refreshNow();
     await sleep(60);
     assert.equal(jobs.length, 2);
-    assert.deepEqual(jobs[1].ctx.panelPrices, { prices: { ...snap.prices, xp: { fish: 0.001, barter: 0.002 } }, finish: 12 });
+    assert.deepEqual(jobs[1].ctx.panelPrices, { prices: { ...snap.prices, xp: { fish: 0.001, barter: 0.002 } }, finish: 12, need: { 'raw:fish:t0': 40 } });
   } finally { app.stop(); }
   // panels open and no solve before: the first solve has no prices for them, so it is made once more with its own
   const jobs2 = [];

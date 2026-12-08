@@ -36,3 +36,30 @@ export function craftsToMake(crafts, skills, xpForLevel) {
   }
   return out;
 }
+
+/**
+ * The plan's crafts for XP alone that the bank covers now (the Automator's crafting step with the plan's prices on).
+ * planned: the solve's xpCrafts [{ id, skill, crafts (in all over the split's hours), uses: { pool: units a craft },
+ * xp: { skill: XP a craft } }]; recipeOf(id, skill) -> the game's open recipe { materials: [{ itemId, qty }],
+ * xpPerCraft } or null; avail(itemId) -> units free to use now; take(itemId, units): told what is used; prices: the
+ * solve's { xp: { skill: hours an XP }, pool: { pool: hours a unit } }.
+ * A craft is instant, so the ones the bank covers can be made at any time: each recipe is made as often as the
+ * split makes it in all, as far as the materials go (whole crafts). `each` is what a craft is worth at the plan's
+ * prices: its XP less its materials (0 when the materials' price is that XP).
+ * -> [{ id, skill, count, xp, materials, each }] in the plan's order.
+ */
+export function plannedCrafts(planned, recipeOf, avail, take, prices = {}) {
+  const out = [];
+  for (const c of planned || []) {
+    const r = recipeOf(c.id, c.skill);
+    if (!r || !(r.xpPerCraft > 0) || !r.materials || !r.materials.length) continue;
+    const n = Math.min(Math.floor(c.crafts + 1e-9), ...r.materials.map(x => Math.floor(avail(x.itemId) / (x.qty || 1))));
+    if (!(n > 0)) continue;
+    for (const x of r.materials) take(x.itemId, n * (x.qty || 1));
+    let each = 0;
+    for (const k in c.xp || {}) each += c.xp[k] * ((prices.xp && prices.xp[k]) || 0);
+    for (const pl in c.uses || {}) each -= c.uses[pl] * ((prices.pool && prices.pool[pl]) || 0);
+    out.push({ id: c.id, skill: c.skill, count: n, xp: n * r.xpPerCraft, materials: r.materials, each });
+  }
+  return out;
+}

@@ -1078,10 +1078,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // GEAR_BUY_NOTE), and is worn from the moment the panels have bought it in expectation (Λ reaches ONE, as an
   // entry's ownership: gearHaz). Credits: 2 per Barter task, +1 per slay task with Barter's Penny; XP: Trader's Notes
   // and the barterPanelXp talent. Per hour: { xp, gold, pools: { pool: net units }, panels, pFinish, gear: { id: rate } }.
-  // (ctx.panelPrices { prices, finish }: a solve's prices for this state or one near it, e.g. the Automator's last
+  // (ctx.panelPrices { prices, finish, need: { pool: units that solve drew down over its hours } }: a solve's prices for this state or one near it, e.g. the Automator's last
   // solve: the first split's Barter panels are priced by them, PANEL_PRIOR_NOTE; without them the first split's
   // panels are priced at nothing and trade nothing)
-  let lastLp = ctx.panelPrices && ctx.panelPrices.prices ? { prices: ctx.panelPrices.prices, finish: ctx.panelPrices.finish, prior: true } : null, gearWant = null, gearWantKey = null;
+  let lastLp = ctx.panelPrices && ctx.panelPrices.prices ? { prices: ctx.panelPrices.prices, finish: ctx.panelPrices.finish, need: ctx.panelPrices.need || null, prior: true } : null, gearWant = null, gearWantKey = null;
   const gearHaz = {};
   function wearable(offers) {
     const own = ownedEquipment(p0, m.items, gearGot), key = Object.keys(own).sort().join(',') + '|' + ammoKey + '|' + offers.map(e => e.id).join(',');
@@ -1172,10 +1172,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const items = {}, poolOf = {};
     const add = (id, pl) => {
       poolOf[id] = pl;
-      // (a pool with a price is one the programme uses up: every unit held is needed, whatever the last split's
-      // use says; with prices given from outside, ctx.panelPrices, there is no last split to read a use from)
+      // The units of the pool the programme needs of those held: what the last split draws down over its hours
+      // (net: used less made; the rest of the stock is left over at its end, its slack, and a pool with slack has
+      // no price). With prices given from outside (ctx.panelPrices) there is no last split: its `need` is read.
+      // (A pool with a price is one the programme uses up: every unit held is needed.)
       const price = (P && P.pool && P.pool[pl]) || 0, held = st.stock[pl] || 0;
-      items[id] = { held, need: Math.max((craftNeed[pl] || 0) + (matUse[pl] || 0) * fin, price > 0 ? held : 0), price };
+      const drawn = lastLp && lastLp.prior ? (lastLp.need && lastLp.need[pl]) || 0 : Math.max(0, -(matRate[pl] || 0) * fin);
+      items[id] = { held, need: Math.max((craftNeed[pl] || 0) + drawn, price > 0 ? held : 0), price, craftNeed: craftNeed[pl] || 0 };
     };
     for (const e of offers.resource) { const pl = Object.keys(stallPools(m.items, { [e.id]: 1 }))[0]; if (pl && panelItemOf[pl] === e.id) add(e.id, pl); }
     for (const e of offers.equipment) { const pl = 'piece:' + e.id; if (st.stock[pl] > 0 || craftNeed[pl] > 0) add(e.id, pl); }
@@ -3048,6 +3051,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
 
   // opts.firstSplit ("First split" above): the run's result at its first LP split
+  // The split's panel inputs for the Automator (firstSplit's `panel`): panelPer's, with each item's need raised to
+  // what this split itself draws down of its pool over its hours (the panel was priced before the split was known).
+  function panelOut() {
+    const o = panelNow.opt, info = {};
+    for (const id in o.info) {
+      const x = o.info[id], pl = o.poolOf[id], use = pl ? Math.max(0, -(matRate[pl] || 0) * lpRes.finish) : 0;
+      info[id] = use > 0 ? { ...x, need: Math.max(x.need || 0, (x.craftNeed || 0) + use) } : x;
+    }
+    return { ...o, info, bank: panelBank ? { level: panelBank.Lb } : null };
+  }
   function firstSplit() {
     const real = lpLog.calls.get(lpRes.prices) || null;
     const out = {
@@ -3064,7 +3077,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // account's own setting and what the pools can pay
       // the Barter panel's inputs at the split's prices (panelPer; null when the split had no prices for it: without
       // ctx.panelPrices), and the level the credits are banked for (BANK_NOTE), for the Automator's panel as rolled
-      panel: panelNow && panelNow.opt && panelNow.opt.priced ? { ...panelNow.opt, bank: panelBank ? { level: panelBank.Lb } : null } : null,
+      panel: panelNow && panelNow.opt && panelNow.opt.priced ? panelOut() : null,
+      // what the split draws down of each pool over its hours (used less made, where that is positive), for the
+      // next solve's panels (ctx.panelPrices.need)
+      need: Object.fromEntries(Object.keys(matRate).filter(pl => matRate[pl] < 0).map(pl => [pl, -matRate[pl] * lpRes.finish])),
       levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter(x => x.share > 1e-9).map(x => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...(LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {}) } : null,
     };
     // (the spec of the programme that was solved: its fight tracks are in it)
