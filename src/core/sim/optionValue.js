@@ -99,7 +99,8 @@ import { activityNodes, bagKind, taskWalkPx, walkVigorXp } from './walking.js';
 import { QUEUE } from './taskQueue.js';
 
 /** The task queue's structural rows (taskQueue.queueAux): not part of an offered option's worth (see the header). */
-export const QUEUE_ROW = /^q:(rows$|cut:|n:|nl:)/;
+// (with lever planning, taskQueue.allocateLevered: 'q:t:<type>' and each setting's 'q:k<n>:rows' and 'q:k<n>:cut<c>')
+export const QUEUE_ROW = /^q:(rows$|cut:|n:|nl:|t:|k\d+:)/;
 const isQ = id => id.startsWith('q:');
 
 /** A track's column in a recorded programme times the prices: { terms: { term: hours per hour }, rent }. */
@@ -262,7 +263,7 @@ export function oneSidedTerms(fs) {
 export function nowPrices(m, p, ctx = {}, opts = {}) {
   let walk = null;
   const res = simulate(m, p, {}, ctx, {
-    expected: false, ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}),
+    expected: false, ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}), ...(opts.planLevers ? { planLevers: true } : {}),
     firstSplit: {
       tracks: (st, p2, m2, rctx) => {
         const w = walkEnv(m2, toPlayer(st, p2, true), rctx, null);
@@ -272,6 +273,8 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
     },
   });
   const snap = snapshotOf(res.firstSplit, walk);
+  // the Task Weights levers the split plays (opts.planLevers; levers.js): { current, settings: [{ setting, share }], budget }
+  if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
   if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += ' (' + res.blocking[0] + ')';
   return snap;
 }

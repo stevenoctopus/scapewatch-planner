@@ -7,6 +7,35 @@ import { groupBlocking, describeStep } from '../app/simApp.js';
 const fmt = v => Math.round(v).toLocaleString();
 const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
+/**
+ * The Task Weights points the solve of today's state plays (core/sim/levers.js through the live prices' snapshot:
+ * { current, settings: [{ setting, share }], budget }): the changes from the account's own points. Read-only.
+ */
+export function leverPlanHtml(lv) {
+  if (!lv || !lv.settings || !lv.settings.length) return '';
+  const main = lv.settings.slice().sort((a, b) => b.share - a.share)[0], cur = lv.current || { skills: {}, acts: {} }, to = main.setting;
+  const name = id => String(id).replace(/_/g, ' ');
+  const rows = [];
+  for (const k of [...new Set([...Object.keys(cur.skills || {}), ...Object.keys(to.skills || {})])].sort()) {
+    const a = (cur.skills || {})[k] || 0, b = (to.skills || {})[k] || 0;
+    if (a !== b) rows.push([name(k), 'skill', a, b]);
+  }
+  for (const sk of [...new Set([...Object.keys(cur.acts || {}), ...Object.keys(to.acts || {})])].sort()) {
+    const ca = (cur.acts || {})[sk] || {}, ta = (to.acts || {})[sk] || {};
+    for (const id of [...new Set([...Object.keys(ca), ...Object.keys(ta)])].sort()) {
+      const a = ca[id] || 0, b = ta[id] || 0;
+      if (a !== b) rows.push([name(id), sk === 'slay' ? 'monster' : name(sk) + ' task', a, b]);
+    }
+  }
+  let h = '<div class="sec">Weight points by today\'s solve <span class="help">(new)</span></div>';
+  if (!rows.length) return h + '<div class="help">Your weight points already match what the solve of today\'s state would set.</div>';
+  h += '<table class="lv"><tr><th>Point</th><th>Kind</th><th class="r">Now</th><th class="r">Solve</th></tr>' +
+    rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td class="r">${r[2]}</td><td class="r chg">${r[3]}</td></tr>`).join('') + '</table>';
+  h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Nothing is changed for you: the Points table below still drives the Apply button.' +
+    (lv.settings.length > 1 ? ' The solve mixes ' + lv.settings.length + ' settings; this is the one it plays on ' + Math.round(main.share * 100) + '% of the rows.' : '') + '</div>';
+  return h;
+}
+
 /** The whole-game plan block of the Plan tab (app/simApp.js getPlan / status): read-only, no settings. */
 export function simPlanHtml(plan, st, m, manual = false) {
   let h = '<div class="sec">Whole-game plan</div>';
@@ -159,6 +188,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     if (!m || !levers) return '<div class="help">Loading…</div>';
     const sg = lazy('levers', () => levers.suggest(m));
     let h = wholeGameHtml(m);
+    const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
+    h += leverPlanHtml(np && np.snap && np.snap.levers);
     if (!sg) h += '<div class="help">' + (S.customState ? 'Working out the plan…' : 'Waiting for your point settings from the game (arrives a few seconds after login).') + '</div>';
     else {
       const rows = Object.keys(sg.current).map(k => {

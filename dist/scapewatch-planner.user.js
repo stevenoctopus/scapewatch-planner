@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.4
+// @version      0.50.5
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.4" : "dev";
+  var VERSION = true ? "0.50.5" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -6023,6 +6023,192 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out;
   }
 
+  // src/core/sim/levers.js
+  var LEVERS = {
+    LEVER_MIN: -5,
+    LEVER_MAX: 5,
+    PROCESSING_LEVER_MIN: -3,
+    LEVER_BASE: 1.25,
+    STARTING_TOTAL_SKILL_CREDITS: 200,
+    STARTING_INDIVIDUAL_SKILL_CREDITS: 10,
+    TOTAL_CREDIT_PER_LEVEL_UP: 1,
+    INDIVIDUAL_CREDIT_PER_TASK_COMPLETE: 1
+  };
+  var totalCost = (p) => 25 * (Math.pow(2, Math.abs(p || 0)) - 1);
+  var individualCost = (p) => 5 * (Math.pow(2, Math.abs(p || 0)) - 1);
+  var EARN_NOTE = "unknown: five skills' own pools in the export hold 5 to 7 more credits than 10 + tasks completed (Bard, Cook, Imbue, Forage, Discover; no Discovery potion or quest reward explains it): the planner starts from the actual balances and earns +1 per task, the client rate";
+  var SEARCH_NOTE = "unmodelled: the best lever setting at a step is found by local search over the affordable settings (exact LP over the settings found, not a proof of the global best)";
+  var BUDGET_NOTE = "unmodelled: a step plans its levers with the skill credits held then; credits earned later are spent when they arrive (the plan re-solves at every level-up and event)";
+  var QUESTS_NOTE = "unmodelled: the Quests lever is held at its current value (Quests draws run no track yet, so the split cannot price them)";
+  var FIXED_NOTE = "unmodelled: quantity, node and Luck levers are held at their current values (their credits kept aside); only skill, activity and mob weight levers are planned";
+  var REFUND_NOTE = 'unproven: lowering a lever refunds its full cost (client tooltip "Refund"; the server applies it)';
+  var NOTES2 = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE, REFUND_NOTE];
+  var clampW = (v) => Math.max(LEVERS.LEVER_MIN, Math.min(LEVERS.LEVER_MAX, v));
+  function settingOf(weights) {
+    const w = weights || {}, skills = {}, acts = {};
+    for (const [k, v] of Object.entries(w.skills || {})) if (k !== "quests" && k !== "luck") skills[k] = v || 0;
+    for (const [s, list] of Object.entries(w.activities || {})) {
+      acts[s] = {};
+      for (const [id, a] of Object.entries(list || {})) acts[s][id] = a && a.weight || 0;
+    }
+    return { skills, acts };
+  }
+  function weightsWith(base, setting) {
+    const b = base || {};
+    const skills = { ...b.skills || {}, ...setting.skills };
+    const activities = {};
+    for (const s of /* @__PURE__ */ new Set([...Object.keys(b.activities || {}), ...Object.keys(setting.acts)])) {
+      const from = (b.activities || {})[s] || {}, to = setting.acts[s] || {};
+      activities[s] = {};
+      for (const id of /* @__PURE__ */ new Set([...Object.keys(from), ...Object.keys(to)])) activities[s][id] = { ...from[id] || {}, weight: id in to ? to[id] : from[id] && from[id].weight || 0 };
+    }
+    return { ...b, skills, activities };
+  }
+  function settingCost(setting) {
+    let total = 0;
+    for (const v of Object.values(setting.skills)) total += totalCost(v);
+    const individual = {};
+    for (const [s, list] of Object.entries(setting.acts)) {
+      let c = 0;
+      for (const v of Object.values(list)) c += individualCost(v);
+      individual[s] = c;
+    }
+    return { total, individual };
+  }
+  function affordable(setting, budget) {
+    const c = settingCost(setting);
+    if (c.total > budget.total + 1e-9) return false;
+    for (const [s, v] of Object.entries(c.individual)) if (v > (budget.individual[s] || 0) + 1e-9) return false;
+    return true;
+  }
+  var settingKey = (s) => JSON.stringify([Object.keys(s.skills).sort().map((k) => [k, s.skills[k]]), Object.keys(s.acts).sort().map((k) => [k, Object.keys(s.acts[k]).sort().filter((i) => s.acts[k][i]).map((i) => [i, s.acts[k][i]])])]);
+  var copy = (s) => ({ skills: { ...s.skills }, acts: Object.fromEntries(Object.entries(s.acts).map(([k, v]) => [k, { ...v }])) });
+  function drawsFor(ctx, setting) {
+    const weights = weightsWith(ctx.weights, setting);
+    const sd = skillDraw({ ad: ctx.ad, levels: ctx.levels, weights, almanacs: ctx.almanacs, questViable: ctx.questViable, questBonus: ctx.questBonus });
+    const { q } = combatDraw({ mobs: ctx.mobs || [], chaos: !!ctx.chaos, canFight: ctx.canFight || (() => true), weights });
+    return { p: sd.p, q, dead: sd.dead };
+  }
+  function rowValue(p, q, v, lambda, policies, coverage2, spillValue = 0) {
+    const el = [];
+    for (const [k, m] of Object.entries(p)) if (m > 0) el.push({ v: k in v ? v[k] : spillValue, P: m, Q: 0 });
+    for (const [k, m] of Object.entries(q)) if (m > 0) el.push({ v: k in v ? v[k] : spillValue, P: 0, Q: m });
+    el.sort((a, b) => b.v - a.v);
+    const PS = [], QS = [], dv = [];
+    let ps = 0, qs = 0;
+    for (let i = 0; i < el.length; i++) {
+      ps += el[i].P;
+      qs += el[i].Q;
+      PS.push(Math.min(1, ps));
+      QS.push(Math.min(1, qs));
+      dv.push(el[i].v - (i + 1 < el.length ? el[i + 1].v : 0));
+    }
+    const n = el.length, powS = /* @__PURE__ */ new Map(), powC = /* @__PURE__ */ new Map();
+    const pw = (memo6, M, e) => {
+      let a = memo6.get(e);
+      if (!a) {
+        a = new Float64Array(n);
+        for (let i = 0; i < n; i++) a[i] = Math.pow(1 - M[i], e);
+        memo6.set(e, a);
+      }
+      return a;
+    };
+    const gOf = (A, B) => {
+      const a = pw(powS, PS, A), b = pw(powC, QS, B);
+      let g = 0;
+      for (let i = 0; i < n; i++) if (dv[i]) g += dv[i] * (1 - a[i] * b[i]);
+      return g;
+    };
+    let best = { value: -Infinity, policy: null };
+    for (const pl of policies) {
+      const g = pl.fourth ? (1 - pl.fourth.p) * gOf(pl.A, pl.B) + pl.fourth.p * gOf(pl.fourth.A, pl.fourth.B) : gOf(pl.A, pl.B);
+      const val = g - lambda * pl.cost;
+      if (val > best.value) best = { value: val, policy: pl };
+    }
+    return best;
+  }
+  function cheapestShift(s, ls) {
+    const xs = ls.map((l) => l.get(s));
+    const cost = ls[0] && ls[0].pool === "total" ? totalCost : individualCost;
+    let best = 0, bc = xs.reduce((a, x) => a + cost(x), 0);
+    const lo = LEVERS.LEVER_MIN - Math.min(...xs), hi = LEVERS.LEVER_MAX - Math.max(...xs);
+    for (let c = lo; c <= hi; c++) {
+      if (!c) continue;
+      const v = xs.reduce((a, x) => a + cost(x + c), 0);
+      if (v < bc - 1e-9) {
+        bc = v;
+        best = c;
+      }
+    }
+    if (!best) return null;
+    const t = copy(s);
+    ls.forEach((l, i) => l.set(t, xs[i] + best));
+    return t;
+  }
+  function searchSetting(ctx, budget, starts, val, { maxIter = 200 } = {}) {
+    const levers = [];
+    const skillKeys = Object.keys(starts[0].skills);
+    for (const k of skillKeys) levers.push({ pool: "total", get: (s) => s.skills[k] || 0, set: (s, x) => {
+      s.skills[k] = x;
+    } });
+    for (const [sk, def] of Object.entries(ctx.ad || {})) {
+      const L = ctx.levels && ctx.levels[sk] || 1;
+      for (const a of def && def.activities || []) if ((a.level || 1) <= L) levers.push({ pool: sk, get: (s) => s.acts[sk] && s.acts[sk][a.id] || 0, set: (s, x) => {
+        (s.acts[sk] = s.acts[sk] || {})[a.id] = x;
+      } });
+    }
+    for (const id of ctx.mobs || []) if (!ctx.canFight || ctx.canFight(id)) levers.push({ pool: "slay", get: (s) => s.acts.slay && s.acts.slay[id] || 0, set: (s, x) => {
+      (s.acts.slay = s.acts.slay || {})[id] = x;
+    } });
+    const byPool = {};
+    levers.forEach((l, i) => (byPool[l.pool] = byPool[l.pool] || []).push(i));
+    let evals = 0;
+    const score = (s) => {
+      evals++;
+      return val(drawsFor(ctx, s));
+    };
+    let best = null;
+    const seen = /* @__PURE__ */ new Set();
+    for (const s0 of starts) {
+      if (!affordable(s0, budget)) continue;
+      const k0 = settingKey(s0);
+      if (seen.has(k0)) continue;
+      seen.add(k0);
+      let cur = copy(s0), cv = score(cur);
+      for (let it = 0; it < maxIter; it++) {
+        let mv = null;
+        const tryS = (s) => {
+          if (!affordable(s, budget)) return;
+          const r = score(s);
+          if (r.value > (mv ? mv.r.value : cv.value) + 1e-12) mv = { s, r };
+        };
+        for (const l of levers) for (const d of [1, -1]) {
+          const x = clampW(l.get(cur) + d);
+          if (x === l.get(cur)) continue;
+          const s = copy(cur);
+          l.set(s, x);
+          tryS(s);
+          const sh = cheapestShift(s, byPool[l.pool].map((i) => levers[i]));
+          if (sh) tryS(sh);
+        }
+        if (!mv) for (const idx of Object.values(byPool)) for (const i of idx) for (const j of idx) {
+          if (i === j) continue;
+          const a = levers[i], b = levers[j], xa = clampW(a.get(cur) + 1), xb = clampW(b.get(cur) - 1);
+          if (xa === a.get(cur) || xb === b.get(cur)) continue;
+          const s = copy(cur);
+          a.set(s, xa);
+          b.set(s, xb);
+          tryS(s);
+        }
+        if (!mv) break;
+        cur = mv.s;
+        cv = mv.r;
+      }
+      if (!best || cv.value > best.value) best = { setting: cur, value: cv.value, policy: cv.policy };
+    }
+    return { ...best || { setting: null, value: -Infinity, policy: null }, evals };
+  }
+
   // src/core/sim/taskQueue.js
   var QUEUE = {
     QUEUE_OPTIONS_PER_SLOT: 3,
@@ -6220,6 +6406,31 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const i = Math.floor(k / nJ), j = k % nJ;
       return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
     });
+  }
+  function topViolated(x, w, p, q, policies, k = 8, tol = 0) {
+    const best = mostViolated(x, w, p, q, policies);
+    if (!(best.gap > tol) || best.gap === Infinity || k <= 1) return best.gap > tol ? [best] : [];
+    const pols = policies.filter((pl) => (w[pl.id] || 0) > 0);
+    const F = (PS, QS) => pols.reduce((s, pl) => s + w[pl.id] * coverage(pl, PS, QS), 0);
+    const order = (d) => Object.keys(x).filter((kk) => x[kk] > 0 && d[kk] > 0).sort((a, b) => x[b] / d[b] - x[a] / d[a] || (a < b ? -1 : 1));
+    const os = order(p), oc = order(q);
+    const pre = (o, d) => {
+      const xs = [0], ds = [0];
+      for (const kk of o) {
+        xs.push(xs[xs.length - 1] + x[kk]);
+        ds.push(Math.min(1, ds[ds.length - 1] + d[kk]));
+      }
+      return { xs, ds };
+    };
+    const ps = pre(os, p), pc = pre(oc, q);
+    const all = [];
+    for (let i = 0; i <= os.length; i++) for (let j = 0; j <= oc.length; j++) {
+      if (!i && !j) continue;
+      const g = ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
+      if (g > tol) all.push({ i, j, g });
+    }
+    all.sort((a, b) => b.g - a.g);
+    return all.slice(0, k).map(({ i, j, g }) => ({ S: [...os.slice(0, i), ...oc.slice(0, j)], gap: g, PS: ps.ds[i], QS: pc.ds[j] }));
   }
   function creditPerTask(spec, id) {
     const combat = spec.combat && spec.combat.has(id);
@@ -6492,6 +6703,230 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     res.taskQueue = info;
     return res;
   }
+  function queueAuxLevers(tracks, spec, sets) {
+    const cols = {}, rows = {}, pools = { "q:credits": {} };
+    const ids = Object.keys(tracks).filter((id) => tracks[id] && tracks[id].known);
+    const rowT = {}, typeRows = {};
+    for (const id of ids) {
+      const rho = spec.typeOf[id] ? spec.rowsPerHour[id] || 0 : 0;
+      if (rho > 0) {
+        rowT[id] = rho;
+        const t = spec.typeOf[id];
+        (typeRows[t] = typeRows[t] || { tracks: {}, cols: {}, eq: true }).tracks[id] = rho;
+      }
+      const earn = (rho > 0 ? creditPerTask(spec, id) * rho : 0) + (spec.thanksPerHour || 0);
+      if (earn) pools["q:credits"][id] = earn;
+    }
+    const daily = dailyCols(rowT, spec, tracks);
+    for (const [j, d] of Object.entries(daily.cols)) {
+      cols[j] = d.credits > 0 ? { uses: { "q:credits": d.credits } } : {};
+      if (d.n) typeRows[spec.typeOf[d.track]].cols[j] = d.n;
+    }
+    sets.forEach((S, k) => {
+      const rc = {};
+      for (const pl of spec.policies) {
+        const j = "q:k" + k + ":pol:" + pl.id;
+        cols[j] = pl.cost > 0 ? { uses: { "q:credits": pl.cost } } : {};
+        rc[j] = -1;
+      }
+      for (const t of Object.keys(typeRows)) {
+        if (!(S.p[t] > 0) && !(S.q[t] > 0)) continue;
+        const j = "q:k" + k + ":x:" + t;
+        cols[j] = {};
+        rc[j] = 1;
+        typeRows[t].cols[j] = -1;
+      }
+      if (S.p[UNT_S] > 0) {
+        cols["q:k" + k + ":spillS"] = {};
+        rc["q:k" + k + ":spillS"] = 1;
+      }
+      if (S.q[UNT_C] > 0) {
+        cols["q:k" + k + ":spillC"] = {};
+        rc["q:k" + k + ":spillC"] = 1;
+      }
+      rows["q:k" + k + ":rows"] = { tracks: {}, cols: rc, eq: true };
+      S.cuts.forEach((ct, c) => {
+        const set = new Set(ct.S), cc = {};
+        for (const pl of spec.policies) {
+          const f = coverage(pl, ct.PS, ct.QS);
+          if (f > 0) cc["q:k" + k + ":pol:" + pl.id] = f;
+        }
+        for (const t of ct.S) if (rc["q:k" + k + ":x:" + t]) cc["q:k" + k + ":x:" + t] = -1;
+        if (set.has(UNT_S) && rc["q:k" + k + ":spillS"]) cc["q:k" + k + ":spillS"] = -1;
+        if (set.has(UNT_C) && rc["q:k" + k + ":spillC"]) cc["q:k" + k + ":spillC"] = -1;
+        rows["q:k" + k + ":cut" + c] = { tracks: {}, cols: cc };
+      });
+    });
+    for (const [t, r] of Object.entries(typeRows)) rows["q:t:" + t] = r;
+    const base = queueAux(tracks, { ...spec, p: {}, q: {} }, []);
+    for (const [rid, r] of Object.entries(base.rows)) if (rid !== "q:rows") rows[rid] = r;
+    return { cols, pools, stock: { "q:credits": Math.max(0, spec.creditStock || 0) }, rows, rowT, daily, typeRows };
+  }
+  var CUTS_PER_ROUND = 8;
+  var LEVER_SPILL_NOTE = "unmodelled: when the lever search values a row ending on a draw no track runs (spill: Quests draws, a skill with nothing open), it counts it as worth no more than the worst task the plan runs, so it never buys spill (the split itself still runs spill rows in no time: SPILL_NOTE)";
+  function allocateLevered(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
+    const L = spec.levers;
+    const maxSettings = L.maxSettings || 8, T0 = performance.now();
+    spec = { ...spec };
+    const run = new Set(Object.values(spec.typeOf));
+    const mk = (setting) => {
+      const d = drawsFor(L.ctx, setting);
+      const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
+      const sig = drawSig(w.p, w.q);
+      const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
+      return { setting, key: settingKey(setting), p: w.p, q: w.q, cuts: pool.slice(), have: new Set(pool.map(cutKey)), pool };
+    };
+    const sets = [];
+    for (const s of L.settings) {
+      const S = mk(s);
+      if (!sets.some((o) => o.key === S.key)) sets.push(S);
+    }
+    spec.untracked = { skill: Math.max(...sets.map((S) => S.p[UNT_S] || 0)), combat: Math.max(...sets.map((S) => S.q[UNT_C] || 0)) };
+    spec.bound = /* @__PURE__ */ new Set();
+    let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0;
+    for (let iter = 0; iter < maxCuts * (1 + maxSettings); iter++) {
+      const qa = queueAuxLevers(tracks, spec, sets);
+      const tl = performance.now();
+      res = alloc(tracks, need, res && res.basis ? res.basis : warm, logRates, mergeAux(aux, qa), opts);
+      lpMs += performance.now() - tl;
+      lps++;
+      if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
+      const prod = res.production || {};
+      const nOf = {}, sealOf = {}, stampOf = {}, writ = {}, seal = {}, stamp = {};
+      let dailyCredits = 0;
+      for (const [id, rho] of Object.entries(qa.rowT)) {
+        const s = res.shares[id] || 0;
+        if (s > 0) nOf[id] = s * rho;
+      }
+      for (const [j, d] of Object.entries(qa.daily.cols)) {
+        const v2 = prod[j] || 0;
+        if (!(v2 > 0)) continue;
+        nOf[d.track] = (nOf[d.track] || 0) + d.n * v2;
+        dailyCredits += d.credits * v2;
+        if (d.tool === "seal") {
+          sealOf[d.track] = v2;
+          seal[d.track] = v2;
+        } else writ[d.track] = v2;
+      }
+      for (const [sid, base] of Object.entries(qa.daily.stamps)) if (nOf[sid] > 0) {
+        stampOf[base] = nOf[sid];
+        stamp[base] = nOf[sid];
+      }
+      let bounded = false;
+      for (const id of /* @__PURE__ */ new Set([...Object.keys(sealOf), ...Object.keys(stampOf)])) {
+        const sid = Object.keys(qa.daily.stamps).find((k) => qa.daily.stamps[k] === id);
+        const n = (nOf[id] || 0) + (sid ? nOf[sid] || 0 : 0), c = qa.daily.chance[id] || 0;
+        if (!spec.bound.has(id) && (n - (sealOf[id] || 0) - (stampOf[id] || 0) < -tol || (1 - c) * n - (stampOf[id] || 0) < -tol)) {
+          spec.bound.add(id);
+          bounded = true;
+        }
+      }
+      for (const id in nOf) if (!spec.bound.has(id) && nOf[id] < -tol) {
+        spec.bound.add(id);
+        bounded = true;
+      }
+      if (bounded) continue;
+      let rowsAll = 0, sS = 0, sC = 0, rerolls = 0, gap = 0, cut = false, roundOff = 0;
+      const per = [];
+      sets.forEach((S2, k) => {
+        const x = {}, w = {};
+        let rows = 0, wsum = 0;
+        for (const t of Object.keys(qa.typeRows)) {
+          const v2 = prod["q:k" + k + ":x:" + t] || 0;
+          if (v2 > 0) {
+            x[t] = v2;
+            rows += v2;
+          }
+        }
+        const a = prod["q:k" + k + ":spillS"] || 0, b = prod["q:k" + k + ":spillC"] || 0;
+        if (a > 0) {
+          x[UNT_S] = a;
+          rows += a;
+          sS += a;
+        }
+        if (b > 0) {
+          x[UNT_C] = b;
+          rows += b;
+          sC += b;
+        }
+        for (const pl of spec.policies) {
+          const v2 = prod["q:k" + k + ":pol:" + pl.id] || 0;
+          if (v2 > 0) {
+            w[pl.id] = v2;
+            wsum += v2;
+            rerolls += v2 * pl.cost;
+          }
+        }
+        rowsAll += rows;
+        per.push({ rows, w });
+        if (!(rows > 0)) return;
+        const wn = {}, xs = {};
+        for (const id in w) wn[id] = w[id] / wsum;
+        for (const t in x) xs[t] = x[t] / rows;
+        const list = topViolated(xs, wn, S2.p, S2.q, spec.policies, CUTS_PER_ROUND, tol);
+        if (list.length && list[0].gap === Infinity) throw new Error("allocateLevered: a setting runs a type it never offers: " + list[0].S.join(", "));
+        for (const mv of list) {
+          const key = cutKey(mv);
+          if (S2.have.has(key)) {
+            roundOff = Math.max(roundOff, mv.gap);
+            continue;
+          }
+          gap = Math.max(gap, mv.gap);
+          S2.have.add(key);
+          S2.cuts.push(mv);
+          cut = true;
+          cutsAdded++;
+          if (spec.cutPool && S2.pool.length < MAX_POOL) S2.pool.push(mv);
+        }
+      });
+      info = {
+        cuts: sets.reduce((s, S2) => s + S2.cuts.length, 0),
+        rowsPerHour: rowsAll,
+        spill: { skill: sS, combat: sC },
+        rerollCreditsPerHour: rerolls,
+        w: {},
+        gap,
+        converged: false,
+        writ,
+        seal,
+        stamp,
+        dailyCredits,
+        ...roundOff ? { roundOff } : {},
+        unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE, LEVER_SPILL_NOTE, ...NOTES2, ...qa.daily.byTool.writ.length ? [WRIT_NOTE] : [], ...Object.keys(qa.daily.cols).length ? [DAILY_TASK_NOTE] : [], ...Object.keys(qa.daily.stamps).length ? [STAMP_NOTE] : []],
+        levers: { settings: sets.map((S2, k) => ({ setting: S2.setting, share: rowsAll > 0 ? per[k].rows / rowsAll : 0, rowsPerHour: per[k].rows })), rounds, evals }
+      };
+      for (const pk of per) for (const id in pk.w) info.w[id] = (info.w[id] || 0) + pk.w[id] / Math.max(1e-300, rowsAll);
+      if (cut) continue;
+      info.converged = true;
+      if (!(rowsAll > 0) || sets.length >= maxSettings) break;
+      const pr = res.prices && res.prices.row || {};
+      const v = {};
+      for (const t of Object.keys(qa.typeRows)) v[t] = -(pr["q:t:" + t] || 0);
+      const lambda = res.prices && res.prices.pool && res.prices.pool["q:credits"] || 0;
+      const worst = Math.min(0, ...Object.values(v));
+      const val = (d) => {
+        const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
+        return rowValueOf(w.p, w.q, v, lambda, spec.policies, worst);
+      };
+      const starts = [...sets.map((S2) => S2.setting)];
+      const ts = performance.now();
+      const found = searchSetting(L.ctx, L.budget, starts, val, L.search || {});
+      searchMs += performance.now() - ts;
+      evals += found.evals;
+      rounds++;
+      info.levers.rounds = rounds;
+      info.levers.evals = evals;
+      const scale = Math.max(1e-9, ...Object.values(v).map(Math.abs)) * 1e-7;
+      if (!found.setting || !(found.value > scale)) break;
+      const S = mk(found.setting);
+      if (sets.some((o) => o.key === S.key)) break;
+      sets.push(S);
+    }
+    res.taskQueue = info;
+    if (typeof process !== "undefined" && process.env && process.env.SW_LEVER_DEBUG) console.error("[levers]", JSON.stringify({ max: maxSettings, stock: spec.creditStock, sets: sets.length, rounds, evals, cutsAdded, lps, lpMs: Math.round(lpMs), searchMs: Math.round(searchMs), converged: info && info.converged, finish: res.finish, ms: Math.round(performance.now() - T0) }));
+    return res;
+  }
+  var rowValueOf = (p, q, v, lambda, policies, spillValue) => rowValue(p, q, v, lambda, policies, coverage, spillValue);
 
   // src/core/sim/potions.js
   var POTION_ATTACK_NOTE = "unknown: whether a monster's missed attack spends a defend potion charge (Steven: being attacked spends them; read as every attack) and that style potions count only your own attacks of their style (Steven; server-side)";
@@ -6834,7 +7269,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { mean: m, lo: Math.max(0, m - h), hi: m + h };
   }
   var um3 = (x) => "unmodelled: " + x;
-  var NOTES2 = Object.freeze({
+  var NOTES3 = Object.freeze({
     stallMix: (activityId) => um3("Barter " + activityId + ": which items its actions buy is rolled by the server; record " + MIN_STALL_ITEMS + "+ purchases to price its gold (its track runs on Scrap coins until then)"),
     stallMeasured: (activityId, mix, g) => "measured: Barter " + activityId + " buys " + mix.items + " items recorded; gold per item " + g.mean.toFixed(2) + " (95% interval " + g.lo.toFixed(2) + "\\u2013" + g.hi.toFixed(2) + ") = \\u03A3 share \\xD7 barterCost(value, level), the client rule checked on the recorded gold",
     scrapAlmanac: um3("a Barter action on Scrap coins is taken to roll the almanacs like any successful Barter action (the client does not say)"),
@@ -7087,10 +7522,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         continue;
       }
       const t = b.track || tierTrack(skill, ctx, notes, b, c, walk);
-      out[skillTrackId(skill, b.tier)] = skill === "barter" && !b.track && !b.stall ? unknown(NOTES2.stallMix(b.a.id)) : t;
+      out[skillTrackId(skill, b.tier)] = skill === "barter" && !b.track && !b.stall ? unknown(NOTES3.stallMix(b.a.id)) : t;
       if (!b.track && (PROCESS_PAIRS[skill] || skill === "barter")) {
         out[skillTrackId(skill, b.tier) + ":scrap"] = walk ? scrapTrack(tierTrack(skill, ctx, [], b, c, walk, true)) : scrapTrack(t);
-        if (skill === "barter") notes.push(NOTES2.scrapAlmanac);
+        if (skill === "barter") notes.push(NOTES3.scrapAlmanac);
       }
     }
     return out;
@@ -7173,7 +7608,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const pl in b.stall.pools) mk[pl] = successPerHour * b.stall.pools[pl];
       if (Object.keys(mk).length) src.makes = mk;
       src.stall = { activityId: b.a.id, goldPerItem: b.stall.gold };
-      notes.push(NOTES2.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES2.luckyCost, NOTES2.stallLog);
+      notes.push(NOTES3.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES3.luckyCost, NOTES3.stallLog);
     }
     if (skill === "bard") src.scrollsPerHour = TIERS.map((j) => successPerHour * scrollChance(tier, j));
     else if (skill === "discover") {
@@ -13630,6 +14065,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const QC = ctx.taskQueue || null;
     st.rerollCredits = QC ? Math.max(0, p0Credits(p) || 0) : 0;
     let creditRate = 0, lastQueue = null, lpQueue = null;
+    const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null } : null;
     const cutPool = /* @__PURE__ */ new Map();
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
@@ -14247,7 +14683,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
       info(UNIFORM_NOTE);
-      info(NOTES2.panelSplit);
+      info(NOTES3.panelSplit);
       info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
       if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
       if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
@@ -14387,10 +14823,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pool = cfg.isChaos ? [...new Set(Object.values(sdata.tierEncounters || {}).flat())] : (sdata.tierEncounters || {})[master] || [];
       const slay = lv.slay || 1;
       const encs = new Map((m.encounters || []).map((e) => [e.taskId, e]));
-      const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W3, canFight: (id) => {
+      const canFight = (id) => {
         const e = encs.get(id);
         return !!e && (e.slayRequired || 0) <= slay;
-      } });
+      };
+      const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W3, canFight });
       const typeOf = {}, rowsPerHour = {}, combat = /* @__PURE__ */ new Set(), discovery = {};
       const hasWrit = owns("mastersWrits:masters_writ"), seal = owns("bountySeals:bounty_seal");
       const stampOf = {};
@@ -14428,8 +14865,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         stampOf,
         discovery,
         creditStock: st.rerollCredits,
-        thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 36e5)
+        thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 36e5),
+        ...LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W3, mobs: pool, chaos: !!cfg.isChaos, canFight }, budget: leverBudgetNow(), settings: LV.settings } } : {}
       };
+    }
+    function leverBudgetNow() {
+      const lev = rctx.levers || {}, W3 = QC.weights || {};
+      const total = sharedPool() - totalCost(lev.quests || 0) - totalCost(lev.luck || 0);
+      const individual = {};
+      for (const [k, v] of Object.entries(st.skillCredits || {})) {
+        let held = 0;
+        for (const a of Object.values((W3.activities || {})[k] || {})) held += individualCost(a && a.quantity || 0);
+        for (const n of Object.values((W3.nodes || {})[k] || {})) held += individualCost(n || 0);
+        individual[k] = Math.max(0, v - held);
+      }
+      return { total: Math.max(0, total), individual };
     }
     function queueAllocate(tr, need, warm, lr, aux, o) {
       const spec = queueSpec(tr);
@@ -14445,7 +14895,29 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       if (lpLog && lpLog.probe) return allocBase(use, need, warm, lr, mergeAux(aux, queueAux(use, { ...spec, untracked: { skill: 0, combat: 0 }, bound: /* @__PURE__ */ new Set() }, [])), o);
-      const r = allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
+      if (spec.levers && noStock) spec.levers = { ...spec.levers, maxSettings: spec.levers.settings.length };
+      let r = null;
+      if (spec.levers) {
+        try {
+          r = allocateLevered(allocBase, use, need, warm, lr, aux, o, spec);
+        } catch (e) {
+          info("lever planning failed at this split, the account's own points were used: " + String(e && e.message || e));
+          r = null;
+        }
+        if (r && (r.error || r.infeasible)) r = null;
+      }
+      if (!r) r = allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
+      if (LV && !noStock && !(r && r.taskQueue && r.taskQueue.levers)) LV.last = null;
+      if (r && r.taskQueue && r.taskQueue.levers && !noStock) {
+        const used = r.taskQueue.levers.settings.filter((x) => x.share > 1e-9);
+        if (used.length) LV.settings = used.map((x) => x.setting);
+        LV.last = r.taskQueue.levers;
+        const key = JSON.stringify(used.map((x) => [settingKey(x.setting), Math.round(x.share * 1e3)]));
+        if (used.length && key !== LV.pushed) {
+          LV.pushed = key;
+          push("levers", { settings: used.map((x) => ({ setting: x.setting, share: x.share })) });
+        }
+      }
       if (r && r.production) {
         const prod = {};
         for (const k in r.production) if (!k.startsWith("q:")) prod[k] = r.production[k];
@@ -16083,7 +16555,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         stock: { ...st.stock, ...real && real.aux && real.aux.stock },
         rerollCredits: st.rerollCredits,
         almsPerGold: donating ? 1 + almsBonus : 0,
-        queue: null
+        queue: null,
+        // lever planning (opts.planLevers): the settings the split plays with their share of the queue's rows, the
+        // account's own setting and what the pools can pay
+        levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow() } : null
       };
       if (QC) {
         const q = queueSpec(real ? real.tracks : tracks);
@@ -16934,7 +17409,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/optionValue.js
-  var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:)/;
+  var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:|t:|k\\d+:)/;
   var isQ = (id) => id.startsWith("q:");
   function pricedColumn(call, id, prices2) {
     const t = call.tracks[id], terms = {};
@@ -17096,6 +17571,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const res = simulate(m, p, {}, ctx, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
+      ...opts.planLevers ? { planLevers: true } : {},
       firstSplit: {
         tracks: (st, p2, m2, rctx) => {
           const w = walkEnv(m2, toPlayer(st, p2, true), rctx, null);
@@ -17105,6 +17581,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     });
     const snap = snapshotOf(res.firstSplit, walk);
+    if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
     return snap;
   }
@@ -17522,7 +17999,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
         let snap = null;
         try {
-          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx);
+          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true });
         } catch (e) {
           snap = { error: String(e && e.message || e) };
         }
@@ -17956,6 +18433,28 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+  function leverPlanHtml(lv) {
+    if (!lv || !lv.settings || !lv.settings.length) return "";
+    const main = lv.settings.slice().sort((a, b) => b.share - a.share)[0], cur = lv.current || { skills: {}, acts: {} }, to = main.setting;
+    const name = (id) => String(id).replace(/_/g, " ");
+    const rows = [];
+    for (const k of [.../* @__PURE__ */ new Set([...Object.keys(cur.skills || {}), ...Object.keys(to.skills || {})])].sort()) {
+      const a = (cur.skills || {})[k] || 0, b = (to.skills || {})[k] || 0;
+      if (a !== b) rows.push([name(k), "skill", a, b]);
+    }
+    for (const sk of [.../* @__PURE__ */ new Set([...Object.keys(cur.acts || {}), ...Object.keys(to.acts || {})])].sort()) {
+      const ca = (cur.acts || {})[sk] || {}, ta = (to.acts || {})[sk] || {};
+      for (const id of [.../* @__PURE__ */ new Set([...Object.keys(ca), ...Object.keys(ta)])].sort()) {
+        const a = ca[id] || 0, b = ta[id] || 0;
+        if (a !== b) rows.push([name(id), sk === "slay" ? "monster" : name(sk) + " task", a, b]);
+      }
+    }
+    let h = \`<div class="sec">Weight points by today's solve <span class="help">(new)</span></div>\`;
+    if (!rows.length) return h + \`<div class="help">Your weight points already match what the solve of today's state would set.</div>\`;
+    h += '<table class="lv"><tr><th>Point</th><th>Kind</th><th class="r">Now</th><th class="r">Solve</th></tr>' + rows.map((r) => \`<tr><td>\${esc(r[0])}</td><td>\${esc(r[1])}</td><td class="r">\${r[2]}</td><td class="r chg">\${r[3]}</td></tr>\`).join("") + "</table>";
+    h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Nothing is changed for you: the Points table below still drives the Apply button.' + (lv.settings.length > 1 ? " The solve mixes " + lv.settings.length + " settings; this is the one it plays on " + Math.round(main.share * 100) + "% of the rows." : "") + "</div>";
+    return h;
+  }
   function simPlanHtml(plan, st, m, manual = false) {
     let h = '<div class="sec">Whole-game plan</div>';
     if (manual) {
@@ -18109,6 +18608,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!m || !levers) return '<div class="help">Loading\\u2026</div>';
       const sg = lazy("levers", () => levers.suggest(m));
       let h = wholeGameHtml(m);
+      const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
+      h += leverPlanHtml(np && np.snap && np.snap.levers);
       if (!sg) h += '<div class="help">' + (S.customState ? "Working out the plan\\u2026" : "Waiting for your point settings from the game (arrives a few seconds after login).") + "</div>";
       else {
         const rows = Object.keys(sg.current).map((k) => {
@@ -18756,7 +19257,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.4" : "dev";
+  var VERSION = true ? "0.50.5" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -23077,6 +23578,192 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     };
   }
 
+  // src/core/sim/levers.js
+  var LEVERS = {
+    LEVER_MIN: -5,
+    LEVER_MAX: 5,
+    PROCESSING_LEVER_MIN: -3,
+    LEVER_BASE: 1.25,
+    STARTING_TOTAL_SKILL_CREDITS: 200,
+    STARTING_INDIVIDUAL_SKILL_CREDITS: 10,
+    TOTAL_CREDIT_PER_LEVEL_UP: 1,
+    INDIVIDUAL_CREDIT_PER_TASK_COMPLETE: 1
+  };
+  var totalCost = (p) => 25 * (Math.pow(2, Math.abs(p || 0)) - 1);
+  var individualCost = (p) => 5 * (Math.pow(2, Math.abs(p || 0)) - 1);
+  var EARN_NOTE = "unknown: five skills' own pools in the export hold 5 to 7 more credits than 10 + tasks completed (Bard, Cook, Imbue, Forage, Discover; no Discovery potion or quest reward explains it): the planner starts from the actual balances and earns +1 per task, the client rate";
+  var SEARCH_NOTE = "unmodelled: the best lever setting at a step is found by local search over the affordable settings (exact LP over the settings found, not a proof of the global best)";
+  var BUDGET_NOTE = "unmodelled: a step plans its levers with the skill credits held then; credits earned later are spent when they arrive (the plan re-solves at every level-up and event)";
+  var QUESTS_NOTE = "unmodelled: the Quests lever is held at its current value (Quests draws run no track yet, so the split cannot price them)";
+  var FIXED_NOTE = "unmodelled: quantity, node and Luck levers are held at their current values (their credits kept aside); only skill, activity and mob weight levers are planned";
+  var REFUND_NOTE = 'unproven: lowering a lever refunds its full cost (client tooltip "Refund"; the server applies it)';
+  var NOTES2 = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE, REFUND_NOTE];
+  var clampW = (v) => Math.max(LEVERS.LEVER_MIN, Math.min(LEVERS.LEVER_MAX, v));
+  function settingOf(weights) {
+    const w = weights || {}, skills = {}, acts = {};
+    for (const [k, v] of Object.entries(w.skills || {})) if (k !== "quests" && k !== "luck") skills[k] = v || 0;
+    for (const [s, list] of Object.entries(w.activities || {})) {
+      acts[s] = {};
+      for (const [id, a] of Object.entries(list || {})) acts[s][id] = a && a.weight || 0;
+    }
+    return { skills, acts };
+  }
+  function weightsWith(base, setting) {
+    const b = base || {};
+    const skills = { ...b.skills || {}, ...setting.skills };
+    const activities = {};
+    for (const s of /* @__PURE__ */ new Set([...Object.keys(b.activities || {}), ...Object.keys(setting.acts)])) {
+      const from = (b.activities || {})[s] || {}, to = setting.acts[s] || {};
+      activities[s] = {};
+      for (const id of /* @__PURE__ */ new Set([...Object.keys(from), ...Object.keys(to)])) activities[s][id] = { ...from[id] || {}, weight: id in to ? to[id] : from[id] && from[id].weight || 0 };
+    }
+    return { ...b, skills, activities };
+  }
+  function settingCost(setting) {
+    let total = 0;
+    for (const v of Object.values(setting.skills)) total += totalCost(v);
+    const individual = {};
+    for (const [s, list] of Object.entries(setting.acts)) {
+      let c = 0;
+      for (const v of Object.values(list)) c += individualCost(v);
+      individual[s] = c;
+    }
+    return { total, individual };
+  }
+  function affordable(setting, budget) {
+    const c = settingCost(setting);
+    if (c.total > budget.total + 1e-9) return false;
+    for (const [s, v] of Object.entries(c.individual)) if (v > (budget.individual[s] || 0) + 1e-9) return false;
+    return true;
+  }
+  var settingKey = (s) => JSON.stringify([Object.keys(s.skills).sort().map((k) => [k, s.skills[k]]), Object.keys(s.acts).sort().map((k) => [k, Object.keys(s.acts[k]).sort().filter((i) => s.acts[k][i]).map((i) => [i, s.acts[k][i]])])]);
+  var copy = (s) => ({ skills: { ...s.skills }, acts: Object.fromEntries(Object.entries(s.acts).map(([k, v]) => [k, { ...v }])) });
+  function drawsFor(ctx, setting) {
+    const weights = weightsWith(ctx.weights, setting);
+    const sd = skillDraw({ ad: ctx.ad, levels: ctx.levels, weights, almanacs: ctx.almanacs, questViable: ctx.questViable, questBonus: ctx.questBonus });
+    const { q } = combatDraw({ mobs: ctx.mobs || [], chaos: !!ctx.chaos, canFight: ctx.canFight || (() => true), weights });
+    return { p: sd.p, q, dead: sd.dead };
+  }
+  function rowValue(p, q, v, lambda, policies, coverage2, spillValue = 0) {
+    const el = [];
+    for (const [k, m] of Object.entries(p)) if (m > 0) el.push({ v: k in v ? v[k] : spillValue, P: m, Q: 0 });
+    for (const [k, m] of Object.entries(q)) if (m > 0) el.push({ v: k in v ? v[k] : spillValue, P: 0, Q: m });
+    el.sort((a, b) => b.v - a.v);
+    const PS = [], QS = [], dv = [];
+    let ps = 0, qs = 0;
+    for (let i = 0; i < el.length; i++) {
+      ps += el[i].P;
+      qs += el[i].Q;
+      PS.push(Math.min(1, ps));
+      QS.push(Math.min(1, qs));
+      dv.push(el[i].v - (i + 1 < el.length ? el[i + 1].v : 0));
+    }
+    const n = el.length, powS = /* @__PURE__ */ new Map(), powC = /* @__PURE__ */ new Map();
+    const pw = (memo4, M, e) => {
+      let a = memo4.get(e);
+      if (!a) {
+        a = new Float64Array(n);
+        for (let i = 0; i < n; i++) a[i] = Math.pow(1 - M[i], e);
+        memo4.set(e, a);
+      }
+      return a;
+    };
+    const gOf = (A, B) => {
+      const a = pw(powS, PS, A), b = pw(powC, QS, B);
+      let g = 0;
+      for (let i = 0; i < n; i++) if (dv[i]) g += dv[i] * (1 - a[i] * b[i]);
+      return g;
+    };
+    let best = { value: -Infinity, policy: null };
+    for (const pl of policies) {
+      const g = pl.fourth ? (1 - pl.fourth.p) * gOf(pl.A, pl.B) + pl.fourth.p * gOf(pl.fourth.A, pl.fourth.B) : gOf(pl.A, pl.B);
+      const val = g - lambda * pl.cost;
+      if (val > best.value) best = { value: val, policy: pl };
+    }
+    return best;
+  }
+  function cheapestShift(s, ls) {
+    const xs = ls.map((l) => l.get(s));
+    const cost = ls[0] && ls[0].pool === "total" ? totalCost : individualCost;
+    let best = 0, bc = xs.reduce((a, x) => a + cost(x), 0);
+    const lo = LEVERS.LEVER_MIN - Math.min(...xs), hi = LEVERS.LEVER_MAX - Math.max(...xs);
+    for (let c = lo; c <= hi; c++) {
+      if (!c) continue;
+      const v = xs.reduce((a, x) => a + cost(x + c), 0);
+      if (v < bc - 1e-9) {
+        bc = v;
+        best = c;
+      }
+    }
+    if (!best) return null;
+    const t = copy(s);
+    ls.forEach((l, i) => l.set(t, xs[i] + best));
+    return t;
+  }
+  function searchSetting(ctx, budget, starts, val, { maxIter = 200 } = {}) {
+    const levers = [];
+    const skillKeys = Object.keys(starts[0].skills);
+    for (const k of skillKeys) levers.push({ pool: "total", get: (s) => s.skills[k] || 0, set: (s, x) => {
+      s.skills[k] = x;
+    } });
+    for (const [sk, def] of Object.entries(ctx.ad || {})) {
+      const L = ctx.levels && ctx.levels[sk] || 1;
+      for (const a of def && def.activities || []) if ((a.level || 1) <= L) levers.push({ pool: sk, get: (s) => s.acts[sk] && s.acts[sk][a.id] || 0, set: (s, x) => {
+        (s.acts[sk] = s.acts[sk] || {})[a.id] = x;
+      } });
+    }
+    for (const id of ctx.mobs || []) if (!ctx.canFight || ctx.canFight(id)) levers.push({ pool: "slay", get: (s) => s.acts.slay && s.acts.slay[id] || 0, set: (s, x) => {
+      (s.acts.slay = s.acts.slay || {})[id] = x;
+    } });
+    const byPool = {};
+    levers.forEach((l, i) => (byPool[l.pool] = byPool[l.pool] || []).push(i));
+    let evals = 0;
+    const score = (s) => {
+      evals++;
+      return val(drawsFor(ctx, s));
+    };
+    let best = null;
+    const seen = /* @__PURE__ */ new Set();
+    for (const s0 of starts) {
+      if (!affordable(s0, budget)) continue;
+      const k0 = settingKey(s0);
+      if (seen.has(k0)) continue;
+      seen.add(k0);
+      let cur = copy(s0), cv = score(cur);
+      for (let it = 0; it < maxIter; it++) {
+        let mv = null;
+        const tryS = (s) => {
+          if (!affordable(s, budget)) return;
+          const r = score(s);
+          if (r.value > (mv ? mv.r.value : cv.value) + 1e-12) mv = { s, r };
+        };
+        for (const l of levers) for (const d of [1, -1]) {
+          const x = clampW(l.get(cur) + d);
+          if (x === l.get(cur)) continue;
+          const s = copy(cur);
+          l.set(s, x);
+          tryS(s);
+          const sh = cheapestShift(s, byPool[l.pool].map((i) => levers[i]));
+          if (sh) tryS(sh);
+        }
+        if (!mv) for (const idx of Object.values(byPool)) for (const i of idx) for (const j of idx) {
+          if (i === j) continue;
+          const a = levers[i], b = levers[j], xa = clampW(a.get(cur) + 1), xb = clampW(b.get(cur) - 1);
+          if (xa === a.get(cur) || xb === b.get(cur)) continue;
+          const s = copy(cur);
+          a.set(s, xa);
+          b.set(s, xb);
+          tryS(s);
+        }
+        if (!mv) break;
+        cur = mv.s;
+        cv = mv.r;
+      }
+      if (!best || cv.value > best.value) best = { setting: cur, value: cv.value, policy: cv.policy };
+    }
+    return { ...best || { setting: null, value: -Infinity, policy: null }, evals };
+  }
+
   // src/core/sim/taskQueue.js
   var QUEUE = {
     QUEUE_OPTIONS_PER_SLOT: 3,
@@ -23274,6 +23961,31 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const i = Math.floor(k / nJ), j = k % nJ;
       return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] };
     });
+  }
+  function topViolated(x, w, p, q, policies, k = 8, tol = 0) {
+    const best = mostViolated(x, w, p, q, policies);
+    if (!(best.gap > tol) || best.gap === Infinity || k <= 1) return best.gap > tol ? [best] : [];
+    const pols = policies.filter((pl) => (w[pl.id] || 0) > 0);
+    const F = (PS, QS) => pols.reduce((s, pl) => s + w[pl.id] * coverage(pl, PS, QS), 0);
+    const order = (d) => Object.keys(x).filter((kk) => x[kk] > 0 && d[kk] > 0).sort((a, b) => x[b] / d[b] - x[a] / d[a] || (a < b ? -1 : 1));
+    const os = order(p), oc = order(q);
+    const pre = (o, d) => {
+      const xs = [0], ds = [0];
+      for (const kk of o) {
+        xs.push(xs[xs.length - 1] + x[kk]);
+        ds.push(Math.min(1, ds[ds.length - 1] + d[kk]));
+      }
+      return { xs, ds };
+    };
+    const ps = pre(os, p), pc = pre(oc, q);
+    const all = [];
+    for (let i = 0; i <= os.length; i++) for (let j = 0; j <= oc.length; j++) {
+      if (!i && !j) continue;
+      const g = ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
+      if (g > tol) all.push({ i, j, g });
+    }
+    all.sort((a, b) => b.g - a.g);
+    return all.slice(0, k).map(({ i, j, g }) => ({ S: [...os.slice(0, i), ...oc.slice(0, j)], gap: g, PS: ps.ds[i], QS: pc.ds[j] }));
   }
   function creditPerTask(spec, id) {
     const combat = spec.combat && spec.combat.has(id);
@@ -23546,6 +24258,230 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     res.taskQueue = info;
     return res;
   }
+  function queueAuxLevers(tracks, spec, sets) {
+    const cols = {}, rows = {}, pools = { "q:credits": {} };
+    const ids = Object.keys(tracks).filter((id) => tracks[id] && tracks[id].known);
+    const rowT = {}, typeRows = {};
+    for (const id of ids) {
+      const rho = spec.typeOf[id] ? spec.rowsPerHour[id] || 0 : 0;
+      if (rho > 0) {
+        rowT[id] = rho;
+        const t = spec.typeOf[id];
+        (typeRows[t] = typeRows[t] || { tracks: {}, cols: {}, eq: true }).tracks[id] = rho;
+      }
+      const earn = (rho > 0 ? creditPerTask(spec, id) * rho : 0) + (spec.thanksPerHour || 0);
+      if (earn) pools["q:credits"][id] = earn;
+    }
+    const daily = dailyCols(rowT, spec, tracks);
+    for (const [j, d] of Object.entries(daily.cols)) {
+      cols[j] = d.credits > 0 ? { uses: { "q:credits": d.credits } } : {};
+      if (d.n) typeRows[spec.typeOf[d.track]].cols[j] = d.n;
+    }
+    sets.forEach((S, k) => {
+      const rc = {};
+      for (const pl of spec.policies) {
+        const j = "q:k" + k + ":pol:" + pl.id;
+        cols[j] = pl.cost > 0 ? { uses: { "q:credits": pl.cost } } : {};
+        rc[j] = -1;
+      }
+      for (const t of Object.keys(typeRows)) {
+        if (!(S.p[t] > 0) && !(S.q[t] > 0)) continue;
+        const j = "q:k" + k + ":x:" + t;
+        cols[j] = {};
+        rc[j] = 1;
+        typeRows[t].cols[j] = -1;
+      }
+      if (S.p[UNT_S] > 0) {
+        cols["q:k" + k + ":spillS"] = {};
+        rc["q:k" + k + ":spillS"] = 1;
+      }
+      if (S.q[UNT_C] > 0) {
+        cols["q:k" + k + ":spillC"] = {};
+        rc["q:k" + k + ":spillC"] = 1;
+      }
+      rows["q:k" + k + ":rows"] = { tracks: {}, cols: rc, eq: true };
+      S.cuts.forEach((ct, c) => {
+        const set = new Set(ct.S), cc = {};
+        for (const pl of spec.policies) {
+          const f = coverage(pl, ct.PS, ct.QS);
+          if (f > 0) cc["q:k" + k + ":pol:" + pl.id] = f;
+        }
+        for (const t of ct.S) if (rc["q:k" + k + ":x:" + t]) cc["q:k" + k + ":x:" + t] = -1;
+        if (set.has(UNT_S) && rc["q:k" + k + ":spillS"]) cc["q:k" + k + ":spillS"] = -1;
+        if (set.has(UNT_C) && rc["q:k" + k + ":spillC"]) cc["q:k" + k + ":spillC"] = -1;
+        rows["q:k" + k + ":cut" + c] = { tracks: {}, cols: cc };
+      });
+    });
+    for (const [t, r] of Object.entries(typeRows)) rows["q:t:" + t] = r;
+    const base = queueAux(tracks, { ...spec, p: {}, q: {} }, []);
+    for (const [rid, r] of Object.entries(base.rows)) if (rid !== "q:rows") rows[rid] = r;
+    return { cols, pools, stock: { "q:credits": Math.max(0, spec.creditStock || 0) }, rows, rowT, daily, typeRows };
+  }
+  var CUTS_PER_ROUND = 8;
+  var LEVER_SPILL_NOTE = "unmodelled: when the lever search values a row ending on a draw no track runs (spill: Quests draws, a skill with nothing open), it counts it as worth no more than the worst task the plan runs, so it never buys spill (the split itself still runs spill rows in no time: SPILL_NOTE)";
+  function allocateLevered(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
+    const L = spec.levers;
+    const maxSettings = L.maxSettings || 8, T0 = performance.now();
+    spec = { ...spec };
+    const run2 = new Set(Object.values(spec.typeOf));
+    const mk = (setting) => {
+      const d = drawsFor(L.ctx, setting);
+      const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
+      const sig = drawSig(w.p, w.q);
+      const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
+      return { setting, key: settingKey(setting), p: w.p, q: w.q, cuts: pool.slice(), have: new Set(pool.map(cutKey)), pool };
+    };
+    const sets = [];
+    for (const s of L.settings) {
+      const S = mk(s);
+      if (!sets.some((o) => o.key === S.key)) sets.push(S);
+    }
+    spec.untracked = { skill: Math.max(...sets.map((S) => S.p[UNT_S] || 0)), combat: Math.max(...sets.map((S) => S.q[UNT_C] || 0)) };
+    spec.bound = /* @__PURE__ */ new Set();
+    let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0;
+    for (let iter = 0; iter < maxCuts * (1 + maxSettings); iter++) {
+      const qa = queueAuxLevers(tracks, spec, sets);
+      const tl = performance.now();
+      res = alloc(tracks, need, res && res.basis ? res.basis : warm, logRates, mergeAux(aux, qa), opts);
+      lpMs += performance.now() - tl;
+      lps++;
+      if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
+      const prod = res.production || {};
+      const nOf = {}, sealOf = {}, stampOf = {}, writ = {}, seal = {}, stamp = {};
+      let dailyCredits = 0;
+      for (const [id, rho] of Object.entries(qa.rowT)) {
+        const s = res.shares[id] || 0;
+        if (s > 0) nOf[id] = s * rho;
+      }
+      for (const [j, d] of Object.entries(qa.daily.cols)) {
+        const v2 = prod[j] || 0;
+        if (!(v2 > 0)) continue;
+        nOf[d.track] = (nOf[d.track] || 0) + d.n * v2;
+        dailyCredits += d.credits * v2;
+        if (d.tool === "seal") {
+          sealOf[d.track] = v2;
+          seal[d.track] = v2;
+        } else writ[d.track] = v2;
+      }
+      for (const [sid, base] of Object.entries(qa.daily.stamps)) if (nOf[sid] > 0) {
+        stampOf[base] = nOf[sid];
+        stamp[base] = nOf[sid];
+      }
+      let bounded = false;
+      for (const id of /* @__PURE__ */ new Set([...Object.keys(sealOf), ...Object.keys(stampOf)])) {
+        const sid = Object.keys(qa.daily.stamps).find((k) => qa.daily.stamps[k] === id);
+        const n = (nOf[id] || 0) + (sid ? nOf[sid] || 0 : 0), c = qa.daily.chance[id] || 0;
+        if (!spec.bound.has(id) && (n - (sealOf[id] || 0) - (stampOf[id] || 0) < -tol || (1 - c) * n - (stampOf[id] || 0) < -tol)) {
+          spec.bound.add(id);
+          bounded = true;
+        }
+      }
+      for (const id in nOf) if (!spec.bound.has(id) && nOf[id] < -tol) {
+        spec.bound.add(id);
+        bounded = true;
+      }
+      if (bounded) continue;
+      let rowsAll = 0, sS = 0, sC = 0, rerolls = 0, gap = 0, cut = false, roundOff = 0;
+      const per = [];
+      sets.forEach((S2, k) => {
+        const x = {}, w = {};
+        let rows = 0, wsum = 0;
+        for (const t of Object.keys(qa.typeRows)) {
+          const v2 = prod["q:k" + k + ":x:" + t] || 0;
+          if (v2 > 0) {
+            x[t] = v2;
+            rows += v2;
+          }
+        }
+        const a = prod["q:k" + k + ":spillS"] || 0, b = prod["q:k" + k + ":spillC"] || 0;
+        if (a > 0) {
+          x[UNT_S] = a;
+          rows += a;
+          sS += a;
+        }
+        if (b > 0) {
+          x[UNT_C] = b;
+          rows += b;
+          sC += b;
+        }
+        for (const pl of spec.policies) {
+          const v2 = prod["q:k" + k + ":pol:" + pl.id] || 0;
+          if (v2 > 0) {
+            w[pl.id] = v2;
+            wsum += v2;
+            rerolls += v2 * pl.cost;
+          }
+        }
+        rowsAll += rows;
+        per.push({ rows, w });
+        if (!(rows > 0)) return;
+        const wn = {}, xs = {};
+        for (const id in w) wn[id] = w[id] / wsum;
+        for (const t in x) xs[t] = x[t] / rows;
+        const list = topViolated(xs, wn, S2.p, S2.q, spec.policies, CUTS_PER_ROUND, tol);
+        if (list.length && list[0].gap === Infinity) throw new Error("allocateLevered: a setting runs a type it never offers: " + list[0].S.join(", "));
+        for (const mv of list) {
+          const key = cutKey(mv);
+          if (S2.have.has(key)) {
+            roundOff = Math.max(roundOff, mv.gap);
+            continue;
+          }
+          gap = Math.max(gap, mv.gap);
+          S2.have.add(key);
+          S2.cuts.push(mv);
+          cut = true;
+          cutsAdded++;
+          if (spec.cutPool && S2.pool.length < MAX_POOL) S2.pool.push(mv);
+        }
+      });
+      info = {
+        cuts: sets.reduce((s, S2) => s + S2.cuts.length, 0),
+        rowsPerHour: rowsAll,
+        spill: { skill: sS, combat: sC },
+        rerollCreditsPerHour: rerolls,
+        w: {},
+        gap,
+        converged: false,
+        writ,
+        seal,
+        stamp,
+        dailyCredits,
+        ...roundOff ? { roundOff } : {},
+        unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE, LEVER_SPILL_NOTE, ...NOTES2, ...qa.daily.byTool.writ.length ? [WRIT_NOTE] : [], ...Object.keys(qa.daily.cols).length ? [DAILY_TASK_NOTE] : [], ...Object.keys(qa.daily.stamps).length ? [STAMP_NOTE] : []],
+        levers: { settings: sets.map((S2, k) => ({ setting: S2.setting, share: rowsAll > 0 ? per[k].rows / rowsAll : 0, rowsPerHour: per[k].rows })), rounds, evals }
+      };
+      for (const pk of per) for (const id in pk.w) info.w[id] = (info.w[id] || 0) + pk.w[id] / Math.max(1e-300, rowsAll);
+      if (cut) continue;
+      info.converged = true;
+      if (!(rowsAll > 0) || sets.length >= maxSettings) break;
+      const pr = res.prices && res.prices.row || {};
+      const v = {};
+      for (const t of Object.keys(qa.typeRows)) v[t] = -(pr["q:t:" + t] || 0);
+      const lambda = res.prices && res.prices.pool && res.prices.pool["q:credits"] || 0;
+      const worst = Math.min(0, ...Object.values(v));
+      const val = (d) => {
+        const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
+        return rowValueOf(w.p, w.q, v, lambda, spec.policies, worst);
+      };
+      const starts = [...sets.map((S2) => S2.setting)];
+      const ts = performance.now();
+      const found = searchSetting(L.ctx, L.budget, starts, val, L.search || {});
+      searchMs += performance.now() - ts;
+      evals += found.evals;
+      rounds++;
+      info.levers.rounds = rounds;
+      info.levers.evals = evals;
+      const scale = Math.max(1e-9, ...Object.values(v).map(Math.abs)) * 1e-7;
+      if (!found.setting || !(found.value > scale)) break;
+      const S = mk(found.setting);
+      if (sets.some((o) => o.key === S.key)) break;
+      sets.push(S);
+    }
+    res.taskQueue = info;
+    if (typeof process !== "undefined" && process.env && process.env.SW_LEVER_DEBUG) console.error("[levers]", JSON.stringify({ max: maxSettings, stock: spec.creditStock, sets: sets.length, rounds, evals, cutsAdded, lps, lpMs: Math.round(lpMs), searchMs: Math.round(searchMs), converged: info && info.converged, finish: res.finish, ms: Math.round(performance.now() - T0) }));
+    return res;
+  }
+  var rowValueOf = (p, q, v, lambda, policies, spillValue) => rowValue(p, q, v, lambda, policies, coverage, spillValue);
 
   // src/core/sim/potions.js
   var POTION_ATTACK_NOTE = "unknown: whether a monster's missed attack spends a defend potion charge (Steven: being attacked spends them; read as every attack) and that style potions count only your own attacks of their style (Steven; server-side)";
@@ -23860,7 +24796,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { mean: m, lo: Math.max(0, m - h), hi: m + h };
   }
   var um3 = (x) => "unmodelled: " + x;
-  var NOTES2 = Object.freeze({
+  var NOTES3 = Object.freeze({
     stallMix: (activityId) => um3("Barter " + activityId + ": which items its actions buy is rolled by the server; record " + MIN_STALL_ITEMS + "+ purchases to price its gold (its track runs on Scrap coins until then)"),
     stallMeasured: (activityId, mix, g) => "measured: Barter " + activityId + " buys " + mix.items + " items recorded; gold per item " + g.mean.toFixed(2) + " (95% interval " + g.lo.toFixed(2) + "\\\\u2013" + g.hi.toFixed(2) + ") = \\\\u03A3 share \\\\xD7 barterCost(value, level), the client rule checked on the recorded gold",
     scrapAlmanac: um3("a Barter action on Scrap coins is taken to roll the almanacs like any successful Barter action (the client does not say)"),
@@ -24113,10 +25049,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         continue;
       }
       const t = b.track || tierTrack(skill, ctx, notes, b, c, walk);
-      out[skillTrackId(skill, b.tier)] = skill === "barter" && !b.track && !b.stall ? unknown(NOTES2.stallMix(b.a.id)) : t;
+      out[skillTrackId(skill, b.tier)] = skill === "barter" && !b.track && !b.stall ? unknown(NOTES3.stallMix(b.a.id)) : t;
       if (!b.track && (PROCESS_PAIRS[skill] || skill === "barter")) {
         out[skillTrackId(skill, b.tier) + ":scrap"] = walk ? scrapTrack(tierTrack(skill, ctx, [], b, c, walk, true)) : scrapTrack(t);
-        if (skill === "barter") notes.push(NOTES2.scrapAlmanac);
+        if (skill === "barter") notes.push(NOTES3.scrapAlmanac);
       }
     }
     return out;
@@ -24199,7 +25135,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const pl in b.stall.pools) mk[pl] = successPerHour * b.stall.pools[pl];
       if (Object.keys(mk).length) src.makes = mk;
       src.stall = { activityId: b.a.id, goldPerItem: b.stall.gold };
-      notes.push(NOTES2.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES2.luckyCost, NOTES2.stallLog);
+      notes.push(NOTES3.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES3.luckyCost, NOTES3.stallLog);
     }
     if (skill === "bard") src.scrollsPerHour = TIERS.map((j) => successPerHour * scrollChance(tier, j));
     else if (skill === "discover") {
@@ -26900,6 +27836,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const QC = ctx.taskQueue || null;
     st.rerollCredits = QC ? Math.max(0, p0Credits(p) || 0) : 0;
     let creditRate = 0, lastQueue = null, lpQueue = null;
+    const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null } : null;
     const cutPool = /* @__PURE__ */ new Map();
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
@@ -27517,7 +28454,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
       info(UNIFORM_NOTE);
-      info(NOTES2.panelSplit);
+      info(NOTES3.panelSplit);
       info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
       if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
       if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
@@ -27657,10 +28594,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pool = cfg.isChaos ? [...new Set(Object.values(sdata.tierEncounters || {}).flat())] : (sdata.tierEncounters || {})[master] || [];
       const slay = lv.slay || 1;
       const encs = new Map((m.encounters || []).map((e) => [e.taskId, e]));
-      const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W2, canFight: (id) => {
+      const canFight = (id) => {
         const e = encs.get(id);
         return !!e && (e.slayRequired || 0) <= slay;
-      } });
+      };
+      const { q } = combatDraw({ mobs: pool, chaos: !!cfg.isChaos, weights: W2, canFight });
       const typeOf = {}, rowsPerHour = {}, combat = /* @__PURE__ */ new Set(), discovery = {};
       const hasWrit = owns("mastersWrits:masters_writ"), seal = owns("bountySeals:bounty_seal");
       const stampOf = {};
@@ -27698,8 +28636,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         stampOf,
         discovery,
         creditStock: st.rerollCredits,
-        thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 36e5)
+        thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 36e5),
+        ...LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W2, mobs: pool, chaos: !!cfg.isChaos, canFight }, budget: leverBudgetNow(), settings: LV.settings } } : {}
       };
+    }
+    function leverBudgetNow() {
+      const lev = rctx.levers || {}, W2 = QC.weights || {};
+      const total = sharedPool() - totalCost(lev.quests || 0) - totalCost(lev.luck || 0);
+      const individual = {};
+      for (const [k, v] of Object.entries(st.skillCredits || {})) {
+        let held = 0;
+        for (const a of Object.values((W2.activities || {})[k] || {})) held += individualCost(a && a.quantity || 0);
+        for (const n of Object.values((W2.nodes || {})[k] || {})) held += individualCost(n || 0);
+        individual[k] = Math.max(0, v - held);
+      }
+      return { total: Math.max(0, total), individual };
     }
     function queueAllocate(tr, need, warm, lr, aux, o) {
       const spec = queueSpec(tr);
@@ -27715,7 +28666,29 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       if (lpLog && lpLog.probe) return allocBase(use, need, warm, lr, mergeAux(aux, queueAux(use, { ...spec, untracked: { skill: 0, combat: 0 }, bound: /* @__PURE__ */ new Set() }, [])), o);
-      const r = allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
+      if (spec.levers && noStock) spec.levers = { ...spec.levers, maxSettings: spec.levers.settings.length };
+      let r = null;
+      if (spec.levers) {
+        try {
+          r = allocateLevered(allocBase, use, need, warm, lr, aux, o, spec);
+        } catch (e) {
+          info("lever planning failed at this split, the account's own points were used: " + String(e && e.message || e));
+          r = null;
+        }
+        if (r && (r.error || r.infeasible)) r = null;
+      }
+      if (!r) r = allocateQueued(allocBase, use, need, warm, lr, aux, o, spec);
+      if (LV && !noStock && !(r && r.taskQueue && r.taskQueue.levers)) LV.last = null;
+      if (r && r.taskQueue && r.taskQueue.levers && !noStock) {
+        const used = r.taskQueue.levers.settings.filter((x) => x.share > 1e-9);
+        if (used.length) LV.settings = used.map((x) => x.setting);
+        LV.last = r.taskQueue.levers;
+        const key = JSON.stringify(used.map((x) => [settingKey(x.setting), Math.round(x.share * 1e3)]));
+        if (used.length && key !== LV.pushed) {
+          LV.pushed = key;
+          push("levers", { settings: used.map((x) => ({ setting: x.setting, share: x.share })) });
+        }
+      }
       if (r && r.production) {
         const prod = {};
         for (const k in r.production) if (!k.startsWith("q:")) prod[k] = r.production[k];
@@ -29353,7 +30326,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         stock: { ...st.stock, ...real && real.aux && real.aux.stock },
         rerollCredits: st.rerollCredits,
         almsPerGold: donating ? 1 + almsBonus : 0,
-        queue: null
+        queue: null,
+        // lever planning (opts.planLevers): the settings the split plays with their share of the queue's rows, the
+        // account's own setting and what the pools can pay
+        levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow() } : null
       };
       if (QC) {
         const q = queueSpec(real ? real.tracks : tracks);
@@ -30204,7 +31180,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/optionValue.js
-  var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:)/;
+  var QUEUE_ROW = /^q:(rows$|cut:|n:|nl:|t:|k\\\\d+:)/;
   var isQ = (id) => id.startsWith("q:");
   function pricedColumn(call, id, prices2) {
     const t = call.tracks[id], terms = {};
@@ -30366,6 +31342,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const res = simulate(m, p, {}, ctx, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
+      ...opts.planLevers ? { planLevers: true } : {},
       firstSplit: {
         tracks: (st, p2, m2, rctx) => {
           const w = walkEnv(m2, toPlayer(st, p2, true), rctx, null);
@@ -30375,6 +31352,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     });
     const snap = snapshotOf(res.firstSplit, walk);
+    if (!snap.error && res.firstSplit && res.firstSplit.levers) snap.levers = res.firstSplit.levers;
     if (snap.error && !res.firstSplit && res.blocking && res.blocking.length) snap.error += " (" + res.blocking[0] + ")";
     return snap;
   }
@@ -30448,7 +31426,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     try {
       const m = await getModel();
       syncModel(m, d.ctx, d.modelState);
-      post({ t: "now", nid: d.nid, val: nowPrices(m, d.p, d.ctx) });
+      post({ t: "now", nid: d.nid, val: nowPrices(m, d.p, d.ctx, { planLevers: true }) });
     } catch (e) {
       post({ t: "now", nid: d.nid, error: msgOf(e) });
     }

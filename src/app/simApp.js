@@ -290,7 +290,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       const t0 = now(), at = new Date();
       const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
       let snap = null;
-      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx); }
+      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx, modelState }) : nowPrices(m, accountSnapshot(p), ctx, { planLevers: true }); }
       catch (e) { snap = { error: String((e && e.message) || e) }; }
       // a failure leaves no prices: the last ones were another state's, so the planner goes back to the old estimate
       // and nowError says why

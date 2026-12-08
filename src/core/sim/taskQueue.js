@@ -252,6 +252,29 @@ export function violatedSets(x, w, p, q, policies, tol) {
   return [...pick].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([k, gap]) => { const i = Math.floor(k / nJ), j = k % nJ; return { S: [...os.slice(0, i), ...oc.slice(0, j)], gap, PS: ps.ds[i], QS: pc.ds[j] }; });
 }
 
+/**
+ * mostViolated's k most violated prefix pairs (each a valid cut: x(S) ≤ Σ w f(S) holds for every S of a reachable
+ * mix), best first, gap > tol only. The first is mostViolated's set.
+ */
+export function topViolated(x, w, p, q, policies, k = 8, tol = 0) {
+  const best = mostViolated(x, w, p, q, policies);
+  if (!(best.gap > tol) || best.gap === Infinity || k <= 1) return best.gap > tol ? [best] : [];
+  const pols = policies.filter(pl => (w[pl.id] || 0) > 0);
+  const F = (PS, QS) => pols.reduce((s, pl) => s + w[pl.id] * coverage(pl, PS, QS), 0);
+  const order = d => Object.keys(x).filter(kk => x[kk] > 0 && d[kk] > 0).sort((a, b) => x[b] / d[b] - x[a] / d[a] || (a < b ? -1 : 1));
+  const os = order(p), oc = order(q);
+  const pre = (o, d) => { const xs = [0], ds = [0]; for (const kk of o) { xs.push(xs[xs.length - 1] + x[kk]); ds.push(Math.min(1, ds[ds.length - 1] + d[kk])); } return { xs, ds }; };
+  const ps = pre(os, p), pc = pre(oc, q);
+  const all = [];
+  for (let i = 0; i <= os.length; i++) for (let j = 0; j <= oc.length; j++) {
+    if (!i && !j) continue;
+    const g = ps.xs[i] + pc.xs[j] - F(ps.ds[i], pc.ds[j]);
+    if (g > tol) all.push({ i, j, g });
+  }
+  all.sort((a, b) => b.g - a.g);
+  return all.slice(0, k).map(({ i, j, g }) => ({ S: [...os.slice(0, i), ...oc.slice(0, j)], gap: g, PS: ps.ds[i], QS: pc.ds[j] }));
+}
+
 /** P(S), Q(S) of a set. */
 export function massOf(S, p, q) {
   let PS = 0, QS = 0;
@@ -691,3 +714,180 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
   res.taskQueue = info;
   return res;
 }
+
+// --- Lever planning: the queue under a mix of lever settings (levers.js) ---
+//
+// spec.levers = { ctx (levers.js drawsFor's ctx), budget ({ total, individual }), settings: [setting] (the starting
+// columns; the first is played when nothing else helps), maxSettings?, search? (levers.searchSetting options) }.
+// Each setting k rolls its own rows (W_kπ rows per hour with policy π) under its own draws (p_k, q_k), and x_kt of
+// them end on type t. The rows added to allocate's LP:
+//   type t:    Σ_{i: type(i) = t} (ρ_i h_i + daily n-coefficients) − Σ_k x_kt = 0
+//   rows k:    Σ_t x_kt + spill_k − Σ_π W_kπ = 0
+//   cut (k,S): Σ_π f_kπ(S) W_kπ − Σ_{t ∈ S} x_kt − [spill_k elements in S] ≥ 0
+//   credits:   as queueAux (every setting's rerolls draw on the one reroll pool).
+// With one setting this is the same programme as allocateQueued (x_kt = the type's rows). The cuts of each setting
+// are separated exactly on its own draws (mostViolated): the Minkowski sum of the settings' polytopes is reached iff
+// each part is in its own. New settings come from levers.searchSetting at the type rows' prices (column generation):
+// one is added when its rows' value at those prices is positive, i.e. its block's reduced cost is negative.
+import { drawsFor, searchSetting, settingKey, NOTES as LEVER_NOTES } from './levers.js';
+
+function queueAuxLevers(tracks, spec, sets) {
+  const cols = {}, rows = {}, pools = { 'q:credits': {} };
+  const ids = Object.keys(tracks).filter(id => tracks[id] && tracks[id].known);
+  const rowT = {}, typeRows = {};
+  for (const id of ids) {
+    const rho = spec.typeOf[id] ? spec.rowsPerHour[id] || 0 : 0;
+    if (rho > 0) { rowT[id] = rho; const t = spec.typeOf[id]; (typeRows[t] = typeRows[t] || { tracks: {}, cols: {}, eq: true }).tracks[id] = rho; }
+    const earn = (rho > 0 ? creditPerTask(spec, id) * rho : 0) + (spec.thanksPerHour || 0);
+    if (earn) pools['q:credits'][id] = earn;
+  }
+  const daily = dailyCols(rowT, spec, tracks);
+  for (const [j, d] of Object.entries(daily.cols)) {
+    cols[j] = d.credits > 0 ? { uses: { 'q:credits': d.credits } } : {};
+    if (d.n) typeRows[spec.typeOf[d.track]].cols[j] = d.n;
+  }
+  sets.forEach((S, k) => {
+    const rc = {};
+    for (const pl of spec.policies) { const j = 'q:k' + k + ':pol:' + pl.id; cols[j] = pl.cost > 0 ? { uses: { 'q:credits': pl.cost } } : {}; rc[j] = -1; }
+    for (const t of Object.keys(typeRows)) {
+      if (!(S.p[t] > 0) && !(S.q[t] > 0)) continue; // never offered under this setting
+      const j = 'q:k' + k + ':x:' + t; cols[j] = {}; rc[j] = 1; typeRows[t].cols[j] = -1;
+    }
+    if (S.p[UNT_S] > 0) { cols['q:k' + k + ':spillS'] = {}; rc['q:k' + k + ':spillS'] = 1; }
+    if (S.q[UNT_C] > 0) { cols['q:k' + k + ':spillC'] = {}; rc['q:k' + k + ':spillC'] = 1; }
+    rows['q:k' + k + ':rows'] = { tracks: {}, cols: rc, eq: true };
+    S.cuts.forEach((ct, c) => {
+      const set = new Set(ct.S), cc = {};
+      for (const pl of spec.policies) { const f = coverage(pl, ct.PS, ct.QS); if (f > 0) cc['q:k' + k + ':pol:' + pl.id] = f; }
+      for (const t of ct.S) if (rc['q:k' + k + ':x:' + t]) cc['q:k' + k + ':x:' + t] = -1;
+      if (set.has(UNT_S) && rc['q:k' + k + ':spillS']) cc['q:k' + k + ':spillS'] = -1;
+      if (set.has(UNT_C) && rc['q:k' + k + ':spillC']) cc['q:k' + k + ':spillC'] = -1;
+      rows['q:k' + k + ':cut' + c] = { tracks: {}, cols: cc };
+    });
+  });
+  for (const [t, r] of Object.entries(typeRows)) rows['q:t:' + t] = r;
+  // the daily tools' caps and bounds, as queueAux
+  const base = queueAux(tracks, { ...spec, p: {}, q: {} }, []);
+  for (const [rid, r] of Object.entries(base.rows)) if (rid !== 'q:rows') rows[rid] = r;
+  return { cols, pools, stock: { 'q:credits': Math.max(0, spec.creditStock || 0) }, rows, rowT, daily, typeRows };
+}
+
+const CUTS_PER_ROUND = 8; // cuts added per setting per LP solve (each is valid; more per solve, fewer solves)
+export const LEVER_SPILL_NOTE = 'unmodelled: when the lever search values a row ending on a draw no track runs (spill: Quests draws, a skill with nothing open), it counts it as worth no more than the worst task the plan runs, so it never buys spill (the split itself still runs spill rows in no time: SPILL_NOTE)';
+
+/**
+ * allocateQueued with lever planning (spec.levers): the cutting planes of each setting and the column generation of
+ * settings. Returns allocate's result plus result.taskQueue (as allocateQueued) with .levers = { settings: [{ setting,
+ * share (of the queue's rows), rowsPerHour }], rounds, evals, unknown }.
+ */
+export function allocateLevered(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
+  const L = spec.levers;
+  const maxSettings = L.maxSettings || 8, T0 = performance.now();
+  spec = { ...spec };
+  const run = new Set(Object.values(spec.typeOf));
+  const mk = setting => {
+    const d = drawsFor(L.ctx, setting);
+    const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
+    const sig = drawSig(w.p, w.q);
+    const pool = spec.cutPool ? (spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig)) : [];
+    return { setting, key: settingKey(setting), p: w.p, q: w.q, cuts: pool.slice(), have: new Set(pool.map(cutKey)), pool };
+  };
+  const sets = [];
+  for (const s of L.settings) { const S = mk(s); if (!sets.some(o => o.key === S.key)) sets.push(S); }
+  spec.untracked = { skill: Math.max(...sets.map(S => S.p[UNT_S] || 0)), combat: Math.max(...sets.map(S => S.q[UNT_C] || 0)) };
+  spec.bound = new Set();
+  let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0;
+  for (let iter = 0; iter < maxCuts * (1 + maxSettings); iter++) {
+    const qa = queueAuxLevers(tracks, spec, sets);
+    const tl = performance.now();
+    res = alloc(tracks, need, res && res.basis ? res.basis : warm, logRates, mergeAux(aux, qa), opts);
+    lpMs += performance.now() - tl; lps++;
+    if (!res || res.error || res.infeasible || !(res.finish > 0)) return res;
+    const prod = res.production || {};
+    // the daily tools' bounds (as allocateQueued)
+    const nOf = {}, sealOf = {}, stampOf = {}, writ = {}, seal = {}, stamp = {};
+    let dailyCredits = 0;
+    for (const [id, rho] of Object.entries(qa.rowT)) { const s = res.shares[id] || 0; if (s > 0) nOf[id] = s * rho; }
+    for (const [j, d] of Object.entries(qa.daily.cols)) {
+      const v = prod[j] || 0;
+      if (!(v > 0)) continue;
+      nOf[d.track] = (nOf[d.track] || 0) + d.n * v;
+      dailyCredits += d.credits * v;
+      if (d.tool === 'seal') { sealOf[d.track] = v; seal[d.track] = v; } else writ[d.track] = v;
+    }
+    for (const [sid, base] of Object.entries(qa.daily.stamps)) if (nOf[sid] > 0) { stampOf[base] = nOf[sid]; stamp[base] = nOf[sid]; }
+    let bounded = false;
+    for (const id of new Set([...Object.keys(sealOf), ...Object.keys(stampOf)])) {
+      const sid = Object.keys(qa.daily.stamps).find(k => qa.daily.stamps[k] === id);
+      const n = (nOf[id] || 0) + (sid ? nOf[sid] || 0 : 0), c = qa.daily.chance[id] || 0;
+      if (!spec.bound.has(id) && (n - (sealOf[id] || 0) - (stampOf[id] || 0) < -tol || (1 - c) * n - (stampOf[id] || 0) < -tol)) { spec.bound.add(id); bounded = true; }
+    }
+    for (const id in nOf) if (!spec.bound.has(id) && nOf[id] < -tol) { spec.bound.add(id); bounded = true; }
+    if (bounded) continue;
+    // each setting's part: separate its cuts on its own draws
+    let rowsAll = 0, sS = 0, sC = 0, rerolls = 0, gap = 0, cut = false, roundOff = 0;
+    const per = [];
+    sets.forEach((S, k) => {
+      const x = {}, w = {};
+      let rows = 0, wsum = 0;
+      for (const t of Object.keys(qa.typeRows)) { const v = prod['q:k' + k + ':x:' + t] || 0; if (v > 0) { x[t] = v; rows += v; } }
+      const a = prod['q:k' + k + ':spillS'] || 0, b = prod['q:k' + k + ':spillC'] || 0;
+      if (a > 0) { x[UNT_S] = a; rows += a; sS += a; }
+      if (b > 0) { x[UNT_C] = b; rows += b; sC += b; }
+      for (const pl of spec.policies) { const v = prod['q:k' + k + ':pol:' + pl.id] || 0; if (v > 0) { w[pl.id] = v; wsum += v; rerolls += v * pl.cost; } }
+      rowsAll += rows;
+      per.push({ rows, w });
+      if (!(rows > 0)) return;
+      const wn = {}, xs = {};
+      for (const id in w) wn[id] = w[id] / wsum;
+      for (const t in x) xs[t] = x[t] / rows;
+      const list = topViolated(xs, wn, S.p, S.q, spec.policies, CUTS_PER_ROUND, tol);
+      if (list.length && list[0].gap === Infinity) throw new Error('allocateLevered: a setting runs a type it never offers: ' + list[0].S.join(', '));
+      for (const mv of list) {
+        const key = cutKey(mv);
+        if (S.have.has(key)) { roundOff = Math.max(roundOff, mv.gap); continue; }
+        gap = Math.max(gap, mv.gap);
+        S.have.add(key); S.cuts.push(mv); cut = true; cutsAdded++;
+        if (spec.cutPool && S.pool.length < MAX_POOL) S.pool.push(mv);
+      }
+    });
+    info = {
+      cuts: sets.reduce((s, S) => s + S.cuts.length, 0), rowsPerHour: rowsAll, spill: { skill: sS, combat: sC }, rerollCreditsPerHour: rerolls, w: {}, gap, converged: false, writ, seal, stamp, dailyCredits,
+      ...(roundOff ? { roundOff } : {}),
+      unknown: [QUEUE_ODDS_NOTE, DRAWS_NOTE, ADAPTIVE_NOTE, FOURTH_NOTE, QUANTITY_NOTE, WALK_NOTE, LUCKY_PICK_NOTE, SPILL_NOTE, LEVER_SPILL_NOTE, ...LEVER_NOTES, ...(qa.daily.byTool.writ.length ? [WRIT_NOTE] : []), ...(Object.keys(qa.daily.cols).length ? [DAILY_TASK_NOTE] : []), ...(Object.keys(qa.daily.stamps).length ? [STAMP_NOTE] : [])],
+      levers: { settings: sets.map((S, k) => ({ setting: S.setting, share: rowsAll > 0 ? per[k].rows / rowsAll : 0, rowsPerHour: per[k].rows })), rounds, evals },
+    };
+    // policy shares over all rows (for the caller's reports)
+    for (const pk of per) for (const id in pk.w) info.w[id] = (info.w[id] || 0) + pk.w[id] / Math.max(1e-300, rowsAll);
+    if (cut) continue;
+    info.converged = true;
+    if (!(rowsAll > 0) || sets.length >= maxSettings) break;
+    // price a new setting at the type rows' prices: v_t = −price (hours saved per row ending on t), λ = credits' price
+    const pr = (res.prices && res.prices.row) || {};
+    const v = {};
+    for (const t of Object.keys(qa.typeRows)) v[t] = -(pr['q:t:' + t] || 0);
+    const lambda = (res.prices && res.prices.pool && res.prices.pool['q:credits']) || 0;
+    const worst = Math.min(0, ...Object.values(v));
+    const val = d => {
+      const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
+      return rowValueOf(w.p, w.q, v, lambda, spec.policies, worst);
+    };
+    // the value scale: the best existing setting's (0 at the optimum, by complementary slackness, up to round-off)
+    const starts = [...sets.map(S => S.setting)];
+    const ts = performance.now();
+    const found = searchSetting(L.ctx, L.budget, starts, val, L.search || {});
+    searchMs += performance.now() - ts;
+    evals += found.evals; rounds++;
+    info.levers.rounds = rounds; info.levers.evals = evals;
+    const scale = Math.max(1e-9, ...Object.values(v).map(Math.abs)) * 1e-7;
+    if (!found.setting || !(found.value > scale)) break;
+    const S = mk(found.setting);
+    if (sets.some(o => o.key === S.key)) break;
+    sets.push(S);
+  }
+  res.taskQueue = info;
+  if (typeof process !== 'undefined' && process.env && process.env.SW_LEVER_DEBUG) console.error("[levers]", JSON.stringify({ max: maxSettings, stock: spec.creditStock, sets: sets.length, rounds, evals, cutsAdded, lps, lpMs: Math.round(lpMs), searchMs: Math.round(searchMs), converged: info && info.converged, finish: res.finish, ms: Math.round(performance.now() - T0) }));
+  return res;
+}
+import { rowValue } from './levers.js';
+const rowValueOf = (p, q, v, lambda, policies, spillValue) => rowValue(p, q, v, lambda, policies, coverage, spillValue);
