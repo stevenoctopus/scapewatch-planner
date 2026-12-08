@@ -53,7 +53,7 @@ export function stageHtml(st, later = null) {
   const hrs = v => (v >= 100 ? fmt(Math.round(v)) : v.toFixed(1)) + ' hours';
   const name = id => String(id).replace(/_/g, ' ');
   let h = '<div class="sec">Today\'s stage</div><div class="help">The solve plans every skill to its next tier: about ' + hrs(st.hours) + ' at today\'s rates. Each tier makes a skill faster, so after that it solves again at the new rates' +
-    (st.next && st.next.hours > 0 ? ' (the stage after is about ' + hrs(st.next.hours) + ')' : '') + '.</div>';
+    (st.next && st.next.hours > 0 ? ' (the stage after is about ' + hrs(st.next.hours) + (st.next.master ? ', on slay master ' + esc(st.next.master.name) + ', the best one open by then' : '') + ')' : '') + '.</div>';
   h += '<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today\'s values, so the solve no longer chases Luck XP at today\'s rate.' + (later ? '' : ' Their late-game cost is not priced yet.') + '</div>';
   if (later) {
     // (stages.js stageLater: the stage solved again with Luck XP and gold at up to their highest possible late price)

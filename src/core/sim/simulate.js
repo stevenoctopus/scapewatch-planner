@@ -315,7 +315,7 @@
 // blocks too).
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
-import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
+import { trackRates, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
@@ -634,7 +634,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
 
   // lever phases: one rates ctx per phase, so rates.js memoises by identity
   const baseLevers = ctx.levers || {};
-  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...(QC ? { queueAll: true, taskWeights: QC.weights || null } : {}) });
+  const mkCtx = levers => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...(QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {}) });
   const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map(ph => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
   let rctx = mkCtx({ ...baseLevers });
   let phaseIdx = 0;
@@ -1170,9 +1170,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // the Quests pseudo-skill is in the draw while a quest is left (its visit step: QUEST_DRAW_NOTE)
     const questViable = (m.quests || []).some(q => !QS.done.has(q.id));
     const sd = skillDraw({ ad: ctx.ad, levels: lv, weights: W, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }) });
-    const sdata = QC.slayData || {}, master = QC.master || 'tier1';
-    const cfg = (sdata.tierConfig || {})[master] || {};
-    const pool = cfg.isChaos ? [...new Set(Object.values(sdata.tierEncounters || {}).flat())] : ((sdata.tierEncounters || {})[master] || []);
+    // the master's pool (rates.queuePool: the same monsters the combat tracks are chosen from)
+    const qp = queuePool(QC) || { ids: [], chaos: false };
+    const pool = qp.ids, cfg = { isChaos: qp.chaos };
     const slay = lv.slay || 1;
     const encs = new Map((m.encounters || []).map(e => [e.taskId, e]));
     const canFight = id => { const e = encs.get(id); return !!e && (e.slayRequired || 0) <= slay; };

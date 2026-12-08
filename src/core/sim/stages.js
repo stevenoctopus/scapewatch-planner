@@ -41,6 +41,18 @@
 // (linear − concave is convex). stageLater solves the corners: when the split is the same at all four, today's plan
 // is optimal whatever the late prices are; when not, the largest corner loss is the most it can cost.
 //
+// The slay master (mastersOf, solveStage). Combat is trained on slay tasks, and the task queue hands out only the
+// monsters of the slay master chosen (rates.queuePool), so a stage's combat tracks are the best fights in that
+// master's pool. The game lets any master be chosen whose levelMin the Slay level has reached (game.js _masterLocked;
+// Valthor 1, Seraphine 30, Draven 50, Morwenna 70, Azrathel 90), at no cost and at any time. Today's stage is solved
+// on the master the account has (it is the plan the Plan tab shows, and the queue's rows are that master's). Every
+// later stage is solved once on each master open at its start and takes the one that leaves the fewest skills
+// untrained, then the least hours (a tie keeps the master of the stage before): a plan the account can play, since
+// it can switch at the stage's start. Not tried: switching inside a stage, and sharing a stage's time between
+// masters (the split under each master is a plan, so would be any mix of them; the best mix can only be faster).
+// The Chaos master (levelMin 75: every tier's monsters, 2x loot, 2x corruption chance, 2x task weightings) is not
+// offered: its doubled loot and corruption are not modelled.
+//
 // Not staged (STAGE_LATER): Luck (its XP is a by-product of every task, never trained for itself) and Alms (gold
 // donated; a sink, not a rate). A skill at tier 99 or above has no next tier: with every staged skill there, there is
 // no stage and the solve is the whole goal at today's rates, which are then the last rates.
@@ -97,21 +109,52 @@ export function splitRolls(fs) {
   return rolls;
 }
 
+const masterOf = ctx => (ctx && ctx.taskQueue && ctx.taskQueue.master) || 'tier1';
+const withMaster = (ctx, k) => (masterOf(ctx) === k ? ctx : { ...ctx, taskQueue: { ...ctx.taskQueue, master: k } });
+
+/**
+ * The slay masters account q can choose (see the header): the one ctx has first, then every other one whose levelMin
+ * q's Slay level has reached, lowest first, without Chaos. [] when ctx has no task queue or no slay data.
+ */
+export function mastersOf(ctx, q) {
+  const QC = ctx && ctx.taskQueue, cfg = QC && QC.slayData && QC.slayData.tierConfig;
+  if (!cfg) return [];
+  const now = masterOf(ctx), slay = (q && q.skills && q.skills.slay && q.skills.slay.level) || 1;
+  const open = Object.keys(cfg).filter(k => k !== now && !cfg[k].isChaos && (cfg[k].levelMin || 1) <= slay);
+  return [now, ...open.sort((x, y) => (cfg[x].levelMin || 1) - (cfg[y].levelMin || 1))];
+}
+
 /**
  * The stage from account q, solved at q's rates (one programme, no probes).
  * -> null when q has no stage (every staged skill at its last tier);
  *    { error } when the stage has no split (nothing trains any of its skills, or the programme failed);
  *    { levels, goals, hours, left: [skills nothing trains], prices: { skill: hours per XP }, rolls: { monster: loot
- *      rolls per hour } } otherwise.
+ *      rolls per hour } } otherwise, and with a task queue: master (the slay master it is solved on) and masters
+ *      ([{ id, hours, left (count) } | { id, error }], each one tried).
+ * opts.pickMaster: solved on every slay master q can choose, the best taken (see the header); without it, on ctx's.
  */
-export function solveStage(m, q, ctx) {
+export function solveStage(m, q, ctx, opts = null) {
   const stage = stageOf(m, q);
   if (!stage) return null;
-  const res = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
-  const fs = res.firstSplit;
-  if (!fs || !(fs.finish > 0)) return { error: (res.blocking && res.blocking.find(b => b.startsWith('error:'))) || 'no split' };
-  const left = Object.keys(stage.goals).filter(s => (fs.infeasible || []).includes(s));
-  return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs) };
+  const at = c => {
+    const res = simulate(m, q, {}, { ...c, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
+    const fs = res.firstSplit;
+    if (!fs || !(fs.finish > 0)) return { error: (res.blocking && res.blocking.find(b => b.startsWith('error:'))) || 'no split' };
+    const left = Object.keys(stage.goals).filter(s => (fs.infeasible || []).includes(s));
+    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs) };
+  };
+  const all = mastersOf(ctx, q), list = opts && opts.pickMaster ? all : all.slice(0, 1);
+  if (!list.length) return at(ctx);
+  // each master open: the fewest skills left, then the least hours; the first (the one in use) on a tie
+  let best = null;
+  const tried = [];
+  for (const k of list) {
+    const r = at(withMaster(ctx, k));
+    tried.push(r.error ? { id: k, error: r.error } : { id: k, hours: r.hours, left: r.left.length });
+    if (r.error) { if (!best) best = { ...r, master: k }; continue; }
+    if (!best || best.error || r.left.length < best.left.length || (r.left.length === best.left.length && r.hours < best.hours)) best = { ...r, master: k };
+  }
+  return { ...best, masters: tried };
 }
 
 /**
@@ -119,7 +162,7 @@ export function solveStage(m, q, ctx) {
  * -> { hours, prices, levels, left } or null (no further stage, or it has no split).
  */
 export function stagePrices(m, p, ctx, stage, left = []) {
-  const r = solveStage(m, stageEnd(p, stage, left), ctx);
+  const r = solveStage(m, stageEnd(p, stage, left), ctx, { pickMaster: true });
   return r && !r.error ? r : null;
 }
 
@@ -131,13 +174,15 @@ export function stagePrices(m, p, ctx, stage, left = []) {
  */
 export async function stageChain(m, p, ctx, opts = {}) {
   const max = opts.max || 16, stages = [];
-  let q = p, hours = 0, stopped = null, complete = false;
+  let q = p, c = ctx, hours = 0, stopped = null, complete = false;
   for (let k = 0; k < max; k++) {
-    const r = solveStage(m, q, ctx);
+    // today's stage on the account's slay master, each later one on the best it can choose (see the header)
+    const r = solveStage(m, q, c, { pickMaster: k > 0 });
     if (!r) { complete = true; break; }
     if (r.error) { stopped = r.error; break; }
     stages.push(r); hours += r.hours;
     q = stageEnd(q, r, r.left);
+    if (r.master) c = withMaster(c, r.master);
     if (opts.pause) await opts.pause();
   }
   if (!complete && !stopped) stopped = 'more than ' + max + ' stages';

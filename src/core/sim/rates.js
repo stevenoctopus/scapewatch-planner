@@ -596,15 +596,30 @@ function bestOf(opts) {
 }
 
 /**
+ * The monsters the task queue can hand out as slay tasks (QC: ctx.taskQueue { slayData, master }): the pool of the
+ * slay master chosen (game.js: slayData.tierEncounters[master]; the Chaos master's pool is every tier's), as
+ * { key (the master), has(taskId) }. null without a queue or its slay data: then any monster can be fought.
+ */
+export function queuePool(QC) {
+  const sd = QC && QC.slayData;
+  if (!sd || !sd.tierEncounters) return null;
+  const master = QC.master || 'tier1', cfg = (sd.tierConfig || {})[master] || {};
+  const ids = cfg.isChaos ? [...new Set(Object.values(sd.tierEncounters).flat())] : (sd.tierEncounters[master] || []);
+  const set = new Set(ids);
+  return { key: master, ids, chaos: !!cfg.isChaos, has: id => set.has(id) };
+}
+
+/**
  * Best safe fight per style family and XP toggle over the monsters your Slay level allows (score = total XP per hour;
  * ties: the first monster, then the first option, in combat.fightOptions order). `slay` is the Slay level;
  * optsOf(taskId) gives a monster's fight options (combat.fightOptions with weight 1), or, with firstTied, those of the
- * loadouts no other beats everywhere (fightBoard).
+ * loadouts no other beats everywhere (fightBoard). pool (queuePool; null: every monster): only the monsters the task
+ * queue hands out, since a combat track is fought as slay tasks (a best monster outside the pool would never come).
  */
-function combatFights(m, slay, optsOf, firstTied) {
+function combatFights(m, slay, optsOf, firstTied, pool = null) {
   const best = {}, bestId = {};
   for (const e of m.encounters || []) {
-    if (!slayOk(e, slay)) continue;
+    if (!slayOk(e, slay) || (pool && !pool.has(e.taskId))) continue;
     for (const f of optsOf(e.taskId)) {
       if (!(f.killsPerHour > 0)) continue;
       const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
@@ -1407,11 +1422,12 @@ export function trackRates(st, p, m, ctx = {}, opts) {
   if (opts && opts.nocache) {
     for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
     const optsOf = freshOptions(m, player()), slay = (player().skills.slay && player().skills.slay.level) || 1;
-    const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m, purseOf(player()));
+    const pool = queuePool(ctx.taskQueue);
+    const c = luckChanceFor(player(), 0, true, 'slay', m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
     Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
     const choices = fightPotionChoices(st, ctx, m.items, (player().skills.brew && player().skills.brew.level) || 1, makersOf(tracks));
     const famOpts = (set, fam) => { const o = freshOptions(m, player(), set.potions); return id => o(id).filter(f => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam); };
-    const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)), purseOf(player()));
+    const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()));
     Object.assign(tracks, pots);
     if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
     tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), 'fortify')) : fortifyTrack(m, null, ctx, 0);
@@ -1451,16 +1467,19 @@ export function trackRates(st, p, m, ctx = {}, opts) {
     }
     const board = fightBoard(m, p, st, get, parts, player), luckOf = slayLuck(m, get, parts, player);
     const slay = lv.slay || 1;
+    // (the monsters to choose from: those the Slay level allows of the queue's pool; the master names the pool)
+    const pool = queuePool(ctx.taskQueue);
     let gate = 0;
-    for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-    const plain = slot('combat', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m, parts.purse));
+    for (const e of m.encounters || []) if (slayOk(e, slay) && (!pool || pool.has(e.taskId))) gate++;
+    if (pool) gate += '@' + pool.key;
+    const plain = slot('combat', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse));
     Object.assign(tracks, plain);
     // potion variants (fightPotionTracks): keyed on the plain key, the potion choices and Potion Efficiency
     const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
     const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
     const pots = slot('combat|pot', gate + '|' + luckOf() + '|' + board.sig + '|' + parts.purse + '|' + csig + '|' + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
       const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
-      return combatFights(m, slay, b.optsOf, b.firstTied);
+      return combatFights(m, slay, b.optsOf, b.firstTied, pool);
     }, parts.purse));
     Object.assign(tracks, pots);
     if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);

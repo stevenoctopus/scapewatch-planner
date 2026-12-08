@@ -296,6 +296,9 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
       const priced = [];
       for (const s of Object.keys(nx.prices).sort()) if (nx.prices[s] > 0 && !(snap.prices.xp[s] > 0) && !left.includes(s)) { snap.prices.xp[s] = nx.prices[s]; priced.push(s); }
       snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+      // the slay master the stage after is solved on, when it is not the account's (stages.js: the best one open then)
+      const QC = ctx.taskQueue, cur = (QC && QC.master) || 'tier1';
+      if (nx.master && nx.master !== cur) snap.stage.next.master = { id: nx.master, name: (((QC.slayData || {}).tierConfig || {})[nx.master] || {}).master || nx.master };
     }
   }
   return snap;

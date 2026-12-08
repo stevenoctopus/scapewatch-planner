@@ -54,6 +54,9 @@ test('stageHtml: the stage\'s hours, the stage after, what is left for later and
   assert.match(h, /the stage after is about 255 hours/);
   assert.match(h, /Luck XP, gold for Alms and collection log entries are left for later stages/);
   assert.match(h, /Nothing trains delve today, so it stays out of this stage/);
+  assert.doesNotMatch(h, /slay master/);
+  // the stage after on another slay master: said
+  assert.match(stageHtml({ levels: { cook: 20 }, hours: 97.24, left: [], next: { hours: 255.3, master: { id: 'tier2', name: 'Seraphine' } } }), /the stage after is about 255 hours, on slay master Seraphine, the best one open by then\)/);
 });
 
 test('stageHtml: what leaving Luck XP and gold out can cost, when the check has been made', () => {
@@ -153,4 +156,96 @@ test('stageChain: an account with no stage is complete with none', async () => {
   const c = await stageChain(m0, { skills: { cook: sk(99), luck: sk(3) } }, {});
   assert.deepEqual(c, { stages: [], hours: 0, complete: true, stopped: null });
   assert.equal(await chainFinish(m0, { skills: { cook: sk(99) } }, {}, 3), null);
+});
+
+// --- the slay master of a stage ----------------------------------------------------------------------------------------
+import { mastersOf, solveStage } from '../src/core/sim/stages.js';
+import { queuePool, trackRates } from '../src/core/sim/rates.js';
+import { initState } from '../src/core/sim/state.js';
+
+const slayData = {
+  tierConfig: { tier1: { levelMin: 1 }, tier2: { levelMin: 30 }, tier3: { levelMin: 50 }, tier6: { levelMin: 75, isChaos: true }, tier5: { levelMin: 90 } },
+  tierEncounters: { tier1: ['a', 'b'], tier2: ['c'], tier3: ['d'], tier6: ['x'], tier5: ['e'] },
+};
+
+test('mastersOf: the master in use first, then each one the Slay level has opened, never Chaos', () => {
+  const ctx = k => ({ taskQueue: { slayData, master: k } });
+  const at = L => ({ skills: { slay: sk(L) } });
+  assert.deepEqual(mastersOf(ctx('tier1'), at(13)), ['tier1']);
+  assert.deepEqual(mastersOf(ctx('tier1'), at(29)), ['tier1']);
+  assert.deepEqual(mastersOf(ctx('tier1'), at(30)), ['tier1', 'tier2']);
+  assert.deepEqual(mastersOf(ctx('tier2'), at(55)), ['tier2', 'tier1', 'tier3']);
+  assert.deepEqual(mastersOf(ctx('tier1'), at(99)), ['tier1', 'tier2', 'tier3', 'tier5']);
+  // the one in use stays in, whatever it is; no queue or no slay data: none to choose
+  assert.deepEqual(mastersOf(ctx('tier6'), at(80)), ['tier6', 'tier1', 'tier2', 'tier3']);
+  assert.deepEqual(mastersOf({ taskQueue: null }, at(80)), []);
+  assert.deepEqual(mastersOf({ taskQueue: { weights: {} } }, at(80)), []);
+});
+
+test('queuePool: the monsters of the master chosen; Chaos hands out every tier\'s; none without slay data', () => {
+  const p1 = queuePool({ slayData, master: 'tier2' });
+  assert.equal(p1.key, 'tier2'); assert.deepEqual(p1.ids, ['c']); assert.ok(p1.has('c') && !p1.has('a')); assert.equal(p1.chaos, false);
+  const ch = queuePool({ slayData, master: 'tier6' });
+  assert.deepEqual([...ch.ids].sort(), ['a', 'b', 'c', 'd', 'e', 'x']); assert.equal(ch.chaos, true);
+  assert.deepEqual(queuePool({ slayData }).ids, ['a', 'b']); // no master named: the first
+  assert.equal(queuePool(null), null); assert.equal(queuePool({ weights: {} }), null);
+});
+
+// every staged skill of the real account at level L at least
+const lifted = (p, xp, L) => ({ ...p, skills: Object.fromEntries(Object.entries(p.skills).map(([s, v]) => [s, STAGE_LATER.includes(s) || v.xp >= xp[L] ? v : { ...v, level: L, xp: xp[L] }])) });
+
+test('real account: the combat tracks are fights of the slay master\'s own monsters, at any level', { skip: missing || false }, () => {
+  const { m, p, ctx, xpTable } = realAccount();
+  const sd = ctx.taskQueue.slayData;
+  for (const L of [50, 90]) {
+    const q = lifted(p, xpTable.xpForLevel, L);
+    const famOf = c => { const out = trackRates(initState(q, m), q, m, c), tr = out.tracks || out; return Object.keys(tr).filter(id => /^combat:[a-z]+:[a-z]+$/.test(id) && tr[id].known).map(id => tr[id].src.taskId); };
+    for (const k of ['tier1', 'tier2']) {
+      const ids = famOf({ ...ctx, taskQueue: { ...ctx.taskQueue, master: k } });
+      assert.ok(ids.length > 0, 'L' + L + ' ' + k + ': combat is trained');
+      for (const id of ids) assert.ok(sd.tierEncounters[k].includes(id), 'L' + L + ' ' + k + ': ' + id + ' is one of the master\'s monsters');
+    }
+    // without a queue any monster the Slay level allows can be the best fight (here: none of tier 1's)
+    const free = famOf({ ...ctx, taskQueue: null });
+    assert.ok(free.length > 0 && !free.some(id => sd.tierEncounters.tier1.includes(id)));
+  }
+});
+
+test('real account: with combat at 50 on the first master, the stage trains combat on that master\'s monsters', { skip: missing || false }, () => {
+  // (the best fights overall are then the second master's monsters, which the first master's queue never hands out:
+  // tracks on those were thrown away by the queue and every combat skill was left untrained)
+  const { m, p, ctx, xpTable } = realAccount();
+  const fighting = ['slay', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'life', 'defend', 'dodge', 'spirit'].filter(s => p.skills[s]);
+  const q = { ...p, skills: { ...p.skills, ...Object.fromEntries(fighting.map(s => [s, { ...p.skills[s], level: 50, xp: xpTable.xpForLevel[50] }])) } };
+  const stage = stageOf(m, q);
+  const fs = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} }).firstSplit;
+  assert.ok(fs && fs.finish > 0);
+  for (const s of fighting) assert.ok(!fs.infeasible.includes(s), s + ' is trained');
+  const mobs = Object.values(fs.lp.tracks).filter(t => t.known && t.src && t.src.kind === 'fight').map(t => t.src.taskId);
+  assert.ok(mobs.length > 0);
+  for (const id of mobs) assert.ok(ctx.taskQueue.slayData.tierEncounters.tier1.includes(id), id + ' is one of the first master\'s monsters');
+  const r = solveStage(m, q, ctx);
+  assert.ok(Math.abs(r.hours - fs.finish) <= 1e-9 * fs.finish);
+  assert.deepEqual(r.left.filter(s => fighting.includes(s)), []);
+});
+
+test('real account: a later stage is solved on each slay master open and takes the best; today\'s stays on the account\'s', { skip: missing || false }, () => {
+  const { m, p, ctx, xpTable } = realAccount();
+  assert.equal(ctx.taskQueue.master, 'tier1');
+  const q = lifted(p, xpTable.xpForLevel, 30);
+  const own = solveStage(m, q, ctx);
+  assert.equal(own.master, 'tier1');
+  assert.deepEqual(own.masters.map(x => x.id), ['tier1']);
+  const r = solveStage(m, q, ctx, { pickMaster: true });
+  assert.deepEqual(r.masters.map(x => x.id), ['tier1', 'tier2']);
+  const [t1, t2] = r.masters;
+  assert.ok(Math.abs(t1.hours - own.hours) <= 1e-9 * own.hours); // (the second solve starts from the first one's cuts)
+  // the fewest skills left wins, then the least hours
+  const want = t2.left < t1.left || (t2.left === t1.left && t2.hours < t1.hours) ? 'tier2' : 'tier1';
+  assert.equal(r.master, want);
+  assert.equal(r.hours, r.masters.find(x => x.id === want).hours);
+  // measured 8 Dec 2026: in today's gear no monster of the second master can be fought safely at level 30, so it
+  // leaves every combat skill and the first master stays
+  assert.equal(r.master, 'tier1');
+  assert.ok(t2.left > t1.left);
 });

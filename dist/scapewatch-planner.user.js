@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.8
+// @version      0.51.9
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.8" : "dev";
+  var VERSION = true ? "0.51.9" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7737,10 +7737,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const f of opts) if (!best || f.score > best.score) best = f;
     return best;
   }
-  function combatFights(m, slay, optsOf, firstTied) {
+  function queuePool(QC) {
+    const sd = QC && QC.slayData;
+    if (!sd || !sd.tierEncounters) return null;
+    const master = QC.master || "tier1", cfg = (sd.tierConfig || {})[master] || {};
+    const ids = cfg.isChaos ? [...new Set(Object.values(sd.tierEncounters).flat())] : sd.tierEncounters[master] || [];
+    const set = new Set(ids);
+    return { key: master, ids, chaos: !!cfg.isChaos, has: (id) => set.has(id) };
+  }
+  function combatFights(m, slay, optsOf, firstTied, pool = null) {
     const best = {}, bestId = {};
     for (const e of m.encounters || []) {
-      if (!slayOk(e, slay)) continue;
+      if (!slayOk(e, slay) || pool && !pool.has(e.taskId)) continue;
       for (const f of optsOf(e.taskId)) {
         if (!(f.killsPerHour > 0)) continue;
         const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
@@ -8399,14 +8407,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (opts && opts.nocache) {
       for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
-      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m, purseOf(player()));
+      const pool = queuePool(ctx.taskQueue);
+      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
       Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
         return (id) => o(id).filter((f) => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam);
       };
-      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)), purseOf(player()));
+      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), "fortify")) : fortifyTrack(m, null, ctx, 0);
@@ -8445,15 +8454,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const board = fightBoard(m, p, st, get, parts, player), luckOf = slayLuck(m, get, parts, player);
       const slay = lv.slay || 1;
+      const pool = queuePool(ctx.taskQueue);
       let gate = 0;
-      for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m, parts.purse));
+      for (const e of m.encounters || []) if (slayOk(e, slay) && (!pool || pool.has(e.taskId))) gate++;
+      if (pool) gate += "@" + pool.key;
+      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse));
       Object.assign(tracks, plain);
       const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
       const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
       const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
         const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
-        return combatFights(m, slay, b.optsOf, b.firstTied);
+        return combatFights(m, slay, b.optsOf, b.firstTied, pool);
       }, parts.purse));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
@@ -14663,7 +14674,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const almsClaimed = new Set(Object.keys(p.collections && p.collections.alms_rewards || {}).filter((k) => p.collections.alms_rewards[k]));
     const goalDone = /* @__PURE__ */ new Set();
     const baseLevers = ctx.levers || {};
-    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...QC ? { queueAll: true, taskWeights: QC.weights || null } : {} });
+    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {} });
     const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map((ph) => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
     let rctx = mkCtx({ ...baseLevers });
     let phaseIdx = 0;
@@ -15229,9 +15240,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const questViable = (m.quests || []).some((q2) => !QS.done.has(q2.id));
       const sd = skillDraw({ ad: ctx.ad, levels: lv, weights: W3, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }) });
-      const sdata = QC.slayData || {}, master = QC.master || "tier1";
-      const cfg = (sdata.tierConfig || {})[master] || {};
-      const pool = cfg.isChaos ? [...new Set(Object.values(sdata.tierEncounters || {}).flat())] : (sdata.tierEncounters || {})[master] || [];
+      const qp = queuePool(QC) || { ids: [], chaos: false };
+      const pool = qp.ids, cfg = { isChaos: qp.chaos };
       const slay = lv.slay || 1;
       const encs = new Map((m.encounters || []).map((e) => [e.taskId, e]));
       const canFight = (id) => {
@@ -17968,24 +17978,49 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return rolls;
   }
-  function solveStage(m, q, ctx) {
+  var masterOf = (ctx) => ctx && ctx.taskQueue && ctx.taskQueue.master || "tier1";
+  var withMaster = (ctx, k) => masterOf(ctx) === k ? ctx : { ...ctx, taskQueue: { ...ctx.taskQueue, master: k } };
+  function mastersOf(ctx, q) {
+    const QC = ctx && ctx.taskQueue, cfg = QC && QC.slayData && QC.slayData.tierConfig;
+    if (!cfg) return [];
+    const now2 = masterOf(ctx), slay = q && q.skills && q.skills.slay && q.skills.slay.level || 1;
+    const open = Object.keys(cfg).filter((k) => k !== now2 && !cfg[k].isChaos && (cfg[k].levelMin || 1) <= slay);
+    return [now2, ...open.sort((x, y) => (cfg[x].levelMin || 1) - (cfg[y].levelMin || 1))];
+  }
+  function solveStage(m, q, ctx, opts = null) {
     const stage = stageOf(m, q);
     if (!stage) return null;
-    const res = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
-    const fs = res.firstSplit;
-    if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
-    const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+    const at = (c) => {
+      const res = simulate(m, q, {}, { ...c, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
+      const fs = res.firstSplit;
+      if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
+      const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+    };
+    const all = mastersOf(ctx, q), list = opts && opts.pickMaster ? all : all.slice(0, 1);
+    if (!list.length) return at(ctx);
+    let best = null;
+    const tried = [];
+    for (const k of list) {
+      const r = at(withMaster(ctx, k));
+      tried.push(r.error ? { id: k, error: r.error } : { id: k, hours: r.hours, left: r.left.length });
+      if (r.error) {
+        if (!best) best = { ...r, master: k };
+        continue;
+      }
+      if (!best || best.error || r.left.length < best.left.length || r.left.length === best.left.length && r.hours < best.hours) best = { ...r, master: k };
+    }
+    return { ...best, masters: tried };
   }
   function stagePrices(m, p, ctx, stage, left = []) {
-    const r = solveStage(m, stageEnd(p, stage, left), ctx);
+    const r = solveStage(m, stageEnd(p, stage, left), ctx, { pickMaster: true });
     return r && !r.error ? r : null;
   }
   async function stageChain(m, p, ctx, opts = {}) {
     const max = opts.max || 16, stages = [];
-    let q = p, hours = 0, stopped = null, complete = false;
+    let q = p, c = ctx, hours = 0, stopped = null, complete = false;
     for (let k = 0; k < max; k++) {
-      const r = solveStage(m, q, ctx);
+      const r = solveStage(m, q, c, { pickMaster: k > 0 });
       if (!r) {
         complete = true;
         break;
@@ -17997,6 +18032,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       stages.push(r);
       hours += r.hours;
       q = stageEnd(q, r, r.left);
+      if (r.master) c = withMaster(c, r.master);
       if (opts.pause) await opts.pause();
     }
     if (!complete && !stopped) stopped = "more than " + max + " stages";
@@ -18256,6 +18292,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           priced.push(s);
         }
         snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+        const QC = ctx.taskQueue, cur = QC && QC.master || "tier1";
+        if (nx.master && nx.master !== cur) snap.stage.next.master = { id: nx.master, name: (((QC.slayData || {}).tierConfig || {})[nx.master] || {}).master || nx.master };
       }
     }
     return snap;
@@ -19277,7 +19315,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!st || !(st.hours > 0)) return "";
     const hrs = (v) => (v >= 100 ? fmt(Math.round(v)) : v.toFixed(1)) + " hours";
     const name = (id) => String(id).replace(/_/g, " ");
-    let h = \`<div class="sec">Today's stage</div><div class="help">The solve plans every skill to its next tier: about \` + hrs(st.hours) + " at today's rates. Each tier makes a skill faster, so after that it solves again at the new rates" + (st.next && st.next.hours > 0 ? " (the stage after is about " + hrs(st.next.hours) + ")" : "") + ".</div>";
+    let h = \`<div class="sec">Today's stage</div><div class="help">The solve plans every skill to its next tier: about \` + hrs(st.hours) + " at today's rates. Each tier makes a skill faster, so after that it solves again at the new rates" + (st.next && st.next.hours > 0 ? " (the stage after is about " + hrs(st.next.hours) + (st.next.master ? ", on slay master " + esc(st.next.master.name) + ", the best one open by then" : "") + ")" : "") + ".</div>";
     h += \`<div class="help">Luck XP, gold for Alms and collection log entries are left for later stages, when the account makes them far faster. They count for nothing in today's values, so the solve no longer chases Luck XP at today's rate.\` + (later2 ? "" : " Their late-game cost is not priced yet.") + "</div>";
     if (later2) {
       const per = (v) => fmt(Math.round(1 / v)), parts = [], it = later2.luck && later2.gold ? "them" : "it";
@@ -20112,7 +20150,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.8" : "dev";
+  var VERSION = true ? "0.51.9" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -26117,10 +26155,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const f of opts) if (!best || f.score > best.score) best = f;
     return best;
   }
-  function combatFights(m, slay, optsOf, firstTied) {
+  function queuePool(QC) {
+    const sd = QC && QC.slayData;
+    if (!sd || !sd.tierEncounters) return null;
+    const master = QC.master || "tier1", cfg = (sd.tierConfig || {})[master] || {};
+    const ids = cfg.isChaos ? [...new Set(Object.values(sd.tierEncounters).flat())] : sd.tierEncounters[master] || [];
+    const set = new Set(ids);
+    return { key: master, ids, chaos: !!cfg.isChaos, has: (id) => set.has(id) };
+  }
+  function combatFights(m, slay, optsOf, firstTied, pool = null) {
     const best = {}, bestId = {};
     for (const e of m.encounters || []) {
-      if (!slayOk(e, slay)) continue;
+      if (!slayOk(e, slay) || pool && !pool.has(e.taskId)) continue;
       for (const f of optsOf(e.taskId)) {
         if (!(f.killsPerHour > 0)) continue;
         const fam = FAMILY[(STYLE_MAP[f.style] || {}).acc];
@@ -26779,14 +26825,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (opts && opts.nocache) {
       for (const s of Object.keys(st.skills)) if (!NOT_SKILLING.has(s)) Object.assign(tracks, skillTracks(m, player(), s, ctx, notes));
       const optsOf = freshOptions(m, player()), slay = player().skills.slay && player().skills.slay.level || 1;
-      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf), m, purseOf(player()));
+      const pool = queuePool(ctx.taskQueue);
+      const c = luckChanceFor(player(), 0, true, "slay", m.items), plain = combatTracks(c, combatFights(m, slay, optsOf, null, pool), m, purseOf(player()));
       Object.assign(tracks, plain, delveTracks(m, player(), raidModelWith(m, (pl, id) => bestOf(optsOf(id)))));
       const choices = fightPotionChoices(st, ctx, m.items, player().skills.brew && player().skills.brew.level || 1, makersOf(tracks));
       const famOpts = (set, fam) => {
         const o = freshOptions(m, player(), set.potions);
         return (id) => o(id).filter((f) => FAMILY[(STYLE_MAP[f.style] || {}).acc] === fam);
       };
-      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam)), purseOf(player()));
+      const pots = fightPotionTracks(plain, choices, c, m, almsOf(player()), (set, fam) => combatFights(m, slay, famOpts(set, fam), null, pool), purseOf(player()));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
       tracks.fortify = fortressModelled(m, ctx) ? fortifyTrack(m, player(), ctx, m.skilling.xpBonus(player(), "fortify")) : fortifyTrack(m, null, ctx, 0);
@@ -26825,15 +26872,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const board = fightBoard(m, p, st, get, parts, player), luckOf = slayLuck(m, get, parts, player);
       const slay = lv.slay || 1;
+      const pool = queuePool(ctx.taskQueue);
       let gate = 0;
-      for (const e of m.encounters || []) if (slayOk(e, slay)) gate++;
-      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied), m, parts.purse));
+      for (const e of m.encounters || []) if (slayOk(e, slay) && (!pool || pool.has(e.taskId))) gate++;
+      if (pool) gate += "@" + pool.key;
+      const plain = slot("combat", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse, () => combatTracks(luckOf(), combatFights(m, slay, board.optsOf, board.firstTied, pool), m, parts.purse));
       Object.assign(tracks, plain);
       const choices = fightPotionChoices(st, ctx, m.items, lv.brew || 1, makersOf(tracks));
       const csig = JSON.stringify(choices), eff = potionEfficiency(lv.alms || 1);
       const pots = slot("combat|pot", gate + "|" + luckOf() + "|" + board.sig + "|" + parts.purse + "|" + csig + "|" + eff, () => fightPotionTracks(plain, choices, luckOf(), m, lv.alms || 1, (set, fam) => {
         const b = fightBoard(m, p, st, get, parts, player, { potions: set.potions, sig: set.sig, fam });
-        return combatFights(m, slay, b.optsOf, b.firstTied);
+        return combatFights(m, slay, b.optsOf, b.firstTied, pool);
       }, parts.purse));
       Object.assign(tracks, pots);
       if (Object.keys(pots).length) notes.push(...FIGHT_POTION_NOTES);
@@ -29171,7 +29220,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const almsClaimed = new Set(Object.keys(p.collections && p.collections.alms_rewards || {}).filter((k) => p.collections.alms_rewards[k]));
     const goalDone = /* @__PURE__ */ new Set();
     const baseLevers = ctx.levers || {};
-    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...QC ? { queueAll: true, taskWeights: QC.weights || null } : {} });
+    const mkCtx = (levers) => ({ ad: ctx.ad, levers, measured: ctx.measured, fortressCal: ctx.fortressCal, nodeLevers: ctx.nodeLevers, noWalk: ctx.noWalk, ...QC ? { queueAll: true, taskWeights: QC.weights || null, taskQueue: QC } : {} });
     const phases = (policy.levers || []).slice().sort((a, b) => a.at - b.at).map((ph) => ({ at: ph.at, levers: ph.levers, ctx: mkCtx({ ...baseLevers, ...ph.levers }) }));
     let rctx = mkCtx({ ...baseLevers });
     let phaseIdx = 0;
@@ -29737,9 +29786,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const questViable = (m.quests || []).some((q2) => !QS.done.has(q2.id));
       const sd = skillDraw({ ad: ctx.ad, levels: lv, weights: W2, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }) });
-      const sdata = QC.slayData || {}, master = QC.master || "tier1";
-      const cfg = (sdata.tierConfig || {})[master] || {};
-      const pool = cfg.isChaos ? [...new Set(Object.values(sdata.tierEncounters || {}).flat())] : (sdata.tierEncounters || {})[master] || [];
+      const qp = queuePool(QC) || { ids: [], chaos: false };
+      const pool = qp.ids, cfg = { isChaos: qp.chaos };
       const slay = lv.slay || 1;
       const encs = new Map((m.encounters || []).map((e) => [e.taskId, e]));
       const canFight = (id) => {
@@ -32464,24 +32512,49 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return rolls;
   }
-  function solveStage(m, q, ctx) {
+  var masterOf = (ctx) => ctx && ctx.taskQueue && ctx.taskQueue.master || "tier1";
+  var withMaster = (ctx, k) => masterOf(ctx) === k ? ctx : { ...ctx, taskQueue: { ...ctx.taskQueue, master: k } };
+  function mastersOf(ctx, q) {
+    const QC = ctx && ctx.taskQueue, cfg = QC && QC.slayData && QC.slayData.tierConfig;
+    if (!cfg) return [];
+    const now2 = masterOf(ctx), slay = q && q.skills && q.skills.slay && q.skills.slay.level || 1;
+    const open = Object.keys(cfg).filter((k) => k !== now2 && !cfg[k].isChaos && (cfg[k].levelMin || 1) <= slay);
+    return [now2, ...open.sort((x, y) => (cfg[x].levelMin || 1) - (cfg[y].levelMin || 1))];
+  }
+  function solveStage(m, q, ctx, opts = null) {
     const stage = stageOf(m, q);
     if (!stage) return null;
-    const res = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
-    const fs = res.firstSplit;
-    if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
-    const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+    const at = (c) => {
+      const res = simulate(m, q, {}, { ...c, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
+      const fs = res.firstSplit;
+      if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
+      const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+    };
+    const all = mastersOf(ctx, q), list = opts && opts.pickMaster ? all : all.slice(0, 1);
+    if (!list.length) return at(ctx);
+    let best = null;
+    const tried = [];
+    for (const k of list) {
+      const r = at(withMaster(ctx, k));
+      tried.push(r.error ? { id: k, error: r.error } : { id: k, hours: r.hours, left: r.left.length });
+      if (r.error) {
+        if (!best) best = { ...r, master: k };
+        continue;
+      }
+      if (!best || best.error || r.left.length < best.left.length || r.left.length === best.left.length && r.hours < best.hours) best = { ...r, master: k };
+    }
+    return { ...best, masters: tried };
   }
   function stagePrices(m, p, ctx, stage, left = []) {
-    const r = solveStage(m, stageEnd(p, stage, left), ctx);
+    const r = solveStage(m, stageEnd(p, stage, left), ctx, { pickMaster: true });
     return r && !r.error ? r : null;
   }
   async function stageChain(m, p, ctx, opts = {}) {
     const max = opts.max || 16, stages = [];
-    let q = p, hours = 0, stopped = null, complete = false;
+    let q = p, c = ctx, hours = 0, stopped = null, complete = false;
     for (let k = 0; k < max; k++) {
-      const r = solveStage(m, q, ctx);
+      const r = solveStage(m, q, c, { pickMaster: k > 0 });
       if (!r) {
         complete = true;
         break;
@@ -32493,6 +32566,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       stages.push(r);
       hours += r.hours;
       q = stageEnd(q, r, r.left);
+      if (r.master) c = withMaster(c, r.master);
       if (opts.pause) await opts.pause();
     }
     if (!complete && !stopped) stopped = "more than " + max + " stages";
@@ -32752,6 +32826,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           priced.push(s);
         }
         snap.stage.next = { hours: nx.hours, levels: nx.levels, priced };
+        const QC = ctx.taskQueue, cur = QC && QC.master || "tier1";
+        if (nx.master && nx.master !== cur) snap.stage.next.master = { id: nx.master, name: (((QC.slayData || {}).tierConfig || {})[nx.master] || {}).master || nx.master };
       }
     }
     return snap;
