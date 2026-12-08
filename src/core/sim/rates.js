@@ -1461,10 +1461,10 @@ export function trackRates(st, p, m, ctx = {}, opts) {
         const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
         // the last-resort fight of a monster with one loadout is the same wherever the monster stands (the state's
         // player, the monster, the loadout): worked out once for this evaluation of the dungeons
-        const raw = new Map();
+        const raw = new Map(), bonusMemo = new Map();
         return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => {
           const k = id + '|' + JSON.stringify(o || null);
-          if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS }));
+          if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS, bonusMemo }));
           return raw.get(k);
         }));
       }));

@@ -30,15 +30,21 @@ export function createGeo(nodesList, pathsData) {
   }
 
   /** Walking distance in map pixels between two node ids (0 if unknown or the same). */
+  // (kept in a flat table by node number: the simulator asks for millions of pairs a step; a pair with an id the map
+  // doesn't hold goes by the keyed cache, as before)
+  const numOf = new Map(nodesList.map((n, i) => [n.id, i])), NN = nodesList.length;
+  const table = NN * NN <= 4e6 ? new Float64Array(NN * NN).fill(-1) : null;
   function dist(a, b) {
     if (!a || !b || a === b) return 0;
-    const k = a + '|' + b;
-    let v = cache.get(k);
+    const ia = table ? numOf.get(a) : undefined, ib = ia === undefined ? undefined : numOf.get(b);
+    if (ib !== undefined) { const t = table[ia * NN + ib]; if (t >= 0) return t; }
+    const k = ib === undefined ? a + '|' + b : null;
+    let v = k === null ? undefined : cache.get(k);
     if (v !== undefined) return v;
     const w = waypoints(a, b);
     v = 0;
     if (w) for (let s = 1; s < w.length; s++) v += Math.hypot(w[s].x - w[s - 1].x, w[s].y - w[s - 1].y);
-    cache.set(k, v);
+    if (k === null) table[ia * NN + ib] = v; else cache.set(k, v);
     return v;
   }
 

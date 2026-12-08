@@ -320,7 +320,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
 
   // Everything fight reads from player p for one loadout, except the collector share (p.collectionsCount /
   // collectionsTotal), which enters the crit chance, the crit damage and the XP bonuses later (fightCore, fightOut).
-  function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions) {
+  function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
     const ls = loadoutStats(p, loadoutId);
     const style = resolveStyle(ls.attackStyle, loadoutId);
     const sm = STYLE_MAP[style];
@@ -351,7 +351,8 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // Food: damage beyond passive regen must be eaten back (auto-eat keeps HP above the threshold).
     const food = foods(p);
     const avgHeal = food.length ? food[0].heal : 0;
-    const bonusParts = new Map();
+    // (bonusMemo: a caller's Map for this same player, so that many fights of one player work the parts out once)
+    const bonusParts = bonusMemo || new Map();
     return {
       loadoutId, ls, style, sm, hasAmmo, ammoQty, spiritMod, att, fx: fx || null,
       // crit chance = min(1, cc0 + share × 10 / 100); crit damage = cm0 + share × 10 + cmSh + cmGl (fightCore)
@@ -471,7 +472,8 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
   /**
    * One fight against an encounter's mob.
    * opts: { loadoutId, xpToggle: 'accuracy'|'strength', usePotions, onTask, potions: { queue: potionId } (the potions
-   * in effect, instead of the player's active ones) }
+   * in effect, instead of the player's active ones), bonusMemo: a Map the caller keeps for this player object alone
+   * (the XP bonus parts by skill, which read the player and nothing of the fight) }
    */
   function fight(p, taskId, opts = {}) {
     const mc = mobCtx(taskId);
@@ -479,7 +481,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const auto = (p.autoLoadouts && p.autoLoadouts[taskId]) || {};
     const loadoutId = opts.loadoutId || auto.loadoutStyle || p.equippedLoadout || 'melee_1';
     const xpToggle = opts.xpToggle || auto.xpToggle || 'strength';
-    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null);
+    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null, opts.bonusMemo || null);
     return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
   }
 

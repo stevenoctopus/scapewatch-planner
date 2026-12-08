@@ -383,28 +383,52 @@ export function batchOrderTravel(m, mix, R, pair, score, tour, extra, fix) {
   const tot = P[N];
   for (let i = 0; i < N; i++) p[i] /= tot;
   for (let i = 0; i <= N; i++) P[i] /= tot;
-  const C = [];
-  for (let i = 0; i < N; i++) { C.push([]); for (let j = 0; j < N; j++) C[i].push(i === j ? [0, 0] : pair(xs[i].id, xs[j].id)); }
+  // the walks between the mix's nodes, as two flat tables (map units, charges)
+  const Cx = new Float64Array(N * N), Cc = new Float64Array(N * N);
+  let anyCh = false;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (i !== j) { const v = pair(xs[i].id, xs[j].id); Cx[i * N + j] = v[0]; if (v[1]) { Cc[i * N + j] = v[1]; anyCh = true; } }
+  // G[a][b] = (1 − (P_b − P_a))^H for a ≤ b: the chance none of H draws falls in the tour's positions a..b−1. Every
+  // term of the batch formula is one of these (the pair term is G(i+1, j) − G(i, j) − G(i+1, j+1) + G(i, j+1)), so each
+  // power is taken once per pair of positions.
+  const M = N + 1, G = new Float64Array(M * M), PH = new Float64Array(M);
   let best = null;
   for (let H = 1; H <= Math.max(1, R); H++) {
     if (fix && fix.H !== H) continue;
     const pw = x => (x > 0 ? Math.pow(x, H) : 0);
+    for (let a = 0; a < M; a++) { PH[a] = pw(P[a]); for (let b = a; b < M; b++) G[a * M + b] = pw(1 - (P[b] - P[a])); }
     const minP = new Float64Array(N), maxP = new Float64Array(N);
-    for (let j = 0; j < N; j++) { minP[j] = pw(1 - P[j]) - pw(1 - P[j] - p[j]); maxP[j] = pw(P[j] + p[j]) - pw(P[j]); }
+    for (let j = 0; j < N; j++) { minP[j] = G[j] - G[j + 1]; maxP[j] = PH[j + 1] - PH[j]; }
     // within a batch: into j walking forwards (asc), into i walking backwards (desc)
-    const asc = xs.map(() => [0, 0]), desc = xs.map(() => [0, 0]);
-    for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
-      const q = P[j] - P[i + 1], pc = pw(1 - q) - pw(1 - q - p[i]) - pw(1 - q - p[j]) + pw(1 - q - p[i] - p[j]);
-      if (!(pc > 0)) continue;
-      asc[j][0] += pc * C[i][j][0]; asc[j][1] += pc * C[i][j][1];
-      desc[i][0] += pc * C[j][i][0]; desc[i][1] += pc * C[j][i][1];
+    const ascX = new Float64Array(N), ascC = new Float64Array(N), descX = new Float64Array(N), descC = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      const r0 = i * M, r1 = (i + 1) * M, ci = i * N;
+      let dx = 0, dc = 0;
+      for (let j = i + 1; j < N; j++) {
+        const pc = G[r1 + j] - G[r0 + j] - G[r1 + j + 1] + G[r0 + j + 1];
+        if (!(pc > 0)) continue;
+        ascX[j] += pc * Cx[ci + j]; dx += pc * Cx[j * N + i];
+        if (anyCh) { ascC[j] += pc * Cc[ci + j]; dc += pc * Cc[j * N + i]; }
+      }
+      descX[i] = dx; descC[i] = dc;
     }
-    const link = (wFrom, wTo) => xs.map((_, j) => { let a = 0, b = 0; for (let i = 0; i < N; i++) if (wFrom[i] > 0) { a += wFrom[i] * C[i][j][0]; b += wFrom[i] * C[i][j][1]; } return [wTo[j] * a, wTo[j] * b]; });
+    // (the walk from the end of one batch, weights wFrom, into the start of the next, weights wTo)
+    const link = (wFrom, wTo) => {
+      const ox = new Float64Array(N), oc = new Float64Array(N);
+      for (let i = 0; i < N; i++) {
+        const w = wFrom[i];
+        if (!(w > 0)) continue;
+        const ci = i * N;
+        for (let j = 0; j < N; j++) ox[j] += w * Cx[ci + j];
+        if (anyCh) for (let j = 0; j < N; j++) oc[j] += w * Cc[ci + j];
+      }
+      for (let j = 0; j < N; j++) { ox[j] *= wTo[j]; oc[j] *= wTo[j]; }
+      return [ox, oc];
+    };
     const fwd = link(maxP, minP); // last (max) of a forward batch → first (min) of the next
     const zA = link(minP, minP), zD = link(maxP, maxP); // backwards batch ends at its min; forwards at its max
     const opts = [
-      { zigzag: false, inc: xs.map((_, j) => [asc[j][0] + fwd[j][0], asc[j][1] + fwd[j][1]]), per: H },
-      { zigzag: true, inc: xs.map((_, j) => [asc[j][0] + zA[j][0] + desc[j][0] + zD[j][0], asc[j][1] + zA[j][1] + desc[j][1] + zD[j][1]]), per: 2 * H },
+      { zigzag: false, inc: xs.map((_, j) => [ascX[j] + fwd[0][j], ascC[j] + fwd[1][j]]), per: H },
+      { zigzag: true, inc: xs.map((_, j) => [ascX[j] + zA[0][j] + descX[j] + zD[0][j], ascC[j] + zA[1][j] + descC[j] + zD[1][j]]), per: 2 * H },
     ];
     for (const o of opts) {
       if (fix && fix.zigzag !== undefined && fix.zigzag !== o.zigzag) continue;

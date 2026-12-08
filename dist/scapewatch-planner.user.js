@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.1
+// @version      0.50.2
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.1" : "dev";
+  var VERSION = true ? "0.50.2" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -538,15 +538,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (i.type !== "bank" && i.nearestBankPath) for (let f = i.nearestBankPath.length - 2; f >= 0; f--) r.push(i.nearestBankPath[f]);
       return r;
     }
+    const numOf = new Map(nodesList.map((n, i) => [n.id, i])), NN = nodesList.length;
+    const table = NN * NN <= 4e6 ? new Float64Array(NN * NN).fill(-1) : null;
     function dist(a, b) {
       if (!a || !b || a === b) return 0;
-      const k = a + "|" + b;
-      let v = cache.get(k);
+      const ia = table ? numOf.get(a) : void 0, ib = ia === void 0 ? void 0 : numOf.get(b);
+      if (ib !== void 0) {
+        const t = table[ia * NN + ib];
+        if (t >= 0) return t;
+      }
+      const k = ib === void 0 ? a + "|" + b : null;
+      let v = k === null ? void 0 : cache.get(k);
       if (v !== void 0) return v;
       const w = waypoints(a, b);
       v = 0;
       if (w) for (let s = 1; s < w.length; s++) v += Math.hypot(w[s].x - w[s - 1].x, w[s].y - w[s - 1].y);
-      cache.set(k, v);
+      if (k === null) table[ia * NN + ib] = v;
+      else cache.set(k, v);
       return v;
     }
     function nearestBank(nodeId) {
@@ -1685,7 +1693,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       mobMemo.set(taskId, mc);
       return mc;
     }
-    function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions) {
+    function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
       const ls = loadoutStats(p, loadoutId);
       const style = resolveStyle(ls.attackStyle, loadoutId);
       const sm = STYLE_MAP[style];
@@ -1724,7 +1732,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const food = foods(p);
       const avgHeal = food.length ? food[0].heal : 0;
-      const bonusParts = /* @__PURE__ */ new Map();
+      const bonusParts = bonusMemo || /* @__PURE__ */ new Map();
       return {
         loadoutId,
         ls,
@@ -1876,7 +1884,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const auto = p.autoLoadouts && p.autoLoadouts[taskId] || {};
       const loadoutId = opts.loadoutId || auto.loadoutStyle || p.equippedLoadout || "melee_1";
       const xpToggle = opts.xpToggle || auto.xpToggle || "strength";
-      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null);
+      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null, opts.bonusMemo || null);
       return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
     }
     const fightCache = /* @__PURE__ */ new Map();
@@ -5053,42 +5061,67 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const tot = P[N];
     for (let i = 0; i < N; i++) p[i] /= tot;
     for (let i = 0; i <= N; i++) P[i] /= tot;
-    const C2 = [];
-    for (let i = 0; i < N; i++) {
-      C2.push([]);
-      for (let j = 0; j < N; j++) C2[i].push(i === j ? [0, 0] : pair(xs[i].id, xs[j].id));
+    const Cx = new Float64Array(N * N), Cc = new Float64Array(N * N);
+    let anyCh = false;
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (i !== j) {
+      const v = pair(xs[i].id, xs[j].id);
+      Cx[i * N + j] = v[0];
+      if (v[1]) {
+        Cc[i * N + j] = v[1];
+        anyCh = true;
+      }
     }
+    const M = N + 1, G = new Float64Array(M * M), PH = new Float64Array(M);
     let best = null;
     for (let H3 = 1; H3 <= Math.max(1, R2); H3++) {
       if (fix && fix.H !== H3) continue;
       const pw2 = (x) => x > 0 ? Math.pow(x, H3) : 0;
+      for (let a = 0; a < M; a++) {
+        PH[a] = pw2(P[a]);
+        for (let b = a; b < M; b++) G[a * M + b] = pw2(1 - (P[b] - P[a]));
+      }
       const minP2 = new Float64Array(N), maxP2 = new Float64Array(N);
       for (let j = 0; j < N; j++) {
-        minP2[j] = pw2(1 - P[j]) - pw2(1 - P[j] - p[j]);
-        maxP2[j] = pw2(P[j] + p[j]) - pw2(P[j]);
+        minP2[j] = G[j] - G[j + 1];
+        maxP2[j] = PH[j + 1] - PH[j];
       }
-      const asc = xs.map(() => [0, 0]), desc = xs.map(() => [0, 0]);
-      for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
-        const q = P[j] - P[i + 1], pc = pw2(1 - q) - pw2(1 - q - p[i]) - pw2(1 - q - p[j]) + pw2(1 - q - p[i] - p[j]);
-        if (!(pc > 0)) continue;
-        asc[j][0] += pc * C2[i][j][0];
-        asc[j][1] += pc * C2[i][j][1];
-        desc[i][0] += pc * C2[j][i][0];
-        desc[i][1] += pc * C2[j][i][1];
-      }
-      const link = (wFrom, wTo) => xs.map((_, j) => {
-        let a = 0, b = 0;
-        for (let i = 0; i < N; i++) if (wFrom[i] > 0) {
-          a += wFrom[i] * C2[i][j][0];
-          b += wFrom[i] * C2[i][j][1];
+      const ascX = new Float64Array(N), ascC = new Float64Array(N), descX = new Float64Array(N), descC = new Float64Array(N);
+      for (let i = 0; i < N; i++) {
+        const r0 = i * M, r1 = (i + 1) * M, ci = i * N;
+        let dx = 0, dc = 0;
+        for (let j = i + 1; j < N; j++) {
+          const pc = G[r1 + j] - G[r0 + j] - G[r1 + j + 1] + G[r0 + j + 1];
+          if (!(pc > 0)) continue;
+          ascX[j] += pc * Cx[ci + j];
+          dx += pc * Cx[j * N + i];
+          if (anyCh) {
+            ascC[j] += pc * Cc[ci + j];
+            dc += pc * Cc[j * N + i];
+          }
         }
-        return [wTo[j] * a, wTo[j] * b];
-      });
+        descX[i] = dx;
+        descC[i] = dc;
+      }
+      const link = (wFrom, wTo) => {
+        const ox = new Float64Array(N), oc = new Float64Array(N);
+        for (let i = 0; i < N; i++) {
+          const w = wFrom[i];
+          if (!(w > 0)) continue;
+          const ci = i * N;
+          for (let j = 0; j < N; j++) ox[j] += w * Cx[ci + j];
+          if (anyCh) for (let j = 0; j < N; j++) oc[j] += w * Cc[ci + j];
+        }
+        for (let j = 0; j < N; j++) {
+          ox[j] *= wTo[j];
+          oc[j] *= wTo[j];
+        }
+        return [ox, oc];
+      };
       const fwd = link(maxP2, minP2);
       const zA = link(minP2, minP2), zD = link(maxP2, maxP2);
       const opts = [
-        { zigzag: false, inc: xs.map((_, j) => [asc[j][0] + fwd[j][0], asc[j][1] + fwd[j][1]]), per: H3 },
-        { zigzag: true, inc: xs.map((_, j) => [asc[j][0] + zA[j][0] + desc[j][0] + zD[j][0], asc[j][1] + zA[j][1] + desc[j][1] + zD[j][1]]), per: 2 * H3 }
+        { zigzag: false, inc: xs.map((_, j) => [ascX[j] + fwd[0][j], ascC[j] + fwd[1][j]]), per: H3 },
+        { zigzag: true, inc: xs.map((_, j) => [ascX[j] + zA[0][j] + descX[j] + zD[0][j], ascC[j] + zA[1][j] + descC[j] + zD[1][j]]), per: 2 * H3 }
       ];
       for (const o of opts) {
         if (fix && fix.zigzag !== void 0 && fix.zigzag !== o.zigzag) continue;
@@ -7897,10 +7930,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const rr = raidRespawnReduction(st, lv.alms || 1);
         Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig, () => {
           const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
-          const raw = /* @__PURE__ */ new Map();
+          const raw = /* @__PURE__ */ new Map(), bonusMemo = /* @__PURE__ */ new Map();
           return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => {
             const k = id + "|" + JSON.stringify(o || null);
-            if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS }));
+            if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS, bonusMemo }));
             return raw.get(k);
           }));
         }));
@@ -18708,7 +18741,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.1" : "dev";
+  var VERSION = true ? "0.50.2" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -18813,15 +18846,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (i.type !== "bank" && i.nearestBankPath) for (let f = i.nearestBankPath.length - 2; f >= 0; f--) r.push(i.nearestBankPath[f]);
       return r;
     }
+    const numOf = new Map(nodesList.map((n, i) => [n.id, i])), NN = nodesList.length;
+    const table = NN * NN <= 4e6 ? new Float64Array(NN * NN).fill(-1) : null;
     function dist(a, b) {
       if (!a || !b || a === b) return 0;
-      const k = a + "|" + b;
-      let v = cache.get(k);
+      const ia = table ? numOf.get(a) : void 0, ib = ia === void 0 ? void 0 : numOf.get(b);
+      if (ib !== void 0) {
+        const t = table[ia * NN + ib];
+        if (t >= 0) return t;
+      }
+      const k = ib === void 0 ? a + "|" + b : null;
+      let v = k === null ? void 0 : cache.get(k);
       if (v !== void 0) return v;
       const w = waypoints(a, b);
       v = 0;
       if (w) for (let s = 1; s < w.length; s++) v += Math.hypot(w[s].x - w[s - 1].x, w[s].y - w[s - 1].y);
-      cache.set(k, v);
+      if (k === null) table[ia * NN + ib] = v;
+      else cache.set(k, v);
       return v;
     }
     function nearestBank(nodeId) {
@@ -19958,7 +19999,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       mobMemo.set(taskId, mc);
       return mc;
     }
-    function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions) {
+    function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
       const ls = loadoutStats(p, loadoutId);
       const style = resolveStyle(ls.attackStyle, loadoutId);
       const sm = STYLE_MAP[style];
@@ -19997,7 +20038,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const food = foods(p);
       const avgHeal = food.length ? food[0].heal : 0;
-      const bonusParts = /* @__PURE__ */ new Map();
+      const bonusParts = bonusMemo || /* @__PURE__ */ new Map();
       return {
         loadoutId,
         ls,
@@ -20149,7 +20190,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const auto = p.autoLoadouts && p.autoLoadouts[taskId] || {};
       const loadoutId = opts.loadoutId || auto.loadoutStyle || p.equippedLoadout || "melee_1";
       const xpToggle = opts.xpToggle || auto.xpToggle || "strength";
-      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null);
+      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null, opts.bonusMemo || null);
       return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
     }
     const fightCache = /* @__PURE__ */ new Map();
@@ -22864,42 +22905,67 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const tot = P[N];
     for (let i = 0; i < N; i++) p[i] /= tot;
     for (let i = 0; i <= N; i++) P[i] /= tot;
-    const C2 = [];
-    for (let i = 0; i < N; i++) {
-      C2.push([]);
-      for (let j = 0; j < N; j++) C2[i].push(i === j ? [0, 0] : pair(xs[i].id, xs[j].id));
+    const Cx = new Float64Array(N * N), Cc = new Float64Array(N * N);
+    let anyCh = false;
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (i !== j) {
+      const v = pair(xs[i].id, xs[j].id);
+      Cx[i * N + j] = v[0];
+      if (v[1]) {
+        Cc[i * N + j] = v[1];
+        anyCh = true;
+      }
     }
+    const M = N + 1, G = new Float64Array(M * M), PH = new Float64Array(M);
     let best = null;
     for (let H3 = 1; H3 <= Math.max(1, R2); H3++) {
       if (fix && fix.H !== H3) continue;
       const pw2 = (x) => x > 0 ? Math.pow(x, H3) : 0;
+      for (let a = 0; a < M; a++) {
+        PH[a] = pw2(P[a]);
+        for (let b = a; b < M; b++) G[a * M + b] = pw2(1 - (P[b] - P[a]));
+      }
       const minP2 = new Float64Array(N), maxP2 = new Float64Array(N);
       for (let j = 0; j < N; j++) {
-        minP2[j] = pw2(1 - P[j]) - pw2(1 - P[j] - p[j]);
-        maxP2[j] = pw2(P[j] + p[j]) - pw2(P[j]);
+        minP2[j] = G[j] - G[j + 1];
+        maxP2[j] = PH[j + 1] - PH[j];
       }
-      const asc = xs.map(() => [0, 0]), desc = xs.map(() => [0, 0]);
-      for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
-        const q = P[j] - P[i + 1], pc = pw2(1 - q) - pw2(1 - q - p[i]) - pw2(1 - q - p[j]) + pw2(1 - q - p[i] - p[j]);
-        if (!(pc > 0)) continue;
-        asc[j][0] += pc * C2[i][j][0];
-        asc[j][1] += pc * C2[i][j][1];
-        desc[i][0] += pc * C2[j][i][0];
-        desc[i][1] += pc * C2[j][i][1];
-      }
-      const link = (wFrom, wTo) => xs.map((_, j) => {
-        let a = 0, b = 0;
-        for (let i = 0; i < N; i++) if (wFrom[i] > 0) {
-          a += wFrom[i] * C2[i][j][0];
-          b += wFrom[i] * C2[i][j][1];
+      const ascX = new Float64Array(N), ascC = new Float64Array(N), descX = new Float64Array(N), descC = new Float64Array(N);
+      for (let i = 0; i < N; i++) {
+        const r0 = i * M, r1 = (i + 1) * M, ci = i * N;
+        let dx = 0, dc = 0;
+        for (let j = i + 1; j < N; j++) {
+          const pc = G[r1 + j] - G[r0 + j] - G[r1 + j + 1] + G[r0 + j + 1];
+          if (!(pc > 0)) continue;
+          ascX[j] += pc * Cx[ci + j];
+          dx += pc * Cx[j * N + i];
+          if (anyCh) {
+            ascC[j] += pc * Cc[ci + j];
+            dc += pc * Cc[j * N + i];
+          }
         }
-        return [wTo[j] * a, wTo[j] * b];
-      });
+        descX[i] = dx;
+        descC[i] = dc;
+      }
+      const link = (wFrom, wTo) => {
+        const ox = new Float64Array(N), oc = new Float64Array(N);
+        for (let i = 0; i < N; i++) {
+          const w = wFrom[i];
+          if (!(w > 0)) continue;
+          const ci = i * N;
+          for (let j = 0; j < N; j++) ox[j] += w * Cx[ci + j];
+          if (anyCh) for (let j = 0; j < N; j++) oc[j] += w * Cc[ci + j];
+        }
+        for (let j = 0; j < N; j++) {
+          ox[j] *= wTo[j];
+          oc[j] *= wTo[j];
+        }
+        return [ox, oc];
+      };
       const fwd = link(maxP2, minP2);
       const zA = link(minP2, minP2), zD = link(maxP2, maxP2);
       const opts = [
-        { zigzag: false, inc: xs.map((_, j) => [asc[j][0] + fwd[j][0], asc[j][1] + fwd[j][1]]), per: H3 },
-        { zigzag: true, inc: xs.map((_, j) => [asc[j][0] + zA[j][0] + desc[j][0] + zD[j][0], asc[j][1] + zA[j][1] + desc[j][1] + zD[j][1]]), per: 2 * H3 }
+        { zigzag: false, inc: xs.map((_, j) => [ascX[j] + fwd[0][j], ascC[j] + fwd[1][j]]), per: H3 },
+        { zigzag: true, inc: xs.map((_, j) => [ascX[j] + zA[0][j] + descX[j] + zD[0][j], ascC[j] + zA[1][j] + descC[j] + zD[1][j]]), per: 2 * H3 }
       ];
       for (const o of opts) {
         if (fix && fix.zigzag !== void 0 && fix.zigzag !== o.zigzag) continue;
@@ -24875,10 +24941,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const rr = raidRespawnReduction(st, lv.alms || 1);
         Object.assign(tracks, slot("delve", slay + "|" + lv.delve + "|" + rr + "|" + board.sig, () => {
           const view = { ...p, skills: { ...p.skills, slay: { level: slay }, delve: { level: lv.delve || 1 } }, raidRespawnReduction: rr };
-          const raw = /* @__PURE__ */ new Map();
+          const raw = /* @__PURE__ */ new Map(), bonusMemo = /* @__PURE__ */ new Map();
           return delveTracks(m, view, raidModelWith(m, board.fightOf, (pl, id, o) => {
             const k = id + "|" + JSON.stringify(o || null);
-            if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS }));
+            if (!raw.has(k)) raw.set(k, m.combat.fight(player(), id, { ...o, potions: NO_POTIONS, bonusMemo }));
             return raw.get(k);
           }));
         }));
