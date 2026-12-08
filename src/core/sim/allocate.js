@@ -590,12 +590,16 @@ function solveLP(lp, warm, pre) {
           for (let i = 0; i < N; i++) G.ids[i] = S.ids[i];
           for (let k = 0; k < m; k++) G.keys[k] = reqs[k].key;
           G.A.set(A.subarray(0, N * m));
+          // (a new column is B⁻¹ times its rates: summed over its nonzero rates alone, the terms left out are exact zeros)
+          const newK = [], nzAt = [0], nzR = [];
+          for (let k = 0; k < m; k++) if (map[k] < 0) { newK.push(k); for (let r = 0; r < N; r++) if (A[r * m + k] !== 0) nzR.push(r); nzAt.push(nzR.length); }
           for (let i = 0; i < N; i++) {
             const row = i * W, orow = i * oW;
-            for (let k = 0; k < m; k++) {
-              if (map[k] >= 0) { T2[row + k] = oT[orow + map[k]]; continue; }
+            for (let k = 0; k < m; k++) if (map[k] >= 0) T2[row + k] = oT[orow + map[k]];
+            for (let z = 0; z < newK.length; z++) {
+              const k = newK[z];
               let v = 0;
-              for (let r = 0; r < N; r++) { const inv = oT[orow + om + r]; if (inv !== 0) v += inv * A[r * m + k]; }
+              for (let y = nzAt[z]; y < nzAt[z + 1]; y++) { const r = nzR[y], inv = oT[orow + om + r]; if (inv !== 0) v += inv * A[r * m + k]; }
               T2[row + k] = v;
             }
             for (let r = 0; r < N; r++) T2[row + m + r] = oT[orow + om + r];

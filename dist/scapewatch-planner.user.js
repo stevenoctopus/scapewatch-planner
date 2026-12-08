@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.6
+// @version      0.51.7
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.6" : "dev";
+  var VERSION = true ? "0.51.7" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -6574,7 +6574,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!e || e.policies !== policies) coverMemo.set(ct, e = { policies, f: Float64Array.from(policies, (pl) => coverage(pl, ct.PS, ct.QS)) });
     return e.f;
   }
-  var cutKey = (ct) => ct.S.slice().sort().join(",");
+  var cutKeys = /* @__PURE__ */ new WeakMap();
+  var cutKey = (ct) => {
+    let k = cutKeys.get(ct);
+    if (k === void 0) cutKeys.set(ct, k = ct.S.slice().sort().join(","));
+    return k;
+  };
   var drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map((k) => [k, p[k]]), Object.keys(q).sort().map((k) => [k, q[k]])]);
   var MAX_POOL = 400;
   var sharedCutPool = /* @__PURE__ */ new Map();
@@ -12798,16 +12803,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             for (let i = 0; i < N; i++) G.ids[i] = S.ids[i];
             for (let k = 0; k < m; k++) G.keys[k] = reqs[k].key;
             G.A.set(A.subarray(0, N * m));
+            const newK = [], nzAt = [0], nzR = [];
+            for (let k = 0; k < m; k++) if (map[k] < 0) {
+              newK.push(k);
+              for (let r = 0; r < N; r++) if (A[r * m + k] !== 0) nzR.push(r);
+              nzAt.push(nzR.length);
+            }
             for (let i = 0; i < N; i++) {
               const row = i * W3, orow = i * oW;
-              for (let k = 0; k < m; k++) {
-                if (map[k] >= 0) {
-                  T2[row + k] = oT[orow + map[k]];
-                  continue;
-                }
+              for (let k = 0; k < m; k++) if (map[k] >= 0) T2[row + k] = oT[orow + map[k]];
+              for (let z2 = 0; z2 < newK.length; z2++) {
+                const k = newK[z2];
                 let v = 0;
-                for (let r = 0; r < N; r++) {
-                  const inv = oT[orow + om + r];
+                for (let y = nzAt[z2]; y < nzAt[z2 + 1]; y++) {
+                  const r = nzR[y], inv = oT[orow + om + r];
                   if (inv !== 0) v += inv * A[r * m + k];
                 }
                 T2[row + k] = v;
@@ -20045,7 +20054,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.6" : "dev";
+  var VERSION = true ? "0.51.7" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -24915,7 +24924,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (!e || e.policies !== policies) coverMemo.set(ct, e = { policies, f: Float64Array.from(policies, (pl) => coverage(pl, ct.PS, ct.QS)) });
     return e.f;
   }
-  var cutKey = (ct) => ct.S.slice().sort().join(",");
+  var cutKeys = /* @__PURE__ */ new WeakMap();
+  var cutKey = (ct) => {
+    let k = cutKeys.get(ct);
+    if (k === void 0) cutKeys.set(ct, k = ct.S.slice().sort().join(","));
+    return k;
+  };
   var drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map((k) => [k, p[k]]), Object.keys(q).sort().map((k) => [k, q[k]])]);
   var MAX_POOL = 400;
   var sharedCutPool = /* @__PURE__ */ new Map();
@@ -27230,16 +27244,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             for (let i = 0; i < N; i++) G.ids[i] = S.ids[i];
             for (let k = 0; k < m; k++) G.keys[k] = reqs[k].key;
             G.A.set(A.subarray(0, N * m));
+            const newK = [], nzAt = [0], nzR = [];
+            for (let k = 0; k < m; k++) if (map[k] < 0) {
+              newK.push(k);
+              for (let r = 0; r < N; r++) if (A[r * m + k] !== 0) nzR.push(r);
+              nzAt.push(nzR.length);
+            }
             for (let i = 0; i < N; i++) {
               const row = i * W2, orow = i * oW;
-              for (let k = 0; k < m; k++) {
-                if (map[k] >= 0) {
-                  T2[row + k] = oT[orow + map[k]];
-                  continue;
-                }
+              for (let k = 0; k < m; k++) if (map[k] >= 0) T2[row + k] = oT[orow + map[k]];
+              for (let z2 = 0; z2 < newK.length; z2++) {
+                const k = newK[z2];
                 let v = 0;
-                for (let r = 0; r < N; r++) {
-                  const inv = oT[orow + om + r];
+                for (let y = nzAt[z2]; y < nzAt[z2 + 1]; y++) {
+                  const r = nzR[y], inv = oT[orow + om + r];
                   if (inv !== 0) v += inv * A[r * m + k];
                 }
                 T2[row + k] = v;

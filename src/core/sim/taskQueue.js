@@ -612,7 +612,9 @@ function coverOf(ct, policies) {
  * Returns allocate's result plus result.taskQueue = { cuts, rowsPerHour, spill: { skill, combat } (rows per hour of
  * the split), rerollCreditsPerHour, w: { policyId: share of rows }, gap, converged, unknown }.
  */
-const cutKey = ct => ct.S.slice().sort().join(',');
+// (worked out once per cut: a cut's set does not change)
+const cutKeys = new WeakMap();
+const cutKey = ct => { let k = cutKeys.get(ct); if (k === undefined) cutKeys.set(ct, k = ct.S.slice().sort().join(',')); return k; };
 const drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map(k => [k, p[k]]), Object.keys(q).sort().map(k => [k, q[k]])]);
 const MAX_POOL = 400;
 // The cuts kept between solves, by the draws' signature (simulate.js uses it unless ctx.cutPool is given). A cut is a
@@ -621,6 +623,11 @@ const MAX_POOL = 400;
 // moment ago (the same state again, the state with one boost more, the next stage of a chain) starts from the cuts
 // that were tight there instead of from none. Which cuts a solve starts from changes how many rounds it takes, never
 // its split (allocateQueued). The last MAX_SIGS signatures are kept.
+// (Measured 8 Dec 2026 on the real account's fourth stage, skills at 40 to 60, four programmes of about 150 rounds
+// and 200 tight cuts each: 39 s from no cuts, 2.6 s from the pool, the same finish to the last bit. The other exact
+// description of the same region, by priority orders (the polytopes' vertices, added as columns by their reduced
+// cost), was tried on one of those programmes and dropped: 25 rounds, 800 columns and 126 s in, its finish was still
+// 11% above the optimum the cuts reach in 183 rounds and 9 s.)
 export const sharedCutPool = new Map();
 const MAX_SIGS = 32;
 function poolFor(cutPool, sig) {
