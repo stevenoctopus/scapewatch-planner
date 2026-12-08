@@ -161,7 +161,7 @@
 
 const MAX_PIVOTS = 10000;
 /** Counters for benchmarks (never read by the solver): solves, cold starts, pivots and tableau rebuilds since the last reset. */
-export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0 };
+export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0 };
 const DOUBT = 1e-7; // a pivot element below this, of its column's largest entry, is re-derived first (header: round-off)
 const REFRESH_PIVOTS = 2000; // a reused tableau is rebuilt after this many pivots, to shed round-off
 
@@ -479,6 +479,60 @@ function solveLP(lp, warm, pre) {
       for (let j = 0; j < a && hot; j++) if (S.ids[n + j] !== AUX + X.cols[j]) hot = false;
       for (let k = 0; k < m && hot; k++) if (S.keys[k] !== reqs[k].key) hot = false;
       for (let q = 0; q < N * m && hot; q++) if (S.A[q] !== A[q]) hot = false;
+    }
+    // Grown (Task S2): the warm basis's programme with dual columns added or taken out (requirements or rows came or
+    // went: the task queue's cuts, taskQueue.allocateQueued) and nothing else changed: the same tracks and production
+    // columns in the same order, every column the two share with bit for bit the same scaled entries, and no column
+    // that left basic in the warm basis. Its tableau is then carried over: a shared column as it stands, the slack
+    // block (B⁻¹) as it stands, a new column as B⁻¹ times its scaled entries (what the pivots would have made of it),
+    // the basis and right-hand side as they are. That is the tableau of the same basis for the new programme (the
+    // dual's rows are the same rows with other columns), still feasible (the right-hand side has not moved) with its
+    // rows still lexicographically positive (they start with the right-hand side and the slack block, both kept), so
+    // the method goes on from it as from any of its own tableaus: the optimum it reaches is the programme's, and the
+    // split is read from the final basis afresh (canonical), as after a cold start.
+    if (!hot && S && S.n === N && S.tracks === n && S.m !== undefined && S.pivots < REFRESH_PIVOTS) {
+      let ok = true;
+      for (let i = 0; i < n && ok; i++) if (S.ids[i] !== ids[i]) ok = false;
+      for (let j = 0; j < a && ok; j++) if (S.ids[n + j] !== AUX + X.cols[j]) ok = false;
+      if (ok) {
+        const om = S.m, oW = om + N, at = new Map();
+        for (let k = 0; k < om; k++) at.set(S.keys[k], k);
+        const map = new Int32Array(m), back = new Int32Array(om).fill(-1);
+        let shared = 0;
+        for (let k = 0; k < m && ok; k++) {
+          const o = at.get(reqs[k].key);
+          map[k] = o === undefined ? -1 : o;
+          if (o === undefined) continue;
+          back[o] = k; shared++;
+          for (let i = 0; i < N; i++) if (S.A[i * om + o] !== A[i * m + k]) { ok = false; break; }
+        }
+        for (let i = 0; i < N && ok; i++) { const b = S.basic[i]; if (b < om && back[b] < 0) ok = false; }
+        if (ok && shared) {
+          const G = new Basis(N, m), oT = S.T, T2 = G.T;
+          G.tracks = n;
+          for (let i = 0; i < N; i++) G.ids[i] = S.ids[i];
+          for (let k = 0; k < m; k++) G.keys[k] = reqs[k].key;
+          G.A.set(A.subarray(0, N * m));
+          for (let i = 0; i < N; i++) {
+            const row = i * W, orow = i * oW;
+            for (let k = 0; k < m; k++) {
+              if (map[k] >= 0) { T2[row + k] = oT[orow + map[k]]; continue; }
+              let v = 0;
+              for (let r = 0; r < N; r++) { const inv = oT[orow + om + r]; if (inv !== 0) v += inv * A[r * m + k]; }
+              T2[row + k] = v;
+            }
+            for (let r = 0; r < N; r++) T2[row + m + r] = oT[orow + om + r];
+            const b = S.basic[i];
+            G.basic[i] = b < om ? back[b] : m + (b - om);
+            G.rhs[i] = S.rhs[i];
+          }
+          // the tableau has been pivoted (S.pivots of them) and is not one just built: cleanAt stays behind unless the
+          // warm one was clean and unpivoted since
+          G.pivots = S.pivots; G.cleanAt = S.cleanAt; G.hint = S.hint ? new Set(S.hint) : null; G.hintAt = -1;
+          S = G; hot = true;
+          allocateStats.grown++;
+        }
+      }
     }
   }
   allocateStats.solves++;

@@ -492,7 +492,9 @@ export function queueAux(tracks, spec, cuts) {
     for (const [j, d] of Object.entries(daily.cols)) if (d.n && set.has(spec.typeOf[d.track])) cc[j] = -d.n;
     if (set.has(UNT_S)) cc['q:spillS'] = -1;
     if (set.has(UNT_C)) cc['q:spillC'] = -1;
-    rows['q:cut' + k] = { tracks: tr, cols: cc };
+    // named by its set, so a cut keeps its row from one solve to the next (allocate carries a warm basis over when
+    // the columns it shares with the new programme are the same: its 'grown' start)
+    rows['q:cut:' + cutKey(ct)] = { tracks: tr, cols: cc };
   });
   // one writ, one seal and one stamp per day of play: Σ u ≤ Σ h / 24 (a stamp track's tasks are the stamps: s = ρ_L h_L)
   const day = 1 / QUEUE.DAILY_TOOL_HOURS;
@@ -668,13 +670,16 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     // A cut with slack at this split is taken out, once: if a later split of this call breaks it, it comes back and
     // stays (dropped), so the loop still ends (each set leaves at most once) and the programme stays near the size of
     // the tight cuts. Taking out a cut with slack leaves this split optimal for the smaller programme too.
+    const basicKeys = res.basis && res.basis.hint;
     const Fw = ct => { const fs = coverOf(ct, spec.policies); let v = 0; for (let i = 0; i < fs.length; i++) { const wi = info.w[spec.policies[i].id]; if (wi) v += wi * fs[i]; } return v; };
     for (let c = cuts.length - 1; c >= 0; c--) {
       const ct = cuts[c], k2 = cutKey(ct);
       if (dropped.has(k2)) continue;
       let xS = 0;
       for (const t of ct.S) xS += xs[t] || 0;
-      if (xS - Fw(ct) < -1e-7) { dropped.add(k2); have.delete(k2); cuts.splice(c, 1); }
+      // (and not while its dual column is basic in the solve's final basis, at 0: allocate could not carry that
+      // basis over to the next solve)
+      if (xS - Fw(ct) < -1e-7 && !(basicKeys && basicKeys.has('r:q:cut:' + k2))) { dropped.add(k2); have.delete(k2); cuts.splice(c, 1); }
     }
     for (const ct of [mv, ...violatedSets(xs, info.w, p, q, spec.policies, tol)]) {
       const k2 = cutKey(ct);

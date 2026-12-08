@@ -39,7 +39,7 @@
 // walk too. The recorded programme is used only when it is the split's own on the split's tracks (every pool
 // and non-queue row coefficient equal: sameProgramme); otherwise nowPrices returns { error }.
 //
-// The task queue's own rows ('q:rows', 'q:cut<k>', 'q:n:<id>', 'q:nl:<id>': which task types the queue can offer how
+// The task queue's own rows ('q:rows', 'q:cut:<set>', 'q:n:<id>', 'q:nl:<id>': which task types the queue can offer how
 // often) are NOT in the worth. A row that is on the table has been offered: taking one of its options uses the row
 // whichever is taken, so those rows price nothing between its options. What they charge a type per task is reported
 // as `rent` (≥ 0 for a scarce type): on a track of the split, net of an average task = rent. The per-hour queue rows
@@ -99,7 +99,7 @@ import { activityNodes, bagKind, taskWalkPx, walkVigorXp } from './walking.js';
 import { QUEUE } from './taskQueue.js';
 
 /** The task queue's structural rows (taskQueue.queueAux): not part of an offered option's worth (see the header). */
-export const QUEUE_ROW = /^q:(rows$|cut\d+$|n:|nl:)/;
+export const QUEUE_ROW = /^q:(rows$|cut:|n:|nl:)/;
 const isQ = id => id.startsWith('q:');
 
 /** A track's column in a recorded programme times the prices: { terms: { term: hours per hour }, rent }. */
