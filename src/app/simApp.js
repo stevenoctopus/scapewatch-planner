@@ -47,7 +47,7 @@ import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
 import { fortressCal } from './raidRates.js';
 import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS, GOLD_POOL } from '../core/sim/rates.js';
-import { nowPrices, nowBoosted, optionWorth, rerollGain } from '../core/sim/optionValue.js';
+import { nowPrices, nowBoostedStages, optionWorth, rerollGain } from '../core/sim/optionValue.js';
 import { boostWorths, boostTable, boostCandidates } from '../core/sim/boosts.js';
 import { AUTO_TRIGGERS } from './autoMode.js';
 
@@ -361,7 +361,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     const t0 = now();
     try {
       const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs, rolls: snap.rolls || {} } };
-      const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, q => nowBoosted(m, q, ctx, { staged: true }));
+      const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, q => nowBoostedStages(m, q, ctx));
       if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, ms: now() - t0 }; boostError = null; }
       else boostError = (r && r.error) || 'the worker gave no boost values';
       attachBoosts();

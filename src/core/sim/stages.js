@@ -70,19 +70,69 @@ export function stageEnd(p, stage, left = []) {
   return { ...p, skills };
 }
 
+/** Each monster's loot rolls per hour under a split's shares (its fight tracks' kills × rolls per kill). */
+export function splitRolls(fs) {
+  const rolls = {}, tracks = (fs && fs.lp && fs.lp.tracks) || {};
+  for (const id in tracks) {
+    const t = tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
+    if (sh > 0 && src && src.kind === 'fight' && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
+  }
+  return rolls;
+}
+
 /**
- * The stage after `stage`, solved at the rates of its start (one programme, no probes): what a unit of each skill's
- * XP is worth there. -> { hours, prices: { skill: hours per XP }, levels } or null (no further stage, or no split).
+ * The stage from account q, solved at q's rates (one programme, no probes).
+ * -> null when q has no stage (every staged skill at its last tier);
+ *    { error } when the stage has no split (nothing trains any of its skills, or the programme failed);
+ *    { levels, goals, hours, left: [skills nothing trains], prices: { skill: hours per XP }, rolls: { monster: loot
+ *      rolls per hour } } otherwise.
+ */
+export function solveStage(m, q, ctx) {
+  const stage = stageOf(m, q);
+  if (!stage) return null;
+  const res = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
+  const fs = res.firstSplit;
+  if (!fs || !(fs.finish > 0)) return { error: (res.blocking && res.blocking.find(b => b.startsWith('error:'))) || 'no split' };
+  const left = Object.keys(stage.goals).filter(s => (fs.infeasible || []).includes(s));
+  return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs) };
+}
+
+/**
+ * The stage after `stage` (stage 2 when `stage` is today's): what a unit of each skill's XP is worth there.
+ * -> { hours, prices, levels, left } or null (no further stage, or it has no split).
  */
 export function stagePrices(m, p, ctx, stage, left = []) {
-  const q = stageEnd(p, stage, left), next = stageOf(m, q);
-  if (!next) return null;
-  // (a skill no track trained in the stage before stays out of this one's requirements too: its rung is not reached)
-  const goals = {};
-  for (const s in next.goals) if (!left.includes(s)) goals[s] = next.goals[s];
-  if (!Object.keys(goals).length) return null;
-  const res = simulate(m, q, {}, { ...ctx, goals, log: false }, { expected: false, firstSplit: {} });
-  const fs = res.firstSplit;
-  if (!fs || !(fs.finish > 0)) return null;
-  return { hours: fs.finish, prices: { ...((fs.prices && fs.prices.xp) || {}) }, levels: next.levels };
+  const r = solveStage(m, stageEnd(p, stage, left), ctx);
+  return r && !r.error ? r : null;
+}
+
+/**
+ * The stages from account p on, each solved at the rates of its start, until every staged skill is at its last tier
+ * (or `max` stages, or a stage with no split: the chain then stops there and says why).
+ * -> { stages: [solveStage results], hours (their sum), complete: bool, stopped: reason | null }.
+ * opts.pause (optional, async) is awaited between stages so a caller can yield.
+ */
+export async function stageChain(m, p, ctx, opts = {}) {
+  const max = opts.max || 16, stages = [];
+  let q = p, hours = 0, stopped = null, complete = false;
+  for (let k = 0; k < max; k++) {
+    const r = solveStage(m, q, ctx);
+    if (!r) { complete = true; break; }
+    if (r.error) { stopped = r.error; break; }
+    stages.push(r); hours += r.hours;
+    q = stageEnd(q, r, r.left);
+    if (opts.pause) await opts.pause();
+  }
+  if (!complete && !stopped) stopped = 'more than ' + max + ' stages';
+  return { stages, hours, complete, stopped };
+}
+
+/**
+ * The first `n` stages from account p as boosts.js reads a solve: { finish (today's stage), rolls (today's),
+ * stages: [{ hours, rolls }] }, or null when the account has no stage or its first has no split.
+ */
+export async function chainFinish(m, p, ctx, n, pause = null) {
+  const c = await stageChain(m, p, ctx, { max: n, pause });
+  if (!c.stages.length) return null;
+  return { finish: c.stages[0].hours, rolls: c.stages[0].rolls, stages: c.stages.map(x => ({ hours: x.hours, rolls: x.rolls })) };
 }

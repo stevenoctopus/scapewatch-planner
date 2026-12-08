@@ -76,6 +76,27 @@ test('a boost\'s worth is the difference of two finishes; a drop now saves the l
   assert.equal(boostEntry(c[0], 1000, null, s).worth, 0);
 });
 
+test('over a chain of stages the worth adds up, and a drop now saves each stage\'s loss while it is still missing', () => {
+  const s = snapOf(), c = boostCandidates(m, { unlocks: {}, collections: {} }, s);
+  // stage 1: 100 h, never fights the slime; stage 2: 200 h at 20 loot rolls an hour (λ = 20 / 500)
+  const base = { finish: 100, rolls: {}, stages: [{ hours: 100, rolls: {} }, { hours: 200, rolls: { slime: 20 } }] };
+  const boosted = { finish: 99, stages: [{ hours: 99 }, { hours: 190 }] };
+  const e = boostEntry(c[0], base, boosted, s);
+  assert.equal(e.stages, 2);
+  close(e.worth, 1 + 10);
+  close(e.lossPerHour, 1 / 100);         // today's stage
+  assert.equal(e.hazard, 0);
+  close(e.hoursUntil, 100 + 500 / 20);   // the stage that first fights it, then 1 / λ there
+  const lam = 20 / 500;
+  close(e.dropWorth, 1 + (10 / 200) * (1 - Math.exp(-lam * 200)) / lam);
+  // a stage that fights it first leaves less of the later stages' loss to save
+  const early = boostEntry(c[0], { ...base, stages: [{ hours: 100, rolls: { slime: 20 } }, { hours: 200, rolls: {} }] }, boosted, s);
+  close(early.dropWorth, (1 / 100) * (1 - Math.exp(-lam * 100)) / lam + Math.exp(-lam * 100) * 10);
+  assert.ok(early.dropWorth < e.dropWorth);
+  // only the stages both solves have are compared
+  assert.equal(boostEntry(c[0], base, { finish: 99, stages: [{ hours: 99 }] }, s).worth, 1);
+});
+
 test('boostWorths solves the account once and once per candidate with its effect on', async () => {
   const s = snapOf(), p = { unlocks: {}, collections: {} }, seen = [];
   const solve = q => { const t = (q.unlocks.tools || {}); seen.push(Object.keys(t).join('+') || 'base'); return { finish: 1000 - (t.lantern ? 400 : 0) - (t.rod ? 3 : 0), rolls: { slime: 40, zombie: 30 } }; };

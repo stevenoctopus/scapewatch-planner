@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.0
+// @version      0.51.1
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.0" : "dev";
+  var VERSION = true ? "0.51.1" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -12356,7 +12356,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/sim/allocate.js
   var MAX_PIVOTS = 1e4;
-  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0 };
+  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0 };
+  var SINGULAR = /^singular basis/;
+  var CAREFUL_EVERY = 256;
+  var CAREFUL_DOUBT = 1e-4;
+  var careful = 0;
   var DOUBT = 1e-7;
   var REFRESH_PIVOTS = 2e3;
   var Basis = class {
@@ -12445,9 +12449,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       best = kept.best;
       from = kept.from;
       for (let q = 0; q < from.length; q++) {
-        const r = cand[from[q]];
-        reqs.push(r);
-        if (r.need > 0) anyNeed = true;
+        const r2 = cand[from[q]];
+        reqs.push(r2);
+        if (r2.need > 0) anyNeed = true;
       }
       for (const k of kept.unsupplied) if (cand[k].need > 0) infeasible.push(cand[k].name);
     } else for (let k = 0; k < c; k++) {
@@ -12467,11 +12471,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (usePre) {
       const pre = presolve(lp, cand, kept);
       if (pre) {
-        const r = solveLP(lp, warm, pre);
-        if (r.finish !== null) return r;
+        const r2 = solveLP(lp, warm, pre);
+        if (r2.finish !== null) return r2;
       }
     }
-    return solveLP(lp, warm, null);
+    const r = solveLP(lp, warm, null);
+    if (!r.error || !SINGULAR.test(r.error)) return r;
+    allocateStats.careful++;
+    careful = CAREFUL_EVERY;
+    try {
+      return solveLP(lp, null, null);
+    } finally {
+      careful = 0;
+    }
   }
   var PARALLEL_TOL = 1e-13;
   var DUST = 1e-15;
@@ -12802,8 +12814,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const eps = 1e-12 * cmax;
     const pivTol = 1e-12;
     const tied = [];
+    let redo = false;
     for (let it = 0; ; it++) {
       if (it > MAX_PIVOTS) return fail("simplex did not converge in " + MAX_PIVOTS + " pivots");
+      if (careful && (redo || S.pivots - S.cleanAt >= careful)) {
+        if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
+        allocateStats.refactors++;
+        price();
+        redo = false;
+      }
       let e = -1;
       if (hint) {
         let bv = eps;
@@ -12843,7 +12862,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const l = tied.length > 1 ? lexMin(T, W3, m, N, n, e, tied) : tied[0];
       const pr = l * W3, p = T[pr + e];
-      if (p < DOUBT * colMax && S.cleanAt !== S.pivots) {
+      if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.cleanAt !== S.pivots) {
         if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
         allocateStats.refactors++;
         price();
@@ -12866,6 +12885,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       rc[e] = 0;
       basic[l] = e;
       S.pivots++;
+      if (careful && p < CAREFUL_DOUBT * colMax) redo = true;
       allocateStats.pivots++;
     }
     const h0 = shadowPrices(S, obj, N, m);
@@ -17567,7 +17587,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
     levers: "unmodelled: the solve's weight points do not chase a boost yet; the boost is in the worth of each task offered and of each reroll",
     points: "a boost's worth is solved at the account's points as they are, not at the points the solve would set",
-    stage: "with a staged solve (stages.js) a boost's worth is what it saves of today's stage only: what it saves in later stages is not counted, so the worth is a lower bound",
+    stage: "with a staged solve (stages.js) a boost's worth is what it saves over the stages compared (optionValue.BOOST_STAGES, today's first): what it saves after them is not counted, so the worth is a lower bound",
     loss: "a missing boost's loss per hour is its worth over the finish: exact for the solve's own mix when the same requirements bind with and without it, an upper bound otherwise; every option is charged that rate per hour, whatever it makes"
   });
   var hasUnlock = (p, bucket, id) => !!(p && p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
@@ -17600,15 +17620,31 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var dropChance = (kills, oneIn, rollsPerKill = 1) => 1 - Math.pow(1 - killChance(oneIn, rollsPerKill), Math.max(0, kills));
   function boostEntry(c, base, boosted, snap) {
     const mob = snap && snap.mobs && snap.mobs[c.taskId];
-    const f2 = boosted && boosted.finish;
-    const worth = base > 0 && f2 > 0 ? Math.max(0, base - f2) : 0;
     const f = mob && (mob.n || mob.l), rolls = mob && mob.rollsPerKill || 1;
     const hoursToGet = f && f.hoursPerUnit > 0 ? f.hoursPerUnit / killChance(c.oneIn, rolls) : null;
-    const lossPerHour = base > 0 ? worth / base : 0;
-    const hazard = (snap && snap.rolls && snap.rolls[c.taskId] || 0) / c.oneIn;
-    const hoursUntil = hazard > 0 ? 1 / hazard : null;
-    const dropWorth = hazard > 0 ? Math.min(worth, lossPerHour / hazard) : worth;
-    return { ...c, worth, rollsPerKill: rolls, hoursToGet, lossPerHour, hazard, hoursUntil, dropWorth };
+    const b0 = typeof base === "number" ? { finish: base } : base || {};
+    const r0 = b0.rolls || snap && snap.rolls || {};
+    const s0 = b0.stages && b0.stages.length ? b0.stages : [{ hours: b0.finish, rolls: r0 }];
+    const s1 = boosted && boosted.stages && boosted.stages.length ? boosted.stages : boosted ? [{ hours: boosted.finish }] : [];
+    const K2 = Math.min(s0.length, s1.length);
+    let worth = 0, dropWorth = 0, lossPerHour = 0, hazard = 0, hoursUntil = null, alive = 1, before = 0;
+    for (let k = 0; k < K2; k++) {
+      const F = s0[k].hours, F2 = s1[k].hours;
+      const w = F > 0 && F2 > 0 ? Math.max(0, F - F2) : 0, rho = F > 0 ? w / F : 0;
+      const lam = ((s0[k].rolls || {})[c.taskId] || 0) / c.oneIn;
+      worth += w;
+      if (F > 0) dropWorth += rho * alive * (lam > 0 ? -Math.expm1(-lam * F) / lam : F);
+      if (k === 0) {
+        lossPerHour = rho;
+        hazard = lam;
+      }
+      if (hoursUntil == null && lam > 0) hoursUntil = before + 1 / lam;
+      if (F > 0) {
+        alive *= Math.exp(-lam * F);
+        before += F;
+      }
+    }
+    return { ...c, worth, rollsPerKill: rolls, hoursToGet, lossPerHour, hazard, hoursUntil, dropWorth, stages: K2 };
   }
   function boostTable(list) {
     const byMob = {};
@@ -17624,18 +17660,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   async function boostWorths(m, p, snap, solve, { each = null, pause = null } = {}) {
     const cands = boostCandidates(m, p, snap);
     if (!cands.length) return { base: null, list: [] };
-    const b0 = solve(p), base = b0 && b0.finish;
+    const b0 = await solve(p), base = b0 && b0.finish;
     if (!(base > 0)) return { error: "the solve of today's state gave no finish" };
     const at = { ...snap, rolls: b0.rolls || snap.rolls || {} };
     const list = [];
     for (let i = 0; i < cands.length; i++) {
       if (pause) await pause();
       const c = cands[i];
-      const e = boostEntry(c, base, solve(withEffect(p, c)), at);
+      const e = boostEntry(c, { ...b0, rolls: at.rolls }, await solve(withEffect(p, c)), at);
       list.push(e);
       if (each) each(e, i, cands.length);
     }
-    return { base, list };
+    return { base, list, stages: b0.stages && b0.stages.length || 1 };
   }
 
   // src/core/sim/stages.js
@@ -17667,16 +17703,52 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const s in stage.goals) if (!left.includes(s)) skills[s] = { ...skills[s], xp: stage.goals[s], level: stage.levels[s] };
     return { ...p, skills };
   }
-  function stagePrices(m, p, ctx, stage, left = []) {
-    const q = stageEnd(p, stage, left), next = stageOf(m, q);
-    if (!next) return null;
-    const goals = {};
-    for (const s in next.goals) if (!left.includes(s)) goals[s] = next.goals[s];
-    if (!Object.keys(goals).length) return null;
-    const res = simulate(m, q, {}, { ...ctx, goals, log: false }, { expected: false, firstSplit: {} });
+  function splitRolls(fs) {
+    const rolls = {}, tracks = fs && fs.lp && fs.lp.tracks || {};
+    for (const id in tracks) {
+      const t = tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
+      if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
+    }
+    return rolls;
+  }
+  function solveStage(m, q, ctx) {
+    const stage = stageOf(m, q);
+    if (!stage) return null;
+    const res = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
     const fs = res.firstSplit;
-    if (!fs || !(fs.finish > 0)) return null;
-    return { hours: fs.finish, prices: { ...fs.prices && fs.prices.xp || {} }, levels: next.levels };
+    if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
+    const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
+    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+  }
+  function stagePrices(m, p, ctx, stage, left = []) {
+    const r = solveStage(m, stageEnd(p, stage, left), ctx);
+    return r && !r.error ? r : null;
+  }
+  async function stageChain(m, p, ctx, opts = {}) {
+    const max = opts.max || 16, stages = [];
+    let q = p, hours = 0, stopped = null, complete = false;
+    for (let k = 0; k < max; k++) {
+      const r = solveStage(m, q, ctx);
+      if (!r) {
+        complete = true;
+        break;
+      }
+      if (r.error) {
+        stopped = r.error;
+        break;
+      }
+      stages.push(r);
+      hours += r.hours;
+      q = stageEnd(q, r, r.left);
+      if (opts.pause) await opts.pause();
+    }
+    if (!complete && !stopped) stopped = "more than " + max + " stages";
+    return { stages, hours, complete, stopped };
+  }
+  async function chainFinish(m, p, ctx, n, pause = null) {
+    const c = await stageChain(m, p, ctx, { max: n, pause });
+    if (!c.stages.length) return null;
+    return { finish: c.stages[0].hours, rolls: c.stages[0].rolls, stages: c.stages.map((x) => ({ hours: x.hours, rolls: x.rolls })) };
   }
 
   // src/core/sim/optionValue.js
@@ -17797,11 +17869,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const r = pricedColumn(real, id, prices2).rent / rho;
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
-    const rolls = {};
-    for (const id in real.tracks) {
-      const t = real.tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
-      if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
-    }
+    const rolls = splitRolls(fs);
     return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
   }
   function oneSidedTerms(fs) {
@@ -17879,6 +17947,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function nowBoosted(m, p, ctx = {}, opts = {}) {
     const s = nowPrices(m, p, ctx, { ...opts.staged ? { staged: true, stageNext: false } : {} });
     return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
+  }
+  var BOOST_STAGES = 3;
+  async function nowBoostedStages(m, p, ctx = {}, pause = null) {
+    if (!ctx.goals && stageOf(m, p)) return chainFinish(m, p, ctx, BOOST_STAGES, pause);
+    return nowBoosted(m, p, ctx);
   }
   var LABEL = { xp: "XP ", log: "Log ", pool: "Pool ", row: "Row ", boost: "Boost " };
   var BOOST_LATER = "later:boosts";
@@ -18388,7 +18461,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const t0 = now();
       try {
         const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, snap: { mobs: snap.mobs, rolls: snap.rolls || {} } };
-        const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, (q) => nowBoosted(m, q, ctx, { staged: true }));
+        const r = engine ? await engine.boosts(job) : await boostWorths(m, job.p, job.snap, (q) => nowBoostedStages(m, q, ctx));
         if (r && !r.error) {
           boostState = { sig, at: /* @__PURE__ */ new Date(), base: r.base, list: r.list, ms: now() - t0 };
           boostError = null;
@@ -18895,8 +18968,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const big = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1e4 ? Math.round(v / 1e3) + "k" : fmt(v);
     const span = (v) => v >= 100 ? big(v) + " h" : v >= 1 ? v.toFixed(1) + " h" : v >= 1 / 60 ? Math.round(v * 60) + " min" : Math.round(v * 3600) + " s";
     const name = (id) => String(id).replace(/_/g, " ");
+    const st = Math.max(1, ...b.list.map((x) => x.stages || 1));
     h += \`<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game's published drop rate per loot roll">Odds</th><th class="r" title="Hours of the solve its effect saves if it is on from now">Worth</th><th class="r" title="What each day of play without it loses">Lost per day</th><th class="r" title="Expected hours of play until it drops anyway, at the solve's own mix of tasks">Drops in</th><th class="r" title="What a drop right now saves: the loss until it would have dropped anyway. This is what a task's worth counts.">A drop now saves</th></tr>\` + b.list.map((x) => \`<tr><td>\${esc(x.name || name(x.itemId))}</td><td>\${esc(name(x.taskId))}</td><td class="r">1 in \${fmt(x.oneIn)}</td><td class="r">\${big(x.worth)} h</td><td class="r">\${span((x.lossPerHour || 0) * 24)}</td><td class="r">\${x.hoursUntil != null ? span(x.hoursUntil) : "never"}</td><td class="r chg">\${span(x.dropWorth || 0)}</td></tr>\`).join("") + "</table>";
-    h += \`<div class="help">Each boost is solved exactly: the hours of today's stage with its effect on, against the hours without it, at your points as they are. What it saves in later stages is not counted yet, so the worth is a floor. A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task's worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet.\` + (b.busy ? " Updating\\u2026" : "") + "</div>";
+    h += '<div class="help">Each boost is solved exactly: the hours of ' + (st > 1 ? "today's stage and the " + (st === 2 ? "one" : st - 1) + " after it" : "today's solve") + " with its effect on, against the hours without it, at your points as they are." + (st > 1 ? " What it saves after those stages is not counted, so the worth is a floor." : "") + " A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task's worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet." + (b.busy ? " Updating\\u2026" : "") + "</div>";
     return h;
   }
   function simPlanHtml(plan, st, m, manual = false) {
@@ -19706,7 +19780,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.0" : "dev";
+  var VERSION = true ? "0.51.1" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -26449,7 +26523,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/sim/allocate.js
   var MAX_PIVOTS = 1e4;
-  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0 };
+  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0 };
+  var SINGULAR = /^singular basis/;
+  var CAREFUL_EVERY = 256;
+  var CAREFUL_DOUBT = 1e-4;
+  var careful = 0;
   var DOUBT = 1e-7;
   var REFRESH_PIVOTS = 2e3;
   var Basis = class {
@@ -26538,9 +26616,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       best = kept.best;
       from = kept.from;
       for (let q = 0; q < from.length; q++) {
-        const r = cand[from[q]];
-        reqs.push(r);
-        if (r.need > 0) anyNeed = true;
+        const r2 = cand[from[q]];
+        reqs.push(r2);
+        if (r2.need > 0) anyNeed = true;
       }
       for (const k of kept.unsupplied) if (cand[k].need > 0) infeasible.push(cand[k].name);
     } else for (let k = 0; k < c; k++) {
@@ -26560,11 +26638,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (usePre) {
       const pre = presolve(lp, cand, kept);
       if (pre) {
-        const r = solveLP(lp, warm, pre);
-        if (r.finish !== null) return r;
+        const r2 = solveLP(lp, warm, pre);
+        if (r2.finish !== null) return r2;
       }
     }
-    return solveLP(lp, warm, null);
+    const r = solveLP(lp, warm, null);
+    if (!r.error || !SINGULAR.test(r.error)) return r;
+    allocateStats.careful++;
+    careful = CAREFUL_EVERY;
+    try {
+      return solveLP(lp, null, null);
+    } finally {
+      careful = 0;
+    }
   }
   var PARALLEL_TOL = 1e-13;
   var DUST = 1e-15;
@@ -26895,8 +26981,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const eps = 1e-12 * cmax;
     const pivTol = 1e-12;
     const tied = [];
+    let redo = false;
     for (let it = 0; ; it++) {
       if (it > MAX_PIVOTS) return fail("simplex did not converge in " + MAX_PIVOTS + " pivots");
+      if (careful && (redo || S.pivots - S.cleanAt >= careful)) {
+        if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
+        allocateStats.refactors++;
+        price();
+        redo = false;
+      }
       let e = -1;
       if (hint) {
         let bv = eps;
@@ -26936,7 +27029,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const l = tied.length > 1 ? lexMin(T, W2, m, N, n, e, tied) : tied[0];
       const pr = l * W2, p = T[pr + e];
-      if (p < DOUBT * colMax && S.cleanAt !== S.pivots) {
+      if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.cleanAt !== S.pivots) {
         if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
         allocateStats.refactors++;
         price();
@@ -26959,6 +27052,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       rc[e] = 0;
       basic[l] = e;
       S.pivots++;
+      if (careful && p < CAREFUL_DOUBT * colMax) redo = true;
       allocateStats.pivots++;
     }
     const h0 = shadowPrices(S, obj, N, m);
@@ -31679,7 +31773,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     scope: "unmodelled: only a monster's unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)",
     levers: "unmodelled: the solve's weight points do not chase a boost yet; the boost is in the worth of each task offered and of each reroll",
     points: "a boost's worth is solved at the account's points as they are, not at the points the solve would set",
-    stage: "with a staged solve (stages.js) a boost's worth is what it saves of today's stage only: what it saves in later stages is not counted, so the worth is a lower bound",
+    stage: "with a staged solve (stages.js) a boost's worth is what it saves over the stages compared (optionValue.BOOST_STAGES, today's first): what it saves after them is not counted, so the worth is a lower bound",
     loss: "a missing boost's loss per hour is its worth over the finish: exact for the solve's own mix when the same requirements bind with and without it, an upper bound otherwise; every option is charged that rate per hour, whatever it makes"
   });
   var hasUnlock = (p, bucket, id) => !!(p && p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
@@ -31711,31 +31805,47 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function boostEntry(c, base, boosted, snap) {
     const mob = snap && snap.mobs && snap.mobs[c.taskId];
-    const f2 = boosted && boosted.finish;
-    const worth = base > 0 && f2 > 0 ? Math.max(0, base - f2) : 0;
     const f = mob && (mob.n || mob.l), rolls = mob && mob.rollsPerKill || 1;
     const hoursToGet = f && f.hoursPerUnit > 0 ? f.hoursPerUnit / killChance(c.oneIn, rolls) : null;
-    const lossPerHour = base > 0 ? worth / base : 0;
-    const hazard = (snap && snap.rolls && snap.rolls[c.taskId] || 0) / c.oneIn;
-    const hoursUntil = hazard > 0 ? 1 / hazard : null;
-    const dropWorth = hazard > 0 ? Math.min(worth, lossPerHour / hazard) : worth;
-    return { ...c, worth, rollsPerKill: rolls, hoursToGet, lossPerHour, hazard, hoursUntil, dropWorth };
+    const b0 = typeof base === "number" ? { finish: base } : base || {};
+    const r0 = b0.rolls || snap && snap.rolls || {};
+    const s0 = b0.stages && b0.stages.length ? b0.stages : [{ hours: b0.finish, rolls: r0 }];
+    const s1 = boosted && boosted.stages && boosted.stages.length ? boosted.stages : boosted ? [{ hours: boosted.finish }] : [];
+    const K2 = Math.min(s0.length, s1.length);
+    let worth = 0, dropWorth = 0, lossPerHour = 0, hazard = 0, hoursUntil = null, alive = 1, before = 0;
+    for (let k = 0; k < K2; k++) {
+      const F = s0[k].hours, F2 = s1[k].hours;
+      const w = F > 0 && F2 > 0 ? Math.max(0, F - F2) : 0, rho = F > 0 ? w / F : 0;
+      const lam = ((s0[k].rolls || {})[c.taskId] || 0) / c.oneIn;
+      worth += w;
+      if (F > 0) dropWorth += rho * alive * (lam > 0 ? -Math.expm1(-lam * F) / lam : F);
+      if (k === 0) {
+        lossPerHour = rho;
+        hazard = lam;
+      }
+      if (hoursUntil == null && lam > 0) hoursUntil = before + 1 / lam;
+      if (F > 0) {
+        alive *= Math.exp(-lam * F);
+        before += F;
+      }
+    }
+    return { ...c, worth, rollsPerKill: rolls, hoursToGet, lossPerHour, hazard, hoursUntil, dropWorth, stages: K2 };
   }
   async function boostWorths(m, p, snap, solve, { each = null, pause = null } = {}) {
     const cands = boostCandidates(m, p, snap);
     if (!cands.length) return { base: null, list: [] };
-    const b0 = solve(p), base = b0 && b0.finish;
+    const b0 = await solve(p), base = b0 && b0.finish;
     if (!(base > 0)) return { error: "the solve of today's state gave no finish" };
     const at = { ...snap, rolls: b0.rolls || snap.rolls || {} };
     const list = [];
     for (let i = 0; i < cands.length; i++) {
       if (pause) await pause();
       const c = cands[i];
-      const e = boostEntry(c, base, solve(withEffect(p, c)), at);
+      const e = boostEntry(c, { ...b0, rolls: at.rolls }, await solve(withEffect(p, c)), at);
       list.push(e);
       if (each) each(e, i, cands.length);
     }
-    return { base, list };
+    return { base, list, stages: b0.stages && b0.stages.length || 1 };
   }
 
   // src/core/sim/stages.js
@@ -31767,16 +31877,52 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     for (const s in stage.goals) if (!left.includes(s)) skills[s] = { ...skills[s], xp: stage.goals[s], level: stage.levels[s] };
     return { ...p, skills };
   }
-  function stagePrices(m, p, ctx, stage, left = []) {
-    const q = stageEnd(p, stage, left), next = stageOf(m, q);
-    if (!next) return null;
-    const goals = {};
-    for (const s in next.goals) if (!left.includes(s)) goals[s] = next.goals[s];
-    if (!Object.keys(goals).length) return null;
-    const res = simulate(m, q, {}, { ...ctx, goals, log: false }, { expected: false, firstSplit: {} });
+  function splitRolls(fs) {
+    const rolls = {}, tracks = fs && fs.lp && fs.lp.tracks || {};
+    for (const id in tracks) {
+      const t = tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
+      if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
+    }
+    return rolls;
+  }
+  function solveStage(m, q, ctx) {
+    const stage = stageOf(m, q);
+    if (!stage) return null;
+    const res = simulate(m, q, {}, { ...ctx, goals: stage.goals, log: false }, { expected: false, firstSplit: {} });
     const fs = res.firstSplit;
-    if (!fs || !(fs.finish > 0)) return null;
-    return { hours: fs.finish, prices: { ...fs.prices && fs.prices.xp || {} }, levels: next.levels };
+    if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
+    const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
+    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs) };
+  }
+  function stagePrices(m, p, ctx, stage, left = []) {
+    const r = solveStage(m, stageEnd(p, stage, left), ctx);
+    return r && !r.error ? r : null;
+  }
+  async function stageChain(m, p, ctx, opts = {}) {
+    const max = opts.max || 16, stages = [];
+    let q = p, hours = 0, stopped = null, complete = false;
+    for (let k = 0; k < max; k++) {
+      const r = solveStage(m, q, ctx);
+      if (!r) {
+        complete = true;
+        break;
+      }
+      if (r.error) {
+        stopped = r.error;
+        break;
+      }
+      stages.push(r);
+      hours += r.hours;
+      q = stageEnd(q, r, r.left);
+      if (opts.pause) await opts.pause();
+    }
+    if (!complete && !stopped) stopped = "more than " + max + " stages";
+    return { stages, hours, complete, stopped };
+  }
+  async function chainFinish(m, p, ctx, n, pause = null) {
+    const c = await stageChain(m, p, ctx, { max: n, pause });
+    if (!c.stages.length) return null;
+    return { finish: c.stages[0].hours, rolls: c.stages[0].rolls, stages: c.stages.map((x) => ({ hours: x.hours, rolls: x.rolls })) };
   }
 
   // src/core/sim/optionValue.js
@@ -31897,11 +32043,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const r = pricedColumn(real, id, prices2).rent / rho;
       if (!(type in rent) || r > rent[type]) rent[type] = r;
     }
-    const rolls = {};
-    for (const id in real.tracks) {
-      const t = real.tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
-      if (sh > 0 && src && src.kind === "fight" && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
-    }
+    const rolls = splitRolls(fs);
     return { t: fs.t, before: fs.before || [], finish: fs.finish, prices: prices2, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, infeasible: fs.infeasible || [], queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
   }
   function oneSidedTerms(fs) {
@@ -31979,6 +32121,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   function nowBoosted(m, p, ctx = {}, opts = {}) {
     const s = nowPrices(m, p, ctx, { ...opts.staged ? { staged: true, stageNext: false } : {} });
     return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
+  }
+  var BOOST_STAGES = 3;
+  async function nowBoostedStages(m, p, ctx = {}, pause = null) {
+    if (!ctx.goals && stageOf(m, p)) return chainFinish(m, p, ctx, BOOST_STAGES, pause);
+    return nowBoosted(m, p, ctx);
   }
   var OPTION_NOTES = Object.freeze({
     slay: "not in the plan's model: a slay task's food, potions and ammo, and bank trips for its loot",
@@ -32061,9 +32208,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     try {
       const m = await getModel();
       const pause = () => new Promise((res, rej) => setTimeout(() => my === boostGen ? res() : rej(new Error("superseded")), 0));
+      const sync = () => syncModel(m, d.ctx, d.modelState);
       const finish = (q) => {
-        syncModel(m, d.ctx, d.modelState);
-        return nowBoosted(m, q, d.ctx, { staged: true });
+        sync();
+        return nowBoostedStages(m, q, d.ctx, async () => {
+          await pause();
+          sync();
+        });
       };
       const val = await boostWorths(m, d.p, d.snap, finish, { pause });
       if (my === boostGen) post({ t: "boosts", bid: d.bid, val });

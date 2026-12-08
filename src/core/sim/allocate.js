@@ -161,7 +161,11 @@
 
 const MAX_PIVOTS = 10000;
 /** Counters for benchmarks (never read by the solver): solves, cold starts, pivots and tableau rebuilds since the last reset. */
-export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0 };
+export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0 };
+const SINGULAR = /^singular basis/;
+const CAREFUL_EVERY = 256; // pivots between rebuilds, at most, on the careful second solve (allocate)
+const CAREFUL_DOUBT = 1e-4; // its doubt: a pivot element below this of its column's largest is re-derived first, and the tableau rebuilt after it
+let careful = 0; // > 0 while that solve runs
 const DOUBT = 1e-7; // a pivot element below this, of its column's largest entry, is re-derived first (header: round-off)
 const REFRESH_PIVOTS = 2000; // a reused tableau is rebuilt after this many pivots, to shed round-off
 
@@ -278,7 +282,15 @@ export function allocate(tracks, need, warm, logRates, aux, opts) {
       if (r.finish !== null) return r;
     }
   }
-  return solveLP(lp, warm, null);
+  const r = solveLP(lp, warm, null);
+  if (!r.error || !SINGULAR.test(r.error)) return r;
+  // Round-off made a basis singular (header: round-off and the ratio test). The same programme again from the slack
+  // basis, with the tableau rebuilt from the rates around every pivot on an element small against its column (the pivots
+  // whose multipliers magnify round-off) and every CAREFUL_EVERY pivots at most: the same method (a rebuild changes no
+  // pivot the exact method would make), with far less round-off carried.
+  allocateStats.careful++;
+  careful = CAREFUL_EVERY;
+  try { return solveLP(lp, null, null); } finally { careful = 0; }
 }
 
 // Presolve (Task S1, Ruling AQ): two reductions of the requirement rows, both exact, so the split, the finish and the
@@ -592,8 +604,17 @@ function solveLP(lp, warm, pre) {
   const eps = 1e-12 * cmax;
   const pivTol = 1e-12;
   const tied = [];
+  let redo = false;
   for (let it = 0; ; it++) {
     if (it > MAX_PIVOTS) return fail('simplex did not converge in ' + MAX_PIVOTS + ' pivots');
+    // (the careful second solve, allocate: the tableau is rebuilt after `careful` pivots at most, and straight after
+    // a pivot on an element small against its column, whose multipliers are what magnify round-off)
+    if (careful && (redo || S.pivots - S.cleanAt >= careful)) {
+      if (!refactor(S, N, m, n)) return fail('singular basis (numerical trouble)');
+      allocateStats.refactors++;
+      price();
+      redo = false;
+    }
     // Entering column: Dantzig (largest reduced cost); the lexicographic ratio test alone prevents cycling. While
     // hinted columns still price out, the largest of those first (any column with a positive reduced cost is a valid
     // entering column, so this is still the simplex method, on a path that starts toward the last optimum).
@@ -621,7 +642,7 @@ function solveLP(lp, warm, pre) {
     const pr = l * W, p = T[pr + e];
     // A doubtful pivot element on a pivoted tableau: rebuild the tableau from the rates and make the iteration again
     // (header: round-off and the ratio test). On a tableau just built the element is taken as it reads.
-    if (p < DOUBT * colMax && S.cleanAt !== S.pivots) {
+    if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.cleanAt !== S.pivots) {
       if (!refactor(S, N, m, n)) return fail('singular basis (numerical trouble)');
       allocateStats.refactors++;
       price();
@@ -644,6 +665,7 @@ function solveLP(lp, warm, pre) {
     rc[e] = 0;
     basic[l] = e;
     S.pivots++;
+    if (careful && p < CAREFUL_DOUBT * colMax) redo = true;
     allocateStats.pivots++;
   }
 

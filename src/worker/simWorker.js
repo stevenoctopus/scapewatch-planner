@@ -4,7 +4,7 @@
 import { loadModel } from '../core/model.js';
 import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
-import { nowPrices, nowBoosted } from '../core/sim/optionValue.js';
+import { nowPrices, nowBoostedStages } from '../core/sim/optionValue.js';
 import { boostWorths } from '../core/sim/boosts.js';
 
 let origin = null, modelP = null, gen = 0, run = null;
@@ -77,7 +77,9 @@ async function boosts(d) {
   try {
     const m = await getModel();
     const pause = () => new Promise((res, rej) => setTimeout(() => (my === boostGen ? res() : rej(new Error('superseded'))), 0));
-    const finish = q => { syncModel(m, d.ctx, d.modelState); return nowBoosted(m, q, d.ctx, { staged: true }); };
+    // (a chain of stages per solve, stages.js: the thread is given back between two stages too)
+    const sync = () => syncModel(m, d.ctx, d.modelState);
+    const finish = q => { sync(); return nowBoostedStages(m, q, d.ctx, async () => { await pause(); sync(); }); };
     const val = await boostWorths(m, d.p, d.snap, finish, { pause });
     if (my === boostGen) post({ t: 'boosts', bid: d.bid, val });
   } catch (e) { post({ t: 'boosts', bid: d.bid, error: msgOf(e) }); }

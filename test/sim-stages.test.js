@@ -2,7 +2,8 @@
 // the real account when its data is there (test/real-account.js; skipped otherwise).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextTier, stageOf, stageEnd, STAGE_LATER } from '../src/core/sim/stages.js';
+import { nextTier, stageOf, stageEnd, stageChain, chainFinish, STAGE_LATER } from '../src/core/sim/stages.js';
+import { allocateStats } from '../src/core/sim/allocate.js';
 import { nowPrices, nowBoosted } from '../src/core/sim/optionValue.js';
 import { stageHtml } from '../src/ui/panel.js';
 import { realAccount, realDataMissing } from './real-account.js';
@@ -86,4 +87,34 @@ test('real account: the staged solve plans to the next tiers and no longer price
   const whole = nowPrices(m, p, ctx);
   assert.equal(whole.stage, undefined);
   assert.ok(whole.finish > 100 * snap.finish);
+});
+
+test('real account: a chain of stages starts at today\'s stage and each stage starts from the one before', { skip: missing || false }, async () => {
+  const { m, p, ctx } = realAccount();
+  allocateStats.careful = 0;
+  let pauses = 0;
+  const c = await stageChain(m, p, ctx, { max: 2, pause: async () => { pauses++; } });
+  assert.equal(c.stages.length, 2);
+  assert.equal(pauses, 2);
+  assert.equal(c.complete, false);
+  assert.match(c.stopped, /more than 2 stages/);
+  const [a, b] = c.stages;
+  const snap = nowPrices(m, p, ctx, { staged: true });
+  assert.ok(Math.abs(a.hours - snap.finish) <= 1e-9 * snap.finish);
+  assert.deepEqual(a.rolls, snap.rolls);
+  assert.ok(Math.abs(b.hours - snap.stage.next.hours) <= 1e-9 * b.hours);
+  assert.ok(Math.abs(c.hours - (a.hours + b.hours)) <= 1e-9 * c.hours);
+  for (const s in b.levels) if (!a.left.includes(s)) assert.equal(b.levels[s], nextTier(a.levels[s] || p.skills[s].level));
+  // as boosts.js reads it
+  const f = await chainFinish(m, p, ctx, 2);
+  assert.equal(f.finish, a.hours);
+  assert.deepEqual(f.stages.map(x => x.hours), [a.hours, b.hours]);
+  // (today's state needs no careful second solve)
+  assert.equal(allocateStats.careful, 0);
+});
+
+test('stageChain: an account with no stage is complete with none', async () => {
+  const c = await stageChain(m0, { skills: { cook: sk(99), luck: sk(3) } }, {});
+  assert.deepEqual(c, { stages: [], hours: 0, complete: true, stopped: null });
+  assert.equal(await chainFinish(m0, { skills: { cook: sk(99) } }, {}, 3), null);
 });

@@ -45,7 +45,7 @@ export const BOOST_NOTES = Object.freeze({
   scope: 'unmodelled: only a monster\'s unlock drops of the monsters the account can fight now are valued as boosts (pets, lucky tools, capes, quest and chest unlocks are not)',
   levers: 'unmodelled: the solve\'s weight points do not chase a boost yet; the boost is in the worth of each task offered and of each reroll',
   points: 'a boost\'s worth is solved at the account\'s points as they are, not at the points the solve would set',
-  stage: 'with a staged solve (stages.js) a boost\'s worth is what it saves of today\'s stage only: what it saves in later stages is not counted, so the worth is a lower bound',
+  stage: 'with a staged solve (stages.js) a boost\'s worth is what it saves over the stages compared (optionValue.BOOST_STAGES, today\'s first): what it saves after them is not counted, so the worth is a lower bound',
   loss: 'a missing boost\'s loss per hour is its worth over the finish: exact for the solve\'s own mix when the same requirements bind with and without it, an upper bound otherwise; every option is charged that rate per hour, whatever it makes',
 });
 
@@ -93,24 +93,40 @@ export const dropChance = (kills, oneIn, rollsPerKill = 1) => 1 - Math.pow(1 - k
 /**
  * A valued boost. `base` is the account's finish F, `boosted` = { finish: F' } the solve with the effect on, `snap`
  * the solve's snapshot (its monsters, and rolls: each monster's loot rolls per hour under its shares). The candidate
- * with:
- *   worth        W = F − F' (never below 0)
- *   lossPerHour  ρ = W / F
- *   hazard       λ = rolls / oneIn, hoursUntil 1 / λ (null when the plan never fights the monster)
- *   dropWorth    μ = min(W, ρ / λ) (W with no hazard)
+ * with, over the stretches both solves cover (one: the solve's finish; or the first stages of a chain, stages.js):
+ *   worth        W = Σ (F_k − F'_k) (each never below 0)
+ *   lossPerHour  ρ = W_1 / F_1 (today's stretch), hazard λ = rolls / oneIn there
+ *   hoursUntil   the hours of play to the stretch that first fights the monster, plus 1 / λ there (null: none does)
+ *   dropWorth    μ = Σ ρ_k × P(still missing at the start of k) × ∫ e^(−λ_k t) dt over stretch k: the loss until the
+ *                drop comes anyway. With one stretch that is ρ (1 − e^(−λF)) / λ: ρ / λ when it drops well inside it,
+ *                W when the plan never fights the monster.
  *   hoursToGet   the expected hours of kills to its first drop at the solve's fight (hours per kill ÷ chance per kill)
+ *   stages       how many stretches were compared
  */
 export function boostEntry(c, base, boosted, snap) {
   const mob = snap && snap.mobs && snap.mobs[c.taskId];
-  const f2 = boosted && boosted.finish;
-  const worth = base > 0 && f2 > 0 ? Math.max(0, base - f2) : 0;
   const f = mob && (mob.n || mob.l), rolls = (mob && mob.rollsPerKill) || 1;
   const hoursToGet = f && f.hoursPerUnit > 0 ? f.hoursPerUnit / killChance(c.oneIn, rolls) : null;
-  const lossPerHour = base > 0 ? worth / base : 0;
-  const hazard = ((snap && snap.rolls && snap.rolls[c.taskId]) || 0) / c.oneIn;
-  const hoursUntil = hazard > 0 ? 1 / hazard : null;
-  const dropWorth = hazard > 0 ? Math.min(worth, lossPerHour / hazard) : worth;
-  return { ...c, worth, rollsPerKill: rolls, hoursToGet, lossPerHour, hazard, hoursUntil, dropWorth };
+  // the stretches the two solves cover: one (the solve's finish) or the stages of a chain (stages.js)
+  const b0 = typeof base === 'number' ? { finish: base } : base || {};
+  const r0 = b0.rolls || (snap && snap.rolls) || {};
+  const s0 = b0.stages && b0.stages.length ? b0.stages : [{ hours: b0.finish, rolls: r0 }];
+  const s1 = boosted && boosted.stages && boosted.stages.length ? boosted.stages : boosted ? [{ hours: boosted.finish }] : [];
+  const K = Math.min(s0.length, s1.length);
+  let worth = 0, dropWorth = 0, lossPerHour = 0, hazard = 0, hoursUntil = null, alive = 1, before = 0;
+  for (let k = 0; k < K; k++) {
+    const F = s0[k].hours, F2 = s1[k].hours;
+    const w = F > 0 && F2 > 0 ? Math.max(0, F - F2) : 0, rho = F > 0 ? w / F : 0;
+    const lam = (((s0[k].rolls || {})[c.taskId]) || 0) / c.oneIn;
+    worth += w;
+    // the loss of this stretch while the drop is still missing: ρ ∫ e^(−λt) dt over it, from the chance it is still
+    // missing at its start
+    if (F > 0) dropWorth += rho * alive * (lam > 0 ? -Math.expm1(-lam * F) / lam : F);
+    if (k === 0) { lossPerHour = rho; hazard = lam; }
+    if (hoursUntil == null && lam > 0) hoursUntil = before + 1 / lam;
+    if (F > 0) { alive *= Math.exp(-lam * F); before += F; }
+  }
+  return { ...c, worth, rollsPerKill: rolls, hoursToGet, lossPerHour, hazard, hoursUntil, dropWorth, stages: K };
 }
 
 /**
@@ -127,14 +143,14 @@ export function boostTable(list) {
 }
 
 /**
- * Values every candidate: solve(q) is the solve of today's state for an account, { finish, rolls } or null
- * (optionValue.nowBoosted). `each` (optional) is called after each one with (entry, index, total); `pause` (optional,
+ * Values every candidate: solve(q) is the solve of today's state for an account, { finish, rolls, stages? } or null
+ * (optionValue.nowBoosted, or nowBoostedStages for a chain of stages; it may be async). `each` (optional) is called after each one with (entry, index, total); `pause` (optional,
  * async) between two solves. Resolves to { base, list: [entry] } (every candidate, worth 0 included), or { error }.
  */
 export async function boostWorths(m, p, snap, solve, { each = null, pause = null } = {}) {
   const cands = boostCandidates(m, p, snap);
   if (!cands.length) return { base: null, list: [] };
-  const b0 = solve(p), base = b0 && b0.finish;
+  const b0 = await solve(p), base = b0 && b0.finish;
   if (!(base > 0)) return { error: 'the solve of today\'s state gave no finish' };
   // (the hazard is the solve's made here, at the account's points as they are, as every boosted solve is)
   const at = { ...snap, rolls: b0.rolls || snap.rolls || {} };
@@ -142,9 +158,9 @@ export async function boostWorths(m, p, snap, solve, { each = null, pause = null
   for (let i = 0; i < cands.length; i++) {
     if (pause) await pause();
     const c = cands[i];
-    const e = boostEntry(c, base, solve(withEffect(p, c)), at);
+    const e = boostEntry(c, { ...b0, rolls: at.rolls }, await solve(withEffect(p, c)), at);
     list.push(e);
     if (each) each(e, i, cands.length);
   }
-  return { base, list };
+  return { base, list, stages: (b0.stages && b0.stages.length) || 1 };
 }
