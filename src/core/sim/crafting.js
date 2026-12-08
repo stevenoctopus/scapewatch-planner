@@ -18,14 +18,15 @@
 // procId?, resultId, style, tier, xp, rawCount? }]: one finish uses 1 unfinished potion, rawCount (1 by default) of the
 // raw and 1 of the processed item when procId is set, at Brew level TIER_LEVELS[tier], and pays xp Brew XP.
 //
-// Not in the client (the server does the craft): how long a craft takes, and whether XP bonuses (pets, capes, the
-// collector share, Alms×Luck) apply to crafting XP. craftOnce says so in `missing` and leaves seconds null.
+// A craft takes no time (the owner, 8 Dec 2026: "Smith/Craft/Imbue/Brew crafting is all instant speed"): craftOnce's
+// seconds is 0. Not in the client (the server pays it) nor on the Atlas: whether XP bonuses (pets, capes, the
+// collector share, Alms×Luck) apply to crafting XP; the panel shows the recipe's base "+n XP per craft" and the plan
+// pays that base (a bonus could only add to it). craftOnce says so in `notes`.
 
 import { R } from '../rules.js';
 import { poolOfItems, PROCESS_PAIRS, rawPool, madePool } from './rates.js';
 
-export const CRAFT_SECONDS_NOTE = 'unknown: how long one equipment craft or potion finish takes (the server does it; measure it)';
-export const CRAFT_XP_BONUS_NOTE = 'unknown: whether XP bonuses apply to crafting XP (the server pays it; measure it)';
+export const CRAFT_XP_BONUS_NOTE = 'unknown: whether XP bonuses apply to crafting XP (the server pays it; the base XP is counted, which a bonus could only add to)';
 const GOD_TIER = 12;
 
 /** The game's Constants.recipeMaterialsFor: recipe r's materials when crafted under skill s. */
@@ -91,7 +92,7 @@ export function craftGateMissing(w, p) {
 
 /**
  * One craft of `itemId` by player p: { known: true, ways: [{ ...craftWays entry, ok, missing (gates), pools: { pool:
- * qty }, items: { itemId: qty } }], seconds: null, notes } — `pools` is the part of the materials that are a material
+ * qty }, items: { itemId: qty } }], seconds: 0, notes } — `pools` is the part of the materials that are a material
  * pool's (poolOf: itemId → 'raw:…' / 'made:…', rates.poolOfItems), `items` the rest (gems, Chaos parts, gold, other
  * gear) — or { known: false, missing } when nothing makes it.
  */
@@ -100,8 +101,8 @@ export function craftOnce(book, items, p, itemId, poolOf) {
   if (!ways.length) return { known: false, missing: 'no recipe makes ' + itemId };
   return {
     known: true,
-    seconds: null,
-    notes: [CRAFT_SECONDS_NOTE, CRAFT_XP_BONUS_NOTE],
+    seconds: 0,
+    notes: [CRAFT_XP_BONUS_NOTE],
     ways: ways.map(w => {
       const pools = {}, rest = {};
       for (const u of w.uses) {

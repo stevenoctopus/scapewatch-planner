@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.16
+// @version      0.51.17
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.16" : "dev";
+  var VERSION = true ? "0.51.17" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -6095,8 +6095,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var BUDGET_NOTE = "unmodelled: a step plans its levers with the skill credits held then; credits earned later are spent when they arrive (the plan re-solves at every level-up and event)";
   var QUESTS_NOTE = "unmodelled: the Quests lever is held at its current value (Quests draws run no track yet, so the split cannot price them)";
   var FIXED_NOTE = "unmodelled: quantity, node and Luck levers are held at their current values (their credits kept aside); only skill, activity and mob weight levers are planned";
-  var REFUND_NOTE = 'unproven: lowering a lever refunds its full cost (client tooltip "Refund"; the server applies it)';
-  var NOTES2 = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE, REFUND_NOTE];
+  var NOTES2 = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE];
   var clampW = (v) => Math.max(LEVERS.LEVER_MIN, Math.min(LEVERS.LEVER_MAX, v));
   function settingOf(weights) {
     const w = weights || {}, skills = {}, acts = {};
@@ -13736,7 +13735,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/crafting.js
-  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; measure it)";
+  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; the base XP is counted, which a bonus could only add to)";
   var GOD_TIER = 12;
   function recipeMaterialsFor(r, s) {
     if (!r) return [];
@@ -20406,7 +20405,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.16" : "dev";
+  var VERSION = true ? "0.51.17" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -24802,8 +24801,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var BUDGET_NOTE = "unmodelled: a step plans its levers with the skill credits held then; credits earned later are spent when they arrive (the plan re-solves at every level-up and event)";
   var QUESTS_NOTE = "unmodelled: the Quests lever is held at its current value (Quests draws run no track yet, so the split cannot price them)";
   var FIXED_NOTE = "unmodelled: quantity, node and Luck levers are held at their current values (their credits kept aside); only skill, activity and mob weight levers are planned";
-  var REFUND_NOTE = 'unproven: lowering a lever refunds its full cost (client tooltip "Refund"; the server applies it)';
-  var NOTES2 = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE, REFUND_NOTE];
+  var NOTES2 = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE];
   var clampW = (v) => Math.max(LEVERS.LEVER_MIN, Math.min(LEVERS.LEVER_MAX, v));
   function settingOf(weights) {
     const w = weights || {}, skills = {}, acts = {};
@@ -28562,7 +28560,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/core/sim/crafting.js
-  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; measure it)";
+  var CRAFT_XP_BONUS_NOTE = "unknown: whether XP bonuses apply to crafting XP (the server pays it; the base XP is counted, which a bonus could only add to)";
   var GOD_TIER = 12;
   function recipeMaterialsFor(r, s) {
     if (!r) return [];

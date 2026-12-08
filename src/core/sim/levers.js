@@ -59,8 +59,9 @@ export const SEARCH_NOTE = 'unmodelled: the best lever setting at a step is foun
 export const BUDGET_NOTE = 'unmodelled: a step plans its levers with the skill credits held then; credits earned later are spent when they arrive (the plan re-solves at every level-up and event)';
 export const QUESTS_NOTE = 'unmodelled: the Quests lever is held at its current value (Quests draws run no track yet, so the split cannot price them)';
 export const FIXED_NOTE = 'unmodelled: quantity, node and Luck levers are held at their current values (their credits kept aside); only skill, activity and mob weight levers are planned';
-export const REFUND_NOTE = 'unproven: lowering a lever refunds its full cost (client tooltip "Refund"; the server applies it)';
-export const NOTES = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE, REFUND_NOTE];
+// Lowering a lever refunds its full cost: the client tooltip ("Refund: n") and the owner, 8 Dec 2026: "lowering
+// levers give you the skill points back". A rule, so not among the notes.
+export const NOTES = [EARN_NOTE, SEARCH_NOTE, BUDGET_NOTE, QUESTS_NOTE, FIXED_NOTE];
 
 const clampW = v => Math.max(LEVERS.LEVER_MIN, Math.min(LEVERS.LEVER_MAX, v));
 

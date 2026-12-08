@@ -74,8 +74,8 @@ test('craftGateMissing: level, trimmed cape (also God tier), whetstone blueprint
 test('craftOnce splits materials into pools and items, and says what is unknown', () => {
   const r = craftOnce(book, items, player({ smith: 1 }), 'feeble_copper_dagger', { copper_bar: 'made:smith:t0' });
   assert.equal(r.known, true);
-  assert.equal(r.seconds, null);
-  assert.ok(r.notes.some(n => /how long/.test(n)));
+  assert.equal(r.seconds, 0); // a craft is instant (the owner, 8 Dec 2026)
+  assert.ok(r.notes.some(n => /XP bonuses apply to crafting XP/.test(n)));
   assert.deepEqual(r.ways[0].items, { copper_dagger: 1, feeble_gem: 1 });
   const d = craftOnce(book, items, player({ smith: 1 }), 'copper_dagger', { copper_bar: 'made:smith:t0' });
   assert.deepEqual(d.ways[0].pools, { 'made:smith:t0': 10 });
