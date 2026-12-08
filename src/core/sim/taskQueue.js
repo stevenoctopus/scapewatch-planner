@@ -615,16 +615,34 @@ function coverOf(ct, policies) {
 const cutKey = ct => ct.S.slice().sort().join(',');
 const drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map(k => [k, p[k]]), Object.keys(q).sort().map(k => [k, q[k]])]);
 const MAX_POOL = 400;
+// The cuts kept between solves, by the draws' signature (simulate.js uses it unless ctx.cutPool is given). A cut is a
+// set of types with its masses: a valid inequality of the queue with those draws whatever the tracks, rates and
+// needs are, so the cuts one programme ended on are valid in the next, and a solve of an account that was solved a
+// moment ago (the same state again, the state with one boost more, the next stage of a chain) starts from the cuts
+// that were tight there instead of from none. Which cuts a solve starts from changes how many rounds it takes, never
+// its split (allocateQueued). The last MAX_SIGS signatures are kept.
+export const sharedCutPool = new Map();
+const MAX_SIGS = 32;
+function poolFor(cutPool, sig) {
+  if (!cutPool) return [];
+  let pool = cutPool.get(sig);
+  if (pool) cutPool.delete(sig); else pool = [];
+  cutPool.set(sig, pool); // (the most recently used last)
+  if (cutPool.size > MAX_SIGS) cutPool.delete(cutPool.keys().next().value);
+  return pool;
+}
 export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
   const { p, q } = withSpill(spec);
   spec = { ...spec, untracked: { skill: p[UNT_S] || 0, combat: q[UNT_C] || 0 } };
   // the cuts found by earlier calls with the same draws are valid here too (a cut is a set of types and its masses):
   // start from them (spec.cutPool: a Map the caller keeps; the draws' signature picks the pool)
   const sig = drawSig(p, q);
-  const pool = spec.cutPool ? (spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig)) : [];
+  const pool = poolFor(spec.cutPool, sig);
   const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
   // what is kept for the next call with these draws: the cuts tight at this call's split (keep), written when it
-  // converges. A cut with slack there is left out: if a later split breaks it the separation finds it again (it is
+  // converges, ahead of the ones the pool already held (tight at the splits of other programmes with these draws:
+  // a run's other plans, the last solve of this account), the oldest falling out past MAX_POOL. A cut with slack
+  // here that the pool did not hold is left out: if a later split breaks it the separation finds it again (it is
   // exact over every set), so which cuts a solve starts from changes how many solves it takes, never its split (the
   // converged split is the canonical optimum of the queue's whole region: it is in the region, the region's optimal
   // face is inside the relaxation's, and allocate's canonical point of the larger face lies in the smaller).
@@ -632,8 +650,9 @@ export function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, s
     if (!spec.cutPool) return;
     const F = ct => { const fs = coverOf(ct, spec.policies); let v = 0; for (let i = 0; i < fs.length; i++) { const wi = w[spec.policies[i].id]; if (wi) v += wi * fs[i]; } return v; };
     const tight = cuts.filter(ct => { let xS = 0; for (const t of ct.S) xS += xs[t] || 0; return xS - F(ct) >= -1e-7; });
+    const keys = new Set(tight.map(cutKey)), older = pool.filter(ct => !keys.has(cutKey(ct)));
     pool.length = 0;
-    for (const ct of tight.slice(0, MAX_POOL)) pool.push(ct);
+    for (const ct of [...tight, ...older].slice(0, MAX_POOL)) pool.push(ct);
   };
   spec.bound = new Set();
   const dropped = new Set();
@@ -791,7 +810,7 @@ export function allocateLevered(alloc, tracks, need, warm, logRates, aux, opts, 
     const d = drawsFor(L.ctx, setting);
     const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
     const sig = drawSig(w.p, w.q);
-    const pool = spec.cutPool ? (spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig)) : [];
+    const pool = poolFor(spec.cutPool, sig);
     return { setting, key: settingKey(setting), p: w.p, q: w.q, cuts: pool.slice(), have: new Set(pool.map(cutKey)), pool };
   };
   const sets = [];

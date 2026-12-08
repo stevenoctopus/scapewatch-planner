@@ -318,7 +318,7 @@ import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
-import { allocateQueued, allocateLevered, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
+import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
 import { yieldNote, JAR_SKILLS, JAR_PUBLISHED_NOTE } from './firsts.js';
@@ -417,7 +417,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // can pay then (leverBudgetNow). LV.settings are the settings the last main split played (they stay affordable: the
   // pools only grow), the next split's starting columns.
   const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null, gain: null } : null;
-  const cutPool = new Map(); // taskQueue.allocateQueued's cuts, by draws
+  // taskQueue.allocateQueued's cuts, by draws: kept between runs (taskQueue.sharedCutPool; ctx.cutPool: the caller's own Map)
+  const cutPool = ctx.cutPool || sharedCutPool;
   let queueNoStock = 0; // > 0 while pricing farms: steady rates, so no credits held are spent
   const allocate = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
   // the bank's raws and products by pool (Task 7i; rates.materialStock)

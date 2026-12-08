@@ -195,6 +195,31 @@ test('allocateQueued: the split runs the rare task only as often as the queue of
   close(r.taskQueue.rerollCreditsPerHour, r.taskQueue.rowsPerHour * 1, 1e-6); // every credit earned is spent
 });
 
+test('allocateQueued: the cuts a solve ended on are kept for the next one with these draws, which needs fewer solves for the same split', () => {
+  const tracks = { A: trk({ x: 100 }), B: trk({ y: 1 }) };
+  const spec = {
+    typeOf: { A: 'a', B: 'b' }, rowsPerHour: { A: 10, B: 10 }, p: { a: 0.1, b: 0.9 }, q: {}, combat: new Set(),
+    policies: rowPolicies({ maxS: 12, maxC: 0, slayLane: false }), creditStock: 0, thanksPerHour: 0, cutPool: new Map(),
+  };
+  let solves = 0;
+  const alloc = (...a) => { solves++; return allocate(...a); };
+  const run = need => { solves = 0; const r = allocateQueued(alloc, tracks, need, undefined, undefined, undefined, undefined, spec); return { r, solves }; };
+  const first = run({ xp: { x: 1000 } });
+  assert.ok(first.r.taskQueue.converged && first.solves > 1, first.solves + ' solves the first time');
+  assert.equal(spec.cutPool.size, 1);
+  const pool = [...spec.cutPool.values()][0], kept = pool.length;
+  assert.ok(kept > 0, 'the tight cuts are in the pool');
+  const again = run({ xp: { x: 1000 } });
+  assert.equal(again.solves, 1, 'the same programme again: one solve');
+  assert.equal(again.r.finish, first.r.finish);
+  assert.deepEqual(again.r.shares, first.r.shares);
+  // another programme with these draws (B's XP is needed too): its own tight cuts go first, the older ones stay
+  const other = run({ xp: { x: 1000, y: 200 } });
+  assert.ok(other.r.taskQueue.converged);
+  assert.ok(pool.length >= kept, 'the pool still holds the first programme\'s cuts');
+  assert.equal(run({ xp: { x: 1000 } }).r.finish, first.r.finish, 'and the first programme\'s split is the same from the larger pool');
+});
+
 test('allocateQueued: credits held let the split reroll harder; spill when no track runs the other draws', () => {
   const tracks = { A: trk({ x: 100 }) };
   const base = { typeOf: { A: 'a' }, rowsPerHour: { A: 10 }, p: { a: 0.1, b: 0.9 }, q: {}, combat: new Set(), policies: rowPolicies({ maxS: 12, maxC: 0, slayLane: false }), thanksPerHour: 0 };

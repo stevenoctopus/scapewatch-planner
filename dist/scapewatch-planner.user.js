@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.5
+// @version      0.51.6
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.5" : "dev";
+  var VERSION = true ? "0.51.6" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -6577,11 +6577,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var cutKey = (ct) => ct.S.slice().sort().join(",");
   var drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map((k) => [k, p[k]]), Object.keys(q).sort().map((k) => [k, q[k]])]);
   var MAX_POOL = 400;
+  var sharedCutPool = /* @__PURE__ */ new Map();
+  var MAX_SIGS = 32;
+  function poolFor(cutPool, sig) {
+    if (!cutPool) return [];
+    let pool = cutPool.get(sig);
+    if (pool) cutPool.delete(sig);
+    else pool = [];
+    cutPool.set(sig, pool);
+    if (cutPool.size > MAX_SIGS) cutPool.delete(cutPool.keys().next().value);
+    return pool;
+  }
   function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
     const { p, q } = withSpill(spec);
     spec = { ...spec, untracked: { skill: p[UNT_S] || 0, combat: q[UNT_C] || 0 } };
     const sig = drawSig(p, q);
-    const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
+    const pool = poolFor(spec.cutPool, sig);
     const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
     const keep = (xs, w) => {
       if (!spec.cutPool) return;
@@ -6599,8 +6610,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const t of ct.S) xS += xs[t] || 0;
         return xS - F(ct) >= -1e-7;
       });
+      const keys = new Set(tight.map(cutKey)), older = pool.filter((ct) => !keys.has(cutKey(ct)));
       pool.length = 0;
-      for (const ct of tight.slice(0, MAX_POOL)) pool.push(ct);
+      for (const ct of [...tight, ...older].slice(0, MAX_POOL)) pool.push(ct);
     };
     spec.bound = /* @__PURE__ */ new Set();
     const dropped = /* @__PURE__ */ new Set();
@@ -6789,7 +6801,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const d = drawsFor(L.ctx, setting);
       const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
       const sig = drawSig(w.p, w.q);
-      const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
+      const pool = poolFor(spec.cutPool, sig);
       return { setting, key: settingKey(setting), p: w.p, q: w.q, cuts: pool.slice(), have: new Set(pool.map(cutKey)), pool };
     };
     const sets = [];
@@ -14391,7 +14403,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     st.rerollCredits = QC ? Math.max(0, p0Credits(p) || 0) : 0;
     let creditRate = 0, lastQueue = null, lpQueue = null;
     const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null, gain: null } : null;
-    const cutPool = /* @__PURE__ */ new Map();
+    const cutPool = ctx.cutPool || sharedCutPool;
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
     st.stock = materialStock(p, ctx, m.items);
@@ -20033,7 +20045,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.5" : "dev";
+  var VERSION = true ? "0.51.6" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -24906,11 +24918,22 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var cutKey = (ct) => ct.S.slice().sort().join(",");
   var drawSig = (p, q) => JSON.stringify([Object.keys(p).sort().map((k) => [k, p[k]]), Object.keys(q).sort().map((k) => [k, q[k]])]);
   var MAX_POOL = 400;
+  var sharedCutPool = /* @__PURE__ */ new Map();
+  var MAX_SIGS = 32;
+  function poolFor(cutPool, sig) {
+    if (!cutPool) return [];
+    let pool = cutPool.get(sig);
+    if (pool) cutPool.delete(sig);
+    else pool = [];
+    cutPool.set(sig, pool);
+    if (cutPool.size > MAX_SIGS) cutPool.delete(cutPool.keys().next().value);
+    return pool;
+  }
   function allocateQueued(alloc, tracks, need, warm, logRates, aux, opts, spec, { tol = 1e-9, maxCuts = 400 } = {}) {
     const { p, q } = withSpill(spec);
     spec = { ...spec, untracked: { skill: p[UNT_S] || 0, combat: q[UNT_C] || 0 } };
     const sig = drawSig(p, q);
-    const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
+    const pool = poolFor(spec.cutPool, sig);
     const cuts = pool.slice(), have = new Set(cuts.map(cutKey));
     const keep = (xs, w) => {
       if (!spec.cutPool) return;
@@ -24928,8 +24951,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         for (const t of ct.S) xS += xs[t] || 0;
         return xS - F(ct) >= -1e-7;
       });
+      const keys = new Set(tight.map(cutKey)), older = pool.filter((ct) => !keys.has(cutKey(ct)));
       pool.length = 0;
-      for (const ct of tight.slice(0, MAX_POOL)) pool.push(ct);
+      for (const ct of [...tight, ...older].slice(0, MAX_POOL)) pool.push(ct);
     };
     spec.bound = /* @__PURE__ */ new Set();
     const dropped = /* @__PURE__ */ new Set();
@@ -25118,7 +25142,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const d = drawsFor(L.ctx, setting);
       const w = withSpill({ typeOf: spec.typeOf, p: d.p, q: d.q, deadSkill: d.dead });
       const sig = drawSig(w.p, w.q);
-      const pool = spec.cutPool ? spec.cutPool.get(sig) || spec.cutPool.set(sig, []).get(sig) : [];
+      const pool = poolFor(spec.cutPool, sig);
       return { setting, key: settingKey(setting), p: w.p, q: w.q, cuts: pool.slice(), have: new Set(pool.map(cutKey)), pool };
     };
     const sets = [];
@@ -28830,7 +28854,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     st.rerollCredits = QC ? Math.max(0, p0Credits(p) || 0) : 0;
     let creditRate = 0, lastQueue = null, lpQueue = null;
     const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null, gain: null } : null;
-    const cutPool = /* @__PURE__ */ new Map();
+    const cutPool = ctx.cutPool || sharedCutPool;
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
     st.stock = materialStock(p, ctx, m.items);
