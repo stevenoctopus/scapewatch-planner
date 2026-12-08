@@ -4,7 +4,7 @@
 // The game's own data files (items, mobs, nodes, paths, quests, raids, raid-trees, skills, xp-table; gzipped JSON as
 // the game serves them) are read from the folder in env var SW_GAME_DATA (default /mnt/project-files/data/game-data),
 // and the account from the planner's "Export my data" file, env var SW_EXPORT (default
-// the newest /mnt/project-files/data/scapewatch-data-<date>.json). Neither is in the repository (the repository is public and
+// the newest /mnt/project-files/data/scapewatch-data-<date>.json or -<date>-<hhmm>.json). Neither is in the repository (the repository is public and
 // the files are the game's and Steven's): realDataMissing() says why a test that needs them should skip.
 //
 // Built the way the app builds them, through the app's own code, so the test account is what the planner sees live:
@@ -35,7 +35,9 @@ export const GAME_DATA_DIR = process.env.SW_GAME_DATA || '/mnt/project-files/dat
 const DATA_DIR = '/mnt/project-files/data';
 function newestExport() {
   let files = [];
-  try { files = readdirSync(DATA_DIR).filter(f => /^scapewatch-data-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort(); } catch (e) { /* no data folder */ }
+  // (a second export of one day carries its time: scapewatch-data-<date>-<hhmm>.json, after the day's first)
+  const key = f => f.replace(/\.json$/, '').replace(/^(scapewatch-data-\d{4}-\d{2}-\d{2})$/, '$1-0000');
+  try { files = readdirSync(DATA_DIR).filter(f => /^scapewatch-data-\d{4}-\d{2}-\d{2}(-\d{4})?\.json$/.test(f)).sort((a, b) => (key(a) < key(b) ? -1 : 1)); } catch (e) { /* no data folder */ }
   return join(DATA_DIR, files.length ? files[files.length - 1] : 'scapewatch-data-2026-12-07.json');
 }
 export const EXPORT_FILE = process.env.SW_EXPORT || newestExport();

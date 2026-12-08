@@ -471,15 +471,15 @@ export function batchOrderTravel(m, mix, R, pair, score, tour, extra, fix) {
   return { H: best.H, zigzag: best.zigzag, px: best.px, charges: best.charges, at };
 }
 
-// Which charge fires when several tiers are held: the lowest tier whose threshold the walk passes (T3 past 10,000,
-// T2 past 12,000, T1 past 15,000), each tier with its own charges. The client's getTeleportPlan shows only the head
-// stack, so the choice is the server's; Steven (7 Dec) and the recorded walks agree: the two T2-shaped trips were
-// 12,186 and 13,609 map units (T1 also held, not fired), the two teleported trips past 15,000 fit a bank other than
-// the destination's (T1). TELEPORT_TIER_NOTE.
-export const TELEPORT_TIER_NOTE = 'unmodelled: with several teleport tiers held, the lowest tier whose threshold a walk passes fires (Steven and the recorded walks; the client only shows the head stack)';
-/** The tier that fires on a walk of d map units with the tiers `held` (a set of 1..3): the lowest that d passes, or 0. */
+// Which charge fires when several tiers are held: the highest tier held, on a walk past that tier's threshold (T3
+// 10,000, T2 12,000, T1 15,000), until its charges run out. The game's tooltip: "Your highest tier charge is used
+// first. 1 charge per teleport."; the client's getTeleportPlan counts the head stack of activePotions.teleport at
+// that stack's threshold; the Atlas (systems/teleport-crystals): "A charge is spent only when the route distance
+// exceeds the [threshold of] the highest-tier crystal held; higher tiers are used first." The owner, 8 Dec 2026:
+// "Atlas and the game's tooltips say highest tier fires first. We should agree with them".
+/** The tier that fires on a walk of d map units with the tiers `held` (a set of 1..3): the highest held when d passes its threshold, else 0. */
 export function firingTier(d, held) {
-  for (const k of [1, 2, 3]) if (held.has(k) && d > TELEPORT_THRESHOLD[k]) return k;
+  for (const k of [3, 2, 1]) if (held.has(k)) return d > TELEPORT_THRESHOLD[k] ? k : 0;
   return 0;
 }
 /**

@@ -76,3 +76,27 @@ test('a lucky action makes the progress of a successful normal action (no double
   assert.ok(Math.abs(ln.progressPerAction - (1 + dbl)) < 1e-12);
   assert.ok(Math.abs(ln.actions - 60 / (1 + dbl)) < 1e-9);
 });
+
+// Double gather (the owner, 8 Dec 2026: "double gather gives double xp too. atlas is correct"): the second item pays
+// its success XP, so a gathering action's XP is success × XP × (1 + double) plus the failed share; a task's XP per
+// item is unchanged by double gather. Processing's material save pays nothing extra.
+test('the second item of a double gather pays its success XP', () => {
+  const ad = { fish: { activities: [{ id: 'shrimp', level: 1, successXP: 10 }] }, cook: { activities: [{ id: 'shrimp', level: 1, successXP: 10 }] } };
+  const m = createSkillingModel({ items: {}, raidTrees, nodesById: {}, activitiesData: ad });
+  const p = { ...fx.player, skills: { ...fx.player.skills, fish: { level: 40, xp: 0 }, cook: { level: 40, xp: 0 } } };
+  const dbl = m.doubleOrSave(p, 'fish', 1), s = m.successChance(p, 'fish', 1), b = 1 + m.xpBonus(p, 'fish');
+  assert.ok(dbl > 0, 'double gather ' + dbl);
+  const r = m.taskRates(p, { skill: 'fish', activityId: 'shrimp', quantity: 60 }, { req: 1, successXP: 10 });
+  assert.ok(Math.abs(r.xpPerAction - (s * 10 * (1 + dbl) + (1 - s) * 1) * b) < 1e-9, String(r.xpPerAction));
+  const l = m.taskRates(p, { skill: 'fish', activityId: 'shrimp', quantity: 60, lucky: true }, { req: 1, successXP: 10 });
+  assert.ok(Math.abs(l.xpPerAction - 2 * 10 * (1 + dbl) * b) < 1e-9, String(l.xpPerAction));
+  // a lucky task's XP: 2x the success XP per item, whatever the double share
+  assert.ok(Math.abs(l.xp - 60 * 2 * 10 * b) < 1e-6, String(l.xp));
+  const a = m.activityRate(p, 'fish', ad.fish.activities[0]);
+  assert.ok(Math.abs(a.xpPerProgress - r.xpPerAction / r.progressPerAction) < 1e-9);
+  // processing: material save pays no XP
+  const c = m.taskRates(p, { skill: 'cook', activityId: 'shrimp', quantity: 40, type: 'processing' }, { req: 1, successXP: 10 });
+  const sc = m.successChance(p, 'cook', 1);
+  assert.ok(m.doubleOrSave(p, 'cook', 1) > 0);
+  assert.ok(Math.abs(c.xpPerAction - (sc * 10 + (1 - sc) * 1) * (1 + m.xpBonus(p, 'cook'))) < 1e-9);
+});

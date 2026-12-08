@@ -220,7 +220,9 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     const actions = progressPerAction > 0 ? remaining / progressPerAction : Infinity;
     const bxp = successXP != null ? successXP : baseXp(skill, task.activityId);
     const mult = (1 + bonus) * (task.lucky ? R.LUCK_TASK_XP_MULT : 1);
-    let xpPerAction = bxp == null ? null : (succ * bxp + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
+    // Double gather pays the success XP for the second item too (the owner, 8 Dec 2026: "double gather gives double xp
+    // too. atlas is correct"; the Atlas measured 1.0x extra success XP per double). Material save pays nothing extra.
+    let xpPerAction = bxp == null ? null : (succ * bxp * (gather ? 1 + dbl : 1) + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
     // Processing without enough real input uses Scrap (half XP, scrap product).
     let scrapShare = 0;
     if (!gather && task.type === 'processing' && remaining > 0 && isFinite(haveInputs)) scrapShare = Math.max(0, Math.min(1, (remaining - haveInputs) / remaining));
@@ -240,7 +242,7 @@ export function createSkillingModel({ items, raidTrees, nodesById, activitiesDat
     const gather = R.GATHER_SKILLS.includes(skill);
     const prog = gather ? succ * (1 + dbl) : succ;
     const bonus = bonusCache != null ? bonusCache : xpBonus(p, skill);
-    const xpa = (succ * a.successXP + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
+    const xpa = (succ * a.successXP * (gather ? 1 + dbl : 1) + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
     return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
   }
 

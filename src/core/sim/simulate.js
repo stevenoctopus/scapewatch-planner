@@ -330,7 +330,7 @@ import { potionWalk, potionForRate, WALK_PRICE_NOTE } from './movePotions.js';
 import { potionKind } from './potions.js';
 import { foodRows, healPerBite, FOOD_NOTES, PLUNDER_NOTE } from './food.js';
 import { sharedCost, SKILL_CREDITS, SKILL_POOL_NOTE } from './credits.js';
-import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, TELEPORT_TIER_NOTE, QUEUE_ORDER_NOTE, WALK_NOTES } from './walking.js';
+import { walkPotionTrack, walkPotionId, retravelTrack, taskMixNodes, activityNodes, encounterNodes, teleportPool, tasksPerHourOf, nodeTour, batchOrderTravel, pairTravel, TELEPORT_DELAY_SEC, TELEPORT_DELAY_NOTE, TELEPORT_RANDOM_BANK_NOTE, QUEUE_ORDER_NOTE, WALK_NOTES } from './walking.js';
 import { gearPlayer, gearLoadouts, ownedEquipment, GEAR_EFFECTS_NOTE, GEAR_EQUIP_NOTE } from './gear.js';
 /** The gold split's donation column (syncGold's note in simulate). */
 export const DONATE_COL = 'donate:gold';
@@ -1501,8 +1501,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // The queue's rows are walked in batches in a tour order of the map (walking.batchOrderTravel: exact for that
   // policy, an upper bound on the best reordering): the walk into each node from the last split's task mix, with the
   // batch size (≤ the queue's rows) and direction chosen for the least time a task. Teleport crystals fire on every
-  // task walk past a threshold, with no off switch (client getTeleportPlan); with several tiers held the lowest tier
-  // whose threshold the walk passes fires (walking.firingTier: Steven and the recorded walks). Each tier's charges are
+  // task walk past a threshold, with no off switch (client getTeleportPlan); with several tiers held the highest tier
+  // fires, on a walk past its threshold (walking.firingTier: the game's tooltip and the Atlas). Each tier's charges are
   // a forced drain (src.drain, not src.uses: no choice for the LP); the stretch ends when a pool runs out (the stock
   // event), and the next plan walks on the tiers left.
   const tourMemo = new Map();
@@ -1548,7 +1548,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         }
         u.src.drain = drain;
         u.src.teleport = { chargesPerTask: per };
-        info(TELEPORT_DELAY_NOTE); if (held.size > 1) info(TELEPORT_TIER_NOTE);
+        info(TELEPORT_DELAY_NOTE);
       }
       u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
       (out || (out = { ...act }))[id] = u;

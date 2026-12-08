@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.15
+// @version      0.51.16
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.15" : "dev";
+  var VERSION = true ? "0.51.16" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1380,7 +1380,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const actions = progressPerAction > 0 ? remaining / progressPerAction : Infinity;
       const bxp = successXP != null ? successXP : baseXp(skill, task.activityId);
       const mult = (1 + bonus) * (task.lucky ? R.LUCK_TASK_XP_MULT : 1);
-      let xpPerAction = bxp == null ? null : (succ * bxp + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
+      let xpPerAction = bxp == null ? null : (succ * bxp * (gather ? 1 + dbl : 1) + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
       let scrapShare = 0;
       if (!gather && task.type === "processing" && remaining > 0 && isFinite(haveInputs)) scrapShare = Math.max(0, Math.min(1, (remaining - haveInputs) / remaining));
       if (xpPerAction != null && scrapShare > 0) xpPerAction *= 1 - scrapShare + scrapShare / R.SCRAP_XP_DIVISOR;
@@ -1406,7 +1406,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const gather = R.GATHER_SKILLS.includes(skill);
       const prog = gather ? succ * (1 + dbl) : succ;
       const bonus = bonusCache2 != null ? bonusCache2 : xpBonus(p, skill);
-      const xpa = (succ * a.successXP + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
+      const xpa = (succ * a.successXP * (gather ? 1 + dbl : 1) + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
       return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
     }
     return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, xpBonusParts, xpBonusFrom, skillKit, kitDuration, kitSuccess, kitXpBonus, taskRatesKit, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
@@ -5243,9 +5243,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { H: best.H, zigzag: best.zigzag, px: best.px, charges: best.charges, at };
   }
-  var TELEPORT_TIER_NOTE = "unmodelled: with several teleport tiers held, the lowest tier whose threshold a walk passes fires (Steven and the recorded walks; the client only shows the head stack)";
   function firingTier(d, held) {
-    for (const k of [1, 2, 3]) if (held.has(k) && d > TELEPORT_THRESHOLD[k]) return k;
+    for (const k of [3, 2, 1]) if (held.has(k)) return d > TELEPORT_THRESHOLD[k] ? k : 0;
     return 0;
   }
   function pairTravel(m, held, only) {
@@ -15792,7 +15791,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           u.src.drain = drain;
           u.src.teleport = { chargesPerTask: per };
           info(TELEPORT_DELAY_NOTE);
-          if (held.size > 1) info(TELEPORT_TIER_NOTE);
         }
         u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
         (out || (out = { ...act }))[id] = u;
@@ -20408,7 +20406,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.15" : "dev";
+  var VERSION = true ? "0.51.16" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -21354,7 +21352,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const actions = progressPerAction > 0 ? remaining / progressPerAction : Infinity;
       const bxp = successXP != null ? successXP : baseXp(skill, task.activityId);
       const mult = (1 + bonus) * (task.lucky ? R.LUCK_TASK_XP_MULT : 1);
-      let xpPerAction = bxp == null ? null : (succ * bxp + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
+      let xpPerAction = bxp == null ? null : (succ * bxp * (gather ? 1 + dbl : 1) + (1 - succ) * Math.max(1, Math.floor(bxp * 0.1))) * mult;
       let scrapShare = 0;
       if (!gather && task.type === "processing" && remaining > 0 && isFinite(haveInputs)) scrapShare = Math.max(0, Math.min(1, (remaining - haveInputs) / remaining));
       if (xpPerAction != null && scrapShare > 0) xpPerAction *= 1 - scrapShare + scrapShare / R.SCRAP_XP_DIVISOR;
@@ -21380,7 +21378,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const gather = R.GATHER_SKILLS.includes(skill);
       const prog = gather ? succ * (1 + dbl) : succ;
       const bonus = bonusCache2 != null ? bonusCache2 : xpBonus(p, skill);
-      const xpa = (succ * a.successXP + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
+      const xpa = (succ * a.successXP * (gather ? 1 + dbl : 1) + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
       return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
     }
     return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, xpBonusParts, xpBonusFrom, skillKit, kitDuration, kitSuccess, kitXpBonus, taskRatesKit, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
@@ -24760,9 +24758,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { H: best.H, zigzag: best.zigzag, px: best.px, charges: best.charges, at };
   }
-  var TELEPORT_TIER_NOTE = "unmodelled: with several teleport tiers held, the lowest tier whose threshold a walk passes fires (Steven and the recorded walks; the client only shows the head stack)";
   function firingTier(d, held) {
-    for (const k of [1, 2, 3]) if (held.has(k) && d > TELEPORT_THRESHOLD[k]) return k;
+    for (const k of [3, 2, 1]) if (held.has(k)) return d > TELEPORT_THRESHOLD[k] ? k : 0;
     return 0;
   }
   function pairTravel(m, held, only) {
@@ -30639,7 +30636,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           u.src.drain = drain;
           u.src.teleport = { chargesPerTask: per };
           info(TELEPORT_DELAY_NOTE);
-          if (held.size > 1) info(TELEPORT_TIER_NOTE);
         }
         u.src.queueOrder = { H: ord.H, zigzag: ord.zigzag };
         (out || (out = { ...act }))[id] = u;

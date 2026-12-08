@@ -337,13 +337,15 @@ test('stock: crystals in the bank and active charges go to their tier\'s charge 
   assert.equal(s['teleport:t1'], 75);
 });
 
-test('firingTier: the lowest held tier whose threshold the walk passes fires', () => {
+test('firingTier: the highest held tier fires, on a walk past its threshold', () => {
   const all = new Set([1, 2, 3]);
   assert.equal(firingTier(9000, all), 0);
   assert.equal(firingTier(11000, all), 3);
-  assert.equal(firingTier(13000, all), 2);
-  assert.equal(firingTier(16000, all), 1);
-  assert.equal(firingTier(16000, new Set([2, 3])), 2);
+  assert.equal(firingTier(13000, all), 3);
+  assert.equal(firingTier(16000, all), 3);
+  assert.equal(firingTier(16000, new Set([2, 3])), 3);
+  assert.equal(firingTier(16000, new Set([1, 2])), 2);
   assert.equal(firingTier(13000, new Set([1])), 0);
   assert.equal(firingTier(11000, new Set([1, 2])), 0);
+  assert.equal(firingTier(13000, new Set([1, 2])), 2);
 });
