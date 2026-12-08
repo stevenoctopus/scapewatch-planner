@@ -49,7 +49,7 @@ import { raidRareChance, RESPAWN_NOTE } from '../raids.js';
 import { BUCKETS } from '../endState.js';
 import { chestLog, chestKeys, chestYield, chestCompletionXP, chestRolls, chestUnlockOneIn, TIERS } from './scrolls.js';
 import { taskLog, almanacOneIn, TELESCOPE_ONE_IN_DROP_CHANCE, TELESCOPE_SHINY_ONE_IN } from './taskDrops.js';
-import { firstsLog, firstOf, CREATE_TOTAL, GOD_LUCKY_NOTE, SOURCE_NOTE, YIELD_PER_ACTION_NOTE } from './firsts.js';
+import { firstsLog, firstOf, CREATE_TOTAL, GOD_LUCKY_NOTE, SOURCE_NOTE, YIELD_PER_ACTION_NOTE, JAR_PUBLISHED_NOTE } from './firsts.js';
 
 /** Hard XP cap per skill (docs/mechanics.md). */
 export const XP_CAP = 500e6;
@@ -459,7 +459,7 @@ export function dropRates(st, p, m, shares, tracks, opts = {}) {
       for (const g of F.god) if (g.source === src.activityId && g.skill === src.skill && !ownedEntry(st, g)) { add(g.keys[0], s * src.successPerHour / g.oneIn); note(GOD_LUCKY_NOTE); }
     }
     // the first gold / Jar of Sweat / Jar of Dirt at the measured chance per action (rates.js src.yieldPerHour)
-    if (src && src.kind === 'skill' && src.yieldPerHour) for (const e of F.yields) if (e.skill === src.skill && src.yieldPerHour[e.id] > 0 && !ownedEntry(st, e)) { add(e.keys[0], s * src.yieldPerHour[e.id]); note(YIELD_PER_ACTION_NOTE); }
+    if (src && src.kind === 'skill' && src.yieldPerHour) for (const e of F.yields) if (e.skill === src.skill && src.yieldPerHour[e.id] > 0 && !ownedEntry(st, e)) { add(e.keys[0], s * src.yieldPerHour[e.id]); note(src.yieldPublished ? JAR_PUBLISHED_NOTE : YIELD_PER_ACTION_NOTE); }
     // fortify with no run behind it (ctx.measured.fortify, a test-only override): the Fortress log stays unpriced
     if (id === 'fortify' && !(src && src.kind === 'fortress')) note(UNPRICED.fortress);
     if (!src) continue;

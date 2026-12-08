@@ -280,3 +280,33 @@ test('real game script: the Creating section is the catalog\'s 427 entries, and 
   assert.deepEqual(swift && swift.ways[0].pools, { 'made:brew:t3': 1, 'item:jar_of_sweat': 1 });
   assert.deepEqual(swift.ways[0].xp, { brew: 46 });
 });
+
+// --- the jars at their published chance (firsts.jarChance; Steven: published figures before the account's counts) ---
+import { jarChance, JAR_SKILLS, JAR_PUBLISHED_NOTE } from '../src/core/sim/firsts.js';
+import { itemPool } from '../src/core/sim/rates.js';
+
+test('jars: a Vigor or Discover track makes its jar at (tier + 1) in 20 per successful action, whatever was recorded', () => {
+  assert.equal(jarChance(0), 0.05); assert.equal(jarChance(5), 0.3); assert.equal(jarChance(10), 0.55);
+  const items2 = { ...items, jar_of_sweat: { type: 'misc', tier: 0 }, jar_of_dirt: { type: 'misc', tier: 0 } };
+  const ad2 = {
+    ...ad,
+    vigor: { type: 'gathering', activities: [{ id: 'jumping_jacks', tier: 0, level: 1, successXP: 8 }, { id: 'burpees', tier: 5, level: 50, successXP: 60 }] },
+    discover: { type: 'gathering', activities: [{ id: 'rocks', tier: 0, level: 1, successXP: 8 }] },
+  };
+  const m = createModel({ nodes: [], paths: [], encounters: [], items: items2, xpTable, activitiesData: ad2 });
+  const p = { ...player({ vigor: 60, discover: 5 }), collectionsTotal: 2368, collectionsCount: 0 }, st = initState(p, m);
+  // a recorded chance far from the published one changes nothing for the jars
+  for (const measured of [{}, { skillYields: { vigor: { itemId: 'jar_of_sweat', n: 100, k: 90, p: 0.9, ci: [0.8, 0.95] } } }]) {
+    const tr = trackRates(st, p, m, { ad: ad2, levers: {}, measured });
+    for (const [id, skill, tier] of [['skill:vigor:t5', 'vigor', 5], ['skill:vigor:t0', 'vigor', 0], ['skill:discover:t0', 'discover', 0]]) {
+      const t = tr[id];
+      assert.ok(t && t.known, id);
+      const want = t.src.successPerHour * (tier + 1) / 20;
+      near(t.src.makes[itemPool(JAR_SKILLS[skill])], want, id + ' makes');
+      near(t.src.yieldPerHour[JAR_SKILLS[skill]], want, id + ' first jar');
+    }
+  }
+  // the first jar entries are priced with nothing recorded, and the run says where the chance is from
+  const r = simulate(m, p, {}, { ad: ad2, levers: {}, measured: {}, goals: { vigor: X(61) }, log: true }, { maxSteps: 3 });
+  assert.ok(r.unknown.includes(JAR_PUBLISHED_NOTE));
+});

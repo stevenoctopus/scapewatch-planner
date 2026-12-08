@@ -67,6 +67,12 @@ export const CREATE_TOTAL = 427;
 // Vigor actions only", and Discover's jar): the skill whose actions give each. Their chance per action is not in the
 // client, so it is measured from the account's own actions (app/knowledge.js yields; skillYieldRates).
 export const SKILL_YIELDS = { plunder: 'gold', vigor: 'jar_of_sweat', discover: 'jar_of_dirt' };
+// Jars are published (the wiki's loot tables of the Vigor and Discover activities): a Jar of Sweat per Vigor action
+// and a Jar of Dirt per Discover action at weight tier + 1 of 20 (T0 5%, T5 30%, T10 55%). Published figures come
+// before the account's own counts (Steven, 8 Dec 2026), so these two are never measured.
+export const JAR_SKILLS = Object.freeze({ vigor: 'jar_of_sweat', discover: 'jar_of_dirt' });
+export const jarChance = tier => (Math.max(0, Math.min(10, tier || 0)) + 1) / 20;
+export const JAR_PUBLISHED_NOTE = 'published: a Jar of Sweat per Vigor action and a Jar of Dirt per Discover action at (tier + 1) in 20 (the wiki\'s loot tables); counted on successful actions (a failed action\'s roll is not stated), a lucky one twice';
 /** Actions recorded before a measured chance is used. */
 export const MIN_YIELD_ACTIONS = 30;
 const wilson = (k, n) => {

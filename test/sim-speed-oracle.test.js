@@ -19,6 +19,8 @@ import { fightGrid, skillGrid, walkAccount, walk, ratesHash, WALK_STEPS, runCase
 // for free: a change meant to move results, +0.4% to +0.7% on the runs' last event), with this file's run options.
 // Runs and rates regenerated again for gold (monster loot gold, Plunder's published gold, Coin Purses, monster-dropped
 // unlocks switching on: changes meant to move results).
+// Rates regenerated for the jars (Vigor and Discover tracks make their jar at the published chance: a change meant to
+// move the rates; the runs did not move).
 const golden = JSON.parse(readFileSync(new URL('./speed-golden.json', import.meta.url)));
 const M = { createModel, createCombatModel, createSkillingModel, initState, toPlayer, levelFor, trackRates, fightTracks, simulate };
 

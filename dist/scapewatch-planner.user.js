@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.6
+// @version      0.50.7
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.6" : "dev";
+  var VERSION = true ? "0.50.7" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -5432,6 +5432,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var WHALE_RIBS = Object.freeze({ id: "sturdy_whale_ribs", source: "raw_whale" });
   var CREATE_TOTAL = 427;
   var SKILL_YIELDS = { plunder: "gold", vigor: "jar_of_sweat", discover: "jar_of_dirt" };
+  var JAR_SKILLS = Object.freeze({ vigor: "jar_of_sweat", discover: "jar_of_dirt" });
+  var jarChance = (tier) => (Math.max(0, Math.min(10, tier || 0)) + 1) / 20;
+  var JAR_PUBLISHED_NOTE = "published: a Jar of Sweat per Vigor action and a Jar of Dirt per Discover action at (tier + 1) in 20 (the wiki's loot tables); counted on successful actions (a failed action's roll is not stated), a lucky one twice";
   var MIN_YIELD_ACTIONS = 30;
   var wilson = (k, n) => {
     if (!(n > 0)) return [0, 1];
@@ -5905,7 +5908,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (src && src.kind === "skill" && src.yieldPerHour) {
         for (const e of F.yields) if (e.skill === src.skill && src.yieldPerHour[e.id] > 0 && !ownedEntry(st, e)) {
           add(e.keys[0], s * src.yieldPerHour[e.id]);
-          note(YIELD_PER_ACTION_NOTE);
+          note(src.yieldPublished ? JAR_PUBLISHED_NOTE : YIELD_PER_ACTION_NOTE);
         }
       }
       if (id === "fortify" && !(src && src.kind === "fortress")) note(UNPRICED.fortress);
@@ -7427,7 +7430,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  var JAR_RATE_NOTE = "unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): jars come from the bank and from monster loot only";
+  var JAR_RATE_NOTE = JAR_PUBLISHED_NOTE;
   function movementPoolsOf(ctx) {
     const out = { jar_of_sweat: JAR_POOL };
     const acts = ctx && ctx.ad && ctx.ad.brew && ctx.ad.brew.activities || [];
@@ -7593,6 +7596,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const failPerHour = (1 - c) * (1 - succ) * n.actions * perH;
       src.yieldPerHour = { [sy.itemId]: sy.pS != null ? successActionsPerHour * sy.pS + failPerHour * sy.pF : (successActionsPerHour + failPerHour) * sy.p };
     }
+    const jar = JAR_SKILLS[skill] ? successPerHour * jarChance(tier) : 0;
+    if (jar > 0) {
+      src.yieldPerHour = { [JAR_SKILLS[skill]]: jar };
+      src.yieldPublished = true;
+      notes.push(JAR_PUBLISHED_NOTE);
+    }
     if (b.alt) src.alt = true;
     if (PROCESS_PAIRS[skill]) {
       const failActionsPerHour = (1 - c) * (1 - succ) * n.actions * perH;
@@ -7611,6 +7620,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       src.stall = { activityId: b.a.id, goldPerItem: b.stall.gold };
       notes.push(NOTES3.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES3.luckyCost, NOTES3.stallLog);
     }
+    if (jar > 0) src.makes = { ...src.makes || {}, [itemPool(JAR_SKILLS[skill])]: jar };
     if (skill === "bard") src.scrollsPerHour = TIERS.map((j) => successPerHour * scrollChance(tier, j));
     else if (skill === "discover") {
       src.stepsPerHour = src.successActionsPerHour * scrollStepChance(b.lv);
@@ -7832,7 +7842,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out;
   }
   var DISCOVERY_INPUTS = /* @__PURE__ */ new Set(["barding_notes", "jar_of_dirt"]);
-  var DISCOVERY_INPUT_NOTE = "unmodelled: Barding Notes and Jars of Dirt for Potions of Discovery come from the bank only (their rates per Bard / Discover action are not measured yet)";
+  var DISCOVERY_INPUT_NOTE = "unmodelled: Barding Notes for Potions of Discovery come from the bank only (their share of Bard's loot table is not published in what was checked); Jars of Dirt come from Discover actions at the published chance";
   function discoveryChoices(st, ctx, brewLevel, makers = /* @__PURE__ */ new Set()) {
     const stock = st.stock || {}, out = [], has = (pl) => stock[pl] > 0 || makers.has(pl);
     const ids = Object.keys(R.DISCOVERY_POTION_LOOKUP).sort((a, b) => R.DISCOVERY_POTION_LOOKUP[b].tier - R.DISCOVERY_POTION_LOOKUP[a].tier);
@@ -14155,12 +14165,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return gold <= st.gold ? plan2 : null;
     }
-    const skillYields = ctx.measured && ctx.measured.skillYields || null;
+    const skillYields = { ...ctx.measured && ctx.measured.skillYields || {} };
+    for (const s in JAR_SKILLS) skillYields[s] = { itemId: JAR_SKILLS[s], published: true };
     const yieldKeys = [];
     if (logRequired && skillYields) {
       for (const e of firstsLogOf(m).yields) if (skillYields[e.skill] && !ownedEntry(st, e)) {
         yieldKeys.push(e.keys[0]);
-        info(yieldNote(e.skill, skillYields[e.skill]));
+        info(skillYields[e.skill].published ? JAR_PUBLISHED_NOTE : yieldNote(e.skill, skillYields[e.skill]));
       }
     }
     const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft, skillYields) : [];
@@ -19268,7 +19279,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.6" : "dev";
+  var VERSION = true ? "0.50.7" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -22458,6 +22469,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var WHALE_RIBS = Object.freeze({ id: "sturdy_whale_ribs", source: "raw_whale" });
   var CREATE_TOTAL = 427;
   var SKILL_YIELDS = { plunder: "gold", vigor: "jar_of_sweat", discover: "jar_of_dirt" };
+  var JAR_SKILLS = Object.freeze({ vigor: "jar_of_sweat", discover: "jar_of_dirt" });
+  var jarChance = (tier) => (Math.max(0, Math.min(10, tier || 0)) + 1) / 20;
+  var JAR_PUBLISHED_NOTE = "published: a Jar of Sweat per Vigor action and a Jar of Dirt per Discover action at (tier + 1) in 20 (the wiki's loot tables); counted on successful actions (a failed action's roll is not stated), a lucky one twice";
   var yieldNote = (skill, r) => "measured: " + r.itemId + " in " + r.k + " of " + r.n + " " + skill + " actions (" + (100 * r.p).toFixed(1) + "%, 95% interval " + (100 * r.ci[0]).toFixed(1) + "\\\\u2013" + (100 * r.ci[1]).toFixed(1) + "%): its first arrives at 1 / (actions per hour \\\\xD7 chance)";
   var YIELD_PER_ACTION_NOTE = "unmodelled: whether a failed action can give the first gold / Jar of Sweat / Jar of Dirt (records before the success split count every action alike); a lucky action's 2x rewards are not counted for it";
   var GOD_LUCKY_NOTE = "unmodelled: a lucky gathering action rolls the Chaos and God raws twice (its 2x rewards, as Bard's scrolls); the client does not say";
@@ -22904,7 +22918,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (src && src.kind === "skill" && src.yieldPerHour) {
         for (const e of F.yields) if (e.skill === src.skill && src.yieldPerHour[e.id] > 0 && !ownedEntry(st, e)) {
           add(e.keys[0], s * src.yieldPerHour[e.id]);
-          note(YIELD_PER_ACTION_NOTE);
+          note(src.yieldPublished ? JAR_PUBLISHED_NOTE : YIELD_PER_ACTION_NOTE);
         }
       }
       if (id === "fortify" && !(src && src.kind === "fortress")) note(UNPRICED.fortress);
@@ -24965,7 +24979,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return out;
   }
-  var JAR_RATE_NOTE = "unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): jars come from the bank and from monster loot only";
+  var JAR_RATE_NOTE = JAR_PUBLISHED_NOTE;
   function movementPoolsOf(ctx) {
     const out = { jar_of_sweat: JAR_POOL };
     const acts = ctx && ctx.ad && ctx.ad.brew && ctx.ad.brew.activities || [];
@@ -25131,6 +25145,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const failPerHour = (1 - c) * (1 - succ) * n.actions * perH;
       src.yieldPerHour = { [sy.itemId]: sy.pS != null ? successActionsPerHour * sy.pS + failPerHour * sy.pF : (successActionsPerHour + failPerHour) * sy.p };
     }
+    const jar = JAR_SKILLS[skill] ? successPerHour * jarChance(tier) : 0;
+    if (jar > 0) {
+      src.yieldPerHour = { [JAR_SKILLS[skill]]: jar };
+      src.yieldPublished = true;
+      notes.push(JAR_PUBLISHED_NOTE);
+    }
     if (b.alt) src.alt = true;
     if (PROCESS_PAIRS[skill]) {
       const failActionsPerHour = (1 - c) * (1 - succ) * n.actions * perH;
@@ -25149,6 +25169,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       src.stall = { activityId: b.a.id, goldPerItem: b.stall.gold };
       notes.push(NOTES3.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), NOTES3.luckyCost, NOTES3.stallLog);
     }
+    if (jar > 0) src.makes = { ...src.makes || {}, [itemPool(JAR_SKILLS[skill])]: jar };
     if (skill === "bard") src.scrollsPerHour = TIERS.map((j) => successPerHour * scrollChance(tier, j));
     else if (skill === "discover") {
       src.stepsPerHour = src.successActionsPerHour * scrollStepChance(b.lv);
@@ -25370,7 +25391,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return out;
   }
   var DISCOVERY_INPUTS = /* @__PURE__ */ new Set(["barding_notes", "jar_of_dirt"]);
-  var DISCOVERY_INPUT_NOTE = "unmodelled: Barding Notes and Jars of Dirt for Potions of Discovery come from the bank only (their rates per Bard / Discover action are not measured yet)";
+  var DISCOVERY_INPUT_NOTE = "unmodelled: Barding Notes for Potions of Discovery come from the bank only (their share of Bard's loot table is not published in what was checked); Jars of Dirt come from Discover actions at the published chance";
   function discoveryChoices(st, ctx, brewLevel, makers = /* @__PURE__ */ new Set()) {
     const stock = st.stock || {}, out = [], has = (pl) => stock[pl] > 0 || makers.has(pl);
     const ids = Object.keys(R.DISCOVERY_POTION_LOOKUP).sort((a, b) => R.DISCOVERY_POTION_LOOKUP[b].tier - R.DISCOVERY_POTION_LOOKUP[a].tier);
@@ -27937,12 +27958,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       return gold <= st.gold ? plan2 : null;
     }
-    const skillYields = ctx.measured && ctx.measured.skillYields || null;
+    const skillYields = { ...ctx.measured && ctx.measured.skillYields || {} };
+    for (const s in JAR_SKILLS) skillYields[s] = { itemId: JAR_SKILLS[s], published: true };
     const yieldKeys = [];
     if (logRequired && skillYields) {
       for (const e of firstsLogOf(m).yields) if (skillYields[e.skill] && !ownedEntry(st, e)) {
         yieldKeys.push(e.keys[0]);
-        info(yieldNote(e.skill, skillYields[e.skill]));
+        info(skillYields[e.skill].published ? JAR_PUBLISHED_NOTE : yieldNote(e.skill, skillYields[e.skill]));
       }
     }
     const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft, skillYields) : [];

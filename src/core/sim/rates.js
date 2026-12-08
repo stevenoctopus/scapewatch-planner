@@ -68,7 +68,7 @@ import { createRaidModel } from '../raids.js';
 import { FORTRESS, ROLE_SKILLS } from '../fortress.js';
 import { TIERS, scrollChance, scrollStepChance } from './scrolls.js';
 import { firstsLogOf, ownedEntry } from './drops.js';
-import { firstOf, SKILL_YIELDS } from './firsts.js';
+import { firstOf, SKILL_YIELDS, JAR_SKILLS, jarChance, JAR_PUBLISHED_NOTE } from './firsts.js';
 import { activityNodes, bagKind, bagSlots, taskWalkPx, walkVigorXp, WALK_NOTES } from './walking.js';
 import { baseTaskQuantity, taskQuantity } from './taskQueue.js';
 import { potionDuration, potionEfficiency, almsOf, potionKind, potionRecipes, combatPotionsOf, POTION_ATTACK_NOTE, SPIRIT_POTION_NOTE, POTION_EFFICIENCY_NOTE } from './potions.js';
@@ -308,7 +308,7 @@ export function stallPools(items, shares) {
   }
   return out;
 }
-export const JAR_RATE_NOTE = 'unmodelled: Jars of Sweat per Vigor action (not in the client; measure it): jars come from the bank and from monster loot only';
+export const JAR_RATE_NOTE = JAR_PUBLISHED_NOTE; // (kept under its old name: the jars' rate is the published one now)
 /** { itemId: pool } for the movement potions, Jars of Sweat and (Unf) movement potions (their Brew tier from ctx.ad). */
 export function movementPoolsOf(ctx) {
   const out = { jar_of_sweat: JAR_POOL };
@@ -515,6 +515,11 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
     const failPerHour = (1 - c) * (1 - succ) * n.actions * perH;
     src.yieldPerHour = { [sy.itemId]: sy.pS != null ? successActionsPerHour * sy.pS + failPerHour * sy.pF : (successActionsPerHour + failPerHour) * sy.p };
   }
+  // Vigor's Jars of Sweat and Discover's Jars of Dirt at the published chance (firsts.jarChance): per successful
+  // action, a lucky one twice (its 2x rewards, as Bard's scrolls). They go to the item's pool (the movement potions'
+  // and the Potions of Discovery's raw) and price the first jar's log entry.
+  const jar = JAR_SKILLS[skill] ? successPerHour * jarChance(tier) : 0;
+  if (jar > 0) { src.yieldPerHour = { [JAR_SKILLS[skill]]: jar }; src.yieldPublished = true; notes.push(JAR_PUBLISHED_NOTE); }
   if (b.alt) src.alt = true;
   // material flow (Task 7i; see PROCESS_PAIRS)
   if (PROCESS_PAIRS[skill]) {
@@ -538,6 +543,7 @@ function tierTrack(skill, ctx, notes, b, c, walk = null, scrap = false, stampabl
     src.stall = { activityId: b.a.id, goldPerItem: b.stall.gold };
     notes.push(BARTER_NOTES.stallMeasured(b.a.id, b.stall.mix, b.stall.gold), BARTER_NOTES.luckyCost, BARTER_NOTES.stallLog);
   }
+  if (jar > 0) src.makes = { ...(src.makes || {}), [itemPool(JAR_SKILLS[skill])]: jar };
   // Treasure Scrolls (scrolls.js): Bard loot rolls a scroll of tier j at scrollChance(tier, j) per successful action (a
   // lucky action twice: "2x rewards"); Discover completes a step at scrollStepChance(Discover level) per successful
   // action. A lucky Discover action rolls it once: a step is not loot, and the client says nothing of doubling it.
@@ -806,7 +812,7 @@ function fightPotionTracks(plain, choices, c, m, alms, fightsWith, purse = 1) {
 // Potions of Discovery (rules.js DISCOVERY_POTION_LOOKUP): banked ('potion:<id>') or finished as they go from Barding
 // Notes + a Jar of Dirt ('item:barding_notes', 'item:jar_of_dirt': bank stock only, DISCOVERY_INPUT_NOTE).
 export const DISCOVERY_INPUTS = new Set(['barding_notes', 'jar_of_dirt']);
-export const DISCOVERY_INPUT_NOTE = 'unmodelled: Barding Notes and Jars of Dirt for Potions of Discovery come from the bank only (their rates per Bard / Discover action are not measured yet)';
+export const DISCOVERY_INPUT_NOTE = 'unmodelled: Barding Notes for Potions of Discovery come from the bank only (their share of Bard\'s loot table is not published in what was checked); Jars of Dirt come from Discover actions at the published chance';
 /**
  * The Potion of Discovery options at state st: [{ potion, brewed, per: { pool: units per potion }, xp: { skill: XP per
  * potion } }]: the highest tier held, and the highest tier Brew can finish (FINISHING_RECIPES, level TIER_LEVELS[tier])

@@ -321,7 +321,7 @@ import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, BLUEPRINT_NOTE, FINISH_XP_NOTE } from './craftLog.js';
 import { logKeyOf, dropRates, SCROLL_TRIP_NOTE, XP_CAP, isUnpriced, unpricedLogSections, poissonMedian, fortressUnreached, pricedLogKeys, fortressKeys, xpChanceKeys, chestLogOf, taskLogOf, ownedEntry, parallelFamilies, firstsLogOf } from './drops.js';
-import { yieldNote } from './firsts.js';
+import { yieldNote, JAR_SKILLS, JAR_PUBLISHED_NOTE } from './firsts.js';
 import { expectedOrderStats, expectedMaxWithGoal, ArrivalPaths } from './expect.js';
 import { TIERS, chestYield, chestCompletionXP, scrollSteps, chestCol, scrollPool, STEPS_POOL, scrollQueue, queueRows, queueKey, tripExtraPx, tripId, potionTripId } from './scrolls.js';
 import { collectionLuckXp, R } from '../rules.js';
@@ -501,9 +501,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return gold <= st.gold ? plan : null;
   }
   // the first gold / Jar of Sweat / Jar of Dirt, priced at their measured chance per action (firsts.skillYieldRates)
-  const skillYields = (ctx.measured && ctx.measured.skillYields) || null;
+  // (the jars' chance is published, firsts.jarChance: their entries are priced whatever was recorded)
+  const skillYields = { ...((ctx.measured && ctx.measured.skillYields) || {}) };
+  for (const s in JAR_SKILLS) skillYields[s] = { itemId: JAR_SKILLS[s], published: true };
   const yieldKeys = [];
-  if (logRequired && skillYields) for (const e of firstsLogOf(m).yields) if (skillYields[e.skill] && !ownedEntry(st, e)) { yieldKeys.push(e.keys[0]); info(yieldNote(e.skill, skillYields[e.skill])); }
+  if (logRequired && skillYields) for (const e of firstsLogOf(m).yields) if (skillYields[e.skill] && !ownedEntry(st, e)) { yieldKeys.push(e.keys[0]); info(skillYields[e.skill].published ? JAR_PUBLISHED_NOTE : yieldNote(e.skill, skillYields[e.skill])); }
   const excluded = logRequired ? unpricedLogSections(m, st, fortressPriced, questsPriced, craft, skillYields) : [];
   excluded.forEach(block);
   // the priced log entries the account lacks: each must be owned before the run is done (ruling U)
