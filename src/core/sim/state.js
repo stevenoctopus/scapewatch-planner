@@ -1,6 +1,8 @@
 // Simulation state: the player's account as a plain object the simulator advances, and the way back to a Player.
 // `own` holds the probability (0..1) that each thing is owned; the player view uses everything at >= 0.5.
 
+import { BUCKETS } from '../endState.js';
+
 const EXT = ['slay', 'delve', 'fortify', 'luck', 'alms'];
 const SKILL_CAPE_XP = 50e6, TRIM_XP = 100e6, TRIM_EXT_XP = 400e6;
 const MAX_LEVEL = 120;
@@ -18,6 +20,21 @@ export function levelFor(xp, xpTable) {
 // Only the five extended skills go past 99; the others stop there.
 const levelCap = s => (EXT.includes(s) ? MAX_LEVEL : 99);
 const skillLevel = (s, xp, xpTable) => Math.min(levelFor(xp, xpTable), levelCap(s));
+
+// A monster's rare is owned under its log key, 'log:<monster>:<item>' (drops.js), and the item can be an unlock too:
+// the enchanted tools, the Spirit Conduits, the Ancient and Chaos shards. The game gives both at once (the export of
+// an account that has one lists it under collections and under unlocks), so the log key carries the unlock:
+// unlockKeyOf is its '<bucket>:<item>' key, or null for a key that is no log key or whose item is no unlock.
+const unlockMemo = new WeakMap();
+export function unlockKeyOf(key, items) {
+  if (!items || key.charCodeAt(0) !== 108 || !key.startsWith('log:')) return null;
+  let mp = unlockMemo.get(items); if (!mp) unlockMemo.set(items, mp = new Map());
+  let u = mp.get(key);
+  if (u !== undefined) return u;
+  const id = key.slice(key.indexOf(':', 4) + 1), it = items[id], b = it && it.unlockType && BUCKETS[it.unlockType];
+  mp.set(key, u = b ? b + ':' + id : null);
+  return u;
+}
 
 export function initState(p, m) {
   const xpTable = (m && m.xpTable) || null;
@@ -48,6 +65,7 @@ export function initState(p, m) {
     stock: {}, // raws and products by pool (Task 7i): simulate.js fills it from the bank (rates.materialStock)
     done: new Set(),
     xpTable, // lets toPlayer recompute levels from XP
+    items: (m && m.items) || null, // lets toPlayer turn an owned log key into its unlock (unlockKeyOf)
   };
 }
 
@@ -107,6 +125,8 @@ function ownedOf(st, p) {
     } else if (kind === 'log') {
       const j = rest.indexOf(':');
       (collections[rest.slice(0, j)] = collections[rest.slice(0, j)] || {})[rest.slice(j + 1)] = true;
+      const u = unlockKeyOf(key, st.items);
+      if (u) { const b = u.slice(0, u.indexOf(':')); (unlocks[b] = unlocks[b] || {})[rest.slice(j + 1)] = true; }
     } else {
       (unlocks[kind] = unlocks[kind] || {})[rest] = true;
     }

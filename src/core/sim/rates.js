@@ -61,7 +61,7 @@
 // docs/mechanics.md; Discover 40): its full doubled XP (skilling: X_l; slay: 2 × 40 × (Slay + trained XP per kill)),
 // or null when the skill has no default size.
 
-import { toPlayer, levelFor, totalLevel } from './state.js';
+import { toPlayer, levelFor, totalLevel, unlockKeyOf } from './state.js';
 import { luckChanceFor, R, unlockCount } from '../rules.js';
 import { STYLE_MAP, COMBAT_SKILLS, RESPAWN_REDUCTION_ALMS } from '../combat.js';
 import { createRaidModel } from '../raids.js';
@@ -1023,8 +1023,13 @@ function ownParts(st, m, ids) {
   const id = str => { let i = ids.get(str); if (i === undefined) ids.set(str, i = ids.size); return i; };
   const shared = [], perList = {};
   const items = m.items || NO_AD;
-  for (const k of Object.keys(st.own)) {
-    if (!(st.own[k] >= 0.5) || k.startsWith('log:')) continue;
+  for (let k of Object.keys(st.own)) {
+    if (!(st.own[k] >= 0.5)) continue;
+    if (k.startsWith('log:')) {
+      // a log key that carries an unlock (a monster's enchanted tool: state.unlockKeyOf) counts as that unlock
+      k = unlockKeyOf(k, m.items);
+      if (k === null || st.own[k] >= 0.5) continue;
+    }
     const o = ownerOf(k, items);
     if (o === null) shared.push(k); else (perList[o] || (perList[o] = [])).push(k);
   }

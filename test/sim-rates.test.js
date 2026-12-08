@@ -397,3 +397,19 @@ test('a track rate is not linear in the collector share (so the rate at the expe
   const b = c => xpBonusAt(initState({ ...fx.player, collectionsCount: c, collectionsTotal: 1000 }, m), fx.player, m, 'brew');
   near(b(500), (b(0) + b(1000)) / 2);
 });
+
+// A monster's enchanted tool arrives under its log key; its bonus is the tool's (state.unlockKeyOf), and the cached
+// rates see the arrival.
+test("a tool owned under its monster's log key rates as the tool owned", () => {
+  const items = { enchanted_lantern_t1: { name: '[T1] Enchanted Lantern', type: 'unlock', tier: 0, unlockType: 'tool', unlockSkill: 'all_skills' } };
+  const mT = createModel({ nodes: [], paths: [], encounters: [], items, xpTable, activitiesData: ad });
+  const s0 = initState(fx.player, mT);
+  const base = trackRates(s0, fx.player, mT, ctx)['skill:brew:t0'];
+  const sLog = { ...s0, own: { ...s0.own, 'log:feeble_rage_slime:enchanted_lantern_t1': 1 } };
+  const sTool = { ...s0, own: { ...s0.own, 'tools:enchanted_lantern_t1': 1 } };
+  const viaLog = trackRates(sLog, fx.player, mT, ctx)['skill:brew:t0'];
+  const viaTool = trackRates(sTool, fx.player, mT, ctx, { nocache: true })['skill:brew:t0'];
+  assert.deepStrictEqual(viaLog, viaTool);
+  assert.ok(viaLog.xp.brew > base.xp.brew, viaLog.xp.brew + ' vs ' + base.xp.brew);
+  assert.equal(xpBonusAt(sLog, fx.player, mT, 'brew'), xpBonusAt(sTool, fx.player, mT, 'brew'));
+});

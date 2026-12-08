@@ -314,7 +314,7 @@
 // finish of everything else, the skill goals and the gated entries that could be farmed (null when anything else
 // blocks too).
 
-import { initState, toPlayer, totalLevel, levelFor } from './state.js';
+import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
 import { trackRates, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE } from './rates.js';
 import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
@@ -640,7 +640,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // (ownership moves only in settle, which counts it: st.ownRev)
   let itemsAt = -1, itemsNow = null;
   // A log-only ownership event (Task AR fix 1, item 5; review AR I5): a monster's or a dungeon's rare that is not its
-  // family's last arrival. Its key is 'log:…' (no unlock, no daily item), its family keeps its one row (the last
+  // family's last arrival. Its key is 'log:…' and its item is no unlock (state.unlockKeyOf; no daily item), its family keeps its one row (the last
   // arrival's, still missing), and its monster still has a rare missing. So what is read off the owned set alone is
   // the same after it, and is carried over the count instead of being read again (carryOwned): the daily items owned
   // (dailyItems) and the monsters whose fights are candidates (withFights' ids for the entries left). Everything
@@ -648,7 +648,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // the LP (the collector share is in every rate, so none of that is the same). opts.noCarry (tests) reads both again.
   let leftIds = null, leftIdsAt = -1;
   const logOnly = key => {
-    if (opts.noCarry || !key.startsWith('log:')) return false;
+    if (opts.noCarry || !key.startsWith('log:') || unlockKeyOf(key, st.items)) return false; // (an enchanted tool's log key is an unlock too)
     const f = famOf.get(key);
     return !!f && f.last !== key && !got.has(f.last) && (f.id.startsWith('kill:') || f.id.startsWith('raid:'));
   };

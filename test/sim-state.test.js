@@ -45,3 +45,21 @@ test('pets, shinies, collections and gold round-trip; inputs are not mutated', (
   assert.deepEqual(p.collections.chest, { a: true, b: true });
   assert.equal(p.gold, 99);
 });
+
+// A monster's enchanted tool is owned under its log key ('log:<monster>:<item>', drops.js); the game gives the log
+// entry and the unlock together, so the player view carries both.
+test('an owned log key whose item is an unlock turns the unlock on', () => {
+  const items = { enchanted_lantern_t1: { type: 'unlock', tier: 0, unlockType: 'tool', unlockSkill: 'all_skills' }, spirit_conduit_1: { type: 'unlock', unlockType: 'conduit' }, slime_ball: { type: 'material' } };
+  const mI = createModel({ nodes: [], paths: [], encounters: [], items, xpTable });
+  const st = initState(fx.player, mI);
+  st.own['log:feeble_rage_slime:enchanted_lantern_t1'] = 1; st.own['log:dire_lich:spirit_conduit_1'] = 0.5;
+  st.own['log:feeble_rage_slime:slime_ball'] = 1; st.own['log:savage_lich:spirit_conduit_2'] = 0.4;
+  const p = toPlayer(st, fx.player);
+  assert.equal(p.unlocks.tools.enchanted_lantern_t1, true);
+  assert.equal(p.unlocks.conduits.spirit_conduit_1, true);
+  assert.equal(p.collections.feeble_rage_slime.enchanted_lantern_t1, true);
+  assert.equal(p.collections.feeble_rage_slime.slime_ball, true);
+  assert.equal((p.unlocks.tools || {}).slime_ball, undefined);
+  assert.equal((p.unlocks.conduits || {}).spirit_conduit_2, undefined);
+  assert.equal(fx.player.unlocks.tools && fx.player.unlocks.tools.enchanted_lantern_t1, undefined); // the export is not touched
+});
