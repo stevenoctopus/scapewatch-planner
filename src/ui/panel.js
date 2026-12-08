@@ -43,19 +43,21 @@ export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, a
 
 /**
  * The Plan tab's boosts (app/simApp.js getBoosts; sim/boosts.js): the unlock drops still missing of the monsters you
- * can fight, by hours saved per hour of kills. Read-only.
+ * can fight, by what a drop now saves. Read-only.
  */
 export function boostsHtml(b) {
   if (!b) return '';
-  let h = '<div class="sec">Boosts to get first</div>';
+  let h = '<div class="sec">Missing boosts</div>';
   if (b.error) return h + '<div class="help">Could not be worked out: ' + esc(b.error) + '</div>';
   if (!b.at) return h + '<div class="help">Working out what each missing boost is worth…</div>';
   if (!b.list.length) return h + '<div class="help">' + (b.valued ? 'No missing boost of a monster you can fight now would shorten the finish.' : 'No monster you can fight now drops a boost you are missing.') + '</div>';
   const big = v => (v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'k' : fmt(v));
+  // hours as hours, minutes or seconds, whichever reads best
+  const span = v => (v >= 100 ? big(v) + ' h' : v >= 1 ? v.toFixed(1) + ' h' : v >= 1 / 60 ? Math.round(v * 60) + ' min' : Math.round(v * 3600) + ' s');
   const name = id => String(id).replace(/_/g, ' ');
-  h += '<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game\'s published drop rate per loot roll">Odds</th><th class="r" title="Hours its effect saves when it is on from now">Saves</th><th class="r" title="Expected hours of kills to the first drop, at your best safe fight">Kills take</th><th class="r" title="Hours saved per hour of those kills">Per hour</th></tr>' +
-    b.list.map(x => `<tr><td>${esc(x.name || name(x.itemId))}</td><td>${esc(name(x.taskId))}</td><td class="r">1 in ${fmt(x.oneIn)}</td><td class="r">${big(x.worth)} h</td><td class="r">${x.hoursToGet != null ? x.hoursToGet.toFixed(1) + ' h' : '—'}</td><td class="r chg">${x.perHour != null ? big(x.perHour) : '—'}</td></tr>`).join('') + '</table>';
-  h += '<div class="help">Each boost is solved exactly: the finish of today\'s solve with its effect on, against the finish without it, at your points as they are. A slay task\'s worth counts the chance its kills drop the boost. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points and rerolls do not chase a boost yet.' + (b.busy ? ' Updating…' : '') + '</div>';
+  h += '<table class="lv"><tr><th>Boost</th><th>From</th><th class="r" title="The game\'s published drop rate per loot roll">Odds</th><th class="r" title="Hours its effect saves if it is on from now to the end">Worth</th><th class="r" title="What each day of play without it loses">Lost per day</th><th class="r" title="Expected hours of play until it drops anyway, at the solve\'s own mix of tasks">Drops in</th><th class="r" title="What a drop right now saves: the loss until it would have dropped anyway. This is what a task\'s worth counts.">A drop now saves</th></tr>' +
+    b.list.map(x => `<tr><td>${esc(x.name || name(x.itemId))}</td><td>${esc(name(x.taskId))}</td><td class="r">1 in ${fmt(x.oneIn)}</td><td class="r">${big(x.worth)} h</td><td class="r">${span((x.lossPerHour || 0) * 24)}</td><td class="r">${x.hoursUntil != null ? span(x.hoursUntil) : 'never'}</td><td class="r chg">${span(x.dropWorth || 0)}</td></tr>`).join('') + '</table>';
+  h += '<div class="help">Each boost is solved exactly: the finish of today\'s solve with its effect on, against the finish without it, at your points as they are. A boost you are missing is not lost, it drops later, so a drop now saves only the loss until then. A slay task\'s worth counts the chance its kills drop the boost times that saving, and every task is charged the loss of its hours without the boosts. Only drops of monsters you can fight now are listed; pets, lucky tools, capes and quest or chest unlocks are not valued yet, and the weight points do not chase a boost yet.' + (b.busy ? ' Updating…' : '') + '</div>';
   return h;
 }
 

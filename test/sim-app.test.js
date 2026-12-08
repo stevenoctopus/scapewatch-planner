@@ -533,12 +533,12 @@ test('boosts: valued once per state after the live prices, on the snapshot the p
     encounters: [{ taskId: 'test_slime', rareDrops: [{ itemId: 'test_lantern', oneInChance: 500 }] }],
   });
   const fig = { hoursPerUnit: 0.005, hour: {}, task: {}, uses: {}, pools: { hour: {}, task: {} } };
-  const mk = () => ({ t: 0, finish: 100, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} }, walk: null, time: {}, stock: {}, acts: {}, mobs: { test_slime: { chance: 0, range: { min: 20, max: 60 }, rollsPerKill: 1, n: fig, l: fig } }, rent: {}, queue: null });
+  const mk = () => ({ t: 0, finish: 100, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: {}, row: {} }, walk: null, time: {}, stock: {}, acts: {}, mobs: { test_slime: { chance: 0, range: { min: 20, max: 60 }, rollsPerKill: 1, n: fig, l: fig } }, rolls: { test_slime: 40 }, rent: {}, queue: null });
   const nows = [], jobs = [];
   const engine = {
     start() {}, cancel() {}, stop() {}, prices: async () => ({}),
     now: async job => { nows.push(job); return mk(); },
-    boosts: async job => { jobs.push(job); return { base: 100, list: [{ key: 'log:test_slime:test_lantern', taskId: 'test_slime', itemId: 'test_lantern', oneIn: 500, bucket: 'tools', name: 'Test Lantern', worth: 40, rollsPerKill: 1, hoursToGet: 2.5, perHour: 16 }] }; },
+    boosts: async job => { jobs.push(job); return { base: 100, list: [{ key: 'log:test_slime:test_lantern', taskId: 'test_slime', itemId: 'test_lantern', oneIn: 500, bucket: 'tools', name: 'Test Lantern', worth: 40, rollsPerKill: 1, hoursToGet: 2.5, lossPerHour: 0.4, hazard: 0.08, hoursUntil: 12.5, dropWorth: 5 }] }; },
   };
   const { app, conn } = setup({ engine, manual: true, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(m2) });
   try {
@@ -549,12 +549,12 @@ test('boosts: valued once per state after the live prices, on the snapshot the p
     await sleep(60);
     assert.equal(nows.length, 1); assert.equal(jobs.length, 1); assert.equal(told, 1);
     // the job is the account, the context and the solve's fights
-    assert.ok(jobs[0].p && jobs[0].ctx && jobs[0].snap.mobs.test_slime);
+    assert.ok(jobs[0].p && jobs[0].ctx && jobs[0].snap.mobs.test_slime && jobs[0].snap.rolls);
     const b = app.getBoosts();
     assert.equal(b.list.length, 1); assert.equal(b.list[0].worth, 40); assert.equal(b.base, 100); assert.equal(b.busy, false);
-    // the picks read it: a slime task's worth counts the chance of the drop
+    // the picks read it: a slime task's worth counts the chance of the drop times what a drop now saves
     const w = app.pricer().worth({ kind: 'slay', task: { taskId: 'test_slime', killTarget: 50 } });
-    assert.ok(Math.abs(w.terms['boost:test_lantern'] - (1 - Math.pow(499 / 500, 50)) * 40) < 1e-12);
+    assert.ok(Math.abs(w.terms['boost:test_lantern'] - (1 - Math.pow(499 / 500, 50)) * 5) < 1e-12);
     // a new solve of a state the boosts do not depend on (the bank) keeps them: no second pass
     conn.state.player.rerollCredits = (conn.state.player.rerollCredits || 0) + 1000;
     conn.emit('task_complete');

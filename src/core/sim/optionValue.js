@@ -227,7 +227,14 @@ export function snapshotOf(fs, walk = null) {
     const r = pricedColumn(real, id, prices).rent / rho;
     if (!(type in rent) || r > rent[type]) rent[type] = r;
   }
-  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
+  // each monster's loot rolls per hour under the split's own shares (its fight tracks' kills × rolls per kill:
+  // drops.js counts a rare at rolls / oneInChance): boosts.js reads when a missing unlock would drop anyway
+  const rolls = {};
+  for (const id in real.tracks) {
+    const t = real.tracks[id], sh = (fs.shares || {})[id], src = t && t.known && t.src;
+    if (sh > 0 && src && src.kind === 'fight' && src.taskId && src.killsPerHour > 0) rolls[src.taskId] = (rolls[src.taskId] || 0) + sh * src.killsPerHour * (src.rollsPerKill || 1);
+  }
+  return { t: fs.t, before: fs.before || [], finish: fs.finish, prices, oneSided: oneSidedTerms(fs), walk, time, stock: fs.stock || {}, rerollCredits: fs.rerollCredits || 0, acts, mobs, rent, rolls, queue: q ? { p: q.p, q: q.q, deadSkill: q.deadSkill } : null };
 }
 
 /**
@@ -281,17 +288,22 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
   return snap;
 }
 
-/** The finish of the solve of today's state for an account, at its points as they are (boosts.js); null with none. */
-export function nowFinish(m, p, ctx = {}) {
+/** The solve of today's state for an account, at its points as they are: { finish, rolls } (boosts.js); null with none. */
+export function nowBoosted(m, p, ctx = {}) {
   const s = nowPrices(m, p, ctx);
-  return s && !s.error && s.finish > 0 ? s.finish : null;
+  return s && !s.error && s.finish > 0 ? { finish: s.finish, rolls: s.rolls || {} } : null;
 }
 
 const LABEL = { xp: 'XP ', log: 'Log ', pool: 'Pool ', row: 'Row ', boost: 'Boost ' };
-const labelOf = k => { const i = k.indexOf(':'); return i < 0 ? (k === 'luck' ? 'Luck XP' : k === 'gold' ? 'Gold' : k) : (LABEL[k.slice(0, i)] || '') + k.slice(i + 1); };
+// the loss of an option's hours while boosts are missing (result)
+export const BOOST_LATER = 'later:boosts';
+const labelOf = k => { if (k === BOOST_LATER) return 'Hours without the missing boosts'; const i = k.indexOf(':'); return i < 0 ? (k === 'luck' ? 'Luck XP' : k === 'gold' ? 'Gold' : k) : (LABEL[k.slice(0, i)] || '') + k.slice(i + 1); };
 function result(snap, hours, terms, rent, notes, variant, delta, more) {
   const time = snap.time;
   for (const k in time) terms[k] = (terms[k] || 0) + hours * time[k];
+  // while boosts are missing (boosts.js), every hour played without them loses their loss per hour
+  const loss = snap.boosts && snap.boosts.lossPerHour;
+  if (loss > 0 && hours > 0) terms[BOOST_LATER] = -hours * loss;
   let worth = 0, soft = 0;
   for (const k in terms) worth += terms[k];
   // the terms at a one-sided price (snapshot.oneSided): `firm` is the net without them
@@ -347,9 +359,9 @@ export function optionWorth(m, p, ctx, option, snap, o = {}) {
     if (!(kills > 0)) return { unpriced: 'nothing left to do' };
     const hours = walkOf(travel, addFig(terms, delta, f, kills, 1));
     // the monster's unlock drops still missing (boosts.js; snap.boosts is attached by the app when it has valued
-    // them): the chance these kills drop one, times the hours its effect saves from now
+    // them): the chance these kills drop one, times what a drop now saves (the loss until it would drop anyway)
     const bs = snap.boosts && snap.boosts.byMob && snap.boosts.byMob[t.taskId];
-    if (bs) for (const b of bs) if (b.worth > 0) terms['boost:' + b.itemId] = dropChance(kills, b.oneIn, b.rollsPerKill) * b.worth;
+    if (bs) for (const b of bs) if (b.dropWorth > 0) terms['boost:' + b.itemId] = dropChance(kills, b.oneIn, b.rollsPerKill) * b.dropWorth;
     notes.push(OPTION_NOTES.slay);
     return result(snap, hours, terms, snap.rent['mob:' + t.taskId], notes, null, delta);
   }
