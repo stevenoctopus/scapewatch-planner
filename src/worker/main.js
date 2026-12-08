@@ -82,7 +82,7 @@ export function startWorker(win, ui) {
   const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status });
   craftingRef = crafting;
   planner.setCraftCost(id => (model ? crafting.craftCost(model, id) : 0));
-  const talents = createTalentApp({ conn, cfg, levers, gear, status });
+  const talents = createTalentApp({ win, conn, cfg, sim: () => simRef, status });
   const alms = createAlms({ conn, cfg, planner, knowledge, status });
   almsRef = alms;
   const rewards = createRewards({ conn, cfg, status });
@@ -115,6 +115,8 @@ export function startWorker(win, ui) {
   sim.onNowPrices(() => { if (cfg.mode === 'value') auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
   // new boost values: shown on the Plan tab, and the queue is planned again when the picks go by the solve's prices
   sim.onBoosts(() => { if (cfg.mode === 'value') auto.markDirty('boost values'); if (panel) panel.scheduleRender(); });
+  // the talent plan asked of the solve: shown on the Plan tab, and applied by overnight mode at its next tick
+  sim.onTalents(() => { auto.talentsReady(); if (panel) panel.scheduleRender(); });
   panel = createPanel({
     ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints, getModel, peekModel: () => model, version: VERSION,
     telemetry,

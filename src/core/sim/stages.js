@@ -198,7 +198,8 @@ export function mastersOf(ctx, q) {
  * -> null when q has no stage (every staged skill at its last tier);
  *    { error } when the stage has no split (nothing trains any of its skills, or the programme failed);
  *    { levels, goals, hours, left: [skills nothing trains], prices: { skill: hours per XP }, rolls: { monster: loot
- *      rolls per hour }, gear: [{ id, key }] (the gear pieces it has made by its end) } otherwise, and with a task
+ *      rolls per hour }, gear: [{ id, key }] (the gear pieces it has made by its end), credit (its price of a reroll
+ *      credit, hours; 0 when it has credits to spare) } otherwise, and with a task
  *      queue: master (the slay master it is solved on) and masters ([{ id, hours, left (count) } | { id, error }],
  *      each one tried).
  * opts.later (a stage after today's): solved on every slay master q can choose, the best taken, and without the
@@ -213,7 +214,7 @@ export function solveStage(m, q, ctx, opts = null) {
     const fs = res.firstSplit;
     if (!fs || !(fs.finish > 0)) return { error: (res.blocking && res.blocking.find(b => b.startsWith('error:'))) || 'no split' };
     const left = Object.keys(stage.goals).filter(s => (fs.infeasible || []).includes(s));
-    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs), gear: gearMade(fs, gear) };
+    return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...((fs.prices && fs.prices.xp) || {}) }, rolls: splitRolls(fs), gear: gearMade(fs, gear), credit: (fs.prices && fs.prices.pool && fs.prices.pool['q:credits']) || 0 };
   };
   const all = mastersOf(ctx, q), list = later ? all : all.slice(0, 1);
   if (!list.length) return at(ctx);

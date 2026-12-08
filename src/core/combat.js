@@ -37,6 +37,7 @@ const SLOTS = ['head', 'cape', 'neck', 'ammo', 'mainhand', 'body', 'offhand', 'h
 /** The item effects the shared combat code applies as passives (combat.js itemPassives). */
 export const PASSIVE_EFFECTS = new Set(['penetration', 'crit_chance_damage', 'crit_floor', 'post_reduction', 'defend_reduction_mult', 'crit_taken_reduction']);
 export const GEAR_TRIGGERED_NOTE = 'unmodelled: triggered item specials (extra strikes, cleave, execute, resurrect, …) run in the server\'s combat loop, which the client code does not have';
+export const CORRUPT_STATS_NOTE = 'unknown: which numbers a corrupted dungeon monster\'s "stats x1.25 / x1.50" covers and how they round; taken as its ten combat levels, rounded down';
 export const COMBAT_SKILLS = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'];
 
 const buildScore = (level, equip, bonuses, spiritMod) => Math.floor(C.SKILL_MULT * ((level || 0) + (bonuses || 0)) * spiritMod) + (equip || 0);
@@ -368,6 +369,17 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return mc;
   }
 
+  // The monster of `mc` with its combat levels × k (a dungeon's corrupted monsters: raids.json, "its stats x1.25 … or
+  // x1.50"). What "stats" covers and how it rounds is not in the client (CORRUPT_STATS_NOTE): taken as the ten combat
+  // levels, rounded down. Not kept in mobMemo.
+  function scaledMob(mc, k) {
+    const mob = { ...mc.mob };
+    for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.floor(mob[s] * k);
+    const st = mc.mobStyle;
+    const att = { ...mc.att, accLevel: mob[st.acc], strLevel: mob[st.str] };
+    return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
+  }
+
   // Everything fight reads from player p for one loadout, except the collector share (p.collectionsCount /
   // collectionsTotal), which enters the crit chance, the crit damage and the XP bonuses later (fightCore, fightOut).
   function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
@@ -388,7 +400,8 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // pet, shiny pet, cape, trimmed cape, max cape, trimmed max cape, all-skills pet and its shiny.
     const sp = (p.pets && p.pets.spirit) || {}, sc = (p.capes && p.capes.spirit) || {}, ap = (p.pets && p.pets.allSkills) || {};
     const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
-    const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources) : 1;
+    const spiritOn = 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources);
+    const spiritMod = (p.spiritPoints == null || p.spiritPoints > 0) ? spiritOn : 1;
     const att = {
       accLevel: lvl(p, sm.acc), accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
       strLevel: lvl(p, sm.str), strBonus: combatBonus(p, sm.str) + (pot[sm.str] || 0),
@@ -404,7 +417,7 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     // (bonusMemo: a caller's Map for this same player, so that many fights of one player work the parts out once)
     const bonusParts = bonusMemo || new Map();
     return {
-      loadoutId, ls, style, sm, hasAmmo, ammoQty, spiritMod, att, fx: fx || null,
+      loadoutId, ls, style, sm, hasAmmo, ammoQty, spiritMod, spiritOn, att, fx: fx || null,
       // crit chance = min(1, cc0 + share × 10 / 100); crit damage = cm0 + share × 10 + cmSh + cmGl (fightCore)
       cc0: (C.CRIT_BASE_CHANCE_PCT + C.CRIT_CHANCE_PER_SOURCE_PCT * crit + sh.critChance) / 100 + (tal.critChancePct || 0) / 100,
       cm0: C.CRIT_BASE_DAMAGE_MULT_PCT + C.CRIT_DAMAGE_PER_SOURCE_PCT * crit + (tal.critDamagePct || 0), cmSh: sh.critDamage, cmGl: gl.critDamagePct,
@@ -536,6 +549,36 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
   }
 
+  /**
+   * The two swings of the fight in each Spirit state, for a swing by swing run of it (core/dungeon.js). A monster has
+   * Spirit like a player: its Spirit level is its Spirit points, a swing costs the attacker 2 and a damaging hit costs
+   * the defender 1, and while it has any, its scores carry the base Spirit modifier (SPIRIT_BASE_MODIFIER, no
+   * sources). Seen in the owner's Feeble Dungeon run of 8 Dec 2026 (one run: 296 of 296 monster Spirit values and 313
+   * of 313 player values follow these rules, and the server's own max hit for a monster drops by one when its Spirit
+   * reaches 0); the shared CombatMath takes a Spirit modifier for the attacker and for the defender alike.
+   * → { playerHP, mobHP, maxSpirit, mobSpirit, spiritOnKill, critChance, critMultPct,
+   *     player[ps][ms], mob[ms][ps] } with ps / ms = 1 while that side has Spirit, else 0; each swing is
+   *     { hit, interval, maxHit, d: [damage…], q: [chance of each, given it lands] }.
+   * opts: loadoutId, usePotions, potions, noAmmo.
+   */
+  function duel(p, taskId, opts = {}) {
+    let mc = mobCtx(taskId);
+    if (!mc) return null;
+    if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
+    const loadoutId = opts.loadoutId || p.equippedLoadout || 'melee_1';
+    const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, false, opts.potions || null, null);
+    const pre = fightPre(pc, mc), share = shareOf(p);
+    const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
+    const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
+    const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
+    const one = (sw, cc, cm) => { const l = landDist(sw.pre, cc, cm); return { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q }; };
+    const player = [0, 1].map(ps => [0, 1].map(ms => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
+    const mob = [0, 1].map(ms => [0, 1].map(ps => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct)));
+    const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
+    return { loadoutId, playerHP: pc.playerHP, mobHP: mc.mobHP, maxSpirit, mobSpirit: mc.mob.spirit || 0,
+      spiritOnKill: Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1))), critChance, critMultPct, player, mob };
+  }
+
   /** Best loadout (of the player's combat loadouts) for this mob, by total useful XP per hour. */
   // Cache: a fight only changes with levels, gear, potions, food and spirit — not every XP tick.
   const fightCache = new Map();
@@ -644,5 +687,5 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     return best;
   }
 
-  return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
+  return { setKillFactor, getKillFactor: () => killFactor, fight, duel, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
 }

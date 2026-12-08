@@ -47,9 +47,10 @@ import { prices } from '../core/sim/prices.js';
 import { leverCost } from '../core/points.js';
 import { fortressCal } from './raidRates.js';
 import { materialStock, MIN_INPUT_ACTIONS, PROCESS_PAIRS, GOLD_POOL } from '../core/sim/rates.js';
-import { nowPrices, nowBoostedStages, optionWorth, rerollGain } from '../core/sim/optionValue.js';
+import { nowPrices, nowBoosted, nowBoostedStages, optionWorth, rerollGain } from '../core/sim/optionValue.js';
+import { talentPlan } from '../core/sim/talentPlan.js';
 import { boostWorths, boostTable, boostCandidates } from '../core/sim/boosts.js';
-import { laterBounds, stageLater } from '../core/sim/stages.js';
+import { laterBounds, stageLater, stageOf } from '../core/sim/stages.js';
 import { AUTO_TRIGGERS } from './autoMode.js';
 
 const TRIGGERS = new Set(['level_up', 'collection_unlocked', 'unlocks_update', 'cape_unlock', 'game_init']);
@@ -378,6 +379,42 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (boostAgain) { boostAgain = false; computeBoosts(); }
     }
   }
+  // Talents by the solve (sim/talentPlan.js): where the free points go and whether a re-spec pays. Worked out when
+  // asked for (app/talentApp.js), in the solve's worker, for the account's trees, its Delve and Fortify levels and the
+  // re-specs to weigh (the signature), and kept until those change. The credit price is the solve of today's state's
+  // own (its credit pool's price; 0 when the plan has credits to spare).
+  let talentState = null, talentBusy = null, talentError = null;
+  const talentListeners = [];
+  const lvl = (p, s) => (p.skills && p.skills[s] && p.skills[s].level) || 1;
+  function talentsFor(respec = {}) {
+    if (!nowSnap || !nowEnv || (!engine && !nowInline) || (engine && !engine.talents)) return null;
+    const p = conn.state.player;
+    if (!p || !p.skills) return null;
+    const sig = JSON.stringify([p.raidTrees || null, lvl(p, 'delve'), lvl(p, 'fortify'), !!respec.delve, !!respec.fortify]);
+    if (talentState && talentState.sig === sig) return { state: 'ready', ...talentState };
+    if (talentError && talentError.sig === sig) return { state: 'error', error: talentError.error };
+    if (talentBusy !== sig) computeTalents(sig, { delve: !!respec.delve, fortify: !!respec.fortify });
+    return { state: 'pending' };
+  }
+  async function computeTalents(sig, respec) {
+    talentBusy = sig;
+    const t0 = now(), p = conn.state.player, { m, ctx } = nowEnv;
+    const pool = nowSnap.snap.prices && nowSnap.snap.prices.pool;
+    const creditHours = (pool && pool['q:credits']) || 0;
+    try {
+      const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, creditHours, respec };
+      const solve = q => { const s = nowBoosted(m, q, ctx, { staged: !ctx.goals && !!stageOf(m, q) }); return s ? s.finish : null; };
+      const r = engine ? await engine.talents(job) : await talentPlan(m, job.p, solve, { creditHours, respec });
+      if (talentBusy !== sig) return; // a newer request took over
+      if (r && !r.error) { talentState = { sig, at: new Date(), plan: r, creditHours, respec, ms: now() - t0 }; talentError = null; }
+      else talentError = { sig, error: (r && r.error) || 'the worker gave no talent plan' };
+    } catch (e) {
+      if (talentBusy !== sig || /superseded/.test(String((e && e.message) || e))) return;
+      talentError = { sig, error: String((e && e.message) || e) };
+    } finally {
+      if (talentBusy === sig) { talentBusy = null; for (const fn of talentListeners) { try { fn(); } catch (e) { /* a listener's problem */ } } }
+    }
+  }
   function requestNow() {
     if (!nowOn()) return;
     if (nowTimer) return; // one pending request serves a burst (bank updates come with every action)
@@ -442,6 +479,13 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     refreshNow: () => { if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; } nowFailed = null; return computeNow(); },
     /** The missing unlock drops' worth at today's state (sim/boosts.js): { at, base, list (best per hour first), busy, error } or null before the first pass. */
     getBoosts: () => (boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, later: (boostState && boostState.later) || null, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null),
+    /**
+     * The talent plan by the solve for the account as it is (sim/talentPlan.js), weighing a re-spec of the trees in
+     * `respec` ({ delve, fortify }): { state: 'ready', plan, at, creditHours, respec, ms } | { state: 'pending' } (being
+     * worked out: onTalents fires when it is in) | { state: 'error', error } | null (no solve of today's state yet).
+     */
+    talents: talentsFor,
+    onTalents(fn) { talentListeners.push(fn); return () => { const i = talentListeners.indexOf(fn); if (i >= 0) talentListeners.splice(i, 1); }; },
     onBoosts(fn) { boostListeners.push(fn); return () => { const i = boostListeners.indexOf(fn); if (i >= 0) boostListeners.splice(i, 1); }; },
     onNowPrices(fn) { nowListeners.push(fn); return () => { const i = nowListeners.indexOf(fn); if (i >= 0) nowListeners.splice(i, 1); }; },
     /**

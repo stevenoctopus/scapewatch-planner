@@ -4,6 +4,15 @@
 //
 // planTree picks nodes to maximise total value (hours saved), greedily by value per point including the
 // prerequisite path, and decides whether a re-spec (refunds) is worth its credits versus just adding new points.
+//
+// The two trees compared:
+//   keep    what is held, with the free points added on top (no refund);
+//   re-spec the tree grown from nothing where a held node counts its value plus its own refund (3 credits at
+//           creditHours): keeping it saves that refund. Its total is Σ value − refund cost, up to a constant, so the
+//           growth weighs each swap of a held node for a better one against that node's refund, and a re-spec
+//           refunds only the nodes whose swap beats it (at creditHours 0 it is the best tree from scratch; with
+//           creditHours not finite nothing is refunded).
+// The growth is greedy (value per point of a node and its missing prerequisites): not a proof of the best tree.
 
 export const REFUND_CREDITS = 3;
 
@@ -14,10 +23,11 @@ export function planTree({ tree, allocated = [], level = 1, nodeValue, creditHou
   const starter = tree.starter && tree.starter.id;
   const points = Math.max(0, level || 1);
   const val = {};
-  const v = id => (id in val ? val[id] : (val[id] = Math.max(0, nodeValue(byId[id]) || 0)));
+  const plain = id => (id in val ? val[id] : (val[id] = Math.max(0, nodeValue(byId[id]) || 0)));
+  const v = plain;
   const can = (n, have) => (!n.requiresLevel || level >= n.requiresLevel) && (n.requires || []).every(r => r === starter || have.has(r));
 
-  function grow(start) {
+  function grow(start, v = plain) {
     const have = new Set(start);
     while (have.size < points) {
       // best path: node + its missing prerequisites (one level deep chains handled by repeated growth)
@@ -41,7 +51,9 @@ export function planTree({ tree, allocated = [], level = 1, nodeValue, creditHou
   const total = set => [...set].reduce((a, id) => a + v(id), 0);
   const cur = new Set(allocated.filter(id => byId[id]));
   const keep = grow(cur);                 // add points to what you have
-  const fresh = grow(new Set());          // best from scratch
+  // from scratch, a held node worth its value and its refund; no refund at all when a credit has no finite price
+  const bonus = REFUND_CREDITS * creditHours;
+  const fresh = isFinite(bonus) ? grow(new Set(), bonus > 0 ? id => plain(id) + (cur.has(id) ? bonus : 0) : plain) : keep;
   const refunds = [...cur].filter(id => !fresh.has(id));
   const respecGain = total(fresh) - total(keep);
   const respecCost = refunds.length * REFUND_CREDITS * creditHours;

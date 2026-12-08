@@ -117,6 +117,7 @@
 - Combat XP per kill: chosen skill (acc or str toggle) 0.5*mobHP, Life 0.2*mobHP, secondary (dodge if acc / defend if str) 0.2*mobHP,
   + spiritXPOnKill + slayXPOnKill from mob data. Spirit drains 2/attack +1/hit taken; regen on kill.
 - Raid tree points = skill level (Delve tree uses Delve level, Fortify tree uses Fortify level); nodes have prereqs and requiresLevel. refund_talent costs 3 credits?(TALENT_REFUND_CREDIT_COST).
+- Talent plan (v0.51.20, `core/sim/talentPlan.js`, `app/talentApp.js`): a new point goes on top of what is held, on the effect whose one more node saves the most hours in the solve of today's state. A re-spec is weighed once each time the tree's skill passes a tier level (or a level that opens nodes: 100, 110), and on the owner's button; it is made only when finish(tree kept) − finish(re-spec) > refunds × 3 × the plan's price of a credit, both finishes exact solves. Measured on the owner's account, 8 Dec 2026 (one account, an observation): a credit's price is 0 in stages 1 and 2 and at most 0.00018 h in stages 3 to 5, even from 0 credits held; the Fortify re-spec at level 16 saves 1.78 h of a 95.3 h stage for 45 credits.
 - Diary (per bank): steps 'skill:<skill>:<activity>' and 'combat:<mob>' at that bank's nodes; tier = completion 20/40/60/80/100% → 1..5;
   reward = free location (node) weight ±tier for nodes of that bank (no credit cost up to tier).
 - Points: skill levers cost TOTAL credits 25*(2^|p|-1); activity weight/qty and node levers cost that skill's INDIVIDUAL credits 5*(2^|p|-1);

@@ -68,3 +68,16 @@ test('boosts: answered by its id; nothing to value where no monster drops an unl
   // (later: stages.js stageLater, null here: the account has no stage to check)
   assert.deepEqual(r.val, { base: null, list: [], later: null });
 });
+
+// The `talents` message (sim/talentPlan.js talentPlan on the worker's model): answered by its id with the finish of
+// the state sent; a world with no talent trees has nothing to decide.
+test('talents: answered by its id, the base finish the solve\'s own; no tree, nothing decided', async () => {
+  serve = true;
+  send({ t: 'talents', tid: 3, p, ctx, creditHours: 0, respec: { delve: true, fortify: true } });
+  const r = await new Promise(res => { const chk = () => { const x = out.find(y => y.t === 'talents' && y.tid === 3); if (x) res(x); else waiters.push(chk); }; chk(); });
+  assert.equal(r.error, undefined);
+  const m = createModel({ nodes: [], paths: { bankPaths: {} }, encounters: [], mobTypes: {}, quests: [], items: {}, raidTrees: {}, xpTable, raids: null, activitiesData: ad });
+  assert.equal(r.val.base, nowPrices(m, p, ctx).finish);
+  assert.deepEqual(r.val.trees, {});
+  assert.equal(r.val.solves, 1);
+});

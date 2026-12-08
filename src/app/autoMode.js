@@ -29,6 +29,11 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
     }
   }
 
+  // the talent plan is solved in the background (app/talentApp.js): when it comes in between two full updates it is
+  // applied at the next tick
+  let talentDue = false;
+  const talentStep = m => step(n => 'Talents (' + n + ' changes' + (talents.unconfirmed ? ', ' + talents.unconfirmed + ' not confirmed' : '') + ')', () => talents.apply(m));
+
   // the solve's weight points (app/solvePoints.js): nothing is sent when they already match or the solve is stale
   let solveDue = false;
   async function solvedPoints() {
@@ -82,7 +87,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
           if (sg && (sg.moves.length || sg.innerMoves.length)) await step(() => 'Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' activity/node change(s)' : ''), async () => { await levers.apply(m); return 1; });
         }
         if (supplies) await step('Food/potion settings', () => supplies.apply(m));
-        if (talents) await step(n => 'Talents (' + n + ' changes' + (talents.unconfirmed ? ', ' + talents.unconfirmed + ' not confirmed' : '') + ')', () => talents.apply(m, { auto: true }));
+        if (talents) { talentDue = false; await talentStep(m); }
         if (slayLane) await step('Task lane / Slay master', () => slayLane.apply(m));
         if (gear) await step('Combat setup', () => gear.apply(m));
         await replan(); // values may have moved with the new levels, loot and gear
@@ -90,6 +95,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
       } else {
         // a new solve of today's state came in between two full updates: its weight points are set right away
         if (solveDue) { solveDue = false; if (solvePoints && solvePoints.active()) await solvedPoints(); }
+        if (talentDue) { talentDue = false; if (talents) await talentStep(m); }
         if (qsig() !== lastSig) await replan();
       }
     } catch (e) { note('Error: ' + (e.message || e)); status(e.message || String(e), true); }
@@ -110,5 +116,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = 
   const markDirty = () => { lastSig = null; };
   /** A new solve of today's state is in (main.js, sim.onNowPrices). */
   const solved = () => { solveDue = true; };
-  return { sync, log: () => log.slice(), tick, markDirty, solved };
+  /** The talent plan asked of the solve is in (main.js, sim.onTalents). */
+  const talentsReady = () => { talentDue = true; };
+  return { sync, log: () => log.slice(), tick, markDirty, solved, talentsReady };
 }

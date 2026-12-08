@@ -573,3 +573,41 @@ test('boosts: valued once per state after the live prices, on the snapshot the p
     assert.equal(app.pricer().worth({ kind: 'slay', task: { taskId: 'test_slime', killTarget: 50 } }).terms['boost:test_lantern'], undefined);
   } finally { app.stop(); }
 });
+
+// --- Talents: the plan asked of the solve's worker, kept per trees, levels and the re-specs to weigh ----------------
+test('talents: asked of the worker once per state, with the solve\'s price of a credit; pending until it answers', async () => {
+  const R = realisticAccount();
+  const mk = () => ({ t: 0, finish: 100, prices: { xp: {}, luck: 0, gold: 0, log: {}, pool: { 'q:credits': 0.25 }, row: {} }, walk: null, time: {}, stock: {}, acts: {}, mobs: {}, rolls: {}, rent: {}, queue: null });
+  const jobs = [];
+  const engine = {
+    start() {}, cancel() {}, stop() {}, prices: async () => ({}), boosts: async () => ({ base: null, list: [] }),
+    now: async () => mk(),
+    talents: async job => { jobs.push(job); await sleep(5); return { base: 100, solves: 1, trees: { fortify: { refunds: [], allocations: ['n1'] } } }; },
+  };
+  const { app, conn } = setup({ engine, manual: true, livePrices: () => true, nowDebounceMs: 5, getModel: () => Promise.resolve(R.m) });
+  try {
+    let told = 0;
+    app.onTalents(() => { told++; });
+    assert.equal(app.talents({ fortify: true }), null, 'no solve of today\'s state yet');
+    conn.emit('task_complete');
+    await sleep(60);
+    assert.deepEqual(app.talents({ fortify: true }), { state: 'pending' });
+    assert.deepEqual(app.talents({ fortify: true }), { state: 'pending' });
+    await sleep(30);
+    assert.equal(jobs.length, 1); assert.equal(told, 1);
+    assert.equal(jobs[0].creditHours, 0.25);
+    assert.deepEqual(jobs[0].respec, { delve: false, fortify: true });
+    assert.ok(jobs[0].p && jobs[0].ctx);
+    const r = app.talents({ fortify: true });
+    assert.equal(r.state, 'ready'); assert.equal(r.creditHours, 0.25);
+    assert.deepEqual(r.plan.trees.fortify.allocations, ['n1']);
+    // another question (no re-spec weighed), or other trees: asked again
+    assert.deepEqual(app.talents({}), { state: 'pending' });
+    await sleep(30);
+    assert.equal(jobs.length, 2);
+    conn.state.player.raidTrees = { fortify: { allocated: ['n1'] } };
+    assert.deepEqual(app.talents({}), { state: 'pending' });
+    await sleep(30);
+    assert.equal(jobs.length, 3); assert.equal(app.talents({}).state, 'ready');
+  } finally { app.stop(); }
+});

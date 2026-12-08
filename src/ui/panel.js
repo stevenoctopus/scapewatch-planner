@@ -1,5 +1,4 @@
 import { collectionLogStatus } from '../app/collectionLog.js';
-import { talentSig } from '../app/talentSig.js';
 import { groupBlocking, describeStep } from '../app/simApp.js';
 // The planner panel's contents. Runs in the background worker: it builds the HTML and handles the clicks; the page
 // side (ui/shell.js) only shows it, so the game never waits on the planner's maths.
@@ -221,8 +220,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
   const BANK_LAZY = { craft: 1, xpcraft: 1, reserve: 1, goals: 1, xpfin: 1, potions: 1 };
   function lazy(name, fn, maxAgeMs = 30000) {
     const c = lazyCache[name] || (lazyCache[name] = { val: undefined, at: 0, queued: false, sig: null });
-    const sig = BANK_LAZY[name] ? bankSig() : name === 'talents' ? talentSig(S) : null;
-    if (!c.queued && (Date.now() - c.at > maxAgeMs || (sig !== null && sig !== c.sig && (name === 'talents' || Date.now() - c.at > 10000)))) {
+    const sig = BANK_LAZY[name] ? bankSig() : null;
+    if (!c.queued && (Date.now() - c.at > maxAgeMs || (sig !== null && sig !== c.sig && Date.now() - c.at > 10000))) {
       c.queued = true; c.sig = sig;
       lazyQueue.push(() => { try { c.val = fn(); } catch (e) { c.val = null; } c.at = Date.now(); c.queued = false; });
       if (!lazyBusy) runLazy();
@@ -333,20 +332,27 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
       h += '<div class="sec">Gear goals</div><div class="help">Upgrades worth working toward (faster combat training for the rest of the way vs material value). Their missing materials are valued up, so tasks that make them score higher until you have enough:<br>' +
         gl.map(g => '<b>' + nm2(g.id) + '</b> (+' + (g.gain - g.cost).toFixed(1) + ' h): need ' + g.missing.map(x => x.need + '× ' + nm2(x.itemId)).join(', ')).join('<br>') + '</div>';
     }
-    const ta = talents ? lazy('talents', () => talents.advise(m), 60000) : null;
+    // (the plan itself is solved in the solve's worker and kept by app/simApp.js: reading it here costs nothing)
+    let ta = null;
+    try { ta = talents ? talents.advise(m) : null; } catch (e) { ta = null; }
     if (ta) {
-      h += '<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill\'s level. Each node is valued in hours saved (XP % × hours left in what it boosts; combat nodes by how much faster your training gets with your planned gear). Undoing a node costs 3 reroll credits, so a re-spec is only suggested when the better tree is worth more than the credits.</div>';
+      h += '<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill\'s level. A new point goes on top of what you hold, where the plan\'s solve says it saves the most hours. Undoing a node costs 3 reroll credits: a re-spec is weighed once each time the skill reaches a new tier (and when you ask), and is made only when two solves of today\'s state say it saves more hours than its credits are worth to the plan.</div>';
       let nT = 0;
+      if (ta.state === 'pending') h += '<div class="help">Solving the talent plan…</div>';
+      if (ta.state === 'error') h += '<div class="help warn">No talent plan: ' + esc(ta.error || 'the solve gave none') + '</div>';
       for (const t of ['delve', 'fortify']) {
         const r = ta[t];
         if (!r) continue;
         nT += r.refunds.length + r.allocations.length;
         const nm = id => { const n = r.nodesById[id]; return n ? esc((n.cluster || n.effect) + ' +' + n.value + (n.skill ? ' ' + n.skill : '')) : esc(id); };
-        h += `<div class="help"><b>${t}</b>: ${r.spent}/${r.points} points, worth ~${r.valueNow.toFixed(0)} h → ${r.value.toFixed(0)} h planned.` +
+        const hrs = x => (x >= 0.995 ? x.toFixed(1) : x.toFixed(2)) + ' h';
+        h += `<div class="help"><b>${t}</b>: ${r.spent}/${r.points} points.` +
           (r.allocations.length ? ' Add: ' + r.allocations.map(nm).join(', ') + '.' : '') +
-          (r.refunds.length ? ' Undo (' + (r.refunds.length * 3) + ' credits, gains ' + r.respecGain.toFixed(0) + ' h): ' + r.refunds.map(nm).join(', ') + '.' : (r.freshValue > r.keepValue ? ' (A full re-spec would gain ' + (r.freshValue - r.keepValue).toFixed(0) + ' h but costs more than it is worth.)' : '')) + '</div>';
+          (r.refunds.length ? ' Undo (' + r.refundCredits + ' credits, worth ' + hrs(r.cost) + ' to the plan; the re-spec saves ' + hrs(r.gain) + ' of today\'s stage): ' + r.refunds.map(nm).join(', ') + '.' : '') +
+          (ta.state === 'ready' && r.weighed && !r.respec ? ' A re-spec was weighed and does not pay (' + (r.gain > 0 ? 'it saves ' + hrs(r.gain) + ' for ' + r.refundCredits + ' credits worth ' + hrs(r.cost) : 'the solve finishes no sooner with it') + ').' : '') +
+          (ta.state === 'ready' && !r.due && !r.allocations.length ? ' Left as it is until the next tier.' : '') + '</div>';
       }
-      h += `<div class="btns"><button class="go ta-apply" ${nT ? '' : 'disabled'}>${nT ? 'Apply ' + nT + ' talent change' + (nT === 1 ? '' : 's') : 'Talents match the plan'}</button></div>`;
+      h += `<div class="btns"><button class="go ta-apply" ${nT ? '' : 'disabled'}>${nT ? 'Apply ' + nT + ' talent change' + (nT === 1 ? '' : 's') : 'Talents match the plan'}</button><button class="ta-weigh">Weigh a re-spec now</button></div>`;
     }
     const cr = crafting ? lazy('craft', () => crafting.advise(m), 60000) : null;
     h += '<div class="sec">Crafting &amp; gem upgrades</div>';
@@ -566,7 +572,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     if (!m) return;
     const acts = {
       'al-apply': () => alms.apply(m), 'pot-apply': () => supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)),
-      'ta-apply': () => talents.apply(m), 'crx-apply': () => crafting.applyXpCrafts(m), 'cr-apply': () => crafting.apply(m), 'scr-apply': () => crafting.applyScrap(m),
+      'ta-apply': () => talents.apply(m), 'ta-weigh': async () => { talents.weigh(); }, 'crx-apply': () => crafting.applyXpCrafts(m), 'cr-apply': () => crafting.apply(m), 'scr-apply': () => crafting.applyScrap(m),
       'q-apply': () => questMgr.apply(m), 'gear-apply': () => gear.apply(m), 'su-apply': () => supplies.apply(m), 'lv-apply': () => levers.apply(m), 'sl-apply': () => solvePoints.apply(),
     };
     for (const [c, fn] of Object.entries(acts)) if (has(c)) return fn().catch(fail).finally(done);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.19
+// @version      0.51.20
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.19" : "dev";
+  var VERSION = true ? "0.51.20" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1785,6 +1785,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       mobMemo.set(taskId, mc);
       return mc;
     }
+    function scaledMob(mc, k) {
+      const mob = { ...mc.mob };
+      for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.floor(mob[s] * k);
+      const st = mc.mobStyle;
+      const att = { ...mc.att, accLevel: mob[st.acc], strLevel: mob[st.str] };
+      return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
+    }
     function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
       const ls = loadoutStats(p, loadoutId);
       const style = resolveStyle(ls.attackStyle, loadoutId);
@@ -1800,7 +1807,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const hasAmmo = !noAmmo && (!sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
       const sp = p.pets && p.pets.spirit || {}, sc = p.capes && p.capes.spirit || {}, ap = p.pets && p.pets.allSkills || {};
       const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
-      const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources) : 1;
+      const spiritOn = 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources);
+      const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? spiritOn : 1;
       const att = {
         accLevel: lvl(p, sm.acc),
         accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
@@ -1833,6 +1841,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         hasAmmo,
         ammoQty,
         spiritMod,
+        spiritOn,
         att,
         fx: fx || null,
         // crit chance = min(1, cc0 + share \xD7 10 / 100); crit damage = cm0 + share \xD7 10 + cmSh + cmGl (fightCore)
@@ -1979,6 +1988,36 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null, opts.bonusMemo || null);
       return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
     }
+    function duel(p, taskId, opts = {}) {
+      let mc = mobCtx(taskId);
+      if (!mc) return null;
+      if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
+      const loadoutId = opts.loadoutId || p.equippedLoadout || "melee_1";
+      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, false, opts.potions || null, null);
+      const pre = fightPre(pc, mc), share = shareOf(p);
+      const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
+      const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
+      const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
+      const one = (sw, cc, cm) => {
+        const l = landDist(sw.pre, cc, cm);
+        return { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
+      };
+      const player = [0, 1].map((ps) => [0, 1].map((ms) => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
+      const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct)));
+      const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
+      return {
+        loadoutId,
+        playerHP: pc.playerHP,
+        mobHP: mc.mobHP,
+        maxSpirit,
+        mobSpirit: mc.mob.spirit || 0,
+        spiritOnKill: Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1))),
+        critChance,
+        critMultPct,
+        player,
+        mob
+      };
+    }
     const fightCache = /* @__PURE__ */ new Map();
     const fightKey = (p) => JSON.stringify([
       Object.entries(p.skills || {}).map(([k, v]) => v.level),
@@ -2086,7 +2125,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const f of fightOptions(p, taskId, weightOf)) if (!best || f.score > best.score) best = f;
       return best;
     }
-    return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
+    return { setKillFactor, getKillFactor: () => killFactor, fight, duel, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
   }
 
   // src/core/valuation.js
@@ -10233,6 +10272,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         note(name + " failed: " + (e.message || e));
       }
     }
+    let talentDue = false;
+    const talentStep = (m) => step2((n) => "Talents (" + n + " changes" + (talents.unconfirmed ? ", " + talents.unconfirmed + " not confirmed" : "") + ")", () => talents.apply(m));
     let solveDue = false;
     async function solvedPoints() {
       if (solvePoints.isBusy() || levers.isBusy()) return;
@@ -10287,7 +10328,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             });
           }
           if (supplies) await step2("Food/potion settings", () => supplies.apply(m));
-          if (talents) await step2((n) => "Talents (" + n + " changes" + (talents.unconfirmed ? ", " + talents.unconfirmed + " not confirmed" : "") + ")", () => talents.apply(m, { auto: true }));
+          if (talents) {
+            talentDue = false;
+            await talentStep(m);
+          }
           if (slayLane) await step2("Task lane / Slay master", () => slayLane.apply(m));
           if (gear) await step2("Combat setup", () => gear.apply(m));
           await replan();
@@ -10296,6 +10340,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (solveDue) {
             solveDue = false;
             if (solvePoints && solvePoints.active()) await solvedPoints();
+          }
+          if (talentDue) {
+            talentDue = false;
+            if (talents) await talentStep(m);
           }
           if (qsig() !== lastSig) await replan();
         }
@@ -10335,7 +10383,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const solved = () => {
       solveDue = true;
     };
-    return { sync, log: () => log.slice(), tick, markDirty, solved };
+    const talentsReady = () => {
+      talentDue = true;
+    };
+    return { sync, log: () => log.slice(), tick, markDirty, solved, talentsReady };
   }
 
   // src/app/solvePoints.js
@@ -12099,9 +12150,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const starter = tree.starter && tree.starter.id;
     const points = Math.max(0, level || 1);
     const val = {};
-    const v = (id) => id in val ? val[id] : val[id] = Math.max(0, nodeValue(byId[id]) || 0);
+    const plain = (id) => id in val ? val[id] : val[id] = Math.max(0, nodeValue(byId[id]) || 0);
+    const v = plain;
     const can = (n, have) => (!n.requiresLevel || level >= n.requiresLevel) && (n.requires || []).every((r) => r === starter || have.has(r));
-    function grow(start) {
+    function grow(start, v2 = plain) {
       const have = new Set(start);
       while (have.size < points) {
         let best = null;
@@ -12119,7 +12171,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           };
           if (!need(n.id)) continue;
           if (have.size + path.length > points) continue;
-          const gain = path.reduce((a, id) => a + v(id), 0);
+          const gain = path.reduce((a, id) => a + v2(id), 0);
           const score = gain / path.length;
           if (!best || score > best.score) best = { path, score, gain };
         }
@@ -12131,7 +12183,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const total = (set) => [...set].reduce((a, id) => a + v(id), 0);
     const cur = new Set(allocated.filter((id) => byId[id]));
     const keep = grow(cur);
-    const fresh = grow(/* @__PURE__ */ new Set());
+    const bonus = REFUND_CREDITS * creditHours;
+    const fresh = isFinite(bonus) ? grow(/* @__PURE__ */ new Set(), bonus > 0 ? (id) => plain(id) + (cur.has(id) ? bonus : 0) : plain) : keep;
     const refunds = [...cur].filter((id) => !fresh.has(id));
     const respecGain = total(fresh) - total(keep);
     const respecCost = refunds.length * REFUND_CREDITS * creditHours;
@@ -12184,88 +12237,166 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     };
   }
 
+  // src/core/sim/talentPlan.js
+  var TALENT_TREES = Object.freeze(["delve", "fortify"]);
+  var TALENT_NOTES = Object.freeze({
+    search: "unmodelled: the two trees compared (what is held with the free points added, and the re-spec) are grown greedily on each effect's solved hours per unit; their hours are exact solves, but a better tree than either may exist",
+    stage: "a tree's gain is what it saves in the solve of today's state (today's stage): what it saves after it is not counted, so the gain is a lower bound",
+    credits: "unknown: what a reroll credit is worth after today's stage. A refund is charged the plan's price of a credit today (0 when the plan has credits to spare)"
+  });
+  var effectKey = (n) => n.effect + (n.effect === "effLevel" && n.skill ? ":" + n.skill : "");
+  var heldOf = (p, t) => (p && p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated || []).slice();
+  var levelOf = (p, t) => p && p.skills && p.skills[t] && p.skills[t].level || 1;
+  function withTree(p, t, ids) {
+    const rt = p && p.raidTrees || {};
+    return { ...p, raidTrees: { ...rt, [t]: { ...rt[t] || {}, allocated: ids.slice() } } };
+  }
+  async function talentUnits(m, p, t, F, solve, { pause = null } = {}) {
+    const tree = m && m.raidTrees && m.raidTrees[t];
+    const out = {};
+    if (!tree || !(F > 0)) return out;
+    const held = heldOf(p, t), has2 = new Set(held);
+    const byKey = {};
+    for (const n of tree.nodes) if (n.effect && n.value > 0) (byKey[effectKey(n)] = byKey[effectKey(n)] || []).push(n);
+    for (const key of Object.keys(byKey).sort()) {
+      const small = (a, b) => a.value - b.value || (a.id < b.id ? -1 : 1);
+      const free = byKey[key].filter((n2) => !has2.has(n2.id)).sort(small)[0];
+      const n = free || byKey[key].slice().sort(small)[0];
+      if (pause) await pause();
+      const f = await solve(withTree(p, t, free ? held.concat(n.id) : held.filter((id) => id !== n.id)));
+      out[key] = f > 0 ? Math.max(0, (free ? F - f : f - F) / n.value) : 0;
+    }
+    return out;
+  }
+  var NOISE = 1e-7;
+  async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pause = null } = {}) {
+    let solves = 0;
+    const run = async (q2) => {
+      solves++;
+      const f = await solve(q2);
+      return f > 0 ? f : null;
+    };
+    const base = await run(p);
+    if (!(base > 0)) return { error: "the solve of today's state gave no finish" };
+    const out = { base, solves: 0, trees: {} };
+    let q = p, F = base;
+    for (const t of TALENT_TREES) {
+      const tree = m && m.raidTrees && m.raidTrees[t];
+      if (!tree) continue;
+      const held = heldOf(q, t).filter((id) => tree.nodes.some((n) => n.id === id)), level = levelOf(q, t);
+      const weigh = !!respec[t] && held.length > 0;
+      const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, grown: [] };
+      if (!(level > held.length) && !weigh) continue;
+      const units = r.units = await talentUnits(m, q, t, F, run, { pause });
+      const nodeValue = (n) => (units[effectKey(n)] || 0) * (n.value || 0);
+      const keep = planTree({ tree, allocated: held, level, nodeValue, creditHours: Infinity });
+      r.grown = keep.allocations;
+      let pick2 = keep, Fk = F;
+      if (keep.allocations.length) {
+        if (pause) await pause();
+        Fk = await run(withTree(q, t, held.concat(keep.allocations))) || F;
+      }
+      r.keepHours = Fk;
+      if (weigh) {
+        const re = planTree({ tree, allocated: held, level, nodeValue, creditHours });
+        if (re.respec) {
+          const ids = held.filter((id) => !re.refunds.includes(id)).concat(re.allocations);
+          if (pause) await pause();
+          const Fr = await run(withTree(q, t, ids));
+          r.weighed = true;
+          r.respecHours = Fr;
+          r.credits = re.refunds.length * REFUND_CREDITS;
+          r.cost = r.credits * creditHours;
+          r.gain = Fr > 0 ? Fk - Fr : 0;
+          if (Fr > 0 && r.gain > r.cost && r.gain > NOISE * Fk) {
+            pick2 = re;
+            r.respec = true;
+          }
+        }
+      }
+      r.refunds = r.respec ? pick2.refunds : [];
+      r.allocations = pick2.allocations;
+      const now2 = held.filter((id) => !r.refunds.includes(id)).concat(r.allocations);
+      q = withTree(q, t, now2);
+      F = r.respec ? r.respecHours : Fk;
+    }
+    out.solves = solves;
+    return out;
+  }
+
   // src/app/talentApp.js
-  function createTalentApp({ conn, cfg, levers, gear, status }) {
+  var KEY3 = "swPlannerTalentMarks";
+  function talentMarks(tree) {
+    const s = new Set(R.TIER_LEVELS.filter((l) => l > 1));
+    for (const n of tree && tree.nodes || []) if (n.requiresLevel > 1) s.add(n.requiresLevel);
+    return [...s].sort((a, b) => a - b);
+  }
+  var markOf = (tree, level) => talentMarks(tree).filter((l) => l <= level).pop() || 0;
+  function createTalentApp({ win = null, conn, cfg, sim = () => null, status }) {
     const S = conn.state;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
-    let memo6 = { key: null, val: null };
-    function advise(m) {
-      const p = S.player;
-      const sg = levers && levers.suggest(m);
-      if (!p || !sg || !m.raidTrees) return null;
-      const key = JSON.stringify([p.raidTrees, p.skills.delve, p.skills.fortify, Math.round(sg.totalPlan), S.customState && S.customState.rerollCredits]);
-      if (memo6.key === key) return memo6.val;
-      const H2 = sg.hours || {};
-      const fin = (x) => isFinite(x) ? x : 0;
-      const leverSkills = Object.keys(sg.current || {}).filter((k) => k !== "quests" && k !== "luck");
-      const skillH = leverSkills.reduce((a, k) => a + fin(H2[k]), 0);
-      const all = fin(sg.totalPlan);
-      const combatH = fin(sg.combatHours);
-      const base = gear ? gear.valueWith(m, p) : null;
-      const combatFrac = (node) => {
-        if (!base) return 0;
-        const tree = node.tree;
-        const alloc = (p.raidTrees && p.raidTrees[tree] && p.raidTrees[tree].allocated || []).concat([node.id]);
-        const p2 = { ...p, raidTrees: { ...p.raidTrees || {}, [tree]: { ...(p.raidTrees || {})[tree] || {}, allocated: alloc } } };
-        const w = gear.valueWith(m, p2);
-        return w && w > base ? 1 - base / w : 0;
-      };
-      const nodeValue = (n) => {
-        const v = n.value || 0;
-        switch (n.effect) {
-          case "globalXpPct":
-            return v / 100 * all;
-          case "skillingXpPct":
-            return v / 100 * skillH;
-          case "combatXpPct":
-            return v / 100 * combatH;
-          case "slayXpPct":
-            return v / 100 * fin(H2.slay);
-          case "delveXpPct":
-            return v / 100 * fin(H2.delve);
-          case "fortifyXpPct":
-            return v / 100 * fin(H2.fortify);
-          case "moveSpeedPct":
-            return v / 100 * 0.25 * skillH;
-          case "successPct":
-            return v / 100 * 0.5 * skillH;
-          case "doubleGatherPct":
-            return v / 100 * 0.5 * skillH;
-          case "saveMaterialPct":
-            return v / 100 * 0.15 * skillH;
-          case "actionTimeSec":
-            return v / 8 * skillH;
-          case "foodHeal":
-            return v * 0.5;
-          case "barterPanelXp":
-            return v * 0.5;
-          case "corruptChancePct":
-            return v / 100 * 4 * fin(H2.slay);
-          default:
-            return combatFrac(n) * combatH;
-        }
-      };
-      const creditHours = sg && sg.perTaskHours ? sg.perTaskHours / 2 : 0.01;
-      const out = {};
-      for (const t of ["delve", "fortify"]) {
-        const tree = m.raidTrees[t];
-        if (!tree) continue;
-        const level = p.skills[t] && p.skills[t].level || 1;
-        const allocated = p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated || [];
-        out[t] = planTree({ tree, allocated, level, nodeValue, creditHours });
-        out[t].keepPlan = planTree({ tree, allocated, level, nodeValue, creditHours: Infinity });
-        out[t].nodesById = Object.fromEntries(tree.nodes.map((n) => [n.id, n]));
+    const ls = win && win.localStorage;
+    let weighedAt = {};
+    try {
+      weighedAt = ls && JSON.parse(ls.getItem(KEY3) || "{}") || {};
+    } catch (e) {
+      weighedAt = {};
+    }
+    const save = () => {
+      try {
+        if (ls) ls.setItem(KEY3, JSON.stringify(weighedAt));
+      } catch (e) {
       }
-      out.credits = S.customState && S.customState.rerollCredits || p.rerollCredits || 0;
-      memo6 = { key, val: out };
+    };
+    let forced = null;
+    const levelOf2 = (t) => S.player && S.player.skills && S.player.skills[t] && S.player.skills[t].level || 1;
+    const heldOf2 = (t) => S.player && S.player.raidTrees && S.player.raidTrees[t] && S.player.raidTrees[t].allocated || [];
+    const treesSig = () => JSON.stringify(TALENT_TREES.map((t) => [heldOf2(t), levelOf2(t)]));
+    const due = (m, t) => forced !== null && forced === treesSig() || weighedAt[t] !== markOf(m.raidTrees[t], levelOf2(t));
+    function advise(m) {
+      const p = S.player, s = sim();
+      if (!p || !p.skills || !m || !m.raidTrees) return null;
+      const trees = TALENT_TREES.filter((t) => m.raidTrees[t]);
+      const respec = {};
+      for (const t of trees) respec[t] = due(m, t);
+      const idle = trees.every((t) => !respec[t] && levelOf2(t) <= heldOf2(t).length);
+      const r = idle ? { state: "ready", plan: { trees: {} }, creditHours: null, at: null } : s && s.talents ? s.talents(respec) : null;
+      if (!r) return null;
+      const out = {
+        state: r.state,
+        error: r.error || null,
+        credits: S.customState && S.customState.rerollCredits || p.rerollCredits || 0,
+        creditHours: r.creditHours == null ? null : r.creditHours,
+        at: r.at || null,
+        notes: Object.values(TALENT_NOTES)
+      };
+      for (const t of trees) {
+        const x = r.state === "ready" && r.plan.trees[t] || {};
+        out[t] = {
+          points: levelOf2(t),
+          spent: heldOf2(t).length,
+          due: respec[t],
+          refunds: x.refunds || [],
+          allocations: x.allocations || [],
+          grown: x.grown || [],
+          respec: !!x.respec,
+          weighed: !!x.weighed,
+          gain: x.gain || 0,
+          cost: x.cost || 0,
+          refundCredits: x.credits || 0,
+          keepHours: x.keepHours == null ? null : x.keepHours,
+          respecHours: x.respecHours == null ? null : x.respecHours,
+          nodesById: Object.fromEntries(m.raidTrees[t].nodes.map((n) => [n.id, n]))
+        };
+      }
       return out;
     }
-    async function apply(m, { auto = false } = {}) {
+    async function apply(m) {
       const a = advise(m);
       api.unconfirmed = 0;
-      if (!a) return 0;
-      let n = 0, unconfirmed = 0;
+      if (!a || a.state !== "ready") return 0;
+      let n = 0, unconfirmed = 0, credits = a.credits;
       const ms = cfg.talentConfirmMs || 3e3;
       const has2 = (t, id) => {
         const tr = S.player && S.player.raidTrees && S.player.raidTrees[t];
@@ -12290,21 +12421,39 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         n++;
       };
-      for (const t of ["delve", "fortify"]) {
-        const r = a[t] && auto ? a[t].keepPlan : a[t];
+      const marks = {};
+      for (const t of TALENT_TREES) {
+        const r = a[t];
         if (!r) continue;
+        marks[t] = markOf(m.raidTrees[t], r.points);
+        const pays = r.refunds.length > 0 && credits - r.refunds.length * REFUND_CREDITS >= (cfg.rerollReserve || 0);
+        if (r.refunds.length && !pays) {
+          status("The " + t + " re-spec waits: its " + r.refunds.length * REFUND_CREDITS + " credits would go below the reroll reserve.");
+          for (const id of r.grown) await step2(t, id, "allocate_talent", "Allocating", true);
+          delete marks[t];
+          continue;
+        }
         for (const id of r.refunds) {
-          if (a.credits - n * 3 < 3 + (cfg.rerollReserve || 0)) break;
           await step2(t, id, "refund_talent", "Refunding", false);
+          credits -= REFUND_CREDITS;
         }
         for (const id of r.allocations) await step2(t, id, "allocate_talent", "Allocating", true);
       }
-      memo6.key = null;
+      let moved = false;
+      for (const t in marks) if (a[t].due && weighedAt[t] !== marks[t]) {
+        weighedAt[t] = marks[t];
+        moved = true;
+      }
+      if (moved) save();
+      forced = null;
       api.unconfirmed = unconfirmed;
       if (n) status("Talents updated (" + n + " changes" + (unconfirmed ? ", " + unconfirmed + " not confirmed by the game yet" : "") + ").");
       return n;
     }
-    const api = { advise, apply, unconfirmed: 0 };
+    function weigh() {
+      forced = treesSig();
+    }
+    const api = { advise, apply, weigh, unconfirmed: 0 };
     return api;
   }
 
@@ -18305,7 +18454,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const fs = res.firstSplit;
       if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
       const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear) };
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear), credit: fs.prices && fs.prices.pool && fs.prices.pool["q:credits"] || 0 };
     };
     const all = mastersOf(ctx, q), list = later2 ? all : all.slice(0, 1);
     if (!list.length) return at(ctx);
@@ -19162,6 +19311,51 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
     }
+    let talentState = null, talentBusy = null, talentError = null;
+    const talentListeners = [];
+    const lvl = (p, s) => p.skills && p.skills[s] && p.skills[s].level || 1;
+    function talentsFor(respec = {}) {
+      if (!nowSnap || !nowEnv || !engine && !nowInline || engine && !engine.talents) return null;
+      const p = conn.state.player;
+      if (!p || !p.skills) return null;
+      const sig = JSON.stringify([p.raidTrees || null, lvl(p, "delve"), lvl(p, "fortify"), !!respec.delve, !!respec.fortify]);
+      if (talentState && talentState.sig === sig) return { state: "ready", ...talentState };
+      if (talentError && talentError.sig === sig) return { state: "error", error: talentError.error };
+      if (talentBusy !== sig) computeTalents(sig, { delve: !!respec.delve, fortify: !!respec.fortify });
+      return { state: "pending" };
+    }
+    async function computeTalents(sig, respec) {
+      talentBusy = sig;
+      const t0 = now(), p = conn.state.player, { m, ctx } = nowEnv;
+      const pool = nowSnap.snap.prices && nowSnap.snap.prices.pool;
+      const creditHours = pool && pool["q:credits"] || 0;
+      try {
+        const job = { p: accountSnapshot(p), ctx, modelState: { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 }, creditHours, respec };
+        const solve = (q) => {
+          const s = nowBoosted(m, q, ctx, { staged: !ctx.goals && !!stageOf(m, q) });
+          return s ? s.finish : null;
+        };
+        const r = engine ? await engine.talents(job) : await talentPlan(m, job.p, solve, { creditHours, respec });
+        if (talentBusy !== sig) return;
+        if (r && !r.error) {
+          talentState = { sig, at: /* @__PURE__ */ new Date(), plan: r, creditHours, respec, ms: now() - t0 };
+          talentError = null;
+        } else talentError = { sig, error: r && r.error || "the worker gave no talent plan" };
+      } catch (e) {
+        if (talentBusy !== sig || /superseded/.test(String(e && e.message || e))) return;
+        talentError = { sig, error: String(e && e.message || e) };
+      } finally {
+        if (talentBusy === sig) {
+          talentBusy = null;
+          for (const fn of talentListeners) {
+            try {
+              fn();
+            } catch (e) {
+            }
+          }
+        }
+      }
+    }
     function requestNow() {
       if (!nowOn()) return;
       if (nowTimer) return;
@@ -19250,6 +19444,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       },
       /** The missing unlock drops' worth at today's state (sim/boosts.js): { at, base, list (best per hour first), busy, error } or null before the first pass. */
       getBoosts: () => boostState || boostBusy || boostError ? { at: boostState && boostState.at, base: boostState && boostState.base, later: boostState && boostState.later || null, list: nowSnap && nowSnap.snap.boosts ? nowSnap.snap.boosts.list : [], valued: boostState ? boostState.list.length : 0, ms: boostState && boostState.ms, busy: boostBusy, error: boostError } : null,
+      /**
+       * The talent plan by the solve for the account as it is (sim/talentPlan.js), weighing a re-spec of the trees in
+       * \`respec\` ({ delve, fortify }): { state: 'ready', plan, at, creditHours, respec, ms } | { state: 'pending' } (being
+       * worked out: onTalents fires when it is in) | { state: 'error', error } | null (no solve of today's state yet).
+       */
+      talents: talentsFor,
+      onTalents(fn) {
+        talentListeners.push(fn);
+        return () => {
+          const i = talentListeners.indexOf(fn);
+          if (i >= 0) talentListeners.splice(i, 1);
+        };
+      },
       onBoosts(fn) {
         boostListeners.push(fn);
         return () => {
@@ -19458,8 +19665,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/app/simEngine.js
   function createSimEngine(worker, origin) {
-    let id = 0, onUpd = null, pid = 0, nid = 0, bid = 0;
-    const waits = /* @__PURE__ */ new Map(), nows = /* @__PURE__ */ new Map(), boosts = /* @__PURE__ */ new Map();
+    let id = 0, onUpd = null, pid = 0, nid = 0, bid = 0, tid = 0;
+    const waits = /* @__PURE__ */ new Map(), nows = /* @__PURE__ */ new Map(), boosts = /* @__PURE__ */ new Map(), talents = /* @__PURE__ */ new Map();
     worker.onmessage = (e) => {
       const d = e.data || {};
       if (d.t === "update") {
@@ -19482,6 +19689,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         else w.resolve(d.val);
         return;
       }
+      if (d.t === "talents") {
+        const w = talents.get(d.tid);
+        if (!w) return;
+        talents.delete(d.tid);
+        if (d.error) w.reject(new Error(d.error));
+        else w.resolve(d.val);
+        return;
+      }
       if (d.t === "prices") {
         const w = waits.get(d.pid);
         if (!w) return;
@@ -19493,10 +19708,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     worker.onerror = (e) => {
       const msg = e && e.message || "the search worker failed";
       if (onUpd) onUpd({ id, fatal: msg, tried: 0, done: true });
-      for (const w of [...waits.values(), ...nows.values(), ...boosts.values()]) w.reject(new Error(msg));
+      for (const w of [...waits.values(), ...nows.values(), ...boosts.values(), ...talents.values()]) w.reject(new Error(msg));
       waits.clear();
       nows.clear();
       boosts.clear();
+      talents.clear();
     };
     worker.postMessage({ t: "init", origin });
     return {
@@ -19550,6 +19766,23 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           }
         });
       },
+      /** talents({ p, ctx, modelState, creditHours, respec }) -> Promise of sim/talentPlan.js talentPlan's answer. A newer call ends an older one. */
+      talents(job) {
+        const my = ++tid;
+        for (const [k, w] of talents) {
+          talents.delete(k);
+          w.reject(new Error("superseded"));
+        }
+        return new Promise((resolve, reject) => {
+          talents.set(my, { resolve, reject });
+          try {
+            worker.postMessage({ t: "talents", tid: my, ...job });
+          } catch (e) {
+            talents.delete(my);
+            reject(new Error("could not send the account to the search worker (" + (e.message || e) + ")"));
+          }
+        });
+      },
       stop() {
         id++;
         onUpd = null;
@@ -19588,18 +19821,6 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const name = "scapewatch-data-" + (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) + ".json";
     ui.download(name, JSON.stringify(out));
     status("Saved " + name + (custom ? "." : " (point settings were not included)."));
-  }
-
-  // src/app/talentSig.js
-  function talentSig(S) {
-    const p = S && S.player;
-    if (!p) return "";
-    return JSON.stringify([
-      p.raidTrees,
-      p.skills && p.skills.delve && p.skills.delve.level,
-      p.skills && p.skills.fortify && p.skills.fortify.level,
-      S.customState && S.customState.rerollCredits || p.rerollCredits || 0
-    ]);
   }
 
   // src/ui/panel.js
@@ -19774,8 +19995,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const BANK_LAZY = { craft: 1, xpcraft: 1, reserve: 1, goals: 1, xpfin: 1, potions: 1 };
     function lazy(name, fn, maxAgeMs = 3e4) {
       const c = lazyCache[name] || (lazyCache[name] = { val: void 0, at: 0, queued: false, sig: null });
-      const sig = BANK_LAZY[name] ? bankSig2() : name === "talents" ? talentSig(S) : null;
-      if (!c.queued && (Date.now() - c.at > maxAgeMs || sig !== null && sig !== c.sig && (name === "talents" || Date.now() - c.at > 1e4))) {
+      const sig = BANK_LAZY[name] ? bankSig2() : null;
+      if (!c.queued && (Date.now() - c.at > maxAgeMs || sig !== null && sig !== c.sig && Date.now() - c.at > 1e4)) {
         c.queued = true;
         c.sig = sig;
         lazyQueue.push(() => {
@@ -19901,10 +20122,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const nm2 = (id) => esc(m.items[id] && m.items[id].name || id);
         h += '<div class="sec">Gear goals</div><div class="help">Upgrades worth working toward (faster combat training for the rest of the way vs material value). Their missing materials are valued up, so tasks that make them score higher until you have enough:<br>' + gl.map((g) => "<b>" + nm2(g.id) + "</b> (+" + (g.gain - g.cost).toFixed(1) + " h): need " + g.missing.map((x) => x.need + "\\xD7 " + nm2(x.itemId)).join(", ")).join("<br>") + "</div>";
       }
-      const ta = talents ? lazy("talents", () => talents.advise(m), 6e4) : null;
+      let ta = null;
+      try {
+        ta = talents ? talents.advise(m) : null;
+      } catch (e) {
+        ta = null;
+      }
       if (ta) {
-        h += \`<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill's level. Each node is valued in hours saved (XP % \\xD7 hours left in what it boosts; combat nodes by how much faster your training gets with your planned gear). Undoing a node costs 3 reroll credits, so a re-spec is only suggested when the better tree is worth more than the credits.</div>\`;
+        h += \`<div class="sec">Delve &amp; Fortify talents</div><div class="help">Points = the skill's level. A new point goes on top of what you hold, where the plan's solve says it saves the most hours. Undoing a node costs 3 reroll credits: a re-spec is weighed once each time the skill reaches a new tier (and when you ask), and is made only when two solves of today's state say it saves more hours than its credits are worth to the plan.</div>\`;
         let nT = 0;
+        if (ta.state === "pending") h += '<div class="help">Solving the talent plan\\u2026</div>';
+        if (ta.state === "error") h += '<div class="help warn">No talent plan: ' + esc(ta.error || "the solve gave none") + "</div>";
         for (const t of ["delve", "fortify"]) {
           const r = ta[t];
           if (!r) continue;
@@ -19913,9 +20141,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             const n = r.nodesById[id];
             return n ? esc((n.cluster || n.effect) + " +" + n.value + (n.skill ? " " + n.skill : "")) : esc(id);
           };
-          h += \`<div class="help"><b>\${t}</b>: \${r.spent}/\${r.points} points, worth ~\${r.valueNow.toFixed(0)} h \\u2192 \${r.value.toFixed(0)} h planned.\` + (r.allocations.length ? " Add: " + r.allocations.map(nm).join(", ") + "." : "") + (r.refunds.length ? " Undo (" + r.refunds.length * 3 + " credits, gains " + r.respecGain.toFixed(0) + " h): " + r.refunds.map(nm).join(", ") + "." : r.freshValue > r.keepValue ? " (A full re-spec would gain " + (r.freshValue - r.keepValue).toFixed(0) + " h but costs more than it is worth.)" : "") + "</div>";
+          const hrs = (x) => (x >= 0.995 ? x.toFixed(1) : x.toFixed(2)) + " h";
+          h += \`<div class="help"><b>\${t}</b>: \${r.spent}/\${r.points} points.\` + (r.allocations.length ? " Add: " + r.allocations.map(nm).join(", ") + "." : "") + (r.refunds.length ? " Undo (" + r.refundCredits + " credits, worth " + hrs(r.cost) + " to the plan; the re-spec saves " + hrs(r.gain) + " of today's stage): " + r.refunds.map(nm).join(", ") + "." : "") + (ta.state === "ready" && r.weighed && !r.respec ? " A re-spec was weighed and does not pay (" + (r.gain > 0 ? "it saves " + hrs(r.gain) + " for " + r.refundCredits + " credits worth " + hrs(r.cost) : "the solve finishes no sooner with it") + ")." : "") + (ta.state === "ready" && !r.due && !r.allocations.length ? " Left as it is until the next tier." : "") + "</div>";
         }
-        h += \`<div class="btns"><button class="go ta-apply" \${nT ? "" : "disabled"}>\${nT ? "Apply " + nT + " talent change" + (nT === 1 ? "" : "s") : "Talents match the plan"}</button></div>\`;
+        h += \`<div class="btns"><button class="go ta-apply" \${nT ? "" : "disabled"}>\${nT ? "Apply " + nT + " talent change" + (nT === 1 ? "" : "s") : "Talents match the plan"}</button><button class="ta-weigh">Weigh a re-spec now</button></div>\`;
       }
       const cr = crafting ? lazy("craft", () => crafting.advise(m), 6e4) : null;
       h += '<div class="sec">Crafting &amp; gem upgrades</div>';
@@ -20194,6 +20423,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         "al-apply": () => alms.apply(m),
         "pot-apply": () => supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)),
         "ta-apply": () => talents.apply(m),
+        "ta-weigh": async () => {
+          talents.weigh();
+        },
         "crx-apply": () => crafting.applyXpCrafts(m),
         "cr-apply": () => crafting.apply(m),
         "scr-apply": () => crafting.applyScrap(m),
@@ -20470,7 +20702,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.19" : "dev";
+  var VERSION = true ? "0.51.20" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -20532,7 +20764,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const crafting = createCrafting({ win, conn, cfg, planner, gear, levers, supplies, status });
     craftingRef = crafting;
     planner.setCraftCost((id) => model ? crafting.craftCost(model, id) : 0);
-    const talents = createTalentApp({ conn, cfg, levers, gear, status });
+    const talents = createTalentApp({ win, conn, cfg, sim: () => simRef, status });
     const alms = createAlms({ conn, cfg, planner, knowledge, status });
     almsRef = alms;
     const rewards = createRewards({ conn, cfg, status });
@@ -21213,7 +21445,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const collector = (p) => p.collectionsTotal > 0 ? Math.max(0, Math.min(1, (p.collectionsCount || 0) / p.collectionsTotal)) : 0;
     const owned = (bucket, id, p) => !!(p.unlocks && p.unlocks[bucket] && p.unlocks[bucket][id]);
     const countBucket = (p, bucket, prefix) => Object.keys(p.unlocks && p.unlocks[bucket] || {}).filter((k) => p.unlocks[bucket][k] && (!prefix || k.indexOf(prefix) === 0)).length;
-    function talents(p) {
+    function talents2(p) {
       const e = {
         effLevel: {},
         globalXpPct: 0,
@@ -21265,7 +21497,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return countBucket(p, "banners") + countBucket(p, "ledgers");
     }
     function skillKit(p, skill) {
-      const lv = level(p, skill), pcs = petCapeSources(p, skill), tools = ownedTools(p, skill), ms = milestoneCount(p), t = talents(p);
+      const lv = level(p, skill), pcs = petCapeSources(p, skill), tools = ownedTools(p, skill), ms = milestoneCount(p), t = talents2(p);
       let haste = 0;
       for (const id of Object.keys(p.unlocks && p.unlocks.beacons || {})) {
         if (p.unlocks.beacons[id] && id.indexOf("beacon_haste_") === 0) haste += ((itemsById[id] && itemsById[id].tier || 0) + 1) * R.HASTE_BEACON_DURATION_PER_TIER;
@@ -21379,7 +21611,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const sh = shardEffects(p);
       post2.push(sh.allXP + (combat ? sh.combatXP : 0) + (skill === "slay" ? sh.slayXP : 0));
-      const t = talents(p);
+      const t = talents2(p);
       let pct = t.globalXpPct || 0;
       pct += combat ? t.combatXpPct || 0 : skill === "slay" ? t.slayXpPct || 0 : skill === "delve" ? t.delveXpPct || 0 : skill === "fortify" ? t.fortifyXpPct || 0 : t.skillingXpPct || 0;
       post2.push(pct / 100);
@@ -21445,7 +21677,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const xpa = (succ * a.successXP * (gather ? 1 + dbl : 1) + (1 - succ) * Math.max(1, Math.floor(a.successXP * 0.1))) * (1 + bonus);
       return prog > 0 ? { secPerProgress: dur / prog, xpPerProgress: xpa / prog } : null;
     }
-    return { activityRate, talents, durationFor, successChance, doubleOrSave, xpBonus, xpBonusParts, xpBonusFrom, skillKit, kitDuration, kitSuccess, kitXpBonus, taskRatesKit, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
+    return { activityRate, talents: talents2, durationFor, successChance, doubleOrSave, xpBonus, xpBonusParts, xpBonusFrom, skillKit, kitDuration, kitSuccess, kitXpBonus, taskRatesKit, levelRequired, baseXp, taskRates, collector, setActivitiesData: (a) => {
       activitiesData = a;
     }, getActivitiesData: () => activitiesData };
   }
@@ -21821,6 +22053,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       mobMemo.set(taskId, mc);
       return mc;
     }
+    function scaledMob(mc, k) {
+      const mob = { ...mc.mob };
+      for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.floor(mob[s] * k);
+      const st = mc.mobStyle;
+      const att = { ...mc.att, accLevel: mob[st.acc], strLevel: mob[st.str] };
+      return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
+    }
     function playerCtx(p, loadoutId, usePotions, noAmmo, onTask, potions, bonusMemo) {
       const ls = loadoutStats(p, loadoutId);
       const style = resolveStyle(ls.attackStyle, loadoutId);
@@ -21836,7 +22075,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const hasAmmo = !noAmmo && (!sm.ammo || ls.ammo && itemsById[ls.ammo] && itemsById[ls.ammo].ammoType === sm.ammo && ammoQty > 0);
       const sp = p.pets && p.pets.spirit || {}, sc = p.capes && p.capes.spirit || {}, ap = p.pets && p.pets.allSkills || {};
       const spiritSources = (sp.normal >= 1 ? 1 : 0) + (sp.shiny >= 1 ? 1 : 0) + (sc.skillCape ? 1 : 0) + (sc.trimmedCape ? 1 : 0) + (p.capes && p.capes.maxCape ? 1 : 0) + (p.capes && p.capes.trimmedMaxCape ? 1 : 0) + (ap.normal >= 1 ? 1 : 0) + (ap.shiny >= 1 ? 1 : 0);
-      const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources) : 1;
+      const spiritOn = 1 + Math.min(0.4, 0.1 + 0.025 * spiritSources);
+      const spiritMod = p.spiritPoints == null || p.spiritPoints > 0 ? spiritOn : 1;
       const att = {
         accLevel: lvl(p, sm.acc),
         accBonus: combatBonus(p, sm.acc) + (pot[sm.acc] || 0),
@@ -21869,6 +22109,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         hasAmmo,
         ammoQty,
         spiritMod,
+        spiritOn,
         att,
         fx: fx || null,
         // crit chance = min(1, cc0 + share \\xD7 10 / 100); crit damage = cm0 + share \\xD7 10 + cmSh + cmGl (fightCore)
@@ -22015,6 +22256,36 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, opts.onTask !== false, opts.potions || null, opts.bonusMemo || null);
       return fightOut(pc, mc, fightCore(pc, mc, fightPre(pc, mc), shareOf(p)), xpToggle, xpShareOf(p));
     }
+    function duel(p, taskId, opts = {}) {
+      let mc = mobCtx(taskId);
+      if (!mc) return null;
+      if (opts.scale && opts.scale !== 1) mc = scaledMob(mc, opts.scale);
+      const loadoutId = opts.loadoutId || p.equippedLoadout || "melee_1";
+      const pc = playerCtx(p, loadoutId, opts.usePotions != null ? opts.usePotions : usesPotions(p), !!opts.noAmmo, false, opts.potions || null, null);
+      const pre = fightPre(pc, mc), share = shareOf(p);
+      const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
+      const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
+      const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
+      const one = (sw, cc, cm) => {
+        const l = landDist(sw.pre, cc, cm);
+        return { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
+      };
+      const player = [0, 1].map((ps) => [0, 1].map((ms) => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
+      const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct)));
+      const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
+      return {
+        loadoutId,
+        playerHP: pc.playerHP,
+        mobHP: mc.mobHP,
+        maxSpirit,
+        mobSpirit: mc.mob.spirit || 0,
+        spiritOnKill: Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1))),
+        critChance,
+        critMultPct,
+        player,
+        mob
+      };
+    }
     const fightCache = /* @__PURE__ */ new Map();
     const fightKey = (p) => JSON.stringify([
       Object.entries(p.skills || {}).map(([k, v]) => v.level),
@@ -22122,7 +22393,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const f of fightOptions(p, taskId, weightOf)) if (!best || f.score > best.score) best = f;
       return best;
     }
-    return { setKillFactor, getKillFactor: () => killFactor, fight, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
+    return { setKillFactor, getKillFactor: () => killFactor, fight, duel, fightOptions, fightSetup, loadoutIds, loadoutProfile, bestFight, combatBonus, critSources, loadoutStats, respawnTime, respawnReduction, foods, encById };
   }
 
   // src/core/valuation.js
@@ -33200,7 +33471,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const fs = res.firstSplit;
       if (!fs || !(fs.finish > 0)) return { error: res.blocking && res.blocking.find((b) => b.startsWith("error:")) || "no split" };
       const left = Object.keys(stage.goals).filter((s) => (fs.infeasible || []).includes(s));
-      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear) };
+      return { levels: stage.levels, goals: stage.goals, hours: fs.finish, left, prices: { ...fs.prices && fs.prices.xp || {} }, rolls: splitRolls(fs), gear: gearMade(fs, gear), credit: fs.prices && fs.prices.pool && fs.prices.pool["q:credits"] || 0 };
     };
     const all = mastersOf(ctx, q), list = later2 ? all : all.slice(0, 1);
     if (!list.length) return at(ctx);
@@ -33530,6 +33801,189 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     oneSided: (labels) => "one-sided price" + (labels.length === 1 ? "" : "s") + " (exact in one direction only; left out of what picks and rerolls go by): " + labels.join(", ")
   });
 
+  // src/core/talents.js
+  var REFUND_CREDITS = 3;
+  function planTree({ tree, allocated = [], level = 1, nodeValue, creditHours = 0 }) {
+    if (!tree || !tree.nodes) return null;
+    const byId = {};
+    for (const n of tree.nodes) byId[n.id] = n;
+    const starter = tree.starter && tree.starter.id;
+    const points = Math.max(0, level || 1);
+    const val = {};
+    const plain = (id) => id in val ? val[id] : val[id] = Math.max(0, nodeValue(byId[id]) || 0);
+    const v = plain;
+    const can = (n, have) => (!n.requiresLevel || level >= n.requiresLevel) && (n.requires || []).every((r) => r === starter || have.has(r));
+    function grow(start2, v2 = plain) {
+      const have = new Set(start2);
+      while (have.size < points) {
+        let best = null;
+        for (const n of tree.nodes) {
+          if (have.has(n.id) || n.id === starter) continue;
+          if (n.requiresLevel && level < n.requiresLevel) continue;
+          const path = [];
+          const need = (id) => {
+            if (id === starter || have.has(id) || path.includes(id)) return true;
+            const x = byId[id];
+            if (!x || x.requiresLevel && level < x.requiresLevel) return false;
+            for (const r of x.requires || []) if (!need(r)) return false;
+            path.push(id);
+            return true;
+          };
+          if (!need(n.id)) continue;
+          if (have.size + path.length > points) continue;
+          const gain = path.reduce((a, id) => a + v2(id), 0);
+          const score = gain / path.length;
+          if (!best || score > best.score) best = { path, score, gain };
+        }
+        if (!best || best.gain <= 0) break;
+        for (const id of best.path) have.add(id);
+      }
+      return have;
+    }
+    const total = (set) => [...set].reduce((a, id) => a + v(id), 0);
+    const cur = new Set(allocated.filter((id) => byId[id]));
+    const keep = grow(cur);
+    const bonus = REFUND_CREDITS * creditHours;
+    const fresh = isFinite(bonus) ? grow(/* @__PURE__ */ new Set(), bonus > 0 ? (id) => plain(id) + (cur.has(id) ? bonus : 0) : plain) : keep;
+    const refunds = [...cur].filter((id) => !fresh.has(id));
+    const respecGain = total(fresh) - total(keep);
+    const respecCost = refunds.length * REFUND_CREDITS * creditHours;
+    const respec = refunds.length > 0 && respecGain > respecCost;
+    const target = respec ? fresh : keep;
+    const refundOrder = [];
+    if (respec) {
+      const left = new Set(cur);
+      let progress2 = true;
+      const toGo = new Set(refunds);
+      while (toGo.size && progress2) {
+        progress2 = false;
+        for (const id of [...toGo]) {
+          const dependents = [...left].some((o) => o !== id && (byId[o].requires || []).includes(id));
+          if (!dependents) {
+            refundOrder.push(id);
+            toGo.delete(id);
+            left.delete(id);
+            progress2 = true;
+          }
+        }
+      }
+    }
+    const base = new Set(respec ? [...cur].filter((id) => fresh.has(id)) : cur);
+    const allocOrder = [];
+    const todo = new Set([...target].filter((id) => !base.has(id)));
+    let progress = true;
+    while (todo.size && progress) {
+      progress = false;
+      for (const id of [...todo]) if (can(byId[id], base)) {
+        allocOrder.push(id);
+        base.add(id);
+        todo.delete(id);
+        progress = true;
+      }
+    }
+    return {
+      points,
+      spent: cur.size,
+      value: total(target),
+      valueNow: total(cur),
+      keepValue: total(keep),
+      freshValue: total(fresh),
+      respec,
+      respecGain,
+      respecCost,
+      refunds: refundOrder,
+      allocations: allocOrder,
+      values: val
+    };
+  }
+
+  // src/core/sim/talentPlan.js
+  var TALENT_TREES = Object.freeze(["delve", "fortify"]);
+  var TALENT_NOTES = Object.freeze({
+    search: "unmodelled: the two trees compared (what is held with the free points added, and the re-spec) are grown greedily on each effect's solved hours per unit; their hours are exact solves, but a better tree than either may exist",
+    stage: "a tree's gain is what it saves in the solve of today's state (today's stage): what it saves after it is not counted, so the gain is a lower bound",
+    credits: "unknown: what a reroll credit is worth after today's stage. A refund is charged the plan's price of a credit today (0 when the plan has credits to spare)"
+  });
+  var effectKey = (n) => n.effect + (n.effect === "effLevel" && n.skill ? ":" + n.skill : "");
+  var heldOf = (p, t) => (p && p.raidTrees && p.raidTrees[t] && p.raidTrees[t].allocated || []).slice();
+  var levelOf = (p, t) => p && p.skills && p.skills[t] && p.skills[t].level || 1;
+  function withTree(p, t, ids) {
+    const rt = p && p.raidTrees || {};
+    return { ...p, raidTrees: { ...rt, [t]: { ...rt[t] || {}, allocated: ids.slice() } } };
+  }
+  async function talentUnits(m, p, t, F, solve, { pause = null } = {}) {
+    const tree = m && m.raidTrees && m.raidTrees[t];
+    const out = {};
+    if (!tree || !(F > 0)) return out;
+    const held = heldOf(p, t), has2 = new Set(held);
+    const byKey = {};
+    for (const n of tree.nodes) if (n.effect && n.value > 0) (byKey[effectKey(n)] = byKey[effectKey(n)] || []).push(n);
+    for (const key of Object.keys(byKey).sort()) {
+      const small = (a, b) => a.value - b.value || (a.id < b.id ? -1 : 1);
+      const free = byKey[key].filter((n2) => !has2.has(n2.id)).sort(small)[0];
+      const n = free || byKey[key].slice().sort(small)[0];
+      if (pause) await pause();
+      const f = await solve(withTree(p, t, free ? held.concat(n.id) : held.filter((id) => id !== n.id)));
+      out[key] = f > 0 ? Math.max(0, (free ? F - f : f - F) / n.value) : 0;
+    }
+    return out;
+  }
+  var NOISE = 1e-7;
+  async function talentPlan(m, p, solve, { creditHours = 0, respec = {}, pause = null } = {}) {
+    let solves = 0;
+    const run2 = async (q2) => {
+      solves++;
+      const f = await solve(q2);
+      return f > 0 ? f : null;
+    };
+    const base = await run2(p);
+    if (!(base > 0)) return { error: "the solve of today's state gave no finish" };
+    const out = { base, solves: 0, trees: {} };
+    let q = p, F = base;
+    for (const t of TALENT_TREES) {
+      const tree = m && m.raidTrees && m.raidTrees[t];
+      if (!tree) continue;
+      const held = heldOf(q, t).filter((id) => tree.nodes.some((n) => n.id === id)), level = levelOf(q, t);
+      const weigh = !!respec[t] && held.length > 0;
+      const r = out.trees[t] = { level, held: held.length, units: null, refunds: [], allocations: [], respec: false, weighed: false, keepHours: F, respecHours: null, gain: 0, credits: 0, cost: 0, grown: [] };
+      if (!(level > held.length) && !weigh) continue;
+      const units = r.units = await talentUnits(m, q, t, F, run2, { pause });
+      const nodeValue = (n) => (units[effectKey(n)] || 0) * (n.value || 0);
+      const keep = planTree({ tree, allocated: held, level, nodeValue, creditHours: Infinity });
+      r.grown = keep.allocations;
+      let pick2 = keep, Fk = F;
+      if (keep.allocations.length) {
+        if (pause) await pause();
+        Fk = await run2(withTree(q, t, held.concat(keep.allocations))) || F;
+      }
+      r.keepHours = Fk;
+      if (weigh) {
+        const re = planTree({ tree, allocated: held, level, nodeValue, creditHours });
+        if (re.respec) {
+          const ids = held.filter((id) => !re.refunds.includes(id)).concat(re.allocations);
+          if (pause) await pause();
+          const Fr = await run2(withTree(q, t, ids));
+          r.weighed = true;
+          r.respecHours = Fr;
+          r.credits = re.refunds.length * REFUND_CREDITS;
+          r.cost = r.credits * creditHours;
+          r.gain = Fr > 0 ? Fk - Fr : 0;
+          if (Fr > 0 && r.gain > r.cost && r.gain > NOISE * Fk) {
+            pick2 = re;
+            r.respec = true;
+          }
+        }
+      }
+      r.refunds = r.respec ? pick2.refunds : [];
+      r.allocations = pick2.allocations;
+      const now2 = held.filter((id) => !r.refunds.includes(id)).concat(r.allocations);
+      q = withTree(q, t, now2);
+      F = r.respec ? r.respecHours : Fk;
+    }
+    out.solves = solves;
+    return out;
+  }
+
   // src/worker/simWorker.js
   var origin = null;
   var modelP = null;
@@ -33633,6 +34087,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       post({ t: "boosts", bid: d.bid, error: msgOf(e) });
     }
   }
+  var talentGen = 0;
+  async function talents(d) {
+    const my = ++talentGen;
+    try {
+      const m = await getModel();
+      const pause = () => new Promise((res, rej) => setTimeout(() => my === talentGen ? res() : rej(new Error("superseded")), 0));
+      const staged = !d.ctx.goals;
+      const solve = (q) => {
+        syncModel(m, d.ctx, d.modelState);
+        const s = nowBoosted(m, q, d.ctx, { staged: staged && !!stageOf(m, q) });
+        return s ? s.finish : null;
+      };
+      const val = await talentPlan(m, d.p, solve, { creditHours: d.creditHours || 0, respec: d.respec || {}, pause });
+      if (my === talentGen) post({ t: "talents", tid: d.tid, val });
+    } catch (e) {
+      post({ t: "talents", tid: d.tid, error: msgOf(e) });
+    }
+  }
   self.onmessage = (e) => {
     const d = e.data || {};
     if (d.t === "init") {
@@ -33645,6 +34117,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     if (d.t === "boosts") {
       boosts(d);
+      return;
+    }
+    if (d.t === "talents") {
+      talents(d);
       return;
     }
     if (d.t === "cancel") {
@@ -33684,6 +34160,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     });
     sim.onBoosts(() => {
       if (cfg.mode === "value") auto.markDirty("boost values");
+      if (panel) panel.scheduleRender();
+    });
+    sim.onTalents(() => {
+      auto.talentsReady();
       if (panel) panel.scheduleRender();
     });
     panel = createPanel({

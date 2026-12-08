@@ -4,9 +4,10 @@
 import { loadModel } from '../core/model.js';
 import { searchPlan } from '../core/sim/optimize.js';
 import { prices } from '../core/sim/prices.js';
-import { nowPrices, nowBoostedStages } from '../core/sim/optionValue.js';
+import { nowPrices, nowBoosted, nowBoostedStages } from '../core/sim/optionValue.js';
+import { talentPlan } from '../core/sim/talentPlan.js';
 import { boostWorths } from '../core/sim/boosts.js';
-import { laterBounds, stageLater } from '../core/sim/stages.js';
+import { laterBounds, stageLater, stageOf } from '../core/sim/stages.js';
 
 let origin = null, modelP = null, gen = 0, run = null;
 const post = x => self.postMessage(x);
@@ -97,11 +98,28 @@ async function boosts(d) {
   } catch (e) { post({ t: 'boosts', bid: d.bid, error: msgOf(e) }); }
 }
 
+// Talents by the solve (sim/talentPlan.js): where the free points go and whether a re-spec pays, one solve of today's
+// state per effect of a tree with something to decide, then two per tree compared. The thread is given back between
+// two solves, as for the boosts; a newer 'talents' request ends this one.
+let talentGen = 0;
+async function talents(d) {
+  const my = ++talentGen;
+  try {
+    const m = await getModel();
+    const pause = () => new Promise((res, rej) => setTimeout(() => (my === talentGen ? res() : rej(new Error('superseded'))), 0));
+    const staged = !d.ctx.goals;
+    const solve = q => { syncModel(m, d.ctx, d.modelState); const s = nowBoosted(m, q, d.ctx, { staged: staged && !!stageOf(m, q) }); return s ? s.finish : null; };
+    const val = await talentPlan(m, d.p, solve, { creditHours: d.creditHours || 0, respec: d.respec || {}, pause });
+    if (my === talentGen) post({ t: 'talents', tid: d.tid, val });
+  } catch (e) { post({ t: 'talents', tid: d.tid, error: msgOf(e) }); }
+}
+
 self.onmessage = e => {
   const d = e.data || {};
   if (d.t === 'init') { origin = d.origin; return; }
   if (d.t === 'now') { now(d); return; }
   if (d.t === 'boosts') { boosts(d); return; }
+  if (d.t === 'talents') { talents(d); return; }
   if (d.t === 'cancel') { gen++; return; }
   if (d.t === 'start') { start(d); return; }
   if (d.t === 'prices') {
