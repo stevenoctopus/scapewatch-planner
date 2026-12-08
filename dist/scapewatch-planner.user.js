@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.3
+// @version      0.51.4
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.3" : "dev";
+  var VERSION = true ? "0.51.4" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -12368,7 +12368,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/sim/allocate.js
   var MAX_PIVOTS = 1e4;
-  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0 };
+  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0, noise: 0 };
   var SINGULAR = /^singular basis/;
   var CAREFUL_EVERY = 256;
   var CAREFUL_DOUBT = 1e-4;
@@ -12390,6 +12390,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       this.rc = new Float64Array(this.W);
       this.pivots = 0;
       this.cleanAt = 0;
+      this.inv = null;
+      this.invAt = -1;
       this.hint = null;
       this.hintAt = -1;
       this.struct = null;
@@ -12804,6 +12806,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       S.pivots = 0;
       S.cleanAt = 0;
+      S.invAt = -1;
       S.hintAt = -1;
     }
     S.struct = pre ? pre.st : null;
@@ -12874,11 +12877,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const l = tied.length > 1 ? lexMin(T, W3, m, N, n, e, tied) : tied[0];
       const pr = l * W3, p = T[pr + e];
-      if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.cleanAt !== S.pivots) {
-        if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
-        allocateStats.refactors++;
-        price();
-        continue;
+      if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.pivots > 0) {
+        if (S.invAt !== S.pivots) {
+          if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
+          allocateStats.refactors++;
+          price();
+          continue;
+        }
+        if (p <= entryBound(S, N, m, l, e)) {
+          T[pr + e] = 0;
+          allocateStats.noise++;
+          continue;
+        }
       }
       for (let j = 0; j < W3; j++) T[pr + j] /= p;
       rhs[l] /= p;
@@ -13186,58 +13196,170 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return tied[0];
   }
   function refactor(S, N, m, n) {
-    const W3 = m + N, A = S.A, T = S.T, rhs = S.rhs, basic = S.basic, N2 = 2 * N;
-    const M = new Float64Array(N * N2);
+    const W3 = m + N, A = S.A, T = S.T, rhs = S.rhs, basic = S.basic;
+    const P = [], onSlack = new Uint8Array(N);
     for (let i = 0; i < N; i++) {
       const b = basic[i];
-      if (b < m) for (let r = 0; r < N; r++) M[r * N2 + i] = A[r * m + b];
-      else M[(b - m) * N2 + i] = 1;
-      M[i * N2 + N + i] = 1;
+      if (b < m) P.push(i);
+      else onSlack[b - m] = 1;
     }
-    for (let c = 0; c < N; c++) {
+    const k = P.length, U = [];
+    for (let r = 0; r < N; r++) if (!onSlack[r]) U.push(r);
+    if (U.length !== k) return false;
+    const k2 = 2 * k, M = new Float64Array(k * k2);
+    for (let a = 0; a < k; a++) {
+      const ur = U[a] * m, row = a * k2;
+      for (let j = 0; j < k; j++) M[row + j] = A[ur + basic[P[j]]];
+      M[row + k + a] = 1;
+    }
+    for (let c = 0; c < k; c++) {
       let pr = -1, pv = 0;
-      for (let r = c; r < N; r++) {
-        const v = Math.abs(M[r * N2 + c]);
+      for (let r = c; r < k; r++) {
+        const v = Math.abs(M[r * k2 + c]);
         if (v > pv) {
           pv = v;
           pr = r;
         }
       }
       if (!(pv > 0)) return false;
-      if (pr !== c) for (let j = 0; j < N2; j++) {
-        const t = M[c * N2 + j];
-        M[c * N2 + j] = M[pr * N2 + j];
-        M[pr * N2 + j] = t;
+      if (pr !== c) for (let j = 0; j < k2; j++) {
+        const t = M[c * k2 + j];
+        M[c * k2 + j] = M[pr * k2 + j];
+        M[pr * k2 + j] = t;
       }
-      const d = M[c * N2 + c];
-      for (let j = c; j < N2; j++) M[c * N2 + j] /= d;
-      for (let r = 0; r < N; r++) {
+      const d = M[c * k2 + c];
+      for (let j = c; j < k2; j++) M[c * k2 + j] /= d;
+      for (let r = 0; r < k; r++) {
         if (r === c) continue;
-        const f = M[r * N2 + c];
+        const f = M[r * k2 + c];
         if (f === 0) continue;
-        for (let j = c; j < N2; j++) M[r * N2 + j] -= f * M[c * N2 + j];
+        for (let j = c; j < k2; j++) M[r * k2 + j] -= f * M[c * k2 + j];
       }
     }
-    for (let i = 0; i < N; i++) {
-      const row = i * W3, inv = i * N2 + N;
-      let b = 0;
-      for (let k = 0; k < m; k++) T[row + k] = 0;
-      for (let r = 0; r < N; r++) {
-        const v = M[inv + r];
-        T[row + m + r] = v;
+    const g = new Float64Array(k), nzAt = new Int32Array(k + 1), nz = new Int32Array(k * m);
+    for (let a = 0, z = 0; a < k; a++) {
+      const ur = U[a] * m;
+      for (let c = 0; c < m; c++) if (A[ur + c] !== 0) nz[z++] = c;
+      nzAt[a + 1] = z;
+    }
+    const put = (i, off, sign, s) => {
+      const row = i * W3;
+      let b = s >= 0 && s < n ? 1 : 0;
+      for (let c = 0; c < W3; c++) T[row + c] = 0;
+      if (s >= 0) {
+        const sr = s * m;
+        for (let c = 0; c < m; c++) T[row + c] = A[sr + c];
+        T[row + m + s] = 1;
+      }
+      for (let a = 0; a < k; a++) {
+        const v = sign * (off < 0 ? g[a] : M[off + a]);
         if (v === 0) continue;
-        if (r < n) b += v;
-        const ar = r * m;
-        for (let k = 0; k < m; k++) T[row + k] += v * A[ar + k];
+        const u = U[a], ur = u * m;
+        T[row + m + u] = v;
+        if (u < n) b += v;
+        for (let z = nzAt[a]; z < nzAt[a + 1]; z++) {
+          const c = nz[z];
+          T[row + c] += v * A[ur + c];
+        }
       }
       rhs[i] = b > 0 ? b : 0;
+    };
+    for (let j = 0; j < k; j++) put(P[j], j * k2 + k, 1, -1);
+    for (let i = 0; i < N; i++) {
+      const bi = basic[i];
+      if (bi < m) continue;
+      const s = bi - m, sr = s * m;
+      g.fill(0);
+      for (let j = 0; j < k; j++) {
+        const d = A[sr + basic[P[j]]];
+        if (d === 0) continue;
+        const off = j * k2 + k;
+        for (let a = 0; a < k; a++) g[a] += d * M[off + a];
+      }
+      put(i, -1, -1, s);
     }
     for (let i = 0; i < N; i++) {
       const b = basic[i];
       for (let r = 0; r < N; r++) T[r * W3 + b] = r === i ? 1 : 0;
     }
     S.cleanAt = S.pivots;
+    S.inv = { k, P, U, M, B: null };
+    S.invAt = S.pivots;
     return true;
+  }
+  var U53 = 2 ** -53;
+  function entryBound(S, N, m, l, e) {
+    const I = S.inv, k = I.k, k2 = 2 * k, M = I.M, U = I.U, P = I.P, A = S.A, basic = S.basic;
+    if (!k) return 0;
+    const g = (k + 2) * U53 / (1 - (k + 2) * U53);
+    if (!I.B) {
+      const R2 = new Float64Array(k * k), XR = new Float64Array(k * k), rs = new Float64Array(k), cm = new Float64Array(k);
+      let rho = 0;
+      for (let a = 0; a < k; a++) {
+        const ur = U[a] * m;
+        let sum = 0;
+        for (let c = 0; c < k; c++) {
+          let v = a === c ? 1 : 0, w = a === c ? 1 : 0;
+          for (let j = 0; j < k; j++) {
+            const t = A[ur + basic[P[j]]] * M[j * k2 + k + c];
+            v -= t;
+            w += Math.abs(t);
+          }
+          const r = Math.abs(v) + g * w;
+          R2[a * k + c] = r;
+          sum += r;
+          if (r > cm[c]) cm[c] = r;
+        }
+        if (sum > rho) rho = sum;
+      }
+      if (rho < 1) for (let j = 0; j < k; j++) {
+        let sum = 0;
+        for (let b = 0; b < k; b++) {
+          const x = Math.abs(M[j * k2 + k + b]);
+          if (x === 0) continue;
+          for (let c = 0; c < k; c++) XR[j * k + c] += x * R2[b * k + c];
+        }
+        for (let c = 0; c < k; c++) sum += XR[j * k + c];
+        rs[j] = sum;
+      }
+      I.B = { XR, rs, cm, rho, pos: null };
+      const pos = I.B.pos = new Int32Array(N).fill(-1);
+      for (let j = 0; j < k; j++) pos[P[j]] = j;
+    }
+    const B = I.B;
+    if (!(B.rho < 1)) return Infinity;
+    const f = 1 / (1 - B.rho), val = new Float64Array(k), err = new Float64Array(k);
+    const add = (j, d) => {
+      const off = j * k2 + k, d1 = Math.abs(d);
+      for (let a = 0; a < k; a++) {
+        val[a] += d1 * Math.abs(M[off + a]);
+        err[a] += d1 * (B.XR[j * k + a] + B.rs[j] * B.cm[a] * f);
+      }
+    };
+    const bl = basic[l];
+    let s = -1;
+    if (bl < m) add(B.pos[l], 1);
+    else {
+      s = bl - m;
+      for (let j = 0; j < k; j++) {
+        const d = A[s * m + basic[P[j]]];
+        if (d !== 0) add(j, d);
+      }
+      for (let a = 0; a < k; a++) err[a] += g * val[a];
+    }
+    if (e >= m) {
+      const a = U.indexOf(e - m);
+      return a < 0 ? 0 : err[a];
+    }
+    let bound = 0, mag = s >= 0 ? Math.abs(A[s * m + e]) : 0;
+    for (let a = 0; a < k; a++) {
+      const c = Math.abs(A[U[a] * m + e]);
+      if (c !== 0) {
+        bound += err[a] * c;
+        mag += val[a] * c;
+      }
+    }
+    return bound + g * mag;
   }
   function solveDense(M, v, q, p, tol) {
     for (let c = 0; c < p; c++) {
@@ -19792,7 +19914,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.3" : "dev";
+  var VERSION = true ? "0.51.4" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -26547,7 +26669,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/core/sim/allocate.js
   var MAX_PIVOTS = 1e4;
-  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0 };
+  var allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0, noise: 0 };
   var SINGULAR = /^singular basis/;
   var CAREFUL_EVERY = 256;
   var CAREFUL_DOUBT = 1e-4;
@@ -26569,6 +26691,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       this.rc = new Float64Array(this.W);
       this.pivots = 0;
       this.cleanAt = 0;
+      this.inv = null;
+      this.invAt = -1;
       this.hint = null;
       this.hintAt = -1;
       this.struct = null;
@@ -26983,6 +27107,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       S.pivots = 0;
       S.cleanAt = 0;
+      S.invAt = -1;
       S.hintAt = -1;
     }
     S.struct = pre ? pre.st : null;
@@ -27053,11 +27178,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       const l = tied.length > 1 ? lexMin(T, W2, m, N, n, e, tied) : tied[0];
       const pr = l * W2, p = T[pr + e];
-      if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.cleanAt !== S.pivots) {
-        if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
-        allocateStats.refactors++;
-        price();
-        continue;
+      if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.pivots > 0) {
+        if (S.invAt !== S.pivots) {
+          if (!refactor(S, N, m, n)) return fail("singular basis (numerical trouble)");
+          allocateStats.refactors++;
+          price();
+          continue;
+        }
+        if (p <= entryBound(S, N, m, l, e)) {
+          T[pr + e] = 0;
+          allocateStats.noise++;
+          continue;
+        }
       }
       for (let j = 0; j < W2; j++) T[pr + j] /= p;
       rhs[l] /= p;
@@ -27365,58 +27497,170 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return tied[0];
   }
   function refactor(S, N, m, n) {
-    const W2 = m + N, A = S.A, T = S.T, rhs = S.rhs, basic = S.basic, N2 = 2 * N;
-    const M = new Float64Array(N * N2);
+    const W2 = m + N, A = S.A, T = S.T, rhs = S.rhs, basic = S.basic;
+    const P = [], onSlack = new Uint8Array(N);
     for (let i = 0; i < N; i++) {
       const b = basic[i];
-      if (b < m) for (let r = 0; r < N; r++) M[r * N2 + i] = A[r * m + b];
-      else M[(b - m) * N2 + i] = 1;
-      M[i * N2 + N + i] = 1;
+      if (b < m) P.push(i);
+      else onSlack[b - m] = 1;
     }
-    for (let c = 0; c < N; c++) {
+    const k = P.length, U = [];
+    for (let r = 0; r < N; r++) if (!onSlack[r]) U.push(r);
+    if (U.length !== k) return false;
+    const k2 = 2 * k, M = new Float64Array(k * k2);
+    for (let a = 0; a < k; a++) {
+      const ur = U[a] * m, row = a * k2;
+      for (let j = 0; j < k; j++) M[row + j] = A[ur + basic[P[j]]];
+      M[row + k + a] = 1;
+    }
+    for (let c = 0; c < k; c++) {
       let pr = -1, pv = 0;
-      for (let r = c; r < N; r++) {
-        const v = Math.abs(M[r * N2 + c]);
+      for (let r = c; r < k; r++) {
+        const v = Math.abs(M[r * k2 + c]);
         if (v > pv) {
           pv = v;
           pr = r;
         }
       }
       if (!(pv > 0)) return false;
-      if (pr !== c) for (let j = 0; j < N2; j++) {
-        const t = M[c * N2 + j];
-        M[c * N2 + j] = M[pr * N2 + j];
-        M[pr * N2 + j] = t;
+      if (pr !== c) for (let j = 0; j < k2; j++) {
+        const t = M[c * k2 + j];
+        M[c * k2 + j] = M[pr * k2 + j];
+        M[pr * k2 + j] = t;
       }
-      const d = M[c * N2 + c];
-      for (let j = c; j < N2; j++) M[c * N2 + j] /= d;
-      for (let r = 0; r < N; r++) {
+      const d = M[c * k2 + c];
+      for (let j = c; j < k2; j++) M[c * k2 + j] /= d;
+      for (let r = 0; r < k; r++) {
         if (r === c) continue;
-        const f = M[r * N2 + c];
+        const f = M[r * k2 + c];
         if (f === 0) continue;
-        for (let j = c; j < N2; j++) M[r * N2 + j] -= f * M[c * N2 + j];
+        for (let j = c; j < k2; j++) M[r * k2 + j] -= f * M[c * k2 + j];
       }
     }
-    for (let i = 0; i < N; i++) {
-      const row = i * W2, inv = i * N2 + N;
-      let b = 0;
-      for (let k = 0; k < m; k++) T[row + k] = 0;
-      for (let r = 0; r < N; r++) {
-        const v = M[inv + r];
-        T[row + m + r] = v;
+    const g = new Float64Array(k), nzAt = new Int32Array(k + 1), nz = new Int32Array(k * m);
+    for (let a = 0, z = 0; a < k; a++) {
+      const ur = U[a] * m;
+      for (let c = 0; c < m; c++) if (A[ur + c] !== 0) nz[z++] = c;
+      nzAt[a + 1] = z;
+    }
+    const put = (i, off, sign, s) => {
+      const row = i * W2;
+      let b = s >= 0 && s < n ? 1 : 0;
+      for (let c = 0; c < W2; c++) T[row + c] = 0;
+      if (s >= 0) {
+        const sr = s * m;
+        for (let c = 0; c < m; c++) T[row + c] = A[sr + c];
+        T[row + m + s] = 1;
+      }
+      for (let a = 0; a < k; a++) {
+        const v = sign * (off < 0 ? g[a] : M[off + a]);
         if (v === 0) continue;
-        if (r < n) b += v;
-        const ar = r * m;
-        for (let k = 0; k < m; k++) T[row + k] += v * A[ar + k];
+        const u = U[a], ur = u * m;
+        T[row + m + u] = v;
+        if (u < n) b += v;
+        for (let z = nzAt[a]; z < nzAt[a + 1]; z++) {
+          const c = nz[z];
+          T[row + c] += v * A[ur + c];
+        }
       }
       rhs[i] = b > 0 ? b : 0;
+    };
+    for (let j = 0; j < k; j++) put(P[j], j * k2 + k, 1, -1);
+    for (let i = 0; i < N; i++) {
+      const bi = basic[i];
+      if (bi < m) continue;
+      const s = bi - m, sr = s * m;
+      g.fill(0);
+      for (let j = 0; j < k; j++) {
+        const d = A[sr + basic[P[j]]];
+        if (d === 0) continue;
+        const off = j * k2 + k;
+        for (let a = 0; a < k; a++) g[a] += d * M[off + a];
+      }
+      put(i, -1, -1, s);
     }
     for (let i = 0; i < N; i++) {
       const b = basic[i];
       for (let r = 0; r < N; r++) T[r * W2 + b] = r === i ? 1 : 0;
     }
     S.cleanAt = S.pivots;
+    S.inv = { k, P, U, M, B: null };
+    S.invAt = S.pivots;
     return true;
+  }
+  var U53 = 2 ** -53;
+  function entryBound(S, N, m, l, e) {
+    const I = S.inv, k = I.k, k2 = 2 * k, M = I.M, U = I.U, P = I.P, A = S.A, basic = S.basic;
+    if (!k) return 0;
+    const g = (k + 2) * U53 / (1 - (k + 2) * U53);
+    if (!I.B) {
+      const R2 = new Float64Array(k * k), XR = new Float64Array(k * k), rs = new Float64Array(k), cm = new Float64Array(k);
+      let rho = 0;
+      for (let a = 0; a < k; a++) {
+        const ur = U[a] * m;
+        let sum = 0;
+        for (let c = 0; c < k; c++) {
+          let v = a === c ? 1 : 0, w = a === c ? 1 : 0;
+          for (let j = 0; j < k; j++) {
+            const t = A[ur + basic[P[j]]] * M[j * k2 + k + c];
+            v -= t;
+            w += Math.abs(t);
+          }
+          const r = Math.abs(v) + g * w;
+          R2[a * k + c] = r;
+          sum += r;
+          if (r > cm[c]) cm[c] = r;
+        }
+        if (sum > rho) rho = sum;
+      }
+      if (rho < 1) for (let j = 0; j < k; j++) {
+        let sum = 0;
+        for (let b = 0; b < k; b++) {
+          const x = Math.abs(M[j * k2 + k + b]);
+          if (x === 0) continue;
+          for (let c = 0; c < k; c++) XR[j * k + c] += x * R2[b * k + c];
+        }
+        for (let c = 0; c < k; c++) sum += XR[j * k + c];
+        rs[j] = sum;
+      }
+      I.B = { XR, rs, cm, rho, pos: null };
+      const pos = I.B.pos = new Int32Array(N).fill(-1);
+      for (let j = 0; j < k; j++) pos[P[j]] = j;
+    }
+    const B = I.B;
+    if (!(B.rho < 1)) return Infinity;
+    const f = 1 / (1 - B.rho), val = new Float64Array(k), err = new Float64Array(k);
+    const add = (j, d) => {
+      const off = j * k2 + k, d1 = Math.abs(d);
+      for (let a = 0; a < k; a++) {
+        val[a] += d1 * Math.abs(M[off + a]);
+        err[a] += d1 * (B.XR[j * k + a] + B.rs[j] * B.cm[a] * f);
+      }
+    };
+    const bl = basic[l];
+    let s = -1;
+    if (bl < m) add(B.pos[l], 1);
+    else {
+      s = bl - m;
+      for (let j = 0; j < k; j++) {
+        const d = A[s * m + basic[P[j]]];
+        if (d !== 0) add(j, d);
+      }
+      for (let a = 0; a < k; a++) err[a] += g * val[a];
+    }
+    if (e >= m) {
+      const a = U.indexOf(e - m);
+      return a < 0 ? 0 : err[a];
+    }
+    let bound = 0, mag = s >= 0 ? Math.abs(A[s * m + e]) : 0;
+    for (let a = 0; a < k; a++) {
+      const c = Math.abs(A[U[a] * m + e]);
+      if (c !== 0) {
+        bound += err[a] * c;
+        mag += val[a] * c;
+      }
+    }
+    return bound + g * mag;
   }
   function solveDense(M, v, q, p, tol) {
     for (let c = 0; c < p; c++) {

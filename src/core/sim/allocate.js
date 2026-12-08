@@ -147,6 +147,16 @@
 // pivot element born of round-off is small against its column, so it is doubted, and after the rebuild it reads as
 // the 0 it is. A warm basis's tableau counts as pivoted until it is rebuilt (cleanAt).
 //
+// A rebuilt tableau has round-off of its own, and it is not always near 1e-15: where B⁻¹ has entries of 1e4 and more
+// (a programme with some hundreds of the task queue's cut rows, a real account at levels 40 to 60) a true 0 reads
+// 2e-12 straight after the rebuild, is taken, and the solve ends on a basis that is singular or on a point that is
+// not the optimum with no error (measured: 73 of that account's 251 solves failed the optimality certificate of
+// test/sim-allocate-roundoff.test.js). So a doubted element of a tableau just rebuilt is compared with a bound on
+// its own round-off, proved from the rebuild's residual (entryBound): an element the bound reaches cannot be told
+// from 0 by this arithmetic and is read as 0, and the ratio test is made again. An element above its bound is
+// positive in exact arithmetic too and is taken as before. The cold start's tableau is the rates themselves (no
+// round-off, no bound needed).
+//
 // Requirement keys are every skill named in need.xp, every key of need.log, plus luck and gold, whatever their values,
 // so a skill reaching its goal (need ≤ 0, objective 0) does not change the key; such a requirement is always met and
 // cannot change the optimum (its coefficients are ≥ 0). A pool's right-hand side −stock is kept as it is (its
@@ -161,13 +171,13 @@
 
 const MAX_PIVOTS = 10000;
 /** Counters for benchmarks (never read by the solver): solves, cold starts, pivots and tableau rebuilds since the last reset. */
-export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0 };
+export const allocateStats = { solves: 0, cold: 0, pivots: 0, presolved: 0, hinted: 0, refactors: 0, grown: 0, careful: 0, noise: 0 };
 const SINGULAR = /^singular basis/;
-// (Measured 8 Dec 2026 on the real account's fourth stage, skills at 40 to 60, 463 rows: the first solve takes a
-// pivot of 1.8e-12 from a tableau just rebuilt, in a column whose largest entry is 4e4. That element is the rebuild's
-// own round-off, 1e-16 of the column, read as positive by the fixed 1e-12, and the tableau is garbage (entries of
-// 1e16) from there. The careful solve gets through in about a minute, nearly all of it in its 400 rebuilds. Reading
-// an entry against its column's largest instead was tried and was slower still: not understood yet.)
+// (Measured 8 Dec 2026 on the real account's fourth stage, skills at 40 to 60, 463 rows: the first solve took a
+// pivot of 1.8e-12 from a tableau just rebuilt, in a column whose largest entry is 4e4: the rebuild's own round-off,
+// read as positive by the fixed 1e-12. The round-off bound on a rebuilt tableau's doubted elements (header) now stops
+// that pivot, and that stage solves without this second solve; it stays as the answer to a singular basis reached
+// some other way.)
 const CAREFUL_EVERY = 256; // pivots between rebuilds, at most, on the careful second solve (allocate)
 const CAREFUL_DOUBT = 1e-4; // its doubt: a pivot element below this of its column's largest is re-derived first, and the tableau rebuilt after it
 let careful = 0; // > 0 while that solve runs
@@ -186,6 +196,8 @@ class Basis {
     this.rc = new Float64Array(this.W);
     this.pivots = 0;
     this.cleanAt = 0; // this.pivots when the tableau was last built from the rates (cold start or refactor)
+    this.inv = null; // the last rebuild's inverse block and its round-off bound (refactor, entryBound)
+    this.invAt = -1; // this.pivots at that rebuild: the tableau is the rebuilt one while they are equal
     this.hint = null; // keys of the columns basic at the last optimum (solveLP)
     this.hintAt = -1; // this.pivots when `hint` was last written (the basis has not moved since: the hint stands)
     this.struct = null; // the presolved programme's structure the tableau was built from (presolve), or null
@@ -583,6 +595,7 @@ function solveLP(lp, warm, pre) {
     }
     S.pivots = 0;
     S.cleanAt = 0;
+    S.invAt = -1;
     S.hintAt = -1;
   }
   // the structure the tableau's rows were built from (here, or the same rows on an earlier call)
@@ -647,11 +660,15 @@ function solveLP(lp, warm, pre) {
     const pr = l * W, p = T[pr + e];
     // A doubtful pivot element on a pivoted tableau: rebuild the tableau from the rates and make the iteration again
     // (header: round-off and the ratio test). On a tableau just built the element is taken as it reads.
-    if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.cleanAt !== S.pivots) {
-      if (!refactor(S, N, m, n)) return fail('singular basis (numerical trouble)');
-      allocateStats.refactors++;
-      price();
-      continue;
+    if (p < (careful ? CAREFUL_DOUBT : DOUBT) * colMax && S.pivots > 0) {
+      if (S.invAt !== S.pivots) {
+        if (!refactor(S, N, m, n)) return fail('singular basis (numerical trouble)');
+        allocateStats.refactors++;
+        price();
+        continue;
+      }
+      // On the tableau just built: an element its own round-off bound reaches cannot be told from 0, and is 0 here.
+      if (p <= entryBound(S, N, m, l, e)) { T[pr + e] = 0; allocateStats.noise++; continue; }
     }
     for (let j = 0; j < W; j++) T[pr + j] /= p;
     rhs[l] /= p;
@@ -985,9 +1002,156 @@ function lexMin(T, W, m, N, n, e, tied) {
 
 // The tableau of the basis S.basic rebuilt from the scaled rates S.A: row i is (B⁻¹ [A I])_i and its right-hand side
 // (B⁻¹ b)_i, with B's column i the column of row i's basic variable (A's column, or the slack's unit vector) and b = 1
-// on a track row, 0 on an aux row. B⁻¹ by Gauss-Jordan with partial pivoting. The same tableau the pivots carry, less
-// their accumulated round-off. Returns false when B is singular.
+// on a track row, 0 on an aux row. The same tableau the pivots carry, less their accumulated round-off. Returns false
+// when B is singular.
+//
+// B's slack columns are unit vectors, so only its k structural columns need an elimination (k ≤ m, the requirement
+// columns; N can be several times that). With P the rows whose basic variable is structural (column b_j of A), Q the
+// rows whose basic variable is a slack (of row s_i), and U the k rows of A no basic slack sits on:
+//   C = A[U, b_P] (k × k),   x_P = C⁻¹ y_U,   x_i = y_{s_i} − A[s_i, b_P] · x_P for i in Q,
+// so row j of P is (B⁻¹)_j = C⁻¹_j on the columns U, and row i of Q is e_{s_i} − (A[s_i, b_P] C⁻¹) on U. C⁻¹ by
+// Gauss-Jordan with partial pivoting: 2k³ operations, then N k² for the rows of Q and N k m for the tableau, where
+// the dense elimination of all of B (refactorDense, kept as the reference the tests compare this one to) takes 2N³.
 function refactor(S, N, m, n) {
+  const W = m + N, A = S.A, T = S.T, rhs = S.rhs, basic = S.basic;
+  const P = [], onSlack = new Uint8Array(N);
+  for (let i = 0; i < N; i++) { const b = basic[i]; if (b < m) P.push(i); else onSlack[b - m] = 1; }
+  const k = P.length, U = [];
+  for (let r = 0; r < N; r++) if (!onSlack[r]) U.push(r);
+  if (U.length !== k) return false;
+  // [C | I] -> [I | C⁻¹]: after it, row j holds C⁻¹_j (x_j's row), its columns in U's order
+  const k2 = 2 * k, M = new Float64Array(k * k2);
+  for (let a = 0; a < k; a++) {
+    const ur = U[a] * m, row = a * k2;
+    for (let j = 0; j < k; j++) M[row + j] = A[ur + basic[P[j]]];
+    M[row + k + a] = 1;
+  }
+  for (let c = 0; c < k; c++) {
+    let pr = -1, pv = 0;
+    for (let r = c; r < k; r++) { const v = Math.abs(M[r * k2 + c]); if (v > pv) { pv = v; pr = r; } }
+    if (!(pv > 0)) return false;
+    if (pr !== c) for (let j = 0; j < k2; j++) { const t = M[c * k2 + j]; M[c * k2 + j] = M[pr * k2 + j]; M[pr * k2 + j] = t; }
+    const d = M[c * k2 + c];
+    for (let j = c; j < k2; j++) M[c * k2 + j] /= d;
+    for (let r = 0; r < k; r++) {
+      if (r === c) continue;
+      const f = M[r * k2 + c];
+      if (f === 0) continue;
+      for (let j = c; j < k2; j++) M[r * k2 + j] -= f * M[c * k2 + j];
+    }
+  }
+  // a row of the tableau from its row of B⁻¹: `g` on the columns U (times `sign`), plus e_s when s ≥ 0
+  // (the nonzero columns of each row of U, in column order: the terms left out are exact zeros)
+  const g = new Float64Array(k), nzAt = new Int32Array(k + 1), nz = new Int32Array(k * m);
+  for (let a = 0, z = 0; a < k; a++) { const ur = U[a] * m; for (let c = 0; c < m; c++) if (A[ur + c] !== 0) nz[z++] = c; nzAt[a + 1] = z; }
+  const put = (i, off, sign, s) => {
+    const row = i * W;
+    let b = s >= 0 && s < n ? 1 : 0;
+    for (let c = 0; c < W; c++) T[row + c] = 0;
+    if (s >= 0) { const sr = s * m; for (let c = 0; c < m; c++) T[row + c] = A[sr + c]; T[row + m + s] = 1; }
+    for (let a = 0; a < k; a++) {
+      const v = sign * (off < 0 ? g[a] : M[off + a]);
+      if (v === 0) continue;
+      const u = U[a], ur = u * m;
+      T[row + m + u] = v;
+      if (u < n) b += v;
+      for (let z = nzAt[a]; z < nzAt[a + 1]; z++) { const c = nz[z]; T[row + c] += v * A[ur + c]; }
+    }
+    rhs[i] = b > 0 ? b : 0;
+  };
+  for (let j = 0; j < k; j++) put(P[j], j * k2 + k, 1, -1);
+  for (let i = 0; i < N; i++) {
+    const bi = basic[i];
+    if (bi < m) continue;
+    const s = bi - m, sr = s * m;
+    g.fill(0);
+    for (let j = 0; j < k; j++) {
+      const d = A[sr + basic[P[j]]];
+      if (d === 0) continue;
+      const off = j * k2 + k;
+      for (let a = 0; a < k; a++) g[a] += d * M[off + a];
+    }
+    put(i, -1, -1, s);
+  }
+  for (let i = 0; i < N; i++) { const b = basic[i]; for (let r = 0; r < N; r++) T[r * W + b] = r === i ? 1 : 0; }
+  S.cleanAt = S.pivots;
+  S.inv = { k, P, U, M, B: null };
+  S.invAt = S.pivots;
+  return true;
+}
+
+// A bound on the round-off in entry (l, e) of the tableau refactor has just built (S.invAt === S.pivots): the true
+// entry is within it of the one stored. Proved from the rebuild's own residual, not estimated:
+//   X̂ is the computed C⁻¹ and R = I − C X̂ its residual, so C⁻¹ = X̂ (I − R)⁻¹ and C⁻¹ − X̂ = X̂ R (I − R)⁻¹. With
+//   R⁺ ≥ |R| entry for entry (the computed |I − C X̂| plus γ |C| |X̂| for the round-off of computing it, γ = (k + 2) u
+//   over 1 − (k + 2) u, u = 2⁻⁵³) and ρ = its largest row sum < 1:  |(R⁺)ⁿ|_ba ≤ ρⁿ⁻¹ · max_c R⁺_ca, so
+//   |C⁻¹ − X̂|_ja ≤ E_ja = (|X̂| R⁺)_ja + rowsum_j(|X̂| R⁺) · colmax_a(R⁺) / (1 − ρ).
+//   A row of B⁻¹ is a row of C⁻¹ (a requirement's row), or e_s − Σ_j A[s][b_j] C⁻¹_j (a slack's): its error is E's
+//   row, or Σ_j |A[s][b_j]| E_j plus γ times the sum's absolute terms. The entry is that row of B⁻¹ times column e of
+//   [A I]: its error is the row's error times |column e|, plus γ times the product's absolute terms (a slack column
+//   reads the row's entry itself).
+// When ρ ≥ 1 the inverse is not known to any accuracy and the bound is Infinity (every doubted element is then 0;
+// the solve ends on 'singular basis' or the ray, as it would have). O(k³) once per rebuilt tableau that is asked,
+// O(k²) per entry.
+const U53 = 2 ** -53;
+function entryBound(S, N, m, l, e) {
+  const I = S.inv, k = I.k, k2 = 2 * k, M = I.M, U = I.U, P = I.P, A = S.A, basic = S.basic;
+  if (!k) return 0;
+  const g = (k + 2) * U53 / (1 - (k + 2) * U53);
+  if (!I.B) {
+    // R⁺ = |I − C X̂| + γ |C| |X̂| (k×k), then XR = |X̂| R⁺, its row sums, R⁺'s column maxima and ρ
+    const R = new Float64Array(k * k), XR = new Float64Array(k * k), rs = new Float64Array(k), cm = new Float64Array(k);
+    let rho = 0;
+    for (let a = 0; a < k; a++) {
+      const ur = U[a] * m;
+      let sum = 0;
+      for (let c = 0; c < k; c++) {
+        let v = a === c ? 1 : 0, w = a === c ? 1 : 0;
+        for (let j = 0; j < k; j++) { const t = A[ur + basic[P[j]]] * M[j * k2 + k + c]; v -= t; w += Math.abs(t); }
+        const r = Math.abs(v) + g * w;
+        R[a * k + c] = r; sum += r;
+        if (r > cm[c]) cm[c] = r;
+      }
+      if (sum > rho) rho = sum;
+    }
+    if (rho < 1) for (let j = 0; j < k; j++) {
+      let sum = 0;
+      for (let b = 0; b < k; b++) {
+        const x = Math.abs(M[j * k2 + k + b]);
+        if (x === 0) continue;
+        for (let c = 0; c < k; c++) XR[j * k + c] += x * R[b * k + c];
+      }
+      for (let c = 0; c < k; c++) sum += XR[j * k + c];
+      rs[j] = sum;
+    }
+    I.B = { XR, rs, cm, rho, pos: null };
+    const pos = I.B.pos = new Int32Array(N).fill(-1);
+    for (let j = 0; j < k; j++) pos[P[j]] = j;
+  }
+  const B = I.B;
+  if (!(B.rho < 1)) return Infinity;
+  const f = 1 / (1 - B.rho), val = new Float64Array(k), err = new Float64Array(k);
+  const add = (j, d) => {
+    const off = j * k2 + k, d1 = Math.abs(d);
+    for (let a = 0; a < k; a++) { val[a] += d1 * Math.abs(M[off + a]); err[a] += d1 * (B.XR[j * k + a] + B.rs[j] * B.cm[a] * f); }
+  };
+  const bl = basic[l];
+  let s = -1;
+  if (bl < m) add(B.pos[l], 1);
+  else {
+    s = bl - m;
+    for (let j = 0; j < k; j++) { const d = A[s * m + basic[P[j]]]; if (d !== 0) add(j, d); }
+    for (let a = 0; a < k; a++) err[a] += g * val[a];
+  }
+  if (e >= m) { const a = U.indexOf(e - m); return a < 0 ? 0 : err[a]; }
+  let bound = 0, mag = s >= 0 ? Math.abs(A[s * m + e]) : 0;
+  for (let a = 0; a < k; a++) { const c = Math.abs(A[U[a] * m + e]); if (c !== 0) { bound += err[a] * c; mag += val[a] * c; } }
+  return bound + g * mag;
+}
+
+// The same rebuild by one dense Gauss-Jordan elimination of all of B (the first implementation): the reference
+// refactor is tested against.
+function refactorDense(S, N, m, n) {
   const W = m + N, A = S.A, T = S.T, rhs = S.rhs, basic = S.basic, N2 = 2 * N;
   const M = new Float64Array(N * N2);
   for (let i = 0; i < N; i++) {
@@ -1122,4 +1286,10 @@ function canonical(h0, A, obj, n, m) {
     if (Math.abs(h[i] - h0[i]) > SET_TOL * hmax) return h0;
   }
   return h;
+}
+
+/** For the tests only: both rebuilds on a made-up basis. A: N × m row-major, basic: N entries (a column < m, or m + row for a slack). -> { T, rhs, ok } each. */
+export function _rebuildBoth(A, N, m, n, basic) {
+  const run = fn => { const S = { A: Float64Array.from(A), T: new Float64Array(N * (m + N)), rhs: new Float64Array(N), basic: Int32Array.from(basic), pivots: 1, cleanAt: 0 }; const ok = fn(S, N, m, n); return { ok, T: S.T, rhs: S.rhs }; };
+  return { fast: run(refactor), dense: run(refactorDense) };
 }

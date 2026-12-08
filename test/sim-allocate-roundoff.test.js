@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { allocate, allocateStats } from '../src/core/sim/allocate.js';
+import { allocate, allocateStats, _rebuildBoth } from '../src/core/sim/allocate.js';
 
 // Task SB: a pivot must never be taken on a tableau entry that is round-off. The programmes here have the structure
 // that showed it on a real account: a pool with stock and no supplier (teleport charges) that only variant tracks
@@ -195,4 +195,49 @@ test('round-off: the dumped real-account programme solves, certified, no later t
       assert.ok(r.finish <= bound.finish * (1 + 1e-9), m + ': finish ' + r.finish + ' is later than ' + bound.finish + ' without the variants');
     }
   }
+});
+
+// The rebuild of the tableau from a basis (refactor) eliminates only the block of the basis's requirement columns.
+// Against the plain elimination of the whole basis matrix it replaced, on random bases: the same tableau to round-off
+// wherever the plain one's is sound, and 'singular' on every basis whose block has no transversal (an exactly
+// singular basis, which the plain elimination could get through on round-off pivots, leaving entries of 1e16).
+test('round-off: the block rebuild of a basis gives the plain elimination\'s tableau, and refuses exactly singular bases', () => {
+  let seed = 12345;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  let same = 0, refused = 0;
+  for (let trial = 0; trial < 300; trial++) {
+    const N = 3 + Math.floor(rnd() * 40), m = 2 + Math.floor(rnd() * 15), n = 1 + Math.floor(rnd() * N);
+    const A = new Float64Array(N * m);
+    for (let q = 0; q < N * m; q++) A[q] = rnd() < 0.5 ? 0 : (rnd() < 0.2 ? -rnd() : rnd());
+    const k = Math.min(m, N, Math.floor(rnd() * (Math.min(m, N) + 1)));
+    const cols = [...Array(m).keys()].sort(() => rnd() - 0.5).slice(0, k), slacks = [...Array(N).keys()].sort(() => rnd() - 0.5).slice(0, N - k);
+    const basic = [...cols, ...slacks.map(r => m + r)].sort(() => rnd() - 0.5);
+    // the block's structural rank: a matching of its rows (no basic slack) to its columns on the nonzeros
+    const on = new Set(slacks), U = [...Array(N).keys()].filter(r => !on.has(r)), match = new Array(k).fill(-1);
+    const place = (a, seen) => { for (let j = 0; j < k; j++) { if (A[U[a] * m + cols[j]] === 0 || seen[j]) continue; seen[j] = 1; if (match[j] < 0 || place(match[j], seen)) { match[j] = a; return true; } } return false; };
+    let rank = 0;
+    for (let a = 0; a < k; a++) if (place(a, new Array(k).fill(0))) rank++;
+    const { fast, dense } = _rebuildBoth(A, N, m, n, basic);
+    if (rank < k) { assert.equal(fast.ok, false, 'trial ' + trial + ': an exactly singular basis is refused'); refused++; continue; }
+    assert.equal(fast.ok, true, 'trial ' + trial + ': a basis of full structural rank is rebuilt');
+    assert.equal(dense.ok, true, 'trial ' + trial);
+    let scale = 1, d = 0;
+    for (let q = 0; q < fast.T.length; q++) { scale = Math.max(scale, Math.abs(dense.T[q])); d = Math.max(d, Math.abs(fast.T[q] - dense.T[q])); }
+    for (let q = 0; q < N; q++) d = Math.max(d, Math.abs(fast.rhs[q] - dense.rhs[q]));
+    assert.ok(d <= 1e-9 * scale, 'trial ' + trial + ': tableaux differ by ' + d + ' of ' + scale);
+    same++;
+  }
+  assert.ok(same > 150 && refused > 50, same + ' compared, ' + refused + ' refused');
+});
+
+// A programme of the real account's fourth stage (skills at 40 to 60, some 200 task queue cut rows), dumped where the
+// solver before the round-off bound returned a finish 1.6% late with no error (873.09 h, an hour of a track priced
+// above an hour). Not in the repository: the test runs where the dump is.
+const DUMP4 = process.env.LP_STAGE4_DUMP || '/mnt/project-files/debug/lp-stage4-roundoff.json';
+test('round-off: the dumped fourth-stage programme solves to a certified optimum without the careful second solve', { skip: !fs.existsSync(DUMP4) && 'no dump at ' + DUMP4 }, () => {
+  const d = JSON.parse(fs.readFileSync(DUMP4, 'utf8'));
+  const careful = allocateStats.careful;
+  const r = allocate(d.tracks, d.need, undefined, d.logRates, d.aux, d.opts);
+  certify(d.tracks, d.need, d.logRates, d.aux, r, 'fourth stage', 1e-7);
+  assert.equal(allocateStats.careful, careful, 'no second solve');
 });
