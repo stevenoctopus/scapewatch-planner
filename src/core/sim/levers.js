@@ -172,13 +172,17 @@ function cheapestShift(s, ls) {
 
 export function searchSetting(ctx, budget, starts, val, { maxIter = 200 } = {}) {
   const levers = [];
+  // ctx.locks (the player's own locks): { skills: { skill: true }, inner: { skill: true }, acts: { skill: { id: true } } }.
+  // A locked lever is not searched, so it stays at the start's value (and is left out of the pool shifts).
+  const lk = ctx.locks || {}, lkS = lk.skills || {}, lkI = lk.inner || {}, lkA = lk.acts || {};
+  const actFree = (sk, id) => !lkI[sk] && !(lkA[sk] && lkA[sk][id]);
   const skillKeys = Object.keys(starts[0].skills);
-  for (const k of skillKeys) levers.push({ pool: 'total', get: s => s.skills[k] || 0, set: (s, x) => { s.skills[k] = x; } });
+  for (const k of skillKeys) if (!lkS[k]) levers.push({ pool: 'total', get: s => s.skills[k] || 0, set: (s, x) => { s.skills[k] = x; } });
   for (const [sk, def] of Object.entries(ctx.ad || {})) {
     const L = (ctx.levels && ctx.levels[sk]) || 1;
-    for (const a of (def && def.activities) || []) if ((a.level || 1) <= L) levers.push({ pool: sk, get: s => (s.acts[sk] && s.acts[sk][a.id]) || 0, set: (s, x) => { (s.acts[sk] = s.acts[sk] || {})[a.id] = x; } });
+    for (const a of (def && def.activities) || []) if ((a.level || 1) <= L && actFree(sk, a.id)) levers.push({ pool: sk, get: s => (s.acts[sk] && s.acts[sk][a.id]) || 0, set: (s, x) => { (s.acts[sk] = s.acts[sk] || {})[a.id] = x; } });
   }
-  for (const id of ctx.mobs || []) if (!ctx.canFight || ctx.canFight(id)) levers.push({ pool: 'slay', get: s => (s.acts.slay && s.acts.slay[id]) || 0, set: (s, x) => { (s.acts.slay = s.acts.slay || {})[id] = x; } });
+  for (const id of ctx.mobs || []) if ((!ctx.canFight || ctx.canFight(id)) && actFree('slay', id)) levers.push({ pool: 'slay', get: s => (s.acts.slay && s.acts.slay[id]) || 0, set: (s, x) => { (s.acts.slay = s.acts.slay || {})[id] = x; } });
   const byPool = {};
   levers.forEach((l, i) => (byPool[l.pool] = byPool[l.pool] || []).push(i));
   let evals = 0;

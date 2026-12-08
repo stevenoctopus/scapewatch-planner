@@ -180,7 +180,7 @@ export function planSkillInternals({ sd, acts = {}, nodeW = {}, nodes = [], rate
       if (locked[l.key]) continue;
       for (const d of [1, -1]) {
         const nv = v[l.key] + d;
-        if (nv > LEVER_MAX || nv < (l.leverType === 'quantity' ? LEVER_MIN : min)) continue;
+        if (nv > LEVER_MAX || nv < (l.leverType === 'quantity' ? min : LEVER_MIN)) continue; // game.js: only a processing skill's quantity lever stops at PROCESSING_LEVER_MIN
         const v2 = { ...v, [l.key]: nv };
         const c = spent(v2);
         if (c > budget) continue;

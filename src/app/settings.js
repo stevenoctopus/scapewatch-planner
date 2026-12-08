@@ -14,6 +14,9 @@ export const DEFAULTS = {
   // has them (planPrices), and decides rerolls by them too (planRerolls, only with planPrices). Off: the old estimate
   // picks and rerolls; the plan's worth of each option is still shown in its tooltip.
   planPrices: false, planRerolls: false,
+  // automatic mode sets the weight points of the solve of today's state (app/solvePoints.js) and leaves the Points
+  // table's plan alone (Steven, 8 Dec 2026: lever planning applied by a button or continuously in automatic mode)
+  solvePoints: true,
   locks: {}, pins: {},
   collapsed: false, x: 16, y: 120,
   lastClientBuild: null,

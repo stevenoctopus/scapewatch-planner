@@ -166,3 +166,29 @@ test('leverPlanHtml lists only the points that change, and says so when none doe
   assert.match(leverPlanHtml({ current: cur, settings: [{ setting: cur, share: 1 }], budget: {} }), /already match/);
   assert.equal(leverPlanHtml(null), '');
 });
+
+test('allocateLevered reports the finish with the starting setting alone beside its own', () => {
+  const r = levered(400), lv = r.taskQueue.levers;
+  close(lv.baseFinish, fixed(s0).finish, 1e-9);
+  close(lv.finish, r.finish, 0);
+  assert.ok(lv.finish < lv.baseFinish);
+  // with no credits there is nothing to gain: both are the same finish
+  const r0 = levered(0).taskQueue.levers;
+  close(r0.finish, r0.baseFinish, 1e-12);
+});
+
+test('a locked lever stays at its value through the search and the solve', () => {
+  const run = locks => { const d = drawsFor(dctx, s0); return allocateLevered(allocate, tracks, need, undefined, undefined, undefined, undefined, { ...base, p: d.p, q: d.q, levers: { ctx: { ...dctx, locks }, budget: { total: 400, individual: {} }, settings: [s0] } }); };
+  const free = run(null), held = run({ skills: { s1: true } });
+  // free: the skill with the track that pays (s1) is raised
+  assert.ok(free.taskQueue.levers.settings.some(x => x.share > 1e-9 && x.setting.skills.s1 > 0));
+  // locked: s1 never moves, the others still do, and the finish is no better than the free one
+  for (const x of held.taskQueue.levers.settings) assert.equal(x.setting.skills.s1, 0);
+  assert.ok(held.taskQueue.levers.settings.some(x => x.setting.skills.s2 !== 0 || x.setting.skills.s3 !== 0));
+  assert.ok(held.finish >= free.finish * (1 - 1e-9));
+  assert.ok(held.finish < fixed(s0).finish);
+  // every lever locked: the starting setting is all there is
+  const all = run({ skills: { s1: true, s2: true, s3: true }, inner: { s1: true, s2: true, s3: true } });
+  assert.equal(all.taskQueue.levers.settings.length, 1);
+  close(all.finish, fixed(s0).finish, 1e-9);
+});

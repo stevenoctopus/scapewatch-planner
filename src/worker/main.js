@@ -7,6 +7,7 @@ import { loadSettings } from '../app/settings.js';
 import { createRoutePlanner } from '../app/routePlanner.js';
 import { createLeverPlanner } from '../app/leverPlanner.js';
 import { createAutoMode } from '../app/autoMode.js';
+import { createSolvePoints } from '../app/solvePoints.js';
 import { createKnowledge } from '../app/knowledge.js';
 import { createSupplies } from '../app/supplies.js';
 import { createGearApp } from '../app/gearApp.js';
@@ -90,7 +91,9 @@ export function startWorker(win, ui) {
   const dailyTools = createDailyTools({ conn, cfg, planner, status });
   const barterPanel = createBarterPanel({ conn, cfg, planner, status });
   const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
-  const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
+  // the weight points of the solve of today's state, applied by the Plan tab's button or by automatic mode
+  const solvePoints = createSolvePoints({ conn, cfg, sim: () => simRef, status });
+  const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
   // The whole-game plan (core/sim): searched in short slices here; restarts on level-ups, unlocks, log entries and new
   // measurements (app/simApp.js). It starts once the game data and the model are in.
   // A realistic simulation blocks its thread for seconds, so the search runs in its own worker (worker/simWorker.js)
@@ -105,13 +108,13 @@ export function startWorker(win, ui) {
   // the planPrices setting (only with the search's own worker: one first split takes seconds)
   // search false (v0.50.8): no whole-game search and no finish date in the tool (Steven, 8 Dec 2026). The worker only
   // works out the solve of today's state: the prices the picks go by and the weight points it would set.
-  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value' });
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value', locks: () => cfg });
   simRef = sim;
   sim.onChange(() => panel && panel.scheduleRender());
   // (new prices re-plan the queue only when the picks go by them)
-  sim.onNowPrices(() => { if (cfg.planPrices) auto.markDirty('plan prices'); if (panel) panel.scheduleRender(); });
+  sim.onNowPrices(() => { if (cfg.planPrices) auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
   panel = createPanel({
-    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel: () => model, version: VERSION,
+    ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints, getModel, peekModel: () => model, version: VERSION,
     telemetry,
     onExport: () => exportData({ conn, version: VERSION, status, ui, telemetry, knowledge }),
   });

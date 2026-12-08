@@ -416,7 +416,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // ctx.skillCredits, each skill's) the Task Weights weight levers are chosen at every LP split from what the pools
   // can pay then (leverBudgetNow). LV.settings are the settings the last main split played (they stay affordable: the
   // pools only grow), the next split's starting columns.
-  const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null } : null;
+  const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null, gain: null } : null;
   const cutPool = new Map(); // taskQueue.allocateQueued's cuts, by draws
   let queueNoStock = 0; // > 0 while pricing farms: steady rates, so no credits held are spent
   const allocate = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
@@ -1200,7 +1200,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       typeOf, rowsPerHour, p: sd.p, q, deadSkill: sd.dead, combat, policies: owns('fourthOptions:fourth_option') ? QUEUE_POLICIES_FOURTH : QUEUE_POLICIES, cutPool,
       writ: hasWrit ? { ratio } : null, seal, stampOf, discovery,
       creditStock: st.rerollCredits, thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 3600e3),
-      ...(LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W, mobs: pool, chaos: !!cfg.isChaos, canFight }, budget: leverBudgetNow(), settings: LV.settings } } : {}),
+      ...(LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W, mobs: pool, chaos: !!cfg.isChaos, canFight, locks: QC.locks || null }, budget: leverBudgetNow(), settings: LV.settings } } : {}),
     };
   }
   // the pools' value for the planned levers now (levers.js): the shared pool's earned credits less the Quests and Luck
@@ -1246,6 +1246,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const used = r.taskQueue.levers.settings.filter(x => x.share > 1e-9);
       if (used.length) LV.settings = used.map(x => x.setting);
       LV.last = r.taskQueue.levers;
+      // the first solve starts from the account's own points alone: its finish before and after the other settings
+      if (!LV.gain && r.taskQueue.levers.baseFinish > 0) LV.gain = { now: r.taskQueue.levers.baseFinish, solve: r.taskQueue.levers.finish };
       // the timeline holds each change of the levers played (the app follows it: setting and its share of the rows)
       const key = JSON.stringify(used.map(x => [settingKey(x.setting), Math.round(x.share * 1000)]));
       if (used.length && key !== LV.pushed) { LV.pushed = key; push('levers', { settings: used.map(x => ({ setting: x.setting, share: x.share })) }); }
@@ -2785,7 +2787,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       probes: null, stock: { ...st.stock, ...(real && real.aux && real.aux.stock) }, rerollCredits: st.rerollCredits, almsPerGold: donating ? 1 + almsBonus : 0, queue: null,
       // lever planning (opts.planLevers): the settings the split plays with their share of the queue's rows, the
       // account's own setting and what the pools can pay
-      levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter(x => x.share > 1e-9).map(x => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow() } : null,
+      levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter(x => x.share > 1e-9).map(x => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...(LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {}) } : null,
     };
     // (the spec of the programme that was solved: its fight tracks are in it)
     if (QC) { const q = queueSpec(real ? real.tracks : tracks); out.queue = { typeOf: q.typeOf, rowsPerHour: q.rowsPerHour, p: q.p, q: q.q, deadSkill: q.deadSkill, combat: [...q.combat] }; }

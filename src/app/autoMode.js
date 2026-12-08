@@ -6,7 +6,7 @@
 export const AUTO_TRIGGERS = Object.freeze(['task_complete', 'slay_task_complete', 'level_up', 'collection_unlocked', 'chest_opened', 'quest_step_complete',
   'quest_reward_claimed', 'unlocks_update', 'bank_update', 'raid_run_complete', 'chaos_run_complete', 'gauntlet_ended', 'cape_unlock', 'scroll_complete']);
 
-export function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
+export function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = null, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
   const log = [];
   let timer = null, lastSig = null, running = false;
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 40); };
@@ -27,6 +27,14 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
       if (typeof label === 'function') { try { name = label('?'); } catch (e2) { name = 'A step'; } }
       note(name + ' failed: ' + (e.message || e));
     }
+  }
+
+  // the solve's weight points (app/solvePoints.js): nothing is sent when they already match or the solve is stale
+  let solveDue = false;
+  async function solvedPoints() {
+    if (solvePoints.isBusy() || levers.isBusy()) return;
+    const pl = solvePoints.plan();
+    if (pl.moves.length) await step(() => 'Weight points by the solve: ' + pl.moves.map(x => (x.kind === 'skill' ? x.skillId : x.id) + ' ' + x.from + '→' + x.to).join(', '), () => solvePoints.apply());
   }
 
   async function tick() {
@@ -66,7 +74,10 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
           if (crafting.applyScrap) await step('Outgrown gem upgrades scrapped', () => crafting.applyScrap(m));
           if (crafting.applyXpCrafts) await step('Spare materials crafted for XP', () => crafting.applyXpCrafts(m));
         }
-        if (!levers.isBusy()) {
+        // Points: the weight points of the solve of today's state when that runs (app/solvePoints.js); the Points
+        // table's own plan otherwise. Never both: they spend the same pools.
+        if (solvePoints && solvePoints.active()) { solveDue = false; await solvedPoints(); }
+        else if (!levers.isBusy()) {
           const sg = levers.suggest(m);
           if (sg && (sg.moves.length || sg.innerMoves.length)) await step(() => 'Points: ' + sg.moves.map(x => x.skillId + ' ' + x.from + '→' + x.to).join(', ') + (sg.innerMoves.length ? ' + ' + sg.innerMoves.length + ' activity/node change(s)' : ''), async () => { await levers.apply(m); return 1; });
         }
@@ -76,7 +87,11 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
         if (gear) await step('Combat setup', () => gear.apply(m));
         await replan(); // values may have moved with the new levels, loot and gear
         status('Up to date.');
-      } else if (qsig() !== lastSig) await replan();
+      } else {
+        // a new solve of today's state came in between two full updates: its weight points are set right away
+        if (solveDue) { solveDue = false; if (solvePoints && solvePoints.active()) await solvedPoints(); }
+        if (qsig() !== lastSig) await replan();
+      }
     } catch (e) { note('Error: ' + (e.message || e)); status(e.message || String(e), true); }
     finally { running = false; }
   }
@@ -93,5 +108,7 @@ export function createAutoMode({ win, conn, cfg, planner, levers, supplies, craf
   sync();
   // new plan prices: the queue is planned again at the next tick (nothing else is updated for it)
   const markDirty = () => { lastSig = null; };
-  return { sync, log: () => log.slice(), tick, markDirty };
+  /** A new solve of today's state is in (main.js, sim.onNowPrices). */
+  const solved = () => { solveDue = true; };
+  return { sync, log: () => log.slice(), tick, markDirty, solved };
 }

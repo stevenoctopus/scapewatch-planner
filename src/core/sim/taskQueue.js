@@ -798,7 +798,7 @@ export function allocateLevered(alloc, tracks, need, warm, logRates, aux, opts, 
   for (const s of L.settings) { const S = mk(s); if (!sets.some(o => o.key === S.key)) sets.push(S); }
   spec.untracked = { skill: Math.max(...sets.map(S => S.p[UNT_S] || 0)), combat: Math.max(...sets.map(S => S.q[UNT_C] || 0)) };
   spec.bound = new Set();
-  let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0;
+  let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0, baseFinish = null;
   for (let iter = 0; iter < maxCuts * (1 + maxSettings); iter++) {
     const qa = queueAuxLevers(tracks, spec, sets);
     const tl = performance.now();
@@ -863,6 +863,9 @@ export function allocateLevered(alloc, tracks, need, warm, logRates, aux, opts, 
     for (const pk of per) for (const id in pk.w) info.w[id] = (info.w[id] || 0) + pk.w[id] / Math.max(1e-300, rowsAll);
     if (cut) continue;
     info.converged = true;
+    // the finish with the first setting alone (the account's own points when the caller starts from them): the same LP
+    // before any other setting is in it
+    if (baseFinish == null && sets.length === 1) baseFinish = res.finish;
     if (!(rowsAll > 0) || sets.length >= maxSettings) break;
     // price a new setting at the type rows' prices: v_t = −price (hours saved per row ending on t), λ = credits' price
     const pr = (res.prices && res.prices.row) || {};
@@ -887,6 +890,7 @@ export function allocateLevered(alloc, tracks, need, warm, logRates, aux, opts, 
     if (sets.some(o => o.key === S.key)) break;
     sets.push(S);
   }
+  if (info && info.levers) { info.levers.finish = res.finish; info.levers.baseFinish = baseFinish; }
   res.taskQueue = info;
   if (typeof process !== 'undefined' && process.env && process.env.SW_LEVER_DEBUG) console.error("[levers]", JSON.stringify({ max: maxSettings, stock: spec.creditStock, sets: sets.length, rounds, evals, cutsAdded, lps, lpMs: Math.round(lpMs), searchMs: Math.round(searchMs), converged: info && info.converged, finish: res.finish, ms: Math.round(performance.now() - T0) }));
   return res;

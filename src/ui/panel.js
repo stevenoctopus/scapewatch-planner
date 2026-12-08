@@ -11,7 +11,7 @@ const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;'
  * The Task Weights points the solve of today's state plays (core/sim/levers.js through the live prices' snapshot:
  * { current, settings: [{ setting, share }], budget }): the changes from the account's own points. Read-only.
  */
-export function leverPlanHtml(lv) {
+export function leverPlanHtml(lv, { stale = false, busy = false, auto = false, autoOn = false } = {}) {
   if (!lv || !lv.settings || !lv.settings.length) return '';
   const main = lv.settings.slice().sort((a, b) => b.share - a.share)[0], cur = lv.current || { skills: {}, acts: {} }, to = main.setting;
   const name = id => String(id).replace(/_/g, ' ');
@@ -28,12 +28,17 @@ export function leverPlanHtml(lv) {
     }
   }
   let h = '<div class="sec">Weight points by today\'s solve <span class="help">(new)</span></div>';
-  if (!rows.length) return h + '<div class="help">Your weight points already match what the solve of today\'s state would set.</div>';
+  // the switch for automatic mode (app/autoMode.js): shown with or without changes
+  const sw = '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? 'checked' : '') + '>Keep these applied in automatic mode' + (auto && autoOn ? ' (on now)' : '') + '</label>' +
+    '<div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table\'s Apply.</div>';
+  if (!rows.length) return h + '<div class="help">Your weight points already match what the solve of today\'s state would set.</div>' + sw;
   h += '<table class="lv"><tr><th>Point</th><th>Kind</th><th class="r">Now</th><th class="r">Solve</th></tr>' +
     rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td class="r">${r[2]}</td><td class="r chg">${r[3]}</td></tr>`).join('') + '</table>';
-  h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Nothing is changed for you: the Points table below still drives the Apply button.' +
-    (lv.settings.length > 1 ? ' The solve mixes ' + lv.settings.length + ' settings; this is the one it plays on ' + Math.round(main.share * 100) + '% of the rows.' : '') + '</div>';
-  return h;
+  h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Levers you locked in the Points table stay as they are.' +
+    (lv.settings.length > 1 ? ' The solve mixes ' + lv.settings.length + ' settings; this is the one it plays on ' + Math.round(main.share * 100) + '% of the rows.' : '') +
+    (lv.settings.length === 1 && lv.finishNow > 0 && lv.finishSolve > 0 && lv.finishSolve < lv.finishNow ? ' In the solve these points finish ' + (100 * (1 - lv.finishSolve / lv.finishNow)).toFixed(2) + '%' + ' sooner than your points now.' : '') + '</div>';
+  h += '<div class="btns"><button class="go sl-apply" ' + (stale || busy ? 'disabled' : '') + '>' + (busy ? 'Setting weight points…' : stale ? 'Your points changed; solving again…' : 'Apply ' + rows.length + ' weight point' + (rows.length === 1 ? '' : 's')) + '</button></div>';
+  return h + sw;
 }
 
 /** The whole-game plan block of the Plan tab (app/simApp.js getPlan / status): read-only, no settings. */
@@ -66,7 +71,7 @@ export function simPlanHtml(plan, st, m, manual = false) {
   return h + '</div>';
 }
 
-export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel, version, onExport, telemetry }) {
+export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
   const S = conn.state;
   let renderTimer = null, mounted = false;
   let lastPlan = null, statusMsg = '', statusErr = false;
@@ -190,7 +195,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const sg = lazy('levers', () => levers.suggest(m));
     let h = wholeGameHtml(m);
     const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
-    h += leverPlanHtml(np && np.snap && np.snap.levers);
+    const lvNow = np && np.snap && np.snap.levers;
+    h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun });
     if (!sg) h += '<div class="help">' + (S.customState ? 'Working out the plan…' : 'Waiting for your point settings from the game (arrives a few seconds after login).') + '</div>';
     else {
       const rows = Object.keys(sg.current).map(k => {
@@ -482,7 +488,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const fail = e => status(e.message || String(e), true);
     const go = apply => { planner.execute(apply, setPlan).finally(() => render()); render(); };
     if (ev.type === 'change') {
-      if (d.lvlock) { if (ev.checked) cfg.leverLocks[d.lvlock] = true; else delete cfg.leverLocks[d.lvlock]; return rerender(); }
+      if (d.lvlock) { if (ev.checked) cfg.leverLocks[d.lvlock] = true; else delete cfg.leverLocks[d.lvlock]; if (sim && sim.requestNow) sim.requestNow(); return rerender(); } // the solve holds locked levers
       if (d.auto) { cfg[d.auto] = ev.checked; cfg.save(); auto.sync(); return render(true); }
       if (d.k) { cfg[d.k] = ev.checked; if ((d.k === 'planPrices' || d.k === 'planRerolls') && auto && auto.markDirty) auto.markDirty('plan prices setting'); return rerender(); }
       if (d.s) { cfg[d.s] = ev.value; return rerender(); }
@@ -510,7 +516,7 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     const acts = {
       'al-apply': () => alms.apply(m), 'pot-apply': () => supplies.applyPotions(m).then(() => supplies.applyXpFinishes(m)),
       'ta-apply': () => talents.apply(m), 'crx-apply': () => crafting.applyXpCrafts(m), 'cr-apply': () => crafting.apply(m), 'scr-apply': () => crafting.applyScrap(m),
-      'q-apply': () => questMgr.apply(m), 'gear-apply': () => gear.apply(m), 'su-apply': () => supplies.apply(m), 'lv-apply': () => levers.apply(m),
+      'q-apply': () => questMgr.apply(m), 'gear-apply': () => gear.apply(m), 'su-apply': () => supplies.apply(m), 'lv-apply': () => levers.apply(m), 'sl-apply': () => solvePoints.apply(),
     };
     for (const [c, fn] of Object.entries(acts)) if (has(c)) return fn().catch(fail).finally(done);
   }

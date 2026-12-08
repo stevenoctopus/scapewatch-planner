@@ -53,7 +53,22 @@ import { AUTO_TRIGGERS } from './autoMode.js';
 const TRIGGERS = new Set(['level_up', 'collection_unlocked', 'unlocks_update', 'cape_unlock', 'game_init']);
 
 /** The simulator's ctx for the live account (see the header). */
-export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
+/** The player's point locks as the lever search reads them (sim/levers.js ctx.locks); null when nothing is locked. */
+export function lockSpec(locks) {
+  if (!locks) return null;
+  const out = { skills: {}, inner: {}, acts: {} };
+  for (const [k, v] of Object.entries(locks.leverLocks || {})) {
+    if (!v) continue;
+    if (k.endsWith(':inner')) out.inner[k.slice(0, -6)] = true; else out.skills[k] = true;
+  }
+  for (const [sk, list] of Object.entries(locks.innerLocks || {})) for (const [k, v] of Object.entries(list || {})) {
+    const mt = v && /^a:(.+):weight$/.exec(k);
+    if (mt) (out.acts[sk] = out.acts[sk] || {})[mt[1]] = true;
+  }
+  return Object.keys(out.skills).length || Object.keys(out.inner).length || Object.keys(out.acts).length ? out : null;
+}
+
+export function simContext({ m, conn, knowledge, rewards, recipeBook = null, locks = null }) {
   const ad = m.skilling && m.skilling.getActivitiesData ? m.skilling.getActivitiesData() : null;
   const cs = conn.state.customState;
   const cur = cs && cs.weights && cs.weights.skills;
@@ -64,6 +79,9 @@ export function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
   if (recipeBook) ctx.recipeBook = recipeBook;
   // the task queue (sim/taskQueue.js): the Task Weights levers, the slay data and the master the queue rolls from
   if (cs && cs.weights && cs.slayData) ctx.taskQueue = { weights: cs.weights, slayData: cs.slayData || null, master: (conn.state.player && conn.state.player.queueMaster) || 'tier1' };
+  // the levers the player has locked: the solve's weight points leave them as they are
+  const ls = ctx.taskQueue ? lockSpec(locks) : null;
+  if (ls) ctx.taskQueue.locks = ls;
   if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
   // each skill's own credits earned (its levers' cost + unspent: sim/credits.js), for lever phases on its levers
   const sk = skillEarned(cs);
@@ -148,7 +166,7 @@ export function accountSnapshot(player) {
 }
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3000, nowInline = false }) {
+export function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5000, pollMs = 60000, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3000, nowInline = false, locks = () => null }) {
   // manual (v0.45.4 hotfix): nothing starts on its own; solveNow() starts a search and later game events / polls
   // restart it only while `armed` (from solveNow until stop or the search finishing). A realistic simulation blocks
   // its thread for seconds, so an always-on search starved everything else in the worker.
@@ -206,7 +224,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       if (my !== gen) return;
       const p = conn.state.player;
       if (!conn.state.initialized || !p || !p.skills) { waiting = 'Waiting for the game data…'; return; }
-      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
+      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
       if (!ctx.ad) { waiting = 'Waiting for skill data from the game (arrives a few seconds after login)…'; return; }
       lastSig = ctxSig(ctx); lastBank = bankSig(ctx, p);
       waiting = null;
@@ -253,7 +271,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     if (!armed) return;
     getModel().then(m => {
       if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
-      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
+      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
       // the pools the plan being searched draws on (the current best's result: the search's own start bank)
       const used = cur && cur.st.best && cur.st.best.result ? cur.st.best.result.poolsUsed : null;
       if (!plan || ctxSig(ctx) !== lastSig || bankMoved(lastBank, bankSig(ctx, conn.state.player), used)) request();
@@ -283,7 +301,7 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
       const m = await getModel();
       const p = conn.state.player;
       if (!conn.state.initialized || !p || !p.skills) return;
-      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
+      const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
       if (!ctx.ad) return;
       // (no policy: the split is the account's as it stands, with the context's own levers, the live ones; the
       // search's levers are not applied in the game until the player or the Automator applies them)
@@ -365,6 +383,8 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, search
     nowError: () => nowError,
     /** Ask for the live prices again (debounced; nothing is computed while the state's signature is unchanged). */
     requestNow,
+    /** Whether the solve of today's state runs at all (value mode with the solve's worker): app/solvePoints.js. */
+    nowOn,
     /** Work them out now (no debounce); resolves when done. */
     refreshNow: () => { if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; } nowFailed = null; return computeNow(); },
     onNowPrices(fn) { nowListeners.push(fn); return () => { const i = nowListeners.indexOf(fn); if (i >= 0) nowListeners.splice(i, 1); }; },

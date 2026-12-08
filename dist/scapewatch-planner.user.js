@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.8
+// @version      0.50.9
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.8" : "dev";
+  var VERSION = true ? "0.50.9" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -3211,6 +3211,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     // picks and rerolls; the plan's worth of each option is still shown in its tooltip.
     planPrices: false,
     planRerolls: false,
+    // automatic mode sets the weight points of the solve of today's state (app/solvePoints.js) and leaves the Points
+    // table's plan alone (Steven, 8 Dec 2026: lever planning applied by a button or continuously in automatic mode)
+    solvePoints: true,
     locks: {},
     pins: {},
     collapsed: false,
@@ -6150,17 +6153,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function searchSetting(ctx, budget, starts, val, { maxIter = 200 } = {}) {
     const levers = [];
+    const lk = ctx.locks || {}, lkS = lk.skills || {}, lkI = lk.inner || {}, lkA = lk.acts || {};
+    const actFree = (sk, id) => !lkI[sk] && !(lkA[sk] && lkA[sk][id]);
     const skillKeys = Object.keys(starts[0].skills);
-    for (const k of skillKeys) levers.push({ pool: "total", get: (s) => s.skills[k] || 0, set: (s, x) => {
+    for (const k of skillKeys) if (!lkS[k]) levers.push({ pool: "total", get: (s) => s.skills[k] || 0, set: (s, x) => {
       s.skills[k] = x;
     } });
     for (const [sk, def] of Object.entries(ctx.ad || {})) {
       const L = ctx.levels && ctx.levels[sk] || 1;
-      for (const a of def && def.activities || []) if ((a.level || 1) <= L) levers.push({ pool: sk, get: (s) => s.acts[sk] && s.acts[sk][a.id] || 0, set: (s, x) => {
+      for (const a of def && def.activities || []) if ((a.level || 1) <= L && actFree(sk, a.id)) levers.push({ pool: sk, get: (s) => s.acts[sk] && s.acts[sk][a.id] || 0, set: (s, x) => {
         (s.acts[sk] = s.acts[sk] || {})[a.id] = x;
       } });
     }
-    for (const id of ctx.mobs || []) if (!ctx.canFight || ctx.canFight(id)) levers.push({ pool: "slay", get: (s) => s.acts.slay && s.acts.slay[id] || 0, set: (s, x) => {
+    for (const id of ctx.mobs || []) if ((!ctx.canFight || ctx.canFight(id)) && actFree("slay", id)) levers.push({ pool: "slay", get: (s) => s.acts.slay && s.acts.slay[id] || 0, set: (s, x) => {
       (s.acts.slay = s.acts.slay || {})[id] = x;
     } });
     const byPool = {};
@@ -6787,7 +6792,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     spec.untracked = { skill: Math.max(...sets.map((S) => S.p[UNT_S] || 0)), combat: Math.max(...sets.map((S) => S.q[UNT_C] || 0)) };
     spec.bound = /* @__PURE__ */ new Set();
-    let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0;
+    let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0, baseFinish = null;
     for (let iter = 0; iter < maxCuts * (1 + maxSettings); iter++) {
       const qa = queueAuxLevers(tracks, spec, sets);
       const tl = performance.now();
@@ -6902,6 +6907,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const pk of per) for (const id in pk.w) info.w[id] = (info.w[id] || 0) + pk.w[id] / Math.max(1e-300, rowsAll);
       if (cut) continue;
       info.converged = true;
+      if (baseFinish == null && sets.length === 1) baseFinish = res.finish;
       if (!(rowsAll > 0) || sets.length >= maxSettings) break;
       const pr = res.prices && res.prices.row || {};
       const v = {};
@@ -6925,6 +6931,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const S = mk(found.setting);
       if (sets.some((o) => o.key === S.key)) break;
       sets.push(S);
+    }
+    if (info && info.levers) {
+      info.levers.finish = res.finish;
+      info.levers.baseFinish = baseFinish;
     }
     res.taskQueue = info;
     if (typeof process !== "undefined" && process.env && process.env.SW_LEVER_DEBUG) console.error("[levers]", JSON.stringify({ max: maxSettings, stock: spec.creditStock, sets: sets.length, rounds, evals, cutsAdded, lps, lpMs: Math.round(lpMs), searchMs: Math.round(searchMs), converged: info && info.converged, finish: res.finish, ms: Math.round(performance.now() - T0) }));
@@ -9393,7 +9403,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (locked[l.key]) continue;
         for (const d of [1, -1]) {
           const nv = v[l.key] + d;
-          if (nv > LEVER_MAX || nv < (l.leverType === "quantity" ? LEVER_MIN : min)) continue;
+          if (nv > LEVER_MAX || nv < (l.leverType === "quantity" ? min : LEVER_MIN)) continue;
           const v2 = { ...v, [l.key]: nv };
           const c = spent(v2);
           if (c > budget) continue;
@@ -9901,7 +9911,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     "cape_unlock",
     "scroll_complete"
   ]);
-  function createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
+  function createAutoMode({ win, conn, cfg, planner, levers, solvePoints = null, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status }) {
     const log = [];
     let timer = null, lastSig = null, running = false;
     const note = (msg) => {
@@ -9933,6 +9943,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
         note(name + " failed: " + (e.message || e));
       }
+    }
+    let solveDue = false;
+    async function solvedPoints() {
+      if (solvePoints.isBusy() || levers.isBusy()) return;
+      const pl = solvePoints.plan();
+      if (pl.moves.length) await step2(() => "Weight points by the solve: " + pl.moves.map((x) => (x.kind === "skill" ? x.skillId : x.id) + " " + x.from + "\\u2192" + x.to).join(", "), () => solvePoints.apply());
     }
     async function tick() {
       if (running || !cfg.autoRun || !conn.state.initialized || planner.isRunning()) return;
@@ -9971,7 +9987,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
             if (crafting.applyScrap) await step2("Outgrown gem upgrades scrapped", () => crafting.applyScrap(m));
             if (crafting.applyXpCrafts) await step2("Spare materials crafted for XP", () => crafting.applyXpCrafts(m));
           }
-          if (!levers.isBusy()) {
+          if (solvePoints && solvePoints.active()) {
+            solveDue = false;
+            await solvedPoints();
+          } else if (!levers.isBusy()) {
             const sg = levers.suggest(m);
             if (sg && (sg.moves.length || sg.innerMoves.length)) await step2(() => "Points: " + sg.moves.map((x) => x.skillId + " " + x.from + "\\u2192" + x.to).join(", ") + (sg.innerMoves.length ? " + " + sg.innerMoves.length + " activity/node change(s)" : ""), async () => {
               await levers.apply(m);
@@ -9984,7 +10003,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (gear) await step2("Combat setup", () => gear.apply(m));
           await replan();
           status("Up to date.");
-        } else if (qsig() !== lastSig) await replan();
+        } else {
+          if (solveDue) {
+            solveDue = false;
+            if (solvePoints && solvePoints.active()) await solvedPoints();
+          }
+          if (qsig() !== lastSig) await replan();
+        }
       } catch (e) {
         note("Error: " + (e.message || e));
         status(e.message || String(e), true);
@@ -10018,7 +10043,97 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const markDirty = () => {
       lastSig = null;
     };
-    return { sync, log: () => log.slice(), tick, markDirty };
+    const solved = () => {
+      solveDue = true;
+    };
+    return { sync, log: () => log.slice(), tick, markDirty, solved };
+  }
+
+  // src/app/solvePoints.js
+  function mainSetting(lv) {
+    if (!lv || !lv.settings || !lv.settings.length) return null;
+    return lv.settings.slice().sort((a, b) => b.share - a.share)[0];
+  }
+  function solvePointMoves(lv, weights) {
+    const main = mainSetting(lv);
+    if (!main || !weights) return { moves: [], skipped: 0, stale: false, share: 0 };
+    const live = settingOf(weights);
+    if (settingKey(live) !== settingKey(lv.current || { skills: {}, acts: {} })) return { moves: [], skipped: 0, stale: true, share: main.share };
+    const to = main.setting, skill = [], act = [];
+    let skipped = 0;
+    for (const k of Object.keys(to.skills || {})) {
+      const a = live.skills[k] || 0, b = to.skills[k] || 0;
+      if (a === b) continue;
+      if (!(k in (weights.skills || {}))) {
+        skipped++;
+        continue;
+      }
+      skill.push({ kind: "skill", skillId: k, from: a, to: b });
+    }
+    for (const [sk, list] of Object.entries(to.acts || {})) for (const [id, b0] of Object.entries(list || {})) {
+      const a = live.acts[sk] && live.acts[sk][id] || 0, b = b0 || 0;
+      if (a === b) continue;
+      if (!((weights.activities || {})[sk] && weights.activities[sk][id])) {
+        skipped++;
+        continue;
+      }
+      act.push({ kind: "activity", skill: sk, id, from: a, to: b });
+    }
+    skill.sort((x, y) => leverCost(y.from) - leverCost(y.to) - (leverCost(x.from) - leverCost(x.to)));
+    act.sort((x, y) => innerCost(y.from) - innerCost(y.to) - (innerCost(x.from) - innerCost(x.to)));
+    return { moves: [...skill, ...act], skipped, stale: false, share: main.share };
+  }
+  function createSolvePoints({ conn, cfg, sim, status, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+    const S = conn.state;
+    const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
+    let busy = false;
+    const levers = () => {
+      const s = sim(), np = s && s.getNowPrices ? s.getNowPrices() : null;
+      return np && np.snap && np.snap.levers || null;
+    };
+    const plan = () => solvePointMoves(levers(), S.customState && S.customState.weights);
+    async function apply() {
+      if (busy) return 0;
+      const pl = plan(), s = sim();
+      if (pl.stale) {
+        status("Your points changed since the solve; working them out again.");
+        if (s && s.requestNow) s.requestNow();
+        return 0;
+      }
+      if (!pl.moves.length) {
+        status(levers() ? "Weight points already match the solve." : "No solve of today's state yet.");
+        return 0;
+      }
+      busy = true;
+      try {
+        let n = 0;
+        for (const mv of pl.moves) {
+          await pace();
+          n++;
+          const name = mv.kind === "skill" ? mv.skillId : mv.skill + " " + mv.id;
+          status("Setting " + name + " weight " + mv.from + " \\u2192 " + mv.to + "\\u2026");
+          if (mv.kind === "skill") conn.send("set_skill_lever", { skillId: mv.skillId, newValue: mv.to });
+          else conn.send("set_activity_lever", { skillId: mv.skill, activityId: mv.id, leverType: "weight", newValue: mv.to });
+        }
+        await sleep(600);
+        await conn.refreshCustomState().catch(() => {
+        });
+        const live = settingOf(S.customState && S.customState.weights || {});
+        const left = pl.moves.filter((mv) => (mv.kind === "skill" ? live.skills[mv.skillId] || 0 : live.acts[mv.skill] && live.acts[mv.skill][mv.id] || 0) !== mv.to).length;
+        status(left ? n + " weight points sent; " + left + " did not take (the game refused them)." : "Weight points set by the solve (" + n + " changes).", !!left);
+        cfg.lastSolvePoints = Date.now();
+        if (cfg.save) cfg.save();
+        if (s && s.requestNow) s.requestNow();
+        return n;
+      } finally {
+        busy = false;
+      }
+    }
+    const active = () => {
+      const s = sim();
+      return cfg.solvePoints !== false && !!(s && s.nowOn && s.nowOn());
+    };
+    return { plan, apply, active, isBusy: () => busy };
   }
 
   // src/app/supplies.js
@@ -14076,7 +14191,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const QC = ctx.taskQueue || null;
     st.rerollCredits = QC ? Math.max(0, p0Credits(p) || 0) : 0;
     let creditRate = 0, lastQueue = null, lpQueue = null;
-    const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null } : null;
+    const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null, gain: null } : null;
     const cutPool = /* @__PURE__ */ new Map();
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
@@ -14886,7 +15001,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         discovery,
         creditStock: st.rerollCredits,
         thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 36e5),
-        ...LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W3, mobs: pool, chaos: !!cfg.isChaos, canFight }, budget: leverBudgetNow(), settings: LV.settings } } : {}
+        ...LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W3, mobs: pool, chaos: !!cfg.isChaos, canFight, locks: QC.locks || null }, budget: leverBudgetNow(), settings: LV.settings } } : {}
       };
     }
     function leverBudgetNow() {
@@ -14932,6 +15047,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const used = r.taskQueue.levers.settings.filter((x) => x.share > 1e-9);
         if (used.length) LV.settings = used.map((x) => x.setting);
         LV.last = r.taskQueue.levers;
+        if (!LV.gain && r.taskQueue.levers.baseFinish > 0) LV.gain = { now: r.taskQueue.levers.baseFinish, solve: r.taskQueue.levers.finish };
         const key = JSON.stringify(used.map((x) => [settingKey(x.setting), Math.round(x.share * 1e3)]));
         if (used.length && key !== LV.pushed) {
           LV.pushed = key;
@@ -16580,7 +16696,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         queue: null,
         // lever planning (opts.planLevers): the settings the split plays with their share of the queue's rows, the
         // account's own setting and what the pools can pay
-        levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow() } : null
+        levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {} } : null
       };
       if (QC) {
         const q = queueSpec(real ? real.tracks : tracks);
@@ -17785,7 +17901,21 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/app/simApp.js
   var TRIGGERS = /* @__PURE__ */ new Set(["level_up", "collection_unlocked", "unlocks_update", "cape_unlock", "game_init"]);
-  function simContext({ m, conn, knowledge, rewards, recipeBook = null }) {
+  function lockSpec(locks) {
+    if (!locks) return null;
+    const out = { skills: {}, inner: {}, acts: {} };
+    for (const [k, v] of Object.entries(locks.leverLocks || {})) {
+      if (!v) continue;
+      if (k.endsWith(":inner")) out.inner[k.slice(0, -6)] = true;
+      else out.skills[k] = true;
+    }
+    for (const [sk, list] of Object.entries(locks.innerLocks || {})) for (const [k, v] of Object.entries(list || {})) {
+      const mt = v && /^a:(.+):weight$/.exec(k);
+      if (mt) (out.acts[sk] = out.acts[sk] || {})[mt[1]] = true;
+    }
+    return Object.keys(out.skills).length || Object.keys(out.inner).length || Object.keys(out.acts).length ? out : null;
+  }
+  function simContext({ m, conn, knowledge, rewards, recipeBook = null, locks = null }) {
     const ad = m.skilling && m.skilling.getActivitiesData ? m.skilling.getActivitiesData() : null;
     const cs = conn.state.customState;
     const cur = cs && cs.weights && cs.weights.skills;
@@ -17793,6 +17923,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (cs && cs.weights && cs.weights.nodes) ctx.nodeLevers = cs.weights.nodes;
     if (recipeBook) ctx.recipeBook = recipeBook;
     if (cs && cs.weights && cs.slayData) ctx.taskQueue = { weights: cs.weights, slayData: cs.slayData || null, master: conn.state.player && conn.state.player.queueMaster || "tier1" };
+    const ls = ctx.taskQueue ? lockSpec(locks) : null;
+    if (ls) ctx.taskQueue.locks = ls;
     if (cur) ctx.leverBudget = Object.values(cur).reduce((a, v) => a + leverCost(v || 0), 0) + (cs.totalSkillCredits || 0);
     const sk = skillEarned(cs);
     if (sk) ctx.skillCredits = sk;
@@ -17856,7 +17988,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return p;
   }
   var now = () => typeof performance !== "undefined" ? performance.now() : Date.now();
-  function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5e3, pollMs = 6e4, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3e3, nowInline = false }) {
+  function createSimApp({ conn, getModel, knowledge, rewards = null, searchOpts = {}, debounceMs = 5e3, pollMs = 6e4, sliceMs = 30, manual = false, search = true, engine = null, recipeBook = () => null, livePrices = () => false, nowDebounceMs = 3e3, nowInline = false, locks = () => null }) {
     let armed = search && !manual;
     let gen = 0, searches = 0, cur = null, plan = null, startPolicy = null, lastSig = null, lastBank = {};
     let debounce = null, starting = 0, waiting = "Waiting for the game data\\u2026";
@@ -17920,7 +18052,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           waiting = "Waiting for the game data\\u2026";
           return;
         }
-        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
+        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
         if (!ctx.ad) {
           waiting = "Waiting for skill data from the game (arrives a few seconds after login)\\u2026";
           return;
@@ -17979,7 +18111,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (!armed) return;
       getModel().then((m) => {
         if (!conn.state.initialized || !conn.state.player || !conn.state.player.skills) return;
-        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
+        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
         const used = cur && cur.st.best && cur.st.best.result ? cur.st.best.result.poolsUsed : null;
         if (!plan || ctxSig(ctx) !== lastSig || bankMoved(lastBank, bankSig(ctx, conn.state.player), used)) request();
       }).catch((e) => console.warn("Whole-game plan poll failed:", e));
@@ -18012,7 +18144,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const m = await getModel();
         const p = conn.state.player;
         if (!conn.state.initialized || !p || !p.skills) return;
-        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook() });
+        const ctx = simContext({ m, conn, knowledge, rewards, recipeBook: recipeBook(), locks: locks() });
         if (!ctx.ad) return;
         const sig = nowSigOf(ctx, p);
         if (nowSnap && nowSnap.sig === sig) return;
@@ -18127,6 +18259,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       nowError: () => nowError,
       /** Ask for the live prices again (debounced; nothing is computed while the state's signature is unchanged). */
       requestNow,
+      /** Whether the solve of today's state runs at all (value mode with the solve's worker): app/solvePoints.js. */
+      nowOn,
       /** Work them out now (no debounce); resolves when done. */
       refreshNow: () => {
         if (nowTimer) {
@@ -18458,7 +18592,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   // src/ui/panel.js
   var fmt = (v) => Math.round(v).toLocaleString();
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-  function leverPlanHtml(lv) {
+  function leverPlanHtml(lv, { stale = false, busy = false, auto = false, autoOn = false } = {}) {
     if (!lv || !lv.settings || !lv.settings.length) return "";
     const main = lv.settings.slice().sort((a, b) => b.share - a.share)[0], cur = lv.current || { skills: {}, acts: {} }, to = main.setting;
     const name = (id) => String(id).replace(/_/g, " ");
@@ -18475,10 +18609,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     let h = \`<div class="sec">Weight points by today's solve <span class="help">(new)</span></div>\`;
-    if (!rows.length) return h + \`<div class="help">Your weight points already match what the solve of today's state would set.</div>\`;
+    const sw = '<label class="blk"><input type="checkbox" data-k="solvePoints" ' + (auto ? "checked" : "") + ">Keep these applied in automatic mode" + (auto && autoOn ? " (on now)" : "") + \`</label><div class="help">With this on, automatic mode sets these weight points after every solve and leaves the Points table below alone, so Quests, Luck, quantity and location points stay as they are until you press that table's Apply.</div>\`;
+    if (!rows.length) return h + \`<div class="help">Your weight points already match what the solve of today's state would set.</div>\` + sw;
     h += '<table class="lv"><tr><th>Point</th><th>Kind</th><th class="r">Now</th><th class="r">Solve</th></tr>' + rows.map((r) => \`<tr><td>\${esc(r[0])}</td><td>\${esc(r[1])}</td><td class="r">\${r[2]}</td><td class="r chg">\${r[3]}</td></tr>\`).join("") + "</table>";
-    h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Nothing is changed for you: the Points table below still drives the Apply button.' + (lv.settings.length > 1 ? " The solve mixes " + lv.settings.length + " settings; this is the one it plays on " + Math.round(main.share * 100) + "% of the rows." : "") + "</div>";
-    return h;
+    h += '<div class="help">Skill, task and monster weight points only, paid from the skill credits you hold now. Quantity, location, Quests and Luck points stay as they are. Found by a local search, so it is a good setting, not a proven best. Levers you locked in the Points table stay as they are.' + (lv.settings.length > 1 ? " The solve mixes " + lv.settings.length + " settings; this is the one it plays on " + Math.round(main.share * 100) + "% of the rows." : "") + (lv.settings.length === 1 && lv.finishNow > 0 && lv.finishSolve > 0 && lv.finishSolve < lv.finishNow ? " In the solve these points finish " + (100 * (1 - lv.finishSolve / lv.finishNow)).toFixed(2) + "% sooner than your points now." : "") + "</div>";
+    h += '<div class="btns"><button class="go sl-apply" ' + (stale || busy ? "disabled" : "") + ">" + (busy ? "Setting weight points\\u2026" : stale ? "Your points changed; solving again\\u2026" : "Apply " + rows.length + " weight point" + (rows.length === 1 ? "" : "s")) + "</button></div>";
+    return h + sw;
   }
   function simPlanHtml(plan, st, m, manual = false) {
     let h = '<div class="sec">Whole-game plan</div>';
@@ -18507,7 +18643,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (plan.next.length) h += "<br>Next steps:<br>" + plan.next.map((e) => esc((e.t - ago <= 0 ? "now" : "in " + when(e.t - ago)) + ": " + describeStep(e, m))).join("<br>");
     return h + "</div>";
   }
-  function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, getModel, peekModel, version, onExport, telemetry }) {
+  function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gear, questMgr, crafting, talents, alms, auto, fortress, slayLane, consumables, sim, solvePoints = null, getModel, peekModel, version, onExport, telemetry }) {
     const S = conn.state;
     let renderTimer = null, mounted = false;
     let lastPlan = null, statusMsg = "", statusErr = false;
@@ -18634,7 +18770,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const sg = lazy("levers", () => levers.suggest(m));
       let h = wholeGameHtml(m);
       const np = sim && sim.getNowPrices ? sim.getNowPrices() : null;
-      h += leverPlanHtml(np && np.snap && np.snap.levers);
+      const lvNow = np && np.snap && np.snap.levers;
+      h += leverPlanHtml(lvNow, { stale: !!(lvNow && solvePoints && solvePoints.plan().stale), busy: !!(solvePoints && solvePoints.isBusy()), auto: cfg.solvePoints !== false, autoOn: !!cfg.autoRun });
       if (!sg) h += '<div class="help">' + (S.customState ? "Working out the plan\\u2026" : "Waiting for your point settings from the game (arrives a few seconds after login).") + "</div>";
       else {
         const rows = Object.keys(sg.current).map((k) => {
@@ -18931,6 +19068,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (d.lvlock) {
           if (ev.checked) cfg.leverLocks[d.lvlock] = true;
           else delete cfg.leverLocks[d.lvlock];
+          if (sim && sim.requestNow) sim.requestNow();
           return rerender();
         }
         if (d.auto) {
@@ -19017,7 +19155,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         "q-apply": () => questMgr.apply(m),
         "gear-apply": () => gear.apply(m),
         "su-apply": () => supplies.apply(m),
-        "lv-apply": () => levers.apply(m)
+        "lv-apply": () => levers.apply(m),
+        "sl-apply": () => solvePoints.apply()
       };
       for (const [c, fn] of Object.entries(acts)) if (has(c)) return fn().catch(fail2).finally(done);
     }
@@ -19282,7 +19421,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.8" : "dev";
+  var VERSION = true ? "0.50.9" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -19353,7 +19492,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const dailyTools = createDailyTools({ conn, cfg, planner, status });
     const barterPanel = createBarterPanel({ conn, cfg, planner, status });
     const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
-    const auto = createAutoMode({ win, conn, cfg, planner, levers, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
+    const solvePoints = createSolvePoints({ conn, cfg, sim: () => simRef, status });
+    const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, getModel, status });
     let engine = null;
     try {
       if (typeof Worker !== "undefined" && true && win.location && win.location.origin) {
@@ -23730,17 +23870,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
   function searchSetting(ctx, budget, starts, val, { maxIter = 200 } = {}) {
     const levers = [];
+    const lk = ctx.locks || {}, lkS = lk.skills || {}, lkI = lk.inner || {}, lkA = lk.acts || {};
+    const actFree = (sk, id) => !lkI[sk] && !(lkA[sk] && lkA[sk][id]);
     const skillKeys = Object.keys(starts[0].skills);
-    for (const k of skillKeys) levers.push({ pool: "total", get: (s) => s.skills[k] || 0, set: (s, x) => {
+    for (const k of skillKeys) if (!lkS[k]) levers.push({ pool: "total", get: (s) => s.skills[k] || 0, set: (s, x) => {
       s.skills[k] = x;
     } });
     for (const [sk, def] of Object.entries(ctx.ad || {})) {
       const L = ctx.levels && ctx.levels[sk] || 1;
-      for (const a of def && def.activities || []) if ((a.level || 1) <= L) levers.push({ pool: sk, get: (s) => s.acts[sk] && s.acts[sk][a.id] || 0, set: (s, x) => {
+      for (const a of def && def.activities || []) if ((a.level || 1) <= L && actFree(sk, a.id)) levers.push({ pool: sk, get: (s) => s.acts[sk] && s.acts[sk][a.id] || 0, set: (s, x) => {
         (s.acts[sk] = s.acts[sk] || {})[a.id] = x;
       } });
     }
-    for (const id of ctx.mobs || []) if (!ctx.canFight || ctx.canFight(id)) levers.push({ pool: "slay", get: (s) => s.acts.slay && s.acts.slay[id] || 0, set: (s, x) => {
+    for (const id of ctx.mobs || []) if ((!ctx.canFight || ctx.canFight(id)) && actFree("slay", id)) levers.push({ pool: "slay", get: (s) => s.acts.slay && s.acts.slay[id] || 0, set: (s, x) => {
       (s.acts.slay = s.acts.slay || {})[id] = x;
     } });
     const byPool = {};
@@ -24367,7 +24509,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     spec.untracked = { skill: Math.max(...sets.map((S) => S.p[UNT_S] || 0)), combat: Math.max(...sets.map((S) => S.q[UNT_C] || 0)) };
     spec.bound = /* @__PURE__ */ new Set();
-    let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0;
+    let res = null, info = null, rounds = 0, evals = 0, cutsAdded = 0, lpMs = 0, lps = 0, searchMs = 0, baseFinish = null;
     for (let iter = 0; iter < maxCuts * (1 + maxSettings); iter++) {
       const qa = queueAuxLevers(tracks, spec, sets);
       const tl = performance.now();
@@ -24482,6 +24624,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       for (const pk of per) for (const id in pk.w) info.w[id] = (info.w[id] || 0) + pk.w[id] / Math.max(1e-300, rowsAll);
       if (cut) continue;
       info.converged = true;
+      if (baseFinish == null && sets.length === 1) baseFinish = res.finish;
       if (!(rowsAll > 0) || sets.length >= maxSettings) break;
       const pr = res.prices && res.prices.row || {};
       const v = {};
@@ -24505,6 +24648,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const S = mk(found.setting);
       if (sets.some((o) => o.key === S.key)) break;
       sets.push(S);
+    }
+    if (info && info.levers) {
+      info.levers.finish = res.finish;
+      info.levers.baseFinish = baseFinish;
     }
     res.taskQueue = info;
     if (typeof process !== "undefined" && process.env && process.env.SW_LEVER_DEBUG) console.error("[levers]", JSON.stringify({ max: maxSettings, stock: spec.creditStock, sets: sets.length, rounds, evals, cutsAdded, lps, lpMs: Math.round(lpMs), searchMs: Math.round(searchMs), converged: info && info.converged, finish: res.finish, ms: Math.round(performance.now() - T0) }));
@@ -27872,7 +28019,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const QC = ctx.taskQueue || null;
     st.rerollCredits = QC ? Math.max(0, p0Credits(p) || 0) : 0;
     let creditRate = 0, lastQueue = null, lpQueue = null;
-    const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null } : null;
+    const LV = QC && (QC.planLevers === true || opts.planLevers === true) && Number.isFinite(ctx.leverBudget) && ctx.skillCredits ? { settings: [settingOf(QC.weights || {})], last: null, pushed: null, gain: null } : null;
     const cutPool = /* @__PURE__ */ new Map();
     let queueNoStock = 0;
     const allocate2 = QC ? (tr, need, warm, lr, aux, o) => queueAllocate(tr, need, warm, lr, aux, o) : allocBase;
@@ -28682,7 +28829,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         discovery,
         creditStock: st.rerollCredits,
         thanksPerHour: R.THANKS_REWARD_REROLL_CREDITS / (R.THANKS_REWARD_COOLDOWN_MS / 36e5),
-        ...LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W2, mobs: pool, chaos: !!cfg.isChaos, canFight }, budget: leverBudgetNow(), settings: LV.settings } } : {}
+        ...LV ? { levers: { ctx: { ad: ctx.ad, levels: lv, almanacs, questViable, questBonus: questBonus({ sextants, telescopes }), weights: W2, mobs: pool, chaos: !!cfg.isChaos, canFight, locks: QC.locks || null }, budget: leverBudgetNow(), settings: LV.settings } } : {}
       };
     }
     function leverBudgetNow() {
@@ -28728,6 +28875,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const used = r.taskQueue.levers.settings.filter((x) => x.share > 1e-9);
         if (used.length) LV.settings = used.map((x) => x.setting);
         LV.last = r.taskQueue.levers;
+        if (!LV.gain && r.taskQueue.levers.baseFinish > 0) LV.gain = { now: r.taskQueue.levers.baseFinish, solve: r.taskQueue.levers.finish };
         const key = JSON.stringify(used.map((x) => [settingKey(x.setting), Math.round(x.share * 1e3)]));
         if (used.length && key !== LV.pushed) {
           LV.pushed = key;
@@ -30376,7 +30524,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         queue: null,
         // lever planning (opts.planLevers): the settings the split plays with their share of the queue's rows, the
         // account's own setting and what the pools can pay
-        levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow() } : null
+        levers: LV && LV.last ? { current: settingOf(QC.weights || {}), settings: LV.last.settings.filter((x) => x.share > 1e-9).map((x) => ({ setting: x.setting, share: x.share })), budget: leverBudgetNow(), ...LV.gain ? { finishNow: LV.gain.now, finishSolve: LV.gain.solve } : {} } : null
       };
       if (QC) {
         const q = queueSpec(real ? real.tracks : tracks);
@@ -31515,11 +31663,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       console.warn("Whole-game plan worker could not start; the search runs here when asked:", e);
       engine = null;
     }
-    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value" });
+    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, search: false, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value", locks: () => cfg });
     simRef = sim;
     sim.onChange(() => panel && panel.scheduleRender());
     sim.onNowPrices(() => {
       if (cfg.planPrices) auto.markDirty("plan prices");
+      auto.solved();
       if (panel) panel.scheduleRender();
     });
     panel = createPanel({
@@ -31540,6 +31689,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       slayLane,
       consumables,
       sim,
+      solvePoints,
       getModel,
       peekModel: () => model,
       version: VERSION,
