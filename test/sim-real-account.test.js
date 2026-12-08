@@ -37,11 +37,16 @@ test('real account: the model and the account come from the game data and the ex
   assert.ok(ctx.measured && !ctx.measured.goldPerAction, 'no recorded gold: gold comes from published figures');
   // the Fortress walking speed and bag worked out from the game's rules shows as the lobby did (one decimal)
   const lobby = exported.knowledge && exported.knowledge.fortress && exported.knowledge.fortress.lobby;
+  // The account is the export's game_init (the page's load); the lobby is the last one seen, which can be hours
+  // later: Vigor may have levelled in between (export of 8 Dec 2026, 4:59 PM UTC: Vigor 21 at the load, the lobby of
+  // 4:03 PM shows 12.8 and 11.5, the rules' speed at Vigor 22; at 21 they give 12.7). So the lobby must be the rules'
+  // speed at the account's Vigor level or one of the next two.
   if (lobby && lobby.you) {
-    const cal = fortressCalFor(m, p, ctx.fortressCal, 0);
-    assert.equal(Math.round(cal.steps.you * 10) / 10, lobby.you);
-    assert.equal(Math.round(cal.steps.clone * 10) / 10, lobby.clone);
-    if (lobby.bag) assert.equal(cal.bag, lobby.bag);
+    const r1 = x => Math.round(x * 10) / 10, v = p.skills.vigor;
+    const cals = [0, 1, 2].map(up => fortressCalFor(m, { ...p, skills: { ...p.skills, vigor: { ...v, level: v.level + up } } }, ctx.fortressCal, 0));
+    const hit = cals.find(cal => r1(cal.steps.you) === lobby.you && r1(cal.steps.clone) === lobby.clone);
+    assert.ok(hit, 'lobby ' + lobby.you + ' / ' + lobby.clone + ', rules ' + cals.map(c => r1(c.steps.you) + ' / ' + r1(c.steps.clone)).join(', '));
+    if (lobby.bag) assert.equal(hit.bag, lobby.bag);
   }
 });
 

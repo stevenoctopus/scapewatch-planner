@@ -288,3 +288,18 @@ The owner's ruling (7 Dec 2026): a chance entry is priced by its expected time, 
 - Server-side, not provable from the client (Steven's answers, 7 Dec; to verify against a recorded quest_reward_claimed / quest_step): a kill step is one kill; no XP bonus other than the Alms quest bonus applies to quest XP; a visit step completes by arriving at the node.
 - Reward items: treasure chests are opened at once (Discover XP and loot, scrolls.chestYield); materials go to their stock pool (rates.poolOfItems), movement potions and Jars of Sweat to theirs (potionPool, JAR_POOL). Lamps (client: "xpMultiplier × skill level XP to chosen skill", massive also "+allSkillBonus × level to all other skills", read as the lower of the two levels; any skill but Luck) and combat lamps (xpFlat to one of COMBAT_LAMP_SKILLS) are used per batch on the skill where they cut the last LP's finish the most (exact re-solves with the need less the lamp's XP); a batch that cuts nothing is kept and retried when a goal is met. Lamp XP doesn't roll (Ruling K). Scrap coins: virtual Scrap (client VIRTUAL_SCRAP_IDS), no value in a model where Scrap is unlimited.
 - Teleport crystals: their charges (5 each) go to the walking model's pools teleport:t1..t3; they are spent on task walks, not quest legs (the client fires a charge on "your next task"). Not modelled yet: calm potions, the bounty seal (the client says "double one queued task", not whether size or rewards), master's writ and the queue unlocks (no task-queue model), quest steps done in passing by tasks.
+
+## Dungeon runs, swing by swing (v0.51.21, `core/dungeon.js`)
+
+Read off the owner's recorded Feeble Dungeon run with four clones (8 Dec 2026; one run on one account: observations, replayed by `test/dungeon-replay.test.js` when the record is there) and the game's data:
+
+- All five members swing on one timer (the host's interval); each monster on its own; every timer starts a full interval out at each wave's spawn. Each swing picks one of the living enemies at random.
+- Spirit: a swing costs its attacker 2 and counts while some is left after paying; a damaging hit costs its target 1; a kill gives the killer max(3, 10% of max). Monsters have Spirit too (their Spirit level).
+- A boss (the tier boss, and the Slime Monarch of Feeble's wave 3) swings three times a tick, each at its own target, the first a crit when it lands.
+- Clones share the host's food, potion charges and ammunition; each member has its own HP, Spirit and 5 s bite timer; a bite comes about 0.2 s after the hit that brings the member to Eat below, or when the timer is ready. Clones go on eating after the host has died.
+- The server sends the bank only with the host's own bites: perch left after each was 28, 23, 20, 17, 11 (from 34), which is the engine's count of the party's bites at each.
+- Waves: the next spawns max(3, 10 − Σ members' respawn reduction) s after the clear; a clone's reduction is the host's − 1.
+- Corrupted Life levels round up: the run's 3,740 HP (server's count) is the five waves, the corrupted wave (outer × 1.25, centre × 1.5) and the boss wave (escort × 1.25, × 1.5, boss 660 HP, × 1.5, × 1.25) with ceil, and no other rounding.
+- Delve XP: 0.5 × the host's damage as the server counts it (hits as rolled, 240; 224 came off monsters): 120 XP in 24 drops. How a single drop is worked out is not known.
+- Not known: whether dead members come back for the next wave; bites in the gap between waves; tie order of a party tick and a monster's swing.
+

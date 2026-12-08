@@ -40,7 +40,7 @@ test('duel: Spirit helps the side that has it and hurts the side that faces it',
   assert.ok(d.spiritOnKill >= 3);
 });
 
-test('duel: a scaled monster (a corrupted dungeon slot) has its levels times the factor, rounded down; an unknown one is null', () => {
+test('duel: a scaled monster (a corrupted dungeon slot) has its levels times the factor, rounded up; an unknown one is null', () => {
   const d = combat.duel(fx.player, 'feeble_acid_slime'), s = combat.duel(fx.player, 'feeble_acid_slime', { scale: 1.5 });
   assert.ok(s.mobHP >= d.mobHP);
   assert.ok(s.mob[0][0].maxHit >= d.mob[0][0].maxHit);

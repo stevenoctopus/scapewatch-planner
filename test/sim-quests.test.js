@@ -72,13 +72,16 @@ test('rewards: XP with the Alms bonus, gold, other items, unlocks; walking pays 
 });
 
 const why = realDataMissing();
+// (the plain run, made once: the second test holds the first quest it starts)
+let plainRun = null;
+const plain = () => { if (!plainRun) { const { m: M, p, ctx } = realAccount(); plainRun = { M, p, ctx, r: simulate(M, p, {}, ctx, { maxSteps: 40 }) }; } return plainRun; };
 test('real account: quests run, pay and count in the log', { skip: why || false }, () => {
-  const { m: M, p, ctx } = realAccount();
-  const r = simulate(M, p, {}, ctx, { maxSteps: 40 });
+  const { p, r } = plain();
   const starts = r.timeline.filter(e => e.kind === 'questStart'), dones = r.timeline.filter(e => e.kind === 'questDone');
   assert.ok(starts.length >= 2 && dones.length >= 2);
-  // the quests already begun go first
-  assert.ok(['reefrun_stalls_short_change', 'hillfarm_goose_problem'].includes(starts[0].detail.id));
+  // the quests already begun go first (export of 7 Dec 2026: two were active; export of 8 Dec, 4:59 PM UTC: none)
+  const begun = Object.keys((p.quests && p.quests.active) || {});
+  if (begun.length) assert.ok(begun.includes(starts[0].detail.id), starts[0].detail.id + ' is not one of ' + begun.join(', '));
   for (const d of dones) {
     const s = starts.find(x => x.detail.id === d.detail.id);
     assert.ok(Math.abs(d.t - s.t - s.detail.hours) < 1e-9, d.detail.id);
@@ -88,9 +91,13 @@ test('real account: quests run, pay and count in the log', { skip: why || false 
 });
 
 test('real account: policy.questAt holds a quest until its time, then it runs at the first chance', { skip: why || false }, () => {
-  const { m: M, p, ctx } = realAccount();
-  const r = simulate(M, p, { questAt: { reefrun_stalls_short_change: 5 } }, ctx, { maxSteps: 40 });
-  const s = r.timeline.find(e => e.kind === 'questStart' && e.detail.id === 'reefrun_stalls_short_change');
+  const { M, p, ctx, r: r0 } = plain();
+  // the first quest the plain run starts (before hour 5), held until hour 5
+  const first = r0.timeline.find(e => e.kind === 'questStart');
+  assert.ok(first && first.t < 5, 'the plain run starts a quest before hour 5');
+  const id = first.detail.id;
+  const r = simulate(M, p, { questAt: { [id]: 5 } }, ctx, { maxSteps: 40 });
+  const s = r.timeline.find(e => e.kind === 'questStart' && e.detail.id === id);
   assert.ok(s, 'started');
   assert.ok(s.t >= 5 - 1e-9 && s.t < 5 + 3, String(s.t));
 });

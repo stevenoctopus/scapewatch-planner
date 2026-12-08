@@ -1,0 +1,105 @@
+// The dungeon run engine (src/core/dungeon.js) on made-up monsters whose swings are certain, so each rule shows.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { runDungeon, dungeonStats, raidWaves, seeded, isBoss, createRun } from '../src/core/dungeon.js';
+
+// a swing that always lands for `dmg` whatever the Spirit states ([attacker has Spirit][defender has Spirit])
+const sure = dmg => ({ hit: 1, d: [dmg], q: [1] });
+const all = cell => [[cell, cell], [cell, cell]];
+const mobOf = (o = {}) => ({ hp: 10, spirit: 0, interval: 3, swings: 1, player: all(sure(5)), mob: all(sure(1)), ...o });
+const party = (o = {}) => ({ members: 1, hp: 20, spirit: 10, maxSpirit: 10, spiritOnKill: 3, eat: null, ...o });
+const rand = () => seeded(1);
+
+test('timers: the party swings every interval from the spawn, a monster on its own; the wave ends with its last monster', () => {
+  const r = runDungeon({ party: party(), interval: 2, gap: 9, waves: [[mobOf()]] }, rand());
+  // swings at 2 and 4 (5 each: dead at 4); the monster swung once, at 3
+  assert.equal(r.cleared, true); assert.equal(r.seconds, 4); assert.deepEqual(r.waveEnds, [4]);
+  assert.equal(r.swings, 2); assert.equal(r.hostDamage, 10); assert.equal(r.taken, 1); assert.equal(r.alive, 1);
+});
+
+test('the next wave spawns the gap after the clear and every timer starts a full interval out', () => {
+  const r = runDungeon({ party: party(), interval: 2, gap: 9, waves: [[mobOf()], [mobOf()]] }, rand());
+  assert.deepEqual(r.waveEnds, [4, 4 + 9 + 4]);
+  assert.equal(r.taken, 2); // one swing a wave (at 3 and at 13 + 3)
+});
+
+test('a wipe: no member left ends the run in that wave; damage past a monster\'s last HP is rolled, not dealt', () => {
+  const r = runDungeon({ party: party({ hp: 3 }), interval: 2, gap: 9, waves: [[mobOf({ hp: 12, interval: 1, mob: all(sure(1)), player: all(sure(7)) })]] }, rand());
+  // the monster swings at 1, 2, 3: dead at 3, after one swing of 7 at 2
+  assert.equal(r.cleared, false); assert.equal(r.wipeWave, 0); assert.equal(r.seconds, 3);
+  assert.equal(r.hostDamage, 7); assert.deepEqual(r.deaths.map(d => [d.t, d.member]), [[3, 0]]);
+  const over = runDungeon({ party: party(), interval: 2, gap: 9, waves: [[mobOf({ hp: 12, player: all(sure(7)) })]] }, rand());
+  assert.equal(over.hostDamage, 12); assert.equal(over.hostRolled, 14);
+});
+
+test('Spirit: a swing costs 2 and counts while some is left after paying; a hit taken costs 1; a kill gives it back', () => {
+  // 3 Spirit: the first swing leaves 1 (on: 5 damage), the second 0 (off: 1 damage)
+  const onOff = [[sure(1), sure(1)], [sure(5), sure(5)]];
+  const run = createRun(party({ spirit: 3 }));
+  run.spawn(0, [mobOf({ hp: 6 })]);
+  assert.equal(run.memberPay(0), true); assert.equal(run.S.members[0].spirit, 1);
+  assert.equal(run.memberPay(0), false); assert.equal(run.S.members[0].spirit, 0);
+  const r = runDungeon({ party: party({ spirit: 3 }), interval: 2, gap: 9, waves: [[mobOf({ hp: 7, interval: 100, player: onOff })]] }, rand());
+  // 5 at 2 (Spirit 1 left), then 1 at 4 and 1 at 6 (none left): dead at 6
+  assert.equal(r.seconds, 6); assert.equal(r.swings, 3);
+  // the defender's side: a monster with Spirit is hit for less until a damaging hit takes its last point
+  const def = [[sure(4), sure(2)], [sure(4), sure(2)]];
+  const d = runDungeon({ party: party(), interval: 2, gap: 9, waves: [[mobOf({ hp: 6, spirit: 1, interval: 100, player: def })]] }, rand());
+  assert.equal(d.seconds, 4); // 2 (its Spirit 1 → 0), then 4
+  // a kill: + spiritOnKill, not above the max
+  const k = createRun(party({ spirit: 6 }));
+  k.spawn(0, [mobOf({ hp: 5 })]);
+  k.memberPay(0); k.memberHit(0, 0, 5);
+  assert.equal(k.S.members[0].spirit, 7);
+});
+
+test('a boss swings three times a tick, each at a target of its own, the first a crit when it lands', () => {
+  const boss = mobOf({ hp: 1000, interval: 3, swings: 3, mob: all({ hit: 1, d: [1], q: [1], dCrit: [4], qCrit: [1] }) });
+  const r = runDungeon({ party: party({ hp: 6 }), interval: 100, gap: 9, waves: [[boss]] }, rand());
+  // one tick at 3: 4 + 1 + 1 = 6: dead
+  assert.equal(r.seconds, 3); assert.equal(r.taken, 6); assert.equal(r.cleared, false);
+  assert.equal(isBoss('feeble_boss'), true); assert.equal(isBoss('slime_boss'), true); assert.equal(isBoss('feeble_imp'), false);
+});
+
+test('bites: at or under Eat below, 0.2 s after the hit, then when the timer is ready; the most HP without wasting past the limit; none left, none taken', () => {
+  const eat = { below: 12, cooldown: 5, delay: 0.2, waste: 0.25, saver: 0, foods: [{ id: 'big', heal: 20, qty: 5 }, { id: 'small', heal: 6, qty: 1 }] };
+  const run = createRun(party({ eat }));
+  run.spawn(0, [mobOf()]);
+  run.mobHit(0, 0, 8, 1); // 20 → 12: at Eat below; 8 missing: big would waste 12 of 20 (over a quarter), small wastes none
+  run.bitesUntil(1.1); assert.equal(run.S.members[0].hp, 12);
+  run.bitesUntil(1.3); assert.equal(run.S.members[0].hp, 18);
+  assert.deepEqual(run.S.biteLog.map(b => [b.t, b.id, b.heal]), [[1.2, 'small', 6]]);
+  run.mobHit(0, 0, 14, 2); // 18 → 4: 16 missing: big wastes 4 of 20 (a fifth: allowed); the timer holds it to 6.2
+  run.bitesUntil(6.1); assert.equal(run.S.members[0].hp, 4);
+  run.bitesUntil(6.3); assert.equal(run.S.members[0].hp, 20);
+  assert.deepEqual(run.S.bites, { small: 1, big: 1 });
+  assert.equal(run.S.foods.find(f => f.id === 'big').qty, 4);
+  // a dead member takes none
+  run.mobHit(0, 0, 20, 7); run.bitesUntil(30);
+  assert.equal(run.S.biteLog.length, 2);
+});
+
+test('raidWaves: the waves, then the corrupted wave (outer × 1.25, centre × 1.5), then the boss wave (× 1.25, × 1.5, the boss, × 1.5, × 1.25)', () => {
+  const w = raidWaves({ waves: [['a', 'b', 'c', 'd', 'e']], corruptedWave: ['a', 'b', 'c', 'd', 'e'], bossWave: ['a', 'b', 'x_boss', 'd', 'e'] });
+  assert.deepEqual(w[0].map(x => x.scale), [1, 1, 1, 1, 1]);
+  assert.deepEqual(w[1].map(x => x.scale), [1.25, 1.25, 1.5, 1.25, 1.25]);
+  assert.deepEqual(w[2].map(x => x.scale), [1.25, 1.5, 1, 1.5, 1.25]);
+  assert.deepEqual(raidWaves({ waves: [['a']] }).length, 1);
+});
+
+test('dungeonStats: the same seed gives the same figures; targets are one of the living, each as likely', () => {
+  // two monsters, one swing kills either: the first swing picks each half the time
+  const cell = { hit: 0.5, d: [1, 3], q: [0.5, 0.5] };
+  const setup = { party: party({ members: 2, hp: 12 }), interval: 2, gap: 9, waves: [[mobOf({ hp: 9, player: all(cell), mob: all(cell) }), mobOf({ hp: 9, player: all(cell), mob: all(cell) })]] };
+  const a = dungeonStats(setup, { runs: 500, seed: 3 }), b = dungeonStats(setup, { runs: 500, seed: 3 }), c = dungeonStats(setup, { runs: 500, seed: 4 });
+  assert.deepEqual(a, b);
+  assert.notDeepEqual(a, c);
+  assert.ok(a.clearChance > 0 && a.clearChance < 1);
+  assert.ok(a.se.seconds > 0 && a.se.hostRolled > 0);
+  assert.ok(Math.abs(a.seconds - c.seconds) < 6 * (a.se.seconds + c.se.seconds), 'two seeds agree within their errors');
+  assert.ok(Math.abs(Object.values(a.wipes).reduce((x, y) => x + y, 0) + a.clearChance - 1) < 1e-12);
+  let first = 0;
+  const rnd = seeded(9);
+  for (let k = 0; k < 4000; k++) { const run = createRun(party()); run.spawn(0, [mobOf(), mobOf()]); const f = run.livingMobs(); if (f[Math.floor(rnd() * f.length)].j === 0) first++; }
+  assert.ok(Math.abs(first / 4000 - 0.5) < 0.03);
+});

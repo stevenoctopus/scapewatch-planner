@@ -37,7 +37,7 @@ const SLOTS = ['head', 'cape', 'neck', 'ammo', 'mainhand', 'body', 'offhand', 'h
 /** The item effects the shared combat code applies as passives (combat.js itemPassives). */
 export const PASSIVE_EFFECTS = new Set(['penetration', 'crit_chance_damage', 'crit_floor', 'post_reduction', 'defend_reduction_mult', 'crit_taken_reduction']);
 export const GEAR_TRIGGERED_NOTE = 'unmodelled: triggered item specials (extra strikes, cleave, execute, resurrect, …) run in the server\'s combat loop, which the client code does not have';
-export const CORRUPT_STATS_NOTE = 'unknown: which numbers a corrupted dungeon monster\'s "stats x1.25 / x1.50" covers and how they round; taken as its ten combat levels, rounded down';
+export const CORRUPT_STATS_NOTE = 'unknown: which numbers a corrupted dungeon monster\'s "stats x1.25 / x1.50" covers beyond its Life; taken as its ten combat levels, each rounded up as its Life is (seen: the Feeble Dungeon\'s total of 3,740 HP is its waves with the corrupted Life levels rounded up, and by no other rounding)';
 export const COMBAT_SKILLS = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend'];
 
 const buildScore = (level, equip, bonuses, spiritMod) => Math.floor(C.SKILL_MULT * ((level || 0) + (bonuses || 0)) * spiritMod) + (equip || 0);
@@ -371,10 +371,10 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
 
   // The monster of `mc` with its combat levels × k (a dungeon's corrupted monsters: raids.json, "its stats x1.25 … or
   // x1.50"). What "stats" covers and how it rounds is not in the client (CORRUPT_STATS_NOTE): taken as the ten combat
-  // levels, rounded down. Not kept in mobMemo.
+  // levels, rounded up as the Life level is seen to be. Not kept in mobMemo.
   function scaledMob(mc, k) {
     const mob = { ...mc.mob };
-    for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.floor(mob[s] * k);
+    for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.ceil(mob[s] * k - 1e-9);
     const st = mc.mobStyle;
     const att = { ...mc.att, accLevel: mob[st.acc], strLevel: mob[st.str] };
     return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
@@ -571,9 +571,16 @@ export function createCombatModel({ items, mobTypes, encounters, skilling }) {
     const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
     const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
     const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
-    const one = (sw, cc, cm) => { const l = landDist(sw.pre, cc, cm); return { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q }; };
+    // (crit: also the damage of a landed crit, for a boss's first swing; the swing's own distribution is asked for
+    // last, so the one kept on `pre` is the one the kill time reads)
+    const one = (sw, cc, cm, crit = false) => {
+      const c = crit ? landDist(sw.pre, 1, cm) : null, l = landDist(sw.pre, cc, cm);
+      const o = { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
+      if (c) { o.dCrit = c.d; o.qCrit = c.q; }
+      return o;
+    };
     const player = [0, 1].map(ps => [0, 1].map(ms => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
-    const mob = [0, 1].map(ms => [0, 1].map(ps => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct)));
+    const mob = [0, 1].map(ms => [0, 1].map(ps => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct, true)));
     const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
     return { loadoutId, playerHP: pc.playerHP, mobHP: mc.mobHP, maxSpirit, mobSpirit: mc.mob.spirit || 0,
       spiritOnKill: Math.max(3 + 3 * nc, Math.floor(maxSpirit * Math.min(0.1 + 0.1 * nc, 1))), critChance, critMultPct, player, mob };

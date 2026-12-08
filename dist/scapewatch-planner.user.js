@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.20
+// @version      0.51.21
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.20" : "dev";
+  var VERSION = true ? "0.51.21" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -1787,7 +1787,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     function scaledMob(mc, k) {
       const mob = { ...mc.mob };
-      for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.floor(mob[s] * k);
+      for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.ceil(mob[s] * k - 1e-9);
       const st = mc.mobStyle;
       const att = { ...mc.att, accLevel: mob[st.acc], strLevel: mob[st.str] };
       return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
@@ -1998,12 +1998,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
       const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
       const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
-      const one = (sw, cc, cm) => {
-        const l = landDist(sw.pre, cc, cm);
-        return { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
+      const one = (sw, cc, cm, crit = false) => {
+        const c = crit ? landDist(sw.pre, 1, cm) : null, l = landDist(sw.pre, cc, cm);
+        const o = { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
+        if (c) {
+          o.dCrit = c.d;
+          o.qCrit = c.q;
+        }
+        return o;
       };
       const player = [0, 1].map((ps) => [0, 1].map((ms) => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
-      const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct)));
+      const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct, true)));
       const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
       return {
         loadoutId,
@@ -20702,7 +20707,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.20" : "dev";
+  var VERSION = true ? "0.51.21" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -22055,7 +22060,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     function scaledMob(mc, k) {
       const mob = { ...mc.mob };
-      for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.floor(mob[s] * k);
+      for (const s of COMBAT_SKILLS) if (mob[s] != null) mob[s] = Math.ceil(mob[s] * k - 1e-9);
       const st = mc.mobStyle;
       const att = { ...mc.att, accLevel: mob[st.acc], strLevel: mob[st.str] };
       return { ...mc, mob, att, mobHP: (mob.life || 1) * C.LIFE_HP_MULT };
@@ -22266,12 +22271,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const critChance = Math.min(1, pc.cc0 + share * C.COLLECTOR_MAX_CRIT_CHANCE_PCT / 100);
       const critMultPct = pc.cm0 + share * C.COLLECTOR_MAX_CRIT_DAMAGE_PCT + pc.cmSh + pc.cmGl;
       const pMods = [1, pc.spiritOn], mMods = [1, C.SPIRIT_BASE_MODIFIER];
-      const one = (sw, cc, cm) => {
-        const l = landDist(sw.pre, cc, cm);
-        return { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
+      const one = (sw, cc, cm, crit = false) => {
+        const c = crit ? landDist(sw.pre, 1, cm) : null, l = landDist(sw.pre, cc, cm);
+        const o = { hit: sw.hitChance, interval: sw.interval, maxHit: sw.maxHit, d: l.d, q: l.q };
+        if (c) {
+          o.dCrit = c.d;
+          o.qCrit = c.q;
+        }
+        return o;
       };
       const player = [0, 1].map((ps) => [0, 1].map((ms) => one(swing({ ...pc.att, critChance, critMultPct, spiritMod: pMods[ps] }, { ...pre.mobDef, spiritMod: mMods[ms] }), critChance, critMultPct)));
-      const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct)));
+      const mob = [0, 1].map((ms) => [0, 1].map((ps) => one(swing({ ...mc.att, spiritMod: mMods[ms] }, { ...pre.playerDef, spiritMod: pMods[ps] }), mc.att.critChance, mc.att.critMultPct, true)));
       const nc = pc.conduits, maxSpirit = p.maxSpirit || 0;
       return {
         loadoutId,

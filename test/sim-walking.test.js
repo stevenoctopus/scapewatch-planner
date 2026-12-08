@@ -142,9 +142,9 @@ test('recorded actions: bank-trip gaps are 2 × bank distance ÷ speed, every 28
       if (trip && (kind === 'gather' || kind === 'process')) {
         if (afterTrip) {
           // 28 items: a success makes 1, a double gather 2 (the recorded results don't hold the item count, so a
-          // bagful can be 27 successes and one double)
+          // bagful can be 27 successes and one double, or 26 and two)
           const k = kind === 'process' ? seg.length : seg.filter(x => { const r = resAt(x); return r && r.success; }).length;
-          if (kind === 'process' ? k === 28 : k === 28 || k === 27) ok++; else odd.push(a.skill + ' ' + a.nodeId + ' ' + k);
+          if (kind === 'process' ? k === 28 : k >= 26 && k <= 28) ok++; else odd.push(a.skill + ' ' + a.nodeId + ' ' + k);
           checked++;
         }
         trips++;
@@ -154,7 +154,8 @@ test('recorded actions: bank-trip gaps are 2 × bank distance ÷ speed, every 28
     seg.push(a); prev = a;
   }
   // export of 7 Dec: 63 trips, 23 between two trips, 21 of them exactly a bagful. The other two came sooner (14
-  // and 24 successes): a task that ends at a node and a next one there keep the bag (WALK_NOTES.sameNode), and
+  // and 24 successes; the export of 8 Dec, 4:59 PM UTC, has the same two and one of 26 successes, a bagful with
+  // two double gathers): a task that ends at a node and a next one there keep the bag (WALK_NOTES.sameNode), and
   // the recording has no task boundaries to split them; a result can also go unrecorded. None came later.
   assert.ok(trips >= 40 && checked >= 15, 'trips ' + trips + ', checked between two: ' + checked);
   assert.ok(ok >= 0.9 * checked, ok + ' of ' + checked + ' bagfuls: ' + odd.join(', '));
