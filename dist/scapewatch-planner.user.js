@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.1
+// @version      0.51.2
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.1" : "dev";
+  var VERSION = true ? "0.51.2" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -19392,8 +19392,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         <label title="Collection log: every trimmed cape too \\u2014 100M XP per skill, level 120 (400M XP) in Slay, Delve, Fortify, Luck and Alms. Level 99: stop at 50M XP per skill.">Goal <select data-s="goal"><option value="log" \${cfg.goal !== "99" ? "selected" : ""}>Collection log</option><option value="99" \${cfg.goal === "99" ? "selected" : ""}>Level 99</option></select></label>
         <label title="Same as quests, for treasure scroll steps"><input type="checkbox" data-k="lockScrolls" \${cfg.lockScrolls ? "checked" : ""}>Lock treasure scrolls</label>
         <label title="In Value mode, Run rerolls rows whose best option is worth much less than your other rows (keeps \${cfg.rerollReserve} credits; never rows with locks, pins or quest/scroll steps)"><input type="checkbox" data-k="allowRerolls" \${cfg.allowRerolls ? "checked" : ""}>Reroll weak rows</label>
-        <label title="Experimental. In Value mode, pick each row's option by the prices of the solve of today's state instead of the old estimate. The plan's values do not yet include future speed-ups: a level or a log entry that makes later play faster counts only for its own XP, so gold and by-products look dearer than they are. Off: the old estimate picks, and each option's tooltip shows the plan's value beside it."><input type="checkbox" data-k="planPrices" \${cfg.planPrices ? "checked" : ""}>Pick by plan prices (experimental: no future speed-ups yet)</label>
-        <label title="Experimental, only with 'Pick by plan prices' and 'Reroll weak rows': decide rerolls by the plan's prices too (a reroll's expected best option against its credits at the plan's price of a credit). The same values, so the same caveat: no future speed-ups yet. Credits spent do not come back. Off: the old reroll rule."><input type="checkbox" data-k="planRerolls" \${cfg.planRerolls ? "checked" : ""} \${cfg.planPrices ? "" : "disabled"}>Reroll by plan prices (experimental: no future speed-ups yet)</label>
+        <label title="Experimental. In Value mode, pick each row's option by the values of the solve of today's stage instead of the old estimate: the XP toward each skill's next tier, at today's rates, plus what a missing boost saves over the next stages when a task's kills can drop it. Luck XP, gold for Alms and log entries count for nothing in these values yet. Off: the old estimate picks, and each option's tooltip shows the solve's value beside it."><input type="checkbox" data-k="planPrices" \${cfg.planPrices ? "checked" : ""}>Pick by today's solve (experimental)</label>
+        <label title="Experimental, only with 'Pick by today's solve' and 'Reroll weak rows': decide rerolls by the solve's values too (a reroll's expected best option against its credits at the solve's price of a credit). The same values, so the same caveat. Credits spent do not come back. Off: the old reroll rule."><input type="checkbox" data-k="planRerolls" \${cfg.planRerolls ? "checked" : ""} \${cfg.planPrices ? "" : "disabled"}>Reroll by today's solve (experimental)</label>
         <div class="pace">Pause between changes <input type="number" step="0.1" min="0" data-n="paceMin" value="\${cfg.paceMin}">\\u2013<input type="number" step="0.1" min="0" data-n="paceMax" value="\${cfg.paceMax}"> s</div>
       </div>\` + rowsHtml + \`
       <div class="btns"><button class="chk" \${running ? "disabled" : ""} title="Work out the best route without changing anything">Check</button><button class="go run">\${running ? "Stop" : "Run"}</button><button class="sm clr" title="Remove all your locks and pins">Clear locks</button></div>
@@ -19780,7 +19780,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.1" : "dev";
+  var VERSION = true ? "0.51.2" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
