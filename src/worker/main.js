@@ -103,7 +103,9 @@ export function startWorker(win, ui) {
   } catch (e) { console.warn('Whole-game plan worker could not start; the search runs here when asked:', e); engine = null; }
   // the plan's prices at the current state, in value mode: shown beside the old value, and what the picks go by with
   // the planPrices setting (only with the search's own worker: one first split takes seconds)
-  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: !engine, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value' });
+  // manual (v0.50.3): the whole-game search never starts on its own. One of its runs plays the whole game out (tens of
+  // minutes on a full account) and the prices the picks go by wait behind it in the worker, so it runs only when asked.
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value' });
   simRef = sim;
   sim.onChange(() => panel && panel.scheduleRender());
   // (new prices re-plan the queue only when the picks go by them)

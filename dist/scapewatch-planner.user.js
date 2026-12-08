@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.50.2
+// @version      0.50.3
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.50.2" : "dev";
+  var VERSION = true ? "0.50.3" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -17946,7 +17946,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     if (manual) {
       const running = st === "searching";
       h += '<div class="btns">' + (running ? '<button class="sim-stop">Stop the search</button>' : '<button class="sim-go">' + (plan ? "Search again" : "Work out the whole-game plan") + "</button>") + "</div>";
-      if (running || !plan) h += '<div class="help">' + (running ? "Searching\\u2026 the rest of the planner is slower until this finishes or you stop it." : "Takes a few minutes and slows the rest of the planner while it runs, so it only runs when you ask.") + "</div>";
+      if (running || !plan) h += '<div class="help">' + (running ? "Searching\\u2026 task prices can lag until this finishes or you stop it." : "Plays the whole game out, which can take tens of minutes. Picks don't need it, so it only runs when you ask.") + "</div>";
       if (!plan) return st && !["searching", "done", "idle", "stopped"].includes(st) ? h + '<div class="help">' + esc(st) + "</div>" : h;
     }
     if (!plan) return h + '<div class="help">' + esc(st === "searching" || st === "done" ? "Working out the whole-game plan\\u2026" : st) + "</div>";
@@ -18741,7 +18741,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.50.2" : "dev";
+  var VERSION = true ? "0.50.3" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -30460,7 +30460,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       console.warn("Whole-game plan worker could not start; the search runs here when asked:", e);
       engine = null;
     }
-    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: !engine, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value" });
+    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, manual: true, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value" });
     simRef = sim;
     sim.onChange(() => panel && panel.scheduleRender());
     sim.onNowPrices(() => {

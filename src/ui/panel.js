@@ -14,7 +14,7 @@ export function simPlanHtml(plan, st, m, manual = false) {
   if (manual) {
     const running = st === 'searching';
     h += '<div class="btns">' + (running ? '<button class="sim-stop">Stop the search</button>' : '<button class="sim-go">' + (plan ? 'Search again' : 'Work out the whole-game plan') + '</button>') + '</div>';
-    if (running || !plan) h += '<div class="help">' + (running ? 'Searching… the rest of the planner is slower until this finishes or you stop it.' : 'Takes a few minutes and slows the rest of the planner while it runs, so it only runs when you ask.') + '</div>';
+    if (running || !plan) h += '<div class="help">' + (running ? 'Searching… task prices can lag until this finishes or you stop it.' : 'Plays the whole game out, which can take tens of minutes. Picks don\'t need it, so it only runs when you ask.') + '</div>';
     if (!plan) return st && !['searching', 'done', 'idle', 'stopped'].includes(st) ? h + '<div class="help">' + esc(st) + '</div>' : h;
   }
   if (!plan) return h + '<div class="help">' + esc(st === 'searching' || st === 'done' ? 'Working out the whole-game plan…' : st) + '</div>';
