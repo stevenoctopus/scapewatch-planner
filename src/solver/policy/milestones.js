@@ -14,7 +14,7 @@
 import { unlocks, withOwned } from '../entries/index.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
 import { PLAN } from '../sim/readings.js';
-import { activityRates } from './plan.js';
+import { activityRates, planOf } from './plan.js';
 
 /** The hours `plan` spends on each skill's activities: Map(skill → { hours, lead (the activity key holding most of them) }); skills with none are left out. */
 export function skillHours(plan) {
@@ -75,6 +75,22 @@ export function milestones(game, data, sim, plan, { only = null, readings = PLAN
     out.push({ id: e.id, saved: m.skilling + m.walking, ...m });
   }
   return out.sort((a, b) => b.saved - a.saved);
+}
+
+/**
+ * The milestones of `list` (milestones()) by what they return: each with `cost`, the hours it takes to get now at
+ * the account's own rates (plan.js planOf for that entry alone: no walking, nothing the account has not reached;
+ * Infinity where it cannot be had as the account is now), and `ratio`, the hours it saves for every hour it takes
+ * (0 where it cannot be had); the highest ratio first. Both sides are estimates of today: the hours saved are a
+ * share of a plan at today's rates, the cost falls as the account grows.
+ */
+export function byReturn(game, data, sim, list, { readings = PLAN } = {}) {
+  const out = list.map(m => {
+    let cost = Infinity;
+    try { cost = planOf(game, data, sim, { readings, only: [m.id] }).hours; } catch { /* not as the account is now */ }
+    return { ...m, cost, ratio: cost < Infinity && cost > 0 ? m.saved / cost : 0 };
+  });
+  return out.sort((a, b) => b.ratio - a.ratio);
 }
 
 /**

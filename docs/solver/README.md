@@ -548,7 +548,22 @@ ordinary tasks one position shorter. With them the same seed has 100 kills by ho
 37 instead of 38 (mean hour of the lantern about 32 to 37; the run ended at 819 kills, so its tail is estimated).
 Half of the time is still walking.
 
+`planOf(game, data, sim, { only })` plans for chosen entries alone, as the account is now: only the activities it
+has reached and the mobs it beats, and nothing that is still at the floor's best-ever figures (raids, Fortress
+runs, the Barter panel, training the attack skills), with no walking. Its hours are what the entries take to get
+now. For an armed new account the Rage Slime's lantern takes 12.2 hours: 490 kills (7.5 h), 1,222 shrimp cooked
+(3.4 h) and the fishing for them (1.2 h, most of it counted on Lucky tasks). `milestones.js` `byReturn` ranks the
+milestones by the hours each saves for every hour it takes. The first list for that account (196 of 1,029
+milestones can be costed; about four minutes for all of them): the Rage Slime's lantern 86, the lantern of the
+first Discovery chest 25, the first telescope 13, the chest's trainers 8, the first compass 7.
+
+Both sides of that ratio are estimates of today. The hours saved are a share of a plan at today's rates (the lantern
+about 4% of it): what the milestone really saves is that share of the time the route still takes, which is far less
+than the plan's hours. And the hours it takes fall as the account grows. Which milestone to go for first, and when
+one is better left for later, is what the search over milestone orders has to settle; it also needs dungeon and
+Fortress runs at the account's own rates.
+
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
-(nodes, teleports), and the search over milestone orders. The reroll price and the
+(nodes, teleports), raids and the Fortress at the account's own rates, and the search over milestone orders. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
 replace.

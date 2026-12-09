@@ -2,7 +2,7 @@
 // owned now, read off the plan's own answer. Hand-made plan, then the real game (skips where its files are missing).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { skillHours, speedUp, milestones, markValue, milestoneBonus, capsOf } from '../src/solver/policy/milestones.js';
+import { skillHours, speedUp, milestones, markValue, milestoneBonus, capsOf, byReturn } from '../src/solver/policy/milestones.js';
 import { planOf, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
@@ -97,4 +97,16 @@ test('real game: a milestone is an entry whose ownership changes the account\'s 
   assert.equal(JSON.stringify(currentRates(g, data, sim).activity), before);
   sim.book.owned.add(ids[1]); sim.account.took([ids[1]]); // as the log book gives an entry
   assert.equal(milestones(g, data, sim, plan, { only: ids }).find(m => m.id === ids[1]), undefined);
+});
+
+test('real game: milestones by what they return: the hours each saves for every hour it takes to get now; one that cannot be had as the account is now comes last', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const plan = planOf(g, data, sim), ids = ['raid_gauntlet/gauntlet_banner_t1', 'task_completion_unlocks/telescope_t0', 'feeble/feeble_rage_slime/enchanted_lantern_t1'];
+  const list = byReturn(g, data, sim, milestones(g, data, sim, plan, { only: ids }));
+  assert.deepEqual(list.map(m => m.id), [ids[2], ids[1], ids[0]]);
+  // the lantern: its kills, their food and the fish for it; the telescope: 100 finished tasks of the first tier; the banner: not as the account is now
+  assert.ok(list[0].cost > 5 && list[0].cost < 40 && list[1].cost > 5 && list[1].cost < 60, JSON.stringify(list.map(m => m.cost)));
+  near(list[0].ratio, list[0].saved / list[0].cost);
+  assert.deepEqual([list[2].cost, list[2].ratio], [Infinity, 0]);
 });
