@@ -80,10 +80,12 @@ export function fortressBattle({ G, trips, lanes, onClear = null, onRound = null
 }
 
 /**
- * One bag of a member: out to its gather spot, gathering until the bag is full, over to the process spot, every
- * raw processed once (a failed one is lost), back to the centre with what was made (rule fortress.cycle).
+ * One bag of a member: out to its gather spot, gathering until the bag is full (a double gather puts two raws in
+ * for one action), over to the process spot, every raw processed once (a failed one is lost), back to the centre
+ * with what was made (rules fortress.loop, fortress.cycle).
  * walk(px, at): the seconds the member takes over px, setting out `at` seconds after leaving the centre. legs: { out, between, back } in px. gather and process:
- * { seconds (one action), success (its chance) }. A draw is taken only where an action can fail.
+ * { seconds (one action), success (its chance) }, gather also double (the chance of a second raw). A draw is taken
+ * only where an action can fail or double.
  * Returns { seconds, stat, points, made, actions: [{ at (seconds after leaving the centre, when it is done), success }] }.
  */
 export function bagTrip({ G, tier, stat, bag, walk, legs, gather, process, uniform }) {
@@ -92,7 +94,7 @@ export function bagTrip({ G, tier, stat, bag, walk, legs, gather, process, unifo
   while (raws < bag) {
     const success = works(gather.success);
     at += gather.seconds; actions.push({ at, success });
-    if (success) raws++;
+    if (success) raws += raws + 1 < bag && gather.double > 0 && works(gather.double) ? 2 : 1; // a double gather, where there is room
   }
   at += walk(legs.between, at);
   for (let i = 0; i < raws; i++) {

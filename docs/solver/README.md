@@ -233,9 +233,11 @@ the battle runs on the game's own wave formulas until the army is wiped or overr
 XP when a bag is turned in, the waves survived pay theirs at the end, each cleared wave rolls the open rare bands
 at the registered ramp, the run's end checks Banners and Ledgers, and every 20 waves survived give a common. A
 movement potion speeds the host's walks and drains only from wave 6. What the server decides is read on the
-cautious side and registered: the order and rounding of a round (`fortress.battle`), the bag trip
-(`fortress.cycle`, `fortress.walk`), no double gather or saved raw (`fortress.extras`), a band hit that can land
-on an owned item (`fortress.rarePick`), and what the rewards ask of a host with clones (`fortress.rewards`).
+cautious side and registered: the order and rounding of a round (`fortress.battle`), what a failed action costs
+and how a clone works (`fortress.cycle`), the length of the walks (`fortress.walk`), no saved raw
+(`fortress.extras`), a band hit that can land on an owned item (`fortress.rarePick`), and what the rares ask of a
+host with clones (`fortress.rewards`). The loop itself, double gather and the commons follow the wiki's Fortress
+guide (`fortress.loop`).
 First reading: a fresh account's party is wiped at wave 6 to 10, depending on the roles; with every role skill at
 14 it reaches wave 11 to 16, close to the runs recorded on one account at those levels.
 

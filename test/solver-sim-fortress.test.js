@@ -90,6 +90,17 @@ test('a bag: out to the spot, gathering until the bag is full, to the process sp
   assert.deepEqual([trip.seconds, trip.made, trip.points, trip.stat], [71, 1, 4, 'melee']);
 });
 
+test('a double gather puts a second raw in the bag for one action, while there is room', () => {
+  const trip = bagTrip({ G: GX, tier: 0, stat: 'melee', bag: 3, walk: () => 0, legs: { out: 0, between: 0, back: 0 },
+    gather: { seconds: 1, success: 1, double: 0.5 }, process: { seconds: 1, success: 1 }, uniform: seq(0.4, 0.6) });
+  // the first gather doubles (0.4): two raws; the second does not (0.6): the bag is full after two actions
+  assert.deepEqual(trip.actions.map(a => a.at), [1, 2, 3, 4, 5]);
+  assert.equal(trip.made, 3);
+  const full = bagTrip({ G: GX, tier: 0, stat: 'melee', bag: 1, walk: () => 0, legs: { out: 0, between: 0, back: 0 },
+    gather: { seconds: 1, success: 1, double: 1 }, process: { seconds: 1, success: 1 }, uniform: seq(0) });
+  assert.equal(full.made, 1); // no room for the second raw
+});
+
 test('a bag tells each walk when it starts, counted from the moment the member leaves the centre', () => {
   const starts = [];
   bagTrip({ G: GX, tier: 0, stat: 'melee', bag: 2, walk: (px, at) => { starts.push(at); return px / 10; }, legs: { out: 250, between: 100, back: 250 },
@@ -124,7 +135,7 @@ const fortEntries = [
 ];
 const makeFort = ({ uniform = seq(0.9), levels = {}, G = GF } = {}) => {
   const d = { skills: null, unlocks: {}, collections: {}, itemsData: {}, nodesData: fortNodes, pathsData: {}, activePotions: { movement: [] },
-    actionDurationFor: () => 5, successChanceFor: () => 1, getSkillXpBonus: () => 0, getTotalLevel: () => 1 };
+    actionDurationFor: () => 5, successChanceFor: () => 1, doubleGatherOrSaveFor: () => 0, getSkillXpBonus: () => 0, getTotalLevel: () => 1 };
   const sim = newSim({ G, d, skills: ['fish', 'cook', 'mine', 'smith', 'fortify', 'life', 'luck', 'vigor'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map(),
     entries: fortEntries, uniform, speed: () => ({ base: 10, bonus: 0 }), raids: [{ id: 'gauntlet', kind: 'skilling', endless: true }, { id: 'feeble', dropTable: { common: [{ itemId: 'ore', maxQuantity: 50 }] } }],
     readings: { ...PLAN, 'fortress.walk': { stretch: 1 } } });
@@ -155,10 +166,10 @@ test('each cleared wave rolls the open bands for a member with over a twentieth 
   assert.deepEqual(lucky.fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'] }).entries.sort(), ['banner', 'beacon', 'ledger']);
 });
 
-test('a host whose share, less the clones\' cut, is not over a twentieth gets no rare roll and no common', () => {
+test('a host whose share, less the clones\' cut, is not over a twentieth gets no rare roll; the common has no such gate', () => {
   const sim = makeFort({ uniform: seq(0.1), G: { ...GF, GAUNTLET_CLONE_CONTRIB_PENALTY: 0.2 } }); // 4 of 20, a fifth of it left
   const r = sim.fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'] });
-  assert.deepEqual([r.entries.sort(), r.commons, sim.items.get('ore')], [['banner', 'ledger'], [], undefined]);
+  assert.deepEqual([r.entries.sort(), r.commons, sim.items.get('ore')], [['banner', 'ledger'], ['ore'], 1]);
 });
 
 test('the host\'s movement potion speeds every walk and loses charges only for the px walked once its wave has landed', () => {
@@ -174,6 +185,14 @@ test('the host\'s movement potion speeds every walk and loses charges only for t
   near(run(16), [16, 4, 990]);
   near(run(15.3), [15.3, 4, 1000 - 0.3 * 15]); // stopped 0.3 s into the px that drain: only those are gone
   near(run(14), [14, 4, 1000]);
+});
+
+test('the gather skill\'s double gather chance counts in the Fortress; the process skill saves nothing', () => {
+  const sim = makeFort();
+  sim.d.doubleGatherOrSaveFor = skill => (skill === 'mine' || skill === 'smith' ? 1 : 0);
+  const r = sim.fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'], until: 13.9 });
+  // one gather fills the bag of two: the host's bag is in half a second sooner, at 13.5 s, with its 4 points
+  assert.equal(r.deposits, 4);
 });
 
 test('a role is played at the highest tier both of its skills reach; unknown roles and a short party are refused', () => {

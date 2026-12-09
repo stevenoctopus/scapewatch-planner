@@ -534,7 +534,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (!(tier >= 0)) throw new Error('sim: the ' + role + ' role is not open to this account');
         const rate = (skill, need) => ({ seconds: d.actionDurationFor(skill, need) / G.GAUNTLET_HASTE, success: d.successChanceFor(skill, need) });
         return { tier, stat: r.stat, legs: { out: far(centre, spot), between: far(spot, bench), back: far(bench, centre) },
-          gather: rate(r.gatherSkill, gathers.get(tier)), process: rate(r.processSkill, makes.get(tier)) };
+          gather: { ...rate(r.gatherSkill, gathers.get(tier)), double: d.doubleGatherOrSaveFor(r.gatherSkill, gathers.get(tier)) },
+          process: rate(r.processSkill, makes.get(tier)) };
       };
       for (const role of roles) out.tiers[role] = roleNow(role).tier;
       const start = sim.clock, seed = Math.floor(uniform() * 4294967296), bonus = () => bonusOf('fortify'), bags = [];
@@ -587,8 +588,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (carried) gainXp('fortify', down(fortifyXp(G, carried.actions, carried.startAt, b.seconds) * (1 + bonus())), out.entries);
       gainXp('fortify', G.fortifyCompletionXP(b.waves), out.entries);
       out.entries.push(...account.took(book.roll({ of: 'run', raid: 'gauntlet' }, { wave: b.waves, deposits: out.deposits })));
-      // every full section of waves survived: one common of the next dungeon's table, for a share over the least
-      for (let k = 1; k <= Math.floor(b.waves / G.GAUNTLET_LOOT_SECTION_WAVES) && out.share > G.GAUNTLET_LOOT_MIN_CONTRIB; k++) {
+      // every full section of waves survived: one common of the next dungeon's table, kept however the run ended
+      for (let k = 1; k <= Math.floor(b.waves / G.GAUNTLET_LOOT_SECTION_WAVES); k++) {
         const of = raidOf.get(G.GAUNTLET_LOOT_TIER_ORDER[Math.min(k, G.GAUNTLET_LOOT_TIER_ORDER.length) - 1]), table = of && of.dropTable && of.dropTable.common || [];
         if (!table.length) continue;
         const id = table[Math.min(table.length - 1, Math.floor(uniform() * table.length))].itemId;
