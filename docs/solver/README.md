@@ -670,7 +670,20 @@ fought with), and no policy set it: every fight trained strength. `train.js` `tr
 `sim.train` on the skill the plan for now pays more of its damage to (its `train:<skill>` columns) before each
 task is chosen; a plan that pays no damage out leaves it. `routePolicy` does this with or without an order.
 
-Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
+What the first runs say (estimates; a new account, 40 hours of play on three seeds, no rerolls or levers).
+Following the order [Copper Dagger, Rage Slime lantern] the policy takes small skilling tasks before Rage Slime
+tasks, because by the order's prices a kill for the lantern is needed work worth its own time and no more. The
+policy with milestone bonuses pays each of those kills a five-hundredth of the hours the lantern saves, and so
+chases it: 226 to 242 kills on task in the 40 hours against 100 to 251. A boost had later loses only its
+percentage on the work done before it, which is why the search over 60 orders of 17 steps moved the plan by under
+two hours. The two policies cannot be told apart by the plan hours left after the 40 hours: that figure moves
+mostly with the luck of drops, and the plan of one phase falls by the whole worth of a boost the moment it
+drops. A score for a stretch of play has to add up what was made at one plan's prices instead. And the plan's
+hours are nearly all in the last phase, at today's rates: what makes later hours cheaper is levels, tiers and
+gear, so those have to become the steps of an order.
+
+Not built yet: level and tier unlocks as steps of an order, a score for a stretch of play at fixed prices, a
+solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
 and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a
 mob). `inputs` is not on in the plan the route policy picks by: a task's value would have to take off what the
