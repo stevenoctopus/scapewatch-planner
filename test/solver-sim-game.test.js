@@ -148,6 +148,17 @@ test('a first quest on the real game: three visits by tasks at the Longha market
   assert.deepEqual(sim.d.quests.completed, ['longha_trade_route']);
 });
 
+test('levers on the real game: the Luck lever is paid from the 200 shared credits and raises the game\'s own Lucky chance; a skill lever shifts the roll', { skip }, () => {
+  const sim = gameSim(game(), logData(), { seed: 2 });
+  assert.equal(sim.skillCredits.shared, 200);
+  const lucky = () => sim.weights._calcLuckChance(null, 'fish', false), before = lucky();
+  assert.deepEqual(sim.setLever({ lever: 'skill', skill: 'luck', to: 2 }), { from: 0, to: 2, cost: 75 });
+  assert.ok(Math.abs(lucky() - before - 2 * game().G.LUCK_STEP_PER_LEVER) < 1e-12, 'Lucky chance ' + before + ' to ' + lucky());
+  const share = () => [...sim.queue.skillingOdds()].filter(([k]) => k.startsWith('fish/')).reduce((t, [, p]) => t + p, 0), was = share();
+  sim.setLever({ lever: 'skill', skill: 'fish', to: 2 });
+  assert.ok(share() > was * 1.4 && sim.skillCredits.shared === 200 - 75 - 75, 'fish ' + was + ' to ' + share());
+});
+
 test('the Fortress spots are no places for a task: no activity is offered there', { skip }, () => {
   const sim = gameSim(game(), logData(), { seed: 1 });
   for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);

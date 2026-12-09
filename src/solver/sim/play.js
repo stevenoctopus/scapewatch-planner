@@ -22,6 +22,7 @@ import { fortressBattle, bagTrip, fortifyXp } from './fortress.js';
 import { plunderGold, withPurses, almsXp } from './gold.js';
 import { stallAction, rollPanel, charmRow } from './barter.js';
 import { questXpBonus, questRefusal, stepDone } from './quests.js';
+import { leverCost, leverRange } from './levers.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
@@ -33,7 +34,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [] }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier = () => 0 }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const raidOf = new Map(raids.map(r => [r.id, r])), partySize = registered('raid.fullParty').value.size;
@@ -45,7 +46,14 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     ownOnClient(d, byId.get(id), G.SHARD_SETS);
     d.collectionsCount = (d.collectionsCount || 0) + 1;
     version++;
-  }, levelled() { version++; } });
+  }, levelled() {
+    version++;
+    // a shared skill credit for every level gained (rule lever.credits)
+    const now = Object.values(account.skills).reduce((t, s) => t + s.level, 0);
+    if (sim) sim.skillCredits.shared += (now - levelsHeld) * (G.TOTAL_CREDIT_PER_LEVEL_UP || 0);
+    levelsHeld = now;
+  } });
+  let levelsHeld = Object.values(account.skills).reduce((t, s) => t + s.level, 0);
   d.skills = account.skills;
   d.collectionsTotal = total;
   d.collectionsCount = 0;
@@ -201,6 +209,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     autoEat: { hpThreshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION }, eaten: 0,
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
     barterCredits: G.STARTING_BARTER_REROLL_CREDITS || 0, // barter reroll credits (the Barter panel's)
+    levers, // the lever settings the queue rolls by: { skills: { skill: position }, activities: { skill: { id: { weight, quantity } } }, nodes: { skill: { node: position } } }
+    skillCredits: { shared: G.STARTING_TOTAL_SKILL_CREDITS || 0, own: Object.fromEntries(skills.map(s => [s, G.STARTING_INDIVIDUAL_SKILL_CREDITS || 0])) },
     questLog: [], // every quest step done: { quest, step, at (the clock) }
     panel: null, // the Barter panel as last rolled: { level, charges, slots, charmed } (none before the first roll: the plan of rule barter.firstPanel)
     tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
@@ -268,6 +278,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       sim.credits += G.REROLL_CREDIT_PER_TASK_COMPLETE;
       if (act.skill === 'barter') sim.barterCredits += G.BARTER_REROLL_CREDIT_PER_BARTER_TASK;
       sim.tasksDone[act.skill]++;
+      sim.skillCredits.own[act.skill] += G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'skilling', tier: act.tier })));
       questEvent({ type: 'task', nodeId: mapped ? sim.place : task.node });
       return out;
@@ -400,6 +411,29 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       gainXp(skill, xp, won);
       for (const [s, amount] of others) gainXp(s, amount, won);
       return { xp, entries: won };
+    },
+    /**
+     * Move a lever to position `to` (levers.js; rule lever.credits). lever 'skill': a skill's, 'quests' or 'luck',
+     * paid from the shared pool. lever 'weight' or 'quantity': activity `id` of `skill` (for 'slay' a mob's task
+     * id); lever 'node': node `id` for `skill`; these are paid from the skill's own pool. Lowering a lever gives
+     * credits back. Returns { from, to, cost (negative: given back) }; throws when the game would refuse.
+     */
+    setLever({ lever, skill, id, to }) {
+      const shared = lever === 'skill', pool = shared ? 'skill' : skill;
+      if (!account.skills[skill] && !(shared && skill === 'quests')) throw new Error('sim: no skill ' + skill);
+      const act = !shared && lever !== 'node' ? (skill === 'slay' ? encounterOf.get(id) : activities.get(skill + '/' + id)) : null;
+      if (!shared && lever !== 'node' && !act) throw new Error('sim: no activity ' + skill + '/' + id);
+      if (lever === 'node' && mapped && !nodeOf.has(id)) throw new Error('sim: no node ' + id);
+      const [low, high] = leverRange(G, lever, { processing: !!act && act.kind === 'processing' });
+      if (!(Number.isInteger(to) && to >= low && to <= high)) throw new Error('sim: the ' + lever + ' lever moves between ' + low + ' and ' + high);
+      const set = sim.levers, floor = lever === 'node' ? diaryTier(id) : 0;
+      const slot = shared ? (set.skills ||= {}) : lever === 'node' ? ((set.nodes ||= {})[skill] ||= {}) : (((set.activities ||= {})[skill] ||= {})[id] ||= { weight: 0, quantity: 0 });
+      const key = shared ? skill : lever === 'node' ? id : lever, from = slot[key] || 0;
+      const cost = leverCost(G, lever, to, floor) - leverCost(G, lever, from, floor), held = shared ? sim.skillCredits.shared : sim.skillCredits.own[skill];
+      if (cost > held) throw new Error('sim: ' + cost + ' ' + pool + ' credits asked, ' + held + ' held');
+      if (shared) sim.skillCredits.shared -= cost; else sim.skillCredits.own[skill] -= cost;
+      slot[key] = to;
+      return { from, to, cost };
     },
     /**
      * Begin quest `questId` (quests.js questRefusal): throws when the game would refuse. Takes no time.
@@ -779,6 +813,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (at && out.progress < task.quantity) bankTrips(at, out); // loot fills the bag too (rule bank.trips)
       }
       sim.tasksDone.slay++;
+      sim.skillCredits.own.slay += G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'slay' })));
       questEvent({ type: 'task', nodeId: encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId });
       return out;

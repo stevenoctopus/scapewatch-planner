@@ -190,6 +190,7 @@ values, each tied to its registered rule.
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
 - `raid.js` one raid wave fought by a party (`raidWave`), the gap between waves, the corruption of a wave's slots;
   `sim.raid(id)` in `play.js` runs a tiered dungeon with clones.
+- `levers.js` what a lever costs at a position (`leverCost`) and how far it moves (`leverRange`).
 - `quests.js` when a quest may begin (`questRefusal`), what completes a step (`stepDone`), the Alms tiers' quest XP
   bonus (`questXpBonus`).
 - `barter.js` one cooldown at a Barter stall (`stallAction`) and what a stall sells (`stallItems`); the Barter
@@ -284,5 +285,11 @@ a skilling option is a Quests task at the share the game's own Task Weights wind
 checked against the game's code on the real data). Which task the server then rolls is not published
 (`queue.questShare`): the plan takes every task the account can do at such a step's nodes as alike.
 
-Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, levers and daily tools.
+Levers are in (`levers.js`, `sim.setLever`, `sim.skillCredits`): the skill levers, Quests and Luck are paid from
+the shared pool, an activity's, a mob's and a node's from the skill's own; lowering a lever gives its credits back;
+a level pays a shared credit and a finished task one of its skill's. On the real game the settings live in the
+game's own Task Weights object, so its Lucky chance and odds read them. Bank diaries, which make node levers partly
+free, are not played yet (`diary.steps`): every pip is paid.
+
+Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the daily tools, skips, bank diaries.
 

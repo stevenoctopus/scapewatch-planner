@@ -24,10 +24,13 @@ export function gameSim(game, data, { seed = 1, total } = {}) {
   };
   // what each Barter stall sells, as rule barter.stallItems is read (none for the stalls it says nothing about)
   for (const act of log.world.activities.values()) if (act.skill === 'barter') { const buys = stallItems(log.world, act); if (buys && buys.length) act.buys = buys; }
-  const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
-    entries: log.entries, total: log.total, uniform, curve, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids });
-  game.rollWith(uniform); // the game's attack code rolls with this run's luck
+  // the lever settings live where the game's Task Weights screen keeps them, so its own sums read them
   const weights = game.newWeights(d);
+  weights.weights = weights.weights || { skills: {}, activities: {}, nodes: {} };
+  const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
+    entries: log.entries, total: log.total, uniform, curve, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids,
+    levers: weights.weights });
+  game.rollWith(uniform); // the game's attack code rolls with this run's luck
   const itemOf = new Map(log.entries.map(e => [e.id, e.itemId]));
   const ownsItem = id => { for (const e of sim.book.owned) if (itemOf.get(e) === id) return true; return false; };
   sim.weights = weights;
