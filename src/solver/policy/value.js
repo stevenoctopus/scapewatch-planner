@@ -4,7 +4,8 @@
 // task's actions and its end make, at the plan's row prices. The time is the walk to the task's node from where the
 // account will be, the task's cooldowns and its bank trips. Both are ESTIMATES in expected amounts (the simulator
 // plays the task exactly): no teleport or movement potion is counted, every item made takes a bag slot, a
-// processing task without all its inputs runs the rest on scraps, and a task's place in the plan is its column's
+// processing task without all its inputs runs the rest on scraps (and where the plan counts inputs, the inputs used
+// up are taken off its worth), and a task's place in the plan is its column's
 // (`do:<activity>`, or `lucky:<activity>` for a task that is Lucky already, whose slot is not paid again: picking
 // another task of its row would lose it).
 import { PLAN } from '../sim/readings.js';
@@ -42,7 +43,11 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   // one whole task ends, whatever the plan counts a task's size as
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
   // what the task makes toward the milestones (plan.bonus, milestones.js milestoneBonus), where the plan carries them
-  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes }) + bonus;
+  // a plan that counts inputs (plan.js `inputs`: a column uses `item:` things): the inputs the whole actions use up
+  // are things at hand with a price of their own
+  const uses = {};
+  for (const [res, n] of Object.entries(col.uses || {})) if (res.startsWith('item:')) uses[res] = cooldowns * n * whole;
+  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses }) + bonus;
   const d = sim.d, at = node(d, task.node), speed = plan.rates.walk.pixelsPerSecond;
   const walk = task.node === from ? 0 : d.getPathDistance(from, task.node) / speed;
   // the bag fills by the item gathered, or by the cooldown where an input is carried; it is banked each time it is full before the end

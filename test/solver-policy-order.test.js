@@ -121,3 +121,28 @@ test('real game: orders costed for one account share the models of their phases:
   near(swapped.hours, orderPlan(g, data, sim, [[b], [a]]).hours);
   assert.ok(Math.abs(first.hours - swapped.hours) > 1e-9 || first.phases[0].hours !== swapped.phases[0].hours);
 });
+
+test('real game: an order\'s plan for now: what a thing made in the first phase is worth, at the prices of the whole order', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
+  const r = orderPlan(g, data, sim, [[{ craft: 'copper_dagger' }], [lantern]]), now = r.now;
+  // the first phase as a plan: its columns under their own names, the account's rates, the amounts of the answer
+  const smelt = now.model.columns.find(c => c.id === 'do:smith/copper_bar'), mine = now.model.columns.find(c => c.id === 'do:mine/copper_ore');
+  assert.ok(smelt && mine && now.rates.activity['smith/copper_bar'].seconds > 0);
+  near(now.x.get('craft:copper_dagger'), 1);
+  near(now.x.get('do:smith/copper_bar'), r.x.get('do:smith/copper_bar@p0'));
+  assert.equal(now.hours, r.hours);
+  // no column of the phase is worth more than its time, and one the answer plays is worth its time
+  for (const c of now.model.columns) assert.ok(now.worth({ makes: c.makes, uses: c.uses }) <= c.hours + 1e-6 * Math.max(1, c.hours), c.id + ' ' + now.worth(c) + ' of ' + c.hours);
+  near(now.worth({ makes: smelt.makes, uses: smelt.uses }), smelt.hours, 1e-5);
+  near(now.worth({ makes: mine.makes }), mine.hours, 1e-5);
+  // a bar is worth most while the dagger waits for it: the ten bars the phase plans, and less for bars beyond them
+  const bars = n => now.worth({ makes: { 'item:copper_bar': n } });
+  assert.ok(bars(1) > 0);
+  near(bars(10), 10 * bars(1), 1e-6);
+  assert.ok(bars(30) < 2 * bars(10), bars(30) + ' for 30 bars against ' + bars(10) + ' for 10');
+  // and a thing used up now costs what it is worth
+  near(now.worth({ uses: { 'item:copper_bar': 1 } }), -bars(1), 1e-6);
+  // with no step the plan for now is the plan itself
+  const plain = orderPlan(g, data, sim, []).now, fish = plain.model.columns.find(c => c.id === 'do:fish/raw_shrimp');
+  assert.ok(plain.worth({ makes: fish.makes }) <= fish.hours + 1e-9 && plain.worth({ makes: fish.makes }) > 0);
+});

@@ -642,6 +642,29 @@ lantern. The solver used to call an order of seven phases impossible: a row that
 column can help is left short by its own tie-breaking push, and many phases have many such rows; what is left of
 a row now counts only beyond its push.
 
+The steps a search works on: `steps.js` `stepsFor(game, data, sim, { top, mobs, stride, only })` gives the first
+weapon the account can make (what follows is chosen and costed with it worn), the milestones it can win as it is
+now by what they return, and for the drop of the nearest mob it does not beat the levels that mob asks, cut into
+steps of five levels, with the drop behind them. A first choice: milestones behind a skill's level, a dungeon or
+the Fortress are no steps yet.
+
+Costing an order faster: a resource has a row of its own in a phase before the last only where that phase can run
+short of it (a column of the phase uses it, or a need on it is due there), which changes no answer; and the models
+of the phases are shared between the orders of one search (a phase is the same whenever the same steps are behind
+it). An order of 17 steps for a new account takes about 16 s by itself, of which 10 are the solve.
+
+The plan for now, and the route policy following an order. `orderPlan` also returns `now`: the first phase's
+columns, the account's rates, and `worth({ makes, uses })`, what a thing made or used now is worth at the prices
+of the whole order. A thing made in the first phase is there in every later phase, so it is worth the price of
+each phase's row of it, and a row's price is paid for no more of the thing than the answer makes through that
+phase (bars beyond the ten the dagger waits for are worth what bars are worth later). `routePolicy(game, data,
+{ order })` values tasks by that plan (`value.js` takes the inputs a processing task uses up off its worth), makes
+and wears the order's items when it can, and leaves a step behind once the account has it. What the prices say:
+every hour of play the order needs is worth an hour, whichever phase it falls in, so work whose rates no step
+changes (fishing the lantern's food) is as good now as later; what is told apart is work a later step makes
+faster. For an unarmed new account a Rage Slime task is worth less than nothing before the dagger (its kills
+cost more food than they bring) and about its time after it.
+
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
 and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a

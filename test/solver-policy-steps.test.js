@@ -43,4 +43,8 @@ test('real game: the steps of an unarmed new account begin with the weapon it ca
   const r = stepsFor(g, data, sim, { only: [lantern, scope] });
   assert.deepEqual(r.steps[0], { craft: 'copper_dagger' });
   assert.deepEqual(r.steps.slice(1).slice().sort(), [lantern, scope].sort());
+  // and what comes after it is costed with the weapon worn: the lantern's kills at a dagger's pace, not at bare hands'
+  const first = r.now.find(m => m.id === lantern);
+  assert.ok(first.cost > 5 && first.cost < 30, first.cost + ' h for the lantern');
+  assert.equal(JSON.stringify(sim.d.equipmentLoadouts[sim.loadout] || {}), '{}');
 });

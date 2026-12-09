@@ -36,6 +36,21 @@ test('a processing task is worth its whole actions for the inputs at hand and sc
   near(taskValue(plan(), account({ items: new Map([['raw_crab', 50]]) }), cook).hours, 10 * 10 * 1e-2 + 10 * 0.05 + 0.1);
 });
 
+test('a plan that counts inputs: a processing task is worth what it makes less the inputs it uses up, which are things at hand with a price', () => {
+  const cook = { kind: 'skilling', skill: 'cook', activity: 'cook/crab', node: 'mine', quantity: 10, lucky: false };
+  const p = plan(), col = p.model.columns.find(c => c.id === 'do:cook/crab');
+  col.uses = { 'item:raw_crab': 1 };
+  p.model.columns.push({ ...col, id: 'lucky:cook/crab', uses: { 'item:raw_crab': 2, 'slot:lucky': 0.05 } });
+  const priced = { ...p, worth: ({ makes = {}, uses = {} }) => p.worth({ makes }) - (uses['item:raw_crab'] || 0) * 0.03 };
+  // every input at hand: ten crabs used up
+  near(taskValue(priced, account({ items: new Map([['raw_crab', 50]]) }), cook).hours, 10 * 10 * 1e-2 + 10 * 0.05 + 0.1 - 10 * 0.03);
+  // four at hand: four used up, the rest of the task runs on scraps and uses nothing
+  near(taskValue(priced, account({ items: new Map([['raw_crab', 4]]) }), cook).hours, (4 + 0.6) * 10 * 1e-2 + 4 * 0.05 + 0.1 - 4 * 0.03);
+  // a Lucky task does not pay its slot again
+  const lucky = taskValue(priced, account({ items: new Map([['raw_crab', 50]]) }), { ...cook, lucky: true });
+  near(lucky.hours, lucky.cooldowns * (10 * 1e-2 + 0.05 - 2 * 0.03) + 0.1);
+});
+
 test('a plan that carries milestone bonuses: what the task makes toward them is added to its worth', () => {
   const with_ = { ...plan(), bonus: new Map([['task:skilling', 0.5], ['xp:fish', 1e-3]]) };
   const v = taskValue(with_, account(), fishing()), plainV = taskValue(plan(), account(), fishing());

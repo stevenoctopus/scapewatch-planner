@@ -12,6 +12,7 @@ import { boundModel } from '../bound/model.js';
 import { PLAN } from '../sim/readings.js';
 import { planOf, planInput } from './plan.js';
 import { milestones, byReturn } from './milestones.js';
+import { wear } from '../sim/gear.js';
 import { weaponGoal } from './gear.js';
 import { strengthFor } from './strength.js';
 
@@ -22,11 +23,22 @@ import { strengthFor } from './strength.js';
  * top: how many milestones that can be won now; mobs: how many of the nearest mobs it does not beat; stride: the
  * most levels of a skill in one step; only: the entry ids to choose among (all otherwise).
  */
-export function stepsFor(game, data, sim, { top = 6, mobs = 1, stride = 5, only = null, readings = PLAN } = {}) {
+export function stepsFor(game, data, sim, options = {}) {
+  const { readings = PLAN } = options, d = sim.d;
+  // the first weapon comes first, and what follows it is chosen and costed with that weapon worn
+  const goal = weaponGoal(game, data, sim, null, { readings });
+  if (!goal) return chosen(game, data, sim, options, []);
+  const worn = d.equipmentLoadouts;
+  try {
+    d.equipmentLoadouts = structuredClone(worn);
+    wear(d, game.G, () => 1, sim.loadout, goal.item, readings);
+    return chosen(game, data, sim, options, [{ craft: goal.item }]);
+  } finally { d.equipmentLoadouts = worn; }
+}
+
+function chosen(game, data, sim, { top = 6, mobs = 1, stride = 5, only = null, readings = PLAN }, steps) {
   const plan = planOf(game, data, sim, { readings, inputs: true }), list = milestones(game, data, sim, plan, { only, readings });
-  const steps = [], skills = sim.account.skills, byId = new Map(sim.log.entries.map(e => [e.id, e]));
-  const goal = weaponGoal(game, data, sim, plan.rates, { readings });
-  if (goal) steps.push({ craft: goal.item });
+  const skills = sim.account.skills, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   // what can be won as the account is now: every need of the entry has a column that makes something toward it
   // in the model of the play it has reached (a first sieve; the cost of the entry alone says the rest)
   const model = boundModel(planInput(game, data, sim, { readings, now: true, inputs: true }).input);
@@ -44,7 +56,7 @@ export function stepsFor(game, data, sim, { top = 6, mobs = 1, stride = 5, only 
   const slayOf = mob => data.encounters.find(e => e.taskId === mob).slayRequired || 1;
   const behind = [];
   for (const mob of [...drops.keys()].sort((a, b) => slayOf(a) - slayOf(b)).slice(0, mobs)) {
-    const need = strengthFor(game, data, sim, mob, { wearing: goal ? goal.item : null, readings });
+    const need = strengthFor(game, data, sim, mob, { readings });
     if (!need) continue;
     // a climb of many levels in steps of `stride`, the skills in turn, so that its later kills are at better rates
     const climbs = need.steps.filter(s => s.skill !== 'slay').map(s => {
