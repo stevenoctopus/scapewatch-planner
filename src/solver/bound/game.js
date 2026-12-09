@@ -9,10 +9,16 @@ import { XP_LEDGER } from './ledger.js';
 /**
  * data: what collectionLog takes ({ items, encounters, quests, raids, nodes, skills, loot }) plus mobTypes (mobs.json)
  * and xpTable (xp-table.json's xpForLevel). `log` is collectionLog's result when it is already built.
+ * held: an account under way instead of a new one (policy/held.js heldOf): the floor is then of what is left to
+ * do. The entries it owns are done with; its XP, credits, lamps, chests, scrolls and waiting Lucky tasks are at
+ * hand; the quests it has done ask and give nothing more, and of a quest under way only the steps still to do
+ * ask for anything; the clears it has count toward each Tablet. Every rate stays the best the game ever allows.
  */
-export function gameBoundInput(game, data, { total, log } = {}) {
+export function gameBoundInput(game, data, { total, log, held = null } = {}) {
   const { G } = game;
   log = log || collectionLog(game, data, { total });
+  const owned = new Set(held ? held.owned : []), entries = log.entries.filter(e => !owned.has(e.id));
+  const questsDone = new Set(held ? held.questsDone : []), stepsDone = (held && held.questSteps) || {};
   const xpForLevel = level => {
     const v = data.xpTable[level];
     if (v === undefined) throw new Error('bound: no XP for level ' + level);
@@ -54,8 +60,8 @@ export function gameBoundInput(game, data, { total, log } = {}) {
 
   // quests (rule quest.steps): the levels a quest needs, and its raid steps: a dungeon cleared, or the Fortress held
   // for so many waves (counted as that wave arriving, which is the least it can mean)
-  const quests = data.quests.map(q => {
-    const steps = (q.steps || []).filter(s => s.type === 'raid');
+  const quests = data.quests.filter(q => !questsDone.has(q.id)).map(q => {
+    const steps = (q.steps || []).filter((s, i) => s.type === 'raid' && i >= (stepsDone[q.id] || 0));
     for (const s of steps) {
       const raid = data.raids.find(r => r.id === s.raidId);
       if (!raid || !!raid.endless !== (s.wave !== undefined)) throw new Error('bound: quest ' + q.id + ' has a raid step the model cannot read');
@@ -81,15 +87,16 @@ export function gameBoundInput(game, data, { total, log } = {}) {
       missing: { deposits: 'no top rate of deposits in a ' + r.name + ' run is established yet' } };
   });
 
-  const g = gifts(game, data, { xpBonus: best.xpBonus });
+  const g = gifts(game, data, { xpBonus: best.xpBonus, held });
   // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
-  g.xp.luck += log.entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
+  g.xp.luck += entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
   // the chests the game hands out pay their opening XP too
   for (const [tier, n] of Object.entries(g.chests)) g.xp.discover += n * chestXp(Number(tier));
   // nothing says whether a panel is there before any credit is spent: the bound hands out one (rule barter.firstPanel)
   g.xp.barter += best.panel.xp;
-  // Life starts at level 10
-  g.xp.life += G.LIFE_STARTING_XP;
+  // Life starts at level 10 (an account under way has that XP among its own)
+  if (!held) g.xp.life += G.LIFE_STARTING_XP;
+  if (held) { g.luckySlots = held.luckySlots || 0; g.panelCredits = held.barterCredits || 0; }
 
   const special = effect => Math.max(0, ...Object.values(data.items).filter(it => it.special && it.special.effect === effect).flatMap(it => Object.values(it.special.params)));
   const optionsPerRow = G.QUEUE_OPTIONS_PER_SLOT + G.FOURTH_OPTION_CHANCE;
@@ -107,7 +114,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     reducer: special('slay_double'), extender: special('slay_skip'),
     panel: best.panel,
   };
-  return { entries: log.entries, activities, chests, encounters, raids, endless, quests, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
+  return { entries, counted: (held && held.counted) || {}, activities, chests, encounters, raids, endless, quests, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
 }
 
 /**

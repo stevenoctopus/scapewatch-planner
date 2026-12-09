@@ -148,3 +148,13 @@ test('a pool whose pick is read as any member, owned or not: a hit on an owned m
   assert.deepEqual(kind.roll(wave), ['beacon']);  // without that reading a hit gives a member not yet owned
   assert.deepEqual(kind.roll(wave), ['satchel']);
 });
+
+test('a count under way: units an account has already done count toward it', () => {
+  const run = { of: 'run', raid: 'feeble' };
+  const book = logbook([{ id: 'tablet', need: { ways: [{ from: run, count: 3, chance: 1 }] } }, { id: 'rare', need: { ways: [{ from: run, chance: 0.5 }] } }], { uniform: () => 0.9 });
+  assert.equal(book.counted('tablet'), 0);
+  assert.equal(book.counted('tablet', 2), 2);
+  assert.deepEqual(book.roll(run), ['tablet']);
+  assert.throws(() => book.counted('rare', 1), /logbook: rare is not counted in units/);
+  assert.throws(() => book.counted('nope', 1), /logbook: no entry nope/);
+});

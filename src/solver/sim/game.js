@@ -14,7 +14,8 @@ import { seeded } from '../bound/sampled.js';
  * simulation's numbers from here on (one simulation at a time per loaded game).
  * init: an account under way instead of a fresh one: the server's own login message, as the planner's export keeps
  * it (gameInit). Taken from it: XP, the log entries owned (checked against the server's count), bank and bag,
- * reroll and barter credits, the place, HP and spirit, the loadout worn, auto-eat, the queue (the task being done
+ * reroll and barter credits, the place, HP and spirit, the loadout worn, auto-eat, the dungeon clears counted
+ * toward each Tablet, the queue (the task being done
  * as `task`, the rows with their picks, the lane, the master, the bar; the server's row count has to be the
  * rule's), and all the client copy reads from the message itself (gear, potions, quests, scrolls, unlocks, daily
  * tools). custom: the server's Task Weights message for that account (the export's customState): its lever
@@ -61,6 +62,12 @@ export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null,
     sim.loadout = init.equippedLoadout;
     sim.vitals = { hp: init.currentHP, spirit: init.spiritPoints };
     if (init.autoEatSettings) sim.autoEat = { ...init.autoEatSettings };
+    // the dungeon clears it has count toward each Tablet (the server's own count per raid)
+    for (const e of log.entries) {
+      const way = (e.need.ways || []).find(w => w.count && w.from.of === 'run');
+      const kc = way && init.raidStats && init.raidStats[way.from.raid] && init.raidStats[way.from.raid].kc;
+      if (kc && !sim.book.owned.has(e.id)) sim.book.counted(e.id, kc);
+    }
   }
   game.rollWith(uniform); // the game's attack code rolls with this run's luck
   const itemOf = new Map(log.entries.map(e => [e.id, e.itemId]));

@@ -107,6 +107,17 @@ export function logbook(entries, { uniform, curve, readings = {} } = {}) {
       for (const id of got) owned.add(id);
       return got;
     },
+    /**
+     * The units done so far toward the count of entry `id` (a Tablet's clears). With `n`: an account under way
+     * has done that many already.
+     */
+    counted(id, n) {
+      const e = entries.find(x => x.id === id);
+      if (!e) throw new Error('logbook: no entry ' + id);
+      if (!(e.need.ways || []).some(w => w.count)) throw new Error('logbook: ' + id + ' is not counted in units');
+      if (n !== undefined) counts.set(id, n);
+      return counts.get(id) || 0;
+    },
     gain(skill, xp) {
       const got = [];
       for (const key of ['xp:' + skill, 'xp:any']) for (const { entry, way } of filed.get(key) || []) {

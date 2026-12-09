@@ -1,6 +1,8 @@
 // The lower bound's model of the game (src/solver/bound/model.js) on hand-made games small enough to work out on
 // paper, then the real game's first floor (skips where the game's files are missing).
 import test from 'node:test';
+import { heldOf } from '../src/solver/policy/held.js';
+import { gameSim } from '../src/solver/sim/game.js';
 import assert from 'node:assert/strict';
 import { boundModel, lowerBound } from '../src/solver/bound/model.js';
 import { gameBoundInput, gameLowerBound } from '../src/solver/bound/game.js';
@@ -8,7 +10,7 @@ import { sampledBound } from '../src/solver/bound/sampled.js';
 import { XP_LEDGER } from '../src/solver/bound/ledger.js';
 import { gifts } from '../src/solver/bound/best.js';
 import { registered } from '../src/solver/rules/register.js';
-import { game, logData, logMissing } from './solver/game.js';
+import { game, logData, logMissing, exportFile, exportData } from './solver/game.js';
 
 const skip = logMissing() || false;
 let real = null;
@@ -100,9 +102,24 @@ test('Lucky tasks: double XP, held to the share of offered tasks that can be Luc
 });
 
 test('a daily Lucky Stamp gives Lucky tasks with time, even when no offer is ever Lucky', () => {
-  // one slot a day = 30 Lucky actions per 24 h: 1.25 an hour. XP an hour: 10 x (1800 - 1.25) + 20 x 1.25
+  // one slot a day = 30 Lucky actions per 24 h: 1.25 an hour. XP an hour: 10 x (1800 - 1.25) + 20 x 1.25.
+  // The day is the game's clock's: play that starts a minute before midnight has two stamps in its first two
+  // minutes, so in any stretch of t days there are at most t + 2. Those two are at hand from the start: 60 Lucky
+  // actions, 10 XP more each
   const b = base({ activities: [copper], entries: [cape('mine', 1e6)] }); b.rules.slotsPerDay = 1;
-  near(lowerBound(b).hours, 1e6 / (10 * (1800 - 1.25) + 20 * 1.25));
+  near(lowerBound(b).hours, (1e6 - 600) / (10 * (1800 - 1.25) + 20 * 1.25));
+});
+
+test('an account under way: Lucky tasks waiting in its queue are slots at hand, and the runs it has done count toward a Tablet but toward no drop', () => {
+  // two Lucky tasks at hand, of at most 30 actions each: 60 actions at 20 XP in place of 10
+  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], gifts: { xp: {}, rerollCredits: 0, luckySlots: 2 } })).hours, (1e6 - 600) / 10 * 2 / 3600);
+  // 60 of the Tablet's 100 runs are done: 40 to go, at 18 s; the 1 in 400 rare has no memory of them
+  const way = more => [{ from: { of: 'run', raid: 'feeble' }, chance: 1, ...more }];
+  const tablet = { id: 'raid_feeble/tablet', need: { ways: way({ count: 100 }) } }, rare = { id: 'raid_feeble/salve', need: { ways: way({ chance: 1 / 400 }) } };
+  const b = over => base({ raids: [{ id: 'feeble', waves: 7 }], counted: { 'raid_feeble/tablet': 60 }, ...over });
+  near(lowerBound(b({ entries: [tablet] })).hours, 40 * 18 / 3600);
+  near(lowerBound(b({ entries: [tablet, rare] })).hours, 400 * 18 / 3600);
+  near(lowerBound(b({ entries: [tablet], counted: { 'raid_feeble/tablet': 250 } })).hours, 0);
 });
 
 test('a chain of relics takes the tasks of each link in turn; tasks are counted at their smallest size', () => {
@@ -478,4 +495,19 @@ test('the server rounds no XP amount (it carries the fraction, rule xp.rounding)
   assert.equal(m.columns.find(c => c.id === 'kill:slime').makes['xp:life'] || 0, 0);
   // Life alone: 7,200 XP from 20 XP of damage a second
   near(lowerBound(base({ best: fighter, xpLedger: ledger, entries: [cape('life', 7200)] })).hours, 7200 / 20 / 3600);
+});
+
+test('real game: the floor from an account under way counts what is left to do, and a new account\'s own state gives the new account\'s floor', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
+  const data = logData(), fresh = floor();
+  // a new account, read off a simulation of it: nothing changes
+  const start = heldOf(gameSim(game(), data, { seed: 1 }));
+  assert.deepEqual([start.owned.length, start.credits, start.luckySlots, start.questsDone.length], [0, game().G.STARTING_REROLL_CREDITS, 0, 0]);
+  near(gameLowerBound(game(), data, { held: start }).hours, fresh.hours, 1e-6);
+  // the export's account: the entries it owns are done with, its XP and credits are at hand
+  const { gameInit: init, customState: custom } = exportData();
+  const held = heldOf(gameSim(game(), data, { seed: 1, init, custom })), r = gameLowerBound(game(), data, { held });
+  assert.equal(r.input.entries.length, fresh.input.entries.length - init.collectionsCount);
+  assert.ok(r.input.gifts.xp.slay >= init.skills.slay.xp); // with the lamps it holds and those still to come
+  assert.ok(r.hours > 0 && r.hours < fresh.hours, r.hours + ' against ' + fresh.hours);
+  assert.equal(r.entries.covered.length + r.entries.omitted.length, r.input.entries.length);
 });

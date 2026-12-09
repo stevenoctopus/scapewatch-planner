@@ -89,7 +89,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
   : w.feat && w.feat.wave !== undefined ? { of: 'reach', raid: w.from.raid, wave: w.feat.wave } : w.from;
 
 /**
- * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
+ * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
  *          level, slayXp, spiritXp?, hp? }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
@@ -137,12 +137,14 @@ export function boundModel(input) {
   const offersPerTask = kind => rules.optionsPerRow * (1 + rules.creditsPerTask[kind] / rules.rerollCost);
   const f = kind => chance * offersPerTask(kind);
   const slotsPerHour = (rules.slotsPerDay + chance * rules.optionRollsPerDay) / 24;
-  const slot = declare('slot:lucky', { closed: true, free: chance * rules.optionsPerRow * (gifts.rerollCredits || 0) / rules.rerollCost,
+  // What comes by the day is counted by the game's own clock: play that starts just before a day turns has two
+  // days' worth in its first minutes, so a stretch of t days holds at most t + 2 days' worth. Those two are at hand.
+  const slot = declare('slot:lucky', { closed: true, free: chance * rules.optionsPerRow * (gifts.rerollCredits || 0) / rules.rerollCost + 2 * 24 * slotsPerHour + (gifts.luckySlots || 0),
     sources: ['offers of finished tasks', 'rerolls paid by task, quest and thank-you credits', 'the daily Lucky Stamp and Bounty Seal'] });
   const luck = xp('luck');
 
   // ---- the Barter panel: tasks pay credits, a panel roll costs credits, and a panel used up pays its XP ----
-  const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
+  const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, free: gifts.panelCredits || 0, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
   if (panel) columns.push({ id: 'panel', hours: 0, uses: { [credit]: panel.cost }, makes: xpMakes(panel.skill, 1, panel.xp) });
 
   // ---- skilling ----
@@ -322,7 +324,7 @@ export function boundModel(input) {
       const chain = one && one.after ? one.after.map(id => byId.get(id)) : [];
       const sameUnit = x => x && x.need.ways && x.need.ways.length === 1 && JSON.stringify(x.need.ways[0].from) === JSON.stringify(one.from);
       const rolls = links => ({ terms: unit(one).map(res => [res, 1]), parts: links.map(x => ({ key: x.id, hazard: rollHazard(x.id, x.need.ways[0]) })) });
-      if (one && one.count) add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: one.count });
+      if (one && one.count) add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: Math.max(0, one.count - ((input.counted || {})[e.id] || 0)) });
       else if (chain.length && chain.every(sameUnit)) {
         // links owned in turn, each from the same kind of roll: the rolls of every link add up
         const links = [e, ...chain], n = links.reduce((t, x) => t + 1 / wayChance(x.need.ways[0]), 0);

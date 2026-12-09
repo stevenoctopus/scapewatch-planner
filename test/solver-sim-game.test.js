@@ -335,6 +335,9 @@ test('a simulation from an export goes on with the account\'s queue: the task be
   const top = sim.queue.rows[0], next = sim.queue.advance();
   assert.deepEqual(next, top.options[top.picked]);
   assert.equal(sim.queue.rows.length, init.taskQueue.length);
+  // the dungeon clears it has count toward each Tablet
+  const cleared = gameSim(game(), logData(), { init: { ...init, raidStats: { ...init.raidStats, dire: { ...init.raidStats.dire, kc: 37 } } } });
+  assert.deepEqual([cleared.book.counted('raid_dire/dungeon_tablet_t2'), cleared.book.counted('raid_feeble/dungeon_tablet_t1')], [37, init.raidStats.feeble.kc]);
   // an account whose rows the rule does not count like the server is refused
   assert.throws(() => gameSim(game(), logData(), { init: { ...init, queueSlots: init.queueSlots + 1 } }), /sim: the server gives this account \d+ queue rows, the rule gives \d+/);
 });

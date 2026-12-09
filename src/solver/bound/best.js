@@ -247,8 +247,10 @@ export function bestEver(game, data) {
  * reroll credits. Lamps come from quests and the Alms path
  * and nowhere else in the game's files; each skill is credited with ALL of them, spent at its top level, which
  * over-counts (a lamp is spent once) and so keeps the bound valid.
+ * held: an account under way instead of a new one: { xp: { skill: XP }, credits, questsDone: [quest ids],
+ * items: { id: count }, scrolls: [{ tier }] }. What it has is at hand; the quests it has done give nothing more.
  */
-export function gifts(game, data, { xpBonus = () => 0 } = {}) {
+export function gifts(game, data, { xpBonus = () => 0, held = null } = {}) {
   const { G } = game;
   const lamps = new Map(); // item id → how many the game ever gives
   const chests = {}; // chest tier → how many the game ever gives
@@ -258,11 +260,19 @@ export function gifts(game, data, { xpBonus = () => 0 } = {}) {
     if (G.isChestItem(itemId)) chests[G.getChestTier(itemId)] = (chests[G.getChestTier(itemId)] || 0) + n;
   };
   const xp = Object.fromEntries(data.skills.map(s => [s.id, 0]));
-  for (const q of data.quests) {
+  const done = new Set(held && held.questsDone || []), quests = data.quests.filter(q => !done.has(q.id));
+  for (const q of quests) {
     for (const [skill, v] of Object.entries(q.rewards.xp || {})) xp[skill] += v * (1 + G.QUEST_XP_BONUS_MAX) * (1 + xpBonus(skill));
     for (const r of q.rewards.items || []) give(r.itemId, r.quantity);
   }
+  // the whole Alms path, also for an account part of the way along it: what it was handed is in its bank or
+  // spent, and nothing here proves which, so the rest is counted again (too much is on the bound's side)
   for (const r of G.ALMS_PATH_REWARDS) give(r.itemId, r.qty);
+  if (held) {
+    for (const [itemId, n] of Object.entries(held.items || {})) give(itemId, n); // the lamps and chests it holds
+    for (const s of held.scrolls || []) chests[s.tier] = (chests[s.tier] || 0) + 1; // a scroll held is a chest (rule scroll.chest, as the bound reads a rolled one)
+    for (const [skill, v] of Object.entries(held.xp || {})) xp[skill] = (xp[skill] || 0) + v;
+  }
   const combatLampSkills = ['strike', 'heft', 'sight', 'draw', 'focus', 'surge']; // the lamp's own tooltip
   for (const [itemId, n] of lamps) {
     const it = data.items[itemId];
@@ -270,5 +280,5 @@ export function gifts(game, data, { xpBonus = () => 0 } = {}) {
     else if (it.consumableType === 'combat_lamp') for (const s of combatLampSkills) xp[s] += n * it.xpFlat;
     else throw new Error('gifts: unknown lamp kind ' + it.consumableType);
   }
-  return { xp, lamps, chests, rerollCredits: G.STARTING_REROLL_CREDITS + data.quests.reduce((t, q) => t + (q.rewards.rerollCredits || 0), 0) };
+  return { xp, lamps, chests, rerollCredits: (held ? held.credits || 0 : G.STARTING_REROLL_CREDITS) + quests.reduce((t, q) => t + (q.rewards.rerollCredits || 0), 0) };
 }

@@ -79,6 +79,17 @@ test('gifts: quest XP at the full Alms bonus, and every lamp spent on the one sk
   // 180 quests pay 20 reroll credits and 20 pay 100 to 200 (quests.json; the Atlas says 20 for every quest)
   assert.equal(g.rerollCredits, 200 + 180 * 20 + 100 + 125 + 16 * 150 + 175 + 200);
 });
+test('gifts to an account under way: its XP, credits, lamps, chests and scrolls are at hand, and a quest it has done gives nothing more', { skip }, () => {
+  const { G } = game(), data = logData(), fresh = gifts(game(), data);
+  // a quest that pays Fish XP and no lamp or chest
+  const q = data.quests.find(x => (x.rewards.xp || {}).fish && !(x.rewards.items || []).some(r => /lamp$/.test((data.items[r.itemId] || {}).consumableType || '') || G.isChestItem(r.itemId)));
+  const held = { xp: { fish: 500 }, credits: 7, questsDone: [q.id], items: { small_lamp: 1, treasure_chest_t1: 3, raw_shrimp: 50 }, scrolls: [{ tier: 2 }, { tier: 2 }] };
+  const g = gifts(game(), data, { held }), lamp = data.items.small_lamp;
+  near(g.xp.fish, fresh.xp.fish - q.rewards.xp.fish * (1 + G.QUEST_XP_BONUS_MAX) + 500 + Math.max(lamp.xpMultiplier, lamp.allSkillBonus || 0) * G.maxLevelFor('fish'));
+  assert.equal(g.rerollCredits, 7 + fresh.rerollCredits - G.STARTING_REROLL_CREDITS - (q.rewards.rerollCredits || 0));
+  assert.deepEqual([g.chests[1], g.chests[2]], [(fresh.chests[1] || 0) + 3, (fresh.chests[2] || 0) + 2]);
+  assert.equal(g.lamps.get('small_lamp'), fresh.lamps.get('small_lamp') + 1);
+});
 test('gifts: the treasure chests the quests and the Alms path hand out', { skip }, () => {
   const g = gifts(game(), logData());
   // quests: 9 of tier 6, 1 of tier 7, 18 of tier 8; the Alms path: 2 each of tiers 1 to 8

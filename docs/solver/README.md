@@ -401,4 +401,16 @@ leaves the next task on `sim.task` so play can go on.
 `firstOfLane()` is the plain policy every other one is held against: in each row the first task of the kind the
 lane toggle is on, no reroll, no lever, no tool.
 
-Not built yet: values per task from the bound's prices, rerolls, lanes, levers, and the search over milestone orders.
+The floor can be taken from an account under way (`gameLowerBound(game, data, { held })`, with `held` read off a
+simulation by `policy/held.js` `heldOf`): it is then the floor of what is left to do. The entries owned are done
+with; the XP, reroll and Barter credits, lamps, chests, scrolls and waiting Lucky tasks are at hand; quests done
+ask and give nothing more; clears done count toward each Tablet (and toward no drop). Every rate stays the best
+the game ever allows, so early play hardly moves it: from the account of the 9 Dec export, four days in, the floor
+of what is left is 307.1 hours against 307.4 for a new account. That is the unlock ramp the floor does not see yet.
+A new account's own state gives the new account's floor (tested).
+
+Two corrections to the floor made here: what comes by the day (the Lucky Stamp, the thank-you credits) is counted
+by the game's clock, so a stretch of t days can hold t + 2 days' worth, and those two are now at hand from the
+start (the floor stays 307.4 hours); and the simulator's shared skill credit pool starts at 239, as the wiki gives it.
+
+Not built yet: values per task from the floor's prices, rerolls, lanes, levers, and the search over milestone orders.
