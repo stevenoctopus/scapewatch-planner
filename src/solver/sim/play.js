@@ -164,14 +164,19 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   // what skipping a task costs: a reroll's price by the task's kind
   const skipCost = kind => (kind === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST);
   // what a death costs: a skip's reroll credits and the gold, or what is left of each; back with full HP and spirit (death.hp)
-  const deathCost = (kind, { raid = false } = {}) => {
-    sim.deaths++;
-    if (!raid) sim.credits -= Math.min(sim.credits, skipCost(kind)); // a death in a raid never costs reroll credits (death.cost)
+  const deathGold = () => {
     const gold = sim.items.get('gold') || 0;
     if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
+  };
+  const deathCost = kind => {
+    sim.deaths++;
+    sim.credits -= Math.min(sim.credits, skipCost(kind));
+    deathGold();
     sim.vitals.hp = d.getEffectiveMaxHP();
     sim.vitals.spirit = d.getEffectiveMaxSpirit();
   };
+  // running out of HP in a raid never costs reroll credits (death.cost); the gold only where raid.death is read so
+  const raidDeath = gold => { sim.deaths++; if (gold) deathGold(); };
   // quests: the client copy holds them as the game does ({ active: { id: { currentStep, … } }, completed: [ids] });
   // an event (a finished task, a kill, a raid's end, an arrival) moves every active quest whose current step it
   // completes, one step each
@@ -662,9 +667,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * lobby wherever the account stands, and the account is back there afterwards (raid.place): no walk. Everyone fights with the loadout the account has on (the raid loadout); the clones start as the host
      * is and use the host's food, ammo and potions (raid.clones). The host's own damage pays Delve XP at the
      * dungeon's rate, blow by blow; a cleared run pays the flat Delve XP, rolls the dungeon's rares when the
-     * host dealt more than their share of the damage, counts for the Tablet and may earn the Glyph by its time,
-     * and gives one common (raid.commons). A wipe gives none of that. A host out of HP is out of the run and pays
-     * as rule raid.death is read.
+     * host dealt more than the gate's share of the damage (raid.rareGate), counts for the Tablet and may earn the
+     * Glyph by its time, and gives one common (raid.commons). A wipe gives none of that. A member out of HP is out of
+     * the wave and back for the next; what that costs the host is as rule raid.death is read.
      * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), damage (the
      * host's), share (of the party's damage), attacks, bites, ammo, entries }.
      */
@@ -675,6 +680,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       for (const [skill, need] of [['slay', raid.slayLevelRequired], ['delve', raid.delveLevelRequired]])
         if (need > account.skills[skill].level) throw new Error('sim: ' + raidId + ' needs ' + skill + ' level ' + need);
       const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, attacks: 0, bites: 0, ammo: 0, entries: [] };
+      const death = readings['raid.death'];
       const loadout = sim.loadout, clones = partySize - 1, down = x => Math.floor(x + 1e-9);
       const swapped = readings['gear.swap'] && (changed.has(loadout) || fought !== loadout);
       changed.delete(loadout); fought = loadout;
@@ -720,7 +726,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         }
         if (w.wiped) { out.wiped = true; break; }
         out.waves++;
-        if (out.waves < waves.length) { sim.clock += gap; out.run += gap; }
+        if (out.waves < waves.length) {
+          sim.clock += gap; out.run += gap;
+          // the dead come back between waves, with the HP rule raid.death is read to give
+          for (const m of party) if (m.dead) { m.dead = false; m.hp = Math.max(1, Math.min(first.maxHp, death.revive === 'full' ? Infinity : death.revive)); }
+        }
       }
       out.seconds += out.run;
       out.share = total > 0 ? out.damage / total : 0;
@@ -731,9 +741,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (!host.dead) gainXp('delve', G.RAID_DELVE_COMPLETION_XP[raid.id] || 0, out.entries);
         out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { ms: out.run * 1000, share: out.share })));
         const commons = raid.dropTable && raid.dropTable.common || [];
-        if (commons.length && !host.dead) keep(commons[Math.min(commons.length - 1, Math.floor(uniform() * commons.length))].itemId, readings['raid.commons']);
+        // a host who ran out of HP during the run gets none of the common (the plan's side of raid.commons)
+        if (commons.length && !host.died) keep(commons[Math.min(commons.length - 1, Math.floor(uniform() * commons.length))].itemId, readings['raid.commons']);
       }
-      if (host.dead && readings['raid.death'] === 'death') deathCost('slay', { raid: true }); // the account stays where it was
+      // each time the host ran out of HP: a death's gold where raid.death is read so; a host down at the end is
+      // back with full HP and spirit (death.hp). The account stays where it was.
+      for (let i = 0; i < (host.died || 0); i++) raidDeath(death.gold);
+      if (host.dead) { sim.vitals.hp = d.getEffectiveMaxHP(); sim.vitals.spirit = d.getEffectiveMaxSpirit(); }
       else if (host.dead) sim.vitals.hp = 1;
       questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;

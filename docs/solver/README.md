@@ -308,7 +308,14 @@ HP back, auto-eat takes a bite right after the damage when HP is at the threshol
 `food.autoEat`), and an attempt that takes the last HP ends the task as a death that also loses what the bag holds
 (the bag's contents are tracked for this). A Lucky Plunder task has no failed attempts.
 
-Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the NEW TASKS bar, bank diaries. The dungeon code has not yet been checked against the
-wiki's dungeon guide, which says the dead revive between waves, a wipe still pays its commons, and rares have no
-contribution gate.
+The dungeon code was checked against the wiki's dungeon guide (read 2026-12-09). Followed now: a member out of HP
+comes back for the next wave (the HP it comes back with is not published: 1 under the plan), and a death in a raid
+costs no reroll credits. Where the guide and the game's own texts disagree, both are on the rule: the guide says
+rares have no contribution gate and the client's tooltips ask for over 5% of the damage (`raid.rareGate`: the bound
+takes no gate, the plan the 5%); the guide says everyone attacks the front mob and one recorded run looked like
+spread attacks (`raid.targets`, the plan keeps the spread); the guide says a wipe still pays and one recorded wipe
+paid nothing (`raid.commons`, the plan pays nothing). The Tablet's "100 KC" is a count of clears: the client's
+dashboard sums each raid's kc as "Total Clears".
+
+Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the NEW TASKS bar, bank diaries.
 

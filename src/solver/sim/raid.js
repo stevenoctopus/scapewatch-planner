@@ -14,7 +14,7 @@
 //     (combat.firstAttack, combat.mob, food.autoEat);
 //   each swing of a boss's attack picks a member of its own, another one while there is one (raid.boss);
 //   spirit as in a slay fight: an attack spends its share before it is resolved, a damaging hit taken spends one
-//     (combat.spirit); a member who is out of HP is out of the run (raid.death).
+//     (combat.spirit); a member who is out of HP is out of the wave (it comes back between waves: raid.death).
 
 import { PLAN } from './readings.js';
 
@@ -40,7 +40,7 @@ export function slotGrowth(kind, size, step) {
 
 /**
  * One wave, from the moment its mobs appear until they or the party are all out of HP.
- * party: [{ hp, spirit, interval, first?, biteReady?, dead? }], changed in place (first: seconds to the member's
+ * party: [{ hp, spirit, interval, first?, biteReady?, dead?, died? (times it ran out of HP) }], changed in place (first: seconds to the member's
  *   first attack where that is not one interval; biteReady: the run's clock from which it may eat again).
  * mobs: [{ hp, interval, swings? }] (swings: how often one attack of the mob swings, 1 unless told).
  * strike(i, j, spirit): the final damage of one attack of member i on mob j (spirit: the member has some left).
@@ -81,7 +81,7 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
         out.taken += damage;
         m.hp = Math.max(0, m.hp - damage);
         if (m.hp <= 0) {
-          m.dead = true; next[i] = Infinity; bite[i] = Infinity;
+          m.dead = true; m.died = (m.died || 0) + 1; next[i] = Infinity; bite[i] = Infinity;
           if (!standing(party).length) { out.wiped = true; return out; }
           continue;
         }

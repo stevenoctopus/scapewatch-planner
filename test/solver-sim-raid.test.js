@@ -195,6 +195,23 @@ test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP
   assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000 - 10 * 15]); // a raid death never costs reroll credits
 });
 
+test('a member out of HP comes back for the next wave; a host who died gets no common, pays a death\'s gold once and keeps the HP the run left', () => {
+  // every pick takes the first one standing: the mobs go for the host; weak blows in the first wave, deadly ones after it
+  let sim = null;
+  const blows = { shift: () => (sim.clock > 0 ? 50 : 1) };
+  sim = makeRaid({ blows, mobBlows: [40], uniform: seq(0.02) });
+  sim.items.set('gold', 1000);
+  const r = sim.raid('feeble');
+  // wave 1: one slime falls at 6 s, the other kills the host at 10 s and falls at 15 s. Then 14 s, and the host is back.
+  // corrupted wave and boss wave: 3 s each, every blow a kill.
+  assert.deepEqual([r.completed, r.wiped, r.waves, r.seconds], [true, false, 3, 15 + 14 + 3 + 14 + 3]);
+  assert.equal(sim.vitals.hp, 1); // back with 1 HP (the plan's side of raid.death), not hit again
+  assert.ok(r.damage >= 14 + 16, 'the host fought on after coming back: ' + r.damage);
+  assert.ok(sim.account.skills.delve.xp >= 100, 'standing at the end: the clear\'s Delve XP');
+  assert.equal(sim.items.get('copper_ore'), undefined);
+  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000 - 10 * sim.d.getTotalLevel()]); // the gold is taken after the run
+});
+
 test('a boss\'s first swing is asked for as a sure crit', () => {
   const mobBlows = [], sim = makeRaid({ blows: Array(80).fill(5), mobBlows });
   assert.equal(sim.raid('feeble').completed, true);
