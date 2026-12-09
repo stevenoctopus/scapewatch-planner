@@ -1,0 +1,66 @@
+// The simulator's state: a clock, an account, the log book and the items held, moved forward by play.
+//
+// The account's skills are the very object the game's client copy `d` reads, and every entry won is marked on that
+// copy the way the game stores it, so each rate asked of the client code is the rate of this account at this
+// moment: its levels, its tools and pets, its share of the log (the Collector bonus). Rates are kept until a level
+// or an entry changes, then asked again.
+
+import { newAccount } from './account.js';
+import { logbook } from './logbook.js';
+import { skillingRates, cooldown } from './skilling.js';
+import { PLAN } from './readings.js';
+import { own as ownOnClient } from '../entries/gameEntries.js';
+
+/**
+ * G: the game's Constants. d: a client copy owning nothing (entries/gameEntries.js emptyAccount). skills: skill ids.
+ * xpTable: { level: XP }. activities: Map 'skill/activity' → activity (entries/world.js). entries: the log's entries
+ * with needs. total: the size of the log. uniform(): numbers in [0, 1). readings: how open rules are read.
+ * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), act() }.
+ */
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN }) {
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const book = logbook(entries, { uniform, curve });
+  let version = 0;
+  const account = newAccount({ G, skills, xpTable, book, own(id) {
+    ownOnClient(d, byId.get(id));
+    d.collectionsCount = (d.collectionsCount || 0) + 1;
+    version++;
+  }, levelled() { version++; } });
+  d.skills = account.skills;
+  d.collectionsTotal = total;
+  d.collectionsCount = 0;
+  const rated = new Map(); // activity key → { version, rates }
+  const ratesOf = (key, act) => {
+    const kept = rated.get(key);
+    if (kept && kept.version === version) return kept.rates;
+    const rates = skillingRates(d, G, act, readings);
+    rated.set(key, { version, rates });
+    return rates;
+  };
+  const gainXp = (skill, xp, won) => {
+    won.push(...account.addXp(skill, xp).entries);
+  };
+  const sim = {
+    clock: 0, d, account, book, items: new Map(),
+    /** One cooldown of the activity `key` ('skill/activity'). Returns cooldown()'s result with `entries` won. */
+    act(key, { lucky = false } = {}) {
+      const act = activities.get(key);
+      if (!act) throw new Error('sim: no activity ' + key);
+      const c = cooldown(act, ratesOf(key, act), { lucky, uniform, readings });
+      sim.clock += c.seconds;
+      const won = [], unit = { of: 'action', skill: act.skill, activity: act.id, tier: act.tier };
+      const share = c.rows.length ? c.xp / c.rows.length : c.xp; // every item made pays its own XP
+      for (let i = 0; i < Math.max(1, c.rows.length); i++) {
+        gainXp(act.skill, share, won);
+        if (lucky) gainXp('luck', share, won); // rule lucky.mirror
+      }
+      for (const row of c.rows) {
+        if (row !== null) sim.items.set(row, (sim.items.get(row) || 0) + 1);
+        won.push(...account.took(book.roll(unit, { row })));
+        if (row !== null) won.push(...account.took(book.roll({ of: 'gathered', item: row })));
+      }
+      return { ...c, entries: won };
+    },
+  };
+  return sim;
+}

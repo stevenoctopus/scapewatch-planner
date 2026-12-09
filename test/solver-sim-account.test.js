@@ -76,3 +76,12 @@ test('the real game: a fresh account is the game\'s own starting account', t => 
   a.addXp('fish', G.XP_HARD_CAP);
   assert.equal(a.skills.fish.level, 99);
 });
+
+test('levelled(skill) is told of every level-up, also the ones a new entry\'s Luck XP brings', () => {
+  const gem = { id: 'gem', need: { ways: [{ from: { of: 'lootRoll', encounter: 'slime' }, chance: 1 }] } };
+  const book = logbook([gem], { uniform: seq(0.999) }), told = [];
+  const a = newAccount({ G, skills, xpTable, book, levelled: s => told.push(s) });
+  a.addXp('mine', 30);
+  a.took(book.roll({ of: 'lootRoll', encounter: 'slime' }));
+  assert.deepEqual(told, ['mine', 'luck']);
+});

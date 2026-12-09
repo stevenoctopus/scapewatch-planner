@@ -9,10 +9,11 @@
 
 /**
  * G: the game's Constants. skills: the skill ids. xpTable: { level: XP needed }. book: the log book (logbook.js).
- * own(id): called for every entry the account comes to own (to mark it on a client copy).
+ * own(id): called for every entry the account comes to own (to mark it on a client copy). levelled(skill): called
+ * when a gain raises that skill's level.
  * Returns { skills, entries, addXp(skill, amount), took(ids) }.
  */
-export function newAccount({ G, skills: ids, xpTable, book, own = () => {} }) {
+export function newAccount({ G, skills: ids, xpTable, book, own = () => {}, levelled = () => {} }) {
   const top = Math.max(...Object.keys(xpTable).map(Number));
   const levelAt = (skill, xp, from) => {
     const max = Math.min(G.maxLevelFor(skill), top);
@@ -34,6 +35,7 @@ export function newAccount({ G, skills: ids, xpTable, book, own = () => {} }) {
       const s = skills[skill], before = s.level;
       s.xp = Math.min(G.XP_HARD_CAP, s.xp + amount);
       s.level = levelAt(skill, s.xp, s.level);
+      if (s.level > before) levelled(skill);
       const entries = account.took([...book.gain(skill, amount), ...book.reach(read)]);
       return { levels: s.level - before, entries };
     },

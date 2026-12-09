@@ -17,6 +17,9 @@
 //   pool     { id, weight } when a hit does not give this entry itself but a random member of a pool that is not
 //            yet owned, by weight: this entry's share of a hit is weight / (weights of the unowned members).
 //   share    a fixed share of a hit, where one roll picks one of several items at random whether owned or not.
+//   row      where the chance is a row of the activity's loot table: the row's id (an item id, 'scroll_t<k>' for
+//            Bard's scroll row of tier k, 'misc_subtable'), and `sub` the share inside that row. The simulator
+//            draws the row once and stamps by it; the chance says the same thing as a number.
 //   after    entry ids that must be owned before this way can grant it (the relic chain, the Extender's tiers).
 //   then     { after, chance }: the chance once those entries are owned (a shiny telescope roll falls back).
 //   feat     what one run must achieve: { underMs }, { wave }, { wave, underMs } or { deposits }.
@@ -113,6 +116,7 @@ function bardShares(G, act) {
   return {
     scroll: { chance: scrolls[0].weight / total },
     notes: {
+      row: 'misc_subtable', sub: G.BARD_MISC_BARDING_NOTES_WEIGHT / miscAll,
       chance: misc[0].weight / total * G.BARD_MISC_BARDING_NOTES_WEIGHT / miscAll,
       best: misc[0].weight / total * G.BARD_MISC_BARDING_NOTES_WEIGHT / miscTier0,
     },
@@ -142,7 +146,7 @@ function gatherWays(entry, world) {
     // and a lower activity whose loot table also lists it may stamp it too (open)
     for (const act of activitiesOf(world, skill)) {
       const share = act.id === id ? 0 : lootShare(act, id);
-      if (share) ways.push({ from: { of: 'action', skill, activity: act.id }, chance: 0, best: share, open: 'log.offTierRaw', rules: ['activity.loot', 'log.offTierRaw'] });
+      if (share) ways.push({ from: { of: 'action', skill, activity: act.id }, chance: 0, best: share, row: id, open: 'log.offTierRaw', rules: ['activity.loot', 'log.offTierRaw'] });
     }
     return ways;
   }
@@ -156,7 +160,7 @@ function gatherWays(entry, world) {
       const s = bardShares(G, act);
       if (scroll && +scroll[1] > G.bardScrollMaxTier(act.tier)) continue;
       const from = { of: 'action', skill: 'bard', activity: act.id };
-      if (scroll) ways.push({ from, ...s.scroll, rules: ['bard.table', 'log.firstAction'] });
+      if (scroll) ways.push({ from, ...s.scroll, row: id, rules: ['bard.table', 'log.firstAction'] });
       else ways.push({ from, ...s.notes, open: 'bard.misc', rules: ['bard.table', 'bard.misc', 'log.firstAction'] });
     }
     return ways;
@@ -168,7 +172,7 @@ function gatherWays(entry, world) {
   for (const act of activitiesOf(world, skill)) {
     const share = lootShare(act, id);
     if (share === null) throw new Error('needs: ' + id + ' needs the loot table of ' + skill + '/' + act.id + ' (wiki activity tables not given)');
-    if (share) ways.push({ from: { of: 'action', skill, activity: act.id }, chance: share, rules: ['activity.loot', 'log.firstAction'] });
+    if (share) ways.push({ from: { of: 'action', skill, activity: act.id }, chance: share, row: id, rules: ['activity.loot', 'log.firstAction'] });
   }
   return ways;
 }

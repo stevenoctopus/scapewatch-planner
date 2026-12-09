@@ -1,0 +1,84 @@
+// The simulator's state (src/solver/sim/play.js): the clock, the account, the log and the items, moved by play.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { newSim } from '../src/solver/sim/play.js';
+import { collectionLog, emptyAccount } from '../src/solver/entries/index.js';
+import { seeded } from '../src/solver/bound/sampled.js';
+import { game, logData, logMissing } from './solver/game.js';
+
+const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
+// a small game under the game's own names; the client copy's rates depend on the level, as the game's do
+const G = {
+  XP_HARD_CAP: 1e6, LIFE_STARTING_XP: 0, LUCK_TASK_XP_MULT: 2, SHARD_SETS: [],
+  maxLevelFor: () => 5, collectionUnlockLuckXp: level => level * 10, activityFailXP: xp => Math.max(1, Math.floor(xp * 0.1)),
+};
+const client = () => ({
+  skills: null, unlocks: {}, collections: {}, collectionsCount: 0,
+  actionDurationFor(skill) { return 10 - this.skills[skill].level; },
+  successChanceFor() { return 0.5; },
+  doubleGatherOrSaveFor() { return 0; },
+  getSkillXpBonus() { return 0; },
+});
+const crab = { skill: 'fish', id: 'raw_crab', tier: 0, level: 1, kind: 'gathering', xp: 20, loot: [{ itemId: 'raw_crab', weight: 99 }, { itemId: 'raw_lobster', weight: 1 }] };
+const first = { id: 'skilling_gather/fish/raw_crab', section: 'skilling_gather', group: 'fish', itemId: 'raw_crab',
+  need: { ways: [{ from: { of: 'action', skill: 'fish', activity: 'raw_crab' }, chance: 1 }] } };
+const make = (uniform, entries = [first]) => newSim({
+  G, d: client(), skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 },
+  activities: new Map([['fish/raw_crab', crab]]), entries, uniform,
+});
+
+test('a failed action costs its time and pays the fail XP', () => {
+  const sim = make(seq(0.9));
+  const r = sim.act('fish/raw_crab');
+  assert.equal(r.failed, true);
+  assert.equal(sim.clock, 9);
+  assert.equal(sim.account.skills.fish.xp, 2);
+  assert.equal(sim.items.size, 0);
+});
+
+test('a success stores the item, pays the XP and stamps the first-action entry, which pays Luck XP', () => {
+  const sim = make(seq(0.1, 0.5));
+  const r = sim.act('fish/raw_crab');
+  assert.deepEqual(r.entries, ['skilling_gather/fish/raw_crab']);
+  assert.equal(sim.items.get('raw_crab'), 1);
+  assert.equal(sim.account.skills.fish.xp, 20);
+  assert.equal(sim.account.skills.luck.xp, 10);
+  assert.equal(sim.d.collections.skilling_gather.raw_crab, true); // the client copy owns it, as the game stores it
+  assert.equal(sim.d.collectionsCount, 1);
+});
+
+test('the client copy reads this account\'s levels, so the next action is at the new level\'s rate', () => {
+  const sim = make(seq(0.1, 0.5));
+  sim.act('fish/raw_crab'); // 9 s at level 1; 20 XP
+  sim.act('fish/raw_crab'); // 9 s; 40 XP is level 2
+  assert.equal(sim.account.skills.fish.level, 2);
+  sim.act('fish/raw_crab'); // 8 s at level 2
+  assert.equal(sim.clock, 26);
+});
+
+test('XP earned on a Lucky task is paid again as Luck XP', () => {
+  const sim = make(seq(0.5), []);
+  const r = sim.act('fish/raw_crab', { lucky: true });
+  assert.equal(r.progress, 2);
+  assert.equal(sim.items.get('raw_crab'), 2);
+  assert.equal(sim.account.skills.fish.xp, 40);
+  assert.equal(sim.account.skills.luck.xp, 40);
+});
+
+test('the real game: fishing shrimp from a fresh account to level 10', t => {
+  const why = logMissing();
+  if (why) return t.skip(why);
+  const g = game(), data = logData(), log = collectionLog(g, data);
+  const d = emptyAccount(g, data);
+  const sim = newSim({ G: g.G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
+    entries: log.entries, total: log.total, uniform: seeded(7) });
+  let cooldowns = 0, seconds = 0;
+  while (sim.account.skills.fish.level < 10) { seconds += sim.act('fish/raw_shrimp').seconds; cooldowns++; }
+  assert.equal(sim.clock, seconds);
+  assert.ok(sim.book.owned.has('skilling_gather/fish/raw_shrimp'));
+  assert.ok(sim.account.skills.fish.xp >= data.xpTable[10]);
+  // the level-10 XP at the wiki's XP per success and 70% success and up: between the all-success and the base rate
+  const xp = log.world.activities.get('fish/raw_shrimp').xp;
+  assert.ok(cooldowns >= data.xpTable[10] / xp && cooldowns <= data.xpTable[10] / (0.6 * xp), 'cooldowns ' + cooldowns);
+  assert.ok(seconds > cooldowns * 9.5 && seconds <= cooldowns * 10);
+});

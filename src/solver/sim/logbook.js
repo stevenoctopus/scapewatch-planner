@@ -9,6 +9,8 @@
 //                      An action is { of: 'action', skill, activity, tier } and also counts for ways earned per
 //                      action of its tier; a task is { of: 'task', kind, tier? }; other units are as in world.js.
 //                      ctx is what a way's feat or curve asks about: { ms, wave, deposits }.
+//                      An action may say which loot row it drew, { row }: ways that are a row of the loot table
+//                      (way.row, with way.sub the share inside the row) then follow that draw.
 //   gain(skill, xp)    one XP gain of that size
 //   reach(read)        check the thresholds; read(skill) → { level, xp }
 // Each returns the ids of the entries the event gave.
@@ -53,6 +55,8 @@ export function logbook(entries, { uniform, curve } = {}) {
     }
     if (w.then && has(w.then.after)) return w.then.chance;
     if (w.after && !has(w.after)) return null;
+    // the event names the loot row it drew: the row decides, and only the pick inside the row is still rolled
+    if (w.row !== undefined && ctx.row !== undefined) return w.chance > 0 && ctx.row === w.row ? (w.sub !== undefined ? w.sub : 1) : 0;
     if (w.chance === null) {
       if (!curve) throw new Error('logbook: no curve given for ' + w.curve);
       return curve(w, ctx) * (w.factor !== undefined ? w.factor : 1);

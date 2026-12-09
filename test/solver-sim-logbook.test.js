@@ -102,3 +102,16 @@ test('a rate the game does not publish as a fixed chance comes from the curve gi
   assert.deepEqual(book.roll(wave, { wave: 10 }), ['beacon']);
   assert.throws(() => logbook([rare], { uniform: seq(0.5) }).roll(wave, { wave: 1 }), /curve/);
 });
+
+test('an action that says which loot row it drew stamps that row\'s entry, with no second roll', () => {
+  const dig = { of: 'action', skill: 'discover', activity: 'burrows' };
+  const jar = entry('jar', { from: dig, chance: 0.15, row: 'jar_of_dirt' });
+  const notes = entry('notes', { from: dig, chance: 0.01, row: 'misc', sub: 0.1 });
+  const perch = entry('perch', { from: dig, chance: 0, best: 0.01, row: 'raw_perch', open: 'log.offTierRaw' });
+  const book = logbook([jar, notes, perch], { uniform: seq(0.5, 0.05) });
+  assert.deepEqual(book.roll(dig, { row: null }), []); // a row of nothing: the jar is not rolled at its 15%
+  assert.deepEqual(book.roll(dig, { row: 'raw_perch' }), []); // the plan's reading of the open rule is still 0
+  assert.deepEqual(book.roll(dig, { row: 'misc' }), []); // the row came up, the pick inside it (draw 0.5) did not
+  assert.deepEqual(book.roll(dig, { row: 'misc' }), ['notes']); // draw 0.05 under the 10% share
+  assert.deepEqual(book.roll(dig, { row: 'jar_of_dirt' }), ['jar']); // no draw needed
+});
