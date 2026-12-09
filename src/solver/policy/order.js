@@ -11,8 +11,8 @@
 //   - the last phase is the plan of all the rest (plan.js planOf's own model) with every step of the order
 //     behind it: what is not reached then is taken as on the day it is reached, as in the plan;
 //   - an item to make and wear is a step too ({ craft: item }): the recipe is made in its phase, of things gathered
-//     and processed (every processing action takes its input here, or runs on scraps: plan.js planInput's
-//     `inputs`), by the levels the account has when that phase starts; the phases after it fight with the item
+//     and processed (every processing action takes its input, or runs on scraps: plan.js planInput's `inputs`,
+//     which every order is costed with), by the levels the account has when that phase starts; the phases after it fight with the item
 //     worn on the loadout the account fights with. No other gear is taken off or chosen.
 import { boundModel } from '../bound/model.js';
 import { solveEconomy } from '../bound/economy.js';
@@ -48,7 +48,8 @@ export function orderPlan(game, data, sim, order, { readings = PLAN } = {}) {
       if (sim.book.owned.has(step)) throw new Error('order: ' + step + ' is owned already');
     }
   }
-  const crafts = [...new Set(order.flat().filter(s => kind(s) === 'craft').map(s => s.craft))], inputs = crafts.length > 0;
+  // what processing takes is counted in every order, whether or not it makes an item: orders are compared with one another
+  const crafts = [...new Set(order.flat().filter(s => kind(s) === 'craft').map(s => s.craft))], inputs = true;
   // a step behind the account while `fn` runs: an entry owned, a level reached, an item worn (all put back afterwards)
   const behind = (step, fn) => {
     if (kind(step) === 'entry') return withOwned(d, byId.get(step), sets, fn);

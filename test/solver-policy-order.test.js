@@ -14,9 +14,11 @@ const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1
 test('real game: the hours of an order of milestones: the lantern first at an armed new account\'s rates, then the rest with the lantern owned', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
   sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
-  const plan = planOf(g, data, sim);
-  // no milestone first: the plan itself
+  const plan = planOf(g, data, sim, { inputs: true });
+  // no milestone first: the plan itself, with what processing takes counted (in every order alike, whether or not
+  // it makes an item: orders are compared with one another)
   near(orderPlan(g, data, sim, []).hours, plan.hours);
+  assert.ok(plan.hours > planOf(g, data, sim).hours + 100, plan.hours + ' with inputs counted');
   const first = orderPlan(g, data, sim, [[lantern]]);
   assert.equal(first.phases.length, 2);
   near(first.phases[0].hours + first.phases[1].hours, first.hours);
@@ -33,7 +35,7 @@ test('real game: the hours of an order of milestones: the lantern first at an ar
   assert.ok(first.hours < plan.hours, first.hours + ' against ' + plan.hours);
   // the account is as it was: the lantern is not owned, and the plan is the same plan
   assert.equal(sim.book.owned.has(lantern), false);
-  near(planOf(g, data, sim).hours, plan.hours);
+  near(planOf(g, data, sim, { inputs: true }).hours, plan.hours);
   // a milestone that cannot be had as the account is now cannot come first
   assert.throws(() => orderPlan(g, data, sim, [['raid_gauntlet/gauntlet_banner_t1']]), /cannot be had/);
 });

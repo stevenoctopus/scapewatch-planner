@@ -203,10 +203,10 @@ export function currentRates(game, data, sim, readings = PLAN) {
  * those entries now, at today's rates and levels: by the activities reached, the mobs beaten and the dungeons
  * cleared today alone (no other dungeon, Fortress run, Barter panel or training of the attack skills, which the
  * plan does not have at the account's own rates yet), with no walking counted; it throws when they cannot be had
- * that way.
+ * that way. `inputs`: as in planInput (what processing takes is counted).
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
-  const { rates, input } = planInput(game, data, sim, { readings, only });
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false } = {}) {
+  const { rates, input } = planInput(game, data, sim, { readings, only, inputs });
   const r = lowerBound(input);
   if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };

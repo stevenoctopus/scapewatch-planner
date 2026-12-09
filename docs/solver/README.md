@@ -613,8 +613,9 @@ weapon is therefore no hard gate but a far better order, and `weaponGoal` hangs 
 Still rough: 95% of lives is lax for a task of 20 to 60 kills (a death cancels the task), and spirit starts full in
 every life.
 
-Counting inputs, and a weapon made as a step. With `inputs` (`planInput`; `orderPlan` turns it on for an order
-that makes an item) every processing action takes one of its input whether it succeeds or fails, less what the
+Counting inputs, and a weapon made as a step. With `inputs` (`planInput`, `planOf`; `orderPlan` costs every order
+with it, since orders are compared with one another: the first search run left the dagger out only because an
+order without an item to make was costed without inputs) every processing action takes one of its input whether it succeeds or fails, less what the
 material save keeps (rule process.failInput), or runs on scraps at half its XP with nothing made (rule
 process.scraps: column `scrap:<activity>`); an item is a thing at hand (`item:<id>`), free where the account holds
 it, and a recipe is a column of no time (rule craft.instant) that takes its materials and pays its XP. A step
