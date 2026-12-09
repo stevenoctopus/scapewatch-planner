@@ -1,6 +1,6 @@
 // Recorded play held against the simulator (src/solver/sim/replay.js).
 //
-//   node scripts/replay.mjs [export.json]            # action lengths, walks between tasks, bank trips
+//   node scripts/replay.mjs [export.json]            # action lengths, walks between tasks, bank trips, XP rounding
 //   node scripts/replay.mjs [export.json] --raid feeble --runs 400 [--food perch=34] [--ammo dim_missile=1197]
 //        [--potion magic=mystic_potion_t0:742] [--eat 0.6,0] [--only-food]
 //
@@ -18,7 +18,7 @@ import { loadGame } from '../src/solver/rules/gameRules.js';
 import { accountFrom } from '../src/solver/entries/index.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { walkSpeed } from '../src/solver/sim/walk.js';
-import { walkGaps, pauses, levelsOverTime, speedBracket, replayWalks, actionLengths, beforeTrips } from '../src/solver/sim/replay.js';
+import { walkGaps, pauses, levelsOverTime, speedBracket, replayWalks, actionLengths, beforeTrips, roundingFits } from '../src/solver/sim/replay.js';
 
 const dir = process.env.SW_GAME_DATA || '/mnt/project-files/data/game-data';
 const wiki = process.env.SW_WIKI_DATA || '/mnt/project-files/data/wiki';
@@ -103,3 +103,23 @@ console.log('  What went before a trip, where every action since the bag was las
 const bySkill = new Map();
 for (const b of before) if (b.unknown === 0) (bySkill.get(b.skill) || bySkill.set(b.skill, []).get(b.skill)).push(b.actions + '/' + b.successes);
 for (const [skill, list] of [...bySkill].sort()) console.log('    ' + skill.padEnd(9) + list.join(' '));
+
+// --- the XP the server paid, gain by gain, against each way of rounding (rule xp.rounding) ---
+// A gain counts where the message held one result, a success on no Lucky task, the planner's own sum for it is
+// kept (predXp) and the skill's total rose by exactly the XP the message named since the gain before.
+const stretches = new Map(), lastTotal = new Map();
+for (const r of results) {
+  for (const drop of r.xpDrops || []) {
+    const before = lastTotal.get(drop.skill);
+    lastTotal.set(drop.skill, drop.totalXP);
+    const list = stretches.get(drop.skill) || stretches.set(drop.skill, [[]]).get(drop.skill);
+    const clean = drop.skill === r.skill && r.n === 1 && r.success && !r.lucky && typeof r.predXp === 'number' && before !== undefined && drop.totalXP - before === drop.xp;
+    if (clean) list[list.length - 1].push({ amount: r.predXp, paid: drop.xp }); else if (list[list.length - 1].length) list.push([]);
+  }
+}
+const fits = { gains: 0, carry: 0, down: 0, nearest: 0, up: 0 };
+for (const list of stretches.values()) for (const gains of list) { const f = roundingFits(gains.filter(g => Math.abs(g.amount - Math.round(g.amount)) > 1e-6)); for (const k in fits) fits[k] += f[k]; }
+if (fits.gains) {
+  console.log('\nXP paid by the server on ' + n(fits.gains, 0) + ' gains whose amount by the game\'s sums is no whole number (rule xp.rounding):');
+  console.log('  explained by a fraction carried over ' + n(fits.carry, 0) + ', by rounding down ' + n(fits.down, 0) + ', to the nearest ' + n(fits.nearest, 0) + ', up ' + n(fits.up, 0) + '.');
+}

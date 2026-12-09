@@ -444,9 +444,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       out.killed = true;
       diaryDone('combat:' + taskId, enc.nodeId, 'action');
       questEvent({ type: 'kill', taskId });
-      const down = x => Math.floor(x + 1e-9), times = corrupted ? corruption.reKillXp : 1;
+      const times = corrupted ? corruption.reKillXp : 1;
       const doubled = lucky && onTask ? G.LUCK_TASK_XP_MULT - 1 : 0;
-      const flat = (skill, base, more) => down(readings['lucky.xpOrder'] === 'mult' ? base * (1 + bonus(skill)) * (1 + more) * times : base * (1 + bonus(skill) + more) * times);
+      const flat = (skill, base, more) => (readings['lucky.xpOrder'] === 'mult' ? base * (1 + bonus(skill)) * (1 + more) * times : base * (1 + bonus(skill) + more) * times);
       if (onTask && mob.slayXPOnKill) {
         const xp = flat('slay', mob.slayXPOnKill, doubled);
         gainXp('slay', xp, out.entries);
@@ -564,7 +564,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const bonus = questXpBonus(G, levelOf('alms'));
       delete d.quests.active[questId];
       for (const [skill, base] of Object.entries(q.rewards.xp || {})) {
-        out.xp[skill] = Math.floor(base * (1 + bonus) + 1e-9);
+        out.xp[skill] = base * (1 + bonus); // not rounded (xp.rounding)
         gainXp(skill, out.xp[skill], out.entries);
       }
       for (const r of out.items) keep(r.itemId, r.quantity);
@@ -804,7 +804,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (need > account.skills[skill].level) throw new Error('sim: ' + raidId + ' needs ' + skill + ' level ' + need);
       const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, attacks: 0, bites: 0, ammo: 0, entries: [] };
       const death = readings['raid.death'];
-      const loadout = sim.loadout, clones = partySize - 1, down = x => Math.floor(x + 1e-9);
+      const loadout = sim.loadout, clones = partySize - 1;
       const swapped = readings['gear.swap'] && (changed.has(loadout) || fought !== loadout);
       changed.delete(loadout); fought = loadout;
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.raid === false);
@@ -845,7 +845,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           total += b.damage;
           if (b.by !== 0 || !(b.damage > 0)) continue;
           out.damage += b.damage;
-          gainXp('delve', down(b.damage * rate * (1 + bonusOf('delve'))), out.entries);
+          gainXp('delve', b.damage * rate * (1 + bonusOf('delve')), out.entries);
         }
         if (w.wiped) { out.wiped = true; break; }
         out.waves++;
@@ -891,7 +891,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       for (const role of roles) if (!G.GAUNTLET_ROLES[role]) throw new Error('sim: no Fortress role ' + role);
       if (clones.length !== partySize - 1) throw new Error('sim: a Fortress party is the host and four clones');
       const out = { seconds: 0, waves: 0, reason: 'time', deposits: 0, share: 0, tiers: {}, commons: [], entries: [] };
-      const centre = nodeOf.get(G.GAUNTLET_CENTER_NODE_ID), stretch = readings['fortress.walk'].stretch, down = x => Math.floor(x + 1e-9);
+      const centre = nodeOf.get(G.GAUNTLET_CENTER_NODE_ID), stretch = readings['fortress.walk'].stretch;
       const far = (a, b) => Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y) * stretch;
       const level = skill => account.skills[skill].level;
       // a role as the account plays it now: its spots, its tier, its action times and chances
@@ -924,7 +924,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       let carried = null, total = 0; // the host's bag under way: { startAt, actions }
       const trips = roles.map((role, i) => (who, startAt) => {
         const now = roleNow(role), speed = speedNow();
-        if (i === 0 && carried) gainXp('fortify', down(fortifyXp(G, carried.actions, carried.startAt, Infinity) * (1 + bonus())), out.entries); // the bag turned in
+        if (i === 0 && carried) gainXp('fortify', fortifyXp(G, carried.actions, carried.startAt, Infinity) * (1 + bonus()), out.entries); // the bag turned in
         const legs = [], before = i === 0 ? potionsNow() : null;
         const walk = i === 0 ? (px, at) => { const leg = { at: startAt + at, px, speed }; legs.push(leg); return (leg.seconds = hostLeg(leg, Infinity)); }
           : px => px / (speed.base * (1 + speed.bonus) * G.GAUNTLET_CLONE_MOVE_MULT);
@@ -954,7 +954,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         for (const leg of carried.legs) hostLeg(leg, b.seconds);
       }
       // the run's end: the actions of the bag under way are paid, and the waves survived
-      if (carried) gainXp('fortify', down(fortifyXp(G, carried.actions, carried.startAt, b.seconds) * (1 + bonus())), out.entries);
+      if (carried) gainXp('fortify', fortifyXp(G, carried.actions, carried.startAt, b.seconds) * (1 + bonus()), out.entries);
       gainXp('fortify', G.fortifyCompletionXP(b.waves), out.entries);
       out.entries.push(...account.took(book.roll({ of: 'run', raid: 'gauntlet' }, { wave: b.waves, deposits: out.deposits })));
       // every full section of waves survived: one common of the next dungeon's table, kept however the run ended

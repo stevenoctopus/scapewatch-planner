@@ -61,9 +61,14 @@ test('rates come from the game\'s own client code on the account given', t => {
   const tool = Object.entries(g.items).find(([, it]) => it.unlockType === 'tool' && it.unlockSkill === 'fish');
   d.unlocks.tools[tool[0]] = true;
   const base = 1000, better = skillingRates(d, g.G, { ...shrimp, xp: base });
-  assert.equal(better.xp.success, Math.round(base * (1 + d.getSkillXpBonus('fish'))));
+  assert.equal(better.xp.success, base * (1 + d.getSkillXpBonus('fish')));
   assert.ok(better.xp.success > base);
-  assert.equal(better.xp.lucky, Math.round(base * (2 + d.getSkillXpBonus('fish'))));
+  assert.equal(better.xp.lucky, base * (2 + d.getSkillXpBonus('fish')));
+  // no amount is rounded: the server carries a gain's fraction (rule xp.rounding)
+  const odd = skillingRates(d, g.G, { ...shrimp, xp: 13 });
+  assert.equal(odd.xp.success, 13 * (1 + d.getSkillXpBonus('fish')));
+  assert.ok(odd.xp.success > 13 && odd.xp.success < 14 && !Number.isInteger(odd.xp.success));
+  assert.equal(odd.xp.fail, g.G.activityFailXP(13) * (1 + d.getSkillXpBonus('fish')));
 });
 
 // ---- processing: an action turns one input into one output ----

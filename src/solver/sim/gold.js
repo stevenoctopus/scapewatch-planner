@@ -31,8 +31,8 @@ export function withPurses(d, G, gold) {
   return Math.floor(gold * (1 + G.COIN_PURSE_GOLD_BONUS_PER * coinPurses(d)) + 1e-9);
 }
 
-/** The Alms XP of `gold` given at the XP bonus `bonus`: the Alms panel's own figure. */
+/** The Alms XP of `gold` given at the XP bonus `bonus`, not rounded: the server carries a gain's fraction (xp.rounding). */
 export function almsXp(G, gold, bonus) {
   const base = gold * G.ALMS_XP_PER_GOLD;
-  return bonus > 0 ? Math.floor(base * (1 + bonus) + 1e-9) : base;
+  return base * (1 + bonus);
 }

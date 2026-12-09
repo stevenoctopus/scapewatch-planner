@@ -122,14 +122,14 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **306.8 hours** for the 1,659 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **307.4 hours** for the 1,659 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
-The sampled floor for the same entries: **350.1 hours**, the mean of 400 draws (standard error 0.8 hours; single
-draws from 318 to 412). A draw on which the solver loses accuracy is counted at the best of what
+The sampled floor for the same entries: **350.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
+draws from 317 to 435). A draw on which the solver loses accuracy is counted at the best of what
 the row prices at hand prove for it (the mean form's, the last solved draw's, the hardest solved draw's: any row
 prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
 the last of them, not for one.
@@ -158,6 +158,7 @@ Steven's decision of 2026-12-09; no log entry needs it). A test keeps that list 
 | Every XP amount counted rounded up, damage XP strike by strike (the server's rounding is not published) | 327.6 h, sampled 370.7 h ± 0.9 | 1,659 |
 | The Slay bonus the server may add to levels in a fight (up to 4) counted on the strength skill | 327.3 h, sampled 370.4 h ± 0.8 | 1,659 |
 | Quest XP taken with each skill's best XP bonus on top of the Alms tiers: nothing published says bonuses stop short of it (`xp.bonusScope`; Steven says they do, to be read off one quest reward) | 306.8 h, sampled 350.1 h ± 0.8 | 1,659 |
+| No XP amount rounded: the server carries a gain's fraction, read off its own XP messages (`xp.rounding`, measured; `node scripts/replay.mjs`) | 307.4 h, sampled 350.7 h ± 0.9 | 1,659 |
 
 ## Step 5: the simulator (`src/solver/sim/`), in progress
 
@@ -172,7 +173,7 @@ values, each tied to its registered rule.
   counts, chains, pools, XP gains (pets and lucky tools) and thresholds (capes). An action that names the loot row
   it drew stamps that row's entry without a second roll.
 - `skilling.js` one cooldown of an activity: time, success chance and double gather asked of the client code for the
-  account as it stands, XP as the client's tooltip rounds it, one loot row per item, Lucky tasks.
+  account as it stands, XP unrounded as the server adds it (`xp.rounding`), one loot row per item, Lucky tasks.
 - `play.js` the state: clock, account, log, items. The account's skills are the object the client copy reads, and
   every entry won is marked on the copy as the game stores it, so the next rate asked is this account's.
 
@@ -370,7 +371,11 @@ dungeon many times from the export's account, to hold a recorded run against the
 `--potion`, `--eat`, `--only-food` state what the run started with). On the export of 9 Dec 2026: 16,016 action
 lengths with a median 0.02 s off; 117 of 139 routed walks fit, 15 are faster (teleports and potions, one
 unexplained), 7 slower by 5 to 30 s; trips came after 28 processing actions, 28 gathered items and, at a Barter
-stall, 26 buys (rule bank.barterBag, which the simulator now follows). The recorded Feeble run of 8 Dec (wiped on
+stall, 26 buys (rule bank.barterBag, which the simulator now follows). The report's last part holds the XP the
+server paid, gain by gain, against each way of rounding: 1,522 of 1,603 gains fit a fraction carried over, 881
+rounding down, 962 to the nearest, 681 up, and in 186 of 221 runs of one amount the server paid two whole
+amounts in turn, which no rounding of a single gain does. So rule xp.rounding is measured: nothing is rounded,
+in the simulator and in the floor. The recorded Feeble run of 8 Dec (wiped on
 wave 4 at 162.7 s) lies inside the simulator's spread on every count (400 runs: all wiped, 3 waves cleared at the
 median, 141 to 231 s).
 

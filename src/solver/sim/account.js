@@ -18,7 +18,7 @@ export function newAccount({ G, skills: ids, xpTable, book, own = () => {}, leve
   const levelAt = (skill, xp, from) => {
     const max = Math.min(G.maxLevelFor(skill), top);
     let level = from;
-    while (level < max && xp >= xpTable[level + 1]) level++;
+    while (level < max && xp + 1e-6 >= xpTable[level + 1]) level++; // XP holds fractions (xp.rounding): a sum a hair short of a level is that level
     return level;
   };
   const skills = {};

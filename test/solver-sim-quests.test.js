@@ -112,9 +112,9 @@ test('claiming a finished quest pays its XP with the Alms tiers\' bonus, its ite
   sim.runTask(fishing('pond'));
   const before = { fish: sim.account.skills.fish.xp, alms: sim.account.skills.alms.xp, credits: sim.credits };
   const r = sim.claimQuest('errand');
-  // 101 x 1.25 = 126.25 and 50 x 1.25 = 62.5, rounded down (rule xp.rounding)
-  assert.deepEqual(r.xp, { fish: 126, alms: 62 });
-  assert.deepEqual([sim.account.skills.fish.xp - before.fish, sim.account.skills.alms.xp - before.alms, sim.credits - before.credits], [126, 62, 20]);
+  // 101 x 1.25 = 126.25 and 50 x 1.25 = 62.5, not rounded: the server carries the fraction (rule xp.rounding)
+  assert.deepEqual(r.xp, { fish: 126.25, alms: 62.5 });
+  assert.deepEqual([sim.account.skills.fish.xp - before.fish, sim.account.skills.alms.xp - before.alms, sim.credits - before.credits], [126.25, 62.5, 20]);
   assert.deepEqual([sim.items.get('gold'), sim.items.get('small_lamp')], [250, 2]);
   assert.deepEqual(r.entries.sort(), ['quest_unlocks/traders_charm', 'quests/errand']);
   assert.deepEqual([sim.d.quests.active.errand, sim.d.quests.completed, sim.d.unlocks.barterCharms.traders_charm], [undefined, ['errand'], true]);

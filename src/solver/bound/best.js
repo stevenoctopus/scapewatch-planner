@@ -99,8 +99,8 @@ export function bestEver(game, data) {
   const d = maxedAccount(game, data);
   const slates = G.SHARD_SETS.map(s => s.slate);
   const sum = (list, f) => list.reduce((t, x) => t + f(x), 0);
-  // how the server rounds an XP amount is not published (rule xp.rounding): the best case is rounded up
-  const whole = x => Math.ceil(x - 1e-9);
+  // the server rounds no XP amount: it carries the fraction (rule xp.rounding, measured), so amounts stay as they are
+  const whole = x => x;
 
   // The client's sum is its tooltip's: tools, pets, capes, perks, medallions, compasses, telescopes, Fortress
   // milestones, beacons, Collector, talents. The slates' XP lines are constants of the game (SHARD_SETS) that the
@@ -259,7 +259,7 @@ export function gifts(game, data, { xpBonus = () => 0 } = {}) {
   };
   const xp = Object.fromEntries(data.skills.map(s => [s.id, 0]));
   for (const q of data.quests) {
-    for (const [skill, v] of Object.entries(q.rewards.xp || {})) xp[skill] += Math.ceil(v * (1 + G.QUEST_XP_BONUS_MAX) * (1 + xpBonus(skill)) - 1e-9);
+    for (const [skill, v] of Object.entries(q.rewards.xp || {})) xp[skill] += v * (1 + G.QUEST_XP_BONUS_MAX) * (1 + xpBonus(skill));
     for (const r of q.rewards.items || []) give(r.itemId, r.quantity);
   }
   for (const r of G.ALMS_PATH_REWARDS) give(r.itemId, r.qty);

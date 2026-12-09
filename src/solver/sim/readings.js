@@ -12,7 +12,6 @@ export const PLAN = {
   'activity.failLoot': false, // a failed action rolls no loot
   'double.loot': 'own draw', // the extra item of a double gather is drawn on its own
   'lucky.lastInput': 'skipped', // a Lucky processing cooldown with one input left resolves once
-  'xp.rounding': 'down',     // XP the client shows no figure for (damage, kills) is rounded down gain by gain
   'combat.spirit': 'spent first', // an attack spends its spirit before it is resolved
   'combat.mob': { spirit: true, tie: 'mob', round: 'up' }, // a mob never runs out of spirit, attacks first on a tie, corrupted stats round up
   'combat.overkill': false,  // a blow pays XP for the HP it removed only

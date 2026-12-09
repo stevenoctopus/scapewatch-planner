@@ -16,8 +16,8 @@
 //     hit taken spends SPIRIT_DRAIN_PER_HIT_TAKEN (combat.spirit);
 //   what only the server adds to the player's levels (the Slay bonus, spirit sources) is left out
 //     (combat.serverBonuses);
-//   a blow counts, for XP, for the HP it removed (combat.overkill), and every XP share of a hit is rounded down
-//     (xp.rounding).
+//   a blow counts, for XP, for the HP it removed (combat.overkill); no XP share of a hit is rounded, the server
+//     carries the fraction (xp.rounding).
 //   auto-eat takes its bite only while a mob stands, after the mob's attack when both fall on the same moment
 //     (food.autoEat; the rest of the food rules are in food.js).
 
@@ -82,12 +82,11 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
  */
 export function combatXp(G, damage, { skills, train, bonus, lucky = false, readings = PLAN }) {
   const chosen = skills[train], second = train === 'acc' ? 'dodge' : 'defend';
-  const down = x => Math.floor(x + 1e-9);
   const luck = lucky ? G.LUCK_TASK_XP_MULT - 1 : 0;
   const share = (skill, mult, doubled) => {
     const b = bonus(skill);
-    if (!doubled) return down(mult * damage * (1 + b));
-    return readings['lucky.xpOrder'] === 'mult' ? down(mult * damage * (1 + b) * (1 + luck)) : down(mult * damage * (1 + b + luck));
+    if (!doubled) return mult * damage * (1 + b);
+    return readings['lucky.xpOrder'] === 'mult' ? mult * damage * (1 + b) * (1 + luck) : mult * damage * (1 + b + luck);
   };
   const all = lucky && readings['combat.luckyShares'] === 'all';
   return {

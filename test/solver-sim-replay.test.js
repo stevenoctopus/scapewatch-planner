@@ -1,7 +1,7 @@
 // Replaying recorded play against the simulator (src/solver/sim/replay.js): the walks between recorded actions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { walkGaps, levelsOverTime, replayWalks, actionLengths, pauses, beforeTrips, speedBracket } from '../src/solver/sim/replay.js';
+import { walkGaps, levelsOverTime, replayWalks, actionLengths, pauses, beforeTrips, speedBracket, roundingFits } from '../src/solver/sim/replay.js';
 
 // recorded actions as the planner's export keeps them: t (ms, the action's start), duration (s), the place
 const action = (t, nodeId, more = {}) => ({ t, skill: 'fish', activityId: 'shrimp', nodeId, duration: 10, level: 1, ...more });
@@ -81,4 +81,17 @@ test('the speeds an account can have walked at: the slowest is its lowest level 
   const s = speedAt(0);
   assert.equal(s.low, 13);
   assert.ok(Math.abs(s.high - 16 * 1.1) < 1e-9);
+});
+
+test('which rounding the XP a server paid fits: a fraction carried over shows as whole amounts that take turns', () => {
+  // 13.4 XP a gain, paid as the whole part with the fraction carried: 13, 13, 14, 13, 14 (remainder 0.4, 0.8, 0.2, 0.6, 0.0)
+  const carried = [13, 13, 14, 13, 14].map(paid => ({ amount: 13.4, paid }));
+  assert.deepEqual(roundingFits(carried), { gains: 5, carry: 5, down: 3, nearest: 3, up: 2 });
+  // every gain rounded down fits a carried fraction for two gains only: after 0.4 + 0.4 + 0.4 a whole XP is due
+  const floored = [13, 13, 13, 13, 13].map(paid => ({ amount: 13.4, paid }));
+  assert.deepEqual(roundingFits(floored), { gains: 5, carry: 3, down: 5, nearest: 5, up: 0 });
+  // the remainder the first gain met is not known: any start that explains the run is taken
+  assert.equal(roundingFits([{ amount: 9.5, paid: 10 }, { amount: 9.5, paid: 9 }, { amount: 9.5, paid: 10 }]).carry, 3);
+  // a gain that does not fit starts the count afresh from what it shows
+  assert.equal(roundingFits([{ amount: 9.25, paid: 9 }, { amount: 9.25, paid: 10 }, { amount: 9.25, paid: 10 }, { amount: 9.25, paid: 9 }]).carry, 3);
 });

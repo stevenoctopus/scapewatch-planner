@@ -55,16 +55,17 @@ test('a mob\'s miss spends no spirit and a player\'s miss is a blow of nothing',
   assert.equal(state.spirit, 1);
 });
 
-test('a hit\'s XP: half to the trained skill, a fifth to Life and a fifth to Dodge or Defend, each share rounded down hit by hit', () => {
+test('a hit\'s XP: half to the trained skill, a fifth to Life and a fifth to Dodge or Defend, no share rounded (the server carries a gain\'s fraction)', () => {
   const C = { COMBAT_XP_CHOSEN_MULTIPLIER: 0.5, COMBAT_XP_LIFE_MULTIPLIER: 0.2, COMBAT_XP_SECONDARY_MULTIPLIER: 0.2, LUCK_TASK_XP_MULT: 2 };
   const bonus = { heft: 0.1, life: 0, defend: 0.5, strike: 0, dodge: 0 };
   const xp = (damage, opts) => combatXp(C, damage, { skills: { acc: 'strike', str: 'heft' }, train: 'str', bonus: s => bonus[s], ...opts });
-  assert.deepEqual(xp(10), { heft: 5, life: 2, defend: 3 }); // 5.5, 2, 3
-  assert.deepEqual(xp(1), { heft: 0, life: 0, defend: 0 });
-  assert.deepEqual(xp(10, { train: 'acc' }), { strike: 5, life: 2, dodge: 2 });
+  const close = (got, want) => { assert.deepEqual(Object.keys(got), Object.keys(want)); for (const k in want) assert.ok(Math.abs(got[k] - want[k]) < 1e-9, k + ' ' + got[k] + ' is not ' + want[k]); };
+  close(xp(10), { heft: 5.5, life: 2, defend: 3 });
+  close(xp(1), { heft: 0.55, life: 0.2, defend: 0.3 });
+  close(xp(10, { train: 'acc' }), { strike: 5, life: 2, dodge: 2 });
   // a Lucky slay task doubles the trained skill's share and nothing else (the plan's reading of combat.luckyShares)
   // and that doubling is +100% beside the other bonuses (lucky.xpOrder): 0.5 x 10 x (1 + 0.1 + 1)
-  assert.deepEqual(xp(10, { lucky: true }), { heft: 10, life: 2, defend: 3 });
+  close(xp(10, { lucky: true }), { heft: 10.5, life: 2, defend: 3 });
 });
 
 // a client copy and rules just large enough to build the two sides from

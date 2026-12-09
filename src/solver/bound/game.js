@@ -32,7 +32,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   // a chest's loot rolls, with the best Potion of Discovery's extra rolls (rules chest.rolls, chest.potionRolls)
   const potionRolls = Math.max(0, ...Object.values(G.DISCOVERY_POTION_LOOKUP).map(p => p.chestBonusRolls || 0));
   // opening one pays chestCompletionXP(tier) Discover XP, taken with the best XP bonus in case bonuses apply to it
-  const chestXp = tier => Math.ceil(G.chestCompletionXP(tier) * (1 + best.skilling.discover.xpBonus) - 1e-9); // rounded up (rule xp.rounding)
+  const chestXp = tier => G.chestCompletionXP(tier) * (1 + best.skilling.discover.xpBonus); // not rounded (rule xp.rounding)
   const chests = Array.from({ length: G.SKILLING_MAX_TIER + 1 }, (_, tier) => ({ tier, rolls: G.scrollSteps(tier) + potionRolls, xp: { skill: 'discover', amount: chestXp(tier) } }));
   const encounters = data.encounters.map(e => {
     if (e.mobs.length !== 1) throw new Error('bound: ' + e.taskId + ' is not one mob (rule slay.respawn)');

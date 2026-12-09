@@ -112,6 +112,14 @@ test('the register is well formed: every rule has a source and a status, every o
   for (const r of REGISTER) if (r.status === 'unknown') assert.ok(r.bound && r.plan, r.id);
 });
 
+test('XP rounding is settled by the server\'s own messages: measured, and read the same by the bound and the route', () => {
+  const r = registered('xp.rounding');
+  assert.equal(r.status, 'measured');
+  assert.match(r.rule, /carries|carried/);
+  assert.match(r.bound, /not rounded|no amount is rounded/);
+  assert.equal(r.plan, undefined);
+});
+
 test('PvP is left out of the model by Steven\'s decision: one rule, and no PvP question stays open', () => {
   assert.equal(registered('pvp.ignored').status, 'steven');
   assert.deepEqual(REGISTER.filter(r => r.id.startsWith('pvp.')).map(r => r.id), ['pvp.ignored']);

@@ -31,7 +31,7 @@ const GATHER = ['fish', 'mine', 'forage', 'invoke', 'farm', 'plunder', 'bard', '
  */
 export function skillingRates(d, G, act, readings = PLAN) {
   const bonus = xpBonus(d, G, act.skill, readings);
-  const success = Math.round(act.xp * (1 + bonus));
+  const success = act.xp * (1 + bonus); // not rounded: the server carries a gain's fraction (xp.rounding)
   return {
     seconds: d.actionDurationFor(act.skill, act.level),
     success: d.successChanceFor(act.skill, act.level),
@@ -40,8 +40,8 @@ export function skillingRates(d, G, act, readings = PLAN) {
     scrapDivisor: G.SCRAP_XP_DIVISOR,
     xp: {
       success,
-      fail: Math.round(G.activityFailXP(act.xp) * (1 + bonus)),
-      lucky: readings['lucky.xpOrder'] === 'mult' ? G.LUCK_TASK_XP_MULT * success : Math.round(act.xp * (G.LUCK_TASK_XP_MULT + bonus)),
+      fail: G.activityFailXP(act.xp) * (1 + bonus),
+      lucky: readings['lucky.xpOrder'] === 'mult' ? G.LUCK_TASK_XP_MULT * success : act.xp * (G.LUCK_TASK_XP_MULT + bonus),
     },
   };
 }

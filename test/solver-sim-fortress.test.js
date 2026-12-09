@@ -152,9 +152,9 @@ test('a Fortress run: five members on their bags, the battle, Fortify XP at each
   assert.deepEqual([r.seconds, r.waves, r.reason, r.deposits], [21, 2, 'wipe', 4]);
   assert.ok(Math.abs(r.share - 4 / 20 * 0.8) < 1e-12); // each of the four clones takes a twentieth off the host's share
   assert.equal(sim.clock, 21);
-  // Fortify XP: the first bag's four actions at wave 0 (5.44, paid as 5), the two gathers of the second bag at
-  // wave 2 (3.44, paid as 3 when the run ends), and 2 x 2 for the waves survived
-  assert.equal(sim.account.skills.fortify.xp, 5 + 3 + 4);
+  // Fortify XP: the first bag's four actions at wave 0 (5.44), the two gathers of the second bag at wave 2
+  // (3.44, paid when the run ends), and 2 x 2 for the waves survived; nothing is rounded (xp.rounding)
+  assert.ok(Math.abs(sim.account.skills.fortify.xp - (5.44 + 3.44 + 4)) < 1e-9, 'Fortify XP ' + sim.account.skills.fortify.xp);
   assert.deepEqual(r.entries.sort(), ['banner', 'ledger']);
   // two waves survived are one section: one common of the first dungeon's table
   assert.deepEqual([r.commons, sim.items.get('ore')], [['ore'], 1]);

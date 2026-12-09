@@ -29,6 +29,18 @@ test('an account can start from the XP it holds: each skill at that XP and the l
   assert.deepEqual(a.skills.life, { level: 3, xp: 30 }); // not named: as a fresh account has it
 });
 
+test('XP is kept with its fraction, as the server carries it, and a level is reached when the amounts add up to it', () => {
+  const a = make();
+  // ten gains of 0.1 + 0.2 three times over: floating sums fall a hair short of 10 without care
+  for (let i = 0; i < 100; i++) a.addXp('mine', 0.1);
+  assert.equal(a.skills.mine.level, 2);
+  assert.ok(Math.abs(a.skills.mine.xp - 10) < 1e-9);
+  const b = make();
+  b.addXp('mine', 9.75);
+  assert.equal(b.skills.mine.level, 1);
+  assert.deepEqual(b.addXp('mine', 0.25).levels, 1);
+});
+
 test('XP adds up and the level is the XP table\'s, up to the skill\'s top level', () => {
   const a = make();
   assert.deepEqual(a.addXp('mine', 9), { levels: 0, entries: [] });

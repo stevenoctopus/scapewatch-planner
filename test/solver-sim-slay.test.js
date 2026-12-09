@@ -28,8 +28,8 @@ test('a kill takes the fight\'s time and pays damage XP blow by blow, then the m
   assert.equal(r.killed, true);
   assert.equal(sim.clock, 6); // blows at 3 s and 6 s; the mob (10 s) never got to attack
   const xp = Object.fromEntries(SKILLS.map(s => [s, sim.account.skills[s].xp]));
-  // trained: Heft (0.5), with Life and Defend at 0.2, each share rounded down: 4 → 2, 0, 0; 6 → 3, 1, 1
-  assert.deepEqual({ heft: xp.heft, life: xp.life, defend: xp.defend, strike: xp.strike, dodge: xp.dodge }, { heft: 5, life: 1, defend: 1, strike: 0, dodge: 0 });
+  // trained: Heft (0.5), with Life and Defend at 0.2, no share rounded: 4 → 2, 0.8, 0.8; 6 → 3, 1.2, 1.2
+  for (const [skill, want] of Object.entries({ heft: 5, life: 2, defend: 2, strike: 0, dodge: 0 })) assert.ok(Math.abs(xp[skill] - want) < 1e-9, skill + ' ' + xp[skill]);
   assert.equal(xp.slay, 4);
   assert.equal(xp.spirit, 3);
   assert.equal(r.counts, 1);

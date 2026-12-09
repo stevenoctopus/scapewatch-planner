@@ -70,14 +70,14 @@ test('Bard gold pays what the plan reads, which is nothing while its amount is u
   assert.equal(sim.items.get('gold') || 0, 0);
 });
 
-test('gold given to Alms: the XP the Alms panel shows, with the skill\'s XP bonus, rounded down; no time passes', () => {
+test('gold given to Alms: the game\'s XP per gold with the skill\'s XP bonus, not rounded; no time passes', () => {
   assert.equal(almsXp(G, 1000, 0), 1000);
-  assert.equal(almsXp(G, 1001, 0.255), 1256); // floor(1001 x 1.255)
+  assert.ok(Math.abs(almsXp(G, 1001, 0.255) - 1256.255) < 1e-9); // 1001 x 1.255: the server carries the fraction
   const sim = make(seq(0.5), { d: client(0.5) });
   sim.items.set('gold', 500);
   assert.throws(() => sim.donate(501), /501 gold asked, 500 held/);
   assert.throws(() => sim.donate(0), /a whole amount of gold/);
   const r = sim.donate(201);
-  assert.deepEqual([r.xp, sim.items.get('gold'), sim.account.skills.alms.xp, sim.clock], [301, 299, 301, 0]);
+  assert.deepEqual([r.xp, sim.items.get('gold'), sim.account.skills.alms.xp, sim.clock], [301.5, 299, 301.5, 0]); // 201 x 1.5, not rounded
   assert.equal(sim.account.skills.alms.level, 4);
 });

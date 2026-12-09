@@ -135,3 +135,28 @@ export function beforeTrips(actions, results, trips, { slack = 1.5 } = {}) {
   }
   return out;
 }
+
+/**
+ * Which rounding explains the XP a server paid. `gains`: one skill's gains in a row with none missing,
+ * [{ amount (the XP the game's sums give, unrounded), paid (the whole XP the server added) }]. Returns how many
+ * gains each reading explains: { gains, carry, down, nearest, up }. `carry`: the amount is added unrounded, the
+ * whole part is paid and the fraction is kept for the next gain. The fraction the first gain met is not known, so
+ * every start that explains the run so far is kept; a gain no start explains is not counted and the count goes on
+ * from what that gain shows.
+ */
+export function roundingFits(gains) {
+  const out = { gains: gains.length, carry: 0, down: 0, nearest: 0, up: 0 }, eps = 1e-9;
+  let low = 0, high = 1; // the fraction held before the gain lies in [low, high)
+  for (const { amount, paid } of gains) {
+    const whole = Math.floor(amount + eps), part = Math.max(0, amount - whole);
+    if (paid === whole) out.down++;
+    if (paid === Math.round(amount)) out.nearest++;
+    if (paid === Math.ceil(amount - eps)) out.up++;
+    if (paid !== whole && paid !== whole + 1) { low = 0; high = 1; continue; }
+    const over = paid === whole + 1, from = over ? 1 - part : 0, to = over ? 1 : 1 - part;
+    let a = Math.max(low, from), b = Math.min(high, to);
+    if (a < b - eps || (part < eps && !over)) out.carry++; else { a = from; b = to; }
+    low = Math.max(0, a + part - (over ? 1 : 0)); high = Math.min(1, b + part - (over ? 1 : 0));
+  }
+  return out;
+}
