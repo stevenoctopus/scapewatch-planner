@@ -77,6 +77,28 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
 }
 
 /**
+ * The odds of a fight by many lives of the mob: an ESTIMATE for whoever plans (the simulation itself plays every
+ * fight roll by roll). `sheet`: fightSheet()'s result. Each life starts at full HP and spirit, with no food and no
+ * potion bought for it, and is rolled from a source of this function's own (`seed`); the game's rolls go back to
+ * whoever had them. Returns { seconds (mean of a life, to the kill or the death), taken (mean HP lost in a life),
+ * dealt (mean damage dealt), killed (the share of lives the mob lost), lives }.
+ */
+export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN } = {}) {
+  let a = seed >>> 0;
+  const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
+  const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, killed: 0, lives };
+  try {
+    for (let i = 0; i < lives; i++) {
+      const life = mobLife({ G: game.G, player: sheet.player, mob: sheet.mob, state: { hp: sheet.maxHp, spirit: sheet.maxSpirit }, readings });
+      out.seconds += life.seconds; out.taken += life.taken; out.killed += life.killed ? 1 : 0;
+      out.dealt += life.hits.reduce((t, x) => t + x, 0);
+    }
+  } finally { game.rollWith(was); }
+  for (const k of ['seconds', 'taken', 'dealt', 'killed']) out[k] /= lives;
+  return out;
+}
+
+/**
  * The XP of one blow of `damage`: { skill: XP }. skills: { acc, str } of the style fought with; train: 'acc' or
  * 'str', the XP toggle; bonus(skill): the skill's XP bonus; lucky: on a Lucky slay task.
  */

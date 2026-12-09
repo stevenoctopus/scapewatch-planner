@@ -471,5 +471,14 @@ the Feeble Rage Slime (1 in 500 a loot roll), and a new account dies on its firs
 food, gear and combat levels come first. `planner()` keeps its last plan when a solve fails (the simplex does not
 finish on every programme yet) and counts the failures.
 
-Not built yet: values for slay tasks at the account's own fight rates, gear and food, rerolls, lanes, levers, and the
-search over milestone orders.
+`sim/fight.js` `fightOdds(game, sheet)` estimates a fight for whoever plans: many lives of the mob rolled by the
+game's own attack code from a source of its own (the loader's `rollWith` hands back the source it replaces), giving
+the mean seconds, HP lost, damage dealt and the share of lives won. On a new account: unarmed it wins no life against
+any of the three slimes a Slay 1 account may be sent to (it deals 8 of their 20 to 28 HP before its own 20 are gone);
+with a Copper Dagger alone it kills a Feeble Rage Slime in 48 seconds and loses 10 HP doing it. HP does not come
+back between kills, so the roughly 250 on-task kills to the first lantern ask for a weapon first and then for some
+2,500 HP of food at these levels (less as the combat levels rise).
+
+Not built yet: fights and food in the plan at the account's own rates (kill time, HP as a thing made by cooking and
+used by kills), values for slay tasks, gear to make and wear, rerolls, lanes, levers, and the search over milestone
+orders.

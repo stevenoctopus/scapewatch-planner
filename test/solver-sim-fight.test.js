@@ -2,7 +2,7 @@
 // own attack code is asked for them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mobLife, fightSheet, combatXp } from '../src/solver/sim/fight.js';
+import { fightOdds, mobLife, fightSheet, combatXp } from '../src/solver/sim/fight.js';
 import { PLAN } from '../src/solver/sim/readings.js';
 import { game, logData, logMissing } from './solver/game.js';
 import { emptyAccount } from '../src/solver/entries/index.js';
@@ -226,4 +226,21 @@ test('which food: the one that heals most without wasting more than the set shar
   assert.equal(pickFood(foods, 13, 0.25), 'shrimp');
   assert.equal(pickFood(foods, 60, 0.25), 'crab'); // none held of the whale
   assert.equal(pickFood(foods, 4, 1), 'crab');
+});
+
+test('fightOdds(): the mean of many lives of a mob, rolled from a source of its own, with the game\'s rolls given back to whoever had them', () => {
+  // a game whose rolls come from one source; a player who hits 2 on a roll under 0.5 every 4 s, a mob of 6 HP that hits 1 every 3 s
+  let source = () => 0.99;
+  const g = { G: { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 }, rollWith(f) { const was = source; source = f; return was; } };
+  const sheet = { player: { interval: 4, strike: () => (source() < 0.5 ? 2 : 0) }, mob: { interval: 3, hp: 6, strike: () => 1 }, maxHp: 1000, maxSpirit: 5 };
+  const mine = source, odds = fightOdds(g, sheet, { lives: 4000, seed: 7 });
+  assert.equal(source, mine);
+  // three hits at one in two: 6 attacks on average, 24 s; the mob attacks every 3 s until then
+  assert.ok(Math.abs(odds.seconds - 24) < 0.6, 'seconds ' + odds.seconds);
+  assert.ok(Math.abs(odds.taken - 24 / 3) < 0.6, 'taken ' + odds.taken);
+  assert.deepEqual([odds.killed, odds.lives], [1, 4000]);
+  // the same seed gives the same odds; an account with too little HP dies in some of the lives
+  assert.deepEqual(fightOdds(g, sheet, { lives: 4000, seed: 7 }), odds);
+  const weak = fightOdds(g, { ...sheet, maxHp: 6 }, { lives: 4000, seed: 7 });
+  assert.ok(weak.killed > 0.1 && weak.killed < 0.9, 'killed ' + weak.killed);
 });

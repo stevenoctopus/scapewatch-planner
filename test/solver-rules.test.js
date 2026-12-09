@@ -63,6 +63,11 @@ test('a shared module\'s rolls come from the source the loader is given, and fro
   assert.equal(g.modules.CombatMath.roll(), 1.75);
   g.rollWith(null);
   assert.ok(g.modules.CombatMath.roll() < 2);
+  // a new source is given with the one it takes the place of, so that a borrower can put it back
+  const mine = () => 0.5, other = () => 0.25;
+  assert.equal(g.rollWith(mine), null);
+  assert.equal(g.rollWith(other), mine);
+  assert.equal(g.rollWith(null), other);
 });
 
 test('a client copy answers from its own state; a method that touches the page throws instead of acting', () => {

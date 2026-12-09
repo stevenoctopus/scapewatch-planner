@@ -194,7 +194,8 @@ export function moduleSources(text) {
  *    heal bonus of a food), _computeFoodHealMult() (the Chef's Spice multiplier), _computePotionEfficiency(),
  *    _eatCooldownSeconds() (the wait between two bites of auto-eat).
  *  - rollWith(uniform): from now on the shared modules' rolls (Math.random inside them) take their numbers from
- *    uniform(), numbers in [0, 1); rollWith(null) gives them back to Math.random.
+ *    uniform(), numbers in [0, 1); rollWith(null) gives them back to Math.random. Returns the source it takes the
+ *    place of (null for Math.random), so that a borrower can put it back.
  *  - slayTiers: the queue panel's table of slay masters, [{ id, prefix, levelMin, levelMax, master }] (null when the
  *    script has none).
  *  - whetstones: the craft panel's table { whetstone item id: the blueprint level it needs } (null when the script
@@ -258,6 +259,6 @@ export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel
   };
   return { G, modules: page, newClient: () => make(G, page, ...shared), newPanel: client => makePanel(G, client, page, ...shared),
     newTooltips: client => tooltipsMaker()(G, client, page, ...shared),
-    newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers, whetstones, rollWith(uniform) { source = uniform || null; } };
+    newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers, whetstones, rollWith(uniform) { const was = source; source = uniform || null; return was; } };
 }
 
