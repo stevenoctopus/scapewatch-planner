@@ -581,15 +581,19 @@ runs, with any amount of food.
 The hours of an order of milestones: `phases.js` `phased` turns a row of phases into one economy. Each phase has
 its own columns (the rates that hold while it lasts); what a phase makes is there in every later phase and in no
 earlier one; a need can be due by the end of a phase (the unlock that ends it). `order.js` `orderPlan(game, data,
-sim, [[entry, …], …])` builds the phases on the real game: each group of milestones is won in a phase of its own,
-at the account's rates with the groups before it owned, with what the account has reached now; the last phase is
-the plan of all the rest. About 2 s for one or two milestones. For an armed new account the Rage Slime's lantern
+sim, [[step, …], …])` builds the phases on the real game: each group of steps is done in a phase of its own, at
+the account's rates with the groups before it behind it and with what the account has reached when the phase
+starts; the last phase is the plan of all the rest. A step is a milestone to win (a log entry) or a level to reach
+(`{ skill, level }`: its XP is due in its phase, and the phases after it have what the level opens). A new account
+cannot win the tier 1 telescope first; with Fish 10 as a step before it, the fishing to level 10 takes 2.1 hours
+(743 shrimp actions) and the telescope's 125 tier 1 tasks 20.8 hours. About 2 s for one or two milestones. For an armed new account the Rage Slime's lantern
 first takes 12.2 hours and makes the whole 854 plan hours shorter; that lantern and then the first chest's lantern
 is 0.9 hours shorter than the other way round (what each saves on the other's phase). The hours are dominated by
 the last phase, which is still at nearly today's rates, so only differences between orders mean something yet.
 
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
-levels as steps of an order, and the search over milestone orders itself. The reroll price and the
+the attack skills' XP at the account's own rates (what it takes to beat the next mob), and the search over
+milestone orders itself. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
 replace.

@@ -47,3 +47,29 @@ test('real game: an order the solver used to lose its accuracy on (it called it 
   // the dear one first is the longer order
   assert.ok(other.hours > one.hours, one.hours + ' and ' + other.hours);
 });
+
+test('real game: a level is a step of an order: a milestone behind a level cannot come first, and can once the level is reached in a phase before it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), scope = 'task_completion_unlocks/telescope_t1';
+  // the tier 1 telescope rolls on finished skilling tasks of tier 1: a new account has reached no such activity
+  assert.throws(() => orderPlan(g, data, sim, [[scope]]), /cannot be had/);
+  const tier1 = [...sim.log.world.activities.values()].filter(a => a.skill === 'fish' && a.tier === 1).sort((a, b) => a.level - b.level)[0];
+  assert.ok(tier1.level > 1, 'tier 1 fishing is at level ' + tier1.level);
+  const xp = sim.account.skills.fish.xp, level = sim.account.skills.fish.level;
+  const r = orderPlan(g, data, sim, [[{ skill: 'fish', level: tier1.level }], [scope]]);
+  assert.equal(r.phases.length, 3);
+  // the first phase is the fishing up to that level with what a new account has reached: its XP, at tier 0
+  let fished = 0;
+  for (const [id, n] of r.x) {
+    const m = n > 1e-9 && /^(?:do|lucky):(.+)@p0$/.exec(id);
+    if (m) { const a = sim.log.world.activities.get(m[1]); assert.equal(a.tier, 0, id); if (a.skill === 'fish') fished += n; }
+  }
+  assert.ok(fished > 0 && r.phases[0].hours > 0, fished + ' fishing actions');
+  // the second phase holds tier 1 tasks: the telescope is 0.8% a finished task (1% once the shiny one is owned), so about 125 of them
+  const tasks = [...r.x].filter(([id]) => /^(?:do|lucky):.+@p1$/.test(id)).reduce((t, [id, n]) => { const a = sim.log.world.activities.get(/^(?:do|lucky):(.+)@p1$/.exec(id)[1]); return t + (a.tier === 1 ? n : 0); }, 0);
+  assert.ok(tasks > 0, 'tier 1 actions in the second phase: ' + tasks);
+  assert.ok(r.phases[1].hours > 1, r.phases[1].hours);
+  // the account is as it was
+  assert.deepEqual([sim.account.skills.fish.xp, sim.account.skills.fish.level], [xp, level]);
+  // a level already reached is no step
+  assert.throws(() => orderPlan(g, data, sim, [[{ skill: 'fish', level: 1 }]]), /reached already/);
+});
