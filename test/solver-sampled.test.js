@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundModel, lowerBound } from '../src/solver/bound/model.js';
-import { SURE, drawNeeds, sampledBound, seeded } from '../src/solver/bound/sampled.js';
+import { SURE, drawNeeds, sampledBound, seeded, provenFloor } from '../src/solver/bound/sampled.js';
+import { solveEconomy } from '../src/solver/bound/economy.js';
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
 const base = (over = {}) => ({
@@ -134,7 +135,7 @@ test('competing clocks: the sampled floor is under the true wait, whether one ro
   assert.ok(kills - 4 * se > 5);
 });
 
-test('a draw the solver gives up on still counts, at what the last solved draw\'s prices prove for it', () => {
+test('a draw the solver gives up on still counts, at what earlier row prices prove for it', () => {
   const input = base({ encounters: [slime], entries: [drop('gem', 1 / 500), drop('shard', 1 / 500)] });
   const all = sampledBound(input, { samples: 50, seed: 3 });
   assert.equal(all.priced, 0);
@@ -145,4 +146,13 @@ test('a draw the solver gives up on still counts, at what the last solved draw\'
   assert.ok(some.mean <= all.mean + 1e-9 && some.mean > 0.9 * all.mean, some.mean + ' against ' + all.mean);
   // any other failure is not swallowed
   assert.throws(() => sampledBound(input, { samples: 5, wrap: () => () => { throw new Error('economy: broken'); } }), /broken/);
+});
+
+test('a draw that is priced counts at the best floor any of the price sets at hand proves', () => {
+  const input = base({ encounters: [slime], entries: [drop('gem', 1 / 500), drop('shard', 1 / 500)] });
+  const model = boundModel(input), solved = solveEconomy(model);
+  const nothing = new Map([...solved.rowPrices.keys()].map(k => [k, 0]));
+  assert.equal(solveEconomy(model, { prices: nothing }).hours, 0);
+  const best = provenFloor(model, [nothing, solved.rowPrices, nothing]);
+  assert.ok(Math.abs(best - solved.hours) < 1e-9 && best > 0, best + ' against ' + solved.hours);
 });

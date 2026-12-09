@@ -121,15 +121,16 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **327.6 hours** for the 1,659 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **327.3 hours** for the 1,659 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
-The sampled floor for the same entries: **370.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
-draws from 338 to 455). On 4 of the 400 draws the solver lost accuracy; such a draw is counted at what the row
-prices of the last solved draw prove for it (any row prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
+The sampled floor for the same entries: **370.4 hours**, the mean of 400 draws (standard error 0.8 hours; single
+draws from 338 to 432). On 3 of the 400 draws the solver lost accuracy; such a draw is counted at the best of what
+the row prices at hand prove for it (the mean form's, the last solved draw's, the hardest solved draw's: any row
+prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
 the last of them, not for one.
 
 The script also lists the rules behind the floor that the game does not publish, in two groups. Most are rules the
@@ -155,6 +156,7 @@ keeps that list from growing unseen.
 | Fight time: a kill costs its mob's HP at the top damage rate; Life, Dodge and Defend XP closed | 328 h | 1,659 |
 | The same, sampled: every drop's luck drawn, mean of 400 draws (step 4) | 371.5 h ± 0.9 | 1,659 |
 | Every XP amount counted rounded up, damage XP strike by strike (the server's rounding is not published) | 327.6 h, sampled 370.7 h ± 0.9 | 1,659 |
+| The Slay bonus the server may add to levels in a fight (up to 4) counted on the strength skill | 327.3 h, sampled 370.4 h ± 0.8 | 1,659 |
 
 ## Step 5: the simulator (`src/solver/sim/`), in progress
 
@@ -173,6 +175,20 @@ values, each tied to its registered rule.
 - `play.js` the state: clock, account, log, items. The account's skills are the object the client copy reads, and
   every entry won is marked on the copy as the game stores it, so the next rate asked is this account's.
 
-Not built yet: processing and its materials, the task queue, fights, walking and banks, raids, crafting, gold,
-Barter, quests.
+- `xp.js` the XP bonus of any skill: the client's sum plus the slates' and shards' shares it leaves out.
+- `queue.js` what the task queue rolls: rows, options by lever weight, sizes, Lucky, rerolls.
+- `fight.js` a slay fight. `fightSheet` puts both sides to the game's own attack code (`CombatMath`): the player's
+  as the game's dashboard does, with the gear's passives; the mob's from its stat block. `mobLife` plays one mob's
+  life attack by attack, each attack rolled by the game's own `resolveAttack` on the simulation's numbers
+  (`rollWith` in the loader). `combatXp` splits a blow's XP.
+- `slay.js` what surrounds the fight: the respawn, the corruption chance, spirit back on a kill, the loot roll (a
+  common row, and on the slay task every rare on its own; the log follows the items that dropped).
+- `play.js` also: `kill`, `slayTask` (kills to the count, corrupted re-kills, the Reducer and Extender) and `die`
+  (the task cancelled at the game's price in reroll credits and gold).
+- `game.js` all of it on the real game: `gameSim(game, data, { seed })`.
+
+A first reading from it: a fresh account that fights the first mob (Feeble Acid Slime) unarmed and without food
+dies before the first kill, in all of 200 runs, under the cautious readings. Food comes next.
+
+Not built yet: food and auto-eat, ammo saving, gear, walking and banks, raids, crafting, gold, Barter, quests.
 

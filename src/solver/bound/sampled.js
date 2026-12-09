@@ -66,6 +66,11 @@ export function seeded(seed) {
   };
 }
 
+/** The best floor (hours) that any of the row price sets proves for `model`, without solving it. */
+export function provenFloor(model, priceSets) {
+  return Math.max(...priceSets.filter(Boolean).map(prices => solveEconomy(model, { prices }).hours));
+}
+
 /**
  * The sampled floor of a game (input as for model.js lowerBound):
  * { samples, mean, se, min, max, wald, priced, hours }: the mean of the drawn floors and its standard error, the mean
@@ -74,19 +79,25 @@ export function seeded(seed) {
 export function sampledBound(input, { samples = 100, seed = 1, onSample, wrap = f => f } = {}) {
   const model = boundModel(input), uniform = seeded(seed), solve = wrap(solveEconomy);
   const first = solveEconomy(model), wald = first.hours;
-  let prices = first.rowPrices, priced = 0;
+  let prices = first.rowPrices, priced = 0, top = null;
   let sum = 0, squares = 0, min = Infinity, max = -Infinity;
   for (let i = 0; i < samples; i++) {
     const drawn = { ...model, needs: drawNeeds(model.needs, uniform) };
     let h;
     try {
       const r = solve(drawn);
-      h = r.hours; prices = r.rowPrices || prices;
+      h = r.hours;
+      // The solver's answer is only what its row prices prove, and on a rare draw those come out poor. A draw
+      // can truly lie under the mean form's floor, so one that lands there gets a second look only: it counts at
+      // the better of what its own prices and the prices at hand prove, each a floor for this draw.
+      if (h < wald) { const again = provenFloor(drawn, [first.rowPrices, prices, ...(top ? [top.prices] : [])]); if (again > h) { h = again; priced++; } }
+      else { prices = r.rowPrices || prices; if (r.rowPrices && (!top || h > top.hours)) top = { hours: h, prices: r.rowPrices }; } // the hardest draw solved so far
     } catch (e) {
       // The solver lost its footing on this draw. Any row prices prove a floor for it (weak duality), so it counts
-      // at what the last solved draw's prices prove: lower than its own floor would be, never higher.
+      // at the best of what the prices at hand prove (the mean form's, the last solved draw's, the hardest solved
+      // draw's): lower than its own floor would be, never higher.
       if (!/^lp: /.test(e.message)) throw e;
-      h = solveEconomy(drawn, { prices }).hours; priced++;
+      h = provenFloor(drawn, [first.rowPrices, prices, ...(top ? [top.prices] : [])]); priced++;
     }
     sum += h; squares += h * h; min = Math.min(min, h); max = Math.max(max, h);
     if (onSample) onSample(i + 1, h);
