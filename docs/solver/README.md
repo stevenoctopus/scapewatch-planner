@@ -630,9 +630,20 @@ goblin 28,000; an Iron Dagger lowers that by a tenth to a third. Behind those st
 order `orderPlan` can cost (32.5 hours of slime kills at today's rates, then 5.1 hours for the drop). The training
 phase is at the rates of its start, so it is too long: levels on the way should be steps of their own.
 
+The search over orders: `search.js` `improveOrder(start, hoursOf, { budget, drop, left })` improves an order of
+steps by one move at a time while its hours fall: a step is taken out and put in at another place, the nearest
+places first; with `drop` a step that does not pay is left out, and one left out is put in where it pays. An
+order that cannot be had (a step before the step it needs) has no hours and is never taken, so nothing has to be
+told about which step needs which. It ends where no single move helps, which need not be the best order there
+is. `orderSearch(game, data, sim, steps)` is that search on the real game, each step a phase of its own and the
+hours `orderPlan`'s (a few seconds an order). For an unarmed new account it puts the Copper Dagger before the
+lantern. The solver used to call an order of seven phases impossible: a row that asks for nothing and that no
+column can help is left short by its own tie-breaking push, and many phases have many such rows; what is left of
+a row now counts only beyond its push.
+
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
-and the search over milestone orders itself (which also has to choose the weapon and the levels on the way to a
+and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a
 mob). `inputs` is not on in the plan the route policy picks by: a task's value would have to take off what the
 task uses first. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
