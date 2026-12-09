@@ -155,7 +155,7 @@ test('the top damage rate: the game\'s own attack code on the best gear, levels,
   }
   assert.equal(c.damagePerSecond, Math.max(...Object.values(c.styles).map(s => s.perSecond)));
   assert.ok(c.damagePerSecond > 300 && c.damagePerSecond < 3000, 'top damage a second ' + c.damagePerSecond);
-  // the most HP and spirit a slay mob has (HP is LIFE_HP_MULT x its life)
-  assert.equal(c.mobHp, 1000);
-  assert.equal(c.mobSpirit, Math.max(...data.encounters.map(e => data.mobTypes[e.mobs[0].mobType].spirit)));
+  // the most HP and spirit a slay mob has (HP is LIFE_HP_MULT x its life), as its corrupted self with +25% stats
+  assert.equal(c.mobHp, 1250);
+  assert.equal(c.mobSpirit, 1.25 * Math.max(...data.encounters.map(e => data.mobTypes[e.mobs[0].mobType].spirit)));
 });

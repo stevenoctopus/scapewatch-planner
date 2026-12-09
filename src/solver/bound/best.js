@@ -7,6 +7,8 @@
 // floor, the double gather cap) the best-ever account sits exactly on it, and the tests check that it does, so the
 // figures do not rest on "owning more is never slower".
 
+import { registered } from '../rules/register.js';
+
 /** Which bucket of the client's `unlocks` an item of each unlockType is kept in (the ones its rate code reads). */
 const BUCKET = { tool: 'tools', medallion: 'medallions', compass: 'compasses', relic: 'relics', banner: 'banners',
   ledger: 'ledgers', beacon: 'beacons', glyph: 'glyphs', tablet: 'tablets', globe: 'globes' };
@@ -183,9 +185,11 @@ export function bestEver(game, data) {
   // max hit, crits at the crit chance, and meets no defence. Then the style's best gear special (specialAtBest).
   const equipment = Object.values(data.items).filter(it => it.type === 'equipment');
   const slayMobs = data.encounters.map(e => data.mobTypes[e.mobs[0].mobType]);
-  const combat = { styles: {}, mobHp: Math.max(...slayMobs.map(m => m.life)) * G.LIFE_HP_MULT, mobSpirit: Math.max(...slayMobs.map(m => m.spirit || 0)) };
+  // the mob at its most: the corrupted one, with its stats raised (rule slay.corruptedStats)
+  const grown = registered('slay.corruptedStats').value.mult;
+  const combat = { styles: {}, mobHp: grown * Math.max(...slayMobs.map(m => m.life)) * G.LIFE_HP_MULT, mobSpirit: grown * Math.max(...slayMobs.map(m => m.spirit || 0)) };
   // the hardest blow a slay mob can land: its best strength at the top spirit modifier, as a crit
-  const mobBlow = Math.max(...slayMobs.map(m => G.critDamage(G.maxHit(G.buildScore(Math.max(m.heft, m.draw, m.surge), Math.max(m.meleeStrength || 0, m.rangeStrength || 0, m.magicStrength || 0), 0, true, G.SPIRIT_FACTOR_CAP)), G.mobCritDamageMult(m.slayLevel))));
+  const mobBlow = Math.max(...slayMobs.map(m => G.critDamage(G.maxHit(G.buildScore(Math.ceil(grown * Math.max(m.heft, m.draw, m.surge)), Math.ceil(grown * Math.max(m.meleeStrength || 0, m.rangeStrength || 0, m.magicStrength || 0)), 0, true, G.SPIRIT_FACTOR_CAP)), G.mobCritDamageMult(m.slayLevel))));
   const fighting = d.getTalentCombat(), critSources = d.getCritSources();
   const critShare = Math.max(0, ...Object.values(data.items).flatMap(it => (it.passives || []).filter(x => x.effect === 'crit_chance_damage').map(x => x.params.pct)));
   const gearSpecials = Object.entries(data.items).filter(([, it]) => it.slot === 'special' && it.special).map(([id, it]) => ({ id, ...it.special }));

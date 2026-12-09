@@ -45,10 +45,10 @@ export const XP_LEDGER = {
   slay: { closed: true, rules: ['slay.respawn', 'slay.corruptionRolls', 'slay.luckyLoot', 'xp.slates', 'xp.lamps'],
     sources: ['kills on slay tasks: a flat amount per mob (mobs.json), 5x on a corrupted re-kill', 'Lucky slay tasks (2x)', ...gift, 'raids pay none (Atlas systems/delve)'] },
   luck: { closed: false, sources: ['the XP of every Lucky task, mirrored 1:1', '10 x Luck level per new log entry (a gift)', ...gift],
-    missing: ['Lucky slay tasks mirror the combat XP of the fight, which has no proven top rate yet'] },
+    missing: ['Lucky slay tasks mirror the combat XP of the fight: nothing proven limits how much damage can be dealt on Lucky tasks yet (rule combat.luckyShares)'] },
   alms: { closed: false, sources: ['1 XP per gold donated', 'the thank-you reward', ...gift], missing: ['gold: its sources are not counted yet'] },
   delve: { closed: false, sources: ['damage dealt in raids x the tier multiplier', 'a flat amount per completed run', ...gift],
-    missing: ['XP per point of damage in raids, which needs a proven top damage rate'] },
+    missing: ['damage in raids has no proven top rate: specials that deal a share of a mob\'s max HP or spirit (Ambush, Execute, Soul Siphon) have no ceiling in the Chaos Dungeon, whose mobs the server makes and keeps strengthening (rule chaos.waves)'] },
   fortify: { closed: false, sources: ['every Fortress action: 1 + 0.36 x wave', 'waves survived squared at the end of a run', ...gift],
     missing: ['XP per action grows with the wave number, and no highest wave is established'] },
 };
