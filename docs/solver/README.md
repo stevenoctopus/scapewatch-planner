@@ -695,7 +695,17 @@ a new account the dagger, the Rage Slime lantern and four more boosts take 184 h
 estimate from 28,567 to 24,085 hours; the total of a chain is the cost of a real route (the steps, then the
 grind at the rates they leave), so it falls as good steps are added.
 
-Not built yet: the chain built by payback with level rungs as candidates, task prices from the chain, a score for a stretch of play at fixed prices, a
+The chain built by payback (`build.js`). `chainBuild(game, data, sim, { first, only, most, least, refresh })`
+grows a chain one step at a time: at each state the entry that saves the most hours of the plan for every hour it
+takes (what it saves read off that state's plan as in `milestones.js`, what it costs by `stepCost`), until none
+returns `least` hours for one. Only the candidate about to be taken is looked at afresh; every `refresh` steps
+all savings are read anew. Nearly every entry is a candidate (1,029 for a new account: the game's rates rise with
+the number of entries owned), but most sit behind a gate: a level that opens the activity, the strength for the
+mob, a quest, a dungeon. Those are passed over until the gate is behind the account, and the builder does not add
+gates as steps yet. A level is no candidate in itself: by the plan it saves nothing (what is not reached is costed
+as on the day it is reached), it only opens what is behind it.
+
+Not built yet: gates as steps of the chain (levels, strength, quests, dungeons), task prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
 and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a

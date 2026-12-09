@@ -23,7 +23,9 @@ import { PLAN } from '../sim/readings.js';
 import { planInput } from './plan.js';
 
 /**
- * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id }.
+ * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id }; or a function
+ * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
+ * steps before (`done`, as returned), so it can choose by the account as it then is (build.js).
  * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays } }], rest (the hours of the plan
  * of what is left once every step is behind the account) }. The account of `sim` is left as it was.
  */
@@ -55,12 +57,30 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN } = {}) {
     } finally { for (const [skill, s] of Object.entries(was)) Object.assign(skills[skill], s); }
   };
   const go = i => {
-    if (i === steps.length) {
+    const step = Array.isArray(steps) ? steps[i] : steps(i, out);
+    if (step === undefined || step === null) {
       const { input } = planInput(game, data, sim, { readings, inputs: true });
       rest = solveEconomy(boundModel(input)).hours;
       return;
     }
-    const step = steps[i], k = kind(step);
+    const cost = stepCost(game, data, sim, step, { readings });
+    out.push({ step, ...cost });
+    behind(step, cost.xp, () => go(i + 1));
+  };
+  go(0);
+  return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest };
+}
+
+/**
+ * One step alone for the account of `sim` as it is: { hours (the least that win it at its own rates, with only
+ * what it has reached), xp: { skill: XP the answer pays } }. Throws where the step cannot be had as the account is.
+ */
+export function stepCost(game, data, sim, step, { readings = PLAN } = {}) {
+  const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world;
+  const kind = s => (typeof s === 'string' ? 'entry' : s.craft !== undefined ? 'craft' : 'level');
+  const name = s => ({ entry: () => s, craft: () => s.craft, level: () => s.skill + ' ' + s.level })[kind(s)]();
+  {
+    const k = kind(step);
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
       if (step.level <= skills[step.skill].level) throw new Error('chain: ' + name(step) + ' is reached already');
@@ -68,7 +88,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN } = {}) {
       if (!world.recipes[step.craft]) throw new Error('chain: no recipe makes ' + step.craft);
       try { crafting(world, d, () => Infinity, step.craft, { readings }); } catch (e) { throw new Error('chain: ' + e.message.replace(/^craft: /, '') + ' when its step comes'); }
     } else {
-      if (!byId.has(step)) throw new Error('chain: no entry ' + step);
+      if (!sim.log.entries.some(e => e.id === step)) throw new Error('chain: no entry ' + step);
       if (sim.book.owned.has(step)) throw new Error('chain: ' + step + ' is owned already');
     }
     // the step alone, as the account is now: only what it has reached, and no other need
@@ -94,9 +114,6 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN } = {}) {
     for (const skill of Object.keys(xp)) if (!(xp[skill] > 1e-6)) delete xp[skill]; // the solver's tie-breaking pushes are no XP
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)
     if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);
-    out.push({ step, hours: r.hours, xp });
-    behind(step, xp, () => go(i + 1));
-  };
-  go(0);
-  return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest };
+    return { hours: r.hours, xp };
+  }
 }
