@@ -46,6 +46,41 @@ test('playing the queue\'s skilling tasks as they come: time passes, levels come
   assert.equal(sim.d.collectionsCount, sim.book.owned.size);
 });
 
+test('the rows of the queue on the real game: five rows, the top one played, a new one at the bottom each time', { skip }, () => {
+  const sim = gameSim(game(), logData(), { seed: 7 });
+  assert.equal(sim.queue.fill(), 5);
+  assert.equal(sim.queue.bar, 5);
+  assert.throws(() => sim.queue.setBar(2), /Surveyor's Mark/);
+  for (let i = 0; i < 6; i++) {
+    const second = sim.queue.rows[1];
+    // the skilling option of the top row
+    sim.queue.pick(0, sim.queue.rows[0].options.findIndex(o => o.kind === 'skilling'));
+    const task = sim.queue.advance();
+    assert.equal(task.kind, 'skilling');
+    assert.equal(sim.queue.rows.length, 5);
+    assert.equal(sim.queue.rows[0], second);
+    assert.ok(sim.runTask(task).progress >= task.quantity);
+  }
+  assert.equal(sim.credits, 200 + 6);
+});
+
+test('bank diaries on the real game: a step per activity and mob at each bank\'s nodes, and a finished task does one', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 7 });
+  const banks = Object.values(sim.d.diary.byBank);
+  assert.equal(banks.length, data.nodes.filter(n => n.type === 'bank').length);
+  assert.equal(banks.reduce((t, b) => t + b.total, 0), 2611);
+  const task = sim.queue.newRow('skills', 'tier1').options.find(o => o.kind === 'skilling');
+  sim.runTask(task);
+  const node = data.nodes.find(n => n.id === task.node), diary = sim.d.diary.byBank[node.nearestBankId];
+  assert.equal(diary.completed, 1);
+  assert.equal(sim.diaryLog[0].bank, node.nearestBankId);
+  // the game's own client code reads the tier from this state: one step of this bank's is no fifth yet
+  assert.ok(diary.total > 5);
+  assert.equal(sim.d.diaryTierForNode(task.node), 0);
+  diary.tier = 3;
+  assert.equal(sim.d.diaryTierForNode(task.node), 3);
+});
+
 test('teleport crystals on the real map: a Perfect Crystal\'s charge takes a far task\'s walk away', { skip }, () => {
   const g = game(), data = logData(), walker = gameSim(g, data, { seed: 5 }), sim = gameSim(g, data, { seed: 5 });
   // the node farthest from the start

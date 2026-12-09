@@ -53,6 +53,7 @@ export const PLAN = {
   'quest.raidStep': 'cleared', // a quest's Fortress step asks for its wave cleared; a dungeon step for a completed run
   'lamp.use': 'own level',   // lamps of one request all pay at the level before it; the Massive Lamp pays each other skill by its own level
   'bard.gold': 0,            // the gold of a Bard gold row
+  'diary.steps': 'task',     // a diary step is done by a finished task of its activity or mob ('action': by the first action or kill; 'never')
   'chest.gear': 'nothing',   // a chest roll on a gear row or the wrap's row gives nothing ('piece': the gear piece)
   'scroll.overLimit': 'lost', // a scroll rolled while its tier is full is lost ('kept': held over the limit)
 };

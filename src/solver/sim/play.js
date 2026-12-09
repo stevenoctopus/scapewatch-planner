@@ -24,6 +24,7 @@ import { stallAction, rollPanel, charmRow } from './barter.js';
 import { questXpBonus, questRefusal, stepDone } from './quests.js';
 import { leverCost, leverRange } from './levers.js';
 import { xpBonus } from './xp.js';
+import { newDiary, diaryStep } from './diaries.js';
 import { discoverTools, newScroll, stepsPassed, stepByDiscover, chestRow, chestQuantity } from './scrolls.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
@@ -35,7 +36,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier = () => 0, startMs = 0, chests = null }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier, startMs = 0, chests = null }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const raidOf = new Map(raids.map(r => [r.id, r])), partySize = registered('raid.fullParty').value.size;
@@ -163,6 +164,23 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     sheets.set(key, { version, sheet });
     return sheet;
   };
+  // bank diaries (diaries.js), where there is a map: kept on the client copy as the game keeps them. A step done may
+  // reach a tier, which frees a pip of the node levers at the bank's nodes: credits spent on that pip come back
+  if (mapped && !(d.diary && d.diary.loaded)) d.diary = newDiary(d.nodesData, encounters);
+  const tierAt = diaryTier || (node => { const n = nodeOf.get(node), b = n && d.diary && d.diary.byBank[n.type === 'bank' ? n.id : n.nearestBankId]; return b ? b.tier : 0; });
+  const diaryDone = (key, node, when) => {
+    if (!mapped || readings['diary.steps'] !== when) return;
+    const n = nodeOf.get(node), done = n && diaryStep(d.diary, n.nearestBankId, key);
+    if (!done) return;
+    sim.diaryLog.push({ bank: done.bankId, key, tier: done.tier, at: sim.clock });
+    if (done.tier === done.was) return;
+    for (const [skill, set] of Object.entries(sim.levers.nodes || {})) {
+      for (const [id, position] of Object.entries(set)) {
+        const at = nodeOf.get(id);
+        if (at && at.nearestBankId === done.bankId) sim.skillCredits.own[skill] += leverCost(G, 'node', position, done.was) - leverCost(G, 'node', position, done.tier);
+      }
+    }
+  };
   // a scroll rolled by Bard: held while the tier has room (scroll.overLimit), its steps where the server would put
   // them (scroll.targets: each at a skill node of the map, all alike); it is no item and takes no room in the bag
   if (!d.scrolls) d.scrolls = {};
@@ -271,6 +289,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     levers, // the lever settings the queue rolls by: { skills: { skill: position }, activities: { skill: { id: { weight, quantity } } }, nodes: { skill: { node: position } } }
     skillCredits: { shared: G.STARTING_TOTAL_SKILL_CREDITS || 0, own: Object.fromEntries(skills.map(s => [s, G.STARTING_INDIVIDUAL_SKILL_CREDITS || 0])) },
     scrolls: d.scrolls, // the treasure scrolls held, as the game keeps them: id → { tier, steps: [{ targetNodeId, completed }], completedSteps, totalSteps }
+    diaryLog: [], // every diary step done: { bank, key, tier (of the bank's diary then), at (the clock) }
     scrollLog: [], // every scroll finished: { tier, at (the clock), by ('walk' or 'discover') }
     questLog: [], // every quest step done: { quest, step, at (the clock) }
     panel: null, // the Barter panel as last rolled: { level, charges, slots, charmed } (none before the first roll: the plan of rule barter.firstPanel)
@@ -323,6 +342,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         won.push(...account.took(book.roll(gathered, { row: as.item === row ? null : as.item })));
         for (const id of as.extra) { pack(id); won.push(...account.took(book.roll(gathered, { row: id }))); }
       }
+      diaryDone('skill:' + act.skill + ':' + act.id, sim.place, 'action');
       // a Discover action that worked may do a scroll's step (scroll.discover), at the skill's own level
       if (act.skill === 'discover' && !c.failed) chested(stepByDiscover(d, G, { tier: act.tier, level: account.skills.discover.level, uniform }), won, 'discover');
       if (mapped && act.input) bag.slots++; // processing: one of the inputs carried is used, or was to be
@@ -357,6 +377,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const unit = { of: 'task', kind: 'skilling', tier: act.tier };
       out.entries.push(...account.took(book.roll(unit)));
       discovered(act.skill, unit, out);
+      diaryDone('skill:' + act.skill + ':' + act.id, sim.place, 'task');
       questEvent({ type: 'task', nodeId: mapped ? sim.place : task.node });
       return out;
     },
@@ -413,6 +434,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       }
       if (life.died) { out.died = true; return out; }
       out.killed = true;
+      diaryDone('combat:' + taskId, enc.nodeId, 'action');
       questEvent({ type: 'kill', taskId });
       const down = x => Math.floor(x + 1e-9), times = corrupted ? corruption.reKillXp : 1;
       const doubled = lucky && onTask ? G.LUCK_TASK_XP_MULT - 1 : 0;
@@ -503,7 +525,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (lever === 'node' && mapped && !nodeOf.has(id)) throw new Error('sim: no node ' + id);
       const [low, high] = leverRange(G, lever, { processing: !!act && act.kind === 'processing' });
       if (!(Number.isInteger(to) && to >= low && to <= high)) throw new Error('sim: the ' + lever + ' lever moves between ' + low + ' and ' + high);
-      const set = sim.levers, floor = lever === 'node' ? diaryTier(id) : 0;
+      const set = sim.levers, floor = lever === 'node' ? tierAt(id) : 0;
       const slot = shared ? (set.skills ||= {}) : lever === 'node' ? ((set.nodes ||= {})[skill] ||= {}) : (((set.activities ||= {})[skill] ||= {})[id] ||= { weight: 0, quantity: 0 });
       const key = shared ? skill : lever === 'node' ? id : lever, from = slot[key] || 0;
       const cost = leverCost(G, lever, to, floor) - leverCost(G, lever, from, floor), held = shared ? sim.skillCredits.shared : sim.skillCredits.own[skill];
@@ -960,6 +982,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       sim.skillCredits.own.slay += G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'slay' })));
       discovered('slay', { of: 'task', kind: 'slay' }, out);
+      diaryDone('combat:' + task.taskId, encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId, 'task');
       questEvent({ type: 'task', nodeId: encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId });
       return out;
     },

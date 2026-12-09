@@ -289,8 +289,13 @@ checked against the game's code on the real data). Which task the server then ro
 Levers are in (`levers.js`, `sim.setLever`, `sim.skillCredits`): the skill levers, Quests and Luck are paid from
 the shared pool, an activity's, a mob's and a node's from the skill's own; lowering a lever gives its credits back;
 a level pays a shared credit and a finished task one of its skill's. On the real game the settings live in the
-game's own Task Weights object, so its Lucky chance and odds read them. Bank diaries, which make node levers partly
-free, are not played yet (`diary.steps`): every pip is paid.
+game's own Task Weights object, so its Lucky chance and odds read them. Bank diaries make node levers partly free (`diaries.js`,
+`diary.tiers`): a bank's diary has a step for each activity and each mob at the nodes that bank to it (2,611 steps
+over the 60 banks), every fifth of them done is a tier, and a tier frees one more pip of the node levers there and
+gives back the credits spent on it. The state is kept on the client copy as the game keeps it, so the game's own
+`diaryTierForNode` reads it; `sim.diaryLog` lists the steps done. What completes a step is the server's
+(`diary.steps`, unknown): the plan takes a finished task of the activity or mob, the more demanding of the two ways
+the Atlas names.
 
 The daily tools, skips and the row a death adds follow the wiki's task queue and dying guides (read 2026-12-09).
 `queue.tools(row)`, `queue.stamp(row)`, `queue.seal(row)` and `queue.write(row, { activity, node, lever })` work on
@@ -339,5 +344,14 @@ the Wayfarer's Wrap as rows of weight 1, while the client's constants give gear 
 (`chest.gear`, unknown): the plan keeps those rows in the table and lets a roll that lands on one give nothing,
 which is the least either source gives.
 
-Not built yet: the Chaos Dungeon, the NEW TASKS bar, bank diaries.
+The rows of the queue (`queue.js`: `rows`, `lane`, `master`, `bar`, `fill`, `pick`, `move`, `setBar`, `setLane`,
+`setMaster`, `advance`; rule `queue.rows`). The queue holds its rows, top first. When the task being done ends, the
+top row's picked task is next, the rows move up and a freshly rolled row enters just above the NEW TASKS bar; rows
+below the bar stay. The bar sits at the bottom until the Surveyor's Mark is owned, then it can be set anywhere
+from under the first row down. Rows can be dragged and an option picked in any row. After a death the toggle is
+back on Skilling and the row added is the death's. Where a row enters that the queue gains with total level or the
+Auditor's Docket is not stated (`queue.rowGain`): the plan lets it enter like any new row. Which row, option, lane
+and bar to choose is the policy's work (step 6).
+
+Not built yet: the Chaos Dungeon (its waves are made by the server; it waits for recorded runs).
 

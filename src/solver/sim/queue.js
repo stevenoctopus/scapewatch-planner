@@ -21,7 +21,13 @@
 //   Task Weights window shows: the Quests lever's weight among the rollable skills', plus the points of the Questing
 //   Sextants and telescopes, 100% at most. What the server then rolls is not published (queue.questShare): the plan
 //   takes the shown share as the chance and every task the account can do at such a step's nodes as alike.
-// Not here: the rows of the queue themselves and the NEW TASKS bar (held by whoever plays), skips (play.js).
+//   The rows (queue.rows): the queue holds rowCount() rows, top first. When the task being done ends, the top row's
+//   picked task is next and a freshly rolled row enters just above the NEW TASKS bar, which sits at the bottom until
+//   the Surveyor's Mark lets it be set; rows below the bar stay where they are. Rows can be dragged, an option picked
+//   in any row. The lane toggle and the master steer only the rows rolled after they are set; a death puts the
+//   toggle back on Skilling and adds the death's row.
+// Not here: skips and what a death costs (play.js), and which row, option, lane and bar to choose (whoever plays).
+import { registered } from '../rules/register.js';
 
 /**
  * G: the game's Constants. activities: Map 'skill/activity' → { skill, id, level, kind, nodes } (entries/world.js).
@@ -121,6 +127,9 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
     return task;
   };
   const used = tool => { daily[TOOLS[tool].day] = today(); };
+  const minInsert = registered('queue.rows').value.minInsert;
+  let barAt = null; // where the NEW TASKS bar was set (null: never moved)
+  const rowAt = i => { const r = queue.rows[i]; if (!r) throw new Error('queue: no row ' + i); return r; };
   const queue = {
     get credits() { return purse.credits; },
     set credits(n) { purse.credits = n; },
@@ -129,6 +138,62 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       return Math.min(G.TASK_QUEUE_SLOTS, G.TASK_QUEUE_BASE_SLOTS + byLevel + (owns('auditors_docket') ? 1 : 0));
     },
     sizeRange, rollSkilling, rollSlay,
+    rows: [], // the queued rows, top first: { options, picked }
+    lane: 'skills', // the lane toggle: 'skills' or 'slay'
+    master: slayTiers[0].id, // the slay master whose mobs the queue rolls
+    /** How many rows sit above the NEW TASKS bar: new rows enter there. The bottom without the Surveyor's Mark. */
+    get bar() {
+      const n = queue.rows.length;
+      return owns('surveyors_mark') && barAt !== null ? Math.min(Math.max(minInsert, barAt), n) : n;
+    },
+    /** Set the NEW TASKS bar under `above` rows (the Surveyor's Mark). */
+    setBar(above) {
+      if (!owns('surveyors_mark')) throw new Error("queue: the Surveyor's Mark is not owned");
+      const n = queue.rows.length;
+      if (!Number.isInteger(above) || above < minInsert || above > n) throw new Error('queue: the bar sits between row ' + minInsert + ' and row ' + n);
+      barAt = above;
+    },
+    /** Flip the lane toggle: rows rolled from now on are of this lane. */
+    setLane(lane) {
+      if (lane !== 'skills' && lane !== 'slay') throw new Error('queue: no lane ' + lane);
+      queue.lane = lane;
+    },
+    /** Choose the slay master: one the Slay level reaches. */
+    setMaster(master) {
+      pool(master);
+      queue.master = master;
+    },
+    /** Roll rows until the queue is full; each enters just above the bar (queue.rowGain). Returns how many came. */
+    fill() {
+      let came = 0;
+      while (queue.rows.length < queue.rowCount()) { queue.rows.splice(queue.bar, 0, queue.newRow(queue.lane, queue.master)); came++; }
+      return came;
+    },
+    /** Pick option `option` of row `row` (indexes from the top, from the left). */
+    pick(row, option) {
+      const r = rowAt(row);
+      if (!Number.isInteger(option) || option < 0 || option >= r.options.length) throw new Error('queue: row ' + row + ' has no option ' + option);
+      r.picked = option;
+    },
+    /** Drag row `from` to place `to`. */
+    move(from, to) {
+      const r = rowAt(from);
+      rowAt(to);
+      queue.rows.splice(from, 1);
+      queue.rows.splice(to, 0, r);
+    },
+    /**
+     * The task being done has ended (finished, skipped, or died on: `death`): the top row's picked task is next
+     * and is returned; the rows above the bar move up and a new row enters just above the bar. After a death the
+     * toggle is back on Skilling and the new row is the death's.
+     */
+    advance({ death = false } = {}) {
+      const top = rowAt(0), at = queue.bar - 1;
+      queue.rows.shift();
+      if (death) queue.lane = 'skills';
+      queue.rows.splice(at, 0, death ? queue.deathRow() : queue.newRow(queue.lane, queue.master));
+      return top.options[top.picked];
+    },
     /** The chance of each skilling task an option can be: Map 'skill/activity@node' → probability. */
     skillingOdds() {
       const st = stages(), odds = new Map(), tasks = questTasks(), share = questShareOf(st, tasks);

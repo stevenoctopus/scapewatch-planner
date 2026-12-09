@@ -272,3 +272,84 @@ test('a Quests task is any task the account can do at a viable step\'s nodes, ea
   near(odds.get('cook/shrimp@hearth'), (1 - share) * 0.5);
   near([...odds.values()].reduce((t, p) => t + p, 0), 1);
 });
+
+// --- the rows of the queue and the NEW TASKS bar ---
+const tagged = q => { q.fill(); q.rows.forEach((r, i) => { r.tag = 'r' + i; }); return q; };
+const tags = q => q.rows.map(r => r.tag || 'new');
+
+test('the queue fills to its row count on the lane the toggle is on; a row gained later enters like any new row', () => {
+  const state = { owned: new Set() };
+  const q = make({ state });
+  assert.deepEqual(q.rows, []);
+  assert.equal(q.fill(), 5);
+  assert.equal(q.rows.length, 5);
+  assert.deepEqual(q.rows[0].options.map(o => o.kind), ['slay', 'skilling', 'skilling']);
+  assert.equal(q.fill(), 0);
+  q.setLane('slay');
+  state.owned.add('auditors_docket');
+  assert.equal(q.fill(), 1);
+  assert.deepEqual(q.rows[5].options.map(o => o.kind), ['skilling', 'slay', 'slay']);
+  assert.throws(() => q.setLane('raids'), /no lane raids/);
+});
+
+test('when a task ends the top row\'s picked task is next, the rows move up and a new row enters at the bottom', () => {
+  const q = tagged(make());
+  q.pick(0, 2);
+  const picked = q.rows[0].options[2];
+  assert.equal(q.advance(), picked);
+  assert.deepEqual(tags(q), ['r1', 'r2', 'r3', 'r4', 'new']);
+  assert.throws(() => q.pick(0, 3), /row 0 has no option 3/);
+  assert.throws(() => q.pick(7, 0), /no row 7/);
+});
+
+test('rows can be dragged up and down', () => {
+  const q = tagged(make());
+  q.move(3, 0);
+  assert.deepEqual(tags(q), ['r3', 'r0', 'r1', 'r2', 'r4']);
+  q.move(0, 4);
+  assert.deepEqual(tags(q), ['r0', 'r1', 'r2', 'r4', 'r3']);
+  assert.throws(() => q.move(0, 5), /no row 5/);
+});
+
+test('the NEW TASKS bar sits at the bottom until the Surveyor\'s Mark is owned; then new rows enter just above it and rows below it stay', () => {
+  const state = { owned: new Set() };
+  const q = tagged(make({ state }));
+  assert.equal(q.bar, 5);
+  assert.throws(() => q.setBar(2), /the Surveyor's Mark is not owned/);
+  state.owned.add('surveyors_mark');
+  q.setBar(2);
+  assert.equal(q.bar, 2);
+  q.advance();
+  assert.deepEqual(tags(q), ['r1', 'new', 'r2', 'r3', 'r4']);
+  // the bar goes no higher than under the first row, and no lower than the bottom
+  assert.throws(() => q.setBar(0), /the bar sits between row 1 and row 5/);
+  assert.throws(() => q.setBar(6), /the bar sits between row 1 and row 5/);
+  q.setBar(1);
+  q.advance();
+  assert.deepEqual(tags(q), ['new', 'new', 'r2', 'r3', 'r4']);
+  // a bar set while the mark was owned does nothing without it
+  state.owned.delete('surveyors_mark');
+  assert.equal(q.bar, 5);
+});
+
+test('a death puts the toggle back on Skilling and the row it adds holds skilling tasks only, none Lucky', () => {
+  const q = tagged(make({ state: { lucky: { skilling: 1, slay: 1 } } }));
+  q.setLane('slay');
+  const top = q.rows[0].options[q.rows[0].picked];
+  assert.equal(q.advance({ death: true }), top); // the next task comes forward as after any task
+  assert.equal(q.lane, 'skills');
+  assert.deepEqual(q.rows[4].options.map(o => [o.kind, o.lucky]), [['skilling', false], ['skilling', false], ['skilling', false]]);
+});
+
+test('the slay master is chosen among those the Slay level reaches', () => {
+  const state = { levels: { fish: 1, cook: 1, slay: 1 } };
+  const q = make({ state });
+  assert.equal(q.master, 'tier1');
+  assert.throws(() => q.setMaster('tier2'), /master tier2 needs Slay 30/);
+  assert.throws(() => q.setMaster('tier9'), /no slay master tier9/);
+  state.levels.slay = 30;
+  q.setMaster('tier2');
+  q.setLane('slay');
+  q.fill();
+  assert.equal(q.rows[0].options[1].taskId, 'dire_wolf');
+});
