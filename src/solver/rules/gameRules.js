@@ -1,0 +1,145 @@
+// The game's own rules, read out of the game's script and run as they are.
+//
+// The game's bundle starts with the modules its server and client share:
+//   Constants        every published number (MAX_LEVEL, PET_XP_DIVISOR, …) and formula (successRate, luckChance, …)
+//   CombatMath       hit chance, max hit, damage reduction, attack interval, crits
+//   EffectiveLevel   combat effective levels from pets, capes, tools, potions and talents
+//   RaidTreeEffects  what a set of Delve / Fortify talent nodes adds up to
+//   SpecialEffects   gear specials and passives
+// and then holds the client's state object: the player's skills, unlocks, pets, capes and bank, with the methods the
+// game's own panels and tooltips call to show action time, success chance, double gather, XP bonus, combat stats and
+// walking distance (actionDurationFor, successChanceFor, doubleGatherOrSaveFor, getSkillXpBonus, …).
+//
+// The solver does not copy any of this. It loads those modules and calls them, and it fills a copy of the client
+// state with a hypothetical account and asks it. So a rate the client can show ("this account plus that tool") is
+// exactly what the game shows for it, and no formula can be transcribed wrongly. Rules the client does not hold
+// (the server's) are in register.js, each with its source and status.
+//
+// The bundle is never in this repository (it is the game's). The app reads it from the page; tests and scripts read
+// it from the folder in SW_GAME_DATA. fingerprints.json records a short hash of every rule of the build the solver
+// was last checked against, so a new build shows exactly which rules moved (scripts/rules-check.mjs).
+
+// Where Constants starts: its first key, which no other object in the bundle has. The name before it is the bundle's
+// (minified) name for Constants, which the other modules use.
+const CONSTANTS_AT = /([A-Za-z_$][\w$]*)=\{RELEASE_DATE_ISO:/;
+// Where the client state object starts, by its first keys.
+const CLIENT_AT = /([A-Za-z_$][\w$]*)=\{connected:!1,initialized:!1/;
+// How every shared module ends: it hands itself to the page (or to Node).
+const MODULE_TAIL = '(typeof window!="undefined"?window:typeof globalThis!="undefined"?globalThis:this)';
+const MODULE_HEAD = '(function(e){';
+// The shared modules the solver uses, by the name each registers under.
+const MODULES = ['CombatMath', 'RaidTreeEffects', 'EffectiveLevel', 'SpecialEffects'];
+
+// Words no rules module has a use for. A module that mentions one is refused instead of being run.
+const FORBIDDEN = /\b(globalThis|self|eval|Function|import|require|process|constructor|__proto__|prototype|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|indexedDB|postMessage)\b/;
+// The harmless idioms the game's modules do use, taken out before the check: the Node branch of each module (never
+// taken here: `module` is undefined), and the one prototype call.
+const IDIOMS = [
+  /typeof module!="undefined"&&module\.exports\?[\w$]+=require\("[.\/\w-]+"\):/g,
+  /if\(typeof module!="undefined"&&module\.exports\)try\{[\w$]+=require\("[.\/\w-]+"\)\}catch\([\w$]+\)\{[\w$]+=null\}else /g,
+  /Object\.prototype\.hasOwnProperty\.call/g,
+];
+// Page names the client state object mentions in methods the solver never calls. All are undefined inside the copy
+// (`window` is the modules object), so calling such a method throws instead of doing anything.
+const SHADOWED = ['document', 'localStorage', 'sessionStorage', 'fetch', 'XMLHttpRequest', 'WebSocket', 'navigator', 'location', 'console', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'Image', 'Audio', 'alert', 'module', 'require', 'globalThis', 'self'];
+// For the client state object the page names above are expected; these are not.
+const CLIENT_FORBIDDEN = /\b(globalThis|self|eval|Function|import|require|process|constructor|__proto__)\b/;
+// Rules every part of the solver relies on; a Constants without them is not the rules module.
+const REQUIRED = ['MAX_LEVEL', 'XP_HARD_CAP', 'SUCCESS_BASE', 'MIN_ACTION_DURATION', 'PET_XP_DIVISOR', 'successRate', 'luckChance', 'actionDurationFinal', 'chestDToolOneIn'];
+
+/** The source text that starts at `text[open]` (a `{` or `(`) and runs to its matching close, skipping strings. */
+function balanced(text, open) {
+  const up = text[open], down = up === '{' ? '}' : ')';
+  let quote = null, d = 0, i = open;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'" || c === '`') quote = c;
+    else if (c === up) d++;
+    else if (c === down) { d--; if (d === 0) break; }
+  }
+  if (i >= text.length) throw new Error('game rules: a module in the game script does not close');
+  return text.slice(open, i + 1);
+}
+
+function refuse(src, what, forbidden) {
+  let s = src;
+  for (const re of IDIOMS) s = s.replace(re, '');
+  const m = forbidden.exec(s);
+  if (m) throw new Error('game rules: ' + what + ' mentions "' + m[1] + '", which a rules module has no use for');
+}
+
+/** The source text of the game's Constants object literal inside the bundle `text`, and the bundle's name for it. */
+export function constantsSource(text) {
+  const m = CONSTANTS_AT.exec(text);
+  if (!m) throw new Error('game rules: the Constants module was not found in the game script');
+  return { name: m[1], src: balanced(text, m.index + m[1].length + 1) };
+}
+
+/**
+ * The game's Constants object from the bundle `text`, frozen. Its functions are the game's own code, so
+ * G.successRate(level, reqLevel, sources) is exactly what the game computes.
+ */
+export function loadGameRules(text) {
+  const { src } = constantsSource(text);
+  refuse(src, 'the Constants module', FORBIDDEN);
+  const G = new Function('Math', 'Date', 'window', 'document', 'return (' + src + ')')(Math, Date);
+  const gone = REQUIRED.filter(k => G[k] === undefined);
+  if (gone.length) throw new Error('game rules: the Constants module lacks ' + gone.join(', '));
+  return Object.freeze(G);
+}
+
+/** The source text of the client state object literal inside the bundle `text`. */
+export function clientSource(text) {
+  const at = CLIENT_AT.exec(text);
+  if (!at) throw new Error('game rules: the client state object was not found in the game script');
+  return balanced(text, at.index + at[1].length + 1);
+}
+
+/** The shared modules of MODULES found in the bundle `text`: { name: source of its `(function(e){…})` }. */
+export function moduleSources(text) {
+  const out = {};
+  let from = 0;
+  for (;;) {
+    const tail = text.indexOf(MODULE_TAIL, from);
+    if (tail < 0) break;
+    from = tail + MODULE_TAIL.length;
+    const reg = /e\.([A-Za-z_]\w*)=[\w$]+\)\}\)$/.exec(text.slice(Math.max(0, tail - 80), tail));
+    if (!reg || !MODULES.includes(reg[1]) || out[reg[1]]) continue;
+    // the module is the `(function(e){…})` that ends right at the tail: try each head before it, nearest first
+    for (let head = text.lastIndexOf(MODULE_HEAD, tail); head >= 0; head = text.lastIndexOf(MODULE_HEAD, head - 1)) {
+      const src = balanced(text, head);
+      if (head + src.length === tail) { out[reg[1]] = src; break; }
+      if (head + src.length > tail) continue; // a head inside a string or a nested function of a larger module
+      break; // closed before the tail: an earlier, separate module
+    }
+  }
+  return out;
+}
+
+/**
+ * The game's rules and client model from the bundle `text`: { G, modules, newClient }.
+ *  - G: the Constants object (loadGameRules).
+ *  - modules: { CombatMath, RaidTreeEffects, EffectiveLevel, SpecialEffects }, the game's own shared modules.
+ *  - newClient(): a fresh copy of the game's client state object with the game's empty defaults, bound to G and the
+ *    modules. Set its fields (skills, unlocks, pets, capes, itemsData, raidTrees, …) and call its reading methods.
+ * `data.raidTrees` is the game's raid-trees.json (the talent trees); without it talents count for nothing.
+ */
+export function loadGame(text, data = {}) {
+  const G = loadGameRules(text);
+  const { name } = constantsSource(text);
+  const page = {}; // what the modules see as `window`
+  if (data.raidTrees) page.RAID_TREES_DATA = data.raidTrees;
+  const srcs = moduleSources(text);
+  for (const m of MODULES) {
+    if (!srcs[m]) throw new Error('game rules: the ' + m + ' module was not found in the game script');
+    refuse(srcs[m], 'the ' + m + ' module', FORBIDDEN);
+    new Function(name, 'Math', 'module', 'require', 'window', 'document', 'return ' + srcs[m])(G, Math)(page);
+    if (!page[m]) throw new Error('game rules: the ' + m + ' module did not load');
+  }
+  const client = clientSource(text);
+  refuse(client, 'the client state object', CLIENT_FORBIDDEN);
+  const make = new Function(name, 'window', ...SHADOWED, 'return (' + client + ')');
+  return { G, modules: page, newClient: () => make(G, page) };
+}
+
