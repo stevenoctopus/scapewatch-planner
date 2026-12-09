@@ -20,7 +20,7 @@ import { respawnSeconds, almsRespawnCut, corruptionChance, spiritRegen, lootRoll
 import { raidWave, waveGap, slotGrowth } from './raid.js';
 import { fortressBattle, bagTrip, fortifyXp } from './fortress.js';
 import { plunderGold, withPurses, almsXp } from './gold.js';
-import { stallAction } from './barter.js';
+import { stallAction, rollPanel, charmRow } from './barter.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
@@ -153,6 +153,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
     sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
   };
+  // the Barter panel's inputs: a skill's level (1 for a skill the account does not have) and the Trader's Notes tiers owned
+  const levelOf = skill => (account.skills[skill] ? account.skills[skill].level : 1);
+  const notesOwned = () => Object.values(d.unlocks && d.unlocks.notes || {}).filter(Boolean).length;
   // one cooldown at a Barter stall (barter.js): gold out, an item and Barter XP in. On a Barter task the gold at
   // hand is what the task carries (`carried`), otherwise all the account's gold
   let carried = null;
@@ -183,6 +186,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     autoEat: { hpThreshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION }, eaten: 0,
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
     barterCredits: G.STARTING_BARTER_REROLL_CREDITS || 0, // barter reroll credits (the Barter panel's)
+    panel: null, // the Barter panel as last rolled: { level, charges, slots, charmed } (none before the first roll: the plan of rule barter.firstPanel)
     tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
     /** One cooldown of the activity `key` ('skill/activity'). Returns cooldown()'s result with `entries` won. */
     act(key, { lucky = false } = {}) {
@@ -386,6 +390,58 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       sim.items.set('gold', held - gold);
       gainXp('alms', out.xp, out.entries);
       return out;
+    },
+    /**
+     * Roll a new Barter panel (barter.js; rules barter.panel, barter.panelOdds): BARTER_REROLL_COST barter credits
+     * go, and the panel open before is dropped with whatever charges it had left. Takes no time. Returns the panel.
+     */
+    rollPanel() {
+      if (!world) throw new Error('sim: no items to roll a panel from');
+      const level = account.skills.barter.level, cost = G.BARTER_REROLL_COST;
+      if (level < G.BARTER_PANEL_UNLOCK_LEVELS[0]) throw new Error('sim: the Barter panel opens at Barter ' + G.BARTER_PANEL_UNLOCK_LEVELS[0]);
+      if (sim.barterCredits < cost) throw new Error('sim: a panel roll takes ' + cost + ' barter credits, ' + sim.barterCredits + ' held');
+      sim.barterCredits -= cost;
+      sim.panel = { ...rollPanel({ G, world, levelOf, notes: notesOwned(), uniform, readings }), charmed: false };
+      return sim.panel;
+    },
+    /**
+     * Buy or sell `quantity` units on the panel's row `index`, as the row says: each unit spends a charge. A buy
+     * needs the gold; a sale leaves one of the item and its gold counts the Coin Purses. The last charge pays the
+     * panel's XP at the Barter level then, a step for each Trader's Notes tier and for the talent, with no XP
+     * bonus (the plan of rule xp.bonusScope). Takes no time. Returns { gold (in, or out as a negative), xp, entries }.
+     */
+    trade(index, quantity = 1) {
+      const panel = sim.panel, slot = panel && panel.slots.find(s => s.index === index);
+      if (!slot) throw new Error('sim: the panel has no row ' + index);
+      if (!(Number.isInteger(quantity) && quantity > 0)) throw new Error('sim: a trade takes a whole number of units');
+      if (quantity > panel.charges) throw new Error('sim: ' + quantity + ' asked, ' + panel.charges + ' charges left');
+      if (slot.price === null) throw new Error('sim: the price of ' + slot.itemId + ' is not known (rule barter.panelPrice)');
+      const held = sim.items.get(slot.itemId) || 0, gold = sim.items.get('gold') || 0, out = { gold: 0, xp: 0, entries: [] };
+      if (slot.side === 'buy') {
+        if (slot.price * quantity > gold) throw new Error('sim: ' + slot.price * quantity + ' gold asked, ' + gold + ' held');
+        out.gold = -slot.price * quantity;
+        keep(slot.itemId, quantity);
+      } else {
+        if (quantity > held - 1) throw new Error('sim: ' + quantity + ' asked, ' + Math.max(0, held - 1) + ' can be sold');
+        out.gold = withPurses(d, G, slot.price * quantity);
+        sim.items.set(slot.itemId, held - quantity);
+      }
+      sim.items.set('gold', gold + out.gold);
+      panel.charges -= quantity;
+      if (panel.charges === 0) {
+        out.xp = G.barterPanelXp(account.skills.barter.level, notesOwned() + (d._getTalentEffects().barterPanelXp || 0));
+        gainXp('barter', out.xp, out.entries);
+      }
+      return out;
+    },
+    /** Use Trader's Charm on the panel's row `index` (barter.js charmRow): once a roll. Returns the row as it is now. */
+    charm(index) {
+      const panel = sim.panel, at = panel ? panel.slots.findIndex(s => s.index === index) : -1;
+      if (at < 0) throw new Error('sim: the panel has no row ' + index);
+      if (!(d.unlocks && d.unlocks.barterCharms && d.unlocks.barterCharms.traders_charm)) throw new Error('sim: Trader\'s Charm is not owned');
+      if (panel.charmed) throw new Error('sim: Trader\'s Charm was already used on this panel');
+      panel.charmed = true;
+      return panel.slots[at] = charmRow({ G, world, slot: panel.slots[at], notes: notesOwned(), uniform, readings });
     },
     /** Scrap a gem weapon for the gems of its upgrades (craft.js scrapping). Returns { gems, gold (paid) }. */
     scrap(itemId) {

@@ -189,7 +189,8 @@ values, each tied to its registered rule.
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
 - `raid.js` one raid wave fought by a party (`raidWave`), the gap between waves, the corruption of a wave's slots;
   `sim.raid(id)` in `play.js` runs a tiered dungeon with clones.
-- `barter.js` one cooldown at a Barter stall (`stallAction`) and what a stall sells (`stallItems`).
+- `barter.js` one cooldown at a Barter stall (`stallAction`) and what a stall sells (`stallItems`); the Barter
+  panel: what its rows can hold (`panelItems`), a roll (`rollPanel`) and Trader's Charm (`charmRow`).
 - `gold.js` what a Plunder gold row pays, the Coin Purses' share, the XP of gold given to Alms (`sim.donate`).
 - `fortress.js` the Fortress: the battle of one run on its clocks (`fortressBattle`), one bag of a member
   (`bagTrip`), the Fortify XP of a bag (`fortifyXp`); `sim.fortress({ you, clones })` in `play.js` runs one.
@@ -257,5 +258,14 @@ to one tier above it, each alike, which is what one account's recorded buys at t
 general stalls and the Grand Market have no reading and cannot be played yet. What a failed action costs and what
 a task does when its gold is spent are open (`barter.stall`).
 
-Not built yet: the Chaos Dungeon, the Barter panel, quests, Potions of Discovery on tasks.
+The Barter panel is in (`sim.rollPanel`, `sim.trade`, `sim.charm`): a roll takes 10 barter credits and gives each
+open row an item, a side and a price; a unit bought or sold spends one of the roll's charges (5 a Barter level); a
+sale leaves one of the item and its gold counts the Coin Purses; the last charge pays the panel's XP at the Barter
+level then, with no XP bonus; Trader's Charm flips one row a roll. Which item, side and modifier a row gets is the
+server's: by Steven's decision every item a row's type can hold, both sides and every modifier are alike
+(`barter.panelOdds`). How a price is rounded and what a piece of equipment or a potion is worth are not published
+(`barter.panelPrice`): the simulator rounds a buy up and a sale down, values equipment at 0.75 of its materials (seen
+on one account's panel) and does not trade potion rows.
+
+Not built yet: the Chaos Dungeon, quests, Potions of Discovery on tasks.
 

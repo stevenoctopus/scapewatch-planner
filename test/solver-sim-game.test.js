@@ -102,6 +102,27 @@ test('Barter stalls on the real game: what the reading has each stall sell, and 
   assert.ok(sim.items.get(c.bought[0]) === 1 && sim.account.skills.barter.xp > before);
 });
 
+test('the Barter panel on the real game: no roll under Barter 10, then rows from the pools the levels reach, at prices inside the game\'s margins', { skip }, () => {
+  const sim = gameSim(game(), logData(), { seed: 3 });
+  sim.barterCredits = 40;
+  assert.throws(() => sim.rollPanel(), /opens at Barter 10/);
+  const items = sim.log.world.items;
+  sim.account.addXp('barter', logData().xpTable[25]);
+  const level = sim.account.skills.barter.level;
+  assert.ok(level >= 20 && level < 40, 'Barter ' + level);
+  for (let i = 0; i < 4; i++) {
+    const p = sim.rollPanel();
+    // rows 0 (resource, Barter 10) and 3 (equipment, Barter 20); every other skill is level 1: tier 0 only
+    assert.deepEqual([p.slots.map(s => s.index), p.charges], [[0, 3], 5 * level]);
+    const [res, eq] = p.slots;
+    assert.ok(['raw', 'processed'].includes(items[res.itemId].type) && items[res.itemId].tier === 0, res.itemId);
+    assert.ok(['equipment', 'potion'].includes(items[eq.itemId].type) && items[eq.itemId].tier === 0, eq.itemId);
+    const value = items[res.itemId].value, [low, high] = res.side === 'buy' ? [0.9, 1.5] : [0.5, 1.1];
+    assert.ok(res.price >= Math.floor(value * low) && res.price <= Math.ceil(value * high), res.itemId + ' ' + res.side + ' at ' + res.price);
+  }
+  assert.equal(sim.barterCredits, 0);
+});
+
 test('the Fortress spots are no places for a task: no activity is offered there', { skip }, () => {
   const sim = gameSim(game(), logData(), { seed: 1 });
   for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);

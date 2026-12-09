@@ -50,3 +50,104 @@ export function stallAction({ G, buys, rates, level, gold, value, uniform, readi
   }
   return out;
 }
+
+// --- The Barter panel ---
+//
+// What the game publishes (the client's Barter panel and its tooltips, Constants; rule barter.panel): six rows,
+// BARTER_PANEL_SLOT_TYPES, each open from its Barter level (BARTER_PANEL_UNLOCK_LEVELS); a row buys or sells one
+// item at its value times a modifier, a buy between BUY_MIN - 0.02 a Trader's Notes tier and BUY_MAX, a sale
+// between SELL_MIN and SELL_MAX + 0.02 a tier; a roll has barterPanelCharges(Barter level) charges for all its rows,
+// one a unit bought or sold; the pools a row draws from reach the tier of the lowest of Barter and the pool's
+// skills (the "Barter Pool Access" tooltip). Which item, side and modifier a row gets is the server's (rule
+// barter.panelOdds, Steven's decision: all alike), and so are the rounding of a price and the value of an item
+// that items.json gives none (rule barter.panelPrice).
+
+/** The pools of the client's "Barter Pool Access" tooltip: the skills that cap each, and what it holds as rule barter.panelOdds is read. */
+export const PANEL_POOLS = [
+  { label: 'Raw Fish', slot: 'resource', caps: ['fish'], type: 'raw', skill: 'fish' },
+  { label: 'Cooked Fish', slot: 'resource', caps: ['fish', 'cook'], type: 'processed', skill: 'cook' },
+  { label: 'Raw Ore', slot: 'resource', caps: ['mine'], type: 'raw', skill: 'mine' },
+  { label: 'Bars', slot: 'resource', caps: ['mine', 'smith'], type: 'processed', skill: 'smith' },
+  { label: 'Raw Forage', slot: 'resource', caps: ['forage'], type: 'raw', skill: 'forage' },
+  { label: 'Craft Mats', slot: 'resource', caps: ['forage', 'craft'], type: 'processed', skill: 'craft' },
+  { label: 'Raw Essences', slot: 'resource', caps: ['invoke'], type: 'raw', skill: 'invoke' },
+  { label: 'Imbued Mats', slot: 'resource', caps: ['invoke', 'imbue'], type: 'processed', skill: 'imbue' },
+  { label: 'Raw Herbs', slot: 'resource', caps: ['farm'], type: 'raw', skill: 'farm' },
+  { label: 'Smith Equip', slot: 'equipment', caps: ['mine', 'smith'], recipe: 'smith' },
+  { label: 'Craft Equip', slot: 'equipment', caps: ['forage', 'craft'], recipe: 'craft' },
+  { label: 'Imbue Equip', slot: 'equipment', caps: ['invoke', 'imbue'], recipe: 'imbue' },
+  { label: 'Potions', slot: 'equipment', caps: ['farm', 'brew'], type: 'potion', skill: 'brew' },
+];
+
+/** The highest tier a pool reaches at `level`, the lowest of Barter and the pool's skills (the tooltip's own sum). */
+export const panelTierCap = level => (level >= 99 ? 10 : Math.floor(level / 10));
+
+/**
+ * The items a row of each type can hold at the account's levels (levelOf(skill)), as rule barter.panelOdds is
+ * read: a resource pool holds the raw or processed items of its skill, an equipment pool the pieces of its skill's
+ * recipes that pay crafting XP (no gem upgrade, whetstone, chaos or god piece), the Potions pool the potions; each
+ * up to the pool's tier. Returns { resource: [item ids], equipment: [item ids] }, pools in the tooltip's order.
+ */
+export function panelItems(world, levelOf) {
+  const out = { resource: [], equipment: [] };
+  for (const pool of PANEL_POOLS) {
+    const cap = panelTierCap(Math.min(levelOf('barter'), ...pool.caps.map(levelOf)));
+    for (const [id, it] of Object.entries(world.items)) {
+      if (!(it.tier <= cap)) continue;
+      const r = pool.recipe && world.recipes[id];
+      if (pool.recipe ? r && r.skill === pool.recipe && r.xpPerCraft > 0 && it.type === 'equipment' : it.type === pool.type && it.skill === pool.skill) out[pool.slot].push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * The value a panel row's price starts from (rule barter.panelPrice): the item's own value; for a piece of
+ * equipment, which has none, the reading's share of the value of its recipe's materials; null where neither is
+ * known (the potions).
+ */
+export function panelValue(world, itemId, readings) {
+  const it = world.items[itemId], r = world.recipes[itemId];
+  if (typeof it.value === 'number') return it.value;
+  if (it.type !== 'equipment' || !r) return null;
+  let sum = 0;
+  for (const m of r.materials) { const v = world.items[m.itemId] && world.items[m.itemId].value; if (typeof v !== 'number') return null; sum += v * m.qty; }
+  return sum * readings['barter.panelPrice'].gearShare;
+}
+
+// a row's modifier range by its side: each Trader's Notes tier widens the end that favours the player
+const range = (G, side, notes) => (side === 'buy'
+  ? [G.BARTER_PRICE_MOD_BUY_MIN - notes * G.TRADER_NOTES_MARGIN_BONUS, G.BARTER_PRICE_MOD_BUY_MAX]
+  : [G.BARTER_PRICE_MOD_SELL_MIN, G.BARTER_PRICE_MOD_SELL_MAX + notes * G.TRADER_NOTES_MARGIN_BONUS]);
+// the gold of one unit: a buy and a sale are rounded as rule barter.panelPrice is read
+const priced = (world, itemId, side, modifier, readings) => {
+  const value = panelValue(world, itemId, readings);
+  if (value === null) return null;
+  const how = readings['barter.panelPrice'][side], raw = value * modifier;
+  return how === 'up' ? Math.ceil(raw - 1e-9) : Math.floor(raw + 1e-9);
+};
+const sided = ({ G, world, slot, side, notes, uniform, readings }) => {
+  const [low, high] = range(G, side, notes), modifier = low + uniform() * (high - low);
+  return { ...slot, side, modifier, price: priced(world, slot.itemId, side, modifier, readings) };
+};
+
+/**
+ * A panel roll at the account's levels (rule barter.panelOdds): each row open at the Barter level draws, in the
+ * rows' order, its item (every item its type can hold alike), its side (buy or sell alike) and its modifier (even
+ * over its side's range). notes: the Trader's Notes tiers owned.
+ * Returns { level, charges, slots: [{ index, type, itemId, side, modifier, price (gold a unit; null: not known) }] }.
+ */
+export function rollPanel({ G, world, levelOf, notes, uniform, readings }) {
+  const level = levelOf('barter'), items = panelItems(world, levelOf), slots = [];
+  G.BARTER_PANEL_SLOT_TYPES.forEach((type, index) => {
+    if (level < G.BARTER_PANEL_UNLOCK_LEVELS[index] || !items[type].length) return;
+    const itemId = items[type][Math.min(items[type].length - 1, Math.floor(uniform() * items[type].length))];
+    slots.push(sided({ G, world, slot: { index, type, itemId }, side: uniform() < 0.5 ? 'buy' : 'sell', notes, uniform, readings }));
+  });
+  return { level, charges: G.barterPanelCharges(level), slots };
+}
+
+/** Trader's Charm on a row: the other side, with a modifier drawn again from that side's range. Returns the new row. */
+export function charmRow({ G, world, slot, notes, uniform, readings }) {
+  return { ...sided({ G, world, slot, side: slot.side === 'buy' ? 'sell' : 'buy', notes, uniform, readings }), charmed: true };
+}

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newSim } from '../src/solver/sim/play.js';
-import { stallAction, stallItems } from '../src/solver/sim/barter.js';
+import { stallAction, stallItems, panelItems, rollPanel, charmRow } from '../src/solver/sim/barter.js';
 import { PLAN } from '../src/solver/sim/readings.js';
 
 const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
@@ -12,6 +12,10 @@ const G = {
   SCRAP_XP_DIVISOR: 2, BARTER_MIN_GOLD_RESERVE: 1, WITHDRAW_COINS_AMOUNT_PER_BARTER_LEVEL: 20, BARTER_REROLL_CREDIT_PER_BARTER_TASK: 2, STARTING_BARTER_REROLL_CREDITS: 0, COIN_PURSE_GOLD_BONUS_PER: 0.01,
   barterCost: (value, level) => Math.max(1, Math.floor(value * (0.8 - (level - 1) * 0.1))),
   maxLevelFor: () => 5, collectionUnlockLuckXp: () => 0, activityFailXP: xp => Math.max(1, Math.floor(xp * 0.1)),
+  // the panel: rows at hand-made levels, the game's own margins
+  BARTER_PANEL_UNLOCK_LEVELS: [1, 3, 5, 2, 4, 5], BARTER_PANEL_SLOT_TYPES: ['resource', 'resource', 'resource', 'equipment', 'equipment', 'equipment'],
+  BARTER_PRICE_MOD_BUY_MIN: 0.9, BARTER_PRICE_MOD_BUY_MAX: 1.5, BARTER_PRICE_MOD_SELL_MIN: 0.5, BARTER_PRICE_MOD_SELL_MAX: 1.1, TRADER_NOTES_MARGIN_BONUS: 0.02,
+  BARTER_REROLL_COST: 10, barterPanelCharges: level => 5 * level, barterPanelXp: (level, steps) => Math.floor(level * (10 + 10 * steps)),
 };
 const rates = { seconds: 10, success: 0.7, save: 0, scrapDivisor: 2, xp: { success: 9, fail: 1, lucky: 18 } };
 const buys = [{ itemId: 'raw_shrimp', weight: 1 }, { itemId: 'shrimp', weight: 1 }];
@@ -88,4 +92,135 @@ test('a Barter task carries gold by the Barter level, runs on scrap coins once i
   assert.deepEqual([r.cooldowns, sim.items.get('gold'), sim.items.get('shrimp'), sim.account.skills.barter.xp], [4, 488, 1, 9 + 3 * 4.5]);
   assert.equal(sim.barterCredits, 2);
   assert.equal(sim.credits, 1);
+});
+
+// --- the panel ---
+const world = {
+  items: {
+    raw_shrimp: { type: 'raw', skill: 'fish', tier: 0, value: 10 }, raw_perch: { type: 'raw', skill: 'fish', tier: 1, value: 20 }, raw_crab: { type: 'raw', skill: 'fish', tier: 2, value: 40 },
+    shrimp: { type: 'processed', skill: 'cook', tier: 0, value: 15 }, perch: { type: 'processed', skill: 'cook', tier: 1, value: 30 },
+    copper_ore: { type: 'raw', skill: 'mine', tier: 0, value: 4 }, copper_bar: { type: 'processed', skill: 'smith', tier: 0, value: 5 },
+    copper_dagger: { type: 'equipment', tier: 0 }, tin_dagger: { type: 'equipment', tier: 1 }, feeble_copper_dagger: { type: 'equipment', tier: 0, gemTier: 0 },
+    skirmish_potion_t0: { type: 'potion', skill: 'brew', tier: 0 }, life_soup_t0: { type: 'processed', skill: 'brew', tier: 0, value: 9 }, gold: { type: 'currency', value: 1 },
+  },
+  recipes: {
+    copper_dagger: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 10 }], xpPerCraft: 20 }, tin_dagger: { skill: 'smith', materials: [{ itemId: 'copper_bar', qty: 30 }], xpPerCraft: 40 },
+    feeble_copper_dagger: { skill: 'smith', materials: [{ itemId: 'copper_dagger', qty: 1 }], xpPerCraft: 0 },
+  },
+};
+const levels = l => skill => l[skill] || 1;
+
+test('what a panel row can hold: each pool of the game\'s tooltip up to the tier its lowest skill and Barter reach', () => {
+  // Raw Fish: min(25, 30) -> T2. Cooked Fish: min(25, 30, 12) -> T1. Raw Ore: mine 5 -> T0. Bars: T0.
+  // Smith Equip: mine 5 -> T0, base recipes only. Potions: farm and brew 1 -> T0. Soups are in no pool.
+  const got = panelItems(world, levels({ barter: 25, fish: 30, cook: 12, mine: 5, smith: 40 }));
+  assert.deepEqual(got, { resource: ['raw_shrimp', 'raw_perch', 'raw_crab', 'shrimp', 'perch', 'copper_ore', 'copper_bar'], equipment: ['copper_dagger', 'skirmish_potion_t0'] });
+  // the Barter level caps every pool; at 99 a pool reaches T10
+  assert.deepEqual(panelItems(world, levels({ barter: 9, fish: 99, cook: 99 })).resource, ['raw_shrimp', 'shrimp', 'copper_ore', 'copper_bar']);
+  assert.deepEqual(panelItems(world, levels({ barter: 99, mine: 99, smith: 99 })).equipment, ['copper_dagger', 'tin_dagger', 'skirmish_potion_t0']);
+});
+
+test('a panel roll: each unlocked row draws its item, its side and its modifier; charges by the Barter level', () => {
+  // Barter 2 opens rows 0 (resource) and 3 (equipment). Row 0: 0.3 of 4 items is shrimp, 0.2 a buy row, 0.4 of
+  // 0.9..1.5 is 1.14: 15 x 1.14 = 17.1, a buy rounds up. Row 3: 0.1 of 2 is the dagger, 0.7 a sell row, 0.25 of
+  // 0.5..1.1 is 0.65: its value is 0.75 x 10 bars x 5 = 37.5, x 0.65 = 24.375, a sale rounds down.
+  const p = rollPanel({ G, world, levelOf: levels({ barter: 2 }), notes: 0, uniform: seq(0.3, 0.2, 0.4, 0.1, 0.7, 0.25), readings: PLAN });
+  assert.deepEqual([p.level, p.charges, p.slots.length], [2, 10, 2]);
+  assert.deepEqual(p.slots.map(s => [s.index, s.type, s.itemId, s.side, s.price]), [[0, 'resource', 'shrimp', 'buy', 18], [3, 'equipment', 'copper_dagger', 'sell', 24]]);
+  assert.ok(Math.abs(p.slots[0].modifier - 1.14) < 1e-9 && Math.abs(p.slots[1].modifier - 0.65) < 1e-9);
+  // each Trader's Notes tier widens the good end of both ranges by 0.02: a buy from 0.86, a sale up to 1.14
+  const n = rollPanel({ G, world, levelOf: levels({ barter: 2 }), notes: 2, uniform: seq(0.3, 0.2, 0, 0.1, 0.7, 0.999999), readings: PLAN });
+  assert.ok(Math.abs(n.slots[0].modifier - 0.86) < 1e-9 && Math.abs(n.slots[1].modifier - 1.14) < 1e-5);
+  // a potion has no published value: its row has no price
+  const q = rollPanel({ G, world, levelOf: levels({ barter: 2 }), notes: 0, uniform: seq(0.3, 0.2, 0.4, 0.6, 0.7, 0.25), readings: PLAN });
+  assert.deepEqual([q.slots[1].itemId, q.slots[1].price], ['skirmish_potion_t0', null]);
+});
+
+test('Trader\'s Charm flips a row to the other side and draws its modifier again from that side\'s range', () => {
+  const p = rollPanel({ G, world, levelOf: levels({ barter: 2 }), notes: 0, uniform: seq(0.3, 0.2, 0.4, 0.1, 0.7, 0.25), readings: PLAN });
+  // the buy row of shrimp becomes a sell row: 0.55 of 0.5..1.1 is 0.83, 15 x 0.83 = 12.45, rounded down
+  const s = charmRow({ G, world, slot: p.slots[0], notes: 0, uniform: seq(0.55), readings: PLAN });
+  assert.deepEqual([s.index, s.itemId, s.side, s.price, s.charmed], [0, 'shrimp', 'sell', 12, true]);
+  assert.ok(Math.abs(s.modifier - 0.83) < 1e-9);
+  assert.equal(charmRow({ G, world, slot: p.slots[1], notes: 0, uniform: seq(0.4), readings: PLAN }).side, 'buy');
+});
+
+// --- the panel in play ---
+const panelSim = (uniform, over = {}) => {
+  const sim = newSim({ G, d: { ...client(), _getTalentEffects: () => ({}), ...over }, skills: ['barter', 'fish', 'cook', 'mine', 'smith', 'farm', 'brew', 'life', 'luck'],
+    xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map(), entries: [], uniform, world });
+  sim.account.addXp('barter', 30); // Barter 2: rows 0 and 3
+  return sim;
+};
+const rolled = [0.3, 0.2, 0.4, 0.1, 0.7, 0.25]; // shrimp to buy at 18, a copper dagger to sell at 24
+
+test('rolling the panel takes 10 barter credits and the first row\'s Barter level; a new roll drops the old panel', () => {
+  const sim = panelSim(seq(...rolled));
+  assert.throws(() => sim.rollPanel(), /10 barter credits/);
+  sim.barterCredits = 25;
+  const p = sim.rollPanel();
+  assert.deepEqual([sim.barterCredits, p.charges, p.slots.map(s => s.itemId), sim.panel === p], [15, 10, ['shrimp', 'copper_dagger'], true]);
+  sim.rollPanel();
+  assert.deepEqual([sim.barterCredits, sim.panel.charges, sim.account.skills.barter.xp], [5, 10, 30]); // no XP for the dropped charges
+  const low = newSim({ G: { ...G, BARTER_PANEL_UNLOCK_LEVELS: [2, 3, 5, 2, 4, 5] }, d: client(), skills: ['barter', 'life', 'luck'], xpTable: { 1: 0, 2: 30 }, activities: new Map(), entries: [], uniform: seq(0.5), world });
+  low.barterCredits = 10;
+  assert.throws(() => low.rollPanel(), /opens at Barter 2/);
+});
+
+test('buying on a panel row: the gold goes, the items come, each unit spends a charge', () => {
+  const sim = panelSim(seq(...rolled));
+  sim.barterCredits = 10;
+  sim.items.set('gold', 60);
+  sim.rollPanel();
+  const r = sim.trade(0, 3);
+  assert.deepEqual([r.gold, sim.items.get('gold'), sim.items.get('shrimp'), sim.panel.charges, sim.clock], [-54, 6, 3, 7, 0]);
+  assert.throws(() => sim.trade(0, 1), /18 gold asked, 6 held/);
+  assert.throws(() => sim.trade(1, 1), /no row 1/);
+  assert.throws(() => sim.trade(0, 8), /8 asked, 7 charges left/);
+  assert.throws(() => sim.trade(0, 0.5), /whole number/);
+});
+
+test('selling on a panel row: all but one of the items held, for the row\'s price with the Coin Purses', () => {
+  const sim = panelSim(seq(...rolled), { unlocks: { coinPurses: { a: true, b: true, c: true, d: true, e: true } } });
+  sim.barterCredits = 10;
+  sim.items.set('copper_dagger', 4);
+  sim.rollPanel();
+  assert.throws(() => sim.trade(3, 4), /4 asked, 3 can be sold/);
+  const r = sim.trade(3, 3);
+  // 3 x 24 = 72 gold, +5% with five purses, rounded down
+  assert.deepEqual([r.gold, sim.items.get('gold'), sim.items.get('copper_dagger'), sim.panel.charges], [75, 75, 1, 7]);
+});
+
+test('the last charge pays the panel\'s XP at the Barter level then, a step for each Trader\'s Notes tier, with no XP bonus', () => {
+  const sim = panelSim(seq(...rolled), { unlocks: { notes: { notes_t1: true } }, getSkillXpBonus: () => 0.5 });
+  sim.barterCredits = 10;
+  sim.items.set('gold', 1000);
+  sim.rollPanel();
+  assert.equal(sim.trade(0, 9).xp, 0);
+  sim.account.addXp('barter', 70); // Barter 3 before the last charge
+  const r = sim.trade(0, 1);
+  assert.deepEqual([r.xp, sim.account.skills.barter.xp, sim.panel.charges], [3 * 20, 100 + 60, 0]);
+  assert.throws(() => sim.trade(0, 1), /1 asked, 0 charges left/);
+});
+
+test('a row whose item has no known price cannot be traded', () => {
+  const sim = panelSim(seq(0.3, 0.2, 0.4, 0.6, 0.7, 0.25));
+  sim.barterCredits = 10;
+  sim.items.set('skirmish_potion_t0', 5);
+  sim.rollPanel();
+  assert.throws(() => sim.trade(3, 1), /the price of skirmish_potion_t0 is not known \(rule barter.panelPrice\)/);
+});
+
+test('Trader\'s Charm in play: owned, and one row a roll', () => {
+  const none = panelSim(seq(...rolled));
+  none.barterCredits = 10;
+  none.rollPanel();
+  assert.throws(() => none.charm(0), /Trader's Charm is not owned/);
+  const sim = panelSim(seq(...rolled, 0.55), { unlocks: { barterCharms: { traders_charm: true } } });
+  sim.barterCredits = 10;
+  sim.items.set('shrimp', 3);
+  sim.rollPanel();
+  assert.deepEqual([sim.charm(0).side, sim.panel.slots[0].price], ['sell', 12]);
+  assert.throws(() => sim.charm(3), /already used on this panel/);
+  assert.equal(sim.trade(0, 2).gold, 24);
 });
