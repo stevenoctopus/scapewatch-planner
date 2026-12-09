@@ -198,6 +198,55 @@ test('treasure scrolls come from the activity that rolls them, and a chest is th
   assert.deepEqual(lowerBound(b({ entries: [t1] })).entries.omitted, [{ id: 'chest_t1/coin_purse_t1', open: ['chestRoll:t1'] }]);
 });
 
+test('walking pays Vigor XP in every hour of play, whatever else the hour holds', () => {
+  // top walking speed worth 3,600 Vigor XP an hour: 1 XP a second, 2 XP beside every 2 s action
+  const walking = () => { const best = base().best; best.walkXpPerHour = 3600; best.skilling.vigor = plain; return best; };
+  const ledger = { mine: { closed: true }, slay: { closed: true }, vigor: { closed: true } };
+  const b = over => base({ best: walking(), xpLedger: ledger, ...over });
+  // nothing but walking: 1,000 XP is 1,000 s
+  near(lowerBound(b({ activities: [copper], entries: [cape('vigor', 1000)] })).hours, 1000 / 3600);
+  // a Vigor activity of 8 XP an action is 10 XP with the walk
+  const jacks = { skill: 'vigor', id: 'jacks', tier: 0, level: 1, xp: 8, kind: 'gathering', loot: null };
+  near(lowerBound(b({ activities: [jacks], entries: [cape('vigor', 1000)] })).hours, 100 * 2 / 3600);
+  // the walk counts below every level gate, and beside an activity's own XP there: 10 XP an action of jacks and
+  // 2 of the 100 XP of an action of burpees count toward level 50
+  const burpees = { skill: 'vigor', id: 'burpees', tier: 5, level: 50, xp: 98, kind: 'gathering', loot: null };
+  const x = 8e4 / 9.8, y = 1e4 - 0.1 * x;
+  near(lowerBound(b({ activities: [jacks, burpees], entries: [cape('vigor', 1e6)] })).hours, (x + y) * 2 / 3600);
+});
+
+test('a kill pays its flat Spirit XP, five times that on a corrupted re-kill, and twice it all on a Lucky task', () => {
+  const slime = { taskId: 'slime', level: 1, slayXp: 4, spiritXp: 3 };
+  const ledger = { mine: { closed: true }, slay: { closed: true }, spirit: { closed: true } };
+  const corrupt = base().best; corrupt.slay.corruption = 0.1;
+  const made = (id, best) => boundModel(base({ encounters: [slime], xpLedger: ledger, ...(best ? { best } : {}) })).columns.find(c => c.id === id).makes['xp:spirit'];
+  // Mobs can be fought off a slay task too, where nothing proves a least time for a kill. All that is sure is that
+  // no mob comes back faster than the best respawn (2 s here), so every second of play counts as half a kill of
+  // every mob on top of what the second holds: 1.5 XP a second, 2.7 XP beside a clear of 1.8 s.
+  near(made('idle'), 1.5 * 3600);
+  near(made('kill:slime'), 3 + 2.7);
+  // 10% corruption: a kill on its task is worth 3 x (1 + 5 x 0.1) = 4.5
+  near(made('kill:slime', corrupt), 4.5 + 2.7);
+  // nothing published says whether a Lucky slay task doubles Spirit XP as it does Slay XP: the bound doubles it
+  near(made('luckykill:slime', corrupt), 9 + 2.7);
+  // the mob is there at the start: one kill is free. The other 2,997 XP at 5.7 a clear of 1.8 s
+  near(lowerBound(base({ encounters: [slime], xpLedger: ledger, entries: [cape('spirit', 3000)] })).hours, 2997 / 5.7 * 1.8 / 3600);
+  // a mob that pays no Spirit XP adds nothing
+  assert.equal(boundModel(base({ encounters: [{ taskId: 'rat', level: 1, slayXp: 4 }] })).columns.find(c => c.id === 'idle').makes['xp:spirit'], undefined);
+});
+
+test('the Barter panel: tasks pay credits, credits buy panels, and a panel used up pays XP', () => {
+  // a Barter task pays 2 credits, a slay task 1; a panel costs 10 and pays 1,000 XP
+  const panel = { skill: 'barter', xp: 1000, cost: 10, creditsPerTask: 2, creditsPerSlayTask: 1 };
+  const trade = { skill: 'barter', id: 'trade', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: null };
+  const b = over => { const x = base({ xpLedger: { mine: { closed: true }, slay: { closed: true }, barter: { closed: true } }, ...over }); x.rules.panel = panel; x.best.skilling.barter = plain; return x; };
+  // an action is a tenth of a task: 0.2 credits, 0.02 panels, 20 XP on top of its own 10
+  near(lowerBound(b({ activities: [trade], entries: [cape('barter', 3e5)] })).hours, 1e4 * 2 / 3600);
+  // kills alone: a kill is a tenth of a slay task, 0.1 credits, 10 XP
+  const slime = { taskId: 'slime', level: 1, slayXp: 4 };
+  near(lowerBound(b({ encounters: [slime], entries: [cape('barter', 1e4)] })).hours, 1000 * 1.8 / 3600);
+});
+
 test('the floor names the rules its covered entries rest on', () => {
   const way = (chance, rules) => [{ from: { of: 'gathered', item: 'tin_ore' }, chance, rules }];
   const a = { id: 'log/a', need: { ways: way(0.5, ['activity.loot', 'pet.kindSplit']) } };
@@ -234,7 +283,11 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   const whale = input.activities.find(a => a.skill === 'fish' && a.id === 'raw_whale');
   assert.deepEqual([whale.level, whale.xp, whale.kind], [99, 286, 'gathering']); // wiki: XP (Success) 286
   assert.equal(input.encounters.length, 74);
-  assert.deepEqual(input.encounters.find(m => m.taskId === 'chaos_furious_slime'), { taskId: 'chaos_furious_slime', level: 110, slayXp: 300 });
+  assert.deepEqual(input.encounters.find(m => m.taskId === 'chaos_furious_slime'), { taskId: 'chaos_furious_slime', level: 110, slayXp: 300, spiritXp: 220 });
+  // the Barter panel, and the one panel that may come free before any credit is spent
+  assert.equal(input.rules.panel.skill, 'barter');
+  near(input.gifts.xp.barter, gifts(game(), logData()).xp.barter + input.rules.panel.xp);
+  for (const skill of ['vigor', 'spirit', 'barter']) assert.equal(XP_LEDGER[skill].closed, true, skill + ' is closed');
   assert.equal(input.xpForLevel(99), G.XP_AT_MAX_LEVEL);
   assert.equal(input.xpForLevel(120), G.XP_AT_EXTENDED_MAX_LEVEL);
   near(input.rules.optionsPerRow, 3.2);
@@ -280,6 +333,7 @@ test('real game: the first floor, what it covers, and that it is not below a cru
     'task_completion_unlocks/expert_lucky_protractor']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['raid_gauntlet/gauntlet_banner_c7', 'raid_chaos/chaos_glyph_apex', 'raid_chaos/chaos_tablet_feeble', 'raid_gauntlet/beacon_haste_t1', 'raid_gauntlet/satchel_c7']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['raid_gauntlet/gauntlet_ledger_t1', 'raid_chaos/dual_wield_t1']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
+  for (const id of ['capes/vigor/trimmed', 'capes/spirit/trimmed', 'capes/barter/trimmed', 'pets/barter/shiny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['chest_t0/enchanted_compass_t0', 'chest_t10/reducer_c', 'chest_d2/enchanted_lantern_d2', 'skilling_gather/discover/treasure_chest_t10']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   // the 31 tools of the second chest line need 31 hits. The best song rolls a scroll of each tier 1 time in 248 per
   // item, a Lucky cooldown is at most 2 x 1.85 items, and a tier T chest is its rolls at 1 in chestDToolOneIn(T, 2).

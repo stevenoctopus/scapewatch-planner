@@ -89,11 +89,15 @@ against.
   as reaching every milestone wave on the way, and for the Fortress rares makes the sum of the wave-by-wave chance.
   Treasure scrolls are rolled by the Bard songs; a rolled scroll counts as finished (no least time for its steps is
   proven) and is one chest, opened in no time for its loot rolls and its Discover XP. Gift chests are free rolls.
+  What can go on beside anything else is added to every hour: Vigor XP from walking at the top speed (the client's
+  own speed sum with every source owned), and the Spirit XP of fights off a slay task (every mob once more each best
+  respawn, since no least time for such a kill is proven). A Barter panel is a column that costs no time, only the
+  credits Barter and slay tasks pay; its charges and gold are not counted, which only lowers the floor.
 - **`bound/game.js`** gathers all of that for the real game.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **267 hours** for the 1,382 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **298 hours** for the 1,400 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, quests, gold, combat XP). Later steps raise it: the sampled bound (step 4),
@@ -114,3 +118,4 @@ decision). A test keeps that list from growing unseen.
 | Fortress and Chaos Dungeon runs, Fortress rares | 256 h | 1,253 |
 | Treasure scrolls and chests | 271 h | 1,382 |
 | Slay-task loot read in the player's favour (an old patch note may still hold: twice the loot rolls) | 267 h | 1,382 |
+| Vigor, Spirit and Barter XP closed: walking, kills on and off a task, the Barter panel | 298 h | 1,400 |

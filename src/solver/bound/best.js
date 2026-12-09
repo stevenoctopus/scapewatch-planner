@@ -41,9 +41,12 @@ export function maxedAccount(game, data) {
  *   taskSize[kind]   { min, max } actions or kills of one task, kind: gathering | processing | slay
  *   xpBonus(skill)   the XP bonus fraction of any skill
  *   raidWaveSeconds  the shortest wait before a raid's next wave
+ *   walk             { vigorLevel, bonus, pixelsPerSecond } the top walking speed
+ *   walkXpPerHour    the Vigor XP an hour of walking at that speed pays
+ *   panel            { skill, steps, xp, cost, creditsPerTask, creditsPerSlayTask } one Barter panel at its best
  */
 export function bestEver(game, data) {
-  const { G } = game;
+  const { G, modules } = game;
   const d = maxedAccount(game, data);
   const slates = G.SHARD_SETS.map(s => s.slate);
   const sum = (list, f) => list.reduce((t, x) => t + f(x), 0);
@@ -102,8 +105,42 @@ export function bestEver(game, data) {
     corruption: G.CHAOS_CORRUPTION_MULT * (G.SLAY_CORRUPTION_CHANCE + idols * G.CORRUPTORS_IDOL_CHANCE_PER
       + (talents.corruptChancePct || 0) / 100 + sum(slates, s => s.corruptionChance)),
   };
+
+  // Walking: the client's own speed sum (its Movement Speed panel) with every source owned and the best movement
+  // potion always running. Walking pays 1 Vigor XP per VIGOR_XP_PER_PIXELS px, taken with the best Vigor XP bonus
+  // in case bonuses apply to it (rule xp.bonusScope).
+  const bands = G.GAUNTLET_RARE_TIER_KEYS, tiers = Array.from({ length: G.SKILLING_MAX_TIER + 1 }, (_, t) => t);
+  const owned = (bucket, ids) => ids.filter(id => d.unlocks[bucket][id]).length === ids.length ? ids : missing(ids.find(id => !d.unlocks[bucket][id]));
+  const missing = id => { throw new Error('best: the maxed account does not own ' + id); };
+  const speed = {
+    vigorLevel: modules.EffectiveLevel.compute({ level: d.skills.vigor.level, pets: d.pets, capes: d.capes, tools: d.unlocks.tools, itemsData: d.itemsData }, 'vigor').effective,
+    telescope: owned('relics', tiers.map(t => 'telescope_t' + t)).length * G.TELESCOPE_MOVE_SPEED_BONUS_PER
+      + owned('relics', tiers.map(t => 'shiny_telescope_t' + t)).length * G.TELESCOPE_SHINY_MOVE_SPEED_BONUS_PER,
+    compass: owned('compasses', tiers.map(t => 'enchanted_compass_t' + t)).length * G.COMPASS_MOVE_SPEED_BONUS_PER,
+    gauntlet: sum(owned('banners', bands.map(b => 'gauntlet_banner_' + b)), (_, i) => G.gauntletMilestoneMoveBonus(i))
+      + sum(owned('ledgers', bands.map(b => 'gauntlet_ledger_' + b)), (_, i) => G.gauntletMilestoneMoveBonus(i)),
+    beacon: sum(owned('beacons', bands.map(b => 'beacon_swift_' + b)), (_, i) => G.swiftBeaconMoveBonus(i)),
+    collector: G.COLLECTOR_MAX_MOVE_SPEED,
+    ancient: sum(G.SHARD_SETS, set => set.shardIds.length * set.perShardMoveSpeed + set.slate.moveSpeed),
+    talent: (talents.moveSpeedPct || 0) / 100,
+    globe: d.getGlobeBonuses().moveSpeedPct / 100,
+    questCape: G.QUEST_CAPE_MOVE_SPEED_PCT / 100,
+    potionMult: Math.max(...Object.values(G.MOVEMENT_POTION_LOOKUP).map(p => p.speedMultiplier)),
+  };
+  const pixelsPerSecond = G.totalMovementSpeed(speed);
+  const walk = { vigorLevel: speed.vigorLevel, bonus: pixelsPerSecond / G.movementSpeed(speed.vigorLevel) - 1, pixelsPerSecond };
+  const walkXpPerHour = pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + xpBonus('vigor'));
+
+  // The Barter panel: a roll costs credits and, once its charges are used up, pays XP for the Barter level and one
+  // step for each Trader's Notes tier and for the Broker's Favor talent (the client's _panelXpPayout). Taken with
+  // the best Barter XP bonus in case bonuses apply to it. Credits: a Barter task's, one more while a Potion of
+  // Discovery has charges (its tooltip: "+1 barter reroll credit on Barter tasks"), and a slay task's with the Penny.
+  const steps = Object.values(data.items).filter(it => it.unlockType === 'notes').length + (talents.barterPanelXp || 0);
+  const panel = { skill: 'barter', steps, xp: G.barterPanelXp(G.maxLevelFor('barter'), steps) * (1 + xpBonus('barter')), cost: G.BARTER_REROLL_COST,
+    creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK + G.DISCOVERY_TASK_BONUS, creditsPerSlayTask: G.BARTER_PENNY_SLAY_CREDIT };
+
   // the wait before a raid's next wave: the game's floor, which a full party with every perk reaches
-  return { skilling, slay, taskSize, xpBonus, raidWaveSeconds: G.RAID_WAVE_RESPAWN_MIN };
+  return { skilling, slay, taskSize, xpBonus, raidWaveSeconds: G.RAID_WAVE_RESPAWN_MIN, walk, walkXpPerHour, panel };
 }
 
 /**

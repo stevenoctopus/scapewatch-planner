@@ -13,7 +13,10 @@
 //   run:<raid>@<waves>         one run of an endless raid that lasts until that wave arrives
 //   more:<raid>                one more wave of such a run, past the wave from which every wave is the same
 //   open:t<tier>               a finished treasure scroll opened as its chest (no time: see below)
+//   panel                      one Barter panel rolled and used up (no time: paid for with the credits tasks pay)
 //   idle                       an hour of nothing (so that what accrues with time, like the daily stamp, costs time)
+// Every column that takes time also makes what can go on beside it: Vigor XP from walking at top speed, and the
+// Spirit XP of fights off a slay task (see below).
 //
 // What holds the Lucky columns back is the Lucky slot. A finished task brings a new row of offers, each Lucky with
 // at most the best chance; rerolls bring more offers and cost credits, which tasks, quests and the thank-you reward
@@ -79,11 +82,11 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
 /**
  * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
- *          level, slayXp }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
+ *          level, slayXp, spiritXp? }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
- *          best (best.js bestEver), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
+ *          best (best.js bestEver; best.walkXpPerHour is optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
- *          reKillXp, chaosTaskRolls, reducer, extender }, xpLedger: { skill: { closed, sources?, missing? } } }
+ *          reKillXp, chaosTaskRolls, reducer, extender, panel?: { skill, xp, cost, creditsPerTask, creditsPerSlayTask } }, xpLedger: { skill: { closed, sources?, missing? } } }
  * Returns the economy { resources, columns, needs } and entryNeeds: Map(entry id → [need id]).
  */
 export function boundModel(input) {
@@ -113,7 +116,7 @@ export function boundModel(input) {
   const xpMakes = (skill, level, amount, into = {}) => {
     into[xp(skill)] = (into[xp(skill)] || 0) + amount;
     into['xp:any'] = (into['xp:any'] || 0) + amount;
-    for (const l of gateLevels.get(skill) || []) if (level < l) into[below(skill, l)] = amount;
+    for (const l of gateLevels.get(skill) || []) if (level < l) into[below(skill, l)] = (into[below(skill, l)] || 0) + amount;
     return into;
   };
 
@@ -125,6 +128,10 @@ export function boundModel(input) {
   const slot = declare('slot:lucky', { closed: true, free: chance * rules.optionsPerRow * (gifts.rerollCredits || 0) / rules.rerollCost,
     sources: ['offers of finished tasks', 'rerolls paid by task, quest and thank-you credits', 'the daily Lucky Stamp and Bounty Seal'] });
   const luck = xp('luck');
+
+  // ---- the Barter panel: tasks pay credits, a panel roll costs credits, and a panel used up pays its XP ----
+  const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
+  if (panel) columns.push({ id: 'panel', hours: 0, uses: { [credit]: panel.cost }, makes: xpMakes(panel.skill, 1, panel.xp) });
 
   // ---- skilling ----
   for (const a of activities) {
@@ -144,6 +151,7 @@ export function boundModel(input) {
       const tasks = times * items / size.min;
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
       m[slot] = slotsPerHour * hours + (lucky ? 0 : f('skilling') * tasks);
+      if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
       return m;
     };
     columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false) });
@@ -166,6 +174,10 @@ export function boundModel(input) {
       if (lucky) out[luck] = amount, out['xp:any'] += amount;
       out[countable('lootRoll:' + m.taskId)] = (1 + rules.reKillRolls * c) * rules.chaosTaskRolls;
       out['task:slay'] = tasks;
+      if (panel) out[credit] = tasks * panel.creditsPerSlayTask;
+      // Spirit XP is flat per kill. Whether a Lucky task doubles it like Slay XP is not published (rule
+      // spirit.luckyXp), so the bound doubles it.
+      if (m.spiritXp) xpMakes('spirit', 1, m.spiritXp * (1 + rules.reKillXp * c) * (1 + (s.spiritXpBonus || 0)) * (lucky ? rules.luckyXp : 1), out);
       out[slot] = slotsPerHour * hours + (lucky ? 0 : f('slay') * tasks);
       return out;
     };
@@ -209,6 +221,16 @@ export function boundModel(input) {
     columns.push({ id: 'open:t' + c.tier, hours: 0, uses: { [scroll]: 1 }, makes });
   }
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
+  // ---- walking: every hour of play can be walked at top speed as well, and walking pays Vigor XP ----
+  if (best.walkXpPerHour) for (const c of columns) if (c.hours > 0) xpMakes('vigor', 1, c.hours * best.walkXpPerHour, c.makes);
+  // ---- fights off a slay task: they pay the mob's Spirit XP too, and nothing proves a least time for such a kill.
+  // What is sure: every mob is there at the start, and none comes back faster than the best respawn. So each mob
+  // counts as killed once for free and once more every respawn, in every hour of play, beside what the hour holds.
+  const offTask = encounters.reduce((t, m) => t + (m.spiritXp || 0), 0) * (1 + (s.spiritXpBonus || 0));
+  if (offTask) {
+    for (const c of columns) if (c.hours > 0) xpMakes('spirit', 1, c.hours * HOUR / s.respawnSeconds * offTask, c.makes);
+    resources[xp('spirit')].free += offTask;
+  }
 
   // ---- the entries' needs ----
   const byId = new Map(entries.map(e => [e.id, e]));

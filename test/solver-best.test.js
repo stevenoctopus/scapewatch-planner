@@ -80,3 +80,23 @@ test('gifts: the treasure chests the quests and the Alms path hand out', { skip 
   assert.deepEqual(g.chests, { 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 11, 7: 3, 8: 20 });
 });
 
+test('walking: the client\'s speed formula with every source owned, and 1 Vigor XP per 500 px', { skip }, () => {
+  const { G } = game(), best = bestEver(game(), logData()), w = best.walk;
+  // telescopes 11 x 0.5% and 11 shiny x 1%, compasses 11 x 0.5%, Banners and Ledgers 2 x 0.25% x (1 + ... + 7),
+  // Swift Beacons 0.5% x (1 + ... + 7), Collector 10%, quest cape 10%, Haste Potion 50%; shards, slates, the
+  // Fleet Foot talent and the Globes come on top
+  const listed = 0.055 + 0.11 + 0.055 + 0.14 + 0.14 + 0.1 + 0.1 + 0.5;
+  assert.ok(w.bonus > listed + 0.1 && w.bonus < listed + 1, 'bonus ' + w.bonus);
+  assert.ok(w.vigorLevel >= 99 && w.vigorLevel < 140, 'effective Vigor ' + w.vigorLevel);
+  near(w.pixelsPerSecond, G.movementSpeed(w.vigorLevel) * (1 + w.bonus));
+  near(best.walkXpPerHour, w.pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + best.skilling.vigor.xpBonus));
+  // tiny beside an hour of Vigor actions, but it is a source, so it is counted
+  assert.ok(best.walkXpPerHour > 300 && best.walkXpPerHour < 5000, 'walk XP an hour ' + best.walkXpPerHour);
+});
+
+test('the Barter panel at its best: top level, every Trader\'s Notes tier and the talent', { skip }, () => {
+  const { G } = game(), best = bestEver(game(), logData()), p = best.panel;
+  assert.equal(p.steps >= 7, true); // seven tiers of Trader's Notes, and Broker's Favor on top
+  near(p.xp, G.barterPanelXp(G.maxLevelFor('barter'), p.steps) * (1 + best.skilling.barter.xpBonus));
+  assert.deepEqual([p.cost, p.creditsPerTask, p.creditsPerSlayTask], [10, 3, 1]); // 2 a Barter task and 1 more with a Potion of Discovery; 1 a slay task with the Penny
+});

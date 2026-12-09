@@ -36,7 +36,8 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   const chests = Array.from({ length: G.SKILLING_MAX_TIER + 1 }, (_, tier) => ({ tier, rolls: G.scrollSteps(tier) + potionRolls, xp: { skill: 'discover', amount: chestXp(tier) } }));
   const encounters = data.encounters.map(e => {
     if (e.mobs.length !== 1) throw new Error('bound: ' + e.taskId + ' is not one mob (rule slay.respawn)');
-    return { taskId: e.taskId, level: e.slayRequired, slayXp: data.mobTypes[e.mobs[0].mobType].slayXPOnKill };
+    const mob = data.mobTypes[e.mobs[0].mobType];
+    return { taskId: e.taskId, level: e.slayRequired, slayXp: mob.slayXPOnKill, spiritXp: mob.spiritXPOnKill };
   });
 
   // a tiered dungeon is its listed waves, then a corrupted wave and a boss wave (rule raid.waves)
@@ -63,6 +64,8 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   g.xp.luck += log.entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
   // the chests the game hands out pay their opening XP too
   for (const [tier, n] of Object.entries(g.chests)) g.xp.discover += n * chestXp(Number(tier));
+  // nothing says whether a panel is there before any credit is spent: the bound hands out one (rule barter.firstPanel)
+  g.xp.barter += best.panel.xp;
 
   const special = effect => Math.max(0, ...Object.values(data.items).filter(it => it.special && it.special.effect === effect).flatMap(it => Object.values(it.special.params)));
   const optionsPerRow = G.QUEUE_OPTIONS_PER_SLOT + G.FOURTH_OPTION_CHANCE;
@@ -78,6 +81,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     ...registered('slay.corruptionRolls').value,
     chaosTaskRolls: registered('slay.corruptionRolls').value.chaosTaskRolls * registered('slay.taskLoot').value.bound,
     reducer: special('slay_double'), extender: special('slay_skip'),
+    panel: best.panel,
   };
   return { entries: log.entries, activities, chests, encounters, raids, endless, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
 }
@@ -88,7 +92,8 @@ export function gameBoundInput(game, data, { total, log } = {}) {
  */
 export const MODEL_RULES = ['activity.xp', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
-  'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored'];
+  'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
+  'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope'];
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added, and `rules` also names MODEL_RULES. */
 export function gameLowerBound(game, data, opts) {
