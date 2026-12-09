@@ -94,19 +94,27 @@ function taskUnlockWays(entry, { G }) {
   throw new Error('needs: ' + id + ' is neither a relic nor a telescope');
 }
 
-/** Bard: the chance per successful action of activity `act` for one scroll tier's row, and for Barding Notes. */
+/**
+ * Bard: the chance per successful action of activity `act` for one scroll tier's row, and for Barding Notes. The
+ * table is the wiki's (rule bard.table): its scroll rows must be one per scroll tier the game's own rule allows.
+ * Barding Notes sit in the misc row's sub-table, whose weights are the game's constants; which of its rows exist
+ * at each tier is not published (rule bard.misc).
+ */
 function bardShares(G, act) {
-  const rows = G.bardScrollMaxTier(act.tier) + 1; // scroll tiers 0..max
-  const withScraps = G.BARD_NON_SCROLL_WEIGHT_TOTAL + rows * G.BARD_SCROLL_WEIGHT_PER_TIER;
-  const without = withScraps - G.BARD_RAW_SCRAPS_WEIGHT;
+  if (!act.loot) throw new Error('needs: no wiki loot table for bard/' + act.id);
+  const total = act.loot.reduce((t, r) => t + r.weight, 0);
+  const scrolls = act.loot.filter(r => r.itemId === 'scroll_drop'), misc = act.loot.filter(r => r.itemId === 'misc_subtable');
+  if (scrolls.length !== G.bardScrollMaxTier(act.tier) + 1 || scrolls.some(r => r.weight !== scrolls[0].weight) || misc.length !== 1) {
+    throw new Error('needs: the wiki table of bard/' + act.id + ' does not have one scroll row per tier and one misc row');
+  }
   const miscAll = G.BARD_MISC_LOWER_RAW_WEIGHT + G.BARD_MISC_LOWER_PROCESSED_WEIGHT + G.BARD_MISC_SAME_RAW_WEIGHT +
     G.BARD_MISC_SAME_PROCESSED_WEIGHT + G.BARD_MISC_JAR_OF_SWEAT_WEIGHT + G.BARD_MISC_BARDING_NOTES_WEIGHT + G.BARD_MISC_LIFE_SOUP_WEIGHT;
   const miscTier0 = miscAll - G.BARD_MISC_LOWER_RAW_WEIGHT - G.BARD_MISC_LOWER_PROCESSED_WEIGHT;
   return {
-    scroll: { chance: G.BARD_SCROLL_WEIGHT_PER_TIER / withScraps, best: G.BARD_SCROLL_WEIGHT_PER_TIER / without },
+    scroll: { chance: scrolls[0].weight / total },
     notes: {
-      chance: G.BARD_MISC_WEIGHT / withScraps * G.BARD_MISC_BARDING_NOTES_WEIGHT / miscAll,
-      best: G.BARD_MISC_WEIGHT / without * G.BARD_MISC_BARDING_NOTES_WEIGHT / miscTier0,
+      chance: misc[0].weight / total * G.BARD_MISC_BARDING_NOTES_WEIGHT / miscAll,
+      best: misc[0].weight / total * G.BARD_MISC_BARDING_NOTES_WEIGHT / miscTier0,
     },
   };
 }
@@ -140,7 +148,7 @@ function gatherWays(entry, world) {
   }
   if (world.finishing.has(id)) return [certain({ of: 'finish', item: id }, ['log.firstAction', 'recipe.level'])];
   if (world.recipes[id]) return [certain({ of: 'craft', item: id }, ['log.firstAction', 'recipe.level'])];
-  // Bard's two finds, from the game's own table weights
+  // Bard's two finds, from the wiki's table
   const scroll = /^scroll_t(\d+)$/.exec(id);
   if (skill === 'bard' && (scroll || id === 'barding_notes')) {
     const ways = [];
@@ -148,8 +156,8 @@ function gatherWays(entry, world) {
       const s = bardShares(G, act);
       if (scroll && +scroll[1] > G.bardScrollMaxTier(act.tier)) continue;
       const from = { of: 'action', skill: 'bard', activity: act.id };
-      if (scroll) ways.push({ from, ...s.scroll, open: 'bard.scraps', rules: ['bard.table', 'bard.scraps', 'log.firstAction'] });
-      else ways.push({ from, ...s.notes, open: 'bard.misc', rules: ['bard.table', 'bard.scraps', 'bard.misc', 'log.firstAction'] });
+      if (scroll) ways.push({ from, ...s.scroll, rules: ['bard.table', 'log.firstAction'] });
+      else ways.push({ from, ...s.notes, open: 'bard.misc', rules: ['bard.table', 'bard.misc', 'log.firstAction'] });
     }
     return ways;
   }

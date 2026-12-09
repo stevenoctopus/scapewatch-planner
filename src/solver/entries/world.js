@@ -158,8 +158,8 @@ export function gatesOf(world, unit) {
       const r = world.raids.get(unit.raid), levels = {};
       if (r.slayLevelRequired) levels.slay = r.slayLevelRequired;
       if (r.delveLevelRequired) levels.delve = r.delveLevelRequired;
-      // the wiki names a second requirement for the Chaos Dungeon that raids.json does not hold (open rule)
-      if (unit.raid === 'chaos') return { levels, after: ['raid_feeble/dungeon_tablet_t1'], open: 'chaos.unlock' };
+      // the Chaos Dungeon also needs the Feeble Dungeon Tablet, which raids.json does not hold (rule chaos.unlock)
+      if (unit.raid === 'chaos') return { levels, after: ['raid_feeble/dungeon_tablet_t1'] };
       return { levels };
     }
     case 'quest': {

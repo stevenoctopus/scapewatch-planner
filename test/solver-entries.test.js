@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gameEntries, collectionLog, buildWorld, needFaults, lootShare, gatesOf, unitFault, fortressBandChance } from '../src/solver/entries/index.js';
-import { REGISTER } from '../src/solver/rules/register.js';
+import { REGISTER, registered } from '../src/solver/rules/register.js';
 import { game, logData, logMissing } from './solver/game.js';
 
 const near = (a, b, eps = 1e-12) => assert.ok(Math.abs(a - b) <= eps, a + ' is not ' + b);
@@ -67,7 +67,7 @@ test('needs are refused when an entry has no source, a unit that does not exist,
     { id: 'rule', need: { ways: [way({ of: 'xp', skill: 'mine' }, { rules: ['made.up'] })] } },
     { id: 'zero', need: { ways: [way({ of: 'xp', skill: 'mine' }, { chance: 0 })] } },
     { id: 'wait', need: { ways: [way({ of: 'xp', skill: 'mine' }, { after: ['nobody'] })] } },
-    { id: 'best', need: { ways: [way({ of: 'xp', skill: 'mine' }, { chance: 0.5, best: 0.2, open: 'bard.scraps' })] } },
+    { id: 'best', need: { ways: [way({ of: 'xp', skill: 'mine' }, { chance: 0.5, best: 0.2, open: 'bard.misc' })] } },
     { id: 'level', need: { at: [{ skill: 'nope', level: 99 }] } },
   ], world);
   for (const id of ['none', 'ghost', 'rule', 'zero', 'wait', 'best', 'level']) assert.ok(faults.some(f => f.startsWith(id + ':')), id + ' should be refused: ' + faults.join(' | '));
@@ -190,7 +190,12 @@ test('real game: first-action entries come from the activity or recipe that make
   const scroll = entry('skilling_gather/bard/scroll_t3').need.ways;
   assert.equal(scroll.length, 9);
   assert.ok(!scroll.some(w => ['conversations', 'stories'].includes(w.from.activity)));
-  near(scroll[0].chance, 1 / (297 + 4)); near(scroll[0].best, 1 / (237 + 4));
+  // the table is the wiki's (Steven, 2026-12-09): gold 195, misc 30, nothing 12 and one row of 1 per scroll tier
+  near(scroll[0].chance, 1 / (237 + 4)); assert.equal(scroll[0].best, undefined); assert.equal(scroll[0].open, undefined);
+  near(entry('skilling_gather/bard/scroll_t10').need.ways[0].chance, 1 / (237 + 11));
+  // Barding Notes: the wiki's misc row, then the game's misc sub-table, whose rows per tier are still an open rule
+  const notes = entry('skilling_gather/bard/barding_notes').need.ways.find(w => w.from.activity === 'conversations');
+  near(notes.chance, 30 / 239 * 4 / 14.5); near(notes.best, 30 / 239 * 4 / 6.5); assert.equal(notes.open, 'bard.misc');
   assert.deepEqual(way('skilling_gather/discover/treasure_chest_t5').from, { of: 'scroll', tier: 5 });
   // recipes: the level is TIER_LEVELS[item tier]; God-tier ones need the trimmed cape of the skill used
   assert.deepEqual(way('skilling_create/smith/copper_dagger').from, { of: 'craft', item: 'copper_dagger' });
@@ -217,8 +222,9 @@ test('real game: Fortress and Chaos Dungeon rares carry their band and the regis
   assert.equal(way('raid_chaos/enchanted_salve_c').from.band, 'c7');
   assert.deepEqual(way('raid_chaos/chaos_glyph_feeble').feat, { wave: 20, underMs: 240000 });
   assert.deepEqual(way('raid_gauntlet/gauntlet_ledger_t1').feat, { deposits: 800 });
-  // raids.json and the wiki disagree on what unlocks the Chaos Dungeon: both are kept, the second as an open rule
-  assert.deepEqual(gatesOf(log().world, blade.from), { levels: { slay: 20, delve: 20 }, after: ['raid_feeble/dungeon_tablet_t1'], open: 'chaos.unlock' });
+  // the Chaos Dungeon needs raids.json's two levels and the wiki's Feeble Dungeon Tablet (Steven, 2026-12-09)
+  assert.deepEqual(gatesOf(log().world, blade.from), { levels: { slay: 20, delve: 20 }, after: ['raid_feeble/dungeon_tablet_t1'] });
+  assert.equal(registered('chaos.unlock').status, 'steven');
   assert.equal(unitFault(log().world, { of: 'kill', raid: 'chaos', band: 't9' }), 'no Chaos band t9');
 });
 
