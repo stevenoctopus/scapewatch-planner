@@ -20,6 +20,7 @@ import { respawnSeconds, almsRespawnCut, corruptionChance, spiritRegen, lootRoll
 import { raidWave, waveGap, slotGrowth } from './raid.js';
 import { fortressBattle, bagTrip, fortifyXp } from './fortress.js';
 import { plunderGold, withPurses, almsXp } from './gold.js';
+import { stallAction } from './barter.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
@@ -152,6 +153,25 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
     sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
   };
+  // one cooldown at a Barter stall (barter.js): gold out, an item and Barter XP in. On a Barter task the gold at
+  // hand is what the task carries (`carried`), otherwise all the account's gold
+  let carried = null;
+  const atStall = (key, act, lucky) => {
+    if (!act.buys) throw new Error('sim: what ' + act.id + ' sells is not known (rule barter.stallItems)');
+    const held = sim.items.get('gold') || 0, won = [];
+    const c = stallAction({ G, buys: act.buys, rates: ratesOf(key, act), level: account.skills.barter.level, gold: carried === null ? held : carried,
+      value: id => d.itemsData[id].value, uniform, readings, lucky });
+    sim.clock += c.seconds;
+    if (c.spent) { sim.items.set('gold', held - c.spent); if (carried !== null) carried -= c.spent; }
+    const actions = lucky ? 2 : 1;
+    for (let i = 0; i < actions; i++) { gainXp('barter', c.xp / actions, won); if (lucky) gainXp('luck', c.xp / actions, won); }
+    if (sim.vitals && !c.failed) {
+      sim.vitals.hp = Math.min(d.getEffectiveMaxHP(), sim.vitals.hp + G.PASSIVE_HP_REGEN);
+      sim.vitals.spirit = Math.min(d.getEffectiveMaxSpirit(), sim.vitals.spirit + G.PASSIVE_SPIRIT_REGEN);
+    }
+    for (const item of c.bought) { pack(item); won.push(...account.took(book.roll({ of: 'action', skill: 'barter', activity: act.id, tier: act.tier }))); }
+    return { ...c, entries: won };
+  };
   const sim = {
     clock: 0, d, account, book, items: new Map(),
     place: mapped ? G.RESPAWN_NODE_ID : null, // the node the account stands at, where there is a map
@@ -162,6 +182,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     // auto-eat as the player has it set (the game's own settings to start with), and the bites taken so far
     autoEat: { hpThreshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION }, eaten: 0,
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
+    barterCredits: G.STARTING_BARTER_REROLL_CREDITS || 0, // barter reroll credits (the Barter panel's)
     tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
     /** One cooldown of the activity `key` ('skill/activity'). Returns cooldown()'s result with `entries` won. */
     act(key, { lucky = false } = {}) {
@@ -169,6 +190,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (!act) throw new Error('sim: no activity ' + key);
       if (act.level > account.skills[act.skill].level) throw new Error('sim: ' + act.id + ' needs ' + act.skill + ' level ' + act.level);
       if (mapped && act.nodes && !act.nodes.includes(sim.place)) throw new Error('sim: ' + act.id + ' is not offered at ' + sim.place);
+      if (act.skill === 'barter') return atStall(key, act, lucky);
       const c = cooldown(act, ratesOf(key, act), { lucky, stock: act.input ? sim.items.get(act.input) || 0 : 0, uniform, readings });
       sim.clock += c.seconds;
       if (c.used) sim.items.set(act.input, sim.items.get(act.input) - c.used);
@@ -193,7 +215,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           if (gold > 0) pack('gold', withPurses(d, G, gold));
           continue;
         }
-        if (row === 'scrap_coins') { pack(row, readings['plunder.scrapCoins']); continue; }
+        if (G.VIRTUAL_SCRAP_IDS ? G.VIRTUAL_SCRAP_IDS[row] : row === 'scrap_coins') continue; // scraps are virtual: nothing is kept
         // a raw gathered may turn into its rare version; the log follows what it turned into
         const as = gatheredAs(G, row, uniform), gathered = { of: 'gathered', item: row };
         pack(as.item);
@@ -214,12 +236,17 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const act = activities.get(task.activity), out = { seconds: 0, cooldowns: 0, progress: 0, trips: 0, entries: [] };
       if (!act) throw new Error('sim: no activity ' + task.activity);
       if (mapped && task.node) { const w = sim.walk(task.node, { task: true }); out.seconds += w.seconds; out.entries.push(...w.entries); }
-      while (out.progress < task.quantity) {
-        const c = sim.act(task.activity, { lucky: task.lucky });
-        out.seconds += c.seconds; out.cooldowns++; out.progress += c.progress; out.entries.push(...c.entries);
-        if (out.progress < task.quantity) bankTrips(sim.place, out); // a full bag is banked while the task goes on
-      }
+      // a Barter task takes gold out of the bank by the Barter level, less the coin that always stays
+      if (act.skill === 'barter') carried = Math.max(0, Math.min((sim.items.get('gold') || 0) - G.BARTER_MIN_GOLD_RESERVE, G.WITHDRAW_COINS_AMOUNT_PER_BARTER_LEVEL * account.skills.barter.level));
+      try {
+        while (out.progress < task.quantity) {
+          const c = sim.act(task.activity, { lucky: task.lucky });
+          out.seconds += c.seconds; out.cooldowns++; out.progress += c.progress; out.entries.push(...c.entries);
+          if (out.progress < task.quantity) bankTrips(sim.place, out); // a full bag is banked while the task goes on
+        }
+      } finally { carried = null; }
       sim.credits += G.REROLL_CREDIT_PER_TASK_COMPLETE;
+      if (act.skill === 'barter') sim.barterCredits += G.BARTER_REROLL_CREDIT_PER_BARTER_TASK;
       sim.tasksDone[act.skill]++;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'skilling', tier: act.tier })));
       return out;

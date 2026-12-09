@@ -190,6 +190,7 @@ values, each tied to its registered rule.
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
 - `raid.js` one raid wave fought by a party (`raidWave`), the gap between waves, the corruption of a wave's slots;
   `sim.raid(id)` in `play.js` runs a tiered dungeon with clones.
+- `barter.js` one cooldown at a Barter stall (`stallAction`) and what a stall sells (`stallItems`).
 - `gold.js` what a Plunder gold row pays, the Coin Purses' share, the XP of gold given to Alms (`sim.donate`).
 - `fortress.js` the Fortress: the battle of one run on its clocks (`fortressBattle`), one bag of a member
   (`bagTrip`), the Fortify XP of a bag (`fortifyXp`); `sim.fortress({ you, clones })` in `play.js` runs one.
@@ -243,11 +244,19 @@ First reading: a fresh account's party is wiped at wave 6 to 10, depending on th
 14 it reaches wave 11 to 16, close to the runs recorded on one account at those levels.
 
 Gold is in (`gold.js`): a Plunder gold row pays by its tier and by which of the table's two gold rows it is, each
-Coin Purse adds 1%, scrap coins come as a stack, and `sim.donate(gold)` gives gold to Alms for the XP the game's
+Coin Purse adds 1%, scrap coins are virtual and not kept, and `sim.donate(gold)` gives gold to Alms for the XP the game's
 Alms panel shows, floor(gold x (1 + the Alms XP bonus)), at no time. The game publishes Plunder's amounts for the
 first and the last tier only (rule `plunder.gold`), so the simulator takes the low end of the range and pays
 tiers 1 to 9 as tier 0, and the bound's side is the high end with tiers 1 to 9 as tier 10. Bard's gold amount is
 not published and counts as nothing (`bard.gold`).
 
-Not built yet: the Chaos Dungeon, Barter, quests, Potions of Discovery on tasks.
+Barter stalls are in (`barter.js`): a stall action draws one of the stall's items, pays the game's price for it at
+the Barter level and gives the item and the Barter XP; with too little gold it runs on scrap coins at half the XP;
+a Barter task carries gold by the Barter level and pays two barter credits when it ends. What a stall sells is the
+server's: the reading (`barter.stallItems`, assumed) is every raw and processed item of the stall's two skills up
+to one tier above it, each alike, which is what one account's recorded buys at three stalls looked like. The
+general stalls and the Grand Market have no reading and cannot be played yet. What a failed action costs and what
+a task does when its gold is spent are open (`barter.stall`).
+
+Not built yet: the Chaos Dungeon, the Barter panel, quests, Potions of Discovery on tasks.
 

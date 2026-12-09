@@ -1,6 +1,7 @@
 // The simulator on the real game: a fresh account, the whole log, the queue, all on the game's own code.
 import { newSim } from './play.js';
 import { newQueue } from './queue.js';
+import { stallItems } from './barter.js';
 import { collectionLog, emptyAccount, fortressBandChance } from '../entries/index.js';
 import { seeded } from '../bound/sampled.js';
 
@@ -20,6 +21,8 @@ export function gameSim(game, data, { seed = 1, total } = {}) {
     if (way.curve === 'fortress.rareCurve') return fortressBandChance(G, way.from.band, ctx.wave);
     throw new Error('sim: nothing rolls on ' + way.curve + ' yet');
   };
+  // what each Barter stall sells, as rule barter.stallItems is read (none for the stalls it says nothing about)
+  for (const act of log.world.activities.values()) if (act.skill === 'barter') { const buys = stallItems(log.world, act); if (buys && buys.length) act.buys = buys; }
   const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
     entries: log.entries, total: log.total, uniform, curve, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids });
   game.rollWith(uniform); // the game's attack code rolls with this run's luck

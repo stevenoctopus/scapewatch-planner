@@ -80,3 +80,24 @@ test('a fresh account\'s Fortress run on the real game: tier 0 bags, a wipe with
   for (let i = 0; i < 2000; i++) for (const id of sim.book.roll({ of: 'wave', raid: 'gauntlet', band: 't1' }, { wave: 64, share: 0.16 })) assert.match(id, /^raid_gauntlet\/.*_t1$/);
   assert.ok(sim.book.owned.size > 0 && sim.book.owned.size <= 11, 'owned ' + sim.book.owned.size);
 });
+
+test('Barter stalls on the real game: what the reading has each stall sell, and a first buy at the Fish Stall', { skip }, () => {
+  const sim = gameSim(game(), logData(), { seed: 7 });
+  const sells = id => sim.log.world.activities.get('barter/' + id).buys.map(r => r.itemId).sort();
+  // the three stalls recorded on one account sold just these items
+  assert.deepEqual(sells('fish_stall'), ['perch', 'raw_perch', 'raw_shrimp', 'shrimp']);
+  assert.deepEqual(sells('forage_stall'), ['leather', 'leather_strips', 'linen', 'linen_thread', 'silk', 'silk_thread']);
+  assert.deepEqual(sells('ore_stall'), ['aluminum_bar', 'aluminum_ore', 'copper_bar', 'copper_ore', 'iron_bar', 'iron_ore', 'tin_bar', 'tin_ore']);
+  assert.equal(sim.log.world.activities.get('barter/general_stall').buys, undefined);
+  // a fresh account has no gold: the stall runs on scrap coins at half XP
+  sim.place = sim.log.world.activities.get('barter/fish_stall').nodes[0];
+  const before = sim.account.skills.barter.xp;
+  let c = sim.act('barter/fish_stall');
+  assert.deepEqual([c.scrap, c.spent, c.bought], [1, 0, []]);
+  // with gold a success buys one of the four at the game's price (a shrimp is worth 5 at most: under 5 gold)
+  sim.items.set('gold', 100);
+  do { c = sim.act('barter/fish_stall'); } while (c.failed);
+  assert.equal(c.bought.length, 1);
+  assert.ok(c.spent >= 1 && c.spent <= 5, 'spent ' + c.spent);
+  assert.ok(sim.items.get(c.bought[0]) === 1 && sim.account.skills.barter.xp > before);
+});

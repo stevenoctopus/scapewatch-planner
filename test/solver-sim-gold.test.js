@@ -41,15 +41,15 @@ test('what a Plunder gold row pays: the published amounts of the first and the l
   assert.deepEqual([0, 5, 10].map(t => plunderGold(t, 'jackpot', best)), [250, 4000, 4000]);
 });
 
-test('a Plunder action that draws a gold row adds its gold; the lighter gold row is the jackpot; scrap coins come as a stack', () => {
+test('a Plunder action that draws a gold row adds its gold; the lighter gold row is the jackpot; scrap coins are not kept', () => {
   const sim = make(seq(0, 0.1, 0, 0.895, 0, 0.95, 0, 0.6), { entries: [firstGold] }); // each action: its success draw, then its row
   const a = sim.act('plunder/rob10');           // 0.1 of 101: the common gold row
   assert.equal(sim.items.get('gold'), 77);
   assert.deepEqual(a.entries, ['skilling_gather/plunder/gold']); // the first gold stamps the log
   sim.act('plunder/rob10');                      // 0.895 x 101 = 90.4: the jackpot row
   assert.equal(sim.items.get('gold'), 77 + 4000);
-  sim.act('plunder/rob10');                      // 0.95: scrap coins
-  assert.equal(sim.items.get('scrap_coins'), PLAN['plunder.scrapCoins']);
+  sim.act('plunder/rob10');                      // 0.95: scrap coins, which are not kept
+  assert.equal(sim.items.has('scrap_coins'), false);
   sim.act('plunder/rob10');                      // 0.6: a shrimp
   assert.deepEqual([sim.items.get('gold'), sim.items.get('raw_shrimp'), sim.items.has('gold_jackpot')], [4077, 1, false]);
 });
