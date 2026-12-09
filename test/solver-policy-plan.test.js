@@ -170,3 +170,51 @@ test('real game: the plan of one entry alone is what it takes to get it now at t
   // an unarmed new account beats no mob: the lantern cannot be had as it is now
   assert.throws(() => planOf(g, data, gameSim(g, data, { seed: 1 }), { only: [lantern] }));
 });
+
+const levelled = (g, data, seed, level, weapon) => {
+  const sim = gameSim(g, data, { seed });
+  for (const k of ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'slay']) sim.account.addXp(k, data.xpTable[level] - sim.account.skills[k].xp);
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() });
+  sim.items.set(weapon, 1); sim.equip('melee_1', weapon);
+  sim.items.set('perch', 500);
+  return sim;
+};
+
+test('real game: an account\'s own dungeon runs in its rates: a dungeon it enters and clears is in the plan at the time and HP of a clear; one it cannot enter or never clears keeps the floor\'s figures', { skip }, () => {
+  const g = game(), data = logData(), tablet = 'raid_feeble/dungeon_tablet_t1', glyph = 'raid_feeble/dungeon_glyph_t1';
+  // a new account enters no dungeon
+  const fresh = currentRates(g, data, gameSim(g, data, { seed: 1 }));
+  assert.deepEqual([fresh.raidOdds, fresh.raids], [{}, {}]);
+  // a level 70 fighter with a Platinum Dagger and perch clears the Feeble Dungeon every time
+  const strong = levelled(g, data, 1, 70, 'platinum_dagger'), rates = currentRates(g, data, strong), odds = rates.raidOdds.feeble, own = rates.raids.feeble;
+  assert.equal(odds.cleared, 1);
+  near(own.seconds, odds.seconds);
+  // the HP of a clear is what its food heals: the perch eaten (12 each) and whatever of the stocked food went with it
+  assert.ok(own.hp >= odds.used.perch * 12 - 1e-9 && own.hp <= odds.bites * 12 + 1e-9 && own.hp > 0, JSON.stringify([own.hp, odds.used, odds.bites]));
+  const plan = planOf(g, data, strong), run = plan.model.columns.find(c => c.id === 'run:feeble');
+  near(run.hours * 3600, own.seconds);
+  near(run.uses.hp, own.hp);
+  // the odds are kept while nothing they hang on changes: levels, gear, the kinds of food and ammo held
+  assert.equal(currentRates(g, data, strong).raidOdds.feeble, odds);
+  // the Tablet alone: its 100 clears and the food they eat beyond the HP at hand
+  const t = planOf(g, data, strong, { only: [tablet] });
+  near(t.x.get('run:feeble'), 100);
+  const cooked = [...t.x].filter(([id]) => /^(do|lucky):cook\//.test(id)).reduce((sum, [, n]) => sum + n, 0);
+  assert.ok(cooked * 6 >= 100 * own.hp - rates.hp - 1e-6 && cooked > 0, cooked + ' cooked');
+  assert.ok(t.hours > 100 * own.seconds / 3600 + cooked * 2 / 3600, t.hours);
+  // the Glyph asks a clear under 150 s: one clear in the share of this account's clears that are that fast
+  const fast = own.times.filter(s => s < 150).length / own.times.length;
+  if (fast > 0) near(planOf(g, data, strong, { only: [glyph] }).x.get('run:feeble'), 1 / fast);
+  else assert.throws(() => planOf(g, data, strong, { only: [glyph] }), /cannot be had/);
+  // a level gained: the odds are played again
+  strong.account.addXp('life', data.xpTable[71] - strong.account.skills.life.xp);
+  assert.notEqual(currentRates(g, data, strong).raidOdds.feeble, odds);
+  // a level 10 fighter with a Copper Dagger enters it and never clears it: the floor's figures stay (six waits of 3 s, no HP), and nothing of it can be had now
+  const weak = levelled(g, data, 1, 10, 'copper_dagger'), w = currentRates(g, data, weak);
+  assert.equal(w.raidOdds.feeble.cleared, 0);
+  assert.deepEqual(w.raids, {});
+  const wrun = planOf(g, data, weak).model.columns.find(c => c.id === 'run:feeble');
+  near(wrun.hours * 3600, 18);
+  assert.equal(wrun.uses, undefined);
+  assert.throws(() => planOf(g, data, weak, { only: [tablet] }), /cannot be had/);
+});

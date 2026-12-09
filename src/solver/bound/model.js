@@ -149,8 +149,9 @@ export function boundModel(input) {
 
   // ---- HP, where the rates are an account's own (a plan, never the floor: the floor asks no HP of a fight) ----
   // best.mobs: { taskId: { seconds, taken } } the mean fight and HP lost of one kill; best.food: { 'skill/activity':
-  // { heal } } what one item an activity makes heals; best.hp: the HP at hand (the account's own and its food's)
-  const hp = (best.mobs || best.food) ? declare('hp', { closed: true, free: best.hp || 0, sources: ['the HP at hand', 'food made'] }) : null;
+  // { heal } } what one item an activity makes heals; best.hp: the HP at hand (the account's own and its food's);
+  // best.raids: { raidId: { seconds, hp } } the mean time and HP eaten of one clear of a tiered dungeon
+  const hp = (best.mobs || best.food || best.raids) ? declare('hp', { closed: true, free: best.hp || 0, sources: ['the HP at hand', 'food made'] }) : null;
 
   // ---- skilling ----
   for (const a of activities) {
@@ -232,9 +233,10 @@ export function boundModel(input) {
     columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true) });
   }
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
+  // (a plan at an account's own rates: the mean time of a clear, failed tries and all, and the HP it eats)
   for (const r of input.raids || []) {
-    const hours = (r.waves - 1) * best.raidWaveSeconds / HOUR;
-    columns.push({ id: 'run:' + r.id, hours, makes: { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours } });
+    const own = best.raids && best.raids[r.id], hours = (own ? own.seconds : (r.waves - 1) * best.raidWaveSeconds) / HOUR;
+    columns.push({ id: 'run:' + r.id, hours, makes: { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, ...(own && own.hp ? { uses: { [hp]: own.hp } } : {}) });
   }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
   const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be

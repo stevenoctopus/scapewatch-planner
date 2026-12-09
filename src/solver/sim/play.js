@@ -799,8 +799,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * host dealt more than the gate's share of the damage (raid.rareGate), counts for the Tablet and may earn the
      * Glyph by its time, and gives one common (raid.commons). A wipe gives none of that. A member out of HP is out of
      * the wave and back for the next; what that costs the host is as rule raid.death is read.
-     * dry: a dry run ({ uniform: the luck to play it on }): what the run would be, with nothing paid, rolled, used
-     * up or kept, and the account, its clock and its own luck left as they were (fight.js raidOdds).
+     * dry: a dry run ({ uniform: the luck to play it on, stock: { item: count } put at hand for this run alone }):
+     * what the run would be, with nothing paid, rolled, used up or kept, and the account, its clock and its own luck
+     * left as they were (fight.js raidOdds); its result names `used`: { item: count } what it would have used up.
      * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), died (how often the host ran out of HP), damage (the
      * host's), share (of the party's damage), attacks, bites, ammo, entries }.
      */
@@ -815,8 +816,15 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         const was = { items: sim.items, vitals: { ...sim.vitals }, clock: sim.clock, eaten: sim.eaten, potions: d.activePotions && structuredClone(d.activePotions),
           source, version, changed: changed.has(sim.loadout), fought };
         sim.items = new Map(sim.items);
+        for (const [id, n] of Object.entries(dry.stock || {})) sim.items.set(id, (sim.items.get(id) || 0) + n);
+        const stocked = new Map(sim.items);
         if (dry.uniform) source = dry.uniform;
-        try { return sim.raid(raidId, { dry: { playing: true } }); } finally {
+        try {
+          const out = sim.raid(raidId, { dry: { playing: true } });
+          out.used = {};
+          for (const [id, n] of stocked) { const left = sim.items.get(id) || 0; if (left < n) out.used[id] = n - left; }
+          return out;
+        } finally {
           sim.items = was.items; sim.clock = was.clock; sim.eaten = was.eaten;
           for (const k of Object.keys(sim.vitals)) if (!(k in was.vitals)) delete sim.vitals[k];
           Object.assign(sim.vitals, was.vitals);

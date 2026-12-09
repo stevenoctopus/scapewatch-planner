@@ -199,18 +199,24 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
  * to whoever had them. Each run starts from the account as it is, so food eaten in one run is there again in the
  * next. Returns { cleared (the share of runs cleared), wiped, seconds (mean of a run, cleared or not), died (the
  * host's deaths a run), bites (food eaten a run, by the whole party), share (the host's mean share of the damage),
- * runs }. Throws what the run throws (a dungeon the account cannot enter).
+ * used ({ item: mean count a run uses up: food, ammo }), times (the seconds of each run that cleared, shortest
+ * first), runs }. `stock`: { item: count } put at hand for these runs
+ * alone (the odds with food the account does not hold yet). Throws what the run throws (a dungeon the account
+ * cannot enter).
  */
-export function raidOdds(game, sim, raidId, { runs = 20, seed = 1 } = {}) {
+export function raidOdds(game, sim, raidId, { runs = 20, seed = 1, stock = null } = {}) {
   let a = seed >>> 0;
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
-  const was = game.rollWith(own), out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, runs };
+  const was = game.rollWith(own), out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, used: {}, times: [], runs };
   try {
     for (let i = 0; i < runs; i++) {
-      const r = sim.raid(raidId, { dry: { uniform: own } });
+      const r = sim.raid(raidId, { dry: { uniform: own, stock } });
+      for (const [id, n] of Object.entries(r.used)) out.used[id] = (out.used[id] || 0) + n / runs;
+      if (r.completed) out.times.push(r.seconds);
       out.cleared += r.completed ? 1 : 0; out.wiped += r.wiped ? 1 : 0; out.seconds += r.seconds; out.died += r.died; out.bites += r.bites; out.share += r.share;
     }
   } finally { game.rollWith(was); }
   for (const k of ['cleared', 'wiped', 'seconds', 'died', 'bites', 'share']) out[k] /= runs;
+  out.times.sort((x, y) => x - y);
   return out;
 }

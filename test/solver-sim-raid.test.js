@@ -153,6 +153,13 @@ test('a dry run of a dungeon tells what a run would be and leaves the account as
   const own = seq(0.5);
   const dry = sim.raid('feeble', { dry: { uniform: own } });
   assert.deepEqual([dry.completed, dry.waves, dry.seconds, dry.bites], [true, 3, 43, 5]);
+  // what the run used up of what the account holds (food, ammo), for whoever prices a run
+  assert.deepEqual(dry.used, { shrimp: 5 });
+  // with a stock put at hand for the dry run alone: the run that stock allows, and the stock is gone afterwards
+  sim.items.set('shrimp', 0);
+  assert.deepEqual(sim.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 10 } } }).used, { shrimp: 5 });
+  assert.equal(sim.items.get('shrimp'), 0);
+  sim.items.set('shrimp', 10);
   assert.deepEqual([sim.clock, sim.account.skills.delve.xp, sim.items.get('shrimp'), sim.eaten, sim.vitals.hp, sim.items.get('copper_ore') || 0, sim.items.get('raw_shrimp') || 0], [0, 0, 10, 0, 10, 0, 0]);
   assert.deepEqual(d.activePotions.melee, [{ potionId: 'skirmish_t0', attacksRemaining: 3 }]);
   assert.equal(sim.book.owned.has('raid_feeble/milestone/glyph'), false);
@@ -282,13 +289,23 @@ test('on the real game: the odds of a dungeon for an account as it stands, by dr
   const before = JSON.stringify([strong.clock, strong.vitals, [...strong.items], strong.account.skills.delve.xp, strong.deaths]);
   const odds = raidOdds(g, strong, 'feeble', { runs: 10 });
   assert.equal(odds.cleared, 1);
+  // the time of each run that cleared, shortest first (for a Glyph, which asks a clear under a time)
+  assert.equal(odds.times.length, 10);
+  assert.ok(odds.times.every((t, i) => i === 0 || t >= odds.times[i - 1]) && Math.abs(odds.times.reduce((a, t) => a + t, 0) / 10 - odds.seconds) < 1e-6, JSON.stringify(odds.times));
+  // what a run uses up, on average: perch here, each bite one of them
+  assert.ok(Math.abs(odds.used.perch - odds.bites) < 1e-9 && odds.bites > 0, JSON.stringify(odds));
+  // with a stock put at hand for the dry runs alone: an account with no food of its own is played on that food
+  strong.items.set('perch', 0);
+  const fed = raidOdds(g, strong, 'feeble', { runs: 10, stock: { perch: 500 } });
+  assert.deepEqual([fed.cleared, fed.used, strong.items.get('perch')], [odds.cleared, odds.used, 0]);
+  strong.items.set('perch', 500);
   assert.ok(odds.seconds > 6 * 14 && odds.seconds < 400 && odds.runs === 10, JSON.stringify(odds));
   assert.equal(JSON.stringify([strong.clock, strong.vitals, [...strong.items], strong.account.skills.delve.xp, strong.deaths]), before);
   // the luck of the account is untouched: its next run is the run it would have had
   const next = strong.raid('feeble').run, twin = levelled(g, data, 1, 70, 'platinum_dagger');
   assert.equal(next, twin.raid('feeble').run);
   const weak = raidOdds(g, levelled(g, data, 1, 10, 'copper_dagger'), 'feeble', { runs: 10 });
-  assert.deepEqual([weak.cleared, weak.wiped], [0, 1]);
+  assert.deepEqual([weak.cleared, weak.wiped, weak.times], [0, 1, []]);
 });
 
 test('on the real game: a boss\'s first swing is a crit whenever it hits', { skip }, () => {

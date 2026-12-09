@@ -172,6 +172,20 @@ test('an account\'s own fights (a plan, not the floor): a kill takes its own tim
   near(lowerBound(own({ mobs: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).hours, 100 * 1.8 / 3600);
 });
 
+test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its own time and HP; a dungeon with no odds of its own keeps the floor\'s figures', () => {
+  const cooked = { skill: 'cook', id: 'shrimp', tier: 0, level: 1, xp: 10, kind: 'processing', input: null, loot: null };
+  const way = more => [{ from: { of: 'run', raid: 'feeble' }, chance: 1, ...more }];
+  const tablet = { id: 'raid_feeble/tablet', need: { ways: way({ count: 10 }) } };
+  const own = over => { const x = base({ activities: [cooked], raids: [{ id: 'feeble', waves: 7 }], entries: [tablet], xpLedger: { cook: { closed: true } } }); x.best.skilling.cook = plain; Object.assign(x.best, over); return x; };
+  // 10 clears of 600 s that cost 80 HP each: 800 HP, 50 at hand, a cooked shrimp heals 5: 150 of them at 2 s
+  const r = lowerBound(own({ raids: { feeble: { seconds: 600, hp: 80 } }, hp: 50, food: { 'cook/shrimp': { heal: 5 } } }));
+  near(r.hours, (10 * 600 + 150 * 2) / 3600);
+  near(r.x.get('run:feeble'), 10);
+  near(r.x.get('do:cook/shrimp'), 150);
+  // no odds of its own: the six waits between seven waves, and no HP
+  near(lowerBound(own({ raids: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).hours, 10 * 18 / 3600);
+});
+
 test('a chain of relics takes the tasks of each link in turn; tasks are counted at their smallest size', () => {
   const way = chance => [{ from: { of: 'task', kinds: ['skilling', 'slay'] }, chance }];
   const novice = { id: 'relics/novice', need: { ways: way(0.01) } };

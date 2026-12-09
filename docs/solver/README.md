@@ -551,8 +551,8 @@ ordinary tasks one position shorter. With them the same seed has 100 kills by ho
 Half of the time is still walking.
 
 `planOf(game, data, sim, { only })` plans for chosen entries alone, as the account is now: only the activities it
-has reached and the mobs it beats, and nothing that is still at the floor's best-ever figures (raids, Fortress
-runs, the Barter panel, training the attack skills), with no walking. Its hours are what the entries take to get
+has reached, the mobs it beats and the dungeons it clears, and nothing that is still at the floor's best-ever
+figures (other dungeons, Fortress runs, the Barter panel, training the attack skills), with no walking. Its hours are what the entries take to get
 now. For an armed new account the Rage Slime's lantern takes 12.2 hours: 490 kills (7.5 h), 1,222 shrimp cooked
 (3.4 h) and the fishing for them (1.2 h, most of it counted on Lucky tasks). `milestones.js` `byReturn` ranks the
 milestones by the hours each saves for every hour it takes. The first list for that account (196 of 1,029
@@ -565,7 +565,20 @@ than the plan's hours. And the hours it takes fall as the account grows. Which m
 one is better left for later, is what the search over milestone orders has to settle; it also needs dungeon and
 Fortress runs at the account's own rates.
 
+Dungeons at the account's own strength: `sim.raid(raidId, { dry })` plays a dry run (nothing paid, rolled, used up
+or kept; the account, its clock and its luck are as they were) and names what the run would have used up;
+`fight.js` `raidOdds` plays a number of them on luck of its own and gives the share cleared, the mean time, the
+food and ammo used and the times of the clears. `plan.js` `raidsOf` asks that for every tiered dungeon the account
+can enter, on a stock of the best food its levels reach, and keeps the answer until levels, gear, potions or the
+kinds of food and ammo held change (about 0.6 s a dungeon for 20 dry runs). A dungeon it clears is in the plan at
+the mean time of a clear (failed tries counted in) and the HP its food heals, and a Glyph at the share of its
+clears that are fast enough; with `only`, such a dungeon's entries can now be costed. A dungeon it cannot enter or
+never clears keeps the floor's figures, as a mob it cannot beat does. A level 70 fighter with a Platinum Dagger
+clears the Feeble Dungeon in 190 s for 318 HP of food; the account of the 9 Dec export clears it in none of 40 dry
+runs, with any amount of food.
+
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
-(nodes, teleports), raids and the Fortress at the account's own rates, and the search over milestone orders. The reroll price and the
+(nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
+and the search over milestone orders. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
 replace.

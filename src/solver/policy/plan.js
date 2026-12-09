@@ -16,8 +16,12 @@
 //     hour holds, since nothing proves a least time for such a kill; a plan has no time of its own for them, and
 //     counted so they would pay Spirit XP, and with it XP toward the entries of all skills, to every action);
 //   - a fight with a mob the account can be sent to and beats is at its own odds (sim/fight.js fightOdds: the mean
-//     time of a kill and the HP it costs; HP is what is at hand and what food made gives); the mobs it cannot beat or
-//     reach yet, raids and the Barter panel are still at the floor's best-ever figures (`optimistic` names them);
+//     time of a kill and the HP it costs; HP is what is at hand and what food made gives); a tiered dungeon it can
+//     enter and clears is at its own odds too (sim/fight.js raidOdds: the mean time of a clear, failed tries and
+//     all, the HP its food heals, and for a Glyph the share of its clears that are fast enough; the ammo and the
+//     potion charges of a run are not priced); the mobs it cannot beat or reach yet, the dungeons it cannot enter
+//     or never clears, the Fortress, the Chaos Dungeon and the Barter panel are still at the floor's best-ever
+//     figures (`optimistic` names them);
 //   - the XP of the processing skills, Bard and Discover is counted from their actions alone (the floor leaves
 //     those skills open because crafting and finishing pay XP too; here they are closed so that their work has a
 //     price).
@@ -32,7 +36,7 @@ import { skillingRates } from '../sim/skilling.js';
 import { xpBonus } from '../sim/xp.js';
 import { respawnSeconds, corruptionChance } from '../sim/slay.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
-import { fightSheet, fightOdds } from '../sim/fight.js';
+import { fightSheet, fightOdds, raidOdds } from '../sim/fight.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
@@ -87,10 +91,39 @@ export function fightsOf(game, data, sim, readings = PLAN) {
   return fights;
 }
 
+const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are played again only when what they hang on changes
+
+/**
+ * The odds of the account of `sim`, as it stands, in every tiered dungeon it can enter: { raidId: fight.js raidOdds }
+ * by `runs` dry runs each. The runs are played on what the account holds and on a stock of the best food its
+ * levels reach (the plan prices the HP a clear eats, so a clear must not fail for the food the account has not
+ * made yet). Kept while nothing they hang on changes: levels, gear, potions, the kinds of food and ammo held.
+ */
+export function raidsOf(game, data, sim, { runs = 20 } = {}) {
+  const d = sim.d, heal = healOf(game, d), level = skill => sim.account.skills[skill] ? sim.account.skills[skill].level : 1;
+  let food = null;
+  for (const a of sim.log.world.activities.values()) {
+    const item = d.itemsData && d.itemsData[a.id];
+    if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
+  }
+  const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
+  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, d.activePotions || null]);
+  const kept = raidsKept.get(sim);
+  if (kept && kept.stamp === stamp && kept.runs === runs) return kept.odds;
+  const odds = {};
+  for (const r of data.raids || []) {
+    if (r.endless || !r.bossWave || (r.slayLevelRequired || 1) > level('slay') || (r.delveLevelRequired || 1) > level('delve')) continue;
+    odds[r.id] = raidOdds(game, sim, r.id, { runs, stock: food ? { [food]: 1000 } : null });
+  }
+  raidsKept.set(sim, { stamp, runs, odds });
+  return odds;
+}
+
 /**
  * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
  * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky, input, scrapDivisor } } for every activity and
- * `bag` (its slots). `optimistic` names the parts still at the best-ever figures.
+ * `bag` (its slots), `fights` and `mobs`, `food` and `hp`, `raidOdds` (raidsOf) and `raids`: { raidId: { seconds, hp,
+ * times } } for the dungeons it clears. `optimistic` names the parts still at the best-ever figures.
  */
 export function currentRates(game, data, sim, readings = PLAN) {
   const { G, modules } = game, d = sim.d, best = bestOf(game, data);
@@ -114,9 +147,17 @@ export function currentRates(game, data, sim, readings = PLAN) {
   const heal = healOf(game, d), food = {};
   for (const [key, a] of sim.log.world.activities) { const item = d.itemsData && d.itemsData[a.id]; if (item && item.healHP > 0) food[key] = { heal: heal(item) }; }
   const hp = hpAtHand(game, sim);
+  // dungeons: the odds of every tiered dungeon the account can enter; the ones it clears go into the plan at the mean
+  // time of a clear (failed tries and all), the HP its food heals and the times of its clears; the others (and the
+  // ones not entered yet, the Fortress and the Chaos Dungeon) stay at the floor's figures
+  const dungeons = raidsOf(game, data, sim), raids = {};
+  for (const [id, o] of Object.entries(dungeons)) if (o.cleared > 0) {
+    const eaten = Object.entries(o.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
+    raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times };
+  }
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  return { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp,
+  return { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     offTask: false, optimistic: ['combat', 'raids', 'panel'] };
 }
@@ -125,9 +166,10 @@ export function currentRates(game, data, sim, readings = PLAN) {
  * The plan of what is left to the account of `sim`, at its own rates. Returns lowerBound()'s result (hours, entries
  * covered and left out, x, model) with `rates` and `worth({ makes, uses })`: what things made and used are worth in
  * hours of this plan. `only`: the entry ids to plan for and no others: the hours are then what it takes to get
- * those entries now, at today's rates and levels: by the activities reached and the mobs beaten today alone (no
- * raid, Fortress run, Barter panel or training of the attack skills, which the plan does not have at the account's
- * own rates yet), with no walking counted; it throws when they cannot be had that way.
+ * those entries now, at today's rates and levels: by the activities reached, the mobs beaten and the dungeons
+ * cleared today alone (no other dungeon, Fortress run, Barter panel or training of the attack skills, which the
+ * plan does not have at the account's own rates yet), with no walking counted; it throws when they cannot be had
+ * that way.
  */
 export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
   const rates = currentRates(game, data, sim, readings);
@@ -143,9 +185,18 @@ export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
     input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = [];
     input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
     input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);
-    // and nothing that is still at the floor's best-ever figures (`optimistic`): no raid, no Fortress run, no Barter panel, no fight time at the top damage rate
-    input.raids = []; input.endless = []; input.rules = { ...input.rules, panel: null }; input.best = { ...input.best, damage: null };
+    // and nothing that is still at the floor's best-ever figures (`optimistic`): no dungeon it does not clear, no Fortress run, no Barter panel, no fight time at the top damage rate
+    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = []; input.rules = { ...input.rules, panel: null }; input.best = { ...input.best, damage: null };
   }
+  // a Glyph asks a clear under a time: in a dungeon the account clears, the share of its clears that are that fast
+  // (none of them: the floor's figure stays, one clear, and with `only` the entry cannot be had now)
+  const fast = w => { const t = rates.raids[w.from.raid].times; return t.filter(s => s * 1000 < w.feat.underMs).length / t.length; };
+  const timed = w => w.from && w.from.of === 'run' && rates.raids[w.from.raid] && w.feat && w.feat.underMs !== undefined;
+  input.entries = input.entries.flatMap(e => {
+    if (!e.need.ways || !e.need.ways.some(timed)) return [e];
+    const ways = e.need.ways.flatMap(w => !timed(w) ? [w] : fast(w) > 0 ? [{ ...w, chance: w.chance * fast(w) }] : only ? [] : [w]);
+    return ways.length ? [{ ...e, need: { ...e.need, ways } }] : [];
+  });
   const r = lowerBound(input);
   if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
