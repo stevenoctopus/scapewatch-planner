@@ -695,15 +695,20 @@ a new account the dagger, the Rage Slime lantern and four more boosts take 184 h
 estimate from 28,567 to 24,085 hours; the total of a chain is the cost of a real route (the steps, then the
 grind at the rates they leave), so it falls as good steps are added.
 
-The chain built by payback (`build.js`). `chainBuild(game, data, sim, { first, only, most, least, refresh })`
-grows a chain one step at a time: at each state the entry that saves the most hours of the plan for every hour it
-takes (what it saves read off that state's plan as in `milestones.js`, what it costs by `stepCost`), until none
-returns `least` hours for one. Only the candidate about to be taken is looked at afresh; every `refresh` steps
-all savings are read anew. Nearly every entry is a candidate (1,029 for a new account: the game's rates rise with
-the number of entries owned), but most sit behind a gate: a level that opens the activity, the strength for the
-mob, a quest, a dungeon. Those are passed over until the gate is behind the account, and the builder does not add
-gates as steps yet. A level is no candidate in itself: by the plan it saves nothing (what is not reached is costed
-as on the day it is reached), it only opens what is behind it.
+The chain built step by step (`build.js`). `chainBuild(game, data, sim, { first, only, skills, worth, most,
+least, refresh })` grows a chain one candidate at a time: at each state the one that brings the chain's own hours
+down the most for every hour it takes. The fall is measured: the hours of the candidate's steps and of the plan
+of the rest behind them, against the plan of the rest as it stands (about 2 s a candidate). Every candidate is
+measured once; after that only the one about to be taken is measured again, and every `refresh` steps all are.
+Candidates are the entries not owned that save `worth` hours or more by `milestones.js`' reading (nearly every
+entry unlocks something, 1,029 for a new account, since the game's rates rise with the number of entries owned;
+the many that save only that mark are left to the rest), and for every skill the next rung of its level: the
+level that opens its next activity. Most of the entries that save much sit behind a gate: a level, the strength
+for a mob, a quest, a master, a dungeon. Only a quest's levels are gates the builder adds as steps (below); an
+entry behind another gate is passed over until the account has grown past it.
+
+(The first version picked by what an entry saves against what it costs, both read off the plan. Its first build,
+kept here for the record, is below; the measure was wrong, as the reading after it shows.)
 
 A first build for an unarmed new account (the dagger first, all candidates, 15 minutes): 41 steps taking 1,075
 hours bring the estimate from 28,567 to 20,258 hours, and then no entry within reach returns its hours. It takes
@@ -720,10 +725,11 @@ A candidate with a gate is costed and taken whole. Reading: those rungs and thei
 saves 71 hours) bring the whole estimate down by 1,735 hours, though the reward returns only 0.16 hours for each
 hour of its gate: XP earned rung by rung is far cheaper than the plan of the rest takes it to be. So what a
 candidate saves against what it costs is not the measure to pick by; the change of the chain's own hours is, and
-by that measure levels are candidates in their own right. That is the next change to the builder.
+by that measure levels are candidates in their own right: Fish to 30 takes 9 hours and brings the estimate down
+by 535, to 60 takes 86 and brings it down by 1,032. The builder now picks that way.
 
-Not built yet: picking by the change of the chain's hours with level rungs as candidates, the other gates
-(the level of an activity, strength, masters, dungeons, the Fortress), task prices from the chain, a score for a stretch of play at fixed prices, a
+Not built yet: the other gates (the level of an activity, strength, masters, dungeons, the Fortress), task
+prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
 and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a
