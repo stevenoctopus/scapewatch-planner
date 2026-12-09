@@ -310,11 +310,12 @@ export function needFaults(entries, world) {
 
 /**
  * The per-wave chance of one Fortress rare band at `wave` under the registered curve (0 before the band opens).
- * `best` gives the reading that favours the player, for the lower bound: where a later band's ramp counts from is
- * open (rule fortress.rareBandStart), so there every unlocked band counts its waves from the start of the run.
+ * `best` is for the lower bound: the ramp was only read in the first band's first ten waves, and where a later
+ * band's ramp counts from is open (rule fortress.rareBandStart), so there an unlocked band is taken at the top rate
+ * (rule fortress.rareCap) from its first wave. No reading of the ramp can give more.
  */
 export function fortressBandChance(G, band, wave, { best = false } = {}) {
   const start = G.GAUNTLET_RARE_TIER_START[band];
   if (wave < start) return 0;
-  return G.GAUNTLET_RARE_DROP_BASE * Math.min(best ? wave : wave - start + 1, G.GAUNTLET_RARE_CAP_L);
+  return G.GAUNTLET_RARE_DROP_BASE * (best ? G.GAUNTLET_RARE_CAP_L : Math.min(wave - start + 1, G.GAUNTLET_RARE_CAP_L));
 }

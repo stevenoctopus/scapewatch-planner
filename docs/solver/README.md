@@ -97,9 +97,12 @@ from the first hour, and it leaves out every need whose sources are not all coun
 Dungeon specials, Fortress deposits, quests, gold, combat XP). Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
-The script also lists the rules behind the covered entries that the game does not publish. An **unknown** rule is
-taken at the reading that favours the player, so the floor holds whichever way it turns out. A **measured**,
-**stated** or **assumed** rule is taken as written: the floor is proven given those, and each names how to settle it.
+The script also lists the rules behind the floor that the game does not publish, in two groups. Most are rules the
+floor **holds either way** on: the register's `bound` says how the lower bound reads the rule, which is the reading
+that favours the player, or says that the bound does not lean on the rule at all (the Fortress ramp, for one: an
+unlocked band is taken at its top rate from its first wave). The other group is the rules the floor **depends on**,
+taken as written. Today that is one rule: the Fortress rare rate tops out at 64 x its base (`fortress.rareCap`, from
+a client constant and the HUD's "rate maxed" text). A test keeps that list from growing unseen.
 
 | Stage | Floor | Entries covered |
 |---|---|---|

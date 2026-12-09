@@ -67,8 +67,17 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   return { entries: log.entries, activities, encounters, raids, endless, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
 }
 
-/** lowerBound() of the real game; see model.js for what it returns. `input` is added to the result. */
+/**
+ * The registered rules the model's own columns rest on (best.js, model.js and the input above), besides the ones
+ * the entries' needs name. Each is published, or the model takes it at the reading that favours the player.
+ */
+export const MODEL_RULES = ['activity.xp', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
+  'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
+  'slay.corruptionSlates', 'slay.luckyLoot', 'raid.waves', 'raid.endlessClock'];
+
+/** lowerBound() of the real game; see model.js for what it returns. `input` is added, and `rules` also names MODEL_RULES. */
 export function gameLowerBound(game, data, opts) {
-  const input = gameBoundInput(game, data, opts);
-  return { ...lowerBound(input), input };
+  const input = gameBoundInput(game, data, opts), r = lowerBound(input);
+  for (const id of MODEL_RULES) registered(id);
+  return { ...r, rules: [...new Set([...r.rules, ...MODEL_RULES])].sort(), input };
 }

@@ -52,13 +52,13 @@ const tally = (list, key) => { const m = new Map(); for (const x of list) m.set(
 console.log('\nCovered entries by section:');
 console.log('  ' + tally(r.entries.covered, section).map(([k, c]) => k + ' ' + c).join(', '));
 
-// the rules the game does not publish that the covered entries lean on: an unknown one is taken at the reading that
-// favours the player, so the floor holds either way; a measured, stated or assumed one is taken as written
-console.log('\nRules behind the covered entries that the game does not publish:');
-for (const id of r.rules) {
-  const rule = registered(id);
-  if (rule.status !== 'published') console.log('  ' + rule.status.padEnd(9) + ' ' + id.padEnd(26) + (rule.status === 'unknown' ? 'taken as: ' + rule.bound : rule.rule));
-}
+// the rules behind the covered entries that the game does not publish. Where the register says how the bound reads
+// a rule, the floor holds whichever way the rule turns out; a rule taken as written is one the floor depends on.
+const unpublished = r.rules.map(registered).filter(rule => rule.status !== 'published');
+console.log('\nRules the game does not publish that the floor depends on:');
+for (const rule of unpublished.filter(x => !x.bound)) console.log('  ' + rule.status.padEnd(9) + ' ' + rule.id.padEnd(24) + rule.rule + ' To settle: ' + rule.resolve);
+console.log('\nRules the game does not publish that the floor holds either way on, and how it reads them:');
+for (const rule of unpublished.filter(x => x.bound)) console.log('  ' + rule.status.padEnd(9) + ' ' + rule.id.padEnd(24) + rule.bound);
 
 console.log('\nLeft out, by what is still open:');
 const kind = res => res.replace(/[:/].*$/, '') + (res.startsWith('xp:') ? ':' + res.slice(3) : '');

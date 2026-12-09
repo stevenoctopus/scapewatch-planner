@@ -9,6 +9,9 @@
 //   assumed    a stated assumption, used because nothing better exists
 //   unknown    open. `bound` is the value that makes the game fastest (the lower bound uses it, so the bound stays
 //              valid whichever way the rule turns out); `plan` is the cautious value the route uses.
+// A measured, stated or assumed rule may carry `bound` too: how the lower bound reads it, where that is the reading
+// that favours the player or where the bound does not lean on the rule at all. A rule of those kinds without
+// `bound` is taken as written by the lower bound, which then holds only if the rule does.
 // `resolve` says how an assumed or unknown rule gets settled. No rule here may be set from one account's export data.
 
 export const STATUSES = ['published', 'measured', 'steven', 'assumed', 'unknown'];
@@ -25,10 +28,12 @@ export const REGISTER = [
     rule: 'Whether the 1,000 XP cap per gain applies to lucky tool and Lucky Lantern rolls.',
     source: 'Not stated by the wiki or the Atlas; the client only holds the divisors.', resolve: 'Ask the developer.' },
   { id: 'pet.kindSplit', status: 'assumed',
+    bound: 'only the shiny kind at PET_SHINY_CHANCE of the pet rate, which is the client\'s own estimate; the normal kind asks less XP of the same skill, so what a duplicate gives does not move the floor',
     rule: 'A pet hit is shiny with chance PET_SHINY_CHANCE and normal otherwise; a hit of a kind already owned gives nothing. So the normal pet arrives at 0.8 and the shiny at 0.2 of the pet rate.',
     source: "The client's own Collections estimate (_renderPets: divisor/(1-shiny) to the normal pet, divisor/shiny to the shiny).",
     resolve: 'Wiki pets-capes guide or the developer: what a duplicate hit gives.' },
   { id: 'xp.gainPastCap', status: 'steven',
+    bound: 'as stated, which is the reading with the most rolls',
     rule: 'A skill at XP_HARD_CAP (500M) still counts as gaining XP on every action, so its pet and lucky tools keep rolling.',
     source: 'Steven, 2026-12-07.' },
   { id: 'xp.bonusCap', status: 'unknown', bound: 'no cap', plan: 'capped at +75% per skill',
@@ -42,7 +47,7 @@ export const REGISTER = [
   { id: 'lucky.effect', status: 'published',
     rule: 'A Lucky task gives 2x XP, 2x rewards and no failed actions, at normal action speed.',
     source: 'Client patch note: "Lucky tasks no longer run at double speed. They still give 2x XP, 2x rewards and no failed actions".' },
-  { id: 'lucky.progress', status: 'unknown', bound: 'one per action (twice the XP per task)', plan: 'one per action',
+  { id: 'lucky.progress', status: 'unknown', bound: 'the better of both: a Lucky task lasts its full count of cooldowns (twice the XP per task), and each cooldown counts as two actions for whatever is counted in actions', plan: 'one per action',
     rule: 'Whether a Lucky action counts one or two toward the task. One means a Lucky task pays twice a normal task\'s XP; two means it pays the same XP in half the time.',
     source: 'Steven (2026-12-07): same number of actions as a normal task. Atlas systems/actions: "resolves two actions per cooldown".',
     resolve: 'Watch one Lucky task in the live game: progress per action.' },
@@ -50,6 +55,7 @@ export const REGISTER = [
     rule: 'XP earned on a Lucky task is also paid 1:1 as Luck XP. A Lucky slay task mirrors both the doubled combat-skill XP per hit and the doubled Slay XP per kill.',
     source: 'Client patch notes; wiki guides/task-queue.' },
   { id: 'lucky.mirrorPastCap', status: 'steven',
+    bound: 'as stated, which is the reading with the most Luck XP',
     rule: 'Lucky XP still mirrors into Luck when the task\'s skill is at XP_HARD_CAP (500M).',
     source: 'Steven, 2026-12-09.' },
   { id: 'lucky.xpOrder', status: 'unknown', bound: '2 x (1 + bonuses)', plan: '1 + bonuses + 1',
@@ -97,6 +103,7 @@ export const REGISTER = [
     rule: 'A gathering, processing or creating entry is stamped only by doing its activity or craft. Chest loot, Bard\'s misc raws, mob and raid drops and Barter never stamp it.',
     source: 'Wiki guides/unlocks.' },
   { id: 'log.luckyRawRolls', status: 'assumed',
+    bound: 'as assumed, which is the reading with the most rolls: one for every item gathered',
     rule: 'A doubled gather (double gather, or a Lucky action) rolls the Chaos and God raw chances once per item gathered.',
     source: 'Wiki gives those rates per item gathered; not stated outright.', resolve: 'Ask the developer.' },
 
@@ -118,13 +125,14 @@ export const REGISTER = [
 
   // --- Raids ---
   { id: 'fortress.rareCurve', status: 'measured',
+    bound: 'not leaned on: an unlocked band is taken at the top rate from its first wave',
     rule: 'Each cleared Fortress wave rolls each unlocked band at GAUNTLET_RARE_DROP_BASE x waves into the band (wave - band start + 1).',
     source: 'Live HUD readings 2026-12-07: band T1, waves 1 to 10, every reading matched.' },
   { id: 'fortress.rareCap', status: 'assumed',
     rule: 'The band rate stops rising at GAUNTLET_RARE_CAP_L (64) x the base rate.',
     source: 'Client constant; the client\'s HUD text "The chance rises with wave depth until the rate maxes, then keeps rolling at that rate" and "(rate maxed)"; Atlas systems/fortress-rares (inferred).',
     resolve: 'Read the HUD rate past wave 64 of a run.' },
-  { id: 'fortress.rareBandStart', status: 'unknown', bound: 'an unlocked band counts its waves from the start of the run', plan: 'each band counts its waves from its own first wave',
+  { id: 'fortress.rareBandStart', status: 'unknown', bound: 'not leaned on: an unlocked band is taken at the top rate from its first wave', plan: 'each band counts its waves from its own first wave',
     rule: 'Where the ramp of a band after the first counts its waves from.',
     source: 'Only band T1 has been read live (2026-12-07); Atlas systems/fortress-rares infers the band\'s own start.',
     resolve: 'Read the HUD rate in a second band (T2 at wave 27 reads 7 x base if a band counts from its own start).' },
@@ -176,6 +184,7 @@ export const REGISTER = [
     rule: 'Each XP gain in a skill rolls that skill\'s lucky tool at xp / LUCKY_TOOL_XP_DIVISOR. Every XP gain in any skill rolls the Lucky Lantern at xp / LUCKY_LANTERN_XP_DIVISOR and its shiny at xp / LUCKY_LANTERN_SHINY_DIVISOR.',
     source: "The client's Collections tooltips (_getLuckyToolDropText); Atlas systems/tools." },
   { id: 'luckyTool.kindSplit', status: 'assumed',
+    bound: 'only the shiny kind at 1/5 of the rolls, which is the client\'s tooltip; the normal kind asks less XP of the same skill, so what a duplicate gives does not move the floor',
     rule: 'A lucky tool hit is shiny with chance PET_SHINY_CHANCE and normal otherwise, and a hit of a kind already owned gives nothing: the normal tool arrives at 0.8 and the shiny at 0.2 of the lucky tool rate.',
     source: 'The client\'s tooltip ("Drop: 1/5 chance on any lucky tool roll"); what a duplicate hit gives is not stated.',
     resolve: 'Ask the developer what a duplicate lucky tool hit gives.' },
@@ -232,6 +241,7 @@ export const REGISTER = [
     rule: 'Each loot roll of a kill on your active slay task rolls every rare drop of that encounter at 1/oneInChance. Off-task kills roll none.',
     source: 'mobs.json; client patch note; Atlas systems/mob-drops.' },
   { id: 'mob.rareIndependent', status: 'assumed',
+    bound: 'not leaned on: the floor counts the rolls each drop needs at its own chance, whatever the drops of one roll have to do with each other',
     rule: 'The rare drops of one loot roll are rolled independently of each other.',
     source: 'Not stated; the client shows one rate per drop.', resolve: 'Ask the developer.' },
   { id: 'raid.rares', status: 'published',

@@ -225,7 +225,8 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   assert.match(chaos.missing.kill, /chaos\.waves/);
   assert.deepEqual([fortress.id, fortress.firstWaveSeconds, fortress.waveSeconds, fortress.reach], ['gauntlet', 120, 20, [20, 40, 60, 80, 100, 120, 140]]);
   assert.deepEqual(fortress.bands, ['t1', 't2', 't3', 't4', 't5', 'c', 'c7']);
-  assert.equal(fortress.steadyFrom, 121); // under the reading that favours the player every band is at its top rate from wave 121
+  assert.equal(fortress.steadyFrom, 121); // the last band opens at wave 121; an open band is taken at its top rate
+  near(fortress.chance('t1', 1), 64 * G.GAUNTLET_RARE_DROP_BASE, 1e-12);
   near(fortress.chance('c7', 121), 64 * G.GAUNTLET_RARE_DROP_BASE, 1e-12);
   assert.equal(fortress.chance('c7', 120), 0);
   assert.match(fortress.missing.deposits, /deposit/);
@@ -246,7 +247,12 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   assert.ok(hits.length, 'the floor plays the Fortress');
   const fortHours = hits.reduce((t, [id, n]) => t + n * r.model.columns.find(c => c.id === id).hours, 0);
   assert.ok(fortHours >= 11 / (64 * 0.0002381) * 20 / 3600 - 1e-6, 'Fortress hours ' + fortHours);
-  for (const id of ['fortress.rareCurve', 'fortress.rareCap', 'fortress.rareBandStart', 'pet.kindSplit']) assert.ok(r.rules.includes(id), id + ' is named');
+  // the rules the needs name, and the ones the model's own columns rest on
+  for (const id of ['fortress.rareCurve', 'fortress.rareCap', 'fortress.rareBandStart', 'pet.kindSplit', 'lucky.progress', 'xp.bonusCap', 'lucky.mirrorPastCap', 'raid.endlessClock']) assert.ok(r.rules.includes(id), id + ' is named');
+  // of the rules the game does not publish, the floor may lean on a reading only where the register says how the
+  // bound reads the rule (`bound`); the ones taken as written are listed here, so a new one cannot slip in unseen
+  const asWritten = r.rules.filter(id => registered(id).status !== 'published' && !registered(id).bound);
+  assert.deepEqual(asWritten, ['fortress.rareCap']);
   for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade', 'chest_t0/enchanted_compass_t0']) {
     assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   }
