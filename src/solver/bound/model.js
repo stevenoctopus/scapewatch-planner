@@ -91,7 +91,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
 /**
  * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
- *          level, slayXp, spiritXp?, hp? }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
+ *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
  *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }] }],
  *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, fight?: false, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
@@ -153,6 +153,12 @@ export function boundModel(input) {
   // best.raids: { raidId: { seconds, hp } } the mean time and HP eaten of one clear of a tiered dungeon
   const hp = (best.mobs || best.food || best.raids) ? declare('hp', { closed: true, free: best.hp || 0, sources: ['the HP at hand', 'food made'] }) : null;
 
+  // an item as a thing at hand. The floor asks only food for its raw, and counts it on the raw gathered. A plan
+  // that counts what processing takes (best.inputs) keeps every item as a thing of its own, `item:<id>`: gathered
+  // or made by processing, there without play when it is held (input.stock: { item: n }), and used up by
+  // processing and by recipes. What is held is no gathering done: `gathered:` stays the count the log asks.
+  const itemRes = id => (best.inputs ? declare('item:' + id, { closed: true, free: (input.stock || {})[id] || 0 }) : countable('gathered:' + id));
+
   // ---- skilling ----
   for (const a of activities) {
     // the skill's best-ever figures, or the activity's own where they are given (a plan at an account's own rates:
@@ -165,23 +171,32 @@ export function boundModel(input) {
     if (!size) throw new Error('bound: no task size for kind ' + a.kind + ' (' + a.skill + '/' + a.id + ')');
     const hours = b.seconds / HOUR, got = b.yield === undefined ? 1 : b.yield;
     const weight = (a.loot || []).reduce((t, r) => t + r.weight, 0);
-    const make = (times, lucky) => {
-      const items = (1 + b.double) * (lucky ? 1 : got), xpAction = whole(a.xp * (1 + b.xpBonus)) * items + (lucky ? 0 : b.failXp || 0);
+    // `scrap`: the action runs on scraps (rule process.scraps): its XP divided, the task moved on, nothing made
+    const make = (times, lucky, scrap = false) => {
+      const items = (1 + b.double) * (lucky ? 1 : got), xpAction = (whole(a.xp * (1 + b.xpBonus)) * items + (lucky ? 0 : b.failXp || 0)) / (scrap ? b.scrapDivisor : 1);
       const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp : 1));
       if (lucky) m[luck] = (m[luck] || 0) + xpAction * rules.luckyXp, m['xp:any'] += xpAction * rules.luckyXp;
-      m[countable('action:' + a.skill + '/' + a.id)] = times;
-      m[countable('action:' + a.skill + '/t' + a.tier)] = times;
-      for (const r of a.loot || []) if (r.resource || r.itemId) { const k = countable(r.resource || 'gathered:' + r.itemId); m[k] = (m[k] || 0) + times * items * r.weight / weight; }
+      if (!scrap) m[countable('action:' + a.skill + '/' + a.id)] = times;
+      if (!scrap) m[countable('action:' + a.skill + '/t' + a.tier)] = times;
+      for (const r of scrap ? [] : a.loot || []) if (r.resource || r.itemId) {
+        const k = countable(r.resource || 'gathered:' + r.itemId), n = times * items * r.weight / weight; m[k] = (m[k] || 0) + n;
+        if (best.inputs && r.itemId) { const thing = itemRes(r.itemId); m[thing] = (m[thing] || 0) + n; }
+      }
       const tasks = times * items / size.min;
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
       m[slot] = slotsPerHour * hours + (lucky ? 0 : f('skilling') * tasks);
       if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
-      if (food) m[hp] = food.heal * times * items;
+      if (food && !scrap) m[hp] = food.heal * times * items;
+      if (best.inputs && a.input && !scrap) m[itemRes(a.id)] = (m[itemRes(a.id)] || 0) + times * items;
       return m;
     };
-    // food: every item made heals, and takes one of its raw, which has to be gathered
+    // food: every item made heals, and takes one of its raw, which has to be gathered. In a plan that counts what
+    // processing takes (best.inputs; the floor does not), every processing action takes one of its input, whether
+    // it succeeds or fails (rule process.failInput), less the share the material save keeps (b.save), and what it
+    // makes is a thing at hand, for the recipes that use it
     const food = hp && best.food && best.food[a.skill + '/' + a.id];
-    const eats = (times, lucky) => (food && a.input ? { [countable('gathered:' + a.input)]: times * (1 + b.double) * (lucky ? 1 : got) } : {});
+    const taken = (times, lucky) => (best.inputs || b.save !== undefined ? times * (1 - (b.save || 0)) : times * (1 + b.double) * (lucky ? 1 : got));
+    const eats = (times, lucky) => ((food || best.inputs) && a.input ? { [itemRes(a.input)]: taken(times, lucky) } : {});
     // `task`: what of the column comes by the finished task ({ per: tasks in one unit of the column, makes: what one
     // task brings }), so that who values one whole task (policy/value.js) can tell it from its actions
     const byTask = (times, lucky) => {
@@ -190,8 +205,21 @@ export function boundModel(input) {
       return { per: times * (1 + b.double) * (lucky ? 1 : got) / size.min, makes };
     };
     columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) });
+    // without an input at hand the action runs on scraps (a plan that counts inputs; a Lucky task on scraps is left out)
+    if (best.inputs && a.input) {
+      if (!(b.scrapDivisor > 0)) throw new Error('bound: no scrap divisor for ' + a.skill + '/' + a.id);
+      columns.push({ id: 'scrap:' + a.skill + '/' + a.id, hours, makes: make(1, false, true), task: byTask(1, false) });
+    }
     // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
     columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) });
+  }
+
+  // ---- recipes a plan asks for (input.crafts: [{ id, skill, xp, uses: [{ itemId, qty }] }]): no time (rule
+  // craft.instant), the materials, one item made and the recipe's XP ----
+  for (const c of input.crafts || []) {
+    const uses = {};
+    for (const u of c.uses) uses[itemRes(u.itemId)] = (uses[itemRes(u.itemId)] || 0) + u.qty;
+    columns.push({ id: 'craft:' + c.id, hours: 0, uses, makes: { ...xpMakes(c.skill, 1, c.xp), [countable('crafted:' + c.id)]: 1 } });
   }
 
   // ---- slay: one clear = the kill, the corrupted re-kill when it happens, and the respawn ----

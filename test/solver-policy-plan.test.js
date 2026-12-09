@@ -48,7 +48,12 @@ test('real game: the plan at a new account\'s rates is far above the floor, cove
   assert.ok(plan.worth(shrimp) > 0.9 * shrimp.hours, plan.worth(shrimp) + ' of ' + shrimp.hours);
   // nothing still to come as a gift is counted: no quest XP lifts a skill past its first tiers
   near(plan.model.resources['xp:fish'].free, 0);
-  assert.ok(plan.worth({ makes: { 'xp:fish<10': 1 } }) > 0);
+  near(plan.model.resources['xp:fish<10'].free, 0);
+  // what holds the first fishing up is the raw shrimp the first cooking takes (a failed action uses its raw too:
+  // more shrimp than the gate to tier 1 fishing asks), so the raw has a price and the gate's XP comes with it
+  assert.ok(plan.worth({ makes: { 'gathered:raw_shrimp': 1 } }) > 0);
+  const cooked = plan.model.columns.find(c => c.id === 'do:cook/shrimp');
+  near(cooked.uses['gathered:raw_shrimp'], 1);
   // and no fight off a slay task: an action of a skill makes no Spirit XP, a kill only its own
   assert.equal(shrimp.makes['xp:spirit'], undefined);
   near(plan.model.resources['xp:spirit'].free, 0);

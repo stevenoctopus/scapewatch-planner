@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { planOf } from '../src/solver/policy/plan.js';
+import { planOf, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -72,4 +72,33 @@ test('real game: a level is a step of an order: a milestone behind a level canno
   assert.deepEqual([sim.account.skills.fish.xp, sim.account.skills.fish.level], [xp, level]);
   // a level already reached is no step
   assert.throws(() => orderPlan(g, data, sim, [[{ skill: 'fish', level: 1 }]]), /reached already/);
+});
+
+test('real game: a weapon made is a step of an order: an unarmed account mines, smelts and makes a Copper Dagger, and fights with it in the phases after', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
+  const worn = JSON.stringify(sim.d.equipmentLoadouts), items = JSON.stringify([...sim.items]);
+  // unarmed it beats no mob: the lantern cannot come first
+  assert.throws(() => orderPlan(g, data, sim, [[lantern]]), /cannot be had/);
+  const r = orderPlan(g, data, sim, [[{ craft: 'copper_dagger' }], [lantern]]);
+  assert.equal(r.phases.length, 3);
+  // the first phase: one dagger made of ten bars, each of an ore; a failed smelt uses its ore too, so more ore than bars
+  const at = (id, k) => r.x.get(id + '@p' + k) || 0;
+  near(at('craft:copper_dagger', 0), 1);
+  const smelts = at('do:smith/copper_bar', 0) + 2 * at('lucky:smith/copper_bar', 0), mined = at('do:mine/copper_ore', 0) + 2 * at('lucky:mine/copper_ore', 0);
+  // ten bars: ten smelting actions that succeed (a new account's fail now and then), an ore each, and at least a mining action an ore
+  const smelt = currentRates(g, data, sim).activity['smith/copper_bar'];
+  assert.ok(smelt.yield > 0.5 && smelt.yield < 1 && smelt.save === 0, JSON.stringify(smelt));
+  assert.ok(smelts >= 10 - 1e-6 && smelts <= 10 / smelt.yield + 1e-6, smelts + ' smelting actions');
+  assert.ok(mined >= smelts - 1e-6 && mined < 3 * smelts, mined + ' mining actions for ' + smelts + ' ore');
+  // (the phase may also hold food for the fights after it: what is made stays at hand)
+  assert.ok(r.phases[0].hours >= (smelts + mined) * smelt.seconds / 3600 - 1e-6, r.phases[0].hours + ' h');
+  // the second: the lantern's kills, with the dagger worn
+  const kills = at('kill:feeble_rage_slime', 1) + at('luckykill:feeble_rage_slime', 1);
+  assert.ok(kills > 450 && kills <= 500 + 1e-6, kills + ' kills');
+  assert.equal(at('kill:feeble_rage_slime', 0), 0);
+  // the account is as it was: nothing worn, nothing made
+  assert.deepEqual([JSON.stringify(sim.d.equipmentLoadouts), JSON.stringify([...sim.items])], [worn, items]);
+  // a recipe above the account's level is no step until its level is one before it
+  assert.throws(() => orderPlan(g, data, sim, [[{ craft: 'tin_dagger' }]]), /tin_dagger needs smith level 10/);
+  assert.throws(() => orderPlan(g, data, sim, [[{ craft: 'no_such_item' }]]), /no recipe/);
 });

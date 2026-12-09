@@ -5,6 +5,7 @@ import { heldOf } from '../src/solver/policy/held.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import assert from 'node:assert/strict';
 import { boundModel, lowerBound } from '../src/solver/bound/model.js';
+import { solveEconomy } from '../src/solver/bound/economy.js';
 import { gameBoundInput, gameLowerBound } from '../src/solver/bound/game.js';
 import { sampledBound } from '../src/solver/bound/sampled.js';
 import { XP_LEDGER } from '../src/solver/bound/ledger.js';
@@ -184,6 +185,62 @@ test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its 
   near(r.x.get('do:cook/shrimp'), 150);
   // no odds of its own: the six waits between seven waves, and no HP
   near(lowerBound(own({ raids: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).hours, 10 * 18 / 3600);
+});
+
+test('a plan can count what processing takes and makes, and an item made by a recipe (the floor asks for neither)', () => {
+  const ore = { skill: 'mine', id: 'copper_ore', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'copper_ore', weight: 1 }] };
+  const bar = { skill: 'smith', id: 'copper_bar', tier: 0, level: 1, xp: 8, kind: 'processing', input: 'copper_ore', loot: null };
+  const dagger = { id: 'copper_dagger', skill: 'smith', xp: 20, uses: [{ itemId: 'copper_bar', qty: 10 }] };
+  const plan = over => { const x = base({ activities: [ore, bar], xpLedger: { mine: { closed: true }, smith: { closed: true } }, ...over }); x.best.skilling.smith = { ...plain, scrapDivisor: 2 }; return x; };
+  // the floor: a bar is an action of its own, with no ore asked
+  assert.equal(boundModel(plan()).columns.find(c => c.id === 'do:smith/copper_bar').uses.gathered, undefined);
+  assert.deepEqual(Object.keys(boundModel(plan()).columns.find(c => c.id === 'do:smith/copper_bar').uses || {}), []);
+  // a plan (best.inputs): a bar takes an ore and is a thing made; a recipe (crafts) takes its materials, no time, and pays its XP
+  const p = plan({ crafts: [dagger] }); p.best.inputs = true;
+  const model = boundModel(p), smelt = model.columns.find(c => c.id === 'do:smith/copper_bar'), craft = model.columns.find(c => c.id === 'craft:copper_dagger');
+  assert.deepEqual([smelt.uses['item:copper_ore'], smelt.makes['item:copper_bar']], [1, 1]);
+  assert.equal(model.columns.find(c => c.id === 'do:mine/copper_ore').makes['item:copper_ore'], 1);
+  assert.deepEqual([craft.hours, craft.uses, craft.makes['crafted:copper_dagger'], craft.makes['xp:smith']], [0, { 'item:copper_bar': 10 }, 1, 20]);
+  // one dagger: 10 bars and 10 ore, 20 actions of 2 s
+  const r = solveEconomy({ ...model, needs: [...model.needs, { id: 'dagger', terms: [['crafted:copper_dagger', 1]], atLeast: 1 }] });
+  near(r.hours, 20 * 2 / 3600);
+  near(r.x.get('craft:copper_dagger'), 1);
+  // a Lucky cooldown makes two bars of two ore
+  const lucky = model.columns.find(c => c.id === 'lucky:smith/copper_bar');
+  assert.deepEqual([lucky.uses['item:copper_ore'], lucky.makes['item:copper_bar']], [2, 2]);
+  // what is held (stock) is at hand without play: 4 bars and 3 ore held leave 6 bars to smelt of 3 ore to mine
+  const held = boundModel({ ...p, stock: { copper_bar: 4, copper_ore: 3 } });
+  near(solveEconomy({ ...held, needs: [...held.needs, { id: 'dagger', terms: [['crafted:copper_dagger', 1]], atLeast: 1 }] }).hours, (6 + 3) * 2 / 3600);
+  // and what is held is no gathering done: an entry that counts ore gathered still asks for all of it
+  assert.equal(held.resources['gathered:copper_ore'].free || 0, 0);
+});
+
+test('a plan that counts inputs: a failed action uses its input too, a material save keeps it, and without an input the action runs on scraps', () => {
+  const ore = { skill: 'mine', id: 'copper_ore', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'copper_ore', weight: 1 }] };
+  const bar = { skill: 'smith', id: 'copper_bar', tier: 0, level: 1, xp: 8, kind: 'processing', input: 'copper_ore', loot: null };
+  const plan = (smith, over) => { const x = base({ activities: [ore, bar], xpLedger: { mine: { closed: true }, smith: { closed: true } }, ...over }); x.best.skilling.mine = { ...plain, seconds: 6 }; x.best.skilling.smith = { ...plain, scrapDivisor: 2, ...smith }; x.best.inputs = true; return x; };
+  // 80% of actions succeed (a failed one pays 1 XP: failXp is per action, 0.2 x 1) and 10% keep their ore
+  const own = boundModel(plan({ yield: 0.8, failXp: 0.2, save: 0.1 })), smelt = own.columns.find(c => c.id === 'do:smith/copper_bar');
+  near(smelt.uses['item:copper_ore'], 0.9);
+  near(smelt.makes['item:copper_bar'], 0.8);
+  // a Lucky cooldown is two actions that cannot fail: two ore less what is kept, two bars
+  const lucky = own.columns.find(c => c.id === 'lucky:smith/copper_bar');
+  near(lucky.uses['item:copper_ore'], 1.8);
+  near(lucky.makes['item:copper_bar'], 2);
+  // on scraps: the same time, half the XP of the same actions, the task moves on; no ore, no bar, no action the log counts
+  const scrap = own.columns.find(c => c.id === 'scrap:smith/copper_bar');
+  assert.equal(scrap.hours, smelt.hours);
+  near(scrap.makes['xp:smith'], (0.8 * 8 + 0.2) / 2);
+  near(scrap.makes['task:skilling'], smelt.makes['task:skilling']);
+  assert.deepEqual([scrap.makes['item:copper_bar'], scrap.makes['action:smith/copper_bar'], (scrap.uses || {})['item:copper_ore']], [undefined, undefined, undefined]);
+  // 12 Smith XP with one ore held: the ore's bar (8 XP) and one action on scraps (4 XP), not a second ore mined
+  const m = boundModel(plan({}, { stock: { copper_ore: 1 } }));
+  const r = solveEconomy({ ...m, needs: [...m.needs, { id: 'xp', terms: [['xp:smith', 1]], atLeast: 12 }] });
+  near(r.hours, 2 * 2 / 3600);
+  near(r.x.get('scrap:smith/copper_bar'), 1);
+  // the floor has no scraps column: it asks no input, so a scrap is never the better action
+  const floor = plan({}); delete floor.best.inputs;
+  assert.equal(boundModel(floor).columns.find(c => c.id === 'scrap:smith/copper_bar'), undefined);
 });
 
 test('a chain of relics takes the tasks of each link in turn; tasks are counted at their smallest size', () => {

@@ -44,6 +44,7 @@ import { fightSheet, fightOdds, raidOdds, combatXp } from '../sim/fight.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
+import { crafting } from '../sim/craft.js';
 
 const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
 const bestOf = (game, data) => bests.get(game) || bests.set(game, bestEver(game, data)).get(game);
@@ -62,7 +63,7 @@ export function activityRates(game, sim, a, readings = PLAN) {
   let r;
   try { if (was < a.level) at.level = a.level; r = skillingRates(d, G, a, readings); } finally { at.level = was; }
   return { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail,
-    lucky: sim.weights._calcLuckChance(null, a.skill, false), input: a.input || null, scrapDivisor: r.scrapDivisor };
+    lucky: sim.weights._calcLuckChance(null, a.skill, false), input: a.input || null, scrapDivisor: r.scrapDivisor, ...(a.input ? { save: r.save } : {}) };
 }
 
 /** The share of lives an account has to win against a mob for the mob to count as beaten. */
@@ -191,9 +192,11 @@ export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
  * What planOf() solves: { rates (currentRates), input (the model's input, bound/model.js boundModel) }. `only` as in
  * planOf. `now`: every entry stays, but the play is held to what the account has as it is now, as with `only`
  * (the activities reached, the mobs beaten, the dungeons cleared; nothing at the floor's best-ever figures): the
- * columns of a phase that comes before the account has grown (order.js).
+ * columns of a phase that comes before the account has grown (order.js). `inputs`: the plan counts what processing
+ * takes (an action takes its input, or runs on scraps at a share of its XP; what the account holds is at hand) and
+ * can make the recipes of `crafts` (item ids) that its levels allow now.
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [] } = {}) {
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
@@ -215,6 +218,17 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     const style = Object.values(rates.fights).map(f => f.skills).find(Boolean);
     const trains = style ? ['acc', 'str'].map(train => ({ id: style[train], xp: combatXp(game.G, 1, { skills: style, train, bonus: rates.xpBonus, readings }) })) : [];
     input.best = { ...input.best, damage: trains.length ? { fight: false, trains } : null };
+  }
+  // inputs: every processing action takes its input (or runs on scraps), what is held is at hand, and the recipes
+  // of `crafts` (item ids) the account's levels allow now can be made of what is at hand (sim/craft.js crafting)
+  if (inputs) {
+    input.best = { ...input.best, inputs: true };
+    input.stock = Object.fromEntries(sim.items);
+    input.crafts = crafts.flatMap(id => {
+      let made;
+      try { made = crafting(sim.log.world, sim.d, () => Infinity, id, { readings }); } catch (e) { return []; }
+      return [{ id, skill: made.skill, xp: made.xp, uses: made.uses.map(u => ({ itemId: u.itemId, qty: u.qty })) }];
+    });
   }
   // a Glyph asks a clear under a time: in a dungeon the account clears, the share of its clears that are that fast
   // (none of them: the floor's figure stays, one clear, and with `only` the entry cannot be had now)
