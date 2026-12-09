@@ -508,5 +508,39 @@ made at hour 5 to 8, the first slay task is done by hour 9 to 17, and the Feeble
 hours 36 and 51 in two seeds and not yet at hour 66 in the third (it is 1 in 500 a loot roll, and only one slay
 option in three is the Rage Slime's), with one death a run.
 
-Not built yet: the lever on the mob wanted, rerolls, the master and the daily tools, armour and later weapons, the
-levers against walking, and the search over milestone orders.
+Those runs were made on a plan with three faults, found when rerolls turned out not to add a single Rage Slime
+kill (3 to 6 an hour on task over 66 hours, with or without them): nearly every task looked as good as milestone
+work.
+
+- The floor counts every mob as killed at each respawn off a slay task, since nothing proves a least time for such
+  a kill. The plan at the account's own rates had kept that: 6,773 Spirit XP for every action of any skill, which
+  counts toward the pets and capes of all skills, 88 plan hours of bonus on any gathering task. The plan now leaves
+  those fights out (`best.offTask` false).
+- The real game's model input did not carry an activity's input, so cooked food took no raw fish.
+- The plan counted the floor's four loot rolls a kill on its task (the bound's reading of rule `slay.taskLoot`,
+  doubled for the Chaos master); the simulator plays one under the Feeble master. `planOf` now passes the
+  simulator's count. The lantern therefore asks 500 Rage Slime kills on average, not 125.
+
+With them fixed an armed new account values a Rage Slime task at about 104 plan hours an hour, fishing the shrimp
+for it at 226, an ordinary task at 9 to 18 and another slime's task at 1. What is used up on the way to a milestone
+(HP, the food that gives it, the food's raw) is worth its use only up to what the milestone is expected to ask, less
+what is at hand (`milestones.js` `capsOf`): no fishing for a lantern whose food is already in the bank.
+
+`reroll.js` adds rerolls: the chances of each task a fresh option can be are the queue's own (`skillingOdds`,
+`slayOdds`), each valued like a task in the rows; a reroll's expected gain is the best of its fresh options where it
+beats the best task the rows hold, counted in seconds of play at that task's rate; the row with the least to lose
+is rerolled, its best task kept, on the lane where a credit gains most, while a credit gains at least a price that
+is the policy's to set (what a credit is worth later is not worked out). `levers.js` sets the Slay pool's levers:
+each mob's weight and task size, one position at a time, by what a fresh slay task is then worth an hour. Both are
+options of `routePolicy` (`reroll`, `levers`).
+
+Played from a new account (this branch only). The lantern's hour is mostly luck (500 kills on average, spread as
+wide), so policies are compared by the hour of each on-task Rage Slime kill, from which the mean hour of the lantern
+follows. One seed, about 85 hours of play: with the fixes alone 500 kills by hour 54 and a mean hour of the lantern
+of about 51; with rerolls at 3 seconds a credit and the levers, 500 kills by hour 38 and a mean of about 38, no
+death in either. The first day is slow in every run (the first slay task is done at hour 5 to 12).
+
+Not built yet: the skill levers (toward the fish and the cooking the food needs), the master and the daily tools,
+armour and later weapons, the levers against walking, and the search over milestone orders. The reroll price and the
+plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
+replace.
