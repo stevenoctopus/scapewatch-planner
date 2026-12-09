@@ -1064,7 +1064,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   let xpcRate = null, xpcCols = null; // crafts for XP alone under the last LP split: { column: crafts per hour }, and its columns
   let lpFinishNow = 0; // the hours the last LP split runs for (its finish)
   let xpcArr = null; // what the split's tracks made per hour of the XP columns' pools when it was chosen (xpcArrival)
-  let xpcAgain = false; // crafts were made in place of a split (xpCraftInstant): choose the split again
+  let xpcAgain = false; // crafts were made in place of a split (xpCraftInstant), or the Barter credits held were rolled (withPanels): choose the split again
   let xpcLumped = false; // plan made crafts at once (xpCraftNow): settle their XP before the split runs
   // Barter panels per hour and what they pay (panelValue), the item each single-item resource pool holds
   let panelRate = null;
@@ -1249,6 +1249,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // rolled now, the credits are banked: the split counts each credit's panel XP at Lb (it arrives with the burst), and
   // nothing else of the panel; the run pays none of it until the burst (panelBank, the advance's burst event).
   let panelBank = null; // { v: per-panel at Lb, Lb } while banking
+  let panelRolled = false; // withPanels rolled the credits held: the state moved under the plan being made
   function withPanels(tr) {
     panelNow = panelPer();
     panelBank = null;
@@ -1263,8 +1264,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     info(PAYOUT_LEVEL_NOTE);
     // credits held while rolling as they come (at the start, or left after a burst): rolled now, before the split
-    // reads the stock
-    if (!panelBank && st.barterCredits >= 10) burstPanels(panelNow.v);
+    // reads the stock. The panels trade the stock, pay gold and pay XP, so the tracks worked out before them (their
+    // panels priced on the stock as it was, the levels as they were) are another state's: the split is chosen again
+    // for the state after the roll (panelRolled: plan hands back to the run's loop, as for xpcAgain).
+    if (!panelBank && st.barterCredits >= 10) { burstPanels(panelNow.v); panelRolled = true; return tr; }
     if (panelBank) {
       let out = null;
       for (const id in tr) {
@@ -2329,6 +2332,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (hold) active = staleActive;
     else {
       active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+      // (the credits held were rolled just now: nothing is solved on tracks from before the roll)
+      if (panelRolled) { panelRolled = false; xpcAgain = true; return true; }
       if (coarse && !pre) { staleActive = active; nextFresh = st.t + Math.max(coarse.minHours, coarse.grow * st.t); info(COARSE_NOTE); }
     }
     const key = structKey(active), spec = chestSpec(active, st, true);
@@ -3135,6 +3140,8 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   settle();
 
   let steps = 0, finishHours = null, reached = null;
+  // a plan that handed back before solving (xpcAgain): the state it moved is settled and the split chosen again
+  const planAgain = () => { if (!xpcAgain) return false; xpcAgain = false; settle(); dirty = hard = true; return true; };
   for (;;) {
     applyDue();
     syncGold();
@@ -3146,13 +3153,13 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (coarse) coarseHold = !!staleActive && !!lastShares && st.t < nextFresh;
     if (dirty && !plan(null, coarse ? coarseHold && !coarseSolve : !hard && !opts.replanAlways)) break;
     coarseSolve = false;
-    if (xpcAgain) { xpcAgain = false; settle(); dirty = hard = true; continue; }
+    if (planAgain()) continue;
     if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown, blocking, excluded: [], steps };
     // the split's crafts for XP alone that the bank covered were made in plan (xpCraftNow): when their XP made a
     // level or met a goal, the split is chosen again for that state
     if (xpcLumped) { xpcLumped = false; settle(); if (dirty) continue; }
     if (heldLamps.length && goalDone.size !== heldAt) { heldAt = goalDone.size; pendingLamps.push(...heldLamps.splice(0)); }
-    if (pendingLamps.length && lpEval) { heldAt = goalDone.size; questLamps(); if (dirty && !plan(null, false)) break; }
+    if (pendingLamps.length && lpEval) { heldAt = goalDone.size; questLamps(); if (dirty && !plan(null, false)) break; if (planAgain()) continue; }
     if (done) {
       // the split serves the entries a candidate track drops (Ruling AA); when it serves none of those left, the
       // backstop auto-farm takes the next one (a policy detour still running goes on first; the backstop picks again
@@ -3163,6 +3170,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         farm = { id: 'auto:' + pick.key, target: pick.key, track: pick.id, auto: true, ...(pick.wait ? { wait: true } : {}) };
         farmEntry({ track: pick.id });
         if (!plan(pick.tracks)) break;
+        if (planAgain()) continue;
       }
     }
     if (steps >= maxSteps) { block('error: step limit (' + maxSteps + ') reached at ' + st.t.toFixed(1) + ' h'); break; }

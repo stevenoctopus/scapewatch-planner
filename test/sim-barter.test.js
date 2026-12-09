@@ -185,6 +185,31 @@ test('the first split prices its panels by prices handed in (ctx.panelPrices); w
   assert.ok(b.unknown.includes(PANEL_PRIOR_NOTE) && !a.unknown.includes(PANEL_PRIOR_NOTE));
 });
 
+test('Barter credits held at the start are rolled before the split is chosen: its tracks are priced on the stock after them', () => {
+  // (seen live, 8 Dec 2026: 12 credits held; the roll sold spare bank items while the plan was being made, so the
+  // split's Barter tracks carried a panel priced on the stock before the roll and the pass that prices the options,
+  // which plans again, found another panel: "no recorded programme matches the split's rows")
+  const ad2 = { ...ad, cook: { type: 'processing', activities: [{ id: 'shrimp', tier: 0, level: 1, successXP: 9 }, { id: 'perch', tier: 1, level: 10, successXP: 13 }] } };
+  const m = createModel({ nodes: [], paths: [], encounters: [], items: ITEMS, xpTable, activitiesData: ad2 });
+  const stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  const recipes = { 'cook:shrimp': { input: 'raw_shrimp', output: 'shrimp', type: 'processing' }, 'cook:perch': { input: 'raw_perch', output: 'perch', type: 'processing' } };
+  // gold has a price and nothing needs the two shrimp held: a panel sells them (the goal is one level away, so no
+  // credit is banked for a later level)
+  const ctx = { ad: ad2, levers: {}, goals: { barter: X(18) }, log: false, measured: { barterStalls: { fish_stall: stall }, recipes }, panelPrices: { prices: { xp: {}, pool: { [GOLD_POOL]: 0.001 }, row: {}, luck: 0, gold: 0, log: {} }, finish: 1, need: {} } };
+  const p = { ...player({ barter: 17 }), gold: 1e6, barterRerollCredits: 10, bank: [{ itemId: 'shrimp', qty: 2 }] };
+  const r = simulate(m, p, { detours: [], levers: [] }, ctx, { noGear: true, expected: false, firstSplit: { tracks: () => ({}) } }), fs = r.firstSplit;
+  const rolled = r.timeline.filter(e => e.kind === 'barterPanels');
+  assert.equal(rolled.length, 1);
+  assert.ok(rolled[0].t === 0 && rolled[0].detail.panels === 1 && rolled[0].detail.gold > 0, JSON.stringify(rolled));
+  assert.ok(fs.stock[madePool('cook', 0)] < 2, 'the split starts from the stock after the roll');
+  // the split's own programme and the one planned again for the option probes hold the same Barter track
+  const T = 'skill:barter:t0', a = fs.lp.tracks[T], b = fs.probes[0].tracks[T];
+  assert.ok(a.panels > 0);
+  assert.equal(a.gold, b.gold);
+  assert.deepEqual(a.src.uses, b.src.uses);
+  assert.deepEqual(a.xp, b.xp);
+});
+
 test('the gold split: Alms and Barter share the gold earned; never slower than donating it all, never below 0 gold', () => {
   // Plunder pays gold (its published figure); Barter's fish stall spends it; Alms needs donated gold
   const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');

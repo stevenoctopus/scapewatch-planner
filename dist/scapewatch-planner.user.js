@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.34
+// @version      0.51.35
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -227,7 +227,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.34" : "dev";
+  var VERSION = true ? "0.51.35" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -17093,6 +17093,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { v, pools, craftXp, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
+    let panelRolled = false;
     function withPanels(tr) {
       panelNow = panelPer();
       panelBank = null;
@@ -17109,7 +17110,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       info(PAYOUT_LEVEL_NOTE);
-      if (!panelBank && st.barterCredits >= 10) burstPanels(panelNow.v);
+      if (!panelBank && st.barterCredits >= 10) {
+        burstPanels(panelNow.v);
+        panelRolled = true;
+        return tr;
+      }
       if (panelBank) {
         let out2 = null;
         for (const id in tr) {
@@ -18181,6 +18186,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (hold) active = staleActive;
       else {
         active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+        if (panelRolled) {
+          panelRolled = false;
+          xpcAgain = true;
+          return true;
+        }
         if (coarse && !pre) {
           staleActive = active;
           nextFresh = st.t + Math.max(coarse.minHours, coarse.grow * st.t);
@@ -19130,6 +19140,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     settle();
     let steps = 0, finishHours = null, reached = null;
+    const planAgain = () => {
+      if (!xpcAgain) return false;
+      xpcAgain = false;
+      settle();
+      dirty = hard = true;
+      return true;
+    };
     for (; ; ) {
       applyDue();
       syncGold();
@@ -19142,12 +19159,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (coarse) coarseHold = !!staleActive && !!lastShares && st.t < nextFresh;
       if (dirty && !plan(null, coarse ? coarseHold && !coarseSolve : !hard && !opts.replanAlways)) break;
       coarseSolve = false;
-      if (xpcAgain) {
-        xpcAgain = false;
-        settle();
-        dirty = hard = true;
-        continue;
-      }
+      if (planAgain()) continue;
       if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown: unknown2, blocking, excluded: [], steps };
       if (xpcLumped) {
         xpcLumped = false;
@@ -19162,6 +19174,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         heldAt = goalDone.size;
         questLamps();
         if (dirty && !plan(null, false)) break;
+        if (planAgain()) continue;
       }
       if (done) {
         if (!farm && !train && !left.some((k) => splitKeys.has(k))) {
@@ -19174,6 +19187,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           farm = { id: "auto:" + pick.key, target: pick.key, track: pick.id, auto: true, ...pick.wait ? { wait: true } : {} };
           farmEntry({ track: pick.id });
           if (!plan(pick.tracks)) break;
+          if (planAgain()) continue;
         }
       }
       if (steps >= maxSteps) {
@@ -21741,7 +21755,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.34" : "dev";
+  var VERSION = true ? "0.51.35" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -32348,6 +32362,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { v, pools, craftXp, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
+    let panelRolled = false;
     function withPanels(tr) {
       panelNow = panelPer();
       panelBank = null;
@@ -32364,7 +32379,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       }
       info(PAYOUT_LEVEL_NOTE);
-      if (!panelBank && st.barterCredits >= 10) burstPanels(panelNow.v);
+      if (!panelBank && st.barterCredits >= 10) {
+        burstPanels(panelNow.v);
+        panelRolled = true;
+        return tr;
+      }
       if (panelBank) {
         let out2 = null;
         for (const id in tr) {
@@ -33436,6 +33455,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (hold) active = staleActive;
       else {
         active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
+        if (panelRolled) {
+          panelRolled = false;
+          xpcAgain = true;
+          return true;
+        }
         if (coarse && !pre) {
           staleActive = active;
           nextFresh = st.t + Math.max(coarse.minHours, coarse.grow * st.t);
@@ -34385,6 +34409,13 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     settle();
     let steps = 0, finishHours = null, reached = null;
+    const planAgain = () => {
+      if (!xpcAgain) return false;
+      xpcAgain = false;
+      settle();
+      dirty = hard = true;
+      return true;
+    };
     for (; ; ) {
       applyDue();
       syncGold();
@@ -34397,12 +34428,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (coarse) coarseHold = !!staleActive && !!lastShares && st.t < nextFresh;
       if (dirty && !plan(null, coarse ? coarseHold && !coarseSolve : !hard && !opts.replanAlways)) break;
       coarseSolve = false;
-      if (xpcAgain) {
-        xpcAgain = false;
-        settle();
-        dirty = hard = true;
-        continue;
-      }
+      if (planAgain()) continue;
       if (lpLog) return lpRes && lpRes.finish > 0 ? firstSplit() : { finishHours: null, partialFinishHours: null, timeline, unknown: unknown2, blocking, excluded: [], steps };
       if (xpcLumped) {
         xpcLumped = false;
@@ -34417,6 +34443,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         heldAt = goalDone.size;
         questLamps();
         if (dirty && !plan(null, false)) break;
+        if (planAgain()) continue;
       }
       if (done) {
         if (!farm && !train && !left.some((k) => splitKeys.has(k))) {
@@ -34429,6 +34456,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           farm = { id: "auto:" + pick.key, target: pick.key, track: pick.id, auto: true, ...pick.wait ? { wait: true } : {} };
           farmEntry({ track: pick.id });
           if (!plan(pick.tracks)) break;
+          if (planAgain()) continue;
         }
       }
       if (steps >= maxSteps) {
