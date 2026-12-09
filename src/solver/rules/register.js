@@ -192,6 +192,9 @@ export const REGISTER = [
     source: 'Atlas systems/slay; client patch notes.', resolve: 'Read the XP drops of one off-task kill.' },
 
   // --- Quests and scrolls ---
+  { id: 'quest.steps', status: 'published',
+    rule: 'A quest is its steps in order: visit a node, kill a named mob, clear a dungeon, or hold the Fortress for a number of waves. It can be taken at its level requirements, and where it lists them after earlier quests, with certain unlocks, a total level and a count of quests done.',
+    source: 'quests.json (steps, levelRequirements, questRequirements, unlockRequirements, totalLevelRequirement, questCountRequirement); Atlas systems/quests.' },
   { id: 'quest.killStep', status: 'steven', rule: 'A quest kill step needs one kill.', source: 'Steven, 2026-12-07.' },
   { id: 'quest.visitStep', status: 'unknown', bound: 'done on arrival', plan: 'done when a task there completes',
     rule: 'Whether a quest visit step completes on arriving at the node or on finishing a task there.',

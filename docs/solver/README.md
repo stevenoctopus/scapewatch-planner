@@ -89,6 +89,8 @@ against.
   as reaching every milestone wave on the way, and for the Fortress rares makes the sum of the wave-by-wave chance.
   Treasure scrolls are rolled by the Bard songs; a rolled scroll counts as finished (no least time for its steps is
   proven) and is one chest, opened in no time for its loot rolls and its Discover XP. Gift chests are free rolls.
+  A quest costs no time of its own: it is a walk past its steps, and an action in this model has no place, so
+  nothing proves the walk was not on the way anyway. What its steps ask for that the model counts is kept.
   What can go on beside anything else is added to every hour: Vigor XP from walking at the top speed (the client's
   own speed sum with every source owned), and the Spirit XP of fights off a slay task (every mob once more each best
   respawn, since no least time for such a kill is proven). A Barter panel is a column that costs no time, only the
@@ -97,10 +99,10 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **298 hours** for the 1,400 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **298 hours** for the 1,641 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
-Dungeon specials, Fortress deposits, quests, gold, combat XP). Later steps raise it: the sampled bound (step 4),
+Dungeon specials, Fortress deposits, gold, combat XP), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
 The script also lists the rules behind the floor that the game does not publish, in two groups. Most are rules the
@@ -119,3 +121,4 @@ decision). A test keeps that list from growing unseen.
 | Treasure scrolls and chests | 271 h | 1,382 |
 | Slay-task loot read in the player's favour (an old patch note may still hold: twice the loot rolls) | 267 h | 1,382 |
 | Vigor, Spirit and Barter XP closed: walking, kills on and off a task, the Barter panel | 298 h | 1,400 |
+| Quests, at no time of their own (their levels, dungeons cleared and Fortress waves held are asked for) | 298 h | 1,641 |

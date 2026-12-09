@@ -43,10 +43,23 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   // a tiered dungeon is its listed waves, then a corrupted wave and a boss wave (rule raid.waves)
   const raids = data.raids.filter(r => !r.endless && r.waves && r.waves.length).map(r => ({ id: r.id, waves: r.waves.length + (r.corruptedWave ? 1 : 0) + (r.bossWave ? 1 : 0) }));
 
+  // quests (rule quest.steps): the levels a quest needs, and its raid steps: a dungeon cleared, or the Fortress held
+  // for so many waves (counted as that wave arriving, which is the least it can mean)
+  const quests = data.quests.map(q => {
+    const steps = (q.steps || []).filter(s => s.type === 'raid');
+    for (const s of steps) {
+      const raid = data.raids.find(r => r.id === s.raidId);
+      if (!raid || !!raid.endless !== (s.wave !== undefined)) throw new Error('bound: quest ' + q.id + ' has a raid step the model cannot read');
+    }
+    return { id: q.id, levels: { ...(q.levelRequirements || {}) }, runs: [...new Set(steps.filter(s => s.wave === undefined).map(s => s.raidId))],
+      reach: steps.filter(s => s.wave !== undefined).map(s => ({ raid: s.raidId, wave: s.wave })) };
+  });
+  const heldWaves = r => quests.flatMap(q => q.reach).filter(x => x.raid === r.id).map(x => x.wave);
+
   // the endless raids (rule raid.endlessClock). Chaos Dungeon waves are paced like dungeon waves. The Fortress runs
   // on a clock, and each of its waves rolls every unlocked rare band; the band's chance is taken at the reading that
   // favours the player (needs.js fortressBandChance), under which every band is at its top rate once the last opens.
-  const milestoneWaves = r => [...new Set(r.dropTable.milestone.filter(m => m.targetWave !== undefined).map(m => m.targetWave))].sort((a, b) => a - b);
+  const milestoneWaves = r => [...new Set([...r.dropTable.milestone.filter(m => m.targetWave !== undefined).map(m => m.targetWave), ...heldWaves(r)])].sort((a, b) => a - b);
   const endless = data.raids.filter(r => r.endless).map(r => {
     if (r.kind !== 'skilling') {
       return { id: r.id, firstWaveSeconds: 0, waveSeconds: best.raidWaveSeconds, reach: milestoneWaves(r),
@@ -83,7 +96,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     reducer: special('slay_double'), extender: special('slay_skip'),
     panel: best.panel,
   };
-  return { entries: log.entries, activities, chests, encounters, raids, endless, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
+  return { entries: log.entries, activities, chests, encounters, raids, endless, quests, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
 }
 
 /**
@@ -93,7 +106,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
 export const MODEL_RULES = ['activity.xp', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
   'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
-  'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope'];
+  'quest.steps', 'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope'];
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added, and `rules` also names MODEL_RULES. */
 export function gameLowerBound(game, data, opts) {

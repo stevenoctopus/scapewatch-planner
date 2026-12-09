@@ -40,6 +40,11 @@
 // loot rolls and pays the chest's XP. Chests handed out by quests and the Alms path are loot rolls for free, and
 // stamp nothing (their XP is part of the gifts).
 //
+// A quest is a walk past its steps, and where things are is not part of this model: an action here has no place,
+// so nothing proves that the walk costs time that was not spent anyway. A quest therefore costs no time of its own
+// (as its XP, lamps and chests are gifts). What is kept is what its steps ask for that the model does count: the
+// skill levels it needs, a dungeon cleared, a Fortress wave held.
+//
 // Resources that are not closed (ledger below, and every unit that has no column yet) make the needs on them drop
 // out; lowerBound() reports which entries the floor covers and which it had to leave out, and why.
 import { solveEconomy } from './economy.js';
@@ -84,6 +89,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
  *          level, slayXp, spiritXp? }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
+ *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }] }],
  *          best (best.js bestEver; best.walkXpPerHour is optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
  *          reKillXp, chaosTaskRolls, reducer, extender, panel?: { skill, xp, cost, creditsPerTask, creditsPerSlayTask } }, xpLedger: { skill: { closed, sources?, missing? } } }
@@ -235,10 +241,18 @@ export function boundModel(input) {
   // ---- the entries' needs ----
   const byId = new Map(entries.map(e => [e.id, e]));
   const why = u => ((input.endless || []).find(r => r.id === u.raid) || {}).missing || {};
+  const made = u => unitResources(u).map(id => declare(id, { closed: false, missing: [why(u)[u.of] || 'nothing in the model makes this yet'] }));
   const unit = w => {
     const u = wayUnit(w);
-    return u.of === 'xp' ? [xp(u.skill)] : unitResources(u).map(id => declare(id, { closed: false, missing: [why(u)[u.of] || 'nothing in the model makes this yet'] }));
+    return u.of === 'xp' ? [xp(u.skill)] : made(u);
   };
+  // ---- quests: no time of their own, but the levels, cleared dungeons and waves their steps ask for ----
+  for (const q of input.quests || []) {
+    const id = declare('quest:' + q.id, { closed: true, free: 1, sources: ['its steps, which cost no time of their own in this model'] });
+    for (const [skill, level] of Object.entries(q.levels || {})) if (level > 1) needs.push({ id: id + '#' + skill, terms: [[xp(skill), 1]], atLeast: xpForLevel(level) });
+    for (const raid of q.runs || []) needs.push({ id: id + '#run:' + raid, terms: made({ of: 'run', raid }).map(res => [res, 1]), atLeast: 1 });
+    for (const r of q.reach || []) needs.push({ id: id + '#reach:' + r.raid + '/' + r.wave, terms: made({ of: 'reach', ...r }).map(res => [res, 1]), atLeast: 1 });
+  }
   const termsOf = ways => ways.flatMap(w => unit(w).map(res => [res, wayChance(w)]));
   const pools = new Map();
   for (const e of entries) {

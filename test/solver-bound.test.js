@@ -247,6 +247,24 @@ test('the Barter panel: tasks pay credits, credits buy panels, and a panel used 
   near(lowerBound(b({ encounters: [slime], entries: [cape('barter', 1e4)] })).hours, 1000 * 1.8 / 3600);
 });
 
+test('a quest costs no time of its own, but what it asks for has to be there: levels, cleared dungeons, waves held', () => {
+  const entry = { id: 'quests/q1', need: { ways: [{ from: { of: 'quest', quest: 'q1' }, chance: 1 }] } };
+  // a quest the model was not told about stays open
+  assert.deepEqual(lowerBound(base({ entries: [entry] })).entries.omitted, [{ id: 'quests/q1', open: ['quest:q1'] }]);
+  // one that asks for nothing: covered, and no time
+  const r = lowerBound(base({ entries: [entry], quests: [{ id: 'q1' }] }));
+  assert.deepEqual(r.entries.covered, ['quests/q1']);
+  near(r.hours, 0);
+  // it asks for Mine 50: 100,000 XP, 10,000 copper actions
+  near(lowerBound(base({ activities: [copper], entries: [entry], quests: [{ id: 'q1', levels: { mine: 50 } }] })).hours, 10000 * 2 / 3600);
+  // a step clears a dungeon of 7 waves: 6 waits of 3 s
+  near(lowerBound(base({ raids: [{ id: 'feeble', waves: 7 }], entries: [entry], quests: [{ id: 'q1', runs: ['feeble'] }] })).hours, 18 / 3600);
+  // a step holds the fort for 3 waves: wave 3 arrives after 120 s + 2 x 20 s
+  near(lowerBound(base({ endless: [fort({ reach: [3] })], entries: [entry], quests: [{ id: 'q1', reach: [{ raid: 'fort', wave: 3 }] }] })).hours, 160 / 3600);
+  // a level in a skill whose XP sources are not all counted is not asked for (leaving a need out keeps the floor a floor)
+  near(lowerBound(base({ activities: [copper], entries: [entry], quests: [{ id: 'q1', levels: { cook: 50 } }] })).hours, 0);
+});
+
 test('the floor names the rules its covered entries rest on', () => {
   const way = (chance, rules) => [{ from: { of: 'gathered', item: 'tin_ore' }, chance, rules }];
   const a = { id: 'log/a', need: { ways: way(0.5, ['activity.loot', 'pet.kindSplit']) } };
@@ -288,6 +306,12 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   assert.equal(input.rules.panel.skill, 'barter');
   near(input.gifts.xp.barter, gifts(game(), logData()).xp.barter + input.rules.panel.xp);
   for (const skill of ['vigor', 'spirit', 'barter']) assert.equal(XP_LEDGER[skill].closed, true, skill + ' is closed');
+  // every quest, with what its steps ask for that the model counts: levels, dungeons cleared, Fortress waves held
+  assert.equal(input.quests.length, 200);
+  assert.deepEqual(input.quests.find(q => q.id === 'mastery_delve_fortify'), { id: 'mastery_delve_fortify', levels: { delve: 80, fortify: 80 },
+    runs: ['feeble', 'dire', 'savage', 'fell'], reach: [20, 40, 60].map(wave => ({ raid: 'gauntlet', wave })) });
+  assert.deepEqual(input.quests.find(q => q.id === 'longha_trade_route'), { id: 'longha_trade_route', levels: { discover: 1, barter: 1 }, runs: [], reach: [] });
+  for (const wave of [20, 40, 60]) assert.ok(input.endless.find(r => r.id === 'gauntlet').reach.includes(wave), 'Fortress wave ' + wave + ' can be reached');
   assert.equal(input.xpForLevel(99), G.XP_AT_MAX_LEVEL);
   assert.equal(input.xpForLevel(120), G.XP_AT_EXTENDED_MAX_LEVEL);
   near(input.rules.optionsPerRow, 3.2);
@@ -334,6 +358,7 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   for (const id of ['raid_gauntlet/gauntlet_banner_c7', 'raid_chaos/chaos_glyph_apex', 'raid_chaos/chaos_tablet_feeble', 'raid_gauntlet/beacon_haste_t1', 'raid_gauntlet/satchel_c7']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['raid_gauntlet/gauntlet_ledger_t1', 'raid_chaos/dual_wield_t1']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   for (const id of ['capes/vigor/trimmed', 'capes/spirit/trimmed', 'capes/barter/trimmed', 'pets/barter/shiny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
+  for (const id of ['quests/longha_trade_route', 'quests/mastery_trial_ancient', 'quest_unlocks/lucky_stamp', 'quest_unlocks/barters_penny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['chest_t0/enchanted_compass_t0', 'chest_t10/reducer_c', 'chest_d2/enchanted_lantern_d2', 'skilling_gather/discover/treasure_chest_t10']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   // the 31 tools of the second chest line need 31 hits. The best song rolls a scroll of each tier 1 time in 248 per
   // item, a Lucky cooldown is at most 2 x 1.85 items, and a tier T chest is its rolls at 1 in chestDToolOneIn(T, 2).
