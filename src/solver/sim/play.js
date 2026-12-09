@@ -184,7 +184,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (task.kind !== 'skilling') throw new Error('sim: ' + task.kind + ' tasks are not built yet');
       const act = activities.get(task.activity), out = { seconds: 0, cooldowns: 0, progress: 0, trips: 0, entries: [] };
       if (!act) throw new Error('sim: no activity ' + task.activity);
-      if (mapped && task.node) { const w = sim.walk(task.node); out.seconds += w.seconds; out.entries.push(...w.entries); }
+      if (mapped && task.node) { const w = sim.walk(task.node, { task: true }); out.seconds += w.seconds; out.entries.push(...w.entries); }
       while (out.progress < task.quantity) {
         const c = sim.act(task.activity, { lucky: task.lucky });
         out.seconds += c.seconds; out.cooldowns++; out.progress += c.progress; out.entries.push(...c.entries);
@@ -330,16 +330,50 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     },
     /**
      * Walk to node `to` along the game's own route (the client copy's getPathDistance). Every route passes a bank,
-     * where the bag is emptied at no cost. Returns { seconds, pixels, entries }.
+     * where the bag is emptied at no cost. On a task's walk (`task`) a teleport charge held fires when the route is
+     * longer than its tier's distance: a Perfect Crystal lands at `to` (the bag is kept), a Stable one at its
+     * nearest bank, a Faulty one at a bank picked at random; the rest is walked.
+     * Returns { seconds, pixels (walked), entries, teleported (the tier, when a charge fired) }.
      */
-    walk(to) {
+    walk(to, { task = false } = {}) {
       if (!mapped) throw new Error('sim: no map to walk on');
       if (!nodeOf.has(to)) throw new Error('sim: no node ' + to);
-      const won = [], pixels = to === sim.place ? 0 : d.getPathDistance(sim.place, to);
-      const seconds = pixels > 0 ? travel(pixels, won) : 0;
-      if (to !== sim.place) emptyBag();
+      const won = [], from = sim.place, out = { seconds: 0, pixels: 0, entries: won };
+      if (to === from) return out;
+      let pixels = d.getPathDistance(from, to);
+      // a teleport crystal's charge fires on a task's walk longer than its tier's distance (rule teleport.fire)
+      const stack = d.activePotions && d.activePotions.teleport, head = task && stack && stack[0];
+      if (head && pixels > (G.TELEPORT_TIER_THRESHOLDS[head.tier] || G.TELEPORT_DISTANCE_THRESHOLD)) {
+        if (--head.chargesRemaining <= 0) stack.shift();
+        out.teleported = head.tier;
+        out.seconds += readings['teleport.delay']; sim.clock += readings['teleport.delay'];
+        const dest = nodeOf.get(to), banks = [...nodeOf.values()].filter(n => n.type === 'bank');
+        const landed = head.tier >= 3 ? to
+          : head.tier === 2 ? (dest.type === 'bank' ? to : dest.nearestBankId)
+          : banks[Math.floor(uniform() * banks.length)].id; // readings['teleport.random']: every bank alike
+        if (landed !== to || dest.type === 'bank') emptyBag(); // landed at a bank
+        pixels = landed === to ? 0 : d.getPathDistance(landed, to);
+      } else emptyBag(); // every walked route passes a bank
+      if (pixels > 0) out.seconds += travel(pixels, won);
+      out.pixels = pixels;
       sim.place = to;
-      return { seconds, pixels, entries: won };
+      return out;
+    },
+    /**
+     * Use `quantity` teleport crystals held: each adds its chargesPerUse charges (no Potion Efficiency). One tier
+     * is held at a time: which charge fires when several tiers are held is an open rule (teleport.fire).
+     */
+    useCrystal(itemId, { quantity = 1 } = {}) {
+      const item = d.itemsData && d.itemsData[itemId], have = sim.items.get(itemId) || 0;
+      if (!item || item.consumableType !== 'teleport') throw new Error('sim: ' + itemId + ' is no teleport crystal');
+      if (!(Number.isInteger(quantity) && quantity > 0) || have < quantity) throw new Error('sim: ' + quantity + ' ' + itemId + ' asked, ' + have + ' held');
+      if (!d.activePotions) d.activePotions = {};
+      const stack = d.activePotions.teleport || (d.activePotions.teleport = []);
+      const other = stack.find(c => c.tier !== item.teleportTier);
+      if (other) throw new Error('sim: ' + itemId + ' not used: charges of tier ' + other.tier + ' are still held');
+      if (!stack.length) stack.push({ potionId: itemId, tier: item.teleportTier, chargesRemaining: 0 });
+      stack[0].chargesRemaining += item.chargesPerUse * quantity;
+      sim.items.set(itemId, have - quantity);
     },
     /** Drink `quantity` of a potion held (potions.js): each joins its queue at the Potion Efficiency of now. */
     drink(potionId, { quantity = 1 } = {}) {
@@ -383,7 +417,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     slayTask(task) {
       const out = { seconds: 0, kills: 0, progress: 0, trips: 0, died: false, entries: [] };
       const at = mapped && encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId;
-      if (at) { const w = sim.walk(at); out.seconds += w.seconds; out.entries.push(...w.entries); }
+      if (at) { const w = sim.walk(at, { task: true }); out.seconds += w.seconds; out.entries.push(...w.entries); }
       let wait = false, corrupted = false;
       while (out.progress < task.quantity) {
         const k = sim.kill(task.taskId, { wait, onTask: true, lucky: !!task.lucky, chaosTask: !!task.chaosTask, corrupted });

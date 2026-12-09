@@ -113,3 +113,59 @@ test('on the real game: a fresh account walks at the game\'s own speed along the
   sim.d.unlocks.relics = { telescope_t0: true };
   near(walkSpeed(sim.d, g.G, g.modules).bonus, g.G.TELESCOPE_MOVE_SPEED_BONUS_PER);
 });
+
+// teleport crystals: a far bank 20,000 px from home, with a peak 500 px beyond it
+const far = [...nodes, { id: 'far_bank', type: 'bank' }, { id: 'peak', type: 'skill', nearestBankId: 'far_bank', nearestBankDistance: 500 }];
+const GT = { ...G, TELEPORT_TIER_THRESHOLDS: { 1: 15000, 2: 12000, 3: 10000 }, TELEPORT_DISTANCE_THRESHOLD: 15000 };
+const farClient = () => {
+  const bankOf = id => { const n = far.find(x => x.id === id); return n.type === 'bank' ? [n.id, 0] : [n.nearestBankId, n.nearestBankDistance]; };
+  return { ...client(), nodesData: far, activePotions: { movement: [], teleport: [] },
+    itemsData: { faulty: { consumableType: 'teleport', teleportTier: 1, chargesPerUse: 5 }, stable: { consumableType: 'teleport', teleportTier: 2, chargesPerUse: 5 }, perfect: { consumableType: 'teleport', teleportTier: 3, chargesPerUse: 5 } },
+    getPathDistance(a, b) { if (a === b) return 0; const [ba, da] = bankOf(a), [bb, db] = bankOf(b); return da + (ba === bb ? 0 : 20000) + db; } };
+};
+const snow = { skill: 'fish', id: 'snow', tier: 0, level: 1, kind: 'gathering', xp: 20, nodes: ['peak'], loot: [{ itemId: 'snow', weight: 1 }] };
+const makeFar = (uniform = () => 0.5) => newSim({
+  G: GT, d: farClient(), skills: ['fish', 'vigor', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 },
+  activities: new Map([['fish/raw_crab', crab], ['fish/snow', snow]]), entries: [], uniform,
+  speed: () => ({ base: 10, bonus: 0 }), tooltips: { _computePotionEfficiency: () => 2 },
+});
+const toPeak = { kind: 'skilling', skill: 'fish', activity: 'fish/snow', node: 'peak', quantity: 1 };
+
+test('a crystal used adds its charges, whatever the Potion Efficiency; only one tier is held at a time', () => {
+  const sim = makeFar();
+  sim.items.set('perfect', 2); sim.items.set('stable', 1);
+  sim.useCrystal('perfect', { quantity: 2 });
+  assert.deepEqual(sim.d.activePotions.teleport, [{ potionId: 'perfect', tier: 3, chargesRemaining: 10 }]);
+  assert.equal(sim.items.get('perfect'), 0);
+  assert.throws(() => sim.useCrystal('stable'), /charges of tier 3 are still held/);
+  assert.throws(() => sim.useCrystal('perfect'), /1 perfect asked, 0 held/);
+});
+
+test('a Perfect Crystal takes the walk to a far task away: one charge, the teleport\'s own wait, no Vigor XP', () => {
+  const sim = makeFar();
+  sim.items.set('perfect', 1); sim.useCrystal('perfect');
+  const r = sim.runTask(toPeak); // 20,500 px away: over the 10,000 of a Perfect Crystal
+  assert.equal(r.seconds, 6 + 5);
+  assert.equal(sim.place, 'peak');
+  assert.equal(sim.d.activePotions.teleport[0].chargesRemaining, 4);
+  assert.equal(sim.account.skills.vigor.xp, 0);
+});
+
+test('a Stable Crystal lands at the task\'s nearest bank, a Faulty one at a bank picked at random; the rest is walked', () => {
+  const stable = makeFar();
+  stable.items.set('stable', 1); stable.useCrystal('stable');
+  assert.equal(stable.runTask(toPeak).seconds, 6 + 50 + 5);
+  const lucky = makeFar(() => 0.5), unlucky = makeFar(() => 0.1); // two banks: 0.5 picks the far one, 0.1 home
+  for (const sim of [lucky, unlucky]) { sim.items.set('faulty', 1); sim.useCrystal('faulty'); }
+  assert.equal(lucky.walk('peak', { task: true }).seconds, 6 + 50);
+  assert.equal(unlucky.walk('peak', { task: true }).seconds, 6 + 2050);
+});
+
+test('no charge is used on a walk under the crystal\'s distance, nor on a walk that is not to a task', () => {
+  const sim = makeFar();
+  sim.items.set('faulty', 1); sim.useCrystal('faulty');
+  sim.runTask({ kind: 'skilling', skill: 'fish', activity: 'fish/raw_crab', node: 'pond', quantity: 1 }); // 100 px
+  sim.walk('peak'); // far, but not a task's walk
+  assert.equal(sim.d.activePotions.teleport[0].chargesRemaining, 5);
+  assert.equal(sim.place, 'peak');
+});

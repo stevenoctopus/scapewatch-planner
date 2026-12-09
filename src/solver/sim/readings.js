@@ -31,6 +31,8 @@ export const PLAN = {
   'spirit.potion': 'after',  // a spirit charge fires after the attack or hit that left spirit low is resolved, one per event
   'potion.efficiency': 'drunk', // Potion Efficiency counts at the Alms level when the potion is drunk
   'bank.trips': 'bag',       // a full bag is walked to the nearest bank and back; loot fills it too
+  'teleport.delay': 6,       // seconds a teleport takes before the account stands at the bank or the task
+  'teleport.random': 'equal', // a Faulty Crystal lands at any bank of the map with the same chance
   'craft.save': 0,           // the chance a craft keeps its materials
 };
 

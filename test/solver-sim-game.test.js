@@ -45,3 +45,21 @@ test('playing the queue\'s skilling tasks as they come: time passes, levels come
   assert.equal(sim.account.entries, sim.book.owned.size);
   assert.equal(sim.d.collectionsCount, sim.book.owned.size);
 });
+
+test('teleport crystals on the real map: a Perfect Crystal\'s charge takes a far task\'s walk away', { skip }, () => {
+  const g = game(), data = logData(), walker = gameSim(g, data, { seed: 5 }), sim = gameSim(g, data, { seed: 5 });
+  // the node farthest from the start
+  const from = sim.place, far = sim.d.nodesData.filter(n => n.id !== from)
+    .map(n => [n.id, sim.d.getPathDistance(from, n.id)]).sort((a, b) => b[1] - a[1])[0];
+  assert.ok(far[1] > g.G.TELEPORT_TIER_THRESHOLDS[3], 'the map has a walk over a Perfect Crystal\'s distance');
+  sim.items.set('perfect_crystal', 1);
+  sim.useCrystal('perfect_crystal');
+  assert.deepEqual(sim.d.activePotions.teleport, [{ potionId: 'perfect_crystal', tier: 3, chargesRemaining: 5 }]);
+  const walked = walker.walk(far[0], { task: true }), jumped = sim.walk(far[0], { task: true });
+  assert.equal(walked.pixels, far[1]);
+  assert.ok(walked.seconds > 600, 'over ten minutes on foot at Vigor 1: ' + walked.seconds);
+  assert.deepEqual([jumped.seconds, jumped.pixels, jumped.teleported], [6, 0, 3]);
+  assert.equal(sim.d.activePotions.teleport[0].chargesRemaining, 4);
+  // the client's own plan agrees that this walk is over the head charge's distance
+  assert.ok(far[1] > g.G.TELEPORT_TIER_THRESHOLDS[sim.d.activePotions.teleport[0].tier]);
+});

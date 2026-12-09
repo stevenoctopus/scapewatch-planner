@@ -208,5 +208,10 @@ A copper dagger (ten copper bars) brings that to about 42 seconds and 1.3 shrimp
 Taking the first skilling task of each row as it comes, a fresh account spends about 60% of its first 60 tasks
 walking (about 10,600 px a task at 10.2 px a second): which task is picked, by place, matters from the first hour.
 
-Not built yet: teleport crystals, raids, gold, Barter, quests, Potions of Discovery on tasks.
+Teleport crystals are in: a charge held fires on its own on a task's walk longer than its tier's distance, as the
+client's own plan does. How long a teleport takes (taken as 6 seconds) and which bank a Faulty Crystal picks (taken
+as any bank alike) are open rules, and the simulator holds one tier at a time because the order of several tiers
+is not published.
+
+Not built yet: raids, gold, Barter, quests, Potions of Discovery on tasks.
 
