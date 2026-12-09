@@ -62,7 +62,8 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
     const bound = lt && typeof lt.gold === 'number' ? lt.gold : null;
     const rows = bp.slots.map(s => {
       if (!s || !s.unlocked || !s.itemId || !(s.price > 0)) return null;
-      if (s.xpOnBuy && bound === null) return null;
+      // (no buy row before the late price of gold is known, and none when the plan's windows only sell: SELL_ONLY_NOTE)
+      if (s.xpOnBuy && (bound === null || pn.sellOnly)) return null;
       return { id: s.itemId, side: s.xpOnBuy ? 'buy' : 'sell', price: s.price };
     });
     const r = seenPanel({ rows, charges, xp, xpP: pn.xpP || 0, info, mats, gear, goldP: pn.goldP || 0, goldBuyP: Math.max(pn.goldP || 0, bound || 0), gold: bankQty(p, 'gold') });

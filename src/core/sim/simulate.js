@@ -316,7 +316,7 @@
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
 import { trackRates, isAmmo, itemPool, planAmmoIds, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
-import { panelCatalog, panelOffers, panelOptimal, seenPanel, panelXp, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, NOTES as BARTER_NOTES } from './barter.js';
+import { panelCatalog, panelOffers, panelOptimal, seenPanel, panelXp, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, SELL_ONLY_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, blueprintKey, FINISH_XP_NOTE } from './craftLog.js';
@@ -1239,16 +1239,22 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const sig = JSON.stringify([opt.L, notes, opt.xpN, charm, r6(goldP), r6(xpP), offers.resource.length, offers.equipment.length,
       Object.keys(items).sort().map(id => [id, Math.floor(items[id].held), Math.floor(items[id].need), r6(items[id].price), ...(items[id].craft ? [items[id].craft.keep, r6(items[id].craft.cost)] : [])]),
       Object.keys(mats).sort().map(pl => [pl, Math.floor(mats[pl])]), Object.keys(gear).sort().map(id => [id, r6(gear[id])])]);
-    let v = panelMemo.get(sig);
-    if (v) panelMemo.delete(sig); else v = panelOptimal(opt);
-    panelMemo.set(sig, v);
-    if (panelMemo.size > 8) panelMemo.delete(panelMemo.keys().next().value);
+    const solved = (key, o) => {
+      let x = panelMemo.get(key);
+      if (x) panelMemo.delete(key); else x = panelOptimal(o);
+      panelMemo.set(key, x);
+      if (panelMemo.size > 12) panelMemo.delete(panelMemo.keys().next().value);
+      return x;
+    };
+    let v = solved(sig, opt);
     // buys are paid from the gold held or earned: with no gold pool and none held, the panel only sells (the split
     // can't pay a buy from donated gold it doesn't see)
-    const goldHeld = barterGold ? (st.stock[GOLD_POOL] || 0) : st.gold || 0;
+    const sellOnly = panelSell && !Lat;
+    const goldHeld = sellOnly ? 0 : barterGold ? (st.stock[GOLD_POOL] || 0) : st.gold || 0;
     let earns = false;
     for (const id in tracks || {}) { const t = tracks[id]; if (t && t.known && t.gold > 0) { earns = true; break; } }
-    if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
+    // (or the plan's windows only sell: SELL_ONLY_NOTE)
+    if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + '|sell', { ...opt, goldP: 1e9 });
     if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
     if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
     info(UNIFORM_NOTE); info(BARTER_NOTES.panelSplit); info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
@@ -1290,9 +1296,14 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // (panelPick). Held, the run pays nothing of the windows until the burst (panelBank, the advance's burst event),
   // which rolls them window by window at the level the account then has (burstPanels).
   let panelBank = null; // { v: per-panel at Lb, Lb, xp: XP a held window is counted for } while holding
-  let panelPick = null; // { key (Barter level | goals met), mode: 'hold' | 'roll' }: the choice solved for this state
-  let panelCmp = null;  // { key, stage: 'hold' | 'roll', hold: the held programme's finish } while the two are solved
-  let panelCmpOk = false; // this plan solves a split (no quest leg, farm or train): the two can be compared
+  // Windows that only sell (SELL_ONLY_NOTE). A rolled window's buys are paid from the gold pool on every track that
+  // earns credits, so a programme whose gold cannot pay them has no Barter track it can run and drops what only they
+  // give. Such a programme is solved again with windows that only sell (the buys are a choice: a window can be
+  // traded without them), and that one is the plan when it can be met.
+  let panelPick = null; // { key (Barter level | goals met), mode: 'hold' | 'roll' | 'sell', f: { mode: finish } }: the choice solved for this state
+  let panelCmp = null;  // { key, stage: the mode being solved, f: { mode: its programme's finish } } while they are solved
+  let panelCmpOk = false; // this plan solves a split (no quest leg, farm or train): the programmes can be compared
+  let panelSell = false, panelMode = 'roll'; // the plan being made: its windows only sell; its mode
   // The XP a held window is counted for: windows rolled one after another from Barter XP x pay panelXp at the level
   // each is rolled at, so n of them cover g − x; each is counted (g − x) / n, less than any window rolled later than
   // that sequence pays (its level is at least as high). In units of a level-Lb window's XP (≤ 1).
@@ -1310,6 +1321,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   let panelRolled = false; // withPanels rolled the credits held: the state moved under the plan being made
   function withPanels(tr) {
+    const sk0 = st.skills.barter, key = sk0 ? sk0.level + '|' + goalDone.size : '';
+    if (panelCmp && panelCmp.key !== key) panelCmp = null;
+    if (panelPick && panelPick.key !== key) panelPick = null;
+    panelMode = panelCmp ? panelCmp.stage : panelPick ? panelPick.mode : 'roll';
+    panelSell = panelMode === 'sell';
     panelNow = panelPer();
     panelBank = null;
     if (!panelNow) return tr;
@@ -1349,14 +1365,11 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         if (xp > 0) held = { v: late.v, Lb, xp };
       }
     }
-    if (!held) panelCmp = null;
-    else {
-      const key = sk.level + '|' + goalDone.size;
-      if (panelCmp && panelCmp.key !== key) panelCmp = null;
-      if (panelPick && panelPick.key !== key) panelPick = null;
-      if (!panelPick && !panelCmp && panelCmpOk) panelCmp = { key, stage: 'hold', hold: null };
-      if (panelCmp ? panelCmp.stage === 'hold' : panelPick && panelPick.mode === 'hold') { panelBank = held; if (!panelCmp) info(BANK_NOTE); }
-    }
+    if (!held && panelCmp && panelCmp.stage === 'hold') panelCmp = null;
+    if (held && !panelPick && !panelCmp && panelCmpOk) panelCmp = { key, stage: 'hold', f: {} };
+    panelMode = panelCmp ? panelCmp.stage : panelPick ? panelPick.mode : 'roll';
+    if (panelMode === 'hold' && held) { panelBank = held; if (!panelCmp) info(BANK_NOTE); }
+    if (panelMode === 'sell' && !panelCmp) info(SELL_ONLY_NOTE);
     info(PAYOUT_LEVEL_NOTE);
     // credits held while rolling as they come (at the start, or left after a burst): rolled now, before the split
     // reads the stock. The panels trade the stock, pay gold and pay XP, so the tracks worked out before them (their
@@ -2524,18 +2537,32 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // the bank's materials cover everything asked for with crafts alone (no hour is needed: the programme has no
       // positive finish): those crafts are made now and the split is chosen again
       if (a.error && String(a.error).startsWith('no positive finish') && xpcCols && xpCraftInstant(need.xp)) { xpcAgain = true; return true; }
-      // Barter credits held or rolled (withPanels): this was one of the two programmes. The held one is solved first,
-      // then the rolled one on the same state; the shorter is the plan, a tie rolls (a programme that cannot be
-      // solved counts as endless).
-      if (panelCmp && !hold) {
-        // (a programme that had to drop a requirement is no plan for it: endless too)
+      // Barter credits held or rolled (withPanels): this was one of the programmes. The held one is solved first,
+      // then the rolled one on the same state; a rolled one that cannot be met while its windows buy with pooled gold
+      // is solved again with windows that only sell. The shortest is the plan; a tie keeps the windows that buy over
+      // the ones that only sell, and rolling over holding (a programme that had to drop a requirement, or cannot be
+      // solved, is no plan: it counts as endless).
+      if (!hold && panelNow && panelCmpOk) {
         const f = !a.error && !a.infeasible && !infeasible.size && a.finish != null ? a.finish : Infinity;
-        if (panelCmp.stage === 'hold') { panelCmp.hold = f; panelCmp.stage = 'roll'; return plan(tracks, false); }
-        const mode = panelCmp.hold < f * (1 - 1e-9) ? 'hold' : 'roll';
-        panelPick = { key: panelCmp.key, mode, hold: panelCmp.hold, roll: f };
-        panelCmp = null;
-        // (held: its programme is solved again as the plan; rolled with credits in hand: they are rolled first)
-        if (mode === 'hold' || st.barterCredits >= 10) return plan(tracks, false);
+        const buys = panelMode === 'roll' && barterGold && panelNow.v.gold < 0;
+        if (panelCmp) {
+          const was = panelCmp.stage, F = panelCmp.f;
+          F[was] = f;
+          const next = was === 'hold' ? 'roll' : was === 'roll' && f === Infinity && buys ? 'sell' : null;
+          if (next) { panelCmp.stage = next; return plan(tracks, false); }
+          let mode = 'roll';
+          if (F.sell != null && F.sell < (F.roll != null ? F.roll : Infinity)) mode = 'sell';
+          if (F.hold != null && F.hold < (F[mode] != null ? F[mode] : Infinity) * (1 - 1e-9)) mode = 'hold';
+          panelPick = { key: panelCmp.key, mode, f: F };
+          panelCmp = null;
+          // (another mode than the one just solved is solved again as the plan; rolled with credits in hand: they
+          // are rolled first)
+          if (mode !== was || (mode !== 'hold' && st.barterCredits >= 10)) return plan(tracks, false);
+        } else if (buys && f === Infinity && !(panelPick && panelPick.f && panelPick.f.sell != null)) {
+          panelCmp = { key: st.skills.barter.level + '|' + goalDone.size, stage: 'sell', f: { ...(panelPick && panelPick.f), roll: Infinity } };
+          panelPick = null;
+          return plan(tracks, false);
+        }
       }
       if (a.error) { block('error: ' + a.error); return false; }
       if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, why(a, n)); shares = {}; }
@@ -3179,7 +3206,9 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const x = o.info[id], pl = o.poolOf[id], use = pl ? Math.max(0, -(matRate[pl] || 0) * lpRes.finish) : 0;
       info[id] = use > 0 ? { ...x, need: Math.max(x.need || 0, (x.craftNeed || 0) + use) } : x;
     }
-    return { ...o, info, bank: panelBank ? { level: panelBank.Lb, xp: panelBank.xp, goal: goals.barter } : null, pick: panelPick && panelPick.hold != null ? { mode: panelPick.mode, hold: panelPick.hold, roll: panelPick.roll } : null };
+    return { ...o, info, bank: panelBank ? { level: panelBank.Lb, xp: panelBank.xp, goal: goals.barter } : null, sellOnly: panelMode === 'sell',
+      // the programmes solved for the choice ({ mode, hold, roll, sell }: each one's finish, those that were solved)
+      pick: panelPick && panelPick.f ? { mode: panelPick.mode, ...panelPick.f } : null };
   }
   function firstSplit() {
     const real = lpLog.calls.get(lpRes.prices) || null;

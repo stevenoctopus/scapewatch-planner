@@ -62,6 +62,9 @@ test('at the plan\'s prices: spare units are sold first, then the cheapest way t
   // the late-game price of gold is not known yet: no buy; the charges go to the tin bars (0.004 h for 0.06 h of XP)
   const b = setupPlan({ bank: BANK(), slots: SLOTS, panel: PANEL, later: null });
   assert.deepEqual(brief(b.bp.plan({})), [['sell', 'leather', 3], ['sell', 'tin_bar', 2]]);
+  // the plan's windows only sell (v0.51.39, SELL_ONLY_NOTE): the buy row is left alone here too
+  const so = setupPlan({ bank: BANK(), slots: SLOTS, panel: { ...PANEL, sellOnly: true } });
+  assert.deepEqual(brief(so.bp.plan({})), [['sell', 'leather', 3], ['sell', 'tin_bar', 2]]);
   assert.match(b.bp.plan({}).wait, /buys wait/);
   // a Barter XP worth nothing: only what costs nothing is traded, and the panel is not finished
   const c = setupPlan({ bank: BANK(), slots: SLOTS, panel: { ...PANEL, xpP: 0 } });

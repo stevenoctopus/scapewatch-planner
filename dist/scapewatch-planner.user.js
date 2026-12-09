@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.38
+// @version      0.51.39
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -239,7 +239,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.38" : "dev";
+  var VERSION = true ? "0.51.39" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7895,6 +7895,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
   var BANK_NOTE = "Barter reroll credits are held for the last level before the Barter goal: the programme that holds them (each held window counted for its XP alone, at what windows rolled one after another from the XP now to the goal pay, and for no trade) is shorter than the one that rolls them as they come. They are rolled together once their XP covers what Barter still needs, each window at the level the account then has. Not weighed: holding only some of the credits, or for a level in between";
+  var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
   var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
@@ -13192,7 +13193,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const bound = lt && typeof lt.gold === "number" ? lt.gold : null;
       const rows = bp.slots.map((s) => {
         if (!s || !s.unlocked || !s.itemId || !(s.price > 0)) return null;
-        if (s.xpOnBuy && bound === null) return null;
+        if (s.xpOnBuy && (bound === null || pn.sellOnly)) return null;
         return { id: s.itemId, side: s.xpOnBuy ? "buy" : "sell", price: s.price };
       });
       const r = seenPanel({ rows, charges, xp, xpP: pn.xpP || 0, info, mats, gear, goldP: pn.goldP || 0, goldBuyP: Math.max(pn.goldP || 0, bound || 0), gold: bankQty(p, "gold") });
@@ -17102,12 +17103,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         Object.keys(mats).sort().map((pl) => [pl, Math.floor(mats[pl])]),
         Object.keys(gear).sort().map((id) => [id, r6(gear[id])])
       ]);
-      let v = panelMemo.get(sig);
-      if (v) panelMemo.delete(sig);
-      else v = panelOptimal(opt);
-      panelMemo.set(sig, v);
-      if (panelMemo.size > 8) panelMemo.delete(panelMemo.keys().next().value);
-      const goldHeld = barterGold ? st.stock[GOLD_POOL] || 0 : st.gold || 0;
+      const solved = (key, o) => {
+        let x = panelMemo.get(key);
+        if (x) panelMemo.delete(key);
+        else x = panelOptimal(o);
+        panelMemo.set(key, x);
+        if (panelMemo.size > 12) panelMemo.delete(panelMemo.keys().next().value);
+        return x;
+      };
+      let v = solved(sig, opt);
+      const sellOnly = panelSell && !Lat;
+      const goldHeld = sellOnly ? 0 : barterGold ? st.stock[GOLD_POOL] || 0 : st.gold || 0;
       let earns = false;
       for (const id in tracks || {}) {
         const t = tracks[id];
@@ -17116,7 +17122,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           break;
         }
       }
-      if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
+      if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + "|sell", { ...opt, goldP: 1e9 });
       if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
       if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
       info(UNIFORM_NOTE);
@@ -17147,6 +17153,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let panelPick = null;
     let panelCmp = null;
     let panelCmpOk = false;
+    let panelSell = false, panelMode = "roll";
     function heldShare(x, g, xpN, Lb) {
       const T = st.xpTable && st.xpTable.xpForLevel, top = panelXp(Lb, xpN);
       if (!T || !(g > x) || !(top > 0)) return 0;
@@ -17162,6 +17169,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     let panelRolled = false;
     function withPanels(tr) {
+      const sk0 = st.skills.barter, key = sk0 ? sk0.level + "|" + goalDone.size : "";
+      if (panelCmp && panelCmp.key !== key) panelCmp = null;
+      if (panelPick && panelPick.key !== key) panelPick = null;
+      panelMode = panelCmp ? panelCmp.stage : panelPick ? panelPick.mode : "roll";
+      panelSell = panelMode === "sell";
       panelNow = panelPer();
       panelBank = null;
       if (!panelNow) return tr;
@@ -17206,17 +17218,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (xp > 0) held = { v: late.v, Lb, xp };
         }
       }
-      if (!held) panelCmp = null;
-      else {
-        const key = sk.level + "|" + goalDone.size;
-        if (panelCmp && panelCmp.key !== key) panelCmp = null;
-        if (panelPick && panelPick.key !== key) panelPick = null;
-        if (!panelPick && !panelCmp && panelCmpOk) panelCmp = { key, stage: "hold", hold: null };
-        if (panelCmp ? panelCmp.stage === "hold" : panelPick && panelPick.mode === "hold") {
-          panelBank = held;
-          if (!panelCmp) info(BANK_NOTE);
-        }
+      if (!held && panelCmp && panelCmp.stage === "hold") panelCmp = null;
+      if (held && !panelPick && !panelCmp && panelCmpOk) panelCmp = { key, stage: "hold", f: {} };
+      panelMode = panelCmp ? panelCmp.stage : panelPick ? panelPick.mode : "roll";
+      if (panelMode === "hold" && held) {
+        panelBank = held;
+        if (!panelCmp) info(BANK_NOTE);
       }
+      if (panelMode === "sell" && !panelCmp) info(SELL_ONLY_NOTE);
       info(PAYOUT_LEVEL_NOTE);
       if (!panelBank && !panelCmp && st.barterCredits >= 10 && burstPanels() > 0) {
         panelRolled = true;
@@ -18421,17 +18430,28 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           xpcAgain = true;
           return true;
         }
-        if (panelCmp && !hold) {
+        if (!hold && panelNow && panelCmpOk) {
           const f = !a.error && !a.infeasible && !infeasible.size && a.finish != null ? a.finish : Infinity;
-          if (panelCmp.stage === "hold") {
-            panelCmp.hold = f;
-            panelCmp.stage = "roll";
+          const buys = panelMode === "roll" && barterGold && panelNow.v.gold < 0;
+          if (panelCmp) {
+            const was = panelCmp.stage, F = panelCmp.f;
+            F[was] = f;
+            const next = was === "hold" ? "roll" : was === "roll" && f === Infinity && buys ? "sell" : null;
+            if (next) {
+              panelCmp.stage = next;
+              return plan(tracks, false);
+            }
+            let mode = "roll";
+            if (F.sell != null && F.sell < (F.roll != null ? F.roll : Infinity)) mode = "sell";
+            if (F.hold != null && F.hold < (F[mode] != null ? F[mode] : Infinity) * (1 - 1e-9)) mode = "hold";
+            panelPick = { key: panelCmp.key, mode, f: F };
+            panelCmp = null;
+            if (mode !== was || mode !== "hold" && st.barterCredits >= 10) return plan(tracks, false);
+          } else if (buys && f === Infinity && !(panelPick && panelPick.f && panelPick.f.sell != null)) {
+            panelCmp = { key: st.skills.barter.level + "|" + goalDone.size, stage: "sell", f: { ...panelPick && panelPick.f, roll: Infinity } };
+            panelPick = null;
             return plan(tracks, false);
           }
-          const mode = panelCmp.hold < f * (1 - 1e-9) ? "hold" : "roll";
-          panelPick = { key: panelCmp.key, mode, hold: panelCmp.hold, roll: f };
-          panelCmp = null;
-          if (mode === "hold" || st.barterCredits >= 10) return plan(tracks, false);
         }
         if (a.error) {
           block("error: " + a.error);
@@ -19180,7 +19200,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const x = o.info[id], pl = o.poolOf[id], use = pl ? Math.max(0, -(matRate[pl] || 0) * lpRes.finish) : 0;
         info2[id] = use > 0 ? { ...x, need: Math.max(x.need || 0, (x.craftNeed || 0) + use) } : x;
       }
-      return { ...o, info: info2, bank: panelBank ? { level: panelBank.Lb, xp: panelBank.xp, goal: goals.barter } : null, pick: panelPick && panelPick.hold != null ? { mode: panelPick.mode, hold: panelPick.hold, roll: panelPick.roll } : null };
+      return {
+        ...o,
+        info: info2,
+        bank: panelBank ? { level: panelBank.Lb, xp: panelBank.xp, goal: goals.barter } : null,
+        sellOnly: panelMode === "sell",
+        // the programmes solved for the choice ({ mode, hold, roll, sell }: each one's finish, those that were solved)
+        pick: panelPick && panelPick.f ? { mode: panelPick.mode, ...panelPick.f } : null
+      };
     }
     function firstSplit() {
       const real = lpLog.calls.get(lpRes.prices) || null;
@@ -21877,7 +21904,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.38" : "dev";
+  var VERSION = true ? "0.51.39" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -27987,6 +28014,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
   var BANK_NOTE = "Barter reroll credits are held for the last level before the Barter goal: the programme that holds them (each held window counted for its XP alone, at what windows rolled one after another from the XP now to the goal pay, and for no trade) is shorter than the one that rolls them as they come. They are rolled together once their XP covers what Barter still needs, each window at the level the account then has. Not weighed: holding only some of the credits, or for a level in between";
+  var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
   var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
@@ -32526,12 +32554,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         Object.keys(mats).sort().map((pl) => [pl, Math.floor(mats[pl])]),
         Object.keys(gear).sort().map((id) => [id, r6(gear[id])])
       ]);
-      let v = panelMemo.get(sig);
-      if (v) panelMemo.delete(sig);
-      else v = panelOptimal(opt);
-      panelMemo.set(sig, v);
-      if (panelMemo.size > 8) panelMemo.delete(panelMemo.keys().next().value);
-      const goldHeld = barterGold ? st.stock[GOLD_POOL] || 0 : st.gold || 0;
+      const solved = (key, o) => {
+        let x = panelMemo.get(key);
+        if (x) panelMemo.delete(key);
+        else x = panelOptimal(o);
+        panelMemo.set(key, x);
+        if (panelMemo.size > 12) panelMemo.delete(panelMemo.keys().next().value);
+        return x;
+      };
+      let v = solved(sig, opt);
+      const sellOnly = panelSell && !Lat;
+      const goldHeld = sellOnly ? 0 : barterGold ? st.stock[GOLD_POOL] || 0 : st.gold || 0;
       let earns = false;
       for (const id in tracks || {}) {
         const t = tracks[id];
@@ -32540,7 +32573,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           break;
         }
       }
-      if (v.gold < 0 && (!(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = panelOptimal({ ...opt, goldP: 1e9 });
+      if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + "|sell", { ...opt, goldP: 1e9 });
       if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
       if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
       info(UNIFORM_NOTE);
@@ -32571,6 +32604,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     let panelPick = null;
     let panelCmp = null;
     let panelCmpOk = false;
+    let panelSell = false, panelMode = "roll";
     function heldShare(x, g, xpN, Lb) {
       const T = st.xpTable && st.xpTable.xpForLevel, top = panelXp(Lb, xpN);
       if (!T || !(g > x) || !(top > 0)) return 0;
@@ -32586,6 +32620,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     let panelRolled = false;
     function withPanels(tr) {
+      const sk0 = st.skills.barter, key = sk0 ? sk0.level + "|" + goalDone.size : "";
+      if (panelCmp && panelCmp.key !== key) panelCmp = null;
+      if (panelPick && panelPick.key !== key) panelPick = null;
+      panelMode = panelCmp ? panelCmp.stage : panelPick ? panelPick.mode : "roll";
+      panelSell = panelMode === "sell";
       panelNow = panelPer();
       panelBank = null;
       if (!panelNow) return tr;
@@ -32630,17 +32669,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           if (xp > 0) held = { v: late.v, Lb, xp };
         }
       }
-      if (!held) panelCmp = null;
-      else {
-        const key = sk.level + "|" + goalDone.size;
-        if (panelCmp && panelCmp.key !== key) panelCmp = null;
-        if (panelPick && panelPick.key !== key) panelPick = null;
-        if (!panelPick && !panelCmp && panelCmpOk) panelCmp = { key, stage: "hold", hold: null };
-        if (panelCmp ? panelCmp.stage === "hold" : panelPick && panelPick.mode === "hold") {
-          panelBank = held;
-          if (!panelCmp) info(BANK_NOTE);
-        }
+      if (!held && panelCmp && panelCmp.stage === "hold") panelCmp = null;
+      if (held && !panelPick && !panelCmp && panelCmpOk) panelCmp = { key, stage: "hold", f: {} };
+      panelMode = panelCmp ? panelCmp.stage : panelPick ? panelPick.mode : "roll";
+      if (panelMode === "hold" && held) {
+        panelBank = held;
+        if (!panelCmp) info(BANK_NOTE);
       }
+      if (panelMode === "sell" && !panelCmp) info(SELL_ONLY_NOTE);
       info(PAYOUT_LEVEL_NOTE);
       if (!panelBank && !panelCmp && st.barterCredits >= 10 && burstPanels() > 0) {
         panelRolled = true;
@@ -33845,17 +33881,28 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           xpcAgain = true;
           return true;
         }
-        if (panelCmp && !hold) {
+        if (!hold && panelNow && panelCmpOk) {
           const f = !a.error && !a.infeasible && !infeasible.size && a.finish != null ? a.finish : Infinity;
-          if (panelCmp.stage === "hold") {
-            panelCmp.hold = f;
-            panelCmp.stage = "roll";
+          const buys = panelMode === "roll" && barterGold && panelNow.v.gold < 0;
+          if (panelCmp) {
+            const was = panelCmp.stage, F = panelCmp.f;
+            F[was] = f;
+            const next = was === "hold" ? "roll" : was === "roll" && f === Infinity && buys ? "sell" : null;
+            if (next) {
+              panelCmp.stage = next;
+              return plan(tracks, false);
+            }
+            let mode = "roll";
+            if (F.sell != null && F.sell < (F.roll != null ? F.roll : Infinity)) mode = "sell";
+            if (F.hold != null && F.hold < (F[mode] != null ? F[mode] : Infinity) * (1 - 1e-9)) mode = "hold";
+            panelPick = { key: panelCmp.key, mode, f: F };
+            panelCmp = null;
+            if (mode !== was || mode !== "hold" && st.barterCredits >= 10) return plan(tracks, false);
+          } else if (buys && f === Infinity && !(panelPick && panelPick.f && panelPick.f.sell != null)) {
+            panelCmp = { key: st.skills.barter.level + "|" + goalDone.size, stage: "sell", f: { ...panelPick && panelPick.f, roll: Infinity } };
+            panelPick = null;
             return plan(tracks, false);
           }
-          const mode = panelCmp.hold < f * (1 - 1e-9) ? "hold" : "roll";
-          panelPick = { key: panelCmp.key, mode, hold: panelCmp.hold, roll: f };
-          panelCmp = null;
-          if (mode === "hold" || st.barterCredits >= 10) return plan(tracks, false);
         }
         if (a.error) {
           block("error: " + a.error);
@@ -34604,7 +34651,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const x = o.info[id], pl = o.poolOf[id], use = pl ? Math.max(0, -(matRate[pl] || 0) * lpRes.finish) : 0;
         info2[id] = use > 0 ? { ...x, need: Math.max(x.need || 0, (x.craftNeed || 0) + use) } : x;
       }
-      return { ...o, info: info2, bank: panelBank ? { level: panelBank.Lb, xp: panelBank.xp, goal: goals.barter } : null, pick: panelPick && panelPick.hold != null ? { mode: panelPick.mode, hold: panelPick.hold, roll: panelPick.roll } : null };
+      return {
+        ...o,
+        info: info2,
+        bank: panelBank ? { level: panelBank.Lb, xp: panelBank.xp, goal: goals.barter } : null,
+        sellOnly: panelMode === "sell",
+        // the programmes solved for the choice ({ mode, hold, roll, sell }: each one's finish, those that were solved)
+        pick: panelPick && panelPick.f ? { mode: panelPick.mode, ...panelPick.f } : null
+      };
     }
     function firstSplit() {
       const real = lpLog.calls.get(lpRes.prices) || null;

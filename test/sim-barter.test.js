@@ -446,6 +446,18 @@ test('credits held for a later level or rolled as they come: both programmes are
   assert.equal(poor.panel.pick.mode, 'hold');
   assert.equal(poor.panel.pick.roll, Infinity);
   assert.ok(poor.finish > 0 && !poor.infeasible.length, JSON.stringify(poor.infeasible));
+  // (v0.51.39) the rolled programme is then solved once more with windows that only sell; here holding is still shorter
+  assert.ok(poor.panel.pick.sell > poor.panel.pick.hold && poor.panel.pick.sell < Infinity, JSON.stringify(poor.panel.pick));
+  assert.equal(poor.panel.sellOnly, false);
+  // one level from the goal nothing can be held: the windows that only sell are the plan, and Barter is not dropped
+  const last = run(24, 300, [{ itemId: 'shrimp', qty: 5000 }]).firstSplit;
+  assert.deepEqual([last.panel.pick.mode, last.panel.pick.roll, last.panel.sellOnly, last.panel.bank], ['sell', Infinity, true, null]);
+  assert.equal(last.finish, last.panel.pick.sell);
+  assert.ok(last.finish > 0 && !last.infeasible.length, JSON.stringify(last.infeasible));
+  // with the gold for its buys the same account rolls and buys: nothing to compare, and it is the shorter plan
+  const rich = run(24).firstSplit;
+  assert.equal(rich.panel.sellOnly, false);
+  assert.ok(rich.finish < last.finish, rich.finish + ' vs ' + last.finish);
   // one level from the goal there is no later level to hold for: nothing is compared
   assert.equal(run(24).firstSplit.panel.pick, null);
 });
