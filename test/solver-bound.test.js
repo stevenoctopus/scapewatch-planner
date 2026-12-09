@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundModel, lowerBound } from '../src/solver/bound/model.js';
 import { gameBoundInput, gameLowerBound } from '../src/solver/bound/game.js';
+import { sampledBound } from '../src/solver/bound/sampled.js';
 import { XP_LEDGER } from '../src/solver/bound/ledger.js';
 import { gifts } from '../src/solver/bound/best.js';
 import { registered } from '../src/solver/rules/register.js';
@@ -447,4 +448,12 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   const least = (2 * 100e6 - input.gifts.xp.dodge - input.gifts.xp.defend) / t / dmg.perSecond / 3600;
   assert.ok(least > 25, 'Dodge and Defend take ' + least + ' hours of fighting');
   assert.ok(fightHours >= least * (1 - 1e-6), fightHours + ' hours of fighting against ' + least);
+});
+
+test('real game: the sampled floor runs on the real model and is no lower than its draws allow', { skip }, () => {
+  const input = gameBoundInput(game(), logData());
+  const r = sampledBound(input, { samples: 3, seed: 1 });
+  near(r.wald, floor().hours, 1e-9);
+  assert.ok(r.min > 0.9 * r.wald && r.max < 3 * r.wald, 'draws from ' + r.min + ' to ' + r.max + ' against ' + r.wald);
+  assert.ok(r.hours >= r.wald);
 });

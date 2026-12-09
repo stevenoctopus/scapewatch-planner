@@ -15,6 +15,7 @@
 
 const EPS = 1e-9;      // a reduced cost or pivot smaller than this is zero
 const STALL = 40;      // degenerate pivots in a row before Bland's rule takes over
+const NUDGE = 1e-9;    // the push on a scaled right-hand side that breaks ties between bases (see below)
 
 /**
  * problem: { cost: number[], rows: [{ a: [[col, value], …], op: '>=' | '<=' | '=', b }], upper?: number[] }
@@ -23,11 +24,20 @@ const STALL = 40;      // degenerate pivots in a row before Bland's rule takes o
  */
 export function solveLP(problem) {
   const n = problem.cost.length, m = problem.rows.length;
-  // scale: each row by its largest |coefficient| or |b|, then each column by its largest |entry|
-  const rowScale = problem.rows.map(r => 1 / Math.max(Math.abs(r.b), ...r.a.map(([, v]) => Math.abs(v)), 1e-300));
-  const colScale = new Float64Array(n).fill(0);
-  problem.rows.forEach((r, i) => { for (const [j, v] of r.a) colScale[j] = Math.max(colScale[j], Math.abs(v) * rowScale[i]); });
-  for (let j = 0; j < n; j++) colScale[j] = colScale[j] > 0 ? 1 / colScale[j] : 1;
+  // scale: rows and columns in turn by the geometric mean of their largest and smallest |coefficient|, a few times
+  // over, so that the entries a pivot may land on are all of the order of 1 (the right-hand sides are not: an XP
+  // need of 400M against a few thousand XP an action stays a large number, which the simplex does not mind)
+  const rowScale = new Float64Array(m).fill(1), colScale = new Float64Array(n).fill(1);
+  for (let pass = 0; pass < 4; pass++) {
+    problem.rows.forEach((r, i) => {
+      let lo = Infinity, hi = 0;
+      for (const [j, v] of r.a) { const a = Math.abs(v) * colScale[j]; if (a > 0) { lo = Math.min(lo, a); hi = Math.max(hi, a); } }
+      if (hi > 0) rowScale[i] = 1 / Math.sqrt(lo * hi);
+    });
+    const lo = new Float64Array(n).fill(Infinity), hi = new Float64Array(n).fill(0);
+    problem.rows.forEach((r, i) => { for (const [j, v] of r.a) { const a = Math.abs(v) * rowScale[i]; if (a > 0) { lo[j] = Math.min(lo[j], a); hi[j] = Math.max(hi[j], a); } } });
+    for (let j = 0; j < n; j++) if (hi[j] > 0) colScale[j] = 1 / Math.sqrt(lo[j] * hi[j]);
+  }
   // tableau columns: n structural, m surplus/slack (one per inequality row; unused for =), m unit columns (the
   // slack of a <= row, or the artificial of a >= or = row), then the right-hand side
   const W = n + 2 * m + 1, RHS = W - 1;
@@ -38,12 +48,16 @@ export function solveLP(problem) {
     sign[i] = b < 0 ? -1 : 1; // keep right-hand sides non-negative
     if (sign[i] < 0) { b = -b; op = op === '>=' ? '<=' : op === '<=' ? '>=' : '='; }
     for (const [j, v] of r.a) T[i][j] += sign[i] * v * rowScale[i] * colScale[j];
-    T[i][RHS] = b;
+    // Many rows here have a right-hand side of zero, and with them the simplex can circle among bases of the same
+    // value for ever. A tiny, different push on every right-hand side takes the ties away. It moves x by about as
+    // little, and the proven bound not at all: checkBound() prices the problem's own numbers.
+    T[i][RHS] = b + NUDGE * (1 + i / m) * Math.max(1, b);
     T[i][n + m + i] = 1; basis[i] = n + m + i;
     if (op === '>=') { T[i][n + i] = -1; artificial[i] = 1; }
     else if (op === '=') artificial[i] = 1;
   });
   const blocked = j => j >= n + m && artificial[j - n - m]; // an artificial never re-enters
+  const asked = Float64Array.from(T, row => row[RHS]); // each row's own right-hand side, to judge what is left of it
 
   /** Reduced costs for `cost` (over tableau columns) given the current basis: d_j = c_j - Σ_i c_basis(i) T[i][j]. */
   const reduced = cost => {
@@ -96,7 +110,7 @@ export function solveLP(problem) {
   let d = reduced(c1);
   run(d, j => !blocked(j));
   let infeasibility = 0;
-  for (let i = 0; i < m; i++) if (blocked(basis[i])) infeasibility += T[i][RHS];
+  for (let i = 0; i < m; i++) if (blocked(basis[i])) infeasibility += T[i][RHS] / Math.max(1, asked[basis[i] - n - m]);
   if (infeasibility > 1e-7) return { status: 'infeasible' };
   // an artificial still basic sits at zero: pivot it out where a real column can take its place
   for (let i = 0; i < m; i++) {

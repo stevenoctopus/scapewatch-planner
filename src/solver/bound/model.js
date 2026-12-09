@@ -52,6 +52,8 @@
 import { solveEconomy } from './economy.js';
 
 const HOUR = 3600;
+/** The hazard counted for a sure roll: more than any threshold of luck that is drawn (sampled.js cuts them here). */
+export const SURE = 40;
 
 /** The resource a unit of world.js is counted in; a task unit is one resource per kind of task. */
 export function unitResources(u) {
@@ -204,6 +206,7 @@ export function boundModel(input) {
     columns.push({ id: 'run:' + r.id, hours, makes: { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours } });
   }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
+  const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be
   for (const r of input.endless || []) {
     const bands = r.bands || [], steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
     for (const b of bands) for (const later of [1, 2, 10, 100, 1000, 100000]) {
@@ -215,7 +218,11 @@ export function boundModel(input) {
     for (const waves of lengths) {
       const hours = (r.firstWaveSeconds + (waves - 1) * r.waveSeconds) / HOUR, makes = { [slot]: slotsPerHour * hours };
       for (const w of r.reach) if (w <= waves) makes[countable('reach:' + r.id + '/' + w)] = 1;
-      for (; seen < waves; seen++) for (const b of bands) hits[b] += r.chance(b, seen + 1);
+      for (; seen < waves; seen++) for (const b of bands) {
+        const c = r.chance(b, seen + 1), res = 'wave:' + r.id + '/' + b;
+        hits[b] += c;
+        topChance.set(res, Math.max(topChance.get(res) || 0, c, r.chance(b, steady)));
+      }
       for (const b of bands) if (hits[b] > 0) makes[countable('wave:' + r.id + '/' + b)] = hits[b];
       columns.push({ id: 'run:' + r.id + '@' + waves, hours, makes });
     }
@@ -272,6 +279,36 @@ export function boundModel(input) {
   }
   const termsOf = ways => ways.flatMap(w => unit(w).map(res => [res, wayChance(w)]));
   const pools = new Map();
+  // ---- luck, for the sampled bound (sampled.js). A roll that can give several things is read as a row of checks,
+  // the rarest thing first and each next one only when those before it failed. That is the same roll whether the
+  // game rolls its things together or one by one, and it makes the checks of different things independent coins.
+  // The hazard of a check is -ln(1 - its chance); a thing is had once its checks have used up a threshold of luck.
+  // Not drawn: needs that are no matter of luck, and ways counted in XP (a gain's chance grows with its size, and
+  // no largest gain is established for every such roll); those stay in the mean form, which holds beside any draw.
+  const drawable = w => wayUnit(w).of !== 'xp' && (w.chance !== null || unit(w).every(res => topChance.has(res)));
+  const perRoll = (w, res) => wayChance(w) * (w.chance === null ? topChance.get(res) : 1);
+  const outcomes = new Map(); // resource → [{ owner, p }]
+  const outcome = (owner, ways) => { for (const w of ways) if (drawable(w)) for (const res of unit(w)) (outcomes.get(res) || outcomes.set(res, []).get(res)).push({ owner, p: perRoll(w, res) }); };
+  const pooled = new Set(); // a pool is one thing a roll can give, whichever member a hit turns out to be
+  for (const e of entries) if (e.need.ways) {
+    const pool = e.need.ways.find(w => w.pool);
+    if (!pool) outcome(e.id, e.need.ways);
+    else if (!pooled.has(pool.pool.id)) { pooled.add(pool.pool.id); outcome('pool:' + pool.pool.id, e.need.ways); }
+  }
+  const hazards = new Map(); // resource → owner → hazard of one roll's check
+  for (const [res, list] of outcomes) {
+    let before = 0;
+    const of = new Map();
+    for (const o of list.sort((a, b) => a.p - b.p || (a.owner < b.owner ? -1 : 1))) {
+      const q = before < 1 ? o.p / (1 - before) : 1;
+      of.set(o.owner, Math.max(of.get(o.owner) || 0, q >= 1 ? SURE : Math.min(SURE, -Math.log(1 - q))));
+      before += o.p;
+    }
+    hazards.set(res, of);
+  }
+  // hazard per unit of the resource: a roll for a fixed chance, an expected hit of the curve otherwise
+  const hazardTerms = (owner, ways) => ways.flatMap(w => unit(w).map(res => [res, hazards.get(res).get(owner) * wayChance(w) / perRoll(w, res)]));
+  const rollHazard = (owner, w) => Math.max(...unit(w).map(res => hazards.get(res).get(owner)));
   for (const e of entries) {
     const ids = [], add = n => { needs.push(n); ids.push(n.id); };
     if (e.need.at) {
@@ -282,17 +319,26 @@ export function boundModel(input) {
       const one = ways.length === 1 ? ways[0] : null;
       const chain = one && one.after ? one.after.map(id => byId.get(id)) : [];
       const sameUnit = x => x && x.need.ways && x.need.ways.length === 1 && JSON.stringify(x.need.ways[0].from) === JSON.stringify(one.from);
+      const rolls = links => ({ terms: unit(one).map(res => [res, 1]), parts: links.map(x => ({ key: x.id, hazard: rollHazard(x.id, x.need.ways[0]) })) });
       if (one && one.count) add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: one.count });
       else if (chain.length && chain.every(sameUnit)) {
         // links owned in turn, each from the same kind of roll: the rolls of every link add up
-        const rolls = [e, ...chain].reduce((t, x) => t + 1 / wayChance(x.need.ways[0]), 0);
-        add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: rolls });
-      } else add({ id: e.id, terms: termsOf(ways), atLeast: 1 });
+        const links = [e, ...chain], n = links.reduce((t, x) => t + 1 / wayChance(x.need.ways[0]), 0);
+        add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: n, ...(links.every(x => drawable(x.need.ways[0]) && x.need.ways[0].chance !== null && !x.need.ways[0].pool) ? { draw: rolls(links) } : {}) });
+      } else {
+        const draw = ways.some(w => w.pool) ? { drop: true } // the pool's own row is the one drawn
+          : !ways.every(drawable) ? null
+          : one && one.chance !== null ? rolls([e]) : { terms: hazardTerms(e.id, ways), keys: [e.id] };
+        add({ id: e.id, terms: termsOf(ways), atLeast: 1, ...(draw ? { draw } : {}) });
+      }
     }
     entryNeeds.set(e.id, ids);
   }
   // a pool gives one member that is not owned yet per hit: as many hits as members
-  for (const [id, p] of pools) needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: p.members.size });
+  for (const [id, p] of pools) {
+    const draw = p.ways.every(drawable) ? { draw: { terms: hazardTerms('pool:' + id, p.ways), keys: Array.from({ length: p.members.size }, (_, i) => 'pool:' + id + '#' + (i + 1)) } } : {};
+    needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: p.members.size, ...draw });
+  }
   return { resources, columns, needs, entryNeeds };
 }
 

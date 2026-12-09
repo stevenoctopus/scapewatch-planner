@@ -1,6 +1,7 @@
 // The lower bound on the hours to a full collection log, as far as the model reaches today.
 //
 //   node scripts/bound.mjs
+//   node scripts/bound.mjs --samples 200 [--seed 1]    # the sampled floor as well (bound/sampled.js)
 //
 // Reads the game's files from $SW_GAME_DATA and the wiki tables from $SW_WIKI_DATA (see scripts/log-check.mjs).
 // Prints the floor, the needs that hold it up, which entries it covers, and which it leaves out and why. The floor
@@ -12,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { loadGame } from '../src/solver/rules/gameRules.js';
 import { gameLowerBound } from '../src/solver/bound/game.js';
 import { registered } from '../src/solver/rules/register.js';
+import { sampledBound } from '../src/solver/bound/sampled.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = process.env.SW_GAME_DATA || '/mnt/project-files/data/game-data';
@@ -33,6 +35,14 @@ const n = v => v.toLocaleString('en-US', { maximumFractionDigits: 1 });
 
 console.log('Floor: ' + n(r.hours) + ' hours of play (' + n(r.hours / 24) + ' days) for the ' + r.entries.covered.length + ' of ' +
   (r.entries.covered.length + r.entries.omitted.length) + ' entries the model covers. Solved in ' + (Date.now() - t0) + ' ms, ' + r.rows + ' rows, ' + r.columns + ' columns.');
+
+const arg = name => { const i = process.argv.indexOf('--' + name); return i < 0 ? undefined : Number(process.argv[i + 1]); };
+if (arg('samples')) {
+  const t1 = Date.now();
+  const sb = sampledBound(r.input, { samples: arg('samples'), seed: arg('seed') || 1 });
+  console.log('Sampled floor: ' + n(sb.mean) + ' hours, the mean of ' + sb.samples + ' draws of every drop\'s luck (standard error ' + n(sb.se) +
+    ', draws from ' + n(sb.min) + ' to ' + n(sb.max) + '). ' + Math.round((Date.now() - t1) / 1000) + ' s.');
+}
 
 console.log('\nWhat holds the floor up (hours):');
 for (const h of r.holds.slice(0, 25)) {
