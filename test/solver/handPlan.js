@@ -49,7 +49,7 @@ export const G = {
   QUANTITY_BONUS_GATHER: 0, QUANTITY_BONUS_PROCESS: 0, QUANTITY_BONUS_SLAY: 0, STARTING_REROLL_CREDITS: 0, REROLL_COST: 5, SLAY_REROLL_COST: 10,
   // a lever position multiplies a weight by 1.25 and adds one to a task's size; a position of a mob's or an activity's lever costs 5 x (2^position - 1) credits
   effectiveWeight: position => 10 * 1.25 ** (position || 0), adjustedBaseQuantity: (base, lever) => base + (lever || 0), quantityRange: b => ({ min: b, max: b }), encounterRequirementFailure: () => null,
-  individualCreditCostToPosition: n => 5 * (2 ** n - 1),
+  individualCreditCostToPosition: n => 5 * (2 ** n - 1), totalCreditCostToPosition: n => 25 * (2 ** Math.abs(n) - 1), // a skill's lever: 25 x (2^position - 1) shared credits
   LEVER_MIN: -5, LEVER_MAX: 5, PROCESSING_LEVER_MIN: -3, LUCKY_STAMP_DAY_MS: 86400000, luckyStampDay(ms) { return Math.floor(ms / this.LUCKY_STAMP_DAY_MS); },
 };
 export const crab = { skill: 'fish', id: 'raw_crab', tier: 0, level: 1, kind: 'gathering', xp: 20, nodes: ['pond', 'mine'] };
@@ -57,12 +57,20 @@ export const cooked = { skill: 'cook', id: 'crab', tier: 0, level: 1, kind: 'pro
 export const slimeEncounter = { taskId: 'slime', isSlay: true, slayRequired: 1, mobs: [{ mobType: 'slime' }] };
 /**
  * An account with these queue rows. uniform: the queue's roll source; credits: its reroll credits; encounters: the
- * mobs its slay master (tier1, 'Feeble') can send it to; own: the credits of each skill's own lever pool (its
- * weight and quantity levers are moved with setLever, as the simulation's).
+ * mobs its slay master (tier1, 'Feeble') can send it to; own: the credits of each skill's own lever pool, shared:
+ * the credits of the shared pool (levers are moved with setLever, as the simulation's: a skill's from the shared
+ * pool, an activity's or a mob's weight and quantity from the skill's own).
  */
-export const queued = (rows, { uniform = () => 0.5, credits = 0, encounters = [slimeEncounter], lane = 'skills', own = {} } = {}) => {
-  const sim = account({ credits, levers: { skills: {}, activities: {}, nodes: {} }, skillCredits: { shared: 0, own: { ...own } } });
+export const queued = (rows, { uniform = () => 0.5, credits = 0, encounters = [slimeEncounter], lane = 'skills', own = {}, shared = 0 } = {}) => {
+  const sim = account({ credits, levers: { skills: {}, activities: {}, nodes: {} }, skillCredits: { shared, own: { ...own } } });
   sim.setLever = ({ lever, skill, id, to }) => {
+    if (!(to >= G.LEVER_MIN && to <= G.LEVER_MAX)) throw new Error('sim: the ' + lever + ' lever moves between ' + G.LEVER_MIN + ' and ' + G.LEVER_MAX);
+    if (lever === 'skill') {
+      const was = sim.levers.skills[skill] || 0, price = leverCost(G, lever, to) - leverCost(G, lever, was);
+      if (price > sim.skillCredits.shared) throw new Error('sim: ' + price + ' shared credits asked');
+      sim.skillCredits.shared -= price; sim.levers.skills[skill] = to;
+      return { from: was, to, cost: price };
+    }
     const slot = ((sim.levers.activities[skill] ||= {})[id] ||= { weight: 0, quantity: 0 }), from = slot[lever], cost = leverCost(G, lever, to) - leverCost(G, lever, from);
     if (!(to >= G.LEVER_MIN && to <= G.LEVER_MAX)) throw new Error('sim: the ' + lever + ' lever moves between ' + G.LEVER_MIN + ' and ' + G.LEVER_MAX);
     if (cost > (sim.skillCredits.own[skill] || 0)) throw new Error('sim: ' + cost + ' ' + skill + ' credits asked');

@@ -3,8 +3,8 @@
 // Hand-made plan, map and queue (test/solver/handPlan.js): a slime the account beats and a rat it does not.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { slayRate, tuneSlay, levered } from '../src/solver/policy/levers.js';
-import { near, fighting, queued, at } from './solver/handPlan.js';
+import { slayRate, tuneSlay, skillRate, tuneSkills, levered } from '../src/solver/policy/levers.js';
+import { near, plan as skilling, fighting, queued, at } from './solver/handPlan.js';
 
 const slime = { taskId: 'feeble_slime', isSlay: true, slayRequired: 1, mobs: [{ mobType: 'slime' }] };
 const rat = { taskId: 'feeble_rat', isSlay: true, slayRequired: 1, mobs: [{ mobType: 'rat' }] };
@@ -49,6 +49,24 @@ test('the size lever of a mob goes down when its tasks are too long to live thro
   const p = plan(), worth = p.worth; p.worth = ({ makes = {}, uses = {} }) => worth({ makes: { ...makes, 'task:slay': 0 }, uses });
   tuneSlay(p, sim, { from: 'home_bank' });
   assert.deepEqual(set(sim), { feeble_slime: [1, 0] });
+});
+
+test('what a fresh skilling task is worth an hour, and the skilling levers: a skill\'s share from the shared pool, an activity\'s size from the skill\'s own', () => {
+  const start = (shared, own) => queued([{ options: [at('mine'), at('mine')], picked: 0 }], { shared, own });
+  // from the bank: fishing 10 at the pond is worth 7.2 an hour, at the mine 1.8, cooking 10 with no crab at hand 1.33; a
+  // fresh task is fishing half the time (each place a quarter) and cooking the other half
+  near(skillRate(skilling(), start(0, {}), { from: 'home_bank' }), 0.25 * 7.2 + 0.25 * 1.8 + 0.5 * 0.2 / (540 / 3600));
+  // 25 shared credits: Fish one up (its share from 1/2 to 12.5/22.5). 5 credits of each skill's own: tasks one longer,
+  // which lose less of their time to the walk and the bank trips
+  const sim = start(25, { fish: 5, cook: 5 }), moves = tuneSkills(skilling(), sim, { from: 'home_bank' });
+  assert.deepEqual(Object.entries(sim.levers.skills).filter(([, at]) => at), [['fish', 1]]);
+  assert.deepEqual([sim.levers.activities.fish.raw_crab, sim.levers.activities.cook.crab], [{ weight: 0, quantity: 1 }, { weight: 0, quantity: 1 }]);
+  assert.deepEqual(sim.skillCredits, { shared: 0, own: { fish: 0, cook: 0 } });
+  assert.deepEqual(moves[0], { lever: 'skill', skill: 'fish', id: undefined, to: 1, cost: 25 });
+  near(skillRate(skilling(), sim, { from: 'home_bank' }), 12.5 / 22.5 * (0.5 * 7.2 + 0.5 * 0.32 / (610 / 3600)) + 10 / 22.5 * 0.21 / (544 / 3600));
+  // no credits: no move
+  const poor = start(0, {});
+  assert.deepEqual(tuneSkills(skilling(), poor, { from: 'home_bank' }), []);
 });
 
 test('the policy with levers tunes the Slay pool before the policy under it chooses, and counts its moves', () => {
