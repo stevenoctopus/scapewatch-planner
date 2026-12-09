@@ -317,5 +317,10 @@ spread attacks (`raid.targets`, the plan keeps the spread); the guide says a wip
 paid nothing (`raid.commons`, the plan pays nothing). The Tablet's "100 KC" is a count of clears: the client's
 dashboard sums each raid's kc as "Total Clears".
 
-Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the NEW TASKS bar, bank diaries.
+A Potion of Discovery counts on tasks (`queue.discoveryCredit`, `task.discoveryAttempt`): while it has charges a
+finished task pays one more reroll credit and one more of its skill's credits (a Barter task one more Barter credit
+too) and makes its finished-task rolls once more; each finished task uses a charge.
+
+Not built yet: the Chaos Dungeon, treasure scrolls and chests (a scroll's steps, opening a chest and what it
+rolls), the NEW TASKS bar, bank diaries.
 

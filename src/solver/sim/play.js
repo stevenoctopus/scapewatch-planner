@@ -161,6 +161,18 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     sheets.set(key, { version, sheet });
     return sheet;
   };
+  // a finished task with a Potion of Discovery in effect (queue.discoveryCredit, task.discoveryAttempt): one more
+  // reroll credit, one more of the skill's own credits, one more Barter credit on a Barter task, one more attempt
+  // at the finished-task rolls; the potion loses a charge
+  const discovered = (skill, unit, out) => {
+    const more = d.activePotions && d.activePotions.discovery && d.activePotions.discovery.length ? G.DISCOVERY_TASK_BONUS : 0;
+    if (!more) return;
+    sim.credits += more;
+    sim.skillCredits.own[skill] += more;
+    if (skill === 'barter') sim.barterCredits += more;
+    for (let i = 0; i < more; i++) out.entries.push(...account.took(book.roll(unit)));
+    spend(d, 'discovery');
+  };
   // what skipping a task costs: a reroll's price by the task's kind
   const skipCost = kind => (kind === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST);
   // what a death costs: a skip's reroll credits and the gold, or what is left of each; back with full HP and spirit (death.hp)
@@ -307,7 +319,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (act.skill === 'barter') sim.barterCredits += G.BARTER_REROLL_CREDIT_PER_BARTER_TASK;
       sim.tasksDone[act.skill]++;
       sim.skillCredits.own[act.skill] += G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0;
-      out.entries.push(...account.took(book.roll({ of: 'task', kind: 'skilling', tier: act.tier })));
+      const unit = { of: 'task', kind: 'skilling', tier: act.tier };
+      out.entries.push(...account.took(book.roll(unit)));
+      discovered(act.skill, unit, out);
       questEvent({ type: 'task', nodeId: mapped ? sim.place : task.node });
       return out;
     },
@@ -866,6 +880,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       sim.tasksDone.slay++;
       sim.skillCredits.own.slay += G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'slay' })));
+      discovered('slay', { of: 'task', kind: 'slay' }, out);
       questEvent({ type: 'task', nodeId: encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId });
       return out;
     },

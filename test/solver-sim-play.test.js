@@ -125,6 +125,25 @@ test('a task runs until its count is reached, then pays its credit and rolls wha
   assert.equal(lucky.cooldowns, 2);
 });
 
+test('a Potion of Discovery: while it has charges a finished task pays one more reroll credit and skill credit and rolls its finished-task rolls once more; a task uses one charge', () => {
+  const G2 = { ...G, COMBAT_POTION_BOOSTS: {}, SPIRIT_POTION_LOOKUP: {}, MOVEMENT_POTION_LOOKUP: {}, DISCOVERY_TASK_BONUS: 1,
+    INDIVIDUAL_CREDIT_PER_TASK_COMPLETE: 1, STARTING_INDIVIDUAL_SKILL_CREDITS: 10, DISCOVERY_POTION_LOOKUP: { discovery_t5: { tier: 5, charges: 2, chestBonusRolls: 1 } } };
+  const sim = newSim({ G: G2, d: { ...client(), activePotions: {} }, skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 },
+    activities: new Map([['fish/raw_crab', crab]]), entries: [], uniform: seq(0.1, 0.5) });
+  const rolls = [], roll = sim.book.roll;
+  sim.book.roll = (unit, ctx) => { rolls.push(unit.of); return roll.call(sim.book, unit, ctx); };
+  const task = () => { rolls.length = 0; sim.runTask({ kind: 'skilling', activity: 'fish/raw_crab', quantity: 1, lucky: true }); return rolls.filter(of => of === 'task').length; };
+  sim.items.set('discovery_t5', 1);
+  sim.drink('discovery_t5');
+  assert.equal(sim.d.activePotions.discovery[0].chargesRemaining, 2);
+  assert.equal(task(), 2);
+  assert.deepEqual([sim.credits, sim.skillCredits.own.fish, sim.d.activePotions.discovery[0].chargesRemaining], [2, 12, 1]);
+  assert.equal(task(), 2);
+  assert.deepEqual([sim.credits, sim.skillCredits.own.fish, sim.d.activePotions.discovery.length], [4, 14, 0]);
+  assert.equal(task(), 1); // the potion is used up
+  assert.deepEqual([sim.credits, sim.skillCredits.own.fish], [5, 15]);
+});
+
 test('the real game: fishing shrimp from a fresh account to level 10', t => {
   const why = logMissing();
   if (why) return t.skip(why);

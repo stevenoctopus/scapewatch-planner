@@ -92,8 +92,8 @@ export const REGISTER = [
     source: 'Client tooltip and changelog v0.9.92.' },
 
   { id: 'queue.discoveryCredit', status: 'published', value: 1,
-    rule: 'While a Potion of Discovery has charges, every completed task pays one more reroll credit.',
-    source: 'Atlas systems/reroll-credits (developer note).' },
+    rule: 'While a Potion of Discovery has charges, every completed task, a fight too, pays one more reroll credit, one more individual skill credit and, on a Barter task, one more barter reroll credit (and a bloodcoin, which the route leaves out). A potion has 1, 2 or 3 charges by its tier (DISCOVERY_POTION_LOOKUP), one used by each completed task.',
+    source: 'Wiki guides/skill-customization ("while active, every task completion grants +1 reroll credit, +1 barter reroll credit (Barter tasks only), +1 individual skill credit and +1 bloodcoin, plus one extra attempt on the telescope, automator and relic rolls"; read 2026-12-09); Constants DISCOVERY_TASK_BONUS, DISCOVERY_POTION_LOOKUP; Atlas systems/reroll-credits (developer note).' },
   { id: 'queue.dailyTools', status: 'published', value: { luckySlots: 2, optionRolls: 1 },
     rule: 'Three tools, each usable once a day on the picked task of a queued row (never on the task being done), each back at 00:00 UTC, an unused one not carried over: the Lucky Stamp makes a task that is not Lucky Lucky; the Bounty Seal doubles a task, twice the quantity or twice the kills (a task that rolled Lucky can be sealed and stays Lucky: one more task\'s worth of Lucky actions); the Master\'s Writ replaces the task with a skilling task of the player\'s choice. One tool per task; all three can be used on the same day on three tasks. The bound counts the writ as one more offer that may roll Lucky (queue.writ).',
     source: 'Wiki guides/task-queue, "Daily Tools" (read 2026-12-09); client tool texts (_toolAction, _toolEffect, toolRefused, _canStamp, _canSeal, _canWrite); Constants LUCKY_STAMP_DAY_MS, luckyStampDay, BOUNTY_SEAL_MULT.' },
