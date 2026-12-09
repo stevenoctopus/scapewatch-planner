@@ -19,6 +19,8 @@
 // - the plan holds the reroll credits for the Barter goal's last level when the programme that holds them is the
 //   shorter one (BANK_NOTE): then a used-up panel is not rerolled, until that level is reached or the held windows'
 //   XP covers what Barter still needs.
+// - a window with charges left and no trade worth making is dropped for a new one when the plan rolls its credits
+//   (OPEN_DROP_NOTE), once per window.
 // - before that solve has priced its panels (its first pass) nothing is traded.
 // Without the plan's prices the old estimate below stands.
 
@@ -31,6 +33,9 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
   const pace = () => sleep(1000 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
   const bankQty = (p, id) => (p.bank || []).filter(b => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
 
+  // the window as rolled and used so far (its rows and charges left)
+  const winSig = bp => JSON.stringify([bp.remainingQty | 0, (bp.slots || []).map(s => (s && s.itemId ? [s.itemId, s.price, !!s.xpOnBuy] : null))]);
+  let dropTried = null;
   // The panel at the plan's prices (see the header): the same shape as plan()'s answer, with source 'plan'.
   function planAtPrices(m, pr) {
     const p = S.player, bp = p && p.barterPanel, pn = pr.snap.panel;
@@ -73,8 +78,12 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
     const credits = p.barterRerollCredits || 0, bxp = (p.skills.barter && p.skills.barter.xp) || 0;
     const covered = !!(pn.bank && pn.bank.xp > 0 && pn.bank.goal > 0 && Math.floor(credits / 10) * pn.bank.xp >= pn.bank.goal - bxp);
     const banking = !!(pn.bank && lvl < pn.bank.level && !covered);
-    const reroll = charges <= 0 && credits >= 10 && !banking;
-    return { charges, trades, reroll, panelXp: xp, source: 'plan', worth: r.worth, finish: r.finish, banking, ...(bound === null ? { wait: 'buys wait for the late-game price of gold' } : {}) };
+    // charges left and no trade worth making at the plan's prices: the window is dropped for a new one, as the plan
+    // counts it (barter.js OPEN_DROP_NOTE), unless a buy still waits for a price (the credits have no other use).
+    // A window the game kept after a drop was asked for is not asked for again (dropTried).
+    const stuck = charges > 0 && !trades.length && bound !== null && winSig(bp) !== dropTried;
+    const reroll = (charges <= 0 || stuck) && credits >= 10 && !banking;
+    return { charges, trades, reroll, ...(stuck && reroll ? { drop: true } : {}), panelXp: xp, source: 'plan', worth: r.worth, finish: r.finish, banking, ...(bound === null ? { wait: 'buys wait for the late-game price of gold' } : {}) };
   }
 
   function plan(m) {
@@ -136,7 +145,7 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
     // without the plan's panel prices the trades are the old estimate's: off (app/oldSteps.js)
     if (OLD_STEPS_OFF && pl.source !== 'plan') { status(OFF_STATUS); return 0; }
     let n = 0;
-    if (pl.reroll) { await pace(); status('Rerolling the barter panel…'); conn.send('barter_reroll', {}); await sleep(1500); return 1; }
+    if (pl.reroll) { await pace(); status(pl.drop ? 'Dropping a barter panel with no trade left…' : 'Rerolling the barter panel…'); if (pl.drop) dropTried = winSig(S.player.barterPanel); conn.send('barter_reroll', {}); await sleep(1500); return 1; }
     for (const t of pl.trades) {
       await pace();
       if (t.craft) {

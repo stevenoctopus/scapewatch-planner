@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.40
+// @version      0.51.41
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -239,7 +239,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.40" : "dev";
+  var VERSION = true ? "0.51.41" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7900,7 +7900,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var LATE_GOLD_WAIT_NOTE = "the most a gold can be worth late in the game is not known yet (it comes with the boosts pass): until then the plan's Barter windows make no buy, as the Automator makes none";
   var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
-  var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
+  var OPEN_STUCK_NOTE = "the open Barter window has charges left that the plan has no trade for while its buys wait for the late-game price of gold: no new window is counted and no held credit is rolled until that price is known";
+  var OPEN_DROP_NOTE = "the open Barter window has charges left that the plan has no trade for (using them up would cost more hours than the window's XP is worth at the split's prices): it is dropped for a new window when the plan next rolls a credit. The game's client sends a reroll at any number of charges left (game.js); that the server takes it follows from the owner's description (8 Dec 2026) and has not been seen by the tool. Not weighed: keeping the window for stock that arrives later or for prices that change";
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
   var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\xB1" + hw.toFixed(1) + " (95%)";
@@ -13162,6 +13163,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pace = () => sleep(1e3 * (Math.min(cfg.paceMin, cfg.paceMax) + Math.random() * Math.abs(cfg.paceMax - cfg.paceMin)));
     const bankQty = (p, id) => (p.bank || []).filter((b) => b && b.itemId === id).reduce((a, b) => a + (b.qty || 0), 0);
+    const winSig = (bp) => JSON.stringify([bp.remainingQty | 0, (bp.slots || []).map((s) => s && s.itemId ? [s.itemId, s.price, !!s.xpOnBuy] : null)]);
+    let dropTried = null;
     function planAtPrices(m, pr) {
       const p = S.player, bp = p && p.barterPanel, pn = pr.snap.panel;
       if (!bp || !bp.slots) return null;
@@ -13204,8 +13207,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const credits = p.barterRerollCredits || 0, bxp = p.skills.barter && p.skills.barter.xp || 0;
       const covered = !!(pn.bank && pn.bank.xp > 0 && pn.bank.goal > 0 && Math.floor(credits / 10) * pn.bank.xp >= pn.bank.goal - bxp);
       const banking = !!(pn.bank && lvl < pn.bank.level && !covered);
-      const reroll = charges <= 0 && credits >= 10 && !banking;
-      return { charges, trades, reroll, panelXp: xp, source: "plan", worth: r.worth, finish: r.finish, banking, ...bound === null ? { wait: "buys wait for the late-game price of gold" } : {} };
+      const stuck = charges > 0 && !trades.length && bound !== null && winSig(bp) !== dropTried;
+      const reroll = (charges <= 0 || stuck) && credits >= 10 && !banking;
+      return { charges, trades, reroll, ...stuck && reroll ? { drop: true } : {}, panelXp: xp, source: "plan", worth: r.worth, finish: r.finish, banking, ...bound === null ? { wait: "buys wait for the late-game price of gold" } : {} };
     }
     function plan(m) {
       const p = S.player;
@@ -13278,7 +13282,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       let n = 0;
       if (pl.reroll) {
         await pace();
-        status("Rerolling the barter panel\\u2026");
+        status(pl.drop ? "Dropping a barter panel with no trade left\\u2026" : "Rerolling the barter panel\\u2026");
+        if (pl.drop) dropTried = winSig(S.player.barterPanel);
         conn.send("barter_reroll", {});
         await sleep(1500);
         return 1;
@@ -17154,7 +17159,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const { pools, craftXp } = effectsOf(v);
       const ways = {};
       for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, xpP, info: items2, mats, gear, ways, poolOf } };
+      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, buysWait: !!late && typeof late.gold !== "number", xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     let panelPick = null;
@@ -17211,8 +17216,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           return tr;
         }
         if (openWin.left > 0) {
-          info(OPEN_STUCK_NOTE);
-          return tr;
+          if (panelNow.opt.buysWait) {
+            info(OPEN_STUCK_NOTE);
+            return tr;
+          }
+          info(OPEN_DROP_NOTE);
         }
         openWin = null;
       }
@@ -21917,7 +21925,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.40" : "dev";
+  var VERSION = true ? "0.51.41" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -28032,7 +28040,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var LATE_GOLD_WAIT_NOTE = "the most a gold can be worth late in the game is not known yet (it comes with the boosts pass): until then the plan's Barter windows make no buy, as the Automator makes none";
   var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
-  var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
+  var OPEN_STUCK_NOTE = "the open Barter window has charges left that the plan has no trade for while its buys wait for the late-game price of gold: no new window is counted and no held credit is rolled until that price is known";
+  var OPEN_DROP_NOTE = "the open Barter window has charges left that the plan has no trade for (using them up would cost more hours than the window's XP is worth at the split's prices): it is dropped for a new window when the plan next rolls a credit. The game's client sends a reroll at any number of charges left (game.js); that the server takes it follows from the owner's description (8 Dec 2026) and has not been seen by the tool. Not weighed: keeping the window for stock that arrives later or for prices that change";
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
   var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\\\xB1" + hw.toFixed(1) + " (95%)";
@@ -32618,7 +32627,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const { pools, craftXp } = effectsOf(v);
       const ways = {};
       for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, xpP, info: items2, mats, gear, ways, poolOf } };
+      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, buysWait: !!late && typeof late.gold !== "number", xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     let panelPick = null;
@@ -32675,8 +32684,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           return tr;
         }
         if (openWin.left > 0) {
-          info(OPEN_STUCK_NOTE);
-          return tr;
+          if (panelNow.opt.buysWait) {
+            info(OPEN_STUCK_NOTE);
+            return tr;
+          }
+          info(OPEN_DROP_NOTE);
         }
         openWin = null;
       }

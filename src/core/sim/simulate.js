@@ -316,7 +316,7 @@
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
 import { trackRates, isAmmo, itemPool, planAmmoIds, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
-import { panelCatalog, panelOffers, panelOptimal, seenPanel, panelXp, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, SELL_ONLY_NOTE, NO_BUY, LATE_GOLD_NOTE, LATE_GOLD_WAIT_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, NOTES as BARTER_NOTES } from './barter.js';
+import { panelCatalog, panelOffers, panelOptimal, seenPanel, panelXp, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, SELL_ONLY_NOTE, NO_BUY, LATE_GOLD_NOTE, LATE_GOLD_WAIT_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, OPEN_DROP_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, blueprintKey, FINISH_XP_NOTE } from './craftLog.js';
@@ -1288,7 +1288,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // (opt: what the panel was solved with, for the Automator's panel as rolled: firstSplit's `panel`)
     const ways = {};
     for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-    return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, xpP, info: items, mats, gear, ways, poolOf } };
+    return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, buysWait: !!late && typeof late.gold !== 'number', xpP, info: items, mats, gear, ways, poolOf } };
   }
   // The candidate tracks with their panels in them (the split counts what a Barter or slay task's credits buy): each
   // track that pays credits gets, per hour, its panels × (panel XP to Barter, net gold, net pool units).
@@ -1338,7 +1338,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // The window open in the game comes first (OPEN_WINDOW_NOTE): its rows as rolled and its charges left, traded by
     // the panel solver the Automator's panel step uses (barter.seenPanel) on this state at these prices, once. With
     // no prices yet (the first pass of a solve) nothing is traded, as for a new window. While it has charges left
-    // after that, no new window is counted and no held credit rolled (OPEN_STUCK_NOTE): the split is chosen again
+    // after that and its buys still wait for a price, no new window is counted and no held credit rolled; the split is chosen again
     // after the trades, as after a roll (panelRolled).
     if (openWin) {
       if (!panelNow.opt.priced) return tr;
@@ -1359,7 +1359,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
         panelRolled = true;
         return tr;
       }
-      if (openWin.left > 0) { info(OPEN_STUCK_NOTE); return tr; }
+      // charges left that the plan has no trade for: the window is dropped for a new one (OPEN_DROP_NOTE: the panel
+      // solver found using them up costs more than the window's XP is worth, so nothing of it is left to count),
+      // unless its buys still wait for the late-game price of gold (OPEN_STUCK_NOTE)
+      if (openWin.left > 0) { if (panelNow.opt.buysWait) { info(OPEN_STUCK_NOTE); return tr; } info(OPEN_DROP_NOTE); }
       openWin = null;
     }
     const sk = st.skills.barter, g = goals.barter;

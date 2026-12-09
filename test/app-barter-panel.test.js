@@ -86,6 +86,28 @@ test('at the plan\'s prices: a used-up panel is rerolled unless the plan banks t
   assert.equal(setupPlan({ bank: BANK(), slots: SLOTS, panel: PANEL, charges: 0, credits: 9 }).bp.plan({}).reroll, false);
 });
 
+test('at the plan\'s prices: a window with charges left and no trade worth making is dropped for a new one, once', async () => {
+  // only a tin bar row, and a Barter XP worth nothing: no trade
+  const slots = [sellRow('tin_bar', 9)], dead = { ...PANEL, xpP: 0 };
+  const mk = (panel, o = {}) => setupPlan({ bank: BANK(), slots, panel, charges: 40, credits: 12, ...o });
+  const a = mk(dead), pa = a.bp.plan({});
+  assert.deepEqual([pa.trades, pa.reroll, pa.drop], [[], true, true]);
+  // not without the credits, not while the plan holds them, and not while a buy still waits for the late-game
+  // price of gold
+  assert.equal(mk(dead, { credits: 9 }).bp.plan({}).reroll, false);
+  assert.equal(mk({ ...dead, bank: { level: 29 } }).bp.plan({}).reroll, false);
+  assert.equal(mk(dead, { later: null }).bp.plan({}).reroll, false);
+  // a window with a trade to make is traded, not dropped
+  const live = setupPlan({ bank: BANK(), slots: SLOTS, panel: PANEL, charges: 5, credits: 12 }).bp.plan({});
+  assert.deepEqual([brief(live), live.reroll], [[['sell', 'leather', 3], ['buy', 'shrimp', 2]], false]);
+  // the drop is asked for once: a window the game kept is left alone, a new or moved one is judged again
+  await a.bp.apply({});
+  assert.deepEqual(a.sent, [['barter_reroll', {}]]);
+  assert.equal(a.bp.plan({}).reroll, false);
+  a.player.barterPanel = { remainingQty: 40, slots: [sellRow('tin_bar', 8)] };
+  assert.equal(a.bp.plan({}).reroll, true);
+});
+
 test('at the plan\'s prices: a sell row of a craftable piece is crafted from the bank\'s materials as the solve prices the craft', async () => {
   // a tin axe: 20 bars a craft, its XP worth its bars (cost 0); the bank's pool holds 65 bars: 3 crafts, 2 sold, 1 kept
   const panel = { ...PANEL, mats: { 'made:smith:t1': 5 }, info: { ...PANEL.info, tin_axe: { held: 0, need: 0, price: 0, craft: { cost: 0, pools: { 'made:smith:t1': 20 }, keep: 1 } } } };

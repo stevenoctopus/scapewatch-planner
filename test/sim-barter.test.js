@@ -12,7 +12,7 @@ import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, rawPool, madePool, GOLD_POOL, stallPools } from '../src/core/sim/rates.js';
 import { simulate, DONATE_COL, PANEL_PRIOR_NOTE } from '../src/core/sim/simulate.js';
-import { OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, LATE_GOLD_NOTE, LATE_GOLD_WAIT_NOTE } from '../src/core/sim/barter.js';
+import { OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, OPEN_DROP_NOTE, LATE_GOLD_NOTE, LATE_GOLD_WAIT_NOTE } from '../src/core/sim/barter.js';
 
 const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 
@@ -212,7 +212,7 @@ test('Barter credits held at the start are rolled before the split is chosen: it
   assert.deepEqual(a.xp, b.xp);
 });
 
-test('the window open in the game is traded first; while it has charges left no new window is counted or rolled', () => {
+test('the window open in the game is traded first; charges left with no trade for them are dropped for a new window', () => {
   // (the owner, 8 Dec 2026: "the tool needs to respect the current window")
   const ad2 = { ...ad, cook: { type: 'processing', activities: [{ id: 'shrimp', tier: 0, level: 1, successXP: 9 }, { id: 'perch', tier: 1, level: 10, successXP: 13 }] } };
   const m = createModel({ nodes: [], paths: [], encounters: [], items: ITEMS, xpTable, activitiesData: ad2 });
@@ -224,15 +224,22 @@ test('the window open in the game is traded first; while it has charges left no 
   const p = charges => ({ ...player({ barter: 17 }), gold: 1e6, barterRerollCredits: 10, bank: [{ itemId: 'shrimp', qty: 6 }], barterPanel: win(charges) });
   const first = (pl, c) => simulate(m, pl, { detours: [], levers: [] }, c, { noGear: true, expected: false, firstSplit: { tracks: () => ({}) } });
   const T = 'skill:barter:t0', panelsAt = r => r.timeline.filter(e => e.kind === 'barterPanels');
-  // 85 charges, 6 shrimp nothing needs: 5 are sold (a sale keeps one) for 4 gold each, 80 charges stay. The window
-  // is stuck: the 10 credits held are not rolled and the split's Barter track counts no new window.
+  // 85 charges, 6 shrimp nothing needs: 5 are sold (a sale keeps one) for 4 gold each, 80 charges stay with no trade
+  // for them. The window is dropped (v0.51.41): the 10 credits held roll a new one and the Barter track counts more.
   const a = first(p(85), ctx({ panelPrices: prices })), fa = a.firstSplit, ea = panelsAt(a);
-  assert.equal(ea.length, 1);
+  assert.equal(ea.length, 2);
   assert.deepEqual({ ...ea[0].detail, xp: 0 }, { panels: 1, xp: 0, gold: 20, open: true, charges: 85, used: 5, finished: false });
-  near(fa.stock[madePool('cook', 0)], 1);
-  assert.ok(!(fa.lp.tracks[T].panels > 0), 'no new window while the open one has charges');
-  assert.ok(a.unknown.includes(OPEN_WINDOW_NOTE) && a.unknown.includes(OPEN_STUCK_NOTE));
-  assert.deepEqual(fa.lp.tracks[T].xp, fa.probes[0].tracks[T].xp);
+  assert.ok(!ea[1].detail.open && ea[1].detail.panels === 1, JSON.stringify(ea[1]));
+  assert.ok(fa.lp.tracks[T].panels > 0);
+  assert.ok(a.unknown.includes(OPEN_WINDOW_NOTE) && a.unknown.includes(OPEN_DROP_NOTE) && !a.unknown.includes(OPEN_STUCK_NOTE));
+  // while the buys wait for the late-game price of gold (the app's solves before its boosts pass) the window is
+  // kept: no new window is counted and the credits held are not rolled
+  const w = first(p(85), ctx({ panelPrices: { ...prices, later: { gold: null } } })), fw = w.firstSplit, ew = panelsAt(w);
+  assert.equal(ew.length, 1);
+  near(fw.stock[madePool('cook', 0)], 1);
+  assert.ok(!(fw.lp.tracks[T].panels > 0), 'no new window while the open one waits');
+  assert.ok(w.unknown.includes(OPEN_STUCK_NOTE) && !w.unknown.includes(OPEN_DROP_NOTE));
+  assert.deepEqual(fw.lp.tracks[T].xp, fw.probes[0].tracks[T].xp);
   // 5 charges: the same 5 sales use it up, its XP is paid (17 × 10), and then the credits held roll a new window
   const b = first(p(5), ctx({ panelPrices: prices })), fb = b.firstSplit, eb = panelsAt(b);
   assert.equal(eb.length, 2);
