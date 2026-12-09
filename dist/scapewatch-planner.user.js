@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.36
+// @version      0.51.37
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -226,8 +226,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return { mount, html, status, solve, data, download };
   }
 
+  // src/ui/gameUi.js
+  function closeRaidMenu(doc) {
+    const tab = doc && doc.getElementById ? doc.getElementById("tab-raid") : null;
+    if (!tab || !tab.classList || !tab.classList.contains("active")) return false;
+    const win = tab.closest ? tab.closest(".modal-overlay") : null;
+    if (!win || !win.style || win.style.display === "none") return false;
+    const x = win.querySelector(".modal-close");
+    if (!x) return false;
+    x.click();
+    return true;
+  }
+
   // src/main.js
-  var VERSION = true ? "0.51.36" : "dev";
+  var VERSION = true ? "0.51.37" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -13949,7 +13961,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return best;
   }
   function createDungeonRunner({ win, conn, cfg, sim, getModel, status = () => {
-  }, onChange = null, gap = 400, pace = null, watchdogMs = 1e4, pokeMs = 1500, retryMs = 10 * 60 * 1e3, waitMs = 1 }) {
+  }, ui = null, onChange = null, gap = 400, pace = null, watchdogMs = 1e4, pokeMs = 1500, retryMs = 10 * 60 * 1e3, waitMs = 1 }) {
     const S = conn.state;
     const log = [];
     const note = (msg) => {
@@ -14018,6 +14030,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (ses.firstRunAt == null) ses.firstRunAt = now2;
       phase = "running";
       note("Run " + (ses.runs.length + 1) + " started");
+      if (ui && ui.closeRaidMenu) {
+        try {
+          ui.closeRaidMenu();
+        } catch (e) {
+        }
+      }
     }
     function endRun(reason) {
       const now2 = Date.now(), r = ses.run;
@@ -21802,7 +21820,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.36" : "dev";
+  var VERSION = true ? "0.51.37" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -21873,7 +21891,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const dailyTools = createDailyTools({ conn, cfg, planner, status });
     const barterPanel = createBarterPanel({ conn, cfg, planner, status, crafting });
     const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
-    const dungeon = createDungeonRunner({ win, conn, cfg, sim: () => simRef, getModel, status, onChange: () => panel && panel.scheduleRender() });
+    const dungeon = createDungeonRunner({ win, conn, cfg, sim: () => simRef, getModel, status, ui, onChange: () => panel && panel.scheduleRender() });
     const solvePoints = createSolvePoints({ conn, cfg, sim: () => simRef, status });
     const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, dungeon, getModel, status });
     dungeon.onDone(() => auto.runsEnded());
@@ -36035,7 +36053,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         status: (text, err) => post("status", { text, err }),
         solve: (pr) => post("solve", { pr }),
         data: (html) => post("data", { html }),
-        download: (name, text) => post("download", { name, text })
+        download: (name, text) => post("download", { name, text }),
+        closeRaidMenu: () => post("closeRaidMenu")
       };
       app = startWorker(win, ui);
       new win.WebSocket("wss://" + msg.host + "/");
@@ -36141,6 +36160,12 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           break;
         case "download":
           shell.download(m.name, m.text);
+          break;
+        case "closeRaidMenu":
+          try {
+            closeRaidMenu(doc);
+          } catch (er) {
+          }
           break;
         case "evalResult": {
           const r = evals.get(m.id);

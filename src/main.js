@@ -5,6 +5,7 @@
 //  - shows the panel the worker builds and passes clicks back,
 //  - keeps the worker's settings/knowledge in localStorage.
 import { createShell } from './ui/shell.js';
+import { closeRaidMenu } from './ui/gameUi.js';
 
 /* global __VERSION__, __WORKER_CODE__ */
 const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
@@ -50,6 +51,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
       case 'solve': shell.solve(m.pr); break;
       case 'data': shell.data(m.html); break;
       case 'download': shell.download(m.name, m.text); break;
+      case 'closeRaidMenu': try { closeRaidMenu(doc); } catch (er) { /* never break the game */ } break;
       case 'evalResult': { const r = evals.get(m.id); if (r) { evals.delete(m.id); (m.ok ? r.resolve : r.reject)(m.value); } break; }
       default: break;
     }

@@ -45,6 +45,7 @@ self.onmessage = e => {
       solve: pr => post('solve', { pr }),
       data: html => post('data', { html }),
       download: (name, text) => post('download', { name, text }),
+      closeRaidMenu: () => post('closeRaidMenu'),
     };
     app = startWorker(win, ui);
     // the planner's connection hooked win.WebSocket; open "the game's socket" through it so it listens and sends here

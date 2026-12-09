@@ -94,7 +94,7 @@ export function startWorker(win, ui) {
   const barterPanel = createBarterPanel({ conn, cfg, planner, status, crafting });
   const fortress = createFortressRunner({ win, conn, cfg, knowledge, getModel, status, onChange: () => panel && panel.scheduleRender() });
   // the dungeon runs the solve of today's state plans, played by automatic mode or the Plan tab's button
-  const dungeon = createDungeonRunner({ win, conn, cfg, sim: () => simRef, getModel, status, onChange: () => panel && panel.scheduleRender() });
+  const dungeon = createDungeonRunner({ win, conn, cfg, sim: () => simRef, getModel, status, ui, onChange: () => panel && panel.scheduleRender() });
   // the weight points of the solve of today's state, applied by the Plan tab's button or by automatic mode
   const solvePoints = createSolvePoints({ conn, cfg, sim: () => simRef, status });
   const auto = createAutoMode({ win, conn, cfg, planner, levers, solvePoints, supplies, crafting, rewards, consumables, slayLane, dailyTools, barterPanel, gear, questMgr, talents, alms, fortress, dungeon, getModel, status });

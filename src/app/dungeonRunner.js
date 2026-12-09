@@ -28,6 +28,9 @@
 // (every run then gets a lobby of its own: `refused`). stats() keeps what the runs paid next to what the plan
 // expects.
 //
+// The game's client opens its Raids window after every run that ends and closes it at a fight's start only once per
+// lobby, so the runner asks the page to close it at every run's start (ui.closeRaidMenu).
+//
 // Raids stop the task queue, so overnight mode pauses while the runner is on (app/autoMode.js).
 
 const SLOT_ORDER = ['mainhand', 'offhand', 'ammo', 'head', 'cape', 'neck', 'body', 'hands', 'belt', 'ring1', 'legs', 'ring2', 'special'];
@@ -62,7 +65,7 @@ export function loadoutFor(p, loadoutId, set) {
   return best;
 }
 
-export function createDungeonRunner({ win, conn, cfg, sim, getModel, status = () => {}, onChange = null, gap = 400, pace = null, watchdogMs = 10000, pokeMs = 1500, retryMs = 10 * 60 * 1000, waitMs = 1 }) {
+export function createDungeonRunner({ win, conn, cfg, sim, getModel, status = () => {}, ui = null, onChange = null, gap = 400, pace = null, watchdogMs = 10000, pokeMs = 1500, retryMs = 10 * 60 * 1000, waitMs = 1 }) {
   const S = conn.state;
   const log = [];
   const note = msg => { log.unshift(new Date().toLocaleTimeString() + ' ' + msg); log.length = Math.min(log.length, 30); if (onChange) onChange(); };
@@ -139,6 +142,9 @@ export function createDungeonRunner({ win, conn, cfg, sim, getModel, status = ()
     if (ses.firstRunAt == null) ses.firstRunAt = now;
     phase = 'running';
     note('Run ' + (ses.runs.length + 1) + ' started');
+    // the game opens its Raids window after every run that ends and closes it only at a lobby's first fight: close
+    // it at every run's start (the page does it: ui/gameUi.js)
+    if (ui && ui.closeRaidMenu) { try { ui.closeRaidMenu(); } catch (e) { /* the page's problem */ } }
   }
   function endRun(reason) {
     const now = Date.now(), r = ses.run;

@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDungeonRunner, missingItems, loadoutFor } from '../src/app/dungeonRunner.js';
+import { closeRaidMenu } from '../src/ui/gameUi.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const SET = { mainhand: 'oak_wand', ammo: 'air_missile', head: 'cloth_hat', body: null };
@@ -346,4 +347,33 @@ test('a failed session is not tried again at once: want() says why and when, unt
   assert.match(r.want().blocked, /the last try failed \(could not set the party up again: The game did not start the run\.\); trying again at /);
   r.retry();
   assert.ok(r.want().lo);
+});
+
+test('the game\'s Raids window is closed at every run\'s start, and only when it is the tab that shows', async () => {
+  const g = game();
+  let closes = 0;
+  const { r } = runner(g, [entry()], { ui: { closeRaidMenu: () => { closes++; } } });
+  await r.start(r.want());
+  assert.equal(closes, 1); // run 1
+  g.wipe(120);
+  await sleep(30);
+  assert.equal(closes, 2); // run 2, from the same lobby (the game reopened its window at the wipe)
+  g.wipe(200); // the XP is reached: no third run, nothing more to close
+  await sleep(30);
+  assert.equal(r.isActive(), false);
+  assert.equal(closes, 2);
+
+  // the page's part: the × of the window that shows the Raids tab
+  let clicks = 0;
+  const page = (active, display) => {
+    const win = { style: { display }, querySelector: s => (s === '.modal-close' ? { click: () => { clicks++; } } : null) };
+    const tab = { classList: { contains: c => c === 'active' && active }, closest: s => (s === '.modal-overlay' ? win : null) };
+    return { getElementById: id => (id === 'tab-raid' ? tab : null) };
+  };
+  assert.equal(closeRaidMenu(page(true, 'flex')), true);
+  assert.equal(clicks, 1);
+  assert.equal(closeRaidMenu(page(false, 'flex')), false); // the bank or another tab is the player's window
+  assert.equal(closeRaidMenu(page(true, 'none')), false);  // already closed
+  assert.equal(closeRaidMenu({ getElementById: () => null }), false);
+  assert.equal(clicks, 1);
 });
