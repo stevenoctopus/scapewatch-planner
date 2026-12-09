@@ -64,3 +64,19 @@ test('the planner solves the plan again only when an activity is newly reached o
   sim.tasksDone.fish = 3;
   assert.equal(plan(sim).n, 3); // three tasks since the last solve
 });
+
+test('the planner keeps its last plan when a solve fails, and says how often; with no plan yet the failure is the caller\'s', () => {
+  const activities = new Map([['fish/raw_shrimp', { skill: 'fish', level: 1 }]]);
+  const sim = { account: { skills: { fish: { level: 1 } } }, log: { world: { activities } }, tasksDone: { fish: 0 } };
+  let fail = true;
+  const plan = planner(() => { if (fail) throw new Error('lp: the simplex did not finish'); return { n: 1 }; }, { every: 1 });
+  assert.throws(() => plan(sim), /simplex/);
+  fail = false;
+  assert.equal(plan(sim).n, 1);
+  fail = true; sim.tasksDone.fish = 1;
+  assert.equal(plan(sim).n, 1);
+  assert.equal(plan.failed, 1);
+  // it is tried again at the next task, not at every look
+  assert.equal(plan(sim).n, 1);
+  assert.equal(plan.failed, 1);
+});

@@ -76,3 +76,18 @@ export function milestones(game, data, sim, plan, { only = null, readings = PLAN
   }
   return out.sort((a, b) => b.saved - a.saved);
 }
+
+/**
+ * What a unit of each thing made is worth toward the milestones in `list` (milestones()), by the needs of `plan`'s
+ * model: Map(resource → hours). A milestone won at a chance per unit: its hours saved times the chance. One reached
+ * at a threshold: the unit's share of the threshold. One that asks for several things: the value split evenly over
+ * them. It is the value of winning the milestone NOW and not at the end of the plan, an estimate like the list's.
+ */
+export function milestoneBonus(plan, list) {
+  const saved = new Map(list.map(m => [m.id, m.saved])), rows = new Map(), out = new Map();
+  for (const n of plan.model.needs) if (saved.has(n.id)) (rows.get(n.id) || rows.set(n.id, []).get(n.id)).push(n);
+  for (const [id, needs] of rows) for (const n of needs) for (const [res, coef] of n.terms) {
+    if (coef > 0 && n.atLeast > 0) out.set(res, (out.get(res) || 0) + saved.get(id) / needs.length * coef / n.atLeast);
+  }
+  return out;
+}

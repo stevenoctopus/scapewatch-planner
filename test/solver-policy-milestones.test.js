@@ -2,7 +2,7 @@
 // owned now, read off the plan's own answer. Hand-made plan, then the real game (skips where its files are missing).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { skillHours, speedUp, milestones, markValue } from '../src/solver/policy/milestones.js';
+import { skillHours, speedUp, milestones, markValue, milestoneBonus } from '../src/solver/policy/milestones.js';
 import { planOf, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
@@ -28,6 +28,21 @@ test('the share of an activity\'s hours that better rates save: the same output 
   near(speedUp(a, { ...a, xpBonus: 0.25 }), 0.2); // a quarter more XP an action: four fifths of the actions
   near(speedUp(a, { ...a, yield: 1 }), 0.5);
   near(speedUp(a, { ...a, double: 1, seconds: 5 }), 0.75);
+});
+
+test('what a unit of a thing is worth toward the milestones it can bring: the hours saved times its chance, or its share of a threshold', () => {
+  const plan = { model: { needs: [
+    { id: 'relic', terms: [['task:skilling', 0.01]], atLeast: 1 }, // 1 in 100 a task
+    { id: 'pet', terms: [['xp:fish', 1e-6]], atLeast: 1 },
+    { id: 'cape', terms: [['xp:fish', 1]], atLeast: 1000 }, // at 1,000 XP
+    { id: 'both', terms: [['xp:fish', 1]], atLeast: 500 }, { id: 'both', terms: [['xp:mine', 1]], atLeast: 100 }, // two things asked: half the value each
+    { id: 'gate:fish<10', terms: [['xp:fish<10', 1]], atLeast: 4000 }, { id: 'plain', terms: [['task:skilling', 0.5]], atLeast: 1 },
+  ] } };
+  const bonus = milestoneBonus(plan, [{ id: 'relic', saved: 50 }, { id: 'pet', saved: 2000 }, { id: 'cape', saved: 10 }, { id: 'both', saved: 20 }, { id: 'gone', saved: 5 }]);
+  assert.deepEqual([...bonus.keys()].sort(), ['task:skilling', 'xp:fish', 'xp:mine']);
+  near(bonus.get('task:skilling'), 0.5);
+  near(bonus.get('xp:fish'), 2000 * 1e-6 + 10 / 1000 + 10 / 500);
+  near(bonus.get('xp:mine'), 10 / 100);
 });
 
 test('real game: a milestone is an entry whose ownership changes the account\'s rates; its value is the hours of the plan it saves, and the account is left as it was', { skip }, () => {

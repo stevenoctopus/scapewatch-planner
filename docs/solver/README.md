@@ -462,5 +462,14 @@ about 790 hours of skilling, the lanterns of the higher masters 900 to 2,500 eac
 the pet or the cape of all skills 735 (790 shiny or trimmed), the Globes of Skills 5% and 10% of all walking, and every entry about
 4 hours by its mark alone. The whole table of 1,029 entries takes about 20 seconds.
 
-Not built yet: picks that go for the milestones, rerolls, lanes, levers, values for slay tasks, and the search over
-milestone orders.
+`milestoneBonus(plan, list)` turns the table into what a unit of each thing made is worth toward the milestones (the
+hours saved times the chance per unit, or the unit's share of a threshold), and a plan that carries it (`plan.bonus`)
+has it added to every task's worth in `taskValue`. Over the same 24 hours (three seeds) picks with the bonus end at
+total level 107 with 64 tasks and 45% walking, and with about 200 fewer plan hours left than picks without it. No
+large milestone can be won in that stretch by skilling tasks alone: the first lantern drops only on slay tasks of
+the Feeble Rage Slime (1 in 500 a loot roll), and a new account dies on its first Rage Slime (20 HP, unarmed), so
+food, gear and combat levels come first. `planner()` keeps its last plan when a solve fails (the simplex does not
+finish on every programme yet) and counts the failures.
+
+Not built yet: values for slay tasks at the account's own fight rates, gear and food, rerolls, lanes, levers, and the
+search over milestone orders.

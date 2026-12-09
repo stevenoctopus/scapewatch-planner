@@ -16,8 +16,9 @@ const node = (d, id) => (nodesOf.get(d.nodesData) || nodesOf.set(d.nodesData, ne
 
 /**
  * The value of queue task `task` ({ kind: 'skilling', activity, node, quantity (left), lucky }) to the account of
- * `sim` by `plan` (plan.js planOf), started from node `from`. Returns { hours (its worth), seconds (walk + work +
- * bank trips), walk, work, trips (their number), cooldowns, rate (worth in hours per hour of its time) }, or null
+ * `sim` by `plan` (plan.js planOf), started from node `from`. Returns { hours (its worth), bonus (the part of it that
+ * is toward milestones), seconds (walk + work + bank trips), walk, work, trips (their number), cooldowns, rate (worth
+ * in hours per hour of its time) }, or null
  * for a kind of task that has no value yet (slay).
  */
 export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN } = {}) {
@@ -36,14 +37,17 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   }
   // one whole task ends, whatever the plan counts a task's size as
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
-  const hours = plan.worth({ makes });
+  // what the task makes toward the milestones (plan.bonus, milestones.js milestoneBonus), where the plan carries them
+  let bonus = 0;
+  if (plan.bonus) for (const [res, n] of Object.entries(makes)) bonus += n * (plan.bonus.get(res) || 0);
+  const hours = plan.worth({ makes }) + bonus;
   const d = sim.d, at = node(d, task.node), speed = plan.rates.walk.pixelsPerSecond;
   const walk = task.node === from ? 0 : d.getPathDistance(from, task.node) / speed;
   // the bag fills by the item gathered, or by the cooldown where an input is carried; it is banked each time it is full before the end
   const slots = r.input ? cooldowns : task.quantity;
   const trips = at && at.type !== 'bank' ? Math.max(0, Math.ceil(slots / plan.rates.bag - 1e-9) - 1) : 0;
   const seconds = walk + work + trips * 2 * ((at && at.nearestBankDistance) || 0) / speed;
-  return { hours, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
+  return { hours, bonus, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }
 
 /**

@@ -61,6 +61,14 @@ test('a processing task is worth its whole actions for the inputs at hand and sc
   near(taskValue(plan(), account({ items: new Map([['raw_crab', 50]]) }), cook).hours, 10 * 10 * 1e-2 + 10 * 0.05 + 0.1);
 });
 
+test('a plan that carries milestone bonuses: what the task makes toward them is added to its worth', () => {
+  const with_ = { ...plan(), bonus: new Map([['task:skilling', 0.5], ['xp:fish', 1e-3]]) };
+  const v = taskValue(with_, account(), fishing()), plainV = taskValue(plan(), account(), fishing());
+  near(v.hours, plainV.hours + 0.5 + 200 * 1e-3);
+  near(v.bonus, 0.5 + 200 * 1e-3);
+  assert.equal(plainV.bonus, 0);
+});
+
 test('a slay task has no value yet, and an activity the plan does not know is an error', () => {
   assert.equal(taskValue(plan(), account(), { kind: 'slay', taskId: 'feeble_slime', quantity: 4 }), null);
   assert.throws(() => taskValue(plan(), account(), fishing({ activity: 'fish/raw_whale' })), /value: the plan has no activity fish\/raw_whale/);

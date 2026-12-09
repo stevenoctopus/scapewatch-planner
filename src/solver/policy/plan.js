@@ -88,15 +88,23 @@ export function planOf(game, data, sim, { readings = PLAN } = {}) {
 
 /**
  * A plan kept until it is stale: `solve(sim)` (for the real game: sim => planOf(game, data, sim)) runs again only
- * when an activity is newly reached or `every` tasks have been done since the last solve. Returns sim => plan.
+ * when an activity is newly reached or `every` tasks have been done since the last solve. Returns sim => plan, with
+ * `failed`: how many solves threw and left the last plan standing.
  */
 export function planner(solve, { every = 5 } = {}) {
   let plan = null, reached = '', tasks = 0;
-  return sim => {
+  const look = sim => {
     const open = {}, done = Object.values(sim.tasksDone).reduce((t, n) => t + n, 0);
     for (const a of sim.log.world.activities.values()) if (a.level <= sim.account.skills[a.skill].level) open[a.skill] = (open[a.skill] || 0) + 1;
     const now = JSON.stringify(open);
-    if (!plan || now !== reached || done - tasks >= every) { plan = solve(sim); reached = now; tasks = done; }
+    if (!plan || now !== reached || done - tasks >= every) {
+      // a solve that fails (the simplex does not finish on every programme yet) leaves the last plan standing:
+      // the plan is an estimate to steer by, and it is tried again when the next task is done
+      try { plan = solve(sim); } catch (e) { if (!plan) throw e; look.failed++; }
+      reached = now; tasks = done;
+    }
     return plan;
   };
+  look.failed = 0;
+  return look;
 }
