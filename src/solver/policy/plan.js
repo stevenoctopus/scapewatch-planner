@@ -78,7 +78,7 @@ export function currentRates(game, data, sim, readings = PLAN) {
     const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_'));
     if (!tier || tier.levelMin > slayLevel) continue;
     const sheet = fightSheet(d, G, modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
-    const o = fights[e.taskId] = fightOdds(game, sheet, { lives: 100, readings });
+    const o = fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings }), node: e.nodeId };
     if (o.killed >= BEATEN) mobs[e.taskId] = { seconds: o.seconds / o.killed, taken: o.taken / o.killed };
   }
   // food: what one item an activity makes heals now, and the HP at hand (the account's own and its food's)

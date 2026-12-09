@@ -10,6 +10,8 @@
 import { PLAN } from '../sim/readings.js';
 
 const HOUR = 3600;
+/** The share of lives an account has to win against a mob for its task to be taken (plan.js counts a mob as beaten by the same share). */
+const BEATEN = 0.95;
 const columnsOf = new WeakMap(), nodesOf = new WeakMap();
 const column = (plan, id) => (columnsOf.get(plan.model) || columnsOf.set(plan.model, new Map(plan.model.columns.map(c => [c.id, c]))).get(plan.model)).get(id);
 const node = (d, id) => (nodesOf.get(d.nodesData) || nodesOf.set(d.nodesData, new Map(d.nodesData.map(n => [n.id, n]))).get(d.nodesData)).get(id);
@@ -19,9 +21,10 @@ const node = (d, id) => (nodesOf.get(d.nodesData) || nodesOf.set(d.nodesData, ne
  * `sim` by `plan` (plan.js planOf), started from node `from`. Returns { hours (its worth), bonus (the part of it that
  * is toward milestones), seconds (walk + work + bank trips), walk, work, trips (their number), cooldowns, rate (worth
  * in hours per hour of its time) }, or null
- * for a kind of task that has no value yet (slay).
+ * for a slay task the account would not live through (slayValue).
  */
 export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN } = {}) {
+  if (task.kind === 'slay') return slayValue(plan, sim, task, from);
   if (task.kind !== 'skilling') return null;
   const r = plan.rates.activity[task.activity], col = column(plan, (task.lucky ? 'lucky:' : 'do:') + task.activity);
   if (!r || !col) throw new Error('value: the plan has no activity ' + task.activity);
@@ -38,9 +41,7 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   // one whole task ends, whatever the plan counts a task's size as
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
   // what the task makes toward the milestones (plan.bonus, milestones.js milestoneBonus), where the plan carries them
-  let bonus = 0;
-  if (plan.bonus) for (const [res, n] of Object.entries(makes)) bonus += n * (plan.bonus.get(res) || 0);
-  const hours = plan.worth({ makes }) + bonus;
+  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes }) + bonus;
   const d = sim.d, at = node(d, task.node), speed = plan.rates.walk.pixelsPerSecond;
   const walk = task.node === from ? 0 : d.getPathDistance(from, task.node) / speed;
   // the bag fills by the item gathered, or by the cooldown where an input is carried; it is banked each time it is full before the end
@@ -50,16 +51,46 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   return { hours, bonus, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }
 
+/** What the plan carries toward the milestones for `makes` (plan.bonus), in hours. */
+const bonusOf = (plan, makes) => {
+  let bonus = 0;
+  if (plan.bonus) for (const [res, n] of Object.entries(makes)) bonus += n * (plan.bonus.get(res) || 0);
+  return bonus;
+};
+
+/**
+ * A slay task ({ kind: 'slay', taskId, quantity (kills left), lucky }) by the account's own odds against its mob
+ * (plan.rates.fights, plan.js currentRates): the walk to the mob, a fight a kill and the wait for the mob to come
+ * back between kills; worth its kills and its end, less the HP they cost at the plan's price. No value (null) for a
+ * task the account would not live through: a mob it does not beat or cannot be sent to, or more HP lost over the
+ * task than is at hand (its own and its food's: HP does not come back between kills). A kill that counts twice or
+ * not at all, the corrupted mob and its loot's bank trips are left out.
+ */
+function slayValue(plan, sim, task, from) {
+  const odds = plan.rates.fights && plan.rates.fights[task.taskId], col = column(plan, (task.lucky ? 'luckykill:' : 'kill:') + task.taskId);
+  if (!odds || !col || !(odds.killed >= BEATEN)) return null;
+  const kills = task.quantity, lost = kills * odds.taken / odds.killed;
+  if (lost > plan.rates.hp + 1e-9) return null;
+  const makes = {};
+  for (const [res, n] of Object.entries(col.makes)) makes[res] = kills * (n - (col.task && col.task.makes[res] !== undefined ? col.task.per * col.task.makes[res] : 0));
+  for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
+  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses: { hp: lost } }) + bonus;
+  const walk = odds.node && odds.node !== from ? sim.d.getPathDistance(from, odds.node) / plan.rates.walk.pixelsPerSecond : 0;
+  const work = kills * odds.seconds / odds.killed + Math.max(0, kills - 1) * plan.rates.slay.respawnSeconds, seconds = walk + work;
+  return { hours, bonus, seconds, walk, work, trips: 0, cooldowns: kills, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
+}
+
 /**
  * The policy that picks by worth: of every task in the rows, the one worth most per hour of its time goes to the
  * top, picked. `planOf(sim)` gives the plan of the account as it is (plan.js planner); the walk is counted from
- * where the task under way ends. No reroll, no lever, no tool, no lane change; a slay task is done only when the
- * top row has nothing else.
+ * where the task under way ends. No reroll, no lever, no tool, no lane change; a slay task the account would not
+ * live through is done only when the top row has nothing else.
  */
 export function byWorth(planOf, { readings = PLAN } = {}) {
   return {
     choose(sim) {
-      const plan = planOf(sim), from = (sim.task && sim.task.node) || sim.place;
+      const plan = planOf(sim), under = sim.task, fight = under && under.kind === 'slay' && plan.rates.fights && plan.rates.fights[under.taskId];
+      const from = (under && under.node) || (fight && fight.node) || sim.place;
       let best = null;
       sim.queue.rows.forEach((row, i) => row.options.forEach((o, j) => {
         const v = taskValue(plan, sim, o, { from, readings });

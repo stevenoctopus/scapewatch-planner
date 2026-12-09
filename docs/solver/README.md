@@ -486,5 +486,10 @@ food's). In `model.js` such a mob's kill takes its own time and uses `hp`, a clo
 and a food's activity uses the raw it is made of. Mobs the account cannot beat or reach yet stay at the floor's
 figures, so the plan does not yet ask for the weapon that makes them beatable.
 
-Not built yet: values for slay tasks (and refusing the ones the account would die on), gear to make and wear as a
-goal with its inputs, the slay lane and master, rerolls, levers, and the search over milestone orders.
+`taskValue` values slay tasks too: the walk to the mob, a fight a kill at the account's own odds and the wait for
+the mob to come back; worth its kills and its end, less the HP they cost at the plan's price. A slay task the account
+would not live through has no value and is picked only when a row holds nothing else: a mob it beats in fewer than
+95% of lives, or more HP lost over the task than is at hand (its own and its food's).
+
+Not built yet: gear to make and wear as a goal with its inputs, food stocked before a slay task, the slay lane and
+master, rerolls, levers, and the search over milestone orders.

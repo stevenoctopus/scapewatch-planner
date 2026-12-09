@@ -69,9 +69,39 @@ test('a plan that carries milestone bonuses: what the task makes toward them is 
   assert.equal(plainV.bonus, 0);
 });
 
-test('a slay task has no value yet, and an activity the plan does not know is an error', () => {
-  assert.equal(taskValue(plan(), account(), { kind: 'slay', taskId: 'feeble_slime', quantity: 4 }), null);
+test('an activity the plan does not know is an error', () => {
   assert.throws(() => taskValue(plan(), account(), fishing({ activity: 'fish/raw_whale' })), /value: the plan has no activity fish\/raw_whale/);
+});
+
+// fights: the slime at the mine dies in 30 s for 4 HP lost, and comes back 2 s after a kill; the rat is not beaten
+const fighting = (over = {}) => {
+  const p = plan();
+  p.rates.fights = { slime: { seconds: 30, taken: 4, killed: 1, node: 'mine' }, rat: { seconds: 90, taken: 20, killed: 0.2, node: 'pond' } };
+  p.rates.slay = { respawnSeconds: 2 }; p.rates.hp = 50;
+  p.model.columns.push({ id: 'kill:slime', hours: 32 / 3600, makes: { 'xp:slay': 5, 'task:slay': 0.1 }, uses: { hp: 4 }, task: { per: 0.1, makes: { 'task:slay': 1 } } },
+    { id: 'luckykill:slime', hours: 32 / 3600, makes: { 'xp:slay': 10, 'xp:luck': 10, 'task:slay': 0.1 }, uses: { hp: 4, 'slot:lucky': 0.1 }, task: { per: 0.1, makes: { 'task:slay': 1 } } },
+    { id: 'kill:rat', hours: 1, makes: {}, task: { per: 0.1, makes: { 'task:slay': 1 } } });
+  Object.assign(p.rates, over);
+  return p;
+};
+Object.assign(price, { 'xp:slay': 0.01, 'task:slay': 0.2, hp: 0.002 });
+
+test('a slay task takes the walk to its mob, its fights and the waits for the mob to come back, and is worth its kills and its end less the HP it costs', () => {
+  const v = taskValue(fighting(), account(), { kind: 'slay', taskId: 'slime', quantity: 10, lucky: false });
+  // 1,000 px to the mine at 10 px a second; 10 fights of 30 s, 9 waits of 2 s
+  assert.deepEqual([v.walk, v.work, v.trips, v.cooldowns], [100, 318, 0, 10]);
+  near(v.hours, 10 * 5 * 0.01 + 0.2 - 40 * 0.002);
+  // a Lucky task: the Lucky column, with no slot to pay
+  near(taskValue(fighting(), account(), { kind: 'slay', taskId: 'slime', quantity: 10, lucky: true }).hours, 10 * 10 * 0.01 + 0.2 - 40 * 0.002);
+});
+
+test('a slay task the account would not live through has no value: a mob it does not beat, one it cannot be sent to, or more HP lost than is at hand', () => {
+  assert.equal(taskValue(fighting(), account(), { kind: 'slay', taskId: 'rat', quantity: 4 }), null);
+  assert.equal(taskValue(fighting(), account(), { kind: 'slay', taskId: 'wolf', quantity: 4 }), null);
+  assert.equal(taskValue(fighting(), account(), { kind: 'slay', taskId: 'slime', quantity: 13 }), null); // 52 HP against 50
+  assert.ok(taskValue(fighting({ hp: 52 }), account(), { kind: 'slay', taskId: 'slime', quantity: 13 }));
+  // a plan with no fights of the account's own values no slay task
+  assert.equal(taskValue(plan(), account(), { kind: 'slay', taskId: 'slime', quantity: 4 }), null);
 });
 
 const G = {
@@ -83,9 +113,10 @@ const G = {
 };
 const crab = { skill: 'fish', id: 'raw_crab', tier: 0, level: 1, kind: 'gathering', xp: 20, nodes: ['pond', 'mine'] };
 const cooked = { skill: 'cook', id: 'crab', tier: 0, level: 1, kind: 'processing', xp: 10, nodes: ['mine'], input: 'raw_crab' };
+const slimeEncounter = { taskId: 'slime', isSlay: true, slayRequired: 1, mobs: [{ mobType: 'slime' }] };
 const queued = rows => {
   const sim = account({ credits: 0, levers: { skills: {}, activities: {}, nodes: {} } });
-  sim.queue = newQueue({ G, activities: new Map([['fish/raw_crab', crab], ['cook/crab', cooked]]), encounters: [], slayTiers: [{ id: 'tier1', prefix: 'Feeble', levelMin: 1 }], rollable: ['fish', 'cook'], uniform: () => 0.5, purse: sim,
+  sim.queue = newQueue({ G, activities: new Map([['fish/raw_crab', crab], ['cook/crab', cooked]]), encounters: [slimeEncounter], slayTiers: [{ id: 'tier1', prefix: 'Feeble', levelMin: 1 }], rollable: ['fish', 'cook'], uniform: () => 0.5, purse: sim,
     level: () => 1, totalLevel: () => 2, owns: () => false, luckyChance: () => 0, weights: () => sim.levers, almanacMult: () => 1 });
   sim.queue.take({ rows, lane: 'skills', bar: rows.length });
   return sim;
@@ -115,4 +146,18 @@ test('the policy by worth asks for the plan of the account as it is at each choi
   const asked = [], sim = queued([{ options: [at('pond'), at('mine')], picked: 1 }]);
   byWorth(s => { asked.push(s); return plan(); }).choose(sim);
   assert.deepEqual([asked.length, asked[0] === sim, sim.queue.rows[0].picked], [1, true, 0]);
+});
+
+test('the policy by worth weighs slay tasks with the others, and counts the next walk from the mob of a slay task under way', () => {
+  const slay = { kind: 'slay', taskId: 'slime', quantity: 10, lucky: false };
+  // from the mine itself the slime's task (0.62 h in 318 s) beats fishing at the mine (0.18 h in 40 s)? no: fishing is 16 an hour, the slime 7
+  const sim = queued([{ options: [at('mine'), slay], picked: 1 }]);
+  sim.task = { kind: 'slay', taskId: 'slime', quantity: 3 };
+  byWorth(() => fighting()).choose(sim);
+  assert.equal(sim.queue.rows[0].picked, 0);
+  // with slay XP worth ten times as much the slime's task is picked
+  const rich = queued([{ options: [at('mine'), slay], picked: 0 }]);
+  const p = fighting(); p.worth = ({ makes = {}, uses = {} }) => worth({ makes: { ...makes, 'xp:slay': (makes['xp:slay'] || 0) * 10 }, uses });
+  byWorth(() => p).choose(rich);
+  assert.equal(rich.queue.rows[0].picked, 1);
 });
