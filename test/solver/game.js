@@ -15,6 +15,28 @@ export function gameMissing() {
   return gone.length ? 'game files not found (set SW_GAME_DATA): ' + gone.join(', ') : null;
 }
 
+/** The wiki's loot table per activity (see docs/solver/README.md), from SW_WIKI_DATA; null where it is missing. */
+export const WIKI_DATA_DIR = process.env.SW_WIKI_DATA || '/mnt/project-files/data/wiki';
+export function wikiLoot() {
+  const f = join(WIKI_DATA_DIR, 'activities.json');
+  return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')).activities : null;
+}
+
+/** Why the collection log cannot be built here (game or wiki files missing), or null. */
+export function logMissing() {
+  const gone = ['game.js', 'items.json', 'raid-trees.json', 'mobs.json', 'quests.json', 'raids.json', 'nodes.json', 'skills.json'].map(file).filter(f => !existsSync(f));
+  if (gone.length) return 'game files not found (set SW_GAME_DATA): ' + gone.join(', ');
+  return wikiLoot() ? null : 'wiki loot tables not found (set SW_WIKI_DATA)';
+}
+
+/** The data files the collection log is built from, in the shape gameEntries() and buildWorld() take. */
+export function logData() {
+  return {
+    items: gameData('items').items, encounters: gameData('mobs').encounters, quests: gameData('quests').quests,
+    raids: gameData('raids').raids, nodes: gameData('nodes').nodes, skills: gameData('skills').skills, loot: wikiLoot(),
+  };
+}
+
 export const gameText = () => gunzipSync(readFileSync(file('game.js'))).toString('utf8');
 export const gameData = name => JSON.parse(gunzipSync(readFileSync(file(name + '.json'))).toString('utf8'));
 

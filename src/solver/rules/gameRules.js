@@ -24,6 +24,9 @@
 const CONSTANTS_AT = /([A-Za-z_$][\w$]*)=\{RELEASE_DATE_ISO:/;
 // Where the client state object starts, by its first keys.
 const CLIENT_AT = /([A-Za-z_$][\w$]*)=\{connected:!1,initialized:!1/;
+// Where the Unlocks and Collections panel object starts, by its first keys. It holds the game's own list of what is
+// in each Collections section and its own count of how many of them an account owns.
+const PANEL_AT = /([A-Za-z_$][\w$]*)=\{_container:null,_built:!1,_perksWrap:null/;
 // How every shared module ends: it hands itself to the page (or to Node).
 const MODULE_TAIL = '(typeof window!="undefined"?window:typeof globalThis!="undefined"?globalThis:this)';
 const MODULE_HEAD = '(function(e){';
@@ -44,6 +47,8 @@ const IDIOMS = [
 const SHADOWED = ['document', 'localStorage', 'sessionStorage', 'fetch', 'XMLHttpRequest', 'WebSocket', 'navigator', 'location', 'console', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'Image', 'Audio', 'alert', 'module', 'require', 'globalThis', 'self'];
 // For the client state object the page names above are expected; these are not.
 const CLIENT_FORBIDDEN = /\b(globalThis|self|eval|Function|import|require|process|constructor|__proto__)\b/;
+// The same for the panel object, whose texts say "process skills": `process` is shadowed instead.
+const PANEL_FORBIDDEN = /\b(globalThis|self|eval|Function|import|require|constructor|__proto__)\b/;
 // Rules every part of the solver relies on; a Constants without them is not the rules module.
 const REQUIRED = ['MAX_LEVEL', 'XP_HARD_CAP', 'SUCCESS_BASE', 'MIN_ACTION_DURATION', 'PET_XP_DIVISOR', 'successRate', 'luckChance', 'actionDurationFinal', 'chestDToolOneIn'];
 
@@ -96,6 +101,13 @@ export function clientSource(text) {
   return balanced(text, at.index + at[1].length + 1);
 }
 
+/** The source text of the Unlocks and Collections panel object literal inside the bundle `text`. */
+export function panelSource(text) {
+  const at = PANEL_AT.exec(text);
+  if (!at) throw new Error('game rules: the Collections panel object was not found in the game script');
+  return balanced(text, at.index + at[1].length + 1);
+}
+
 /** The shared modules of MODULES found in the bundle `text`: { name: source of its `(function(e){…})` }. */
 export function moduleSources(text) {
   const out = {};
@@ -118,11 +130,14 @@ export function moduleSources(text) {
 }
 
 /**
- * The game's rules and client model from the bundle `text`: { G, modules, newClient }.
+ * The game's rules and client model from the bundle `text`: { G, modules, newClient, newPanel }.
  *  - G: the Constants object (loadGameRules).
  *  - modules: { CombatMath, RaidTreeEffects, EffectiveLevel, SpecialEffects }, the game's own shared modules.
  *  - newClient(): a fresh copy of the game's client state object with the game's empty defaults, bound to G and the
  *    modules. Set its fields (skills, unlocks, pets, capes, itemsData, raidTrees, …) and call its reading methods.
+ *  - newPanel(client): a copy of the game's Unlocks and Collections panel object reading that client copy. Only its
+ *    listing and counting methods are of use here (_computeSectionStats, _getChestDrops, _getRaidRares, …); the ones
+ *    that draw need a page and throw.
  * `data.raidTrees` is the game's raid-trees.json (the talent trees); without it talents count for nothing.
  */
 export function loadGame(text, data = {}) {
@@ -140,6 +155,9 @@ export function loadGame(text, data = {}) {
   const client = clientSource(text);
   refuse(client, 'the client state object', CLIENT_FORBIDDEN);
   const make = new Function(name, 'window', ...SHADOWED, 'return (' + client + ')');
-  return { G, modules: page, newClient: () => make(G, page) };
+  const panel = panelSource(text);
+  refuse(panel, 'the Collections panel object', PANEL_FORBIDDEN);
+  const makePanel = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...SHADOWED, 'process', 'return (' + panel + ')');
+  return { G, modules: page, newClient: () => make(G, page), newPanel: client => makePanel(G, client, page) };
 }
 

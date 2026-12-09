@@ -23,7 +23,8 @@ const CONSTS = 'RELEASE_DATE_ISO:"x",MAX_LEVEL:99,XP_HARD_CAP:5e8,SUCCESS_BASE:7
 const script = (consts = CONSTS, client = 'connected:!1,initialized:!1,skills:{},rate:function(s,r){return q.successRate(this.skills[s].level,r,0)/100},talents:function(){return window.RaidTreeEffects.sum()},draw:function(){return document.body}') =>
   '(function(){const n=new WeakMap,q={' + consts + '};typeof module!="undefined"&&module.exports&&(module.exports=q),' +
   mod('CombatMath', 'hit:function(){return q.MAX_LEVEL}') + ',' + mod('RaidTreeEffects', 'sum:function(){return 7}') + ',' +
-  mod('EffectiveLevel', 'x:1') + ',' + mod('SpecialEffects', 'x:2') + ';var z=1,d={' + client + '},after={x:1};})();';
+  mod('EffectiveLevel', 'x:1') + ',' + mod('SpecialEffects', 'x:2') + ';var z=1,d={' + client + '},after={x:1},' +
+  'p={_container:null,_built:!1,_perksWrap:null,count:function(){return Object.keys(d.skills).length*q.MAX_LEVEL},draw:function(){return document.body}};})();';
 
 test('the Constants module is cut out of the script whole, braces in strings and all', () => {
   const { name, src } = constantsSource(script());
@@ -66,6 +67,16 @@ test('fingerprints name the rule that changed between two builds and nothing els
   assert.deepEqual(rulesChanged(was, fingerprints(script())), []);
   const now = fingerprints(script(CONSTS.replace('PET_XP_DIVISOR:1e7', 'PET_XP_DIVISOR:2e7').replace('300-20*e', '300-25*e') + ',NEW_RULE:1'));
   assert.deepEqual(rulesChanged(was, now).sort(), ['rule added: NEW_RULE', 'rule changed: PET_XP_DIVISOR', 'rule changed: chestDToolOneIn']);
+});
+
+test('a panel copy reads the client copy it is given and the rules; drawing throws', () => {
+  const { newClient, newPanel } = loadGame(script());
+  const d = newClient();
+  d.skills = { mine: { level: 3 }, fish: { level: 4 } };
+  const p = newPanel(d);
+  assert.equal(p.count(), 2 * 99);
+  assert.throws(() => p.draw());
+  assert.equal(newPanel(newClient()).count(), 0, 'each panel copy reads its own client copy');
 });
 
 test('the register is well formed: every rule has a source and a status, every open rule says how it gets settled', () => {

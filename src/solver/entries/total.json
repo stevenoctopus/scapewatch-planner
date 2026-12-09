@@ -1,0 +1,6 @@
+{
+  "_comment": "The server's collectionsTotal for the game build the solver was last checked against. The server sends this number to the client; the client holds no list to compute it from.",
+  "build": "bb1d2538",
+  "collectionsTotal": 2368,
+  "read": "2026-12-06, from the live client"
+}
