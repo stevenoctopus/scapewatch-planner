@@ -11,9 +11,10 @@ import { skillingRates, cooldown, gatheredAs } from './skilling.js';
 import { PLAN } from './readings.js';
 import { fightSheet, mobLife, combatXp } from './fight.js';
 import { pickFood, foodSaver } from './food.js';
-import { crafting, scrapping } from './craft.js';
+import { crafting, scrapping, finishing } from './craft.js';
 import { wear, takeOff, shed } from './gear.js';
 import { ammoSaver } from './ammo.js';
+import { drink, spend, spiritCharge } from './potions.js';
 import { respawnSeconds, corruptionChance, spiritRegen, lootRoll } from './slay.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
@@ -168,18 +169,32 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       // gear changed on this loadout, or another loadout than last time: the first attack waits longer (rule gear.swap)
       const swapped = readings['gear.swap'] && (changed.has(sim.loadout) || fought !== sim.loadout);
       changed.delete(sim.loadout); fought = sim.loadout;
+      // a potion that runs out changes both sides' sheets, so every attack asks for the sheet as it is then
+      const now = () => sheetOf(taskId, corrupted);
+      const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.combat === false);
       const player = {
         interval: sheet.player.interval, first: sheet.player.interval * (swapped ? G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : 1),
-        strike(spirit) { // an attack of a style that uses ammo takes one, unless the saver keeps it (rule ammo.use)
-          const damage = sheet.player.strike(spirit);
-          if (sheet.ammo && sim.items.get(sheet.ammo) > 0) {
-            const save = ammoSaver(d, G, d.itemsData[sheet.ammo].ammoType, perAmmoItem);
-            if (!(save > 0 && uniform() < save)) { sim.items.set(sheet.ammo, sim.items.get(sheet.ammo) - 1); out.ammo++; }
+        strike(spirit) {
+          const at = now(), damage = at.player.strike(spirit);
+          // an attack of a style that uses ammo takes one, unless the saver keeps it (rule ammo.use)
+          if (at.ammo && sim.items.get(at.ammo) > 0) {
+            const save = ammoSaver(d, G, d.itemsData[at.ammo].ammoType, perAmmoItem);
+            if (!(save > 0 && uniform() < save)) { sim.items.set(at.ammo, sim.items.get(at.ammo) - 1); out.ammo++; }
           }
+          if (potionsOn && spend(d, at.potionStyle)) version++; // the style's potion: one attack of it (rule potion.drain)
           return damage;
         },
       };
-      const life = mobLife({ G, player, mob: sheet.mob, state: sim.vitals, readings, food: eating(sheet, sim.clock + out.seconds) });
+      const foe = {
+        interval: sheet.mob.interval, hp: sheet.mob.hp,
+        strike(spirit) {
+          const damage = now().mob.strike(spirit);
+          if (potionsOn && spend(d, 'defensive')) version++; // the defensive potion: every attack on the player
+          return damage;
+        },
+      };
+      const life = mobLife({ G, player, mob: foe, state: sim.vitals, readings, food: eating(sheet, sim.clock + out.seconds),
+        spiritLow: d.activePotions ? state => spiritCharge(d, G, state, sheet.maxSpirit) : null });
       out.bites = life.bites;
       out.seconds += life.seconds;
       sim.clock += out.seconds;
@@ -235,6 +250,20 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       return { made: c.made, xp: c.xp, entries: won };
     },
     /**
+     * Finish `quantity` of a potion or soup at the Brew panel (craft.js finishing); rawId picks the row. Takes no
+     * time. Returns { made, xp { skill: XP }, entries }.
+     */
+    finish(resultId, { rawId, quantity = 1 } = {}) {
+      if (!world) throw new Error('sim: no recipes to finish from');
+      const f = finishing(world, d, id => sim.items.get(id) || 0, resultId, { rawId, quantity });
+      for (const u of f.uses) sim.items.set(u.itemId, sim.items.get(u.itemId) - u.qty);
+      keep(resultId, f.made);
+      const won = [];
+      for (const [skill, xp] of Object.entries(f.xp)) if (xp > 0) gainXp(skill, xp, won);
+      won.push(...account.took(book.roll({ of: 'finish', item: resultId })));
+      return { made: f.made, xp: f.xp, entries: won };
+    },
+    /**
      * Use `quantity` of a gem or a combat lamp for its flat XP to attack skill `skill` (rules gem.xp, xp.lamps),
      * paid as one XP gain. Returns { xp, entries }.
      */
@@ -258,6 +287,15 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       for (const [id, n] of Object.entries(r.gems)) keep(id, n);
       unwear();
       return r;
+    },
+    /** Drink `quantity` of a potion held (potions.js): each joins its queue at the Potion Efficiency of now. */
+    drink(potionId, { quantity = 1 } = {}) {
+      const have = sim.items.get(potionId) || 0;
+      if (!(Number.isInteger(quantity) && quantity > 0) || have < quantity) throw new Error('sim: ' + quantity + ' ' + potionId + ' asked, ' + have + ' held');
+      const efficiency = tooltips ? tooltips._computePotionEfficiency() : 1;
+      for (let i = 0; i < quantity; i++) drink(d, G, potionId, efficiency);
+      sim.items.set(potionId, have - quantity);
+      version++;
     },
     /** Put an item held on a loadout (gear.js). Returns { slot, was, off }; throws when it cannot be worn. */
     equip(loadout, itemId) {

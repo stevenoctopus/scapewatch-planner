@@ -19,10 +19,13 @@ const G = {
   SPIRIT_CONDUIT_ALMS_REQUIREMENTS: { spirit_conduit_1: 3 }, SPIRIT_CONDUIT_BONUSES: [0.1], SPIRIT_CONDUIT_MIN_BONUSES: [3],
   spiritRegenOnKill: (max, pct, min) => Math.max(3 + (min || 0), Math.floor(max * (0.1 + (pct || 0)))),
   COMBAT_TOOL_SKILLS: ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend'],
-  COMBAT_STYLE_MAP: { crush: { accSkill: 'strike', strSkill: 'heft', accBonus: 'crushAttack', defBonus: 'crushDefense', strBonus: 'meleeStrength' },
+  COMBAT_STYLE_MAP: { crush: { accSkill: 'strike', strSkill: 'heft', accBonus: 'crushAttack', defBonus: 'crushDefense', strBonus: 'meleeStrength', potionStyle: 'melee' },
     range: { accSkill: 'sight', strSkill: 'draw', accBonus: 'rangeAttack', defBonus: 'rangeDefense', strBonus: 'rangeStrength', ammoType: 'arrow' } },
   FOOD_AUTO_EAT_HP_THRESHOLD: 0.75, FOOD_AUTO_EAT_MAX_WASTE_FRACTION: 0.25, FOOD_SAVER_ALMS_TIERS: [{ almsLevel: 2, bonus: 0.02 }], SWEET_SAVER_ITEMS: ['sweet_1'],
   ARROW_SAVER_ALMS_TIERS: [{ almsLevel: 2, bonus: 0.05 }], MISSILE_SAVER_ALMS_TIERS: [{ almsLevel: 3, bonus: 0.05 }], FEATHER_SAVER_ITEMS: ['feather_1'], SHARD_SAVER_ITEMS: ['shard_1'],
+  COMBAT_POTION_BOOSTS: { skirmish_t0: { tier: 0, style: 'melee', acc: 2, str: 2 }, shell_t0: { tier: 0, style: 'defensive', dodge: 2, defend: 2 } }, combatPotionAttacks: () => 2,
+  SPIRIT_POTION_LOOKUP: { calm: { tier: 2, restoreMultiplier: 0.1, restoreFlat: 5 } }, SPIRIT_POTION_CHARGES: { calm: 10 }, SPIRIT_POTION_AUTO_THRESHOLD: 0.1,
+  spiritPotionRestore: (mult, max, flat) => Math.max(flat || 1, Math.floor(max * mult)), MOVEMENT_POTION_LOOKUP: {}, DISCOVERY_POTION_LOOKUP: {},
   EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER: 3, EQUIPMENT_SLOTS: ['head', 'ammo', 'mainhand', 'offhand'], LOADOUT_DEFS: { melee_1: { family: 'melee' }, range_1: { family: 'range' } }, canEquipOnLoadout: () => true,
   resolveCombatStyle: style => style, critChance: () => 0.05, critDamageMult: () => 120, mobCritChance: () => 0.05, mobCritDamageMult: () => 120,
 };
@@ -33,7 +36,14 @@ const client = (over = {}) => ({
   actionDurationFor: () => 5, successChanceFor: () => 1, doubleGatherOrSaveFor: () => 0,
   getSkillXpBonus: () => 0, getTotalLevel() { return Object.values(this.skills).reduce((t, s) => t + s.level, 0); },
   computeLoadoutStats: () => ({ attackStyle: 'crush', attackSpeed: 3 }),
-  getPotionBoosts: () => ({}), getCombatBonus: () => 0, getTalentCombat: () => ({}), getCritSources: () => 0, _getTalentEffects: () => ({}),
+  activePotions: { melee: [], ranged: [], magic: [], defensive: [], movement: [] }, combatPotionUse: { combat: true, raid: true },
+  getPotionBoosts() { // as the game's: the first potion of each queue counts
+    const out = {}, melee = this.activePotions.melee[0], shell = this.activePotions.defensive[0];
+    if (melee) { out.strike = G.COMBAT_POTION_BOOSTS[melee.potionId].acc; out.heft = G.COMBAT_POTION_BOOSTS[melee.potionId].str; }
+    if (shell) { out.dodge = G.COMBAT_POTION_BOOSTS[shell.potionId].dodge; out.defend = G.COMBAT_POTION_BOOSTS[shell.potionId].defend; }
+    return out;
+  },
+  getCombatBonus: () => 0, getTalentCombat: () => ({}), getCritSources: () => 0, _getTalentEffects: () => ({}),
   getEffectiveMaxHP() { return 2 * (this.skills.life.level + 9); }, getEffectiveMaxSpirit() { return this.skills.spirit.level + 9; },
   ...over,
 });
@@ -41,7 +51,10 @@ const client = (over = {}) => ({
 const scripted = (blows, mobBlows = []) => ({
   CombatMath: {
     computeAttack: a => ({ attackInterval: a.weaponSpeed }),
-    resolveAttack: (a, b) => { if (a.weaponSpeed === 3) (blows.ammo ||= []).push(a.hasAmmo); return { finalDamage: (a.weaponSpeed === 3 ? blows.shift() : mobBlows.shift()) || 0 }; },
+    resolveAttack: (a, b) => { // records what each attack was made with
+      if (a.weaponSpeed === 3) { (blows.ammo ||= []).push(a.hasAmmo); (blows.potion ||= []).push(a.acc.potion || 0); (blows.spirit ||= []).push(a.spirit); } else (mobBlows.potion ||= []).push(b.dodge.potion || 0);
+      return { finalDamage: (a.weaponSpeed === 3 ? blows.shift() : mobBlows.shift()) || 0 };
+    },
   },
   SpecialEffects: {
     attackerPassives: () => ({}), defenderPassives: () => ({}),
@@ -58,7 +71,7 @@ const crab = { skill: 'fish', id: 'raw_crab', tier: 0, level: 1, kind: 'gatherin
 const make = ({ uniform = seq(0.999), blows = [], mobBlows = [], d = client(), entries = [rare('feeble_gem'), rare('rod_t1')] } = {}) => newSim({
   G, d, skills: SKILLS, xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map([['fish/raw_crab', crab]]), entries, uniform,
   modules: scripted(blows, mobBlows), encounters: [encounter], mobTypes: { slime },
-  tooltips: { _computeHealBonus: () => 1, _computeFoodHealMult: () => 1.5, _eatCooldownSeconds: () => 5 },
+  tooltips: { _computeHealBonus: () => 1, _computeFoodHealMult: () => 1.5, _eatCooldownSeconds: () => 5, _computePotionEfficiency: () => 1 },
 });
 
 test('a kill takes the fight\'s time and pays damage XP blow by blow, then the mob\'s Slay and Spirit XP', () => {
@@ -306,4 +319,57 @@ test('after a change of gear, or of the loadout fought with, the first attack wa
   sim.equip('melee_1', 'helmet'); // gear changed on a loadout that is not fought with costs nothing here
   sim.kill('slime');
   assert.equal(sim.clock, 27);
+});
+
+test('a combat potion drunk boosts its style until its attacks are used up, one per own attack', () => {
+  const blows = [1, 1, 1, 10], sim = make({ blows });
+  sim.items.set('skirmish_t0', 2);
+  sim.drink('skirmish_t0');
+  assert.equal(sim.items.get('skirmish_t0'), 1);
+  sim.kill('slime');
+  assert.deepEqual(blows.potion, [2, 2, 0, 0]);
+  assert.deepEqual(sim.d.activePotions.melee, []);
+  assert.throws(() => sim.drink('skirmish_t0', { quantity: 2 }), /2 skirmish_t0 asked, 1 held/);
+});
+
+test('a defensive potion is used up by the mob\'s attacks, hit or miss', () => {
+  const blows = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10], mobBlows = [0, 1, 0], sim = make({ blows, mobBlows });
+  sim.items.set('shell_t0', 1);
+  sim.drink('shell_t0');
+  sim.kill('slime'); // the mob attacks at 10, 20 and 30 s; the kill is at 33 s
+  assert.deepEqual(mobBlows.potion, [2, 2, 0]);
+});
+
+test('with combat potions switched off nothing is boosted and nothing is used up', () => {
+  const blows = [5, 5], sim = make({ blows });
+  sim.items.set('skirmish_t0', 1);
+  sim.drink('skirmish_t0');
+  sim.d.combatPotionUse.combat = false;
+  sim.kill('slime');
+  assert.deepEqual(blows.potion, [0, 0]);
+  assert.equal(sim.d.activePotions.melee[0].attacksRemaining, 2);
+});
+
+test('a spirit potion charge fires once spirit has fallen below a tenth, after the attack that emptied it', () => {
+  const blows = [1, 1, 1, 1, 1, 5], sim = make({ blows });
+  sim.items.set('calm', 1);
+  sim.drink('calm');
+  sim.kill('slime'); // 10 spirit, 2 an attack: the fifth attack is made with none left, then a charge gives 5
+  assert.deepEqual(blows.spirit, [true, true, true, true, false, true]);
+  assert.equal(sim.d.activePotions.spirit[0].chargesRemaining, 9);
+  assert.equal(sim.vitals.spirit, 3 + 3); // 5 - 2 for the sixth attack, + 3 for the kill
+});
+
+test('on the real game: a Skirmish Potion drunk is read by the game\'s own boost code and drains with the attacks', { skip: logMissing() || false }, () => {
+  const sim = gameSim(game(), logData(), { seed: 2 });
+  for (const id of ['unf_skirmish_potion', 'copper_ore', 'copper_bar']) sim.items.set(id, 1);
+  sim.items.set('shrimp', 50);
+  const made = sim.finish('skirmish_potion_t0'); // finished at the Brew panel: its first-finish entry is stamped
+  assert.deepEqual(made.xp, { brew: 16 });
+  assert.equal(made.entries.filter(id => id.endsWith('/skirmish_potion_t0')).length, 1);
+  sim.drink('skirmish_potion_t0');
+  assert.deepEqual(sim.d.getPotionBoosts(), { strike: 2, heft: 2 });
+  assert.equal(sim.d.activePotions.melee[0].attacksRemaining, 100);
+  sim.kill('feeble_acid_slime');
+  assert.ok(sim.d.activePotions.melee[0].attacksRemaining < 100);
 });

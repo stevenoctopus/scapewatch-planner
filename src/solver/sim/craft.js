@@ -58,3 +58,26 @@ export function scrapping(world, held, itemId) {
   if (held('gold') < gold) throw new Error('scrap: ' + itemId + ' needs ' + gold + ' gold, ' + held('gold') + ' held');
   return { gems, gold };
 }
+
+/**
+ * What finishing `quantity` of potion (or soup) `resultId` at the Brew panel takes and gives (Constants
+ * FINISHING_RECIPES): each uses one unfinished potion, one raw and, where the row has one, its processed form, and
+ * pays the row's Brew XP and its Cook, Bard or Discover XP. rawId picks the row where several make the item;
+ * without it the first row that can be made is taken. Returns { uses, made, xp { skill: XP } }, or throws.
+ */
+export function finishing(world, d, held, resultId, { rawId, quantity = 1 } = {}) {
+  const rows = world.finishing.get(resultId);
+  if (!rows) throw new Error('finish: no finishing recipe makes ' + resultId);
+  if (!(Number.isInteger(quantity) && quantity > 0)) throw new Error('finish: a quantity is a whole number above 0, not ' + quantity);
+  const need = world.G.TIER_LEVELS[rows[0].tier] || 1, brew = d.skills.brew ? d.skills.brew.level : 1;
+  if (brew < need) throw new Error('finish: ' + resultId + ' needs brew level ' + need);
+  const usesOf = r => [r.unfPotionId, r.rawId, r.procId].filter(Boolean).map(itemId => ({ itemId, qty: quantity }));
+  const short = r => usesOf(r).find(u => held(u.itemId) < u.qty);
+  const asked = rawId !== undefined ? rows.filter(r => r.rawId === rawId) : rows;
+  if (!asked.length) throw new Error('finish: no row of ' + resultId + ' takes ' + rawId);
+  const row = asked.find(r => !short(r));
+  if (!row) { const u = short(asked[0]); throw new Error('finish: ' + resultId + ' needs ' + u.qty + ' ' + u.itemId + ', ' + held(u.itemId) + ' held'); }
+  const xp = { brew: row.xp * quantity };
+  for (const [field, skill] of [['cookXP', 'cook'], ['bardXP', 'bard'], ['discoverXP', 'discover']]) if (row[field]) xp[skill] = row[field] * quantity;
+  return { uses: usesOf(row), made: quantity, xp };
+}

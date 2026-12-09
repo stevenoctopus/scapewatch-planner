@@ -28,13 +28,14 @@ import { PLAN } from './readings.js';
  * player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }: strike gives the final damage of one
  * attack (0 for a miss), told whether the PLAYER has spirit. state: { hp, spirit }, changed in place.
  * player.first: seconds to the player's first attack where that is not one interval (after a gear swap).
+ * spiritLow(state): called after every event that spent spirit, once the event is resolved (spirit potions).
  * food: auto-eat, or nothing: { clock (the simulation's clock when the mob appears), cooldown (seconds between
  * bites), wants(state) (HP is at or below the eating threshold), take(state) (eat one food: the HP it gave, 0 when
  * nothing fits) }; state.biteReady is the clock time from which the next bite may be taken.
  * Returns { seconds, hits (the damage each player attack counted for), taken, attacks: { player, mob }, bites,
  * killed, died }.
  */
-export function mobLife({ G, player, mob, state, readings = PLAN, food = null }) {
+export function mobLife({ G, player, mob, state, readings = PLAN, food = null, spiritLow = null }) {
   const out = { seconds: 0, hits: [], taken: 0, attacks: { player: 0, mob: 0 }, bites: 0, killed: false, died: false };
   const overkill = readings['combat.overkill'];
   let hp = mob.hp, nextPlayer = player.first !== undefined ? player.first : player.interval, nextMob = mob.interval;
@@ -51,6 +52,7 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null })
         out.taken += damage;
         state.hp = Math.max(0, state.hp - damage);
         if (state.hp <= 0) { out.died = true; return out; }
+        if (spiritLow) spiritLow(state);
         nextBite = biteWhen(out.seconds);
       }
       continue;
@@ -69,6 +71,7 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null })
     const damage = player.strike(state.spirit > 0);
     out.hits.push(overkill ? damage : Math.min(damage, hp));
     hp -= damage;
+    if (spiritLow) spiritLow(state);
     if (hp <= 0) { out.killed = true; return out; }
   }
 }
@@ -98,7 +101,8 @@ export function combatXp(G, damage, { skills, train, bonus, lucky = false, readi
  * The two sides of a fight between the account on the client copy `d` and `mob` (a mobs.json stat block).
  * loadout: the equipment loadout fought with. held(itemId): how many of an item the account has (for ammo).
  * corrupted: the stat multiplier of a corrupted mob (rule slay.corruptedStats), or nothing.
- * Returns { player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }, skills: { acc, str }, ammo
+ * Returns { player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }, skills: { acc, str },
+ * potionStyle (the potion queue of the style fought with), ammo
  * (the ammo item an attack uses, or null), maxHp, maxSpirit }. `spirit` is whether the player has spirit left.
  * The sheet holds the account as it is when it is built: build a new one after a level or an unlock is gained.
  */
@@ -109,7 +113,8 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
   if (!map) throw new Error('fight: no combat style ' + style);
   const worn = d.equipmentLoadouts && d.equipmentLoadouts[loadout] || null;
   const level = skill => (d.skills[skill] ? d.skills[skill].level : 1);
-  const potions = d.getPotionBoosts(), talents = d.getTalentCombat();
+  // combat potions count unless the player has switched them off for combat
+  const potions = d.combatPotionUse && d.combatPotionUse.combat === false ? {} : d.getPotionBoosts(), talents = d.getTalentCombat();
   const ammoItem = worn && worn.ammo && d.itemsData && d.itemsData[worn.ammo] && d.itemsData[worn.ammo].ammoType === map.ammoType ? worn.ammo : null;
   const usesAmmo = !!map.ammoType;
   const extra = readings['combat.serverBonuses'] || 0; // spirit sources only the server counts
@@ -156,7 +161,7 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
       hp: grown(mob.life) * G.LIFE_HP_MULT,
       strike: spirit => CombatMath.resolveAttack(mobAttack, defender(spirit)).finalDamage,
     },
-    skills: { acc: map.accSkill, str: map.strSkill },
+    skills: { acc: map.accSkill, str: map.strSkill }, potionStyle: map.potionStyle,
     ammo: usesAmmo ? ammoItem : null,
     maxHp: d.getEffectiveMaxHP(), maxSpirit: d.getEffectiveMaxSpirit(),
   };

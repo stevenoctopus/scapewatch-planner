@@ -188,6 +188,9 @@ values, each tied to its registered rule.
 - `craft.js` a recipe of the Smith, Craft or Imbue panel: its level, trimmed cape and whetstone blueprint gates, the
   materials used, the items made (ammo by the batch), the XP. `gear.js` wearing: an item on its slot of a loadout,
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
+- `potions.js` the potion queues of the client copy: what a potion is and lasts, drinking, draining, spirit charges.
+- `play.js` also: `finish` (the Brew panel), `drink`, `useLamp` (a gem or combat lamp for its XP), `scrap` (a gem
+  weapon for its gems); combat potions boost a fight through the game's own code and drain with the attacks.
 - `play.js` also: `craft`, `equip` and `unequip`; a ranged or magic attack takes one ammo; the first attack after a
   gear or loadout change waits three intervals.
 - `play.js` also: `kill`, `slayTask` (kills to the count, corrupted re-kills, the Reducer and Extender) and `die`
@@ -199,5 +202,5 @@ dies before the first kill, in all of 200 runs, under the cautious readings. Wit
 auto-eat settings it lives through every one of 200 tasks of ten kills, at about 8.6 shrimp and 229 seconds a kill.
 A copper dagger (ten copper bars) brings that to about 42 seconds and 1.3 shrimp a kill.
 
-Not built yet: potions, gems and scrapping, walking and banks, raids, gold, Barter, quests.
+Not built yet: walking and banks (with movement potions), raids, gold, Barter, quests, Potions of Discovery on tasks.
 

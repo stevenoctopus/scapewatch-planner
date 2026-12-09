@@ -28,6 +28,8 @@ export const PLAN = {
   'gear.copies': 'each',     // every loadout that wears an item needs its own copy
   'gear.swap': true,         // a gear or loadout change before a fight triples the wait for its first attack
   'ammo.use': 'attack',      // one arrow or missile per attack, hit or miss; nothing is equipped in place of ammo that ran out
+  'spirit.potion': 'after',  // a spirit charge fires after the attack or hit that left spirit low is resolved, one per event
+  'potion.efficiency': 'drunk', // Potion Efficiency counts at the Alms level when the potion is drunk
   'craft.save': 0,           // the chance a craft keeps its materials
 };
 
