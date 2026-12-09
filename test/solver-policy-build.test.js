@@ -4,21 +4,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainBuild, gatesOf } from '../src/solver/policy/build.js';
 import { strengthFor } from '../src/solver/policy/strength.js';
-import { chainPlan, stepCost } from '../src/solver/policy/chain.js';
+import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
 const skip = logMissing() || false;
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
-const lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1', chest = 'chest_d1/enchanted_lantern_d1';
+const lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1', chest = 'chest_d1/enchanted_lantern_d1', telescope = 'task_completion_unlocks/telescope_t0';
 
 test('real game: a chain built step by step: the steps given first, then at each state the candidate that brings the chain\'s own hours down the most for each hour it takes', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), dagger = { craft: 'copper_dagger' };
   const before = JSON.stringify([sim.account.skills, [...sim.book.owned], sim.d.equipmentLoadouts]);
-  const built = chainBuild(g, data, sim, { first: [dagger], only: [lantern, chest], skills: [] });
-  // the dagger as told, then the two lanterns: the Rage Slime's first (13 hours of kills against 40 of scrolls for about the same gain)
-  assert.deepEqual(built.steps.map(s => s.step), [dagger, lantern, chest]);
-  for (const s of built.steps.slice(1)) { assert.ok(s.gain > 500 && s.hours > 5, JSON.stringify(s)); near(s.rate, s.gain / s.hours); }
+  const built = chainBuild(g, data, sim, { first: [dagger], only: [lantern, telescope], skills: [] });
+  // the dagger as told, then the Rage Slime's lantern (13 hours of kills) before the telescope (some 60 hours of tasks)
+  assert.deepEqual(built.steps.map(s => s.step), [dagger, lantern, telescope]);
+  for (const s of built.steps.slice(1)) { assert.ok(s.gain > 100 && s.hours > 5, JSON.stringify(s)); near(s.rate, s.gain / s.hours); }
   assert.ok(built.steps[1].rate > built.steps[2].rate);
   // a gain is the fall of the chain's hours: together they are what the chain is under the chain of the dagger alone
   const same = chainPlan(g, data, sim, built.steps.map(s => s.step)), alone = chainPlan(g, data, sim, [dagger]);
@@ -26,8 +26,26 @@ test('real game: a chain built step by step: the steps given first, then at each
   near(built.steps[1].gain + built.steps[2].gain, alone.hours - built.hours);
   assert.equal(JSON.stringify([sim.account.skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
   // `most` ends the chain, and so does `least`: asked for a gain an hour no step has, the chain stops at the dagger
-  assert.deepEqual(chainBuild(g, data, sim, { first: [dagger], only: [lantern, chest], skills: [], most: 2 }).steps.map(s => s.step), [dagger, lantern]);
+  assert.deepEqual(chainBuild(g, data, sim, { first: [dagger], only: [lantern], skills: [], most: 2 }).steps.map(s => s.step), [dagger, lantern]);
   assert.equal(chainBuild(g, data, sim, { first: [dagger], only: [lantern], skills: [], least: 1e6 }).steps.length, 1);
+});
+
+test('real game: a member of a pool is no candidate, its pool is: a hit for the next new member, whichever luck gives, by the gain of its members on average', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), trainers = 'chest_d1/enchanted_trainers_d1';
+  const built = chainBuild(g, data, sim, { only: [chest, trainers], skills: [], most: 1 });
+  const [hit] = built.steps;
+  assert.deepEqual(hit.step, { pool: 'chest_d1' });
+  // the member is luck's: what the chain's own luck gives this account
+  assert.equal(hit.got, poolDraw(sim, 'chest_d1'));
+  // the gain it was taken for: the two members looked at, each by its share of the weight of the 31 left (the
+  // lantern's is half a share); the others are taken to gain nothing
+  const fall = id => chainPlan(g, data, sim, []).hours - chainPlan(g, data, sim, [{ pool: 'chest_d1', got: id }]).hours;
+  near(hit.gain, (0.5 * fall(chest) + fall(trainers)) / 30.5, 1e-3);
+  near(hit.rate, hit.gain / hit.hours, 1e-3);
+  // with another luck the member that luck gives, for the same gain
+  const luck = [2, 3, 4, 5, 6, 7].find(l => poolDraw(sim, 'chest_d1', { luck: l }) !== hit.got), other = chainBuild(g, data, sim, { only: [chest, trainers], skills: [], most: 1, luck }).steps[0];
+  assert.equal(other.got, poolDraw(sim, 'chest_d1', { luck }));
+  near(other.gain, hit.gain, 1e-3);
 });
 
 test('real game: levels are candidates too: the next rung of a skill, at the level that opens its next activity', { skip }, () => {

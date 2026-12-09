@@ -2,7 +2,7 @@
 // before it give, the XP it pays carried on, the plan of the rest last. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainPlan, stepCost } from '../src/solver/policy/chain.js';
+import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { planOf } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -61,4 +61,27 @@ test('real game: a quest reward as a step: the levels its quest asks are what th
   for (const skill of ['bard', 'discover']) assert.ok(cost.xp[skill] >= data.xpTable[80] - 1, skill + ' ' + cost.xp[skill]);
   for (const skill of ['bard', 'discover']) Object.assign(sim.account.skills[skill], { level: 80, xp: data.xpTable[80] });
   assert.ok(stepCost(g, data, sim, reward).hours < 0.01);
+});
+
+test('real game: a pool as a step: the next new member, whichever luck gives, for one hit; a member asked for by name comes when luck has it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), light = 'chest_d1/enchanted_lantern_d1', pool = { pool: 'chest_d1' };
+  const members = sim.log.entries.filter(e => (e.need.ways || []).some(w => w.pool && w.pool.id === 'chest_d1')).map(e => e.id);
+  // the member luck gives: one of the pool's, the same for the same account and luck, another for another luck sooner or later
+  const got = poolDraw(sim, 'chest_d1');
+  assert.ok(members.includes(got) && poolDraw(sim, 'chest_d1') === got);
+  assert.ok(new Set([1, 2, 3, 4, 5, 6].map(luck => poolDraw(sim, 'chest_d1', { luck }))).size > 1);
+  // two hits one after the other: two different members, each for one hit of the pool
+  const two = chainPlan(g, data, sim, [pool, pool], { rest: false });
+  assert.equal(two.steps[0].got, got);
+  assert.ok(members.includes(two.steps[1].got) && two.steps[1].got !== got);
+  const hit = stepCost(g, data, sim, { pool: 'chest_d1', got: light }).hours;
+  near(two.steps[0].hours, hit, 1e-3);
+  // the lantern by name: at half the weight of the 30 others it comes after 20 of them on average, 21 hits
+  // (the chests of a hit take the same work each, so about 21 times the hours)
+  const named = stepCost(g, data, sim, light).hours;
+  assert.ok(named > 15 * hit && named < 22 * hit, named + ' against ' + hit);
+  // a pool with nothing left to give is no step
+  for (const id of members) sim.book.owned.add(id);
+  try { assert.equal(poolDraw(sim, 'chest_d1'), null); assert.throws(() => stepCost(g, data, sim, pool), /chain: pool chest_d1 has nothing left/); }
+  finally { for (const id of members) sim.book.owned.delete(id); }
 });

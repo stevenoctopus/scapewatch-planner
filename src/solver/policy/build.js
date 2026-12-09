@@ -11,6 +11,10 @@
 // many that save only that mark are left to the rest), and for every skill the next rung of its level: the level
 // that opens its next activity, every tenth level for a skill that has none.
 //
+// A member of a pool (the tools of a chest, the rares of a Fortress band) cannot be chosen: a hit gives the member
+// luck has. So the pool is the candidate, for its next new member (chain.js { pool }): its gain is the mean over
+// the members left by their weights, the member it then gives is the chain's own luck's (`luck`).
+//
 // Gates (gatesOf). A quest's reward is behind the levels the quest asks, a mob's drop behind the strength to beat
 // the mob (strength.js), and where no training does it in what the account wears, behind a smithed set of gear. A step's XP opens nothing inside the step (chain.js), so one step from level 1 to 80
 // would be costed on the first activities alone: the levels are taken as rungs, a step each, and the entry comes
@@ -23,7 +27,7 @@
 import { planOf, currentRates } from './plan.js';
 import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
-import { chainPlan } from './chain.js';
+import { chainPlan, poolDraw } from './chain.js';
 import { PLAN } from '../sim/readings.js';
 
 // the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
@@ -106,19 +110,23 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * first: steps to begin with, as given. only: the entry ids to choose among (all otherwise). skills: the skills
  * whose rungs to choose among (all otherwise). worth: the hours an entry has to save, by milestones.js' reading, to
  * be a candidate. most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
- * any fall). refresh: after this many steps every candidate is measured anew.
+ * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
+ * a pool gives (chain.js poolDraw).
  * Returns chain.js chainPlan's result for the chain built, each candidate taken with `gain` (the hours the chain
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
-  const passed = step => typeof step !== 'string' && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
+  const passed = step => typeof step !== 'string' && step.pool === undefined && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
   // the next rung of a skill above the account's level, or null at the top
   const rung = skill => rungs(sim, skill, game.G.MAX_LEVEL)[0] || null;
+  // the pools: each member's pool, and every pool's members with their weights
+  const poolOf = new Map(), weights = new Map();
+  for (const e of sim.log.entries) { const w = (e.need.ways || []).find(x => x.pool); if (w) { poolOf.set(e.id, w.pool.id); (weights.get(w.pool.id) || weights.set(w.pool.id, []).get(w.pool.id)).push({ id: e.id, weight: w.pool.weight }); } }
   let table = null, age = 0;
   const pick = (i, done) => {
     if (i < first.length) { notes.push({}); return first[i]; }
@@ -127,13 +135,22 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     const plan = planOf(game, data, sim, { readings, inputs: true });
     if (!table || ++age >= refresh) {
       age = 0; table = [];
-      for (const m of milestones(game, data, sim, plan, { only, readings })) if (m.saved >= worth) table.push({ step: m.id });
+      // (a member of a pool is no candidate: its pool is, for the next new member, with the members worth looking at)
+      const pools = new Map();
+      for (const m of milestones(game, data, sim, plan, { only, readings })) {
+        if (m.saved < worth) continue;
+        const pool = poolOf.get(m.id);
+        if (!pool) table.push({ step: m.id });
+        else (pools.get(pool) || pools.set(pool, { step: { pool }, members: [] }).get(pool)).members.push({ id: m.id });
+      }
+      table.push(...pools.values());
     }
     // the rungs as the account stands: one for each skill, above its level (a rung passed gives way to the next)
     table = table.filter(c => typeof c.step === 'string' || !passed(c.step));
     for (const skill of asked || Object.keys(skills)) { const step = rung(skill); if (step && !table.some(c => c.step.skill === skill)) table.push({ step }); }
     // a candidate measured: the fall of the chain's hours with its steps taken next, and that fall for each hour of them
     const measure = c => {
+      if (c.members) return measurePool(c);
       c.gates = typeof c.step === 'string' ? gates(c.step) : [];
       try {
         const left = [...c.gates, c.step], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
@@ -142,6 +159,29 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
       } catch (e) { c.gain = 0; c.rate = -Infinity; } // not to be had as the account is
     };
+    // a pool: the next new member is luck's, so its gain is the mean over the members left, each by its share of
+    // their weight: the fall of the chain with that member taken (measured for the members worth looking at, once,
+    // and afresh for the one luck gives now; the others are taken to gain nothing)
+    const measurePool = c => {
+      const left = (weights.get(c.step.pool) || []).filter(m => !sim.book.owned.has(m.id)), total = left.reduce((t, m) => t + m.weight, 0);
+      c.members = c.members.filter(m => !sim.book.owned.has(m.id));
+      const next = poolDraw(sim, c.step.pool, { luck });
+      c.gates = c.members.length ? gates(c.members[0].id) : [];
+      let gain = 0, hours = 0, n = 0;
+      for (const m of c.members) {
+        if (m.gain === undefined || m.id === next) {
+          try {
+            const left = [...c.gates, { pool: c.step.pool, got: m.id }], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
+            const r = chainPlan(game, data, sim, next, { readings, luck });
+            m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
+          } catch (e) { m.gain = 0; m.hours = Infinity; }
+        }
+        gain += m.gain * left.find(x => x.id === m.id).weight / total;
+        if (m.hours < Infinity) { hours += m.hours; n++; }
+      }
+      c.gain = gain; c.hours = n ? hours / n : Infinity;
+      c.rate = n && c.hours > 0 ? c.gain / c.hours : n && c.gain > 0 ? Infinity : -Infinity;
+    };
     for (const c of table) { c.looked = c.rate === undefined; if (c.looked) measure(c); }
     for (;;) {
       // the best by what is known of each; measured afresh, it is taken if it is still the best
@@ -149,7 +189,9 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       const c = table[0];
       if (!c || !(c.gain > 0) || c.rate < least) return null;
       if (c.looked) {
-        table.shift();
+        // (a pool stays a candidate while it has members worth looking at beyond the one luck gives now)
+        if (c.members) { const got = poolDraw(sim, c.step.pool, { luck }); c.members = c.members.filter(m => m.id !== got); c.looked = false; }
+        if (!c.members || !c.members.length) table.shift();
         // its gate first, a step each, then the candidate itself
         for (const step of c.gates) pending.push({ step, note: { gate: c.step } });
         pending.push({ step: c.step, note: { gain: c.gain, rate: c.rate } });
@@ -161,7 +203,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       c.looked = true;
     }
   };
-  const chain = chainPlan(game, data, sim, pick, { readings });
+  const chain = chainPlan(game, data, sim, pick, { readings, luck });
   chain.steps = chain.steps.map((s, i) => ({ ...s, ...notes[i] }));
   return chain;
 }

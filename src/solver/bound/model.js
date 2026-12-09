@@ -417,10 +417,31 @@ export function boundModel(input) {
     }
     entryNeeds.set(e.id, ids);
   }
-  // a pool gives one member that is not owned yet per hit: as many hits as members
+  // a pool gives one member that is not owned yet per hit: as many hits as members.
+  // (A plan says how each pool picks, input.pools: { id: { weights: { member: weight } of ALL its members, owned:
+  // [member], any?: a hit can land on an owned member too, next?: what is asked is the next new member, whichever
+  // it turns out to be } }, and the need is the hits it takes on average to own the members asked for: all that
+  // are left, or the few a plan of some entries alone names, which come when luck has it among the others.)
+  const poolHits = (id, p) => {
+    const rule = (input.pools || {})[id];
+    if (!rule) return p.members.size;
+    const w = rule.weights, has = new Set(rule.owned || []), left = Object.keys(w).filter(m => !has.has(m)), asked = [...p.members];
+    const sum = ids => ids.reduce((t, m) => t + w[m], 0), total = sum(Object.keys(w));
+    if (rule.next) return rule.any ? total / sum(left) : 1;
+    if (!rule.any && (asked.length === left.length || asked.length > 16)) return left.length; // all that are left (or nearly: no more than that)
+    if (asked.length > 20) throw new Error('bound: pool ' + id + ' has too many members to count the hits of');
+    // the last of the members asked for: by inclusion and exclusion over the first of each subset of them
+    let hits = 0;
+    for (let mask = 1; mask < 1 << asked.length; mask++) {
+      const part = asked.filter((_, i) => mask & (1 << i)), ws = sum(part), odd = part.length % 2 === 1;
+      const first = rule.any ? total / ws : 1 + left.filter(m => !part.includes(m)).reduce((t, m) => t + w[m] / (w[m] + ws), 0);
+      hits += odd ? first : -first;
+    }
+    return hits;
+  };
   for (const [id, p] of pools) {
     const draw = p.ways.every(drawable) ? { draw: { terms: hazardTerms('pool:' + id, p.ways), keys: Array.from({ length: p.members.size }, (_, i) => 'pool:' + id + '#' + (i + 1)) } } : {};
-    needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: p.members.size, ...draw });
+    needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: poolHits(id, p), ...draw });
   }
   return { resources, columns, needs, entryNeeds };
 }

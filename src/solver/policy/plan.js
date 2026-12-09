@@ -19,9 +19,11 @@
 //     time of a kill and the HP it costs; HP is what is at hand and what food made gives); a tiered dungeon it can
 //     enter and clears is at its own odds too (sim/fight.js raidOdds: the mean time of a clear, failed tries and
 //     all, the HP its food heals, and for a Glyph the share of its clears that are fast enough; the ammo and the
-//     potion charges of a run are not priced); the mobs it cannot beat or reach yet, the dungeons it cannot enter
-//     or never clears, the Fortress, the Chaos Dungeon and the Barter panel are still at the floor's best-ever
-//     figures (`optimistic` names them);
+//     potion charges of a run are not priced); the Fortress is at the runs of its own party (fortressOf), for
+//     what those runs reach; the mobs it cannot beat or reach yet, the dungeons it cannot enter or never clears,
+//     what its Fortress runs do not reach, the Chaos Dungeon and the Barter panel are still at the floor's
+//     best-ever figures (`optimistic` names them);
+//   - a pool of drops is counted as the simulator plays it (the hits it takes to own the members asked for);
 //   - the XP of the processing skills, Bard and Discover is counted from their actions alone (the floor leaves
 //     those skills open because crafting and finishing pay XP too; here they are closed so that their work has a
 //     price), and the XP of the six attack skills from the damage of fights alone (the floor leaves them open
@@ -292,8 +294,9 @@ export function planOf(game, data, sim, { readings = PLAN, only = null, inputs =
  * takes (an action takes its input, or runs on scraps at a share of its XP; what the account holds is at hand) and
  * can make the recipes of `crafts` (item ids) that its levels allow now. `quests`: with `only`, the quests (ids) that
  * stay in the model, with the levels and runs they ask (none otherwise): for an entry that is a quest's reward.
+ * `next`: with `only`, an entry of a pool stands for the next new member of its pool, whichever luck gives.
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false } = {}) {
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
@@ -305,6 +308,15 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
   if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = quests ? input.quests.filter(q => quests.includes(q.id)) : []; }
+  // pools as the simulator plays them (sim/logbook.js): a hit gives a member not owned yet, by weight, or, where the
+  // pool's pick is read as 'any', any member, owned ones too. `next`: the entries of `only` stand for the next new
+  // member of their pools, whichever luck gives (a pool's member cannot be chosen)
+  input.pools = {};
+  for (const e of sim.log.entries) for (const w of e.need.ways || []) {
+    if (!w.pool) continue;
+    const p = input.pools[w.pool.id] || (input.pools[w.pool.id] = { weights: {}, owned: [], any: !!w.open && readings[w.open] === 'any', next: !!next });
+    if (p.weights[e.id] === undefined) { p.weights[e.id] = w.pool.weight; if (sim.book.owned.has(e.id)) p.owned.push(e.id); }
+  }
   // the Fortress: a run of the account's own party at its own figures (fortressOf), for what such runs reach; what
   // they do not reach stays at the floor's figures. With `only` it is played only for an entry that asks for it.
   const fort = input.endless.find(r => r.bands), touches = w => w.from.raid === (fort && fort.id) || (w.from.of === 'xp' && w.from.skill === 'fortify');

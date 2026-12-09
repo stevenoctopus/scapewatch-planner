@@ -23,19 +23,45 @@ import { PLAN } from '../sim/readings.js';
 import { planInput } from './plan.js';
 
 /**
- * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id }; or a function
+ * The member luck gives next of pool `id` to the account of `sim`: one of those it does not own, by weight (a hit
+ * on an owned one, where the pool's pick allows that, is no new member), or null when none is left. The same
+ * account with the same `luck` (a number) is given the same member, whatever was looked at in between.
+ */
+export function poolDraw(sim, id, { luck = 1 } = {}) {
+  const left = [], owned = [];
+  for (const e of sim.log.entries) {
+    const w = (e.need.ways || []).find(x => x.pool && x.pool.id === id);
+    if (w) (sim.book.owned.has(e.id) ? owned : left).push({ id: e.id, weight: w.pool.weight });
+  }
+  if (!left.length) return null;
+  // a number in [0, 1) from the luck, the pool and what is owned of it
+  let h = 2166136261;
+  for (const c of luck + '|' + id + '|' + owned.map(m => m.id).sort().join(',')) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  h = Math.imul(h ^ (h >>> 15), h | 1); h ^= h + Math.imul(h ^ (h >>> 7), h | 61);
+  let at = (((h ^ (h >>> 14)) >>> 0) + 0.5) / 4294967296 * left.reduce((t, m) => t + m.weight, 0);
+  for (const m of left) { at -= m.weight; if (at < 0) return m.id; }
+  return left[left.length - 1].id;
+}
+
+const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : 'level');
+const nameOf = step => ({ entry: () => step, craft: () => step.craft, pool: () => 'pool ' + step.pool, level: () => step.skill + ' ' + step.level })[kindOf(step)]();
+
+/**
+ * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id }, and { pool: id }: the
+ * next new member of that pool, whichever luck gives (poolDraw with `luck`; the step is returned with `got`, the
+ * member; a member cannot be chosen: asked for by name, as an entry, it costs the hits until luck has it, and the
+ * members that come before it are not counted as won); or a function
  * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
  * steps before (`done`, as returned), so it can choose by the account as it then is (build.js).
  * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays } }], rest (the hours of the plan
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. The account of
  * `sim` is left as it was.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1 } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
-  const kind = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : 'level');
-  const name = step => ({ entry: () => step, craft: () => step.craft, level: () => step.skill + ' ' + step.level })[kind(step)]();
+  const kind = kindOf;
   const out = [];
   let rest = 0;
   // the step behind the account while `fn` runs, with the XP its answer paid (all put back afterwards)
@@ -46,9 +72,10 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       return fn();
     };
     try {
-      if (kind(step) === 'entry') {
-        sim.book.owned.add(step);
-        try { return withOwned(d, byId.get(step), G.SHARD_SETS, gained); } finally { sim.book.owned.delete(step); }
+      if (kind(step) === 'entry' || kind(step) === 'pool') {
+        const id = kind(step) === 'pool' ? step.got : step;
+        sim.book.owned.add(id);
+        try { return withOwned(d, byId.get(id), G.SHARD_SETS, gained); } finally { sim.book.owned.delete(id); }
       }
       if (kind(step) === 'craft') {
         const worn = d.equipmentLoadouts;
@@ -65,9 +92,11 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       rest = solveEconomy(boundModel(input)).hours;
       return;
     }
-    const cost = stepCost(game, data, sim, step, { readings });
-    out.push({ step, ...cost });
-    behind(step, cost.xp, () => go(i + 1));
+    // (a pool's step: the member luck gives the account as it now is)
+    const taken = kind(step) === 'pool' && !step.got ? { ...step, got: poolDraw(sim, step.pool, { luck }) } : step;
+    const cost = stepCost(game, data, sim, taken, { readings });
+    out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
+    behind(taken, cost.xp, () => go(i + 1));
   };
   go(0);
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest };
@@ -77,11 +106,17 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
  * One step alone for the account of `sim` as it is: { hours (the least that win it at its own rates, with only
  * what it has reached), xp: { skill: XP the answer pays } }. Throws where the step cannot be had as the account is.
  */
-export function stepCost(game, data, sim, step, { readings = PLAN } = {}) {
-  const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world;
-  const kind = s => (typeof s === 'string' ? 'entry' : s.craft !== undefined ? 'craft' : 'level');
-  const name = s => ({ entry: () => s, craft: () => s.craft, level: () => s.skill + ' ' + s.level })[kind(s)]();
+export function stepCost(game, data, sim, step, { readings = PLAN, luck = 1 } = {}) {
+  const d = sim.d, skills = sim.account.skills, world = sim.log.world;
+  const kind = kindOf, name = nameOf;
   {
+    // a pool's step is costed as the entry of the member it gives (`got`, or luck's), asked for as the next new member
+    const pooled = kind(step) === 'pool', label = name(step);
+    if (pooled) {
+      const got = step.got || poolDraw(sim, step.pool, { luck });
+      if (!got) throw new Error('chain: ' + label + ' has nothing left to give');
+      step = got;
+    }
     const k = kind(step);
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
@@ -96,15 +131,15 @@ export function stepCost(game, data, sim, step, { readings = PLAN } = {}) {
     // the step alone, as the account is now: only what it has reached, and no other need
     // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
     const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
-    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests });
+    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests, next: pooled });
     const model = boundModel(input);
     const needs = k === 'entry' ? model.needs
       : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]
         : [{ id: 'craft:' + step.craft, terms: [['crafted:' + step.craft, 1]], atLeast: 1 }];
     let r;
     try { r = solveEconomy({ resources: model.resources, columns: model.columns, needs }); }
-    catch (e) { throw new Error('chain: ' + name(step) + ' cannot be had as the account is when its step comes (' + e.message + ')'); }
-    if (r.status !== 'optimal' || (r.omitted && r.omitted.length)) throw new Error('chain: ' + name(step) + ' cannot be had as the account is when its step comes');
+    catch (e) { throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes (' + e.message + ')'); }
+    if (r.status !== 'optimal' || (r.omitted && r.omitted.length)) throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes');
     const columns = new Map(model.columns.map(c => [c.id, c])), xp = {};
     for (const [id, n] of r.x) for (const skill of Object.keys(skills)) { const made = (columns.get(id).makes || {})['xp:' + skill]; if (made) xp[skill] = (xp[skill] || 0) + n * made; }
     // damage the answer left unpaid: through the `train:` column of the skill the XP toggle is on (plan.js lists accuracy first)

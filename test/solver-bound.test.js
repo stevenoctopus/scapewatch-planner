@@ -257,6 +257,25 @@ test('a pool of drops needs one hit per member', () => {
   near(r.hours, 300 * 2 * 0.9 / 3600);
 });
 
+test('a pool as a plan reads it: the hits it takes to own the members asked for, by how a hit picks its member', () => {
+  const member = (id, weight = 1) => ({ id, need: { ways: [{ from: { of: 'lootRoll', encounter: 'slime' }, chance: 0.01, pool: { id: 'tools', weight } }] } });
+  const hours = (entries, pool) => lowerBound(base({ encounters: [{ taskId: 'slime', level: 1, slayXp: 4 }], entries, ...(pool ? { pools: { tools: pool } } : {}) })).hours;
+  const [a, b, c] = ['a', 'b', 'c'].map(id => member(id)), hit = hours([a]), weights = { a: 1, b: 1, c: 1, d: 1 }, owned = ['d'];
+  // a hit gives a member not owned yet, by weight. All three left of the four: three hits
+  near(hours([a, b, c], { weights, owned }), 3 * hit);
+  // one of them alone comes first, second or third: two hits on average; at half the weight of the others later
+  near(hours([a], { weights, owned }), 2 * hit);
+  near(hours([member('a', 0.5)], { weights: { ...weights, a: 0.5 }, owned }), (1 + 2 / 1.5) * hit);
+  // two of the three: the later of them is the second with one chance in three, else the third
+  near(hours([a, b], { weights, owned }), 8 / 3 * hit);
+  // a hit that can land on any member, owned ones too (`any`): the three left take 4 x (1 + 1/2 + 1/3) hits, one alone 4
+  near(hours([a, b, c], { weights, owned, any: true }), 4 * (1 + 1 / 2 + 1 / 3) * hit);
+  near(hours([a], { weights, owned, any: true }), 4 * hit);
+  // `next`: the next new member, whichever it turns out to be: one hit, or 4/3 where a hit can land on the owned one
+  near(hours([a], { weights, owned, next: true }), hit);
+  near(hours([a], { weights, owned, any: true, next: true }), 4 / 3 * hit);
+});
+
 test('a dungeon run takes at least the waits between its waves', () => {
   // 7 waves, 3 s before each wave after the first: 18 s a run. 100 runs for the Tablet, 400 expected for a 1 in 400 rare
   const way = more => [{ from: { of: 'run', raid: 'feeble' }, chance: 1, ...more }];

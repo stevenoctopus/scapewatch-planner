@@ -253,6 +253,28 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   assert.throws(() => planOf(g, data, weak, { only: [tablet] }), /cannot be had/);
 });
 
+test('real game: pools in a plan are counted as the simulator plays them: a Fortress hit can land on a rare already owned, and one member alone comes when luck has it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const need = (options, id) => boundModel(planInput(g, data, sim, options).input).needs.find(n => n.id === 'pool:' + id).atLeast;
+  const beacon = 'raid_gauntlet/beacon_haste_t1', light = 'chest_d1/enchanted_lantern_d1';
+  // the eleven rares of a Fortress band, any of them at each hit (reading fortress.rarePick): 11 x (1 + 1/2 + ... + 1/11) hits
+  near(need({}, 'fortress_t1'), 11 * Array.from({ length: 11 }, (_, i) => 1 / (i + 1)).reduce((t, x) => t + x, 0));
+  // the 31 tools of the first chest pool, a new one at each hit: 31 hits
+  near(need({}, 'chest_d1'), 31);
+  // one member alone: the beacon one hit in eleven; the lantern, at half the weight of the 30 others, after 20 of them on average
+  near(need({ only: [beacon] }, 'fortress_t1'), 11);
+  near(need({ only: [light] }, 'chest_d1'), 1 + 30 / 1.5);
+  // `next`: the next new member of its pool, whichever it is: one hit while none is owned
+  near(need({ only: [beacon], next: true }, 'fortress_t1'), 1);
+  near(need({ only: [light], next: true }, 'chest_d1'), 1);
+  // with a rare of the band owned, the next new one takes 11/10 hits, and the ten left 11 x (1 + ... + 1/10)
+  sim.book.owned.add('raid_gauntlet/satchel_t1');
+  try {
+    near(need({ only: [beacon], next: true }, 'fortress_t1'), 1.1);
+    near(need({}, 'fortress_t1'), 11 * Array.from({ length: 10 }, (_, i) => 1 / (i + 1)).reduce((t, x) => t + x, 0));
+  } finally { sim.book.owned.delete('raid_gauntlet/satchel_t1'); }
+});
+
 test('what a Fortress run makes for the plan: the mean of its dry runs; a band counts only when every run rolls it, a wave only while the host holds its share', () => {
   const G = { GAUNTLET_LOOT_MIN_CONTRIB: 0.05, GAUNTLET_RARE_DROP_BASE: 0.001, GAUNTLET_RARE_CAP_L: 2, GAUNTLET_RARE_TIER_START: { t1: 1, t2: 3 } };
   const clears = (...shares) => shares.map((share, i) => ({ wave: i + 1, share }));

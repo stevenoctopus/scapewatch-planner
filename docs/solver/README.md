@@ -785,8 +785,21 @@ hundred hours: gains below that, for a step that changes a role's rates, are not
 
 Open in this: one party serves every Fortress entry; the party is not looked for again inside a tier; a band the
 account has just reached is rolled by few waves a run, so reaching it can make the plan dearer than leaving it at
-the floor's figures did; the pools of Fortress rares are still counted as one new rare a hit, while the simulator
-(reading fortress.rarePick 'any') lets a hit land on a rare already owned.
+the floor's figures did.
+
+Pools as the simulator plays them. A pool (the 31 tools of a chest pool, the 11 rares of a Fortress band) gives
+one member a hit, and which one is luck's. The floor counts one new member a hit, which is the reading that
+favours the player; a plan now says how each pool picks (`input.pools`, from `planInput`): a member not owned
+yet by weight, or, where the pool's pick is read as 'any' (fortress.rarePick), any member, owned ones too. The
+model counts the hits it takes on average to own the members asked for: all that are left (31 for the chest
+pool; 11 x (1 + 1/2 + ... + 1/11) = 33.2 for a Fortress band), or the few a plan of some entries alone names
+(the chest lantern by name, at half the weight of the 30 others, is 21 hits, not 1). In a chain `{ pool: id }` is
+a step of its own: the next new member, whichever the chain's luck gives (`poolDraw(sim, id, { luck })`, the same
+member for the same account and luck), for one hit (or the hits until a new one where owned ones can come up);
+the step is returned with `got`. The builder takes a pool as one candidate, by the mean gain of its members by
+their weights (the members that milestones.js does not rate worth looking at are taken to gain nothing), and
+measures afresh only the member luck gives when the pool is about to be taken. Before this the chain took the
+best member of a pool first for the price of one hit: the first chest lantern "at hour 45" was that.
 
 Not built yet: the other gates (the level of an activity, masters, dungeons, Fortress depth), task
 prices from the chain, a score for a stretch of play at fixed prices, a
