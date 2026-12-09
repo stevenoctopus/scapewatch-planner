@@ -138,7 +138,7 @@ function gatherWays(entry, world) {
       else throw new Error('needs: no rule for the rare raw ' + id);
     }
     if (G._godRawOneIn(id) !== entry.game.oneIn) throw new Error('needs: the game shows another rate for ' + id);
-    return [{ from: { of: 'gathered', item: from }, chance, rules: ['raw.godChaos', 'log.luckyRawRolls'] }];
+    return [{ from: { of: 'gathered', item: from }, chance, row: id, rules: ['raw.godChaos', 'log.luckyRawRolls'] }];
   }
   // the activity named after the item makes it on every success
   if (world.activities.has(skill + '/' + id)) {

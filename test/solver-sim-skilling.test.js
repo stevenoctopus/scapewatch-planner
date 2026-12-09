@@ -65,3 +65,58 @@ test('rates come from the game\'s own client code on the account given', t => {
   assert.ok(better.xp.success > base);
   assert.equal(better.xp.lucky, Math.round(base * (2 + d.getSkillXpBonus('fish'))));
 });
+
+// ---- processing: an action turns one input into one output ----
+const cook = { skill: 'cook', id: 'crab', tier: 2, level: 20, kind: 'processing', xp: 19, input: 'raw_crab', loot: [] };
+const cooking = { seconds: 8, success: 0.7, double: 0, save: 0.25, scrapDivisor: 2, xp: { success: 20, fail: 2, lucky: 40 } };
+
+test('processing: a success makes the output and uses the input, unless the save roll keeps it', () => {
+  // draws: success 0.1, save 0.5 (no)
+  assert.deepEqual(cooldown(cook, cooking, { stock: 5, uniform: seq(0.1, 0.5) }), { seconds: 8, failed: false, rows: ['crab'], xp: 20, progress: 1, used: 1, scrap: 0 });
+  // success 0.1, save 0.2 (kept)
+  assert.equal(cooldown(cook, cooking, { stock: 5, uniform: seq(0.1, 0.2) }).used, 0);
+});
+
+test('processing: a failed action uses its input too, and the save roll can keep it (the game\'s patch note)', () => {
+  assert.deepEqual(cooldown(cook, cooking, { stock: 5, uniform: seq(0.9, 0.5) }), { seconds: 8, failed: true, rows: [], xp: 2, progress: 0, used: 1, scrap: 0 });
+  assert.equal(cooldown(cook, cooking, { stock: 5, uniform: seq(0.9, 0.2) }).used, 0);
+});
+
+test('processing with no input left works on scraps: half the XP, nothing made, the task still moves', () => {
+  assert.deepEqual(cooldown(cook, cooking, { stock: 0, uniform: seq(0.1) }), { seconds: 8, failed: false, rows: [], xp: 10, progress: 1, used: 0, scrap: 1 });
+  assert.deepEqual(cooldown(cook, cooking, { stock: 0, uniform: seq(0.9) }), { seconds: 8, failed: true, rows: [], xp: 1, progress: 0, used: 0, scrap: 1 });
+});
+
+test('processing on a Lucky task: two outputs from two inputs; with one input left the second action is not counted on', () => {
+  const two = cooldown(cook, cooking, { lucky: true, stock: 5, uniform: seq(0.5) });
+  assert.deepEqual(two, { seconds: 8, failed: false, rows: ['crab', 'crab'], xp: 40, progress: 2, used: 2, scrap: 0 });
+  const one = cooldown(cook, cooking, { lucky: true, stock: 1, uniform: seq(0.5) });
+  assert.deepEqual(one, { seconds: 8, failed: false, rows: ['crab'], xp: 20, progress: 1, used: 1, scrap: 0 });
+});
+
+test('the real game: a processing activity knows its input, and its spare roll is the save', t => {
+  const why = logMissing();
+  if (why) return t.skip(why);
+  const g = game(), world = buildWorld(g, logData());
+  assert.equal(world.activities.get('cook/crab').input, 'raw_crab');
+  assert.equal(world.activities.get('smith/copper_bar').input, 'copper_ore');
+  assert.equal(world.activities.get('fish/raw_crab').input, undefined);
+  assert.equal(world.activities.get('discover/burrows').input, undefined); // digs up scrap loot: nothing is used
+  for (const a of world.activities.values()) if (['cook', 'smith', 'craft', 'imbue', 'brew'].includes(a.skill)) assert.ok(g.items[a.input] && g.items[a.id], a.skill + '/' + a.id);
+  const d = account({ cook: 20 });
+  const r = skillingRates(d, g.G, world.activities.get('cook/crab'));
+  assert.equal(r.double, 0);
+  assert.equal(r.save, d.doubleGatherOrSaveFor('cook', 20));
+});
+
+test('a T10 raw gathered may turn into its God raw, or else its Chaos raw; a whale may bring ribs as well', async () => {
+  const { gatheredAs } = await import('../src/solver/sim/skilling.js');
+  const R = { GOD_RESOURCE_ONE_IN: 10, CHAOS_RESOURCE_ONE_IN: 4, WHALE_RIBS_ONE_IN: 5, WHALE_RIBS_ID: 'ribs', WHALE_RIBS_SOURCE_RAW: 'raw_whale',
+    GOD_RESOURCE_CONVERSION: { star_ore: 'god_ore', raw_whale: 'god_tongue' }, CHAOS_RESOURCE_CONVERSION: { star_ore: 'chaos_ore' } };
+  assert.deepEqual(gatheredAs(R, 'copper_ore', seq(0)), { item: 'copper_ore', extra: [] }); // no roll at all
+  assert.deepEqual(gatheredAs(R, 'star_ore', seq(0.05)), { item: 'god_ore', extra: [] });
+  assert.deepEqual(gatheredAs(R, 'star_ore', seq(0.5, 0.2)), { item: 'chaos_ore', extra: [] }); // not God, then 1 in 4
+  assert.deepEqual(gatheredAs(R, 'star_ore', seq(0.5, 0.3)), { item: 'star_ore', extra: [] });
+  assert.deepEqual(gatheredAs(R, 'raw_whale', seq(0.5, 0.1)), { item: 'raw_whale', extra: ['ribs'] }); // no Chaos whale: the second draw is the ribs
+  assert.deepEqual(gatheredAs(R, 'raw_whale', seq(0.05, 0.1)), { item: 'god_tongue', extra: ['ribs'] });
+});

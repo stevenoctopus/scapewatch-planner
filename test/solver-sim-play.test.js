@@ -9,7 +9,7 @@ import { game, logData, logMissing } from './solver/game.js';
 const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
 // a small game under the game's own names; the client copy's rates depend on the level, as the game's do
 const G = {
-  XP_HARD_CAP: 1e6, LIFE_STARTING_XP: 0, LUCK_TASK_XP_MULT: 2, SHARD_SETS: [],
+  XP_HARD_CAP: 1e6, LIFE_STARTING_XP: 0, LUCK_TASK_XP_MULT: 2, SHARD_SETS: [], GOD_RESOURCE_CONVERSION: {}, CHAOS_RESOURCE_CONVERSION: {},
   maxLevelFor: () => 5, collectionUnlockLuckXp: level => level * 10, activityFailXP: xp => Math.max(1, Math.floor(xp * 0.1)),
 };
 const client = () => ({
@@ -63,6 +63,38 @@ test('XP earned on a Lucky task is paid again as Luck XP', () => {
   assert.equal(sim.items.get('raw_crab'), 2);
   assert.equal(sim.account.skills.fish.xp, 40);
   assert.equal(sim.account.skills.luck.xp, 40);
+});
+
+test('processing uses what is held and stores what it makes; with nothing held it works on scraps', () => {
+  const cook = { skill: 'fish', id: 'crab', tier: 0, level: 1, kind: 'processing', xp: 20, input: 'raw_crab', loot: [] };
+  const made = { id: 'skilling_create/fish/crab', section: 'skilling_create', group: 'fish', itemId: 'crab',
+    need: { ways: [{ from: { of: 'action', skill: 'fish', activity: 'crab' }, chance: 1 }] } };
+  const sim = newSim({ G: { ...G, SCRAP_XP_DIVISOR: 2 }, d: client(), skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 3000 },
+    activities: new Map([['fish/crab', cook]]), entries: [made], uniform: seq(0.1) });
+  // nothing held: a scrap action, half XP, nothing made and no first-action entry
+  let r = sim.act('fish/crab');
+  assert.deepEqual([r.scrap, r.entries, sim.account.skills.fish.xp, sim.items.get('crab')], [1, [], 10, undefined]);
+  sim.items.set('raw_crab', 2);
+  r = sim.act('fish/crab');
+  assert.deepEqual(r.entries, ['skilling_create/fish/crab']);
+  assert.deepEqual([sim.items.get('raw_crab'), sim.items.get('crab'), sim.account.skills.fish.xp], [1, 1, 30]);
+  sim.act('fish/crab');
+  assert.deepEqual([sim.items.get('raw_crab'), sim.items.get('crab')], [0, 2]);
+});
+
+test('a raw that turns into its God raw is stored as that, and stamps the God raw\'s entry', () => {
+  const R = { ...G, GOD_RESOURCE_ONE_IN: 10, CHAOS_RESOURCE_ONE_IN: 4, WHALE_RIBS_ONE_IN: 5, WHALE_RIBS_ID: 'ribs', WHALE_RIBS_SOURCE_RAW: 'raw_whale',
+    GOD_RESOURCE_CONVERSION: { star_ore: 'god_ore' }, CHAOS_RESOURCE_CONVERSION: { star_ore: 'chaos_ore' } };
+  const star = { skill: 'fish', id: 'star_ore', tier: 10, level: 1, kind: 'gathering', xp: 20, loot: [{ itemId: 'star_ore', weight: 1 }] };
+  const god = { id: 'skilling_gather/fish/god_ore', section: 'skilling_gather', group: 'fish', itemId: 'god_ore',
+    need: { ways: [{ from: { of: 'gathered', item: 'star_ore' }, chance: 0.1, row: 'god_ore' }] } };
+  const sim = newSim({ G: R, d: client(), skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 3000 },
+    activities: new Map([['fish/star_ore', star]]), entries: [god], uniform: seq(0.1, 0.5, 0.5, 0.1, 0.05) });
+  // success 0.1; not God 0.5, not Chaos 0.5: a plain ore, and the entry is not rolled apart from that
+  assert.deepEqual(sim.act('fish/star_ore').entries, []);
+  // success 0.1; God 0.05
+  assert.deepEqual(sim.act('fish/star_ore').entries, ['skilling_gather/fish/god_ore']);
+  assert.deepEqual([...sim.items], [['star_ore', 1], ['god_ore', 1]]);
 });
 
 test('the real game: fishing shrimp from a fresh account to level 10', t => {

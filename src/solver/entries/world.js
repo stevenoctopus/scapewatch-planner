@@ -36,12 +36,15 @@ export function buildWorld(game, data) {
       act.nodes.push(n.id);
     }
   }
+  const byName = new Map(Object.entries(data.items).map(([id, it]) => [it.name, id]));
   // the wiki's loot table of each gathering activity: [{ itemId | null, weight }]
   for (const [key, page] of Object.entries(data.loot || {})) {
     const act = activities.get(key);
     if (act && page.loot && page.loot.length) act.loot = page.loot.map(r => ({ itemId: r.itemId, weight: r.weight }));
     // the wiki's XP of one successful action, and whether it gathers or processes (rule activity.xp)
     if (act && page.info) { act.xp = Number(page.info['XP (Success)']) || null; act.kind = (page.info.Type || '').toLowerCase() || null; }
+    // a processing activity that turns one item into the item it is named after: its input, by the wiki's name for it
+    if (act && page.info && data.items[act.id] && byName.get(page.info.Output) === act.id && byName.has(page.info.Input)) act.input = byName.get(page.info.Input);
   }
   const nodeIds = new Set(data.nodes.map(n => n.id));
   const finishing = new Map();

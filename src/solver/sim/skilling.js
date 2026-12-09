@@ -10,7 +10,11 @@
 //   a success gives one item, drawn from the activity's loot table by weight (activity.loot), and on a gathering
 //   skill a second one at the double gather chance, which pays full XP and counts toward the task (double.loot);
 //   a Lucky task never fails and resolves two actions per cooldown at twice the XP in all (lucky.effect); how far
-//   that moves the task is lucky.progress.
+//   that moves the task is lucky.progress;
+//   a processing action (Cook, Smith, Craft, Imbue, Brew) turns one input into one output. The input is used
+//   whether the action succeeds or fails, unless the material save roll keeps it (process.failInput). With no
+//   input left the action works on scraps: half the XP and nothing made (process.scraps). On a Lucky task the
+//   second action needs an input of its own (lucky.lastInput).
 // Open rules are read as readings.js says.
 
 import { PLAN } from './readings.js';
@@ -20,8 +24,9 @@ const GATHER = ['fish', 'mine', 'forage', 'invoke', 'farm', 'plunder', 'bard', '
 
 /**
  * The rates of activity `act` ({ skill, level, xp }, world.js) on the client copy `d`:
- * { seconds, success, double, xp: { success, fail, lucky } }. xp.lucky is the XP of one Lucky cooldown's two actions
- * together, before double gathers.
+ * { seconds, success, double, save, scrapDivisor, xp: { success, fail, lucky } }. xp.lucky is the XP of one Lucky
+ * cooldown's two actions together, before double gathers. save is the material save chance of an activity that
+ * uses an input.
  */
 export function skillingRates(d, G, act, readings = PLAN) {
   const slates = G.SHARD_SETS.filter(s => d.unlocks && d.unlocks[s.bucket] && d.unlocks[s.bucket][s.slateId]);
@@ -32,6 +37,8 @@ export function skillingRates(d, G, act, readings = PLAN) {
     seconds: d.actionDurationFor(act.skill, act.level),
     success: d.successChanceFor(act.skill, act.level),
     double: GATHER.includes(act.skill) ? d.doubleGatherOrSaveFor(act.skill, act.level) : 0,
+    save: act.input ? d.doubleGatherOrSaveFor(act.skill, act.level) : 0,
+    scrapDivisor: G.SCRAP_XP_DIVISOR,
     xp: {
       success,
       fail: Math.round(G.activityFailXP(act.xp) * (1 + bonus)),
@@ -55,9 +62,11 @@ function drawRow(act, uniform) {
 
 /**
  * One cooldown of `act` at `rates`. Returns { seconds, failed, rows, xp, progress }: rows holds one drawn loot row
- * per item made (see drawRow), progress is how far the task moved.
+ * per item made (see drawRow), progress is how far the task moved. For an activity with an input, `stock` is how
+ * many inputs are at hand, and the result also says how many were `used` and how many actions ran on `scrap`.
  */
-export function cooldown(act, rates, { lucky = false, uniform, readings = PLAN } = {}) {
+export function cooldown(act, rates, { lucky = false, stock = 0, uniform, readings = PLAN } = {}) {
+  if (act.input) return processing(act, rates, { lucky, stock, uniform, readings });
   const out = { seconds: rates.seconds, failed: false, rows: [], xp: 0, progress: 0 };
   if (!lucky && !(uniform() < rates.success)) return { ...out, failed: true, xp: rates.xp.fail };
   const actions = lucky ? 2 : 1, each = lucky ? rates.xp.lucky / 2 : rates.xp.success;
@@ -68,4 +77,41 @@ export function cooldown(act, rates, { lucky = false, uniform, readings = PLAN }
     out.progress += lucky ? items * readings['lucky.progress'] / 2 : items;
   }
   return out;
+}
+
+/** One cooldown of an activity that turns its input into its output. */
+function processing(act, rates, { lucky, stock, uniform, readings }) {
+  const out = { seconds: rates.seconds, failed: false, rows: [], xp: 0, progress: 0, used: 0, scrap: 0 };
+  const kept = () => rates.save > 0 && uniform() < rates.save;
+  if (!lucky) {
+    const real = stock > 0, share = real ? 1 : 1 / rates.scrapDivisor;
+    out.failed = !(uniform() < rates.success);
+    out.xp = (out.failed ? rates.xp.fail : rates.xp.success) * share;
+    if (!real) out.scrap = 1; else if (!kept()) out.used = 1;
+    if (!out.failed) { out.progress = 1; if (real) out.rows.push(act.id); }
+    return out;
+  }
+  // Lucky: two actions that cannot fail. On scraps both run; with inputs, the second runs only on an input of its own
+  const actions = stock > 0 ? Math.min(2, stock) : 2;
+  for (let a = 0; a < actions; a++) {
+    const real = stock > 0;
+    out.xp += rates.xp.lucky / 2 * (real ? 1 : 1 / rates.scrapDivisor);
+    out.progress += readings['lucky.progress'] / 2;
+    if (!real) out.scrap++; else { out.rows.push(act.id); if (!kept()) out.used++; }
+  }
+  return out;
+}
+
+/**
+ * What one raw gathered in the overworld ends up as (the game's Constants; Atlas systems/god-chaos-raws): a raw with
+ * a God version becomes it at 1 in GOD_RESOURCE_ONE_IN; failing that, one with a Chaos version becomes that at 1 in
+ * CHAOS_RESOURCE_ONE_IN. A whale also rolls for the ribs, on their own. Returns { item, extra: [item ids] }.
+ */
+export function gatheredAs(G, raw, uniform) {
+  let item = raw;
+  const god = G.GOD_RESOURCE_CONVERSION[raw], chaos = G.CHAOS_RESOURCE_CONVERSION[raw];
+  if (god && uniform() < 1 / G.GOD_RESOURCE_ONE_IN) item = god;
+  else if (chaos && uniform() < 1 / G.CHAOS_RESOURCE_ONE_IN) item = chaos;
+  const extra = raw === G.WHALE_RIBS_SOURCE_RAW && uniform() < 1 / G.WHALE_RIBS_ONE_IN ? [G.WHALE_RIBS_ID] : [];
+  return { item, extra };
 }

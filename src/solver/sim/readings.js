@@ -11,6 +11,7 @@ export const PLAN = {
   'xp.bonusCap': 0.75,       // the most XP bonus a skill can have (null: no cap)
   'activity.failLoot': false, // a failed action rolls no loot
   'double.loot': 'own draw', // the extra item of a double gather is drawn on its own
+  'lucky.lastInput': 'skipped', // a Lucky processing cooldown with one input left resolves once
 };
 
 /** What is wrong with PLAN against the register's rules: a key that is no open rule there. */

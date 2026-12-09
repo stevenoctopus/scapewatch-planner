@@ -7,7 +7,7 @@
 
 import { newAccount } from './account.js';
 import { logbook } from './logbook.js';
-import { skillingRates, cooldown } from './skilling.js';
+import { skillingRates, cooldown, gatheredAs } from './skilling.js';
 import { PLAN } from './readings.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
 
@@ -46,18 +46,25 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     act(key, { lucky = false } = {}) {
       const act = activities.get(key);
       if (!act) throw new Error('sim: no activity ' + key);
-      const c = cooldown(act, ratesOf(key, act), { lucky, uniform, readings });
+      const c = cooldown(act, ratesOf(key, act), { lucky, stock: act.input ? sim.items.get(act.input) || 0 : 0, uniform, readings });
       sim.clock += c.seconds;
+      if (c.used) sim.items.set(act.input, sim.items.get(act.input) - c.used);
       const won = [], unit = { of: 'action', skill: act.skill, activity: act.id, tier: act.tier };
-      const share = c.rows.length ? c.xp / c.rows.length : c.xp; // every item made pays its own XP
-      for (let i = 0; i < Math.max(1, c.rows.length); i++) {
+      const gains = Math.max(1, c.rows.length + (c.scrap || 0)), share = c.xp / gains; // every item made pays its own XP
+      for (let i = 0; i < gains; i++) {
         gainXp(act.skill, share, won);
         if (lucky) gainXp('luck', share, won); // rule lucky.mirror
       }
+      const keep = id => sim.items.set(id, (sim.items.get(id) || 0) + 1);
       for (const row of c.rows) {
-        if (row !== null) sim.items.set(row, (sim.items.get(row) || 0) + 1);
         won.push(...account.took(book.roll(unit, { row })));
-        if (row !== null) won.push(...account.took(book.roll({ of: 'gathered', item: row })));
+        if (row === null) continue;
+        if (act.input) { keep(row); continue; }
+        // a raw gathered may turn into its rare version; the log follows what it turned into
+        const as = gatheredAs(G, row, uniform), gathered = { of: 'gathered', item: row };
+        keep(as.item);
+        won.push(...account.took(book.roll(gathered, { row: as.item === row ? null : as.item })));
+        for (const id of as.extra) { keep(id); won.push(...account.took(book.roll(gathered, { row: id }))); }
       }
       return { ...c, entries: won };
     },
