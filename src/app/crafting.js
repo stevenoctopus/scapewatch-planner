@@ -6,6 +6,7 @@
 //         without, applied to your remaining combat hours), crafting XP, and a new collection-log item;
 //  uses:  its materials at their value (gems are worth the combat XP you'd get from using them instead).
 
+import { OLD_STEPS_OFF, oldStepOff } from './oldSteps.js';
 import { grabObject } from '../core/gameScript.js';
 import { craftsToMake, plannedCrafts, plannedAmmo, plannedGear } from '../core/craftHold.js';
 
@@ -217,7 +218,8 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     for (let round = 0; round < 20; round++) {
       memo.key = null;
       // re-check after every craft: what's worth crafting changes as materials are used and items are made
-      const c = (advise(m) || []).find(x => (!ids || ids.includes(x.id)) && !skip.has(x.id) && x.materials.every(y => qty(S.player, y.itemId) >= (y.qty || 1)));
+      // (only the plan's own pieces while the old steps are off: app/oldSteps.js)
+      const c = (advise(m) || []).filter(x => !OLD_STEPS_OFF || x.plan).find(x => (!ids || ids.includes(x.id)) && !skip.has(x.id) && x.materials.every(y => qty(S.player, y.itemId) >= (y.qty || 1)));
       if (!c) break;
       await pace();
       status('Crafting ' + c.name + '…');
@@ -501,7 +503,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     const skip = new Set();
     for (let round = 0; round < 30; round++) {
       resMemo.key = null;
-      const c = (xpCrafts(m) || []).find(x => !skip.has(x.id) && x.materials.every(y => qty(S.player, y.itemId) >= x.count * (y.qty || 1)));
+      const c = (xpCrafts(m) || []).filter(x => !OLD_STEPS_OFF || x.plan).find(x => !skip.has(x.id) && x.materials.every(y => qty(S.player, y.itemId) >= x.count * (y.qty || 1)));
       if (!c) break;
       skip.add(c.id);
       await pace();
@@ -588,6 +590,7 @@ export function createCrafting({ win, conn, cfg, planner, gear, levers, supplies
     return out.sort((a, c) => (c.gain - c.cost) - (a.gain - a.cost));
   }
   async function applyScrap(m) {
+    if (oldStepOff(status)) return 0; // gem upgrades are not in the plan's model yet (app/oldSteps.js)
     let n = 0;
     for (const x of scrapPlan(m)) {
       if (x.swapTo) {

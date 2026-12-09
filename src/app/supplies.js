@@ -1,6 +1,7 @@
 // Food and potion settings: work out whether combat potions pay for themselves and which foods to let auto-eat use,
 // and apply the changes (same messages as the game's food / potion filters).
 
+import { OLD_STEPS_OFF, oldStepOff } from './oldSteps.js';
 import { plannedFinishes } from '../core/craftHold.js';
 
 export function createSupplies({ conn, cfg, planner, levers, crafting, status }) {
@@ -50,6 +51,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // food and the potion switch by the old estimate: off (app/oldSteps.js)
     const a = advise(m);
     if (!a || !a.changes.length) { status('Food and potion settings already match the plan.'); return 0; }
     for (const c of a.changes) {
@@ -192,6 +194,8 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     const adjust = (id, d) => { const b = (p.bank || []).find(e => e && e.itemId === id); if (b) b.qty = Math.max(0, (b.qty || 0) + d); else if (d > 0) (p.bank || (p.bank = [])).push({ itemId: id, qty: d }); };
     let n = 0;
     const planned = planFinishes();
+    // with no plan to go by, nothing is finished or drunk while the old steps are off (app/oldSteps.js)
+    if (OLD_STEPS_OFF && !planned) { status('No potions: the plan has not priced today\'s state yet.'); return 0; }
     if (planned) {
       // the plan's own potions (see planFinishes): the old estimate's slots below are not used
       for (const x of planned.drink) {
@@ -220,6 +224,11 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
     const fin = (crafting && crafting.finishingRecipes()) || [];
     const styleOf = {};
     for (const f of fin) if (/^(melee|ranged|magic|defensive)$/.test(f.style)) styleOf[f.resultId] = f.style;
+    // While the old steps are off, only the potions the plan brews for its fights are drunk (snapshot potionsMade:
+    // a potion its split makes is one its fights use); a potion held that the plan does not make stays in the bank.
+    const snapNow = planner.livePricer ? planner.livePricer() : null;
+    const madeIds = new Set(((snapNow && snapNow.snap && snapNow.snap.potionsMade) || []).map(x => x.id));
+    if (OLD_STEPS_OFF) for (const id of Object.keys(styleOf)) if (!madeIds.has(id)) delete styleOf[id];
     for (const b of [].concat(p.bank || [])) {
       if (!b || !styleOf[b.itemId] || !((b.qty || 0) > 0)) continue;
       const q = b.qty;
@@ -275,6 +284,7 @@ export function createSupplies({ conn, cfg, planner, levers, crafting, status })
   }
 
   async function applyXpFinishes(m) {
+    if (OLD_STEPS_OFF && !planFinishes()) return 0; // only the plan's finishes (app/oldSteps.js)
     let n = 0;
     for (const x of xpFinishes(m)) {
       const r = x.recipe;

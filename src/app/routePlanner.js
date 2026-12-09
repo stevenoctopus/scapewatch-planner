@@ -1,5 +1,6 @@
 // Route optimizer: decides option picks + row order for the task queue, and applies them at a human pace.
 
+import { OLD_STEPS_OFF } from './oldSteps.js';
 import { GOLD_PER_ACTION_EST, estimateTaskGold } from './knowledge.js';
 import { questRewardsLeft } from './questManager.js';
 import { createUnlockValuer } from './unlockValue.js';
@@ -380,9 +381,12 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
   // lastOff says why). The old tool's estimate is gone (Steven, 8 Dec 2026): an option the plan can't price has no
   // value of its own, and a row takes one only when it has no priced option.
   let lastOff = null;
+  // While the old steps are off (app/oldSteps.js) the queue is always planned by the plan's prices, whatever the
+  // Queue tab's mode says: the route by distance alone is the old tool's.
+  const valueMode = () => OLD_STEPS_OFF || cfg.mode === 'value';
   function valueOptions(m, rows) {
     lastOff = null;
-    if (cfg.mode !== 'value') return false;
+    if (!valueMode()) return false;
     const live = livePricer();
     if (!live) { lastOff = 'no solve of today\'s state yet'; return false; }
     const pxHours = planPxHours(live.snap);
@@ -463,7 +467,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
   function buildPlan(m) {
     const rows = analyse(m);
     const start = headNode(m);
-    const val = cfg.mode === 'value' ? valueOptions(m, rows) : false;
+    const val = valueMode() ? valueOptions(m, rows) : false;
     const ex = o => (val ? o.extra || 0 : 0);
     const slots = rows.map((r, i) => ({
       allowed: r.allowed.map(o => ({ optIndex: o.k, node: o.node, extra: ex(o), need: (val && val.food && o.foodNeed) || 0 })),
@@ -510,12 +514,12 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
     const hours = pk => (val ? rows.reduce((h, r, i) => { const op = r.opts.find(x => x.k === pk[i]); return h + ((op && op.value && op.value.plan && op.value.hours) || 0); }, 0) : null);
     return { rows, start, currentCost, currentValid, same, cost: res.cost, order: res.order, pick: res.pick, headKey: headKey(), food,
       mode: val ? 'value' : 'distance', walk: legsPlan.px, walkNow: legsNow.px, teleports: legsPlan.tp, teleportsNow: legsNow.tp, chargeWorth: m.teleportTier && m.teleportTier() && m.chargeWorth ? m.chargeWorth(m.teleportTier()) : 0, speed: val ? val.speed : null, valueHours: hours(res.pick), valueHoursNow: hours(curPick),
-      valueFallback: cfg.mode === 'value' && !val,
+      valueFallback: valueMode() && !val,
       // where the picks' values came from: 'plan' (the prices of the solve of today's state) or 'distance'.
       // pricesLater: the plan's prices are those of a later state ({ t, before }); unpriced: options the plan could
       // not price; planOff: why value mode went by distance (no solve yet).
       source: val ? val.source : 'distance', pricesAt: val ? val.pricesAt : null, pricedByPlan: val ? val.priced : 0, unpriced: val ? val.unpriced : 0,
-      pricesLater: val ? val.later : null, planOff: cfg.mode === 'value' && !val ? lastOff : null };
+      pricesLater: val ? val.later : null, planOff: valueMode() && !val ? lastOff : null };
   }
 
   // ---- applying ----
@@ -646,7 +650,7 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
   }
 
   function rerollCandidates(m, rows) {
-    if (cfg.mode !== 'value' || !cfg.allowRerolls) return [];
+    if (!valueMode() || !cfg.allowRerolls) return [];
     const val = valueOptions(m, rows);
     // by the plan's rule alone: no reroll without a solve, or when it has no queue model to give the odds
     if (!val || !val.pricer.snap.queue) return [];
@@ -684,6 +688,9 @@ export function createRoutePlanner({ conn, cfg, getModel, status, knowledge, pla
         const plan = buildPlan(m);
         onPlan(plan);
         if (plan.error) throw new Error(plan.error);
+        // The queue goes by the plan's prices only (app/oldSteps.js): a plan by walking distance (the Queue tab set to
+        // distance, or no solve of today's state yet) is shown, and nothing is sent for it.
+        if (doApply && OLD_STEPS_OFF && plan.mode !== 'value') { status('Queue left as it is: ' + (plan.planOff || 'the plan has no prices for it yet') + '.'); break; }
         if (!doApply) { const rc = rerollCandidates(m, analyse(m)); status('Check only: nothing was changed.' + (rc.length ? ' Run would reroll row ' + rc.map(c => c.index + 2).join(', ') + '.' : '')); break; }
         if (plan.same || (plan.currentValid && plan.cost >= plan.currentCost - 0.5)) { status(plan.mode === 'value' ? 'Already the best picks and order.' : 'Already the best route (' + Math.round(plan.currentCost).toLocaleString() + ').'); break; }
         try {

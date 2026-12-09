@@ -1,4 +1,5 @@
 import { collectionLogStatus } from '../app/collectionLog.js';
+import { OLD_STEPS_OFF, OLD_STEPS } from '../app/oldSteps.js';
 // The planner panel's contents. Runs in the background worker: it builds the HTML and handles the clicks; the page
 // side (ui/shell.js) only shows it, so the game never waits on the planner's maths.
 
@@ -400,7 +401,8 @@ export function createPanel({ ui, win, conn, cfg, planner, levers, supplies, gea
     }
     h += `<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" ${cfg.autoRun ? 'checked' : ''}>Run everything automatically</label>
-      <div class="help">Keeps the queue planned (with rerolls) and, after every finished task, level-up or loot gain, updates everything else: quests, free reward and chests, crystals and lamps, daily tools, Barter panel, Alms, potions, crafting, points, food settings, talents, task lane and gear.</div>`;
+      <div class="help">Does only what the new plan says: the queue's picks and rerolls at the plan's prices, the free reward, Barter panel trades, the plan's potions, crafts, ammunition and gear pieces, its weight points, talents and dungeon runs.</div>`;
+    if (OLD_STEPS_OFF) h += '<div class="help"><b>Switched off</b> until ported to the new plan (their buttons send nothing; what they would do is still shown for reference): ' + OLD_STEPS.map(([n, w]) => '<span title="' + esc(w) + '">' + esc(n) + '</span>').join(', ') + '.</div>';
     if (fortress) h += fortressHtml(m);
     const lg = auto ? auto.log() : [];
     if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join('<br>') + '</div>';

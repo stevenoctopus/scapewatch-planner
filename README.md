@@ -2,6 +2,8 @@
 
 A Tampermonkey userscript for [Scapewatch: Idle MMO](https://play.scapewatch.com) that adds a planner panel to the game page.
 
+**What acts today (v0.51.33).** The tool only does what the new plan says (the solve of today's state): the queue's picks and rerolls at the plan's prices, the free reward, Barter panel trades, the plan's potions, crafts, ammunition and gear pieces, its weight points, talents and dungeon runs. Every step that still decides by the old tool's own estimates is switched off, from automatic mode and from its button, until it is ported to the plan: quests, treasure chests, teleport crystals and XP lamps, daily tools, Alms, drinking potions the plan does not make, food and potion settings, gem upgrades, the old Points table, the task lane and Slay master, combat setup, and the queue by distance. Their code and their advice on the tabs stay as the reference for the port (`src/app/oldSteps.js`). The list below describes those steps as they were.
+
 Current features:
 
 - **Route optimizer.** Picks the best option in every task-queue row and the order of the rows for the shortest walk. Distances use the game's own path network, so they match the game's numbers exactly.

@@ -8,6 +8,8 @@
 //    Morwenna fell 70+, Varyndra chaos 75+, Azrathel ancient 90+). The master whose monsters you can fight safely
 //    and that give the most (XP weighted by how long each skill still has to go, per hour of fighting) is picked.
 
+import { oldStepOff } from './oldSteps.js';
+
 const MASTERS = [
   { id: 'tier1', name: 'Valthor', word: 'feeble', levelMin: 1 },
   { id: 'tier2', name: 'Seraphine', word: 'dire', levelMin: 30 },
@@ -96,6 +98,7 @@ export function createSlayLane({ conn, cfg, planner, knowledge, status }) {
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // the old tool's logic: off until ported (app/oldSteps.js)
     const sg = suggest(m);
     if (!sg) return 0;
     let n = 0;

@@ -1,6 +1,8 @@
 // Free rewards: the 12-hour "Thank You" reward (gold, reroll credits, Alms XP) and treasure chests (Discover XP and
 // loot rolls). Both are always worth taking, so they're claimed/opened as soon as they're available.
 
+import { OLD_STEPS_OFF } from './oldSteps.js';
+
 const MAX_CHESTS_PER_OPEN = 50; // game constant
 
 export function createRewards({ conn, cfg, status }) {
@@ -42,8 +44,9 @@ export function createRewards({ conn, cfg, status }) {
       if (got === 'thanks_reward') n++;
       else if (!got) thanks = { eligible: false, readyAt: Date.now() + 3600e3 }; // no answer: try again in an hour
     }
-    // Treasure chests: open all, 50 at a time (the game's limit)
-    for (const b of chests()) {
+    // Treasure chests: open all, 50 at a time (the game's limit). Off (app/oldSteps.js): the plan opens its chests
+    // under a Potion of Discovery (taskQueue.js CHEST_BONUS_NOTE), which this step does not look at.
+    for (const b of OLD_STEPS_OFF ? [] : chests()) {
       let left = b.qty;
       while (left > 0) {
         const q = Math.min(MAX_CHESTS_PER_OPEN, left);

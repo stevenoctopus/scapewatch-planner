@@ -4,6 +4,8 @@
 // level), Barter tasks in your queue (they spend gold each action; without it they use Scrap at half XP), and any
 // gold your crafting goals need. Also claims Alms Path rewards (every 5 levels).
 
+import { oldStepOff } from './oldSteps.js';
+
 const PERKS = [
   [10, 'Food Saver +2%, Missile Saver +5%'], [15, 'Whetstone blueprint 1, Arrow Saver +5%'], [20, 'Potion efficiency +20%, Missile Saver +5%'],
   [25, '+5% XP (with Luck 25), quest XP +25%'], [35, 'Food Saver +2%, blueprint 2'], [40, 'Potion efficiency +20%, Arrow Saver +5%'],
@@ -49,6 +51,7 @@ export function createAlms({ conn, cfg, planner, knowledge, status }) {
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // the old tool's logic: off until ported (app/oldSteps.js)
     const a = advise(m);
     if (!a) return 0;
     let n = 0;

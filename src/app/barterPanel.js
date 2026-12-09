@@ -21,6 +21,7 @@
 // - before that solve has priced its panels (its first pass) nothing is traded.
 // Without the plan's prices the old estimate below stands.
 
+import { OLD_STEPS_OFF, OFF_STATUS } from './oldSteps.js';
 import { seenPanel, panelXp, panelOpen } from '../core/sim/barter.js';
 
 export function createBarterPanel({ conn, cfg, planner, status, crafting = null }) {
@@ -126,6 +127,8 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
   async function apply(m) {
     const pl = plan(m);
     if (!pl) return 0;
+    // without the plan's panel prices the trades are the old estimate's: off (app/oldSteps.js)
+    if (OLD_STEPS_OFF && pl.source !== 'plan') { status(OFF_STATUS); return 0; }
     let n = 0;
     if (pl.reroll) { await pace(); status('Rerolling the barter panel…'); conn.send('barter_reroll', {}); await sleep(1500); return 1; }
     for (const t of pl.trades) {

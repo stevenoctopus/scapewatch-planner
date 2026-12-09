@@ -1,6 +1,7 @@
 // Suggests all point settings (shared pool: skills, Quests, Luck; each skill's pool: activities, quantities, locations)
 // and applies them at a human pace, using the same messages as the game's weights screen.
 
+import { oldStepOff } from './oldSteps.js';
 import { planSkillLevers, planSkillInternals, leverMoves } from '../core/points.js';
 import { questStatus, questRewardsLeft } from './questManager.js';
 import { luckExtra, luckUnlockCount, collectionLuckXp } from '../core/rules.js';
@@ -304,6 +305,7 @@ export function createLeverPlanner({ conn, cfg, getModel, status, knowledge, pla
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // the old Points table: off (app/oldSteps.js); the plan's own points are app/solvePoints.js
     if (busy) return;
     const sg = suggest(m, true);
     if (!sg || (!sg.moves.length && !sg.innerMoves.length)) { status('Points already match the plan.'); return; }

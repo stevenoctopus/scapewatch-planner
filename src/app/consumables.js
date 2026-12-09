@@ -6,6 +6,8 @@
 //  - Skill XP lamps: XP = multiplier × the chosen skill's level. Used now only when that saves more hours than keeping
 //    it for a later level would (later XP is bigger, but later XP per hour is higher too).
 
+import { oldStepOff } from './oldSteps.js';
+
 const COMBAT_LAMP_SKILLS = ['strike', 'heft', 'sight', 'draw', 'focus', 'surge'];
 
 export function createConsumables({ conn, cfg, planner, status }) {
@@ -88,6 +90,7 @@ export function createConsumables({ conn, cfg, planner, status }) {
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // the old tool's logic: off until ported (app/oldSteps.js)
     let n = 0;
     for (const x of plan(m)) {
       await pace(); status(x.text + '…');

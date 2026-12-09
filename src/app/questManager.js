@@ -2,6 +2,8 @@
 // A quest is scored by its rewards (XP in hours at your best rates, items, unlocks, reroll credits) per step,
 // since every step costs a task slot. Uses the game's own quest_begin / quest_claim_reward messages.
 
+import { oldStepOff } from './oldSteps.js';
+
 const MAX_ACTIVE = 5;
 
 /**
@@ -133,6 +135,7 @@ export function createQuestManager({ conn, cfg, planner, status }) {
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // the old tool's logic: off until ported (app/oldSteps.js)
     const a = advise(m);
     if (!a) return 0;
     let n = 0;

@@ -132,10 +132,11 @@ test('value mode without a solve: distance, and the plan says why; an option the
   const old = makePlanner({ taskQueue: [slot('b', 'd')], quests: { active: {}, completed: [] } }, { mode: 'value' }).buildPlan(model);
   assert.equal(old.source, 'distance');
   assert.deepEqual(old.pick, none.pick);
-  // distance mode: nothing is priced and nothing is said to be missing
+  // the Queue tab set to distance: still by the plan's prices (the route by distance alone is the old tool's and is
+  // switched off: app/oldSteps.js)
   const dist = planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ b: -0.3, d: 2 }), { mode: 'distance' }).buildPlan(model);
-  assert.equal(dist.source, 'distance'); assert.equal(dist.valueFallback, false); assert.equal(dist.planOff, null);
-  assert.equal(dist.rows[0].opts[dist.pick[0]].node, 'b');
+  assert.equal(dist.source, 'plan'); assert.equal(dist.mode, 'value');
+  assert.equal(dist.rows[0].opts[dist.pick[0]].node, 'd');
   // an option the plan can't price has no value of its own: it is not preferred to a priced one, even a losing one
   const part = planPlanner({ taskQueue: [slot('b', 'd')] }, stubPricer({ d: -1 })).buildPlan(model);
   assert.equal(part.source, 'plan');

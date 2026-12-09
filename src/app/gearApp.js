@@ -1,6 +1,7 @@
 // Combat setup: plans gear for your melee/range/magic loadouts and the loadout + XP toggle for each Slay monster,
 // and applies them at a human pace with the game's own messages (equip_item, unequip_item, save_auto_loadout).
 
+import { oldStepOff } from './oldSteps.js';
 import { createGearPlanner } from '../core/gear.js';
 
 export function createGearApp({ conn, cfg, planner, status }) {
@@ -51,6 +52,7 @@ export function createGearApp({ conn, cfg, planner, status }) {
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // the old tool's logic: off until ported (app/oldSteps.js)
     const g = suggest(m, true);
     if (!g) return 0;
     let n = 0;

@@ -138,12 +138,12 @@ test('automatic mode sets the solve\'s weight points and leaves the Points table
   assert.deepEqual(r.sent[5], ['set_skill_lever', { skillId: 'fish', newValue: 1 }]);
 });
 
-test('automatic mode keeps the Points table\'s plan when the setting is off or no solve runs', async () => {
+test('with the setting off or no solve, automatic mode sets no points: the old Points table is switched off', async () => {
   for (const o of [{ solvePoints: false }, { nowOn: false }]) {
     const r = rig(o), a = autoRig(r);
     await a.auto.tick(); await a.auto.tick();
     assert.equal(r.sent.length, 0);
-    assert.deepEqual(a.calls, ['old suggest', 'old apply']);
+    assert.deepEqual(a.calls, []);
   }
 });
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.32
+// @version      0.51.33
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -182,7 +182,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.32" : "dev";
+  var VERSION = true ? "0.51.33" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -3424,6 +3424,31 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return cfg;
   }
 
+  // src/app/oldSteps.js
+  var OLD_STEPS_OFF = true;
+  var OLD_STEPS = Object.freeze([
+    ["Quests", "claiming and starting quests by the old score"],
+    ["Treasure chests", "opening chests as they arrive (the plan opens them under a Potion of Discovery)"],
+    ["Teleport crystals and XP lamps", "using them by the old rules"],
+    ["Daily tools", "Lucky Stamp, Bounty Seal and Master's Writ by the old values"],
+    ["Alms", "donating gold and claiming Alms Path rewards"],
+    ["Drinking potions", "drinking combat potions and filling the old potion slots"],
+    ["Food and potion settings", "auto-eat food and the combat potion switch"],
+    ["Gem upgrades", "crafting gem upgrades and scrapping outgrown ones"],
+    ["Old crafts", "gear and XP crafts chosen without the plan"],
+    ["Points table", "weight points by the old Points table (the plan's own points still apply)"],
+    ["Task lane and Slay master", "switching the lane and the master"],
+    ["Combat setup", "equipping gear and saving loadouts"],
+    ["Queue by distance", "picks and order by walking distance when the plan has no prices"],
+    ["Barter panel by the old estimate", "trades without the plan's panel prices"]
+  ]);
+  var OFF_STATUS = "Switched off: this step still runs on the old tool's logic. It comes back once it is ported to the new plan.";
+  function oldStepOff(status) {
+    if (!OLD_STEPS_OFF) return false;
+    if (status) status(OFF_STATUS);
+    return true;
+  }
+
   // src/core/sim/scrolls.js
   var BARD_NON_SCROLL_WEIGHT_TOTAL = 297;
   var BARD_SCROLL_WEIGHT_PER_TIER = 1;
@@ -4406,6 +4431,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { claim, start: candidates2.slice(0, Math.max(0, open)), candidates: candidates2.slice(0, 10), waiting, activeCount: Object.keys(active).length };
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       const a = advise(m);
       if (!a) return 0;
       let n = 0;
@@ -9975,9 +10001,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
     }
     let lastOff = null;
+    const valueMode = () => OLD_STEPS_OFF || cfg.mode === "value";
     function valueOptions(m, rows) {
       lastOff = null;
-      if (cfg.mode !== "value") return false;
+      if (!valueMode()) return false;
       const live = livePricer();
       if (!live) {
         lastOff = "no solve of today's state yet";
@@ -10068,7 +10095,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     function buildPlan(m) {
       const rows = analyse(m);
       const start = headNode(m);
-      const val = cfg.mode === "value" ? valueOptions(m, rows) : false;
+      const val = valueMode() ? valueOptions(m, rows) : false;
       const ex = (o) => val ? o.extra || 0 : 0;
       const slots = rows.map((r, i) => ({
         allowed: r.allowed.map((o) => ({ optIndex: o.k, node: o.node, extra: ex(o), need: val && val.food && o.foodNeed || 0 })),
@@ -10137,7 +10164,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         speed: val ? val.speed : null,
         valueHours: hours(res.pick),
         valueHoursNow: hours(curPick),
-        valueFallback: cfg.mode === "value" && !val,
+        valueFallback: valueMode() && !val,
         // where the picks' values came from: 'plan' (the prices of the solve of today's state) or 'distance'.
         // pricesLater: the plan's prices are those of a later state ({ t, before }); unpriced: options the plan could
         // not price; planOff: why value mode went by distance (no solve yet).
@@ -10146,7 +10173,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         pricedByPlan: val ? val.priced : 0,
         unpriced: val ? val.unpriced : 0,
         pricesLater: val ? val.later : null,
-        planOff: cfg.mode === "value" && !val ? lastOff : null
+        planOff: valueMode() && !val ? lastOff : null
       };
     }
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -10269,7 +10296,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return take;
     }
     function rerollCandidates(m, rows) {
-      if (cfg.mode !== "value" || !cfg.allowRerolls) return [];
+      if (!valueMode() || !cfg.allowRerolls) return [];
       const val = valueOptions(m, rows);
       if (!val || !val.pricer.snap.queue) return [];
       return planRerolls(m, rows, val.pricer);
@@ -10318,6 +10345,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           const plan = buildPlan(m);
           onPlan(plan);
           if (plan.error) throw new Error(plan.error);
+          if (doApply && OLD_STEPS_OFF && plan.mode !== "value") {
+            status("Queue left as it is: " + (plan.planOff || "the plan has no prices for it yet") + ".");
+            break;
+          }
           if (!doApply) {
             const rc = rerollCandidates(m, analyse(m));
             status("Check only: nothing was changed." + (rc.length ? " Run would reroll row " + rc.map((c) => c.index + 2).join(", ") + "." : ""));
@@ -10946,6 +10977,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       if (busy) return;
       const sg = suggest(m, true);
       if (!sg || !sg.moves.length && !sg.innerMoves.length) {
@@ -11052,6 +11084,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const qsig = () => JSON.stringify(planner.filledSlots().map((s) => m.slotSig(s))) + "|" + JSON.stringify(cfg.locks) + cfg.mode;
         const replan = async () => {
           const plan = planner.buildPlan(m);
+          if (OLD_STEPS_OFF && !plan.error && plan.mode !== "value") {
+            lastSig = qsig();
+            return;
+          }
           if (!plan.error && !plan.same) {
             await planner.execute(true, () => {
             });
@@ -11065,38 +11101,39 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           lastFull = Date.now();
           status("Updating everything (" + why.replace(/_/g, " ") + ")\\u2026");
           why = "timer";
-          if (questMgr) await step("Quests claimed/started", () => questMgr.apply(m));
-          if (rewards) await step("Free reward / treasure chests", () => rewards.apply());
-          if (consumables) await step("Teleport crystals / XP lamps", () => consumables.apply(m));
-          if (dailyTools) await step("Daily tools used", () => dailyTools.apply(m));
+          const old = !OLD_STEPS_OFF;
+          if (questMgr && old) await step("Quests claimed/started", () => questMgr.apply(m));
+          if (rewards) await step(OLD_STEPS_OFF ? "Free reward" : "Free reward / treasure chests", () => rewards.apply());
+          if (consumables && old) await step("Teleport crystals / XP lamps", () => consumables.apply(m));
+          if (dailyTools && old) await step("Daily tools used", () => dailyTools.apply(m));
           if (barterPanel) await step("Barter panel trades", () => barterPanel.apply(m));
-          if (alms) await step("Alms donated / claimed", () => alms.apply(m));
+          if (alms && old) await step("Alms donated / claimed", () => alms.apply(m));
           if (supplies) {
             await step("Potions finished/drunk", () => supplies.applyPotions(m));
             await step("Spare potions finished for Brew XP", () => supplies.applyXpFinishes(m));
           }
           if (crafting) {
             if (crafting.apply) await step("Gear crafted", () => crafting.apply(m));
-            if (crafting.applyScrap) await step("Outgrown gem upgrades scrapped", () => crafting.applyScrap(m));
+            if (crafting.applyScrap && old) await step("Outgrown gem upgrades scrapped", () => crafting.applyScrap(m));
             if (crafting.applyXpCrafts) await step("Spare materials crafted for XP", () => crafting.applyXpCrafts(m));
           }
           if (solvePoints && solvePoints.active()) {
             solveDue = false;
             await solvedPoints();
-          } else if (!levers.isBusy()) {
+          } else if (old && !levers.isBusy()) {
             const sg = levers.suggest(m);
             if (sg && (sg.moves.length || sg.innerMoves.length)) await step(() => "Points: " + sg.moves.map((x) => x.skillId + " " + x.from + "\\u2192" + x.to).join(", ") + (sg.innerMoves.length ? " + " + sg.innerMoves.length + " activity/node change(s)" : ""), async () => {
               await levers.apply(m);
               return 1;
             });
           }
-          if (supplies) await step("Food/potion settings", () => supplies.apply(m));
+          if (supplies && old) await step("Food/potion settings", () => supplies.apply(m));
           if (talents) {
             talentDue = false;
             await talentStep(m);
           }
-          if (slayLane) await step("Task lane / Slay master", () => slayLane.apply(m));
-          if (gear) await step("Combat setup", () => gear.apply(m));
+          if (slayLane && old) await step("Task lane / Slay master", () => slayLane.apply(m));
+          if (gear && old) await step("Combat setup", () => gear.apply(m));
           await replan();
           status("Up to date.");
         } else {
@@ -11380,6 +11417,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       const a = advise(m);
       if (!a || !a.changes.length) {
         status("Food and potion settings already match the plan.");
@@ -11523,6 +11561,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       };
       let n = 0;
       const planned = planFinishes();
+      if (OLD_STEPS_OFF && !planned) {
+        status("No potions: the plan has not priced today's state yet.");
+        return 0;
+      }
       if (planned) {
         for (const x of planned.drink) {
           const r = x.recipe, reply = await finishSend(r, x.count, " for the plan's fights");
@@ -11565,6 +11607,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const fin = crafting && crafting.finishingRecipes() || [];
       const styleOf = {};
       for (const f of fin) if (/^(melee|ranged|magic|defensive)$/.test(f.style)) styleOf[f.resultId] = f.style;
+      const snapNow = planner.livePricer ? planner.livePricer() : null;
+      const madeIds = new Set((snapNow && snapNow.snap && snapNow.snap.potionsMade || []).map((x) => x.id));
+      if (OLD_STEPS_OFF) {
+        for (const id of Object.keys(styleOf)) if (!madeIds.has(id)) delete styleOf[id];
+      }
       for (const b of [].concat(p.bank || [])) {
         if (!b || !styleOf[b.itemId] || !((b.qty || 0) > 0)) continue;
         const q = b.qty;
@@ -11619,6 +11666,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out.filter((x) => used.has(x.recipe.unfPotionId) ? false : used.add(x.recipe.unfPotionId));
     }
     async function applyXpFinishes(m) {
+      if (OLD_STEPS_OFF && !planFinishes()) return 0;
       let n = 0;
       for (const x of xpFinishes(m)) {
         const r = x.recipe;
@@ -11860,6 +11908,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return val;
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       const g = suggest(m, true);
       if (!g) return 0;
       let n = 0;
@@ -12169,7 +12218,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const skip = /* @__PURE__ */ new Set();
       for (let round = 0; round < 20; round++) {
         memo6.key = null;
-        const c = (advise(m) || []).find((x) => (!ids || ids.includes(x.id)) && !skip.has(x.id) && x.materials.every((y) => qty(S.player, y.itemId) >= (y.qty || 1)));
+        const c = (advise(m) || []).filter((x) => !OLD_STEPS_OFF || x.plan).find((x) => (!ids || ids.includes(x.id)) && !skip.has(x.id) && x.materials.every((y) => qty(S.player, y.itemId) >= (y.qty || 1)));
         if (!c) break;
         await pace();
         status("Crafting " + c.name + "\\u2026");
@@ -12479,7 +12528,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const skip = /* @__PURE__ */ new Set();
       for (let round = 0; round < 30; round++) {
         resMemo.key = null;
-        const c = (xpCrafts(m) || []).find((x) => !skip.has(x.id) && x.materials.every((y) => qty(S.player, y.itemId) >= x.count * (y.qty || 1)));
+        const c = (xpCrafts(m) || []).filter((x) => !OLD_STEPS_OFF || x.plan).find((x) => !skip.has(x.id) && x.materials.every((y) => qty(S.player, y.itemId) >= x.count * (y.qty || 1)));
         if (!c) break;
         skip.add(c.id);
         await pace();
@@ -12554,6 +12603,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out.sort((a, c) => c.gain - c.cost - (a.gain - a.cost));
     }
     async function applyScrap(m) {
+      if (oldStepOff(status)) return 0;
       let n = 0;
       for (const x of scrapPlan(m)) {
         if (x.swapTo) {
@@ -12672,7 +12722,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (got === "thanks_reward") n++;
         else if (!got) thanks = { eligible: false, readyAt: Date.now() + 36e5 };
       }
-      for (const b of chests()) {
+      for (const b of OLD_STEPS_OFF ? [] : chests()) {
         let left = b.qty;
         while (left > 0) {
           const q = Math.min(MAX_CHESTS_PER_OPEN, left);
@@ -12778,6 +12828,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return out;
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       let n = 0;
       for (const x of plan(m)) {
         await pace();
@@ -12896,6 +12947,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { lane, curLane, laneNote, master, curMaster, masters: mv };
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       const sg = suggest(m);
       if (!sg) return 0;
       let n = 0;
@@ -13003,6 +13055,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return best;
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       let n = 0;
       for (const x of plan(m)) {
         const sigs = (S.taskQueue || []).map((r) => m.slotSig(r));
@@ -13153,6 +13206,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     async function apply(m) {
       const pl = plan(m);
       if (!pl) return 0;
+      if (OLD_STEPS_OFF && pl.source !== "plan") {
+        status(OFF_STATUS);
+        return 0;
+      }
       let n = 0;
       if (pl.reroll) {
         await pace();
@@ -13564,6 +13621,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return { bankGold, reserve, death, barter: Math.round(barter), donate, levelNow: alms.level || 1, levelAfter: lvlAfter, next, goldToNext, claim, mult };
     }
     async function apply(m) {
+      if (oldStepOff(status)) return 0;
       const a = advise(m);
       if (!a) return 0;
       let n = 0;
@@ -21065,7 +21123,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       }
       h += \`<div class="sec">Overnight mode</div>
       <label class="blk"><input type="checkbox" data-auto="autoRun" \${cfg.autoRun ? "checked" : ""}>Run everything automatically</label>
-      <div class="help">Keeps the queue planned (with rerolls) and, after every finished task, level-up or loot gain, updates everything else: quests, free reward and chests, crystals and lamps, daily tools, Barter panel, Alms, potions, crafting, points, food settings, talents, task lane and gear.</div>\`;
+      <div class="help">Does only what the new plan says: the queue's picks and rerolls at the plan's prices, the free reward, Barter panel trades, the plan's potions, crafts, ammunition and gear pieces, its weight points, talents and dungeon runs.</div>\`;
+      if (OLD_STEPS_OFF) h += '<div class="help"><b>Switched off</b> until ported to the new plan (their buttons send nothing; what they would do is still shown for reference): ' + OLD_STEPS.map(([n, w]) => '<span title="' + esc(w) + '">' + esc(n) + "</span>").join(", ") + ".</div>";
       if (fortress) h += fortressHtml(m);
       const lg = auto ? auto.log() : [];
       if (lg.length) h += '<div class="help log">' + lg.slice(0, 12).map(esc).join("<br>") + "</div>";
@@ -21582,7 +21641,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.32" : "dev";
+  var VERSION = true ? "0.51.33" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

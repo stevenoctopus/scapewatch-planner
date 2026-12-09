@@ -6,6 +6,8 @@
 //    your worst row becomes the best activity on offer (largest quantity).
 // One tool per task. Rows are named by the queue signature, like the game's own menu.
 
+import { oldStepOff } from './oldSteps.js';
+
 const DAY_MS = 864e5;
 
 export function createDailyTools({ conn, cfg, planner, status }) {
@@ -74,6 +76,7 @@ export function createDailyTools({ conn, cfg, planner, status }) {
   }
 
   async function apply(m) {
+    if (oldStepOff(status)) return 0; // the old tool's logic: off until ported (app/oldSteps.js)
     let n = 0;
     for (const x of plan(m)) {
       const sigs = (S.taskQueue || []).map(r => m.slotSig(r));
