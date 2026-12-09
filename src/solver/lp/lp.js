@@ -1,0 +1,165 @@
+// A linear programme solver whose answer can be checked without trusting the solver.
+//
+//   minimise cost · x   subject to   each row: Σ_j a_j x_j  (>= | <= | =)  b,   x >= 0
+//
+// solveLP returns the optimal x and, with it, the row prices y (the dual solution). The prices are what makes the
+// answer a proof: for ANY prices y that are dual feasible (y_i >= 0 on a >= row, <= 0 on a <= row, any sign on an =
+// row, and Σ_i y_i a_ij <= cost_j for every column j), every feasible x costs at least b · y. That needs no trust in
+// the pivoting: checkBound() recomputes it from the original numbers. Where round-off leaves a column a hair over its
+// cost, the excess is charged at the column's stated upper limit, so the reported bound stays valid (the safe bound
+// of Neumaier and Shcherbina). The lower bound on the finish time is reported from checkBound, never from x.
+//
+// The method is the two-phase tableau simplex on the scaled problem, Dantzig's rule with Bland's rule when it
+// stalls. It is small and dense on purpose: the programmes here have a few hundred columns and rows after the
+// requirements are merged, and a plain method is easier to check than a fast one.
+
+const EPS = 1e-9;      // a reduced cost or pivot smaller than this is zero
+const STALL = 40;      // degenerate pivots in a row before Bland's rule takes over
+
+/**
+ * problem: { cost: number[], rows: [{ a: [[col, value], …], op: '>=' | '<=' | '=', b }], upper?: number[] }
+ * Returns { status: 'optimal' | 'infeasible' | 'unbounded', x, value, y, bound, slack } where value = cost · x,
+ * y holds one price per row, and bound is checkBound's proven lower bound on the value of any feasible x.
+ */
+export function solveLP(problem) {
+  const n = problem.cost.length, m = problem.rows.length;
+  // scale: each row by its largest |coefficient| or |b|, then each column by its largest |entry|
+  const rowScale = problem.rows.map(r => 1 / Math.max(Math.abs(r.b), ...r.a.map(([, v]) => Math.abs(v)), 1e-300));
+  const colScale = new Float64Array(n).fill(0);
+  problem.rows.forEach((r, i) => { for (const [j, v] of r.a) colScale[j] = Math.max(colScale[j], Math.abs(v) * rowScale[i]); });
+  for (let j = 0; j < n; j++) colScale[j] = colScale[j] > 0 ? 1 / colScale[j] : 1;
+  // tableau columns: n structural, m surplus/slack (one per inequality row; unused for =), m unit columns (the
+  // slack of a <= row, or the artificial of a >= or = row), then the right-hand side
+  const W = n + 2 * m + 1, RHS = W - 1;
+  const T = Array.from({ length: m }, () => new Float64Array(W));
+  const sign = new Int8Array(m), basis = new Int32Array(m), artificial = new Uint8Array(m);
+  problem.rows.forEach((r, i) => {
+    let b = r.b * rowScale[i], op = r.op;
+    sign[i] = b < 0 ? -1 : 1; // keep right-hand sides non-negative
+    if (sign[i] < 0) { b = -b; op = op === '>=' ? '<=' : op === '<=' ? '>=' : '='; }
+    for (const [j, v] of r.a) T[i][j] += sign[i] * v * rowScale[i] * colScale[j];
+    T[i][RHS] = b;
+    T[i][n + m + i] = 1; basis[i] = n + m + i;
+    if (op === '>=') { T[i][n + i] = -1; artificial[i] = 1; }
+    else if (op === '=') artificial[i] = 1;
+  });
+  const blocked = j => j >= n + m && artificial[j - n - m]; // an artificial never re-enters
+
+  /** Reduced costs for `cost` (over tableau columns) given the current basis: d_j = c_j - Σ_i c_basis(i) T[i][j]. */
+  const reduced = cost => {
+    const d = Float64Array.from(cost);
+    for (let i = 0; i < m; i++) { const cb = cost[basis[i]]; if (cb !== 0) { const row = T[i]; for (let j = 0; j < W; j++) d[j] -= cb * row[j]; } }
+    return d;
+  };
+  const pivot = (d, r, c) => {
+    const row = T[r], p = row[c];
+    for (let j = 0; j < W; j++) row[j] /= p;
+    row[c] = 1;
+    for (let i = 0; i < m; i++) {
+      if (i === r) continue;
+      const f = T[i][c];
+      if (f !== 0) { const Ti = T[i]; for (let j = 0; j < W; j++) Ti[j] -= f * row[j]; Ti[c] = 0; }
+    }
+    const f = d[c];
+    if (f !== 0) { for (let j = 0; j < W; j++) d[j] -= f * row[j]; d[c] = 0; }
+    basis[r] = c;
+  };
+  /** Run the simplex on reduced costs d. Returns 'optimal' or 'unbounded'. */
+  const run = (d, allow) => {
+    let stalled = 0;
+    for (let iter = 0; iter < 50 * (n + 2 * m) + 1000; iter++) {
+      let c = -1, best = -EPS;
+      const bland = stalled > STALL;
+      for (let j = 0; j < RHS; j++) {
+        if (!allow(j) || d[j] >= -EPS) continue;
+        if (bland) { c = j; break; }
+        if (d[j] < best) { best = d[j]; c = j; }
+      }
+      if (c < 0) return 'optimal';
+      let r = -1, ratio = Infinity;
+      for (let i = 0; i < m; i++) {
+        const p = T[i][c];
+        if (p <= EPS) continue;
+        const q = T[i][RHS] / p;
+        if (q < ratio - 1e-12 || (Math.abs(q - ratio) <= 1e-12 && (bland ? basis[i] < basis[r] : p > T[r][c]))) { ratio = q; r = i; }
+      }
+      if (r < 0) return 'unbounded';
+      stalled = ratio <= 1e-12 ? stalled + 1 : 0;
+      pivot(d, r, c);
+    }
+    throw new Error('lp: the simplex did not finish');
+  };
+
+  // phase 1: drive the artificials to zero
+  const c1 = new Float64Array(W);
+  for (let i = 0; i < m; i++) if (artificial[i]) c1[n + m + i] = 1;
+  let d = reduced(c1);
+  run(d, j => !blocked(j));
+  let infeasibility = 0;
+  for (let i = 0; i < m; i++) if (blocked(basis[i])) infeasibility += T[i][RHS];
+  if (infeasibility > 1e-7) return { status: 'infeasible' };
+  // an artificial still basic sits at zero: pivot it out where a real column can take its place
+  for (let i = 0; i < m; i++) {
+    if (!blocked(basis[i])) continue;
+    let c = -1, big = 1e-7;
+    for (let j = 0; j < n + m; j++) if (Math.abs(T[i][j]) > big) { big = Math.abs(T[i][j]); c = j; }
+    if (c >= 0) pivot(d, i, c);
+  }
+  // phase 2: the real cost (scaled columns)
+  const c2 = new Float64Array(W);
+  for (let j = 0; j < n; j++) c2[j] = problem.cost[j] * colScale[j];
+  d = reduced(c2);
+  if (run(d, j => !blocked(j)) === 'unbounded') return { status: 'unbounded' };
+
+  const x = new Float64Array(n);
+  for (let i = 0; i < m; i++) if (basis[i] < n) x[basis[i]] = Math.max(0, T[i][RHS]) * colScale[basis[i]];
+  // the price of row i is minus the reduced cost of its unit column, undone for the sign flip and the row scale
+  const y = new Float64Array(m);
+  for (let i = 0; i < m; i++) y[i] = -d[n + m + i] * sign[i] * rowScale[i];
+  let value = 0;
+  for (let j = 0; j < n; j++) value += problem.cost[j] * x[j];
+  const slack = problem.rows.map(r => r.a.reduce((s, [j, v]) => s + v * x[j], 0) - r.b);
+  const proof = checkBound(problem, y);
+  return { status: 'optimal', x: Array.from(x), value, y: proof.y, bound: proof.bound, slack };
+}
+
+/**
+ * The lower bound that row prices `y` prove on cost · x over every feasible x, computed from the problem's own
+ * numbers: { bound, y, excess }. Weak duality: with y_i >= 0 on >= rows, <= 0 on <= rows and any sign on = rows,
+ *   cost · x  >=  y · b  -  Σ_j max(0, Σ_i y_i a_ij - cost_j) · x_j     for every feasible x.
+ * Prices of the wrong sign for their row are set to zero first (that keeps them valid). A column whose priced value
+ * exceeds its cost is charged at its upper limit problem.upper[j] (a number no feasible x_j of interest can pass).
+ * Columns without a limit must fit outright: the prices are scaled down by one factor until every such column with
+ * a positive cost fits, and if a zero-cost column without a limit still does not fit, nothing is proven (-Infinity).
+ * `excess` is the largest overrun found before any scaling (0 for exact prices); the returned y is the scaled one.
+ */
+export function checkBound(problem, yIn) {
+  const n = problem.cost.length;
+  const y = Array.from(yIn, (v, i) => {
+    const op = problem.rows[i].op;
+    return !Number.isFinite(v) ? 0 : op === '>=' ? Math.max(0, v) : op === '<=' ? Math.min(0, v) : v;
+  });
+  const priced = new Float64Array(n);
+  let by = 0;
+  problem.rows.forEach((r, i) => {
+    if (y[i] === 0) return;
+    by += y[i] * r.b;
+    for (const [j, v] of r.a) priced[j] += y[i] * v;
+  });
+  const limit = j => (problem.upper && Number.isFinite(problem.upper[j]) ? problem.upper[j] : null);
+  let excess = 0, shrink = 1;
+  for (let j = 0; j < n; j++) {
+    const over = priced[j] - problem.cost[j];
+    if (over <= 0) continue;
+    excess = Math.max(excess, over);
+    if (limit(j) !== null) continue;
+    if (!(problem.cost[j] > 0)) return { bound: -Infinity, y, excess };
+    shrink = Math.min(shrink, problem.cost[j] / priced[j]);
+  }
+  let charge = 0;
+  for (let j = 0; j < n; j++) {
+    const over = shrink * priced[j] - problem.cost[j];
+    if (over > 0 && limit(j) !== null) charge += over * limit(j);
+  }
+  return { bound: shrink * by - charge, y: y.map(v => v * shrink), excess };
+}

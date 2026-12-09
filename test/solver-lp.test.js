@@ -1,0 +1,101 @@
+// The solver's linear programme solver (src/solver/lp): hand-made programmes with known answers, and the check that
+// turns row prices into a proven lower bound.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { solveLP, checkBound } from '../src/solver/lp/lp.js';
+
+const near = (a, b, eps = 1e-7) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+const row = (coefs, op, b) => ({ a: coefs.map((v, j) => [j, v]).filter(([, v]) => v !== 0), op, b });
+
+test('one skill, one activity: the hours are the need over the rate', () => {
+  // 100M XP at 250k XP an hour
+  const r = solveLP({ cost: [1], rows: [row([250000], '>=', 100e6)] });
+  assert.equal(r.status, 'optimal');
+  near(r.value, 400); near(r.x[0], 400); near(r.bound, 400);
+  near(r.y[0], 1 / 250000); // an XP point is worth 1/250,000 of an hour
+});
+
+test('two needs, one activity serving both: only the slower need costs time', () => {
+  // a mob gives 40k Slay XP and 0.02 hazard on a drop per hour; needs: 1M XP (25 h) and hazard 1 (50 h)
+  const r = solveLP({ cost: [1], rows: [row([40000], '>=', 1e6), row([0.02], '>=', 1)] });
+  near(r.value, 50);
+  near(r.y[0], 0); near(r.y[1], 50);
+});
+
+test('the classic diet programme and its prices', () => {
+  // minimise 2x + 3y s.t. x + 2y >= 8, 3x + y >= 9, x, y >= 0. Optimum at (2, 3): 13. Prices 7/5 and 1/5.
+  const r = solveLP({ cost: [2, 3], rows: [row([1, 2], '>=', 8), row([3, 1], '>=', 9)] });
+  near(r.value, 13); near(r.x[0], 2); near(r.x[1], 3);
+  near(r.y[0], 7 / 5); near(r.y[1], 1 / 5);
+  near(r.bound, 13);
+});
+
+test('a material balance: a free conversion is limited by what the time activity makes', () => {
+  // columns: hours mining (10 ore an hour), crafts (instant, uses 2 ore, gives 5 XP). Need 100 XP.
+  // 20 crafts, 40 ore, 4 hours.
+  const r = solveLP({ cost: [1, 0], rows: [row([10, -2], '>=', 0), row([0, 5], '>=', 100)] });
+  near(r.value, 4); near(r.x[1], 20);
+  near(r.bound, 4);
+});
+
+test('<= and = rows, and a cap that binds', () => {
+  // two ways to earn: a fast one capped at 3 hours and a slow one. Need 100 at rates 20 and 5; x0 <= 3.
+  const r = solveLP({ cost: [1, 1], rows: [row([20, 5], '>=', 100), row([1, 0], '<=', 3)] });
+  near(r.value, 3 + 40 / 5); near(r.x[0], 3); near(r.x[1], 8);
+  assert.ok(r.y[1] <= 0, 'the cap\'s price is negative: one more capped hour saves time');
+  near(r.bound, 11);
+  const e = solveLP({ cost: [1, 2], rows: [row([1, 1], '=', 10), row([1, 0], '<=', 4)] });
+  near(e.value, 4 + 2 * 6);
+});
+
+test('badly scaled rows (a chance of 2e-8 per XP beside a need of 4e8 XP) still solve exactly', () => {
+  // XP rate 3e5 an hour: the shiny pet needs hazard 1 at 2e-8 per XP (50M XP), the cape needs 4e8 XP
+  const r = solveLP({ cost: [1], rows: [row([3e5 * 2e-8], '>=', 1), row([3e5], '>=', 4e8)] });
+  near(r.value, 4e8 / 3e5);
+  near(r.bound, 4e8 / 3e5);
+});
+
+test('degenerate and redundant rows do not cycle', () => {
+  const rows = [row([1, 1, 1], '>=', 1), row([1, 1, 1], '>=', 1), row([1, 0, 0], '>=', 0), row([0, 1, 0], '>=', 0), row([1, 1, 0], '>=', 1), row([2, 2, 2], '>=', 2)];
+  const r = solveLP({ cost: [1, 1, 1], rows });
+  near(r.value, 1);
+});
+
+test('an impossible programme is infeasible, a free ride is unbounded', () => {
+  assert.equal(solveLP({ cost: [1], rows: [row([1], '<=', 2), row([1], '>=', 3)] }).status, 'infeasible');
+  assert.equal(solveLP({ cost: [-1], rows: [row([1], '>=', 1)] }).status, 'unbounded');
+  // a need nothing supplies
+  assert.equal(solveLP({ cost: [1], rows: [row([0], '>=', 1)] }).status, 'infeasible');
+});
+
+test('checkBound proves a bound from any valid prices and refuses to overstate from invalid ones', () => {
+  const p = { cost: [2, 3], rows: [row([1, 2], '>=', 8), row([3, 1], '>=', 9)] };
+  near(checkBound(p, [7 / 5, 1 / 5]).bound, 13);        // the exact prices prove the optimum
+  near(checkBound(p, [1, 0]).bound, 8);                 // weaker prices prove less, still validly
+  assert.equal(checkBound(p, [-5, 0]).bound, 0);        // a wrong-signed price is dropped
+  // prices that overcharge a column are scaled down until they fit: (2, 0) prices column 1 at 4 > 3
+  const scaled = checkBound(p, [2, 0]);
+  near(scaled.bound, 2 * 8 * 0.75); assert.ok(scaled.excess > 0);
+  assert.ok(scaled.bound <= 13);
+  // with upper limits the overrun is charged instead: x1 <= 10 costs (4 - 3) * 10
+  near(checkBound({ ...p, upper: [10, 10] }, [2, 0]).bound, 16 - 10);
+  // a zero-cost column the prices overcharge, with no limit: nothing is proven
+  const free = { cost: [1, 0], rows: [row([10, -2], '>=', 0), row([0, 5], '>=', 100)] };
+  assert.equal(checkBound(free, [0, 1]).bound, -Infinity);
+  near(checkBound(free, [0.1, 0.04]).bound, 4);
+});
+
+test('random programmes: the proven bound never exceeds the value, and equals it at the optimum', () => {
+  let seed = 12345;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let k = 0; k < 200; k++) {
+    const n = 2 + Math.floor(rnd() * 5), m = 1 + Math.floor(rnd() * 6);
+    const cost = Array.from({ length: n }, () => 0.5 + rnd() * 3);
+    const rows = Array.from({ length: m }, () => row(Array.from({ length: n }, () => (rnd() < 0.3 ? 0 : rnd() * 10 ** Math.floor(rnd() * 6 - 3))), '>=', rnd() * 10 ** Math.floor(rnd() * 6)));
+    const r = solveLP({ cost, rows });
+    if (r.status !== 'optimal') { assert.ok(rows.some(q => q.a.length === 0), 'only an empty row can be infeasible here'); continue; }
+    for (const s of r.slack) assert.ok(s >= -1e-6 * Math.max(1, ...rows.map(q => q.b)), 'x must be feasible');
+    assert.ok(r.bound <= r.value * (1 + 1e-9) + 1e-9, 'bound ' + r.bound + ' above value ' + r.value);
+    near(r.bound, r.value, 1e-6);
+  }
+});
