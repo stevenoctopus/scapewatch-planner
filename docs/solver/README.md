@@ -51,7 +51,8 @@ Every entry of the log, and what each one requires.
 
 One set of numbers is not in the game's files and comes from the official wiki: the loot table of each activity
 (`https://www.scapewatch.com/wiki/activities/<skill>/<activity>.html`). It is kept beside the game data, not in
-this repository: `SW_WIKI_DATA/activities.json` (default `/mnt/project-files/data/wiki`).
+this repository: `SW_WIKI_DATA/activities.json` (default `/mnt/project-files/data/wiki`). The simulator also reads
+the wiki's loot table of each treasure chest tier from `SW_WIKI_DATA/chests.json`.
 
     node scripts/log-check.mjs    # builds the log; prints how entries are earned and which rest on unsettled rules
 
@@ -321,6 +322,22 @@ A Potion of Discovery counts on tasks (`queue.discoveryCredit`, `task.discoveryA
 finished task pays one more reroll credit and one more of its skill's credits (a Barter task one more Barter credit
 too) and makes its finished-task rolls once more; each finished task uses a charge.
 
-Not built yet: the Chaos Dungeon, treasure scrolls and chests (a scroll's steps, opening a chest and what it
-rolls), the NEW TASKS bar, bank diaries.
+Treasure scrolls and chests (`scrolls.js`; `sim.scrolls`, `sim.scrollLog`, `sim.openChest`). A Bard scroll row
+makes a scroll on the client copy, as the game keeps it, while its tier has room: one scroll a tier and one more
+for each Discover tool owned (a scroll over that is lost: the plan of `scroll.overLimit`). Where the server puts a
+scroll's steps is not published (`scroll.targets`): the plan draws each at a skill node of the map, all alike; a
+plan in play reads the real steps, which the server sends. A step is done when a walk comes within 20 px of its
+node (`scroll.step`): the simulator checks the game's own route of every walk, a task's bank trips and the spot a
+teleport lands at. A Discover action that worked does one open step with the game's chance for the Discover level
+(`scroll.discover`; a failed action and the second action of a Lucky cooldown do not roll: the plan of
+`scroll.discoverRoll`). The scroll with its last step done becomes a chest of its tier and stamps the chest's entry.
+Opening a chest takes no time, pays its Discover XP (no XP bonus: `xp.bonusScope`) and makes its loot rolls, more
+with a Potion of Discovery in effect, which keeps its charges. Each loot roll lands on a row of the wiki's table
+for the tier and gives 5 to 20 of the item, a tenth more per Looter's Sack, gold more by the Coin Purses
+(`chest.loot`), then rolls the log's chest entries. The wiki's tables also list each gear piece of the tier and
+the Wayfarer's Wrap as rows of weight 1, while the client's constants give gear once per chest at far smaller odds
+(`chest.gear`, unknown): the plan keeps those rows in the table and lets a roll that lands on one give nothing,
+which is the least either source gives.
+
+Not built yet: the Chaos Dungeon, the NEW TASKS bar, bank diaries.
 

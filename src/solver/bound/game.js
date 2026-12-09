@@ -116,7 +116,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
  */
 export const MODEL_RULES = ['activity.xp', 'xp.rounding', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'queue.writ', 'slay.respawn', 'slay.corruptionRolls',
-  'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
+  'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'scroll.targets', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
   'quest.steps', 'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope',
   'combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.serverBonuses', 'combat.specials', 'combat.luckyShares', 'pvp.ignored', 'slay.corruptedStats'];
 

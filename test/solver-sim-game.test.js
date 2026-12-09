@@ -203,6 +203,31 @@ test('Plunder on the real game: a failed attempt takes the game\'s own damage fo
   assert.equal(g.G.plunderFailDamage(act.tier), act.tier + 1);
 });
 
+test('treasure scrolls on the real game: Bard rolls one with its steps at skill nodes, a walk to a step\'s node makes the chest, the chest gives a row of the wiki\'s table', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 5 });
+  // Bard until a scroll comes (2 scroll rows of weight 1 in 239 at the first song)
+  const song = [...sim.log.world.activities.values()].filter(a => a.skill === 'bard' && a.level <= 1)[0];
+  sim.walk(song.nodes[0]);
+  for (let i = 0; i < 5000 && !Object.keys(sim.scrolls).length; i++) sim.act('bard/' + song.id);
+  const [scroll] = Object.values(sim.scrolls);
+  assert.ok(scroll.tier <= g.G.bardScrollMaxTier(song.tier));
+  assert.equal(scroll.steps.length, g.G.scrollSteps(scroll.tier));
+  for (const step of scroll.steps) assert.equal(data.nodes.find(n => n.id === step.targetNodeId).type, 'skill');
+  // the game's own route to each step's node ends on its spot
+  let entries = [];
+  for (const step of scroll.steps) entries.push(...sim.walk(step.targetNodeId).entries);
+  assert.equal(Object.keys(sim.scrolls).length, 0);
+  assert.equal(sim.items.get('treasure_chest_t' + scroll.tier), 1);
+  assert.ok(entries.includes('skilling_gather/discover/treasure_chest_t' + scroll.tier));
+  const xp = sim.account.skills.discover.xp;
+  const out = sim.openChest(scroll.tier);
+  assert.equal(out.rolls, g.G.scrollSteps(scroll.tier));
+  assert.equal(sim.account.skills.discover.xp - xp, g.G.chestCompletionXP(scroll.tier));
+  assert.equal(sim.d.chestRolls[scroll.tier], out.rolls);
+  const rows = new Set(data.chests[scroll.tier].map(r => r.itemId));
+  for (const l of out.loot) { assert.ok(rows.has(l.itemId), l.itemId); assert.ok(l.quantity >= 5 && l.quantity <= 20, l.itemId + ' x ' + l.quantity); }
+});
+
 test('the Fortress spots are no places for a task: no activity is offered there', { skip }, () => {
   const sim = gameSim(game(), logData(), { seed: 1 });
   for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);

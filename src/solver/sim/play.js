@@ -24,6 +24,7 @@ import { stallAction, rollPanel, charmRow } from './barter.js';
 import { questXpBonus, questRefusal, stepDone } from './quests.js';
 import { leverCost, leverRange } from './levers.js';
 import { xpBonus } from './xp.js';
+import { discoverTools, newScroll, stepsPassed, stepByDiscover, chestRow, chestQuantity } from './scrolls.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
 
@@ -34,7 +35,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier = () => 0, startMs = 0 }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier = () => 0, startMs = 0, chests = null }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const raidOf = new Map(raids.map(r => [r.id, r])), partySize = registered('raid.fullParty').value.size;
@@ -103,6 +104,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     while (mapped && node && node.type !== 'bank' && bag.slots >= slots) {
       out.seconds += travel(2 * node.nearestBankDistance, out.entries);
       out.trips++;
+      passing(at, node.nearestBankId, out.entries);
       const over = bag.slots - slots, last = bag.last;
       emptyBag();
       bag.slots = over; // what did not fit stays in the bag: the items packed last
@@ -160,6 +162,33 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     const sheet = fightSheet(d, G, modules, mobTypes[mobId], { loadout, held: id => sim.items.get(id) || 0, corrupted: growth, potionUse: 'raid', readings });
     sheets.set(key, { version, sheet });
     return sheet;
+  };
+  // a scroll rolled by Bard: held while the tier has room (scroll.overLimit), its steps where the server would put
+  // them (scroll.targets: each at a skill node of the map, all alike); it is no item and takes no room in the bag
+  if (!d.scrolls) d.scrolls = {};
+  const spots = (d.nodesData || []).filter(n => n.type === 'skill');
+  let scrollsMade = 0;
+  const gotScroll = tier => {
+    const held = Object.values(d.scrolls).filter(s => s.tier === tier).length;
+    if (held >= G.scrollBankLimit(discoverTools(d)) && readings['scroll.overLimit'] !== 'kept') return;
+    const targets = [];
+    for (let i = 0; i < G.scrollSteps(tier); i++) targets.push(spots.length ? spots[Math.min(spots.length - 1, Math.floor(uniform() * spots.length))].id : null);
+    d.scrolls['scroll_t' + tier + '_' + (++scrollsMade)] = newScroll(G, tier, targets);
+  };
+  // scrolls whose last step was just done: each becomes a chest of its tier in the bank (scroll.chest)
+  const chested = (done, won, by) => {
+    for (const f of done.finished) {
+      keep('treasure_chest_t' + f.tier);
+      won.push(...account.took(book.roll({ of: 'scroll', tier: f.tier })));
+      sim.scrollLog.push({ tier: f.tier, at: sim.clock, by });
+    }
+  };
+  // a walk from node `from` to node `to` along the game's route does the scroll steps it passes (scroll.step)
+  const spotOf = id => { const n = nodeOf.get(id); return n && n.position; };
+  const passing = (from, to, won) => {
+    if (!Object.keys(d.scrolls).length) return;
+    const points = from !== to && d.computeWaypoints ? d.computeWaypoints(from, to) : [spotOf(to)].filter(Boolean);
+    if (points && points.length) chested(stepsPassed(d, G, points, spotOf), won, 'walk');
   };
   // a finished task with a Potion of Discovery in effect (queue.discoveryCredit, task.discoveryAttempt): one more
   // reroll credit, one more of the skill's own credits, one more Barter credit on a Barter task, one more attempt
@@ -241,6 +270,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     barterCredits: G.STARTING_BARTER_REROLL_CREDITS || 0, // barter reroll credits (the Barter panel's)
     levers, // the lever settings the queue rolls by: { skills: { skill: position }, activities: { skill: { id: { weight, quantity } } }, nodes: { skill: { node: position } } }
     skillCredits: { shared: G.STARTING_TOTAL_SKILL_CREDITS || 0, own: Object.fromEntries(skills.map(s => [s, G.STARTING_INDIVIDUAL_SKILL_CREDITS || 0])) },
+    scrolls: d.scrolls, // the treasure scrolls held, as the game keeps them: id → { tier, steps: [{ targetNodeId, completed }], completedSteps, totalSteps }
+    scrollLog: [], // every scroll finished: { tier, at (the clock), by ('walk' or 'discover') }
     questLog: [], // every quest step done: { quest, step, at (the clock) }
     panel: null, // the Barter panel as last rolled: { level, charges, slots, charmed } (none before the first roll: the plan of rule barter.firstPanel)
     tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
@@ -284,12 +315,16 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           continue;
         }
         if (G.VIRTUAL_SCRAP_IDS ? G.VIRTUAL_SCRAP_IDS[row] : row === 'scrap_coins') continue; // scraps are virtual: nothing is kept
+        const scroll = /^scroll_t(\d+)$/.exec(row);
+        if (scroll) { gotScroll(+scroll[1]); continue; }
         // a raw gathered may turn into its rare version; the log follows what it turned into
         const as = gatheredAs(G, row, uniform), gathered = { of: 'gathered', item: row };
         pack(as.item);
         won.push(...account.took(book.roll(gathered, { row: as.item === row ? null : as.item })));
         for (const id of as.extra) { pack(id); won.push(...account.took(book.roll(gathered, { row: id }))); }
       }
+      // a Discover action that worked may do a scroll's step (scroll.discover), at the skill's own level
+      if (act.skill === 'discover' && !c.failed) chested(stepByDiscover(d, G, { tier: act.tier, level: account.skills.discover.level, uniform }), won, 'discover');
       if (mapped && act.input) bag.slots++; // processing: one of the inputs carried is used, or was to be
       return { ...c, died, entries: won };
     },
@@ -509,6 +544,47 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       return out;
     },
     /**
+     * Open `quantity` treasure chests of `tier` held (at most MAX_CHESTS_PER_OPEN at once; no time passes). Each pays
+     * chestCompletionXP(tier) Discover XP (no XP bonus: the plan of xp.bonusScope) and makes scrollSteps(tier) loot
+     * rolls, more by a Potion of Discovery in effect, which keeps its charges (chest.rolls, chest.potionRolls). A
+     * loot roll lands on a row of the wiki's table for the tier and gives 5 to 20 of its item, more by the Looter's
+     * Sacks, gold more by the Coin Purses (chest.loot); a gear row or the wrap's row gives nothing in the plan
+     * (chest.gear). Each loot roll then rolls the log's chest entries of the tier.
+     * Returns { xp, rolls, loot: [{ itemId, quantity }], entries }.
+     */
+    openChest(tier, { quantity = 1 } = {}) {
+      const id = 'treasure_chest_t' + tier, held = sim.items.get(id) || 0, table = chests && chests[tier];
+      if (!(Number.isInteger(quantity) && quantity > 0) || quantity > G.MAX_CHESTS_PER_OPEN) throw new Error('sim: at most ' + G.MAX_CHESTS_PER_OPEN + ' chests open at once');
+      if (held < quantity) throw new Error('sim: ' + quantity + ' ' + id + ' asked, ' + held + ' held');
+      if (!table) throw new Error('sim: no loot table for a tier ' + tier + ' chest');
+      const out = { xp: 0, rolls: 0, loot: [], entries: [] };
+      const potion = d.activePotions && d.activePotions.discovery && d.activePotions.discovery[0];
+      const perChest = G.scrollSteps(tier) + (potion && G.DISCOVERY_POTION_LOOKUP[potion.potionId] ? G.DISCOVERY_POTION_LOOKUP[potion.potionId].chestBonusRolls || 0 : 0);
+      sim.items.set(id, held - quantity);
+      for (let c = 0; c < quantity; c++) {
+        const xp = G.chestCompletionXP(tier);
+        out.xp += xp;
+        gainXp('discover', xp, out.entries);
+        for (let r = 0; r < perChest; r++) {
+          const row = chestRow(table, uniform), item = d.itemsData && d.itemsData[row.itemId];
+          const gear = !!item && item.type === 'equipment' && item.slot !== 'ammo'; // the table's rows of weight 1: gear pieces and the wrap
+          if (!gear) {
+            const n = chestQuantity(G, d, uniform), given = row.itemId === 'gold' ? withPurses(d, G, n) : n;
+            keep(row.itemId, given);
+            out.loot.push({ itemId: row.itemId, quantity: given });
+          } else if (readings['chest.gear'] === 'piece' && !/^wayfarer_wrap_t\d+$/.test(row.itemId)) { // the wrap is the log's to give (chest.rolls)
+            keep(row.itemId, 1);
+            out.loot.push({ itemId: row.itemId, quantity: 1 });
+          }
+          out.rolls++;
+          out.entries.push(...account.took(book.roll({ of: 'chestRoll', tier })));
+        }
+      }
+      if (!d.chestRolls) d.chestRolls = {};
+      d.chestRolls[tier] = (d.chestRolls[tier] || 0) + out.rolls;
+      return out;
+    },
+    /**
      * Give `gold` to Alms (rule alms.donate): the gold is gone, Alms gains the XP the Alms panel shows for it, and no
      * time passes. Returns { xp, entries }.
      */
@@ -595,6 +671,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (!nodeOf.has(to)) throw new Error('sim: no node ' + to);
       const won = [], from = sim.place, out = { seconds: 0, pixels: 0, entries: won };
       if (to === from) return out;
+      let start = from; // where the walked part begins
       let pixels = d.getPathDistance(from, to);
       // a teleport crystal's charge fires on a task's walk longer than its tier's distance (rule teleport.fire)
       const stack = d.activePotions && d.activePotions.teleport, head = task && stack && stack[0];
@@ -608,11 +685,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           : banks[Math.floor(uniform() * banks.length)].id; // readings['teleport.random']: every bank alike
         if (landed !== to || dest.type === 'bank') emptyBag(); // landed at a bank
         pixels = landed === to ? 0 : d.getPathDistance(landed, to);
+        start = landed;
       } else emptyBag(); // every walked route passes a bank
       if (pixels > 0) out.seconds += travel(pixels, won);
       out.pixels = pixels;
       sim.place = to;
       sim.seen.add(to);
+      passing(start, to, won);
       questEvent({ type: 'arrive', nodeId: to });
       return out;
     },

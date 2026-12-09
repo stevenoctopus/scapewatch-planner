@@ -7,7 +7,8 @@ import { collectionLog, emptyAccount, fortressBandChance } from '../entries/inde
 import { seeded } from '../bound/sampled.js';
 
 /**
- * game: loadGame()'s result. data: the game's data files and the wiki tables (entries/world.js). seed: the run's luck.
+ * game: loadGame()'s result. data: the game's data files and the wiki tables (entries/world.js), with `chests` the
+ * wiki's loot table per chest tier ({ tier: [{ itemId, weight }] }; without it no chest can be opened). seed: the run's luck.
  * Returns the simulation (play.js) with `queue` (queue.js), `weights` (the lever settings the queue rolls by, as the
  * game's Task Weights screen holds them: set weights.weights) and `log`. The game's shared modules roll with this
  * simulation's numbers from here on (one simulation at a time per loaded game).
@@ -29,7 +30,7 @@ export function gameSim(game, data, { seed = 1, total, startMs = 0 } = {}) {
   weights.weights = weights.weights || { skills: {}, activities: {}, nodes: {} };
   const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
     entries: log.entries, total: log.total, uniform, curve, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids,
-    levers: weights.weights, startMs });
+    levers: weights.weights, startMs, chests: data.chests });
   game.rollWith(uniform); // the game's attack code rolls with this run's luck
   const itemOf = new Map(log.entries.map(e => [e.id, e.itemId]));
   const ownsItem = id => { for (const e of sim.book.owned) if (itemOf.get(e) === id) return true; return false; };
