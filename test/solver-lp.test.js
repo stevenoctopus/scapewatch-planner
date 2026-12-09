@@ -106,3 +106,25 @@ test('random programmes: the proven bound never exceeds the value, and equals it
     near(r.bound, r.value, 1e-6);
   }
 });
+
+test('the working table is built again from the programme\'s own numbers as the solve goes: after every pivot it gives the same answers', () => {
+  // `every`: the pivots between two rebuilds (a rebuild throws away the round-off the pivots have piled up)
+  const diet = { cost: [2, 3], rows: [row([1, 2], '>=', 8), row([3, 1], '>=', 9)] };
+  const r = solveLP(diet, { every: 1 });
+  near(r.value, 13); near(r.x[0], 2); near(r.x[1], 3); near(r.y[0], 7 / 5); near(r.y[1], 1 / 5);
+  assert.ok(r.rebuilt >= 1, r.rebuilt + ' rebuilds');
+  const mixed = { cost: [1, 2, 0], rows: [row([1, 1, 0], '>=', 4), row([1, 0, 0], '<=', 3), row([0, 1, -1], '=', 0), row([0, 0, 1], '<=', 5)] };
+  near(solveLP(mixed, { every: 1 }).value, solveLP(mixed).value);
+  assert.equal(solveLP({ cost: [1], rows: [row([1], '<=', 2), row([1], '>=', 3)] }, { every: 1 }).status, 'infeasible');
+  assert.equal(solveLP({ cost: [-1], rows: [row([1], '>=', 1)] }, { every: 1 }).status, 'unbounded');
+  let seed = 4242;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let k = 0; k < 100; k++) {
+    const n = 2 + Math.floor(rnd() * 6), m = 1 + Math.floor(rnd() * 7);
+    const cost = Array.from({ length: n }, () => 0.5 + rnd() * 3);
+    const rows = Array.from({ length: m }, () => row(Array.from({ length: n }, () => (rnd() < 0.3 ? 0 : rnd() * 10 ** Math.floor(rnd() * 6 - 3))), '>=', rnd() * 10 ** Math.floor(rnd() * 6)));
+    const plain = solveLP({ cost, rows }), often = solveLP({ cost, rows }, { every: 1 + (k % 3) });
+    assert.equal(often.status, plain.status);
+    if (plain.status === 'optimal') { near(often.value, plain.value, 1e-6); near(often.bound, often.value, 1e-6); }
+  }
+});

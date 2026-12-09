@@ -12,18 +12,27 @@
 // The method is the two-phase tableau simplex on the scaled problem, Dantzig's rule with Bland's rule when it
 // stalls. It is small and dense on purpose: the programmes here have a few hundred columns and rows after the
 // requirements are merged, and a plain method is easier to check than a fast one.
+//
+// Every pivot adds a little round-off to the whole table, and over some thousands of pivots that can grow until an
+// entry that should be zero is taken for a pivot, which wrecks the table. So the table is built again from the
+// programme's own numbers every so many pivots and at the end of each phase: the inverse of the basis by
+// elimination with partial pivoting, times the first table. The round-off of the pivots before is gone then. A
+// basis that turns out singular or not feasible when it is built afresh was reached through a table that had gone
+// wrong: the solve goes back to the last basis that stood the rebuild and rebuilds more often from there.
 
 const EPS = 1e-9;      // a reduced cost or pivot smaller than this is zero
 const STALL = 40;      // degenerate pivots in a row before Bland's rule takes over
 const PIVOT = 1e-7;    // a pivot should be at least this share of the largest entry of its column
 const NUDGE = 1e-9;    // the push on a scaled right-hand side that breaks ties between bases (see below)
+const EVERY = 200;     // pivots between two rebuilds of the table
 
 /**
  * problem: { cost: number[], rows: [{ a: [[col, value], …], op: '>=' | '<=' | '=', b }], upper?: number[] }
- * Returns { status: 'optimal' | 'infeasible' | 'unbounded', x, value, y, bound, slack } where value = cost · x,
- * y holds one price per row, and bound is checkBound's proven lower bound on the value of any feasible x.
+ * Returns { status: 'optimal' | 'infeasible' | 'unbounded', x, value, y, bound, slack, rebuilt } where value = cost · x,
+ * y holds one price per row, bound is checkBound's proven lower bound on the value of any feasible x, and rebuilt
+ * is how often the table was built again. `every`: the pivots between two rebuilds.
  */
-export function solveLP(problem) {
+export function solveLP(problem, { every = EVERY } = {}) {
   const n = problem.cost.length, m = problem.rows.length;
   // scale: rows and columns in turn by the geometric mean of their largest and smallest |coefficient|, a few times
   // over, so that the entries a pivot may land on are all of the order of 1 (the right-hand sides are not: an XP
@@ -60,6 +69,41 @@ export function solveLP(problem) {
   const blocked = j => j >= n + m && artificial[j - n - m]; // an artificial never re-enters
   const asked = Float64Array.from(T, row => row[RHS]); // each row's own right-hand side, to judge what is left of it
 
+  // the first table, kept: by rows as lists (to multiply by) and whole (to read a basis's columns from)
+  const T0 = T.map(row => Float64Array.from(row));
+  const rows0 = T0.map(row => { const list = []; for (let j = 0; j < W; j++) if (row[j] !== 0) list.push([j, row[j]]); return list; });
+  const feasTol = 1e-8 * (1 + asked.reduce((t, v) => Math.max(t, v), 0));
+  let rebuilt = 0, step = Math.max(1, every), fails = 0;
+  const good = Int32Array.from(basis); // the last basis that stood a rebuild (the first one is the unit columns)
+  /** Build the table again for the basis as it is: B⁻¹ × the first table. False when the basis is singular or its solution is not feasible. */
+  const rebuild = () => {
+    const M = Array.from({ length: m }, (_, i) => { const r = new Float64Array(2 * m); for (let k = 0; k < m; k++) r[k] = T0[i][basis[k]]; r[m + i] = 1; return r; });
+    for (let k = 0; k < m; k++) {
+      let p = -1, big = 1e-11;
+      for (let i = k; i < m; i++) if (Math.abs(M[i][k]) > big) { big = Math.abs(M[i][k]); p = i; }
+      if (p < 0) return false;
+      if (p !== k) { const t = M[p]; M[p] = M[k]; M[k] = t; }
+      const row = M[k], piv = row[k];
+      for (let j = k; j < 2 * m; j++) row[j] /= piv;
+      for (let i = 0; i < m; i++) {
+        if (i === k) continue;
+        const f = M[i][k];
+        if (f !== 0) { const Mi = M[i]; for (let j = k; j < 2 * m; j++) Mi[j] -= f * row[j]; }
+      }
+    }
+    for (let k = 0; k < m; k++) {
+      const out = T[k], inv = M[k];
+      out.fill(0);
+      for (let i = 0; i < m; i++) { const f = inv[m + i]; if (f !== 0) for (const [j, v] of rows0[i]) out[j] += f * v; }
+    }
+    for (let k = 0; k < m; k++) { const c = basis[k]; for (let i = 0; i < m; i++) T[i][c] = i === k ? 1 : 0; }
+    for (let k = 0; k < m; k++) {
+      if (!(T[k][RHS] >= -feasTol)) return false;
+      if (T[k][RHS] < 0) T[k][RHS] = 0;
+    }
+    return true;
+  };
+
   /** Reduced costs for `cost` (over tableau columns) given the current basis: d_j = c_j - Σ_i c_basis(i) T[i][j]. */
   const reduced = cost => {
     const d = Float64Array.from(cost);
@@ -85,21 +129,49 @@ export function solveLP(problem) {
    * leaving row would be such a pivot is set aside for the moment and another column enters; only when every
    * column that could enter is like that does the best of them go ahead.
    */
-  const run = (d, allow) => {
-    let stalled = 0;
+  const banned = new Uint8Array(RHS); // columns whose entry wrecked a fresh table: left out for the rest of the solve
+  /**
+   * The table built afresh for the basis reached, and the reduced costs of `cost` with it. A basis that does not
+   * stand the rebuild: back to the last one that did, and rebuilds come twice as often from here (a column that
+   * does it straight from a fresh table is left out). Returns whether the basis stood.
+   */
+  const refresh = (cost, d, entered) => {
+    let stood = rebuild();
+    if (stood) good.set(basis);
+    else {
+      if (++fails > 60) throw new Error('lp: the simplex lost its accuracy');
+      if (step === 1 && entered >= 0) banned[entered] = 1;
+      step = Math.max(1, step >> 1);
+      basis.set(good);
+      if (!rebuild()) throw new Error('lp: the simplex lost its accuracy');
+    }
+    rebuilt++;
+    d.set(reduced(cost));
+    return stood;
+  };
+  const run = (d, allow, cost) => {
+    let stalled = 0, since = 0;
     const shy = new Uint8Array(RHS);
     let shyCount = 0, fallback = null;
     for (let iter = 0; iter < 50 * (n + 2 * m) + 1000; iter++) {
       let c = -1, best = -EPS;
       const bland = stalled > STALL;
       for (let j = 0; j < RHS; j++) {
-        if (shy[j] || !allow(j) || d[j] >= -EPS) continue;
+        if (shy[j] || banned[j] || !allow(j) || d[j] >= -EPS) continue;
         if (bland) { c = j; break; }
         if (d[j] < best) { best = d[j]; c = j; }
       }
       let r = -1, ratio = Infinity;
       if (c < 0) {
-        if (!fallback) return 'optimal';
+        if (!fallback) {
+          // nothing more to enter: so says the table as it is. Built afresh, it has the last word
+          if (since === 0) return 'optimal';
+          since = 0;
+          refresh(cost, d, -1);
+          if (shyCount) { shy.fill(0); shyCount = 0; }
+          stalled = 0;
+          continue;
+        }
         ({ c, r, ratio } = fallback); // every column that could enter has a small pivot: the least bad one goes
       } else {
         let top = 0;
@@ -110,7 +182,14 @@ export function solveLP(problem) {
           const q = T[i][RHS] / p;
           if (q < ratio - 1e-12 || (Math.abs(q - ratio) <= 1e-12 && (bland ? basis[i] < basis[r] : p > T[r][c]))) { ratio = q; r = i; }
         }
-        if (r < 0) return 'unbounded';
+        if (r < 0) {
+          if (since === 0) return 'unbounded';
+          since = 0; // so says the table as it is: built afresh, it has the last word
+          refresh(cost, d, -1);
+          if (shyCount) { shy.fill(0); shyCount = 0; }
+          fallback = null; stalled = 0;
+          continue;
+        }
         if (T[r][c] < PIVOT * top) {
           if (!fallback || T[r][c] / top > fallback.share) fallback = { c, r, ratio, share: T[r][c] / top };
           shy[c] = 1; shyCount++;
@@ -121,6 +200,7 @@ export function solveLP(problem) {
       pivot(d, r, c);
       if (shyCount) { shy.fill(0); shyCount = 0; }
       fallback = null;
+      if (++since >= step) { since = 0; if (!refresh(cost, d, c)) stalled = 0; }
     }
     throw new Error('lp: the simplex did not finish');
   };
@@ -129,22 +209,24 @@ export function solveLP(problem) {
   const c1 = new Float64Array(W);
   for (let i = 0; i < m; i++) if (artificial[i]) c1[n + m + i] = 1;
   let d = reduced(c1);
-  run(d, j => !blocked(j));
+  run(d, j => !blocked(j), c1);
   let infeasibility = 0;
   for (let i = 0; i < m; i++) if (blocked(basis[i])) infeasibility += T[i][RHS] / Math.max(1, asked[basis[i] - n - m]);
   if (infeasibility > 1e-7) return { status: 'infeasible' };
   // an artificial still basic sits at zero: pivot it out where a real column can take its place
+  let swapped = false;
   for (let i = 0; i < m; i++) {
     if (!blocked(basis[i])) continue;
     let c = -1, big = 1e-7;
     for (let j = 0; j < n + m; j++) if (Math.abs(T[i][j]) > big) { big = Math.abs(T[i][j]); c = j; }
-    if (c >= 0) pivot(d, i, c);
+    if (c >= 0) { pivot(d, i, c); swapped = true; }
   }
+  if (swapped) refresh(c1, d, -1);
   // phase 2: the real cost (scaled columns)
   const c2 = new Float64Array(W);
   for (let j = 0; j < n; j++) c2[j] = problem.cost[j] * colScale[j];
   d = reduced(c2);
-  if (run(d, j => !blocked(j)) === 'unbounded') return { status: 'unbounded' };
+  if (run(d, j => !blocked(j), c2) === 'unbounded') return { status: 'unbounded' };
 
   const x = new Float64Array(n);
   for (let i = 0; i < m; i++) if (basis[i] < n) x[basis[i]] = Math.max(0, T[i][RHS]) * colScale[basis[i]];
@@ -155,7 +237,7 @@ export function solveLP(problem) {
   for (let j = 0; j < n; j++) value += problem.cost[j] * x[j];
   const slack = problem.rows.map(r => r.a.reduce((s, [j, v]) => s + v * x[j], 0) - r.b);
   const proof = checkBound(problem, y);
-  return { status: 'optimal', x: Array.from(x), value, y: proof.y, bound: proof.bound, slack };
+  return { status: 'optimal', x: Array.from(x), value, y: proof.y, bound: proof.bound, slack, rebuilt };
 }
 
 /**

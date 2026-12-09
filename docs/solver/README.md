@@ -129,7 +129,8 @@ Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), 
 closing more of the ledger, and rates that depend on what is owned.
 
 The sampled floor for the same entries: **360.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
-draws from 327 to 424). A draw on which the solver loses accuracy is counted at the best of what
+draws from 327 to 424; all 400 solve since the solver builds its table again from the programme's own numbers
+every 200 pivots and at the end of each phase, which throws away the round-off the pivots pile up). A draw on which the solver loses accuracy is counted at the best of what
 the row prices at hand prove for it (the mean form's, the last solved draw's, the hardest solved draw's: any row
 prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
 the last of them, not for one.
@@ -577,8 +578,18 @@ never clears keeps the floor's figures, as a mob it cannot beat does. A level 70
 clears the Feeble Dungeon in 190 s for 318 HP of food; the account of the 9 Dec export clears it in none of 40 dry
 runs, with any amount of food.
 
+The hours of an order of milestones: `phases.js` `phased` turns a row of phases into one economy. Each phase has
+its own columns (the rates that hold while it lasts); what a phase makes is there in every later phase and in no
+earlier one; a need can be due by the end of a phase (the unlock that ends it). `order.js` `orderPlan(game, data,
+sim, [[entry, …], …])` builds the phases on the real game: each group of milestones is won in a phase of its own,
+at the account's rates with the groups before it owned, with what the account has reached now; the last phase is
+the plan of all the rest. About 2 s for one or two milestones. For an armed new account the Rage Slime's lantern
+first takes 12.2 hours and makes the whole 854 plan hours shorter; that lantern and then the first chest's lantern
+is 0.9 hours shorter than the other way round (what each saves on the other's phase). The hours are dominated by
+the last phase, which is still at nearly today's rates, so only differences between orders mean something yet.
+
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
-and the search over milestone orders. The reroll price and the
+levels as steps of an order, and the search over milestone orders itself. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
 replace.

@@ -37,3 +37,13 @@ test('real game: the hours of an order of milestones: the lantern first at an ar
   // a milestone that cannot be had as the account is now cannot come first
   assert.throws(() => orderPlan(g, data, sim, [['raid_gauntlet/gauntlet_banner_t1']]), /cannot be had/);
 });
+
+test('real game: an order the solver used to lose its accuracy on (it called it impossible) is solved: a chest lantern first, then the Rage Slime\'s', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1', chest = 'chest_d2/enchanted_lantern_d2';
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const one = orderPlan(g, data, sim, [[lantern], [chest]]), other = orderPlan(g, data, sim, [[chest], [lantern]]);
+  // both orders hold the same work; they differ by what each lantern saves on the other's phase: a few hours of 24,000
+  assert.ok(Math.abs(one.hours - other.hours) < 0.01 * one.hours, one.hours + ' and ' + other.hours);
+  // the dear one first is the longer order
+  assert.ok(other.hours > one.hours, one.hours + ' and ' + other.hours);
+});
