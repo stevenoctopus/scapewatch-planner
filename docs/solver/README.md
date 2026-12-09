@@ -431,4 +431,20 @@ be rough; the simulator and the floor may not. To feed it, `model.js` takes per-
 (`best.activity['skill/activity']`, with `yield` and `failXp`) where they are given, and `lowerBound()` returns its
 `rowPrices`.
 
-Not built yet: picks by worth per hour, rerolls, lanes, levers, and the search over milestone orders.
+`value.js` values one queue task for the account. `taskValue(plan, sim, task, { from })` gives its worth in hours of
+the plan (its cooldowns times what the plan's column of its activity makes, and one whole finished task: a column
+says in `task` what of it comes by the task; a task that is Lucky already is the Lucky column with no slot to pay; a
+processing task is whole actions for the inputs at hand and scrap XP for the rest) and its time (the walk from where
+the account will be, the cooldowns, the bank trips of a full bag), all in expected amounts. `byWorth(planOf)` is the
+first policy built on it: of every task in the rows, the one worth most per hour of its time is picked and dragged
+to the top. No reroll, lever, tool or lane change yet, and slay tasks have no value yet. `plan.js` `planner(solve)`
+keeps a plan until an activity is newly reached or five tasks are done.
+
+First measure (five seeds, 24 hours of play from a new account, this branch only, no whole-game figure): against the
+plain policy, picks by worth finish 66 tasks instead of 50, reach total level 104 instead of 89, and walk 48% of the
+time instead of 60%. Two things it shows. Half the time is still walking, which picks alone cannot cure: node and
+size levers, rerolls and teleports are next. And the plan at today's rates is a poor yardstick: nearly all of its
+25,900 hours are top-tier XP at the rates of the day each tier is reached, so a day of early play moves it by about
+1% whichever policy plays (25,540 hours left against 25,565).
+
+Not built yet: rerolls, lanes, levers, values for slay tasks, and the search over milestone orders.

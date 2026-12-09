@@ -172,9 +172,16 @@ export function boundModel(input) {
       if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
       return m;
     };
-    columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false) });
+    // `task`: what of the column comes by the finished task ({ per: tasks in one unit of the column, makes: what one
+    // task brings }), so that who values one whole task (policy/value.js) can tell it from its actions
+    const byTask = (times, lucky) => {
+      const makes = { 'task:skilling': 1, ['task:skilling/t' + a.tier]: 1, [slot]: lucky ? 0 : f('skilling') };
+      if (panel && a.skill === panel.skill) makes[credit] = panel.creditsPerTask;
+      return { per: times * (1 + b.double) * (lucky ? 1 : got) / size.min, makes };
+    };
+    columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), task: byTask(1, false) });
     // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
-    columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max } });
+    columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max }, task: byTask(2, true) });
   }
 
   // ---- slay: one clear = the kill, the corrupted re-kill when it happens, and the respawn ----
@@ -205,8 +212,13 @@ export function boundModel(input) {
       out[slot] = slotsPerHour * hours + (lucky ? 0 : f('slay') * tasks);
       return out;
     };
-    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false) });
-    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max } });
+    const byTask = lucky => {
+      const makes = { 'task:slay': 1, [slot]: lucky ? 0 : f('slay') };
+      if (panel) makes[credit] = panel.creditsPerSlayTask;
+      return { per: tasks, makes };
+    };
+    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false), task: byTask(false) });
+    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max }, task: byTask(true) });
   }
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
   for (const r of input.raids || []) {

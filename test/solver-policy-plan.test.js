@@ -2,7 +2,8 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planner } from '../src/solver/policy/plan.js';
+import { bagSlots } from '../src/solver/sim/walk.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { gameLowerBound } from '../src/solver/bound/game.js';
 import { skillingRates } from '../src/solver/sim/skilling.js';
@@ -26,6 +27,11 @@ test('real game: the rates of an account today: each activity at its own time, s
   const range = sim.queue.sizeRange('fish/raw_shrimp');
   assert.deepEqual(rates.taskSize.gathering, { min: (range.min + range.max) / 2, max: (range.min + range.max) / 2 });
   assert.equal(rates.skilling.fish.lucky, sim.weights._calcLuckChance(null, 'fish', false));
+  // what a task's time and inputs need: the bag, the walking speed, an activity's input and what scraps pay
+  assert.equal(rates.bag, bagSlots(sim.d, g.G));
+  assert.ok(rates.walk.pixelsPerSecond > 0);
+  const cooked = [...sim.log.world.activities].find(([, a]) => a.input);
+  assert.deepEqual([rates.activity[cooked[0]].input, rates.activity[cooked[0]].scrapDivisor, r.input], [cooked[1].input, g.G.SCRAP_XP_DIVISOR, null]);
   // what is not yet taken from the account is named
   assert.deepEqual(rates.optimistic, ['combat', 'raids', 'panel']);
 });
@@ -41,4 +47,20 @@ test('real game: the plan at a new account\'s rates is far above the floor, cove
   // nothing still to come as a gift is counted: no quest XP lifts a skill past its first tiers
   near(plan.model.resources['xp:fish'].free, 0);
   assert.ok(plan.worth({ makes: { 'xp:fish<10': 1 } }) > 0);
+});
+
+test('the planner solves the plan again only when an activity is newly reached or a number of tasks has been done since', () => {
+  const activities = new Map([['fish/raw_shrimp', { skill: 'fish', level: 1 }], ['fish/raw_perch', { skill: 'fish', level: 10 }]]);
+  const sim = { account: { skills: { fish: { level: 1 } } }, log: { world: { activities } }, tasksDone: { fish: 0, slay: 0 } };
+  let solved = 0;
+  const plan = planner(s => ({ n: ++solved, of: s }), { every: 3 });
+  assert.deepEqual([plan(sim).n, plan(sim).n, plan(sim).of === sim], [1, 1, true]);
+  sim.account.skills.fish.level = 9; sim.tasksDone.fish = 2;
+  assert.equal(plan(sim).n, 1); // a level that reaches nothing new, two tasks
+  sim.account.skills.fish.level = 10;
+  assert.equal(plan(sim).n, 2); // the perch is reached
+  sim.tasksDone.slay = 2;
+  assert.equal(plan(sim).n, 2);
+  sim.tasksDone.fish = 3;
+  assert.equal(plan(sim).n, 3); // three tasks since the last solve
 });

@@ -24,7 +24,7 @@ import { worth } from '../bound/economy.js';
 import { skillingRates } from '../sim/skilling.js';
 import { xpBonus } from '../sim/xp.js';
 import { respawnSeconds, corruptionChance } from '../sim/slay.js';
-import { walkSpeed } from '../sim/walk.js';
+import { walkSpeed, bagSlots } from '../sim/walk.js';
 import { PLAN } from '../sim/readings.js';
 import { heldOf } from './held.js';
 
@@ -36,8 +36,8 @@ const BY_ACTIONS = ['cook', 'smith', 'craft', 'imbue', 'brew', 'discover', 'bard
 
 /**
  * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
- * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky } } for every activity. `optimistic` names
- * the parts still at the best-ever figures.
+ * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky, input, scrapDivisor } } for every activity and
+ * `bag` (its slots). `optimistic` names the parts still at the best-ever figures.
  */
 export function currentRates(game, data, sim, readings = PLAN) {
   const { G, modules } = game, d = sim.d, best = bestOf(game, data);
@@ -48,7 +48,8 @@ export function currentRates(game, data, sim, readings = PLAN) {
     const at = d.skills[a.skill], was = at.level;
     let r;
     try { if (was < a.level) at.level = a.level; r = skillingRates(d, G, a, readings); } finally { at.level = was; }
-    activity[key] = { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail, lucky: lucky(a.skill) };
+    activity[key] = { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail, lucky: lucky(a.skill),
+      input: a.input || null, scrapDivisor: r.scrapDivisor };
     if (!skilling[a.skill] || (a.level <= was && a.level >= skilling[a.skill].level)) skilling[a.skill] = { ...activity[key], level: a.level };
   }
   const middle = key => { const r = sim.queue.sizeRange(key), m = (r.min + r.max) / 2; return { min: m, max: m }; };
@@ -59,7 +60,7 @@ export function currentRates(game, data, sim, readings = PLAN) {
     respawnSeconds: respawnSeconds(d, G, true), corruption: corruptionChance(d, G, false, readings) };
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  return { ...best, skilling, activity, taskSize, slay, xpBonus: bonus,
+  return { ...best, skilling, activity, taskSize, slay, xpBonus: bonus, bag: bagSlots(d, G),
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     optimistic: ['combat', 'raids', 'panel'] };
 }
@@ -76,4 +77,19 @@ export function planOf(game, data, sim, { readings = PLAN } = {}) {
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false });
   const r = lowerBound(input);
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
+}
+
+/**
+ * A plan kept until it is stale: `solve(sim)` (for the real game: sim => planOf(game, data, sim)) runs again only
+ * when an activity is newly reached or `every` tasks have been done since the last solve. Returns sim => plan.
+ */
+export function planner(solve, { every = 5 } = {}) {
+  let plan = null, reached = '', tasks = 0;
+  return sim => {
+    const open = {}, done = Object.values(sim.tasksDone).reduce((t, n) => t + n, 0);
+    for (const a of sim.log.world.activities.values()) if (a.level <= sim.account.skills[a.skill].level) open[a.skill] = (open[a.skill] || 0) + 1;
+    const now = JSON.stringify(open);
+    if (!plan || now !== reached || done - tasks >= every) { plan = solve(sim); reached = now; tasks = done; }
+    return plan;
+  };
 }

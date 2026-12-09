@@ -1,0 +1,69 @@
+// What a queue task is worth to an account, and how long it takes: the measure the policy picks by.
+//
+// The worth is in hours of a plan (plan.js planOf: the floor's programme at the account's own rates): what the
+// task's actions and its end make, at the plan's row prices. The time is the walk to the task's node from where the
+// account will be, the task's cooldowns and its bank trips. Both are ESTIMATES in expected amounts (the simulator
+// plays the task exactly): no teleport or movement potion is counted, every item made takes a bag slot, a
+// processing task without all its inputs runs the rest on scraps, and a task's place in the plan is its column's
+// (`do:<activity>`, or `lucky:<activity>` for a task that is Lucky already, whose slot is not paid again: picking
+// another task of its row would lose it).
+import { PLAN } from '../sim/readings.js';
+
+const HOUR = 3600;
+const columnsOf = new WeakMap(), nodesOf = new WeakMap();
+const column = (plan, id) => (columnsOf.get(plan.model) || columnsOf.set(plan.model, new Map(plan.model.columns.map(c => [c.id, c]))).get(plan.model)).get(id);
+const node = (d, id) => (nodesOf.get(d.nodesData) || nodesOf.set(d.nodesData, new Map(d.nodesData.map(n => [n.id, n]))).get(d.nodesData)).get(id);
+
+/**
+ * The value of queue task `task` ({ kind: 'skilling', activity, node, quantity (left), lucky }) to the account of
+ * `sim` by `plan` (plan.js planOf), started from node `from`. Returns { hours (its worth), seconds (walk + work +
+ * bank trips), walk, work, trips (their number), cooldowns, rate (worth in hours per hour of its time) }, or null
+ * for a kind of task that has no value yet (slay).
+ */
+export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN } = {}) {
+  if (task.kind !== 'skilling') return null;
+  const r = plan.rates.activity[task.activity], col = column(plan, (task.lucky ? 'lucky:' : 'do:') + task.activity);
+  if (!r || !col) throw new Error('value: the plan has no activity ' + task.activity);
+  // cooldowns to the task's end: a Lucky cooldown cannot fail and counts lucky.progress; a double gather counts twice
+  const step = task.lucky ? readings['lucky.progress'] * (1 + r.double) : r.yield * (1 + r.double);
+  const cooldowns = task.quantity / step, work = cooldowns * r.seconds;
+  // the share of the actions that have an input of their own (the rest run on scraps: XP at 1 / scrapDivisor, nothing made)
+  const whole = r.input ? Math.min(1, (sim.items.get(r.input) || 0) / task.quantity) : 1, onXp = whole + (1 - whole) / (r.scrapDivisor || 1);
+  const makes = {};
+  for (const [res, n] of Object.entries(col.makes)) {
+    const byTask = col.task && col.task.makes[res] !== undefined ? col.task.per * col.task.makes[res] : 0;
+    makes[res] = cooldowns * (n - byTask) * (res.startsWith('xp:') ? onXp : whole);
+  }
+  // one whole task ends, whatever the plan counts a task's size as
+  for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
+  const hours = plan.worth({ makes });
+  const d = sim.d, at = node(d, task.node), speed = plan.rates.walk.pixelsPerSecond;
+  const walk = task.node === from ? 0 : d.getPathDistance(from, task.node) / speed;
+  // the bag fills by the item gathered, or by the cooldown where an input is carried; it is banked each time it is full before the end
+  const slots = r.input ? cooldowns : task.quantity;
+  const trips = at && at.type !== 'bank' ? Math.max(0, Math.ceil(slots / plan.rates.bag - 1e-9) - 1) : 0;
+  const seconds = walk + work + trips * 2 * ((at && at.nearestBankDistance) || 0) / speed;
+  return { hours, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
+}
+
+/**
+ * The policy that picks by worth: of every task in the rows, the one worth most per hour of its time goes to the
+ * top, picked. `planOf(sim)` gives the plan of the account as it is (plan.js planner); the walk is counted from
+ * where the task under way ends. No reroll, no lever, no tool, no lane change; a slay task is done only when the
+ * top row has nothing else.
+ */
+export function byWorth(planOf, { readings = PLAN } = {}) {
+  return {
+    choose(sim) {
+      const plan = planOf(sim), from = (sim.task && sim.task.node) || sim.place;
+      let best = null;
+      sim.queue.rows.forEach((row, i) => row.options.forEach((o, j) => {
+        const v = taskValue(plan, sim, o, { from, readings });
+        if (v && (!best || v.rate > best.rate)) best = { row: i, option: j, rate: v.rate };
+      }));
+      if (!best) return;
+      sim.queue.pick(best.row, best.option);
+      if (best.row > 0) sim.queue.move(best.row, 0);
+    },
+  };
+}

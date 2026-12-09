@@ -137,6 +137,23 @@ test('an activity can have rates of its own: its time, the share of its actions 
   near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], best: lucky })).hours, (n + n * 0.03 * 0.5 * 30 / 0.7) * 2 / 3600);
 });
 
+test('a column says what of it comes by the finished task, so that one whole task can be told from its actions', () => {
+  // tasks of 10 to 30: an action is counted as a tenth of a task; a 20% Lucky chance on 3 options: 0.6 slots a task
+  const best = base().best; best.skilling.mine = { ...plain, lucky: 0.2 };
+  const m = boundModel(base({ activities: [copper], encounters: [{ taskId: 'rat', level: 1, slayXp: 5, hp: 10 }], entries: [cape('mine', 1e6)], best,
+    rules: { ...base().rules, panel: { skill: 'mine', cost: 10, xp: 100, creditsPerTask: 1, creditsPerSlayTask: 2 } } }));
+  const col = id => m.columns.find(c => c.id === id);
+  near(col('do:mine/copper').task.per, 0.1);
+  assert.deepEqual(col('do:mine/copper').task.makes, { 'task:skilling': 1, 'task:skilling/t0': 1, 'slot:lucky': 0.2 * 3, 'credit:panel': 1 });
+  // a Lucky cooldown is two actions; a Lucky task brings no offer of its own in the model
+  near(col('lucky:mine/copper').task.per, 0.2);
+  assert.deepEqual(col('lucky:mine/copper').task.makes, { 'task:skilling': 1, 'task:skilling/t0': 1, 'slot:lucky': 0, 'credit:panel': 1 });
+  near(col('kill:rat').task.per, 0.1);
+  assert.deepEqual(col('kill:rat').task.makes, { 'task:slay': 1, 'slot:lucky': 0.2 * 3, 'credit:panel': 2 });
+  // the part by the task is in the column's own makes already
+  near(col('do:mine/copper').makes['task:skilling'], 0.1);
+});
+
 test('a chain of relics takes the tasks of each link in turn; tasks are counted at their smallest size', () => {
   const way = chance => [{ from: { of: 'task', kinds: ['skilling', 'slay'] }, chance }];
   const novice = { id: 'relics/novice', need: { ways: way(0.01) } };
