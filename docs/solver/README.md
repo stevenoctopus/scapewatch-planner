@@ -104,6 +104,20 @@ against.
   each at its best XP bonus and doubled as on a Lucky task. That closes Life, Dodge and Defend. The six attack
   skills stay open until gems are counted.
 - **`bound/game.js`** gathers all of that for the real game.
+- **`bound/sampled.js`** is the sampled bound (step 4). The mean form above asks of a drop at chance p only the
+  1/p rolls every route needs on average, which is weak where many drops share a source: the route must go on
+  until the last of them falls. So every chance entry gets a threshold of luck, an Exp(1) number drawn before play
+  starts; a check at chance q uses up -ln(1 - q) of it, and the entry is had at the check that uses it up, which is
+  exactly a roll that succeeds with chance q. For the thresholds as drawn, any route needs at least the floor of
+  the programme with "hazard used >= threshold" rows, and since the thresholds are independent of everything else
+  that is random, the rows that hold on average still do. So the mean finish time of any route is at least the
+  mean of that floor over draws. A roll that can give several things is read as checks in turn, the rarest first,
+  which makes the draws independent whatever the roll does. A pool's row is drawn as one threshold per member, and
+  a chain of relics as one per link. Ways counted in XP (pets, lucky tools) stay in the mean form for now, which
+  holds beside any draw. The mean over draws is an estimate, so it comes with a standard error; the mean form's
+  floor needs no draws and stays proven on its own.
+
+    node scripts/bound.mjs --samples 400    # the sampled floor as well, about 0.25 s a draw
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
@@ -112,6 +126,10 @@ far below any real finish time, and the method makes it so: it charges every act
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
+
+The sampled floor for the same entries: **371.5 hours**, the mean of 400 draws (standard error 0.9 hours; single
+draws from 339 to 456). Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
+the last of them, not for one.
 
 The script also lists the rules behind the floor that the game does not publish, in two groups. Most are rules the
 floor **holds either way** on: the register's `bound` says how the lower bound reads the rule, which is the reading
@@ -134,3 +152,4 @@ keeps that list from growing unseen.
 | Vigor, Spirit and Barter XP closed: walking, kills on and off a task, the Barter panel | 298 h | 1,400 |
 | Quests, at no time of their own (their levels, dungeons cleared and Fortress waves held are asked for) | 298 h | 1,641 |
 | Fight time: a kill costs its mob's HP at the top damage rate; Life, Dodge and Defend XP closed | 328 h | 1,659 |
+| The same, sampled: every drop's luck drawn, mean of 400 draws (step 4) | 371.5 h ± 0.9 | 1,659 |

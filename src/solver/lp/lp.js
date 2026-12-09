@@ -15,6 +15,7 @@
 
 const EPS = 1e-9;      // a reduced cost or pivot smaller than this is zero
 const STALL = 40;      // degenerate pivots in a row before Bland's rule takes over
+const PIVOT = 1e-7;    // a pivot should be at least this share of the largest entry of its column
 const NUDGE = 1e-9;    // the push on a scaled right-hand side that breaks ties between bases (see below)
 
 /**
@@ -78,28 +79,48 @@ export function solveLP(problem) {
     if (f !== 0) { for (let j = 0; j < W; j++) d[j] -= f * row[j]; d[c] = 0; }
     basis[r] = c;
   };
-  /** Run the simplex on reduced costs d. Returns 'optimal' or 'unbounded'. */
+  /**
+   * Run the simplex on reduced costs d. Returns 'optimal' or 'unbounded'.
+   * A pivot far smaller than its column's largest entry multiplies round-off by its inverse. So a column whose
+   * leaving row would be such a pivot is set aside for the moment and another column enters; only when every
+   * column that could enter is like that does the best of them go ahead.
+   */
   const run = (d, allow) => {
     let stalled = 0;
+    const shy = new Uint8Array(RHS);
+    let shyCount = 0, fallback = null;
     for (let iter = 0; iter < 50 * (n + 2 * m) + 1000; iter++) {
       let c = -1, best = -EPS;
       const bland = stalled > STALL;
       for (let j = 0; j < RHS; j++) {
-        if (!allow(j) || d[j] >= -EPS) continue;
+        if (shy[j] || !allow(j) || d[j] >= -EPS) continue;
         if (bland) { c = j; break; }
         if (d[j] < best) { best = d[j]; c = j; }
       }
-      if (c < 0) return 'optimal';
       let r = -1, ratio = Infinity;
-      for (let i = 0; i < m; i++) {
-        const p = T[i][c];
-        if (p <= EPS) continue;
-        const q = T[i][RHS] / p;
-        if (q < ratio - 1e-12 || (Math.abs(q - ratio) <= 1e-12 && (bland ? basis[i] < basis[r] : p > T[r][c]))) { ratio = q; r = i; }
+      if (c < 0) {
+        if (!fallback) return 'optimal';
+        ({ c, r, ratio } = fallback); // every column that could enter has a small pivot: the least bad one goes
+      } else {
+        let top = 0;
+        for (let i = 0; i < m; i++) {
+          const p = T[i][c];
+          if (p > top) top = p;
+          if (p <= EPS) continue;
+          const q = T[i][RHS] / p;
+          if (q < ratio - 1e-12 || (Math.abs(q - ratio) <= 1e-12 && (bland ? basis[i] < basis[r] : p > T[r][c]))) { ratio = q; r = i; }
+        }
+        if (r < 0) return 'unbounded';
+        if (T[r][c] < PIVOT * top) {
+          if (!fallback || T[r][c] / top > fallback.share) fallback = { c, r, ratio, share: T[r][c] / top };
+          shy[c] = 1; shyCount++;
+          continue;
+        }
       }
-      if (r < 0) return 'unbounded';
       stalled = ratio <= 1e-12 ? stalled + 1 : 0;
       pivot(d, r, c);
+      if (shyCount) { shy.fill(0); shyCount = 0; }
+      fallback = null;
     }
     throw new Error('lp: the simplex did not finish');
   };
