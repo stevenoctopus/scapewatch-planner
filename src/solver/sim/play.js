@@ -11,6 +11,9 @@ import { skillingRates, cooldown, gatheredAs } from './skilling.js';
 import { PLAN } from './readings.js';
 import { fightSheet, mobLife, combatXp } from './fight.js';
 import { pickFood, foodSaver } from './food.js';
+import { crafting } from './craft.js';
+import { wear, takeOff } from './gear.js';
+import { ammoSaver } from './ammo.js';
 import { respawnSeconds, corruptionChance, spiritRegen, lootRoll } from './slay.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
@@ -23,7 +26,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, encounters = [], mobTypes = {} }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, encounters = [], mobTypes = {} }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const mobEntry = new Map(entries.filter(e => e.mob).map(e => [e.group + '/' + e.itemId, e.id]));
@@ -51,7 +54,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   };
   const keep = (id, n = 1) => sim.items.set(id, (sim.items.get(id) || 0) + n);
   // auto-eat in a fight (food.js): one food out of the items when HP is low enough, healed by the game's own code
-  const perSweet = registered('food.saver').value.perSweet;
+  const perSweet = registered('food.saver').value.perSweet, perAmmoItem = registered('ammo.saver').value.perItem;
+  const changed = new Set(); // loadouts whose gear changed since they were last fought with
+  let fought = 'melee_1';    // the loadout last fought with
   const eating = (sheet, clock) => tooltips && {
     clock, cooldown: tooltips._eatCooldownSeconds(),
     wants: s => s.hp <= sim.autoEat.hpThreshold * sheet.maxHp + 1e-9,
@@ -99,6 +104,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     act(key, { lucky = false } = {}) {
       const act = activities.get(key);
       if (!act) throw new Error('sim: no activity ' + key);
+      if (act.level > account.skills[act.skill].level) throw new Error('sim: ' + act.id + ' needs ' + act.skill + ' level ' + act.level);
       const c = cooldown(act, ratesOf(key, act), { lucky, stock: act.input ? sim.items.get(act.input) || 0 : 0, uniform, readings });
       sim.clock += c.seconds;
       if (c.used) sim.items.set(act.input, sim.items.get(act.input) - c.used);
@@ -149,12 +155,26 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * Fight the mob of encounter `taskId` until it or the account is out of HP. wait: the mob was just killed, so
      * its respawn is waited for first. onTask: it is the active slay task's mob. corrupted: it is the corrupted
      * mob a kill brought back. Returns { seconds, killed, died, counts (toward the task), corrupts (the kill
-     * corrupted the mob), bites (foods auto-eat took), entries }.
+     * corrupted the mob), bites (foods auto-eat took), ammo (arrows or missiles used up), entries }.
      */
     kill(taskId, { wait = false, onTask = true, lucky = false, chaosTask = false, corrupted = false } = {}) {
       const enc = encounterOf.get(taskId), sheet = sheetOf(taskId, corrupted), mob = mobTypes[enc.mobs[0].mobType];
-      const out = { seconds: wait ? respawnSeconds(d, G, onTask) : 0, killed: false, died: false, counts: 0, corrupts: false, bites: 0, entries: [] };
-      const life = mobLife({ G, player: sheet.player, mob: sheet.mob, state: sim.vitals, readings, food: eating(sheet, sim.clock + out.seconds) });
+      const out = { seconds: wait ? respawnSeconds(d, G, onTask) : 0, killed: false, died: false, counts: 0, corrupts: false, bites: 0, ammo: 0, entries: [] };
+      // gear changed on this loadout, or another loadout than last time: the first attack waits longer (rule gear.swap)
+      const swapped = readings['gear.swap'] && (changed.has(sim.loadout) || fought !== sim.loadout);
+      changed.delete(sim.loadout); fought = sim.loadout;
+      const player = {
+        interval: sheet.player.interval, first: sheet.player.interval * (swapped ? G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : 1),
+        strike(spirit) { // an attack of a style that uses ammo takes one, unless the saver keeps it (rule ammo.use)
+          const damage = sheet.player.strike(spirit);
+          if (sheet.ammo && sim.items.get(sheet.ammo) > 0) {
+            const save = ammoSaver(d, G, d.itemsData[sheet.ammo].ammoType, perAmmoItem);
+            if (!(save > 0 && uniform() < save)) { sim.items.set(sheet.ammo, sim.items.get(sheet.ammo) - 1); out.ammo++; }
+          }
+          return damage;
+        },
+      };
+      const life = mobLife({ G, player, mob: sheet.mob, state: sim.vitals, readings, food: eating(sheet, sim.clock + out.seconds) });
       out.bites = life.bites;
       out.seconds += life.seconds;
       sim.clock += out.seconds;
@@ -193,6 +213,32 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (special.effect === 'slay_skip' && uniform() < special.params.skipChance) out.counts = 0;
       }
       return out;
+    },
+    /**
+     * Make `quantity` of a Smith, Craft or Imbue recipe's item (craft.js), with `skill` where two skills can make
+     * it. Takes no time. Returns { made (items), xp, entries }; throws when the game would refuse the craft.
+     */
+    craft(itemId, { skill, quantity = 1 } = {}) {
+      if (!world) throw new Error('sim: no recipes to craft from');
+      const c = crafting(world, d, id => sim.items.get(id) || 0, itemId, { skill, quantity, readings });
+      for (const u of c.uses) sim.items.set(u.itemId, sim.items.get(u.itemId) - u.qty);
+      keep(itemId, c.made);
+      const won = [];
+      if (c.xp > 0) gainXp(c.skill, c.xp, won);
+      won.push(...account.took(book.roll({ of: 'craft', item: itemId })));
+      return { made: c.made, xp: c.xp, entries: won };
+    },
+    /** Put an item held on a loadout (gear.js). Returns { slot, was, off }; throws when it cannot be worn. */
+    equip(loadout, itemId) {
+      const r = wear(d, G, id => sim.items.get(id) || 0, loadout, itemId, readings);
+      if (r.was !== itemId || r.off.length) { version++; changed.add(loadout); }
+      return r;
+    },
+    /** Empty a slot of a loadout. Returns the item that was on it, or null. */
+    unequip(loadout, slot) {
+      const was = takeOff(d, G, loadout, slot);
+      if (was) { version++; changed.add(loadout); }
+      return was;
     },
     /**
      * Dying (the client's own text): the task is cancelled, at the price of skipping it in reroll credits and

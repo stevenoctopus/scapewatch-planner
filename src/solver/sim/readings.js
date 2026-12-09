@@ -23,6 +23,12 @@ export const PLAN = {
   'slay.corruptionSlates': 'outside', // the slates' corruption chance is not doubled on a Chaos master task
   'slay.corruptedReKill': { counts: false, wait: true }, // the corrupted mob comes after a respawn wait; its re-kill does not count toward the task
   'death.hp': 1,             // HP after a death ('full': all of it)
+  'craft.xp': { bonus: false }, // a recipe pays its bare xpPerCraft, as one gain per request
+  'gear.twoHanded': true,    // a two-handed weapon leaves no room for an offhand item
+  'gear.copies': 'each',     // every loadout that wears an item needs its own copy
+  'gear.swap': true,         // a gear or loadout change before a fight triples the wait for its first attack
+  'ammo.use': 'attack',      // one arrow or missile per attack, hit or miss; nothing is equipped in place of ammo that ran out
+  'craft.save': 0,           // the chance a craft keeps its materials
 };
 
 /** What is wrong with PLAN against the register's rules: a key that is no open rule there. */

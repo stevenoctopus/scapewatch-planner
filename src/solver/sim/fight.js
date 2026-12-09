@@ -27,6 +27,7 @@ import { PLAN } from './readings.js';
  * One life of a mob, from the moment it appears until it or the player is out of HP.
  * player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }: strike gives the final damage of one
  * attack (0 for a miss), told whether the PLAYER has spirit. state: { hp, spirit }, changed in place.
+ * player.first: seconds to the player's first attack where that is not one interval (after a gear swap).
  * food: auto-eat, or nothing: { clock (the simulation's clock when the mob appears), cooldown (seconds between
  * bites), wants(state) (HP is at or below the eating threshold), take(state) (eat one food: the HP it gave, 0 when
  * nothing fits) }; state.biteReady is the clock time from which the next bite may be taken.
@@ -36,7 +37,7 @@ import { PLAN } from './readings.js';
 export function mobLife({ G, player, mob, state, readings = PLAN, food = null }) {
   const out = { seconds: 0, hits: [], taken: 0, attacks: { player: 0, mob: 0 }, bites: 0, killed: false, died: false };
   const overkill = readings['combat.overkill'];
-  let hp = mob.hp, nextPlayer = player.interval, nextMob = mob.interval;
+  let hp = mob.hp, nextPlayer = player.first !== undefined ? player.first : player.interval, nextMob = mob.interval;
   // auto-eat: the next bite, in seconds of this life (the cooldown is kept on the simulation's clock)
   const ready = () => Math.max(0, (state.biteReady || 0) - food.clock);
   const biteWhen = now => (food && food.wants(state) ? Math.max(now, ready()) : Infinity);

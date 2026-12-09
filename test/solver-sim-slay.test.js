@@ -19,13 +19,16 @@ const G = {
   SPIRIT_CONDUIT_ALMS_REQUIREMENTS: { spirit_conduit_1: 3 }, SPIRIT_CONDUIT_BONUSES: [0.1], SPIRIT_CONDUIT_MIN_BONUSES: [3],
   spiritRegenOnKill: (max, pct, min) => Math.max(3 + (min || 0), Math.floor(max * (0.1 + (pct || 0)))),
   COMBAT_TOOL_SKILLS: ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend'],
-  COMBAT_STYLE_MAP: { crush: { accSkill: 'strike', strSkill: 'heft', accBonus: 'crushAttack', defBonus: 'crushDefense', strBonus: 'meleeStrength' } },
+  COMBAT_STYLE_MAP: { crush: { accSkill: 'strike', strSkill: 'heft', accBonus: 'crushAttack', defBonus: 'crushDefense', strBonus: 'meleeStrength' },
+    range: { accSkill: 'sight', strSkill: 'draw', accBonus: 'rangeAttack', defBonus: 'rangeDefense', strBonus: 'rangeStrength', ammoType: 'arrow' } },
   FOOD_AUTO_EAT_HP_THRESHOLD: 0.75, FOOD_AUTO_EAT_MAX_WASTE_FRACTION: 0.25, FOOD_SAVER_ALMS_TIERS: [{ almsLevel: 2, bonus: 0.02 }], SWEET_SAVER_ITEMS: ['sweet_1'],
+  ARROW_SAVER_ALMS_TIERS: [{ almsLevel: 2, bonus: 0.05 }], MISSILE_SAVER_ALMS_TIERS: [{ almsLevel: 3, bonus: 0.05 }], FEATHER_SAVER_ITEMS: ['feather_1'], SHARD_SAVER_ITEMS: ['shard_1'],
+  EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER: 3, EQUIPMENT_SLOTS: ['head', 'ammo', 'mainhand', 'offhand'], LOADOUT_DEFS: { melee_1: { family: 'melee' }, range_1: { family: 'range' } }, canEquipOnLoadout: () => true,
   resolveCombatStyle: style => style, critChance: () => 0.05, critDamageMult: () => 120, mobCritChance: () => 0.05, mobCritDamageMult: () => 120,
 };
-const SKILLS = ['fish', 'life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'vigor', 'slay', 'alms', 'luck'];
+const SKILLS = ['fish', 'life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'dodge', 'defend', 'vigor', 'slay', 'alms', 'luck'];
 const client = (over = {}) => ({
-  skills: null, unlocks: {}, collections: {}, collectionsCount: 0, itemsData: { shrimp: { healHP: 6 }, crab: { healHP: 18 }, reducer_t1: { slot: 'special', special: { effect: 'slay_double', params: { doubleChance: 0.3 } } }, rod_t1: { unlockType: 'tool' } },
+  skills: null, unlocks: {}, collections: {}, collectionsCount: 0, itemsData: { shrimp: { healHP: 6 }, crab: { healHP: 18 }, helmet: { slot: 'head' }, arrow: { slot: 'ammo', ammoType: 'arrow', stackable: true }, reducer_t1: { slot: 'special', special: { effect: 'slay_double', params: { doubleChance: 0.3 } } }, rod_t1: { unlockType: 'tool' } },
   equipmentLoadouts: {},
   actionDurationFor: () => 5, successChanceFor: () => 1, doubleGatherOrSaveFor: () => 0,
   getSkillXpBonus: () => 0, getTotalLevel() { return Object.values(this.skills).reduce((t, s) => t + s.level, 0); },
@@ -38,7 +41,7 @@ const client = (over = {}) => ({
 const scripted = (blows, mobBlows = []) => ({
   CombatMath: {
     computeAttack: a => ({ attackInterval: a.weaponSpeed }),
-    resolveAttack: (a, b) => ({ finalDamage: (a.weaponSpeed === 3 ? blows.shift() : mobBlows.shift()) || 0 }),
+    resolveAttack: (a, b) => { if (a.weaponSpeed === 3) (blows.ammo ||= []).push(a.hasAmmo); return { finalDamage: (a.weaponSpeed === 3 ? blows.shift() : mobBlows.shift()) || 0 }; },
   },
   SpecialEffects: {
     attackerPassives: () => ({}), defenderPassives: () => ({}),
@@ -254,4 +257,53 @@ test('on the real game: a fresh account kills Feeble Acid Slimes unarmed until t
   assert.ok(sim.clock - before > 4.4, 'at least one attack was made');
   if (r.died) { assert.equal(sim.vitals.hp, 1); assert.equal(sim.deaths, 1); assert.ok(sim.credits < 200); }
   else { assert.equal(sim.account.skills.slay.xp, 5 * 4); assert.ok(sim.vitals.hp >= 1 && sim.vitals.hp <= 20); }
+});
+
+const archer = () => client({ equipmentLoadouts: { range_1: { ammo: 'arrow' } }, computeLoadoutStats: () => ({ attackStyle: 'range', attackSpeed: 3 }) });
+
+test('a ranged attack uses one arrow, hit or miss, and the attacks after the last arrow go without', () => {
+  const blows = [1, 0, 1, 8], sim = make({ blows, d: archer() });
+  sim.loadout = 'range_1';
+  sim.items.set('arrow', 2);
+  const r = sim.kill('slime');
+  assert.equal(r.killed, true);
+  assert.deepEqual(blows.ammo, [true, true, false, false]);
+  assert.equal(sim.items.get('arrow'), 0);
+  assert.equal(r.ammo, 2);
+});
+
+test('the Arrow Saver keeps an arrow at its chance: the Alms tiers reached and a tenth per Enchanted Feather', () => {
+  const d = archer();
+  d.unlocks.feathers = { feather_1: true };
+  // the saver roll comes after each attack: 0.14 is under 0.15 and keeps the arrow, 0.2 is not
+  const sim = make({ blows: [5, 5], d, uniform: seq(0.14, 0.2, 0.999) });
+  sim.account.skills.alms.level = 2;
+  sim.loadout = 'range_1';
+  sim.items.set('arrow', 10);
+  const r = sim.kill('slime');
+  assert.equal(sim.items.get('arrow'), 9);
+  assert.equal(r.ammo, 1);
+});
+
+test('a melee attack uses nothing from the ammo slot', () => {
+  const sim = make({ blows: [5, 5], d: client({ equipmentLoadouts: { melee_1: { ammo: 'arrow' } } }) });
+  sim.items.set('arrow', 10);
+  assert.equal(sim.kill('slime').ammo, 0);
+  assert.equal(sim.items.get('arrow'), 10);
+});
+
+test('after a change of gear, or of the loadout fought with, the first attack waits three intervals', () => {
+  const sim = make({ blows: [4, 6, 10, 10, 10] });
+  sim.items.set('helmet', 1);
+  sim.equip('melee_1', 'helmet');
+  sim.kill('slime');
+  assert.equal(sim.clock, 12); // attacks at 9 s and 12 s
+  sim.kill('slime');
+  assert.equal(sim.clock, 15); // the swap is paid once
+  sim.loadout = 'range_1';
+  sim.kill('slime');
+  assert.equal(sim.clock, 24);
+  sim.equip('melee_1', 'helmet'); // gear changed on a loadout that is not fought with costs nothing here
+  sim.kill('slime');
+  assert.equal(sim.clock, 27);
 });

@@ -36,6 +36,15 @@ test('a failed action costs its time and pays the fail XP', () => {
   assert.equal(sim.items.size, 0);
 });
 
+test('an activity above the account\'s level is refused', () => {
+  const sim = newSim({
+    G, d: client(), skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 },
+    activities: new Map([['fish/raw_crab', { ...crab, level: 2 }]]), entries: [first], uniform: seq(0.1, 0.5),
+  });
+  assert.throws(() => sim.act('fish/raw_crab'), /raw_crab needs fish level 2/);
+  assert.equal(sim.clock, 0);
+});
+
 test('a success stores the item, pays the XP and stamps the first-action entry, which pays Luck XP', () => {
   const sim = make(seq(0.1, 0.5));
   const r = sim.act('fish/raw_crab');

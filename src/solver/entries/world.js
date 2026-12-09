@@ -52,6 +52,7 @@ export function buildWorld(game, data) {
   return {
     G, items: data.items, activities, nodeIds, finishing,
     recipes: G.EQUIPMENT_RECIPES,
+    whetstones: game.whetstones || {},
     encounters: new Map(data.encounters.map(e => [e.taskId, e])),
     raids: new Map(data.raids.map(r => [r.id, r])),
     quests: new Map(data.quests.map(q => [q.id, q])),
@@ -123,6 +124,7 @@ function gatherSkillOf(world, item) {
  *   anyLevel [{ skill: n }]  one of these (a recipe several skills can make: TIER_LEVELS[item tier] in the one used)
  *   totalLevel, quests [ids], questCount, unlocks {…}   a quest's or a Chaos mob's other requirements
  *   trimmedCapeOf [skills]   the trimmed cape of the skill used (not consumed)
+ *   blueprints [item ids]    whetstone blueprints that must be owned (not consumed)
  *   uses [{ itemId, qty }]   what one unit consumes; usesBySkill / usesAny where that depends on the skill or recipe
  *   after [entry ids], open  entries that must be owned first under the cautious reading of the open rule named
  */
@@ -144,6 +146,11 @@ export function gatesOf(world, unit) {
       const g = { anyLevel: skills.map(s => ({ [s]: level })), uses: skills.length > 1 ? undefined : G.recipeMaterialsFor(r, r.skill) };
       if (skills.length > 1) g.usesBySkill = Object.fromEntries(skills.map(s => [s, G.recipeMaterialsFor(r, s)]));
       if (r.requiresTrimmedCape) g.trimmedCapeOf = skills;
+      const bp = world.whetstones && world.whetstones[unit.item]; // rule recipe.whetstone
+      if (bp) {
+        g.blueprints = Array.from({ length: bp }, (_, i) => 'whetstone_blueprint_' + (i + 1));
+        g.levels = { alms: G.BLUEPRINT_ALMS_REQUIREMENTS[bp - 1] };
+      }
       return g;
     }
     case 'finish': {

@@ -36,6 +36,8 @@ const PANEL_AT = /([A-Za-z_$][\w$]*)=\{_container:null,_built:!1,_perksWrap:null
 const WEIGHTS_AT = /([A-Za-z_$][\w$]*)=\{element:null,currentView:"total",currentSkillId:null/;
 // The slay masters' table of the queue panel: each tier's id, mob name prefix, Slay levels and master.
 const TIERS_AT = /_TIERS:(?=\[\{id:"tier1",prefix:)/;
+// The craft panel's table of whetstones: the blueprint level each one needs.
+const WHETSTONES_AT = /_WHETSTONE_BP_LEVEL:(?=\{[a-z_]+whetstone:\d)/;
 // How every shared module ends: it hands itself to the page (or to Node).
 const MODULE_TAIL = '(typeof window!="undefined"?window:typeof globalThis!="undefined"?globalThis:this)';
 const MODULE_HEAD = '(function(e){';
@@ -195,6 +197,8 @@ export function moduleSources(text) {
  *    uniform(), numbers in [0, 1); rollWith(null) gives them back to Math.random.
  *  - slayTiers: the queue panel's table of slay masters, [{ id, prefix, levelMin, levelMax, master }] (null when the
  *    script has none).
+ *  - whetstones: the craft panel's table { whetstone item id: the blueprint level it needs } (null when the script
+ *    has none). A whetstone that is not in it needs no blueprint.
  * `data.raidTrees` is the game's raid-trees.json (the talent trees); without it talents count for nothing.
  */
 export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel, newWeights }
@@ -229,6 +233,14 @@ export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel
     refuse(src, 'the slay masters\' table', FORBIDDEN);
     slayTiers = Object.freeze(new Function(name, 'return ' + src)(G).map(t => Object.freeze(t)));
   }
+  // the whetstones' blueprint levels, where the script has them
+  const whetAt = WHETSTONES_AT.exec(text);
+  let whetstones = null;
+  if (whetAt) {
+    const src = balanced(text, whetAt.index + whetAt[0].length);
+    refuse(src, 'the whetstones\' table', FORBIDDEN);
+    whetstones = Object.freeze(new Function('return ' + src)());
+  }
   // the Task Weights object is looked for when first asked for: a script without it still gives the rest
   let makeWeights = null;
   const weightsMaker = () => {
@@ -246,6 +258,6 @@ export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel
   };
   return { G, modules: page, newClient: () => make(G, page, ...shared), newPanel: client => makePanel(G, client, page, ...shared),
     newTooltips: client => tooltipsMaker()(G, client, page, ...shared),
-    newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers, rollWith(uniform) { source = uniform || null; } };
+    newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers, whetstones, rollWith(uniform) { source = uniform || null; } };
 }
 

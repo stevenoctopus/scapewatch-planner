@@ -299,3 +299,11 @@ test('the item tooltips\' own code gives what a food heals on an account', { ski
   d.unlocks.hotsauces = { hot_sauce_t1: true, hot_sauce_t2: true };
   assert.equal(tips._eatCooldownSeconds(), 4.5);
 });
+
+test('the whetstones\' blueprint levels are the craft panel\'s own table', { skip: gameMissing() || false }, () => {
+  const { whetstones } = game();
+  assert.equal(whetstones.copper_whetstone, 1);
+  assert.equal(whetstones.starfallen_whetstone, 5);
+  assert.equal(whetstones.chaos_whetstone, undefined); // made without a blueprint
+  assert.ok(Object.isFrozen(whetstones));
+});

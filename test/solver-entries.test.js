@@ -284,3 +284,12 @@ test('a mob\'s rare drop is tied to the item a loot roll drops, so a simulated d
   assert.ok(mobs.length > 500);
   for (const e of mobs) assert.equal(e.need.ways[0].drop, e.itemId, e.id);
 });
+
+test('a whetstone also needs its blueprints, every one up to its own, and the Alms level of its blueprint', { skip: logMissing() || false }, () => {
+  const { world } = log();
+  const g = gatesOf(world, { of: 'craft', item: 'iron_whetstone' });
+  assert.deepEqual(g.blueprints, ['whetstone_blueprint_1', 'whetstone_blueprint_2']);
+  assert.deepEqual(g.levels, { alms: game().G.BLUEPRINT_ALMS_REQUIREMENTS[1] });
+  assert.equal(gatesOf(world, { of: 'craft', item: 'copper_dagger' }).blueprints, undefined);
+  assert.equal(gatesOf(world, { of: 'craft', item: 'chaos_whetstone' }).blueprints, undefined);
+});

@@ -185,6 +185,11 @@ values, each tied to its registered rule.
   common row, and on the slay task every rare on its own; the log follows the items that dropped).
 - `food.js` food: which food auto-eat takes (`pickFood`) and the Food Saver chance. What a bite heals and the time
   between bites come from the game's own item code (`newTooltips` in the loader); `mobLife` takes the bites.
+- `craft.js` a recipe of the Smith, Craft or Imbue panel: its level, trimmed cape and whetstone blueprint gates, the
+  materials used, the items made (ammo by the batch), the XP. `gear.js` wearing: an item on its slot of a loadout,
+  weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
+- `play.js` also: `craft`, `equip` and `unequip`; a ranged or magic attack takes one ammo; the first attack after a
+  gear or loadout change waits three intervals.
 - `play.js` also: `kill`, `slayTask` (kills to the count, corrupted re-kills, the Reducer and Extender) and `die`
   (the task cancelled at the game's price in reroll credits and gold).
 - `game.js` all of it on the real game: `gameSim(game, data, { seed })`.
@@ -192,6 +197,7 @@ values, each tied to its registered rule.
 A first reading from it: a fresh account that fights the first mob (Feeble Acid Slime) unarmed and without food
 dies before the first kill, in all of 200 runs, under the cautious readings. With shrimp at hand and the game's own
 auto-eat settings it lives through every one of 200 tasks of ten kills, at about 8.6 shrimp and 229 seconds a kill.
+A copper dagger (ten copper bars) brings that to about 42 seconds and 1.3 shrimp a kill.
 
-Not built yet: ammo saving, potions, gear, walking and banks, raids, crafting, gold, Barter, quests.
+Not built yet: potions, gems and scrapping, walking and banks, raids, gold, Barter, quests.
 

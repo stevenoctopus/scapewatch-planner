@@ -1,0 +1,35 @@
+// Crafting in the simulator: one recipe of the Smith, Craft or Imbue panel (Constants EQUIPMENT_RECIPES).
+//
+// The game's rules (the client's craft panel and its reject messages; entries/world.js gatesOf):
+//   a recipe needs level TIER_LEVELS[item tier] in the skill it is made with, God-tier ones the trimmed cape of that
+//   skill, a whetstone its blueprints and their Alms level (rules recipe.level, recipe.whetstone);
+//   it uses its materials and makes one item, ammo a batch (the item's batchSize) at a time;
+//   it pays xpPerCraft to the skill it is made with.
+// The server does the craft and sends back what was made, the XP and any material saved. How it reads the XP bonus
+// and the material save for a recipe is not published (rules craft.xp, craft.save): the simulator pays the bare
+// xpPerCraft as one gain per request and saves nothing. A craft takes no time (rule craft.instant).
+import { gatesOf } from '../entries/world.js';
+import { PLAN } from './readings.js';
+
+/**
+ * What making `quantity` of recipe item `itemId` with `skill` (the recipe's own skill when left out) takes and gives
+ * on the account of client copy `d`; held(itemId) is how many of an item the account has.
+ * Returns { skill, uses [{ itemId, qty }], made, xp }, or throws with the reason the game would refuse it for.
+ */
+export function crafting(world, d, held, itemId, { skill, quantity = 1, readings = PLAN } = {}) {
+  const recipe = world.recipes[itemId];
+  if (!recipe) throw new Error('craft: no recipe makes ' + itemId);
+  if (!(Number.isInteger(quantity) && quantity > 0)) throw new Error('craft: a quantity is a whole number above 0, not ' + quantity);
+  const by = skill || recipe.skill, gates = gatesOf(world, { of: 'craft', item: itemId });
+  const level = s => (d.skills[s] ? d.skills[s].level : 1);
+  const own = gates.anyLevel.find(g => g[by] !== undefined);
+  if (!own) throw new Error('craft: ' + by + ' does not make ' + itemId);
+  if (level(by) < own[by]) throw new Error('craft: ' + itemId + ' needs ' + by + ' level ' + own[by]);
+  if (gates.trimmedCapeOf && !(d.capes && d.capes[by] && d.capes[by].trimmedCape)) throw new Error('craft: ' + itemId + ' needs the trimmed ' + by + ' cape');
+  for (const id of gates.blueprints || []) if (!(d.unlocks && d.unlocks.blueprints && d.unlocks.blueprints[id])) throw new Error('craft: ' + itemId + ' needs ' + id);
+  for (const [s, n] of Object.entries(gates.levels || {})) if (level(s) < n) throw new Error('craft: ' + itemId + ' needs ' + s + ' level ' + n);
+  const uses = (gates.usesBySkill ? gates.usesBySkill[by] : gates.uses).map(u => ({ itemId: u.itemId, qty: u.qty * quantity }));
+  for (const u of uses) if (held(u.itemId) < u.qty) throw new Error('craft: ' + itemId + ' needs ' + u.qty + ' ' + u.itemId + ', ' + held(u.itemId) + ' held');
+  const bonus = readings['craft.xp'].bonus ? d.getSkillXpBonus(by) : 0;
+  return { skill: by, uses, made: (world.items[itemId].batchSize || 1) * quantity, xp: Math.round(recipe.xpPerCraft * quantity * (1 + bonus)) };
+}
