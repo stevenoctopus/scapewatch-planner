@@ -52,7 +52,7 @@ export function solveLP(problem, { every = EVERY } = {}) {
   // slack of a <= row, or the artificial of a >= or = row), then the right-hand side
   const W = n + 2 * m + 1, RHS = W - 1;
   const T = Array.from({ length: m }, () => new Float64Array(W));
-  const sign = new Int8Array(m), basis = new Int32Array(m), artificial = new Uint8Array(m);
+  const sign = new Int8Array(m), basis = new Int32Array(m), artificial = new Uint8Array(m), nudge = new Float64Array(m);
   problem.rows.forEach((r, i) => {
     let b = r.b * rowScale[i], op = r.op;
     sign[i] = b < 0 ? -1 : 1; // keep right-hand sides non-negative
@@ -61,7 +61,8 @@ export function solveLP(problem, { every = EVERY } = {}) {
     // Many rows here have a right-hand side of zero, and with them the simplex can circle among bases of the same
     // value for ever. A tiny, different push on every right-hand side takes the ties away. It moves x by about as
     // little, and the proven bound not at all: checkBound() prices the problem's own numbers.
-    T[i][RHS] = b + NUDGE * (1 + i / m) * Math.max(1, b);
+    nudge[i] = NUDGE * (1 + i / m) * Math.max(1, b);
+    T[i][RHS] = b + nudge[i];
     T[i][n + m + i] = 1; basis[i] = n + m + i;
     if (op === '>=') { T[i][n + i] = -1; artificial[i] = 1; }
     else if (op === '=') artificial[i] = 1;
@@ -211,7 +212,9 @@ export function solveLP(problem, { every = EVERY } = {}) {
   let d = reduced(c1);
   run(d, j => !blocked(j), c1);
   let infeasibility = 0;
-  for (let i = 0; i < m; i++) if (blocked(basis[i])) infeasibility += T[i][RHS] / Math.max(1, asked[basis[i] - n - m]);
+  // what is left of a row counts only beyond the row's own push: a row that asks for nothing and that no column can
+  // help is left short by exactly its push, and many of those must not add up to an impossible programme
+  for (let i = 0; i < m; i++) if (blocked(basis[i])) { const k = basis[i] - n - m; infeasibility += Math.max(0, T[i][RHS] - nudge[k]) / Math.max(1, asked[k]); }
   if (infeasibility > 1e-7) return { status: 'infeasible' };
   // an artificial still basic sits at zero: pivot it out where a real column can take its place
   let swapped = false;

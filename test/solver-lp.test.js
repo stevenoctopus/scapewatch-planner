@@ -128,3 +128,15 @@ test('the working table is built again from the programme\'s own numbers as the 
     if (plain.status === 'optimal') { near(often.value, plain.value, 1e-6); near(often.bound, often.value, 1e-6); }
   }
 });
+
+test('rows that ask for nothing and that no column can help are not what makes a programme impossible, however many they are', () => {
+  // minimise x0 with x0 >= 1, and 300 rows -x_k >= 0 (a thing only used, never made: x_k stays 0)
+  const n = 301, rows = [{ a: [[0, 1]], op: '>=', b: 1 }];
+  for (let k = 1; k < n; k++) rows.push({ a: [[k, -1]], op: '>=', b: 0 });
+  const r = solveLP({ cost: Array.from({ length: n }, (_, j) => (j === 0 ? 1 : 0)), rows });
+  assert.equal(r.status, 'optimal');
+  assert.ok(Math.abs(r.value - 1) < 1e-6, r.value);
+  for (let k = 1; k < n; k++) assert.ok(Math.abs(r.x[k]) < 1e-6);
+  // a row that asks for something no column makes is still impossible
+  assert.equal(solveLP({ cost: [1, 0], rows: [{ a: [[0, 1]], op: '>=', b: 1 }, { a: [[1, -1]], op: '>=', b: 1e-3 }] }).status, 'infeasible');
+});
