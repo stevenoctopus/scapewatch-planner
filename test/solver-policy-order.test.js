@@ -104,3 +104,20 @@ test('real game: a weapon made is a step of an order: an unarmed account mines, 
   assert.throws(() => orderPlan(g, data, sim, [[{ craft: 'tin_dagger' }]]), /tin_dagger needs smith level 10/);
   assert.throws(() => orderPlan(g, data, sim, [[{ craft: 'no_such_item' }]]), /no recipe/);
 });
+
+test('real game: orders costed for one account share the models of their phases: a phase is the same whenever the same steps are behind it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), L = (skill, level) => ({ skill, level });
+  const a = L('fish', 5), b = L('mine', 5), c = L('cook', 5), cache = new Map();
+  const first = orderPlan(g, data, sim, [[a], [b]], { cache });
+  // the account as it is, the first phase, the phase behind a, the rest behind a and b
+  assert.equal(cache.size, 4);
+  const second = orderPlan(g, data, sim, [[a], [c]], { cache });
+  assert.equal(cache.size, 5); // only the rest behind a and c is new
+  const swapped = orderPlan(g, data, sim, [[b], [a]], { cache });
+  assert.equal(cache.size, 6); // the phase behind b; the rest behind b and a is the rest behind a and b
+  // and the hours are those of an order costed by itself
+  near(first.hours, orderPlan(g, data, sim, [[a], [b]]).hours);
+  near(second.hours, orderPlan(g, data, sim, [[a], [c]]).hours);
+  near(swapped.hours, orderPlan(g, data, sim, [[b], [a]]).hours);
+  assert.ok(Math.abs(first.hours - swapped.hours) > 1e-9 || first.phases[0].hours !== swapped.phases[0].hours);
+});

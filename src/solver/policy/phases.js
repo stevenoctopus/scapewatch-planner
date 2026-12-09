@@ -23,13 +23,28 @@ export function phased({ resources, needs }, phases) {
   if (last < 0) throw new Error('phases: no phase');
   if (last === 0) return { resources, columns: phases[0].columns, needs };
   const at = (id, k) => (k === last ? id : id + '@p' + k);
-  // a resource through the end of each phase: what is free is there from the start, so in every one of them
+  const dueIn = new Map();
+  phases.forEach((p, k) => { for (const id of p.due || []) dueIn.set(id, k); });
+  const known = new Set(needs.map(n => n.id));
+  for (const id of dueIn.keys()) if (!known.has(id)) throw new Error('phases: no need ' + id);
+  // A resource has a row of its own at the end of a phase before the last only where that phase can run short of
+  // it: a column of the phase uses it, or a need on it is due there. Where the phase only makes it, having enough
+  // through the phase before says it all (what is free is there from the start), and the row is left out.
+  const rows = phases.map(() => new Set());
+  phases.forEach((p, k) => {
+    for (const c of p.columns) {
+      for (const [res, v] of Object.entries(c.uses || {})) if (v > 0) rows[k].add(res);
+      for (const [res, v] of Object.entries(c.makes || {})) if (v < 0) rows[k].add(res);
+    }
+  });
+  for (const n of needs) if (dueIn.has(n.id)) for (const [res] of n.terms) rows[dueIn.get(n.id)].add(res);
+  const has = (res, k) => k === last || rows[k].has(res);
   const all = {};
-  for (const [res, r] of Object.entries(resources)) for (let k = 0; k <= last; k++) all[at(res, k)] = r;
+  for (const [res, r] of Object.entries(resources)) for (let k = 0; k <= last; k++) if (has(res, k)) all[at(res, k)] = r;
   // a column of phase j makes and uses its things in phase j: they count through the end of j and of every later phase
   const through = (amounts, j) => {
     const out = {};
-    for (const [res, v] of Object.entries(amounts || {})) for (let k = j; k <= last; k++) out[at(res, k)] = v;
+    for (const [res, v] of Object.entries(amounts || {})) for (let k = j; k <= last; k++) if (has(res, k)) out[at(res, k)] = v;
     return out;
   };
   const columns = [];
@@ -40,10 +55,6 @@ export function phased({ resources, needs }, phases) {
       columns.push(col);
     }
   });
-  const dueIn = new Map();
-  phases.forEach((p, k) => { for (const id of p.due || []) dueIn.set(id, k); });
-  const known = new Set(needs.map(n => n.id));
-  for (const id of dueIn.keys()) if (!known.has(id)) throw new Error('phases: no need ' + id);
   const placed = needs.map(n => (dueIn.has(n.id) && dueIn.get(n.id) < last ? { ...n, terms: n.terms.map(([res, coef]) => [at(res, dueIn.get(n.id)), coef]) } : n));
   return { resources: all, columns, needs: placed };
 }

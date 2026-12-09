@@ -64,3 +64,21 @@ test('three phases: each due need by the end of its own phase, at that phase\'s 
   near(r.hours, 2 + 3 + 90 / 40);
   near(r.x.get('hunt@p1'), 1);
 });
+
+test('a thing has a row of its own in a phase only where that phase can run short of it: something of the phase uses it, or a need on it is due there', () => {
+  const dig = { id: 'dig', hours: 1, makes: { ore: 1, xp: 1 } }, smelt = { id: 'smelt', hours: 0, uses: { ore: 1 }, makes: { xp: 50 } };
+  const eco = phased({ resources, needs }, [{ columns: [dig] }, { columns: [dig, smelt], due: ['tool'] }, { columns: [dig, smelt, quest] }, { columns: [fast[0]] }]);
+  // phase 0 uses nothing and nothing is due in it; phase 1 uses ore and the tool is due in it; phase 2 uses ore
+  assert.deepEqual(Object.keys(eco.resources).sort(), ['ore', 'ore@p1', 'ore@p2', 'tool', 'tool@p1', 'xp'].sort());
+  // a column makes and uses a thing in the rows that are there, from its own phase on
+  const col = id => eco.columns.find(c => c.id === id);
+  assert.deepEqual(col('dig@p0').makes, { 'ore@p1': 1, 'ore@p2': 1, ore: 1, xp: 1 });
+  assert.deepEqual([col('smelt@p1').uses, col('smelt@p2').uses], [{ 'ore@p1': 1, 'ore@p2': 1, ore: 1 }, { 'ore@p2': 1, ore: 1 }]);
+  assert.deepEqual(col('dig@p2').makes, { 'ore@p2': 1, ore: 1, xp: 1 });
+  // and the answers are those of every row kept: the tool cannot be had in its phase (no quest there)
+  assert.throws(() => solveEconomy(eco), /programme is|no column/);
+  const ok = phased({ resources, needs: [needs[0]] }, [{ columns: [dig] }, { columns: [smelt] }, { columns: [dig] }]);
+  near(solveEconomy(ok).hours, 100 / 51); // each ore dug is 1 XP and, smelted in the second phase, 50 more
+  // smelting first finds no ore: the ore dug afterwards is only its own XP
+  near(solveEconomy(phased({ resources, needs: [needs[0]] }, [{ columns: [smelt] }, { columns: [dig] }])).hours, 100);
+});

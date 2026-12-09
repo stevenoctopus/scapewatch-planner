@@ -30,10 +30,11 @@ import { phased } from './phases.js';
  * Each group is done in a phase of its own, at the rates of the account with the groups before it behind it;
  * after the last group comes the rest of the log.
  * Returns { hours, phases: [{ hours, due: [step] }] (the last one: the rest), x: Map(column → amount; a column
- * of phase k before the last is `id@pk`) }. Throws when a group cannot be had in its phase.
- * The account is left as it was.
+ * of phase k before the last is `id@pk`), size: { rows, columns } of the programme solved }. Throws when a group
+ * cannot be had in its phase. cache: a Map of the caller's, to cost many orders for the same account (its phase
+ * models are kept there; to be thrown away when the account changes). The account is left as it was.
  */
-export function orderPlan(game, data, sim, order, { readings = PLAN } = {}) {
+export function orderPlan(game, data, sim, order, { readings = PLAN, cache = null } = {}) {
   const d = sim.d, sets = game.G.SHARD_SETS, byId = new Map(sim.log.entries.map(e => [e.id, e])), skills = sim.account.skills, world = sim.log.world;
   const kind = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : 'level');
   const name = step => ({ entry: () => step, craft: () => step.craft, level: () => step.skill + ' ' + step.level })[kind(step)]();
@@ -61,20 +62,26 @@ export function orderPlan(game, data, sim, order, { readings = PLAN } = {}) {
     s.level = Math.max(s.level, step.level); s.xp = Math.max(s.xp, data.xpTable[step.level]);
     try { return fn(); } finally { s.level = was.level; s.xp = was.xp; }
   };
+  // A model is the same whenever the same steps are behind the account, whatever their order (but for the items
+  // worn, where the last one put on a slot stays): `cache`, the caller's for as long as the account does not change,
+  // keeps them from one order to the next.
+  const made = (key, build) => { if (!cache) return build(); if (!cache.has(key)) cache.set(key, build()); return cache.get(key); };
+  const stateOf = steps => JSON.stringify([steps.filter(s => kind(s) !== 'craft').map(s => JSON.stringify(s)).sort(), steps.filter(s => kind(s) === 'craft').map(s => s.craft), crafts]);
   // what is left and what is at hand: the plan's own model for the account as it is
-  const base = boundModel(planInput(game, data, sim, { readings, inputs, crafts }).input);
+  const base = made('base|' + JSON.stringify(crafts), () => boundModel(planInput(game, data, sim, { readings, inputs, crafts }).input));
   if (!order.length) { const r = solveEconomy(base); return { hours: r.hours, phases: [{ hours: r.hours, due: [] }], x: r.x }; }
   // the columns of each phase, built with the groups before it behind the account; an item is made by the levels
   // the account has when its phase starts
-  const models = [];
-  const build = k => {
-    if (k < order.length) for (const step of order[k]) if (kind(step) === 'craft') {
-      try { crafting(world, d, () => Infinity, step.craft, { readings }); } catch (e) { throw new Error('order: ' + e.message.replace(/^craft: /, '') + ' when its phase starts'); }
-    }
-    models.push(boundModel(planInput(game, data, sim, { readings, now: k < order.length, inputs, crafts: k < order.length ? crafts : [] }).input));
-    if (k < order.length) order[k].reduce((next, step) => () => behind(step, next), () => build(k + 1))();
-  };
-  build(0);
+  const models = order.concat([[]]).map((group, k) => {
+    const before = order.slice(0, k).flat(), rest = k === order.length;
+    const phase = made((rest ? 'rest|' : 'now|') + stateOf(before), () => before.reduceRight((next, step) => () => behind(step, next), () => {
+      const refused = {};
+      for (const id of rest ? [] : crafts) { try { crafting(world, d, () => Infinity, id, { readings }); } catch (e) { refused[id] = e.message.replace(/^craft: /, ''); } }
+      return { model: boundModel(planInput(game, data, sim, { readings, now: !rest, inputs, crafts: rest ? [] : crafts }).input), refused };
+    })());
+    for (const step of group) if (kind(step) === 'craft' && phase.refused[step.craft]) throw new Error('order: ' + phase.refused[step.craft] + ' when its phase starts');
+    return phase.model;
+  });
   // a level's step is its XP, all of it by the end of its phase (the XP at hand counts: it is free in the model);
   // an item's step is one craft of its recipe
   const levelNeed = step => ({ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] });
@@ -95,5 +102,5 @@ export function orderPlan(game, data, sim, order, { readings = PLAN } = {}) {
     const m = /^(.*)@p(\d+)$/.exec(id), k = m ? Number(m[2]) : phases.length - 1;
     out[k].hours += n * hoursOf[k].get(m ? m[1] : id);
   }
-  return { hours: r.hours, phases: out, x: r.x };
+  return { hours: r.hours, phases: out, x: r.x, size: { rows: r.rows, columns: r.columns } };
 }
