@@ -188,7 +188,7 @@ test('live prices: a solve hands its prices to the next one for its Barter panel
     await sleep(60);
     assert.equal(jobs.length, 2);
     // and for the pools today's stage puts no price on, the stage after's price; its draw is kept too
-    assert.deepEqual(jobs[1].ctx.panelPrices, { prices: { ...snap.prices, xp: { fish: 0.001, barter: 0.002 }, pool: { 'raw:fish:t0': 0.01, 'raw:farm:t0': 0.003 } }, finish: 12, need: { 'raw:fish:t0': 45, 'raw:forage:t1': 7 } });
+    assert.deepEqual(jobs[1].ctx.panelPrices, { prices: { ...snap.prices, xp: { fish: 0.001, barter: 0.002 }, pool: { 'raw:fish:t0': 0.01, 'raw:farm:t0': 0.003 } }, finish: 12, need: { 'raw:fish:t0': 45, 'raw:forage:t1': 7 }, later: { gold: null } });
   } finally { app.stop(); }
   // panels open and no solve before: the first solve has no prices for them, so it is made once more with its own
   const jobs2 = [];
@@ -206,6 +206,20 @@ test('live prices: a solve hands its prices to the next one for its Barter panel
     await sleep(60);
     assert.equal(jobs2.length, 2);
   } finally { s2.app.stop(); }
+  // the boosts pass brings the most a gold can be worth late in the game: the windows count their buys at it
+  // (barter.js LATE_GOLD_NOTE), so the solve is made once more with it, and not again while it stays the same
+  const jobs3 = [];
+  const engine3 = { stop() {}, now: async job => { jobs3.push(job); return snap; }, boosts: async () => { await sleep(60); return { base: null, list: [], later: null, bounds: { gold: 0.00003, luck: 0.001 } }; } };
+  const s3 = setup({ engine: engine3, livePrices: () => true, nowDebounceMs: 10 });
+  try {
+    s3.conn.state.player.skills.barter = { level: 10, xp: 2000 };
+    await s3.app.refreshNow();
+    await sleep(250);
+    assert.deepEqual(jobs3.map(j => j.ctx.panelPrices && j.ctx.panelPrices.later), [undefined, { gold: null }, { gold: 0.00003 }]);
+    s3.conn.emit('task_complete');
+    await sleep(80);
+    assert.equal(jobs3.length, 3);
+  } finally { s3.app.stop(); }
 });
 
 test('live prices need the solve\'s worker: without one nothing is worked out on this thread', async () => {

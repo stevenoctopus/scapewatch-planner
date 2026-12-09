@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.39
+// @version      0.51.40
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -239,7 +239,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.39" : "dev";
+  var VERSION = true ? "0.51.40" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7895,6 +7895,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
   var BANK_NOTE = "Barter reroll credits are held for the last level before the Barter goal: the programme that holds them (each held window counted for its XP alone, at what windows rolled one after another from the XP now to the goal pay, and for no trade) is shorter than the one that rolls them as they come. They are rolled together once their XP covers what Barter still needs, each window at the level the account then has. Not weighed: holding only some of the credits, or for a level in between";
+  var NO_BUY = 1e9;
+  var LATE_GOLD_NOTE = "a Barter window's buys count a gold at the most it can be worth late in the game (stages.js laterBounds: an account with every skill at 99 making gold for Alms) when that is more than the stage's own price of gold, and its sales count a gold at the stage's own price: a trade the plan makes is worth making at every price of gold between the two. Not weighed: trades that only pay with sales and buys netted against each other";
+  var LATE_GOLD_WAIT_NOTE = "the most a gold can be worth late in the game is not known yet (it comes with the boosts pass): until then the plan's Barter windows make no buy, as the Automator makes none";
   var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
   var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
@@ -8054,7 +8057,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { worth: res.worth, finish: !!res.finish && C2 > 0, short, trades };
   }
-  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, goldBuyP = goldP, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
     const C2 = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
     const R2 = { buy: priceRange("buy", notes), sell: priceRange("sell", notes) };
     const types = BARTER.SLOT_TYPES, r = rng(seed);
@@ -8062,7 +8065,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const [lo, hi] = R2[side];
       return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u)));
     };
-    const solve = panelSolver({ C: C2, B, info, mats, gear, goldP });
+    const solve = panelSolver({ C: C2, B, info, mats, gear, goldP, goldBuyP });
     const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, crafted: {}, worth: 0 };
     for (let n = 0; n < samples; n++) {
       const drawn = rows.slots.map((i) => {
@@ -17088,7 +17091,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const notes = notesCount(st.own), talent = m.skilling.talents(p).barterPanelXp || 0;
       const gear = gearOn ? gearWorth(offers.equipment) : {};
       const xpP = !capped.has("barter") && P && P.xp ? P.xp.barter || 0 : 0;
-      const opt = { L, notes, xpN: notes + talent, offers, info: items2, mats, gear, goldP, xpP, charm };
+      const late = P && ctx.panelPrices ? ctx.panelPrices.later : null;
+      const goldBuyP = !late ? goldP : typeof late.gold === "number" ? Math.max(goldP, late.gold) : NO_BUY;
+      if (late) info(typeof late.gold === "number" ? LATE_GOLD_NOTE : LATE_GOLD_WAIT_NOTE);
+      const opt = { L, notes, xpN: notes + talent, offers, info: items2, mats, gear, goldP, goldBuyP, xpP, charm };
       const r6 = (x) => typeof x === "number" ? +x.toPrecision(6) : x;
       const sig = JSON.stringify([
         opt.L,
@@ -17096,6 +17102,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         opt.xpN,
         charm,
         r6(goldP),
+        r6(goldBuyP),
         r6(xpP),
         offers.resource.length,
         offers.equipment.length,
@@ -17122,7 +17129,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           break;
         }
       }
-      if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + "|sell", { ...opt, goldP: 1e9 });
+      if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + "|sell", { ...opt, goldBuyP: NO_BUY });
       if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
       if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
       info(UNIFORM_NOTE);
@@ -17147,7 +17154,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const { pools, craftXp } = effectsOf(v);
       const ways = {};
       for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
+      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     let panelPick = null;
@@ -17181,7 +17188,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (!panelNow.opt.priced) return tr;
         if (openWin.left === null) {
           const o = panelNow.opt, XP = openWin.xpPaid ? 0 : panelXp(o.L, o.xpN);
-          const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, gold: panelNow.goldHeld });
+          const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, goldBuyP: o.goldBuyP, gold: panelNow.goldHeld });
           const v2 = { xp: r.finish ? XP : 0, gold: 0, sold: {}, bought: {}, crafted: {} };
           let used = 0;
           for (const t of r.trades) {
@@ -20596,8 +20603,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const nx = snap.stage && snap.stage.next || {}, pool = { ...snap.prices.pool || {} }, need = { ...snap.need || {} };
       for (const pl in nx.pools || {}) if (!(pool[pl] > 0)) pool[pl] = nx.pools[pl];
       for (const pl in nx.need || {}) need[pl] = (need[pl] || 0) + nx.need[pl];
-      return { prices: { ...snap.prices, xp, pool }, finish: snap.finish, need };
+      return { prices: { ...snap.prices, xp, pool }, finish: snap.finish, need, later: { gold: lateGold() } };
     }
+    const lateGold = () => boostState && boostState.bounds && typeof boostState.bounds.gold === "number" ? boostState.bounds.gold : null;
     async function computeNow() {
       if (nowBusy) {
         nowAgain = true;
@@ -20711,6 +20719,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           boostError = null;
         } else boostError = r && r.error || "the worker gave no boost values";
         attachBoosts();
+        if (panelPrior && (panelPrior.later ? panelPrior.later.gold : null) !== lateGold()) {
+          panelPrior = { ...panelPrior, later: { gold: lateGold() } };
+          nowUnpriced = true;
+          requestNow();
+        }
         for (const fn of boostListeners) {
           try {
             fn(boostState);
@@ -21904,7 +21917,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.39" : "dev";
+  var VERSION = true ? "0.51.40" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -28014,6 +28027,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
   var BANK_NOTE = "Barter reroll credits are held for the last level before the Barter goal: the programme that holds them (each held window counted for its XP alone, at what windows rolled one after another from the XP now to the goal pay, and for no trade) is shorter than the one that rolls them as they come. They are rolled together once their XP covers what Barter still needs, each window at the level the account then has. Not weighed: holding only some of the credits, or for a level in between";
+  var NO_BUY = 1e9;
+  var LATE_GOLD_NOTE = "a Barter window's buys count a gold at the most it can be worth late in the game (stages.js laterBounds: an account with every skill at 99 making gold for Alms) when that is more than the stage's own price of gold, and its sales count a gold at the stage's own price: a trade the plan makes is worth making at every price of gold between the two. Not weighed: trades that only pay with sales and buys netted against each other";
+  var LATE_GOLD_WAIT_NOTE = "the most a gold can be worth late in the game is not known yet (it comes with the boosts pass): until then the plan's Barter windows make no buy, as the Automator makes none";
   var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
   var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
@@ -28173,7 +28189,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     }
     return { worth: res.worth, finish: !!res.finish && C2 > 0, short, trades };
   }
-  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+  function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, goldBuyP = goldP, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
     const C2 = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
     const R2 = { buy: priceRange("buy", notes), sell: priceRange("sell", notes) };
     const types = BARTER.SLOT_TYPES, r = rng(seed);
@@ -28181,7 +28197,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const [lo, hi] = R2[side];
       return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u)));
     };
-    const solve = panelSolver({ C: C2, B, info, mats, gear, goldP });
+    const solve = panelSolver({ C: C2, B, info, mats, gear, goldP, goldBuyP });
     const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, crafted: {}, worth: 0 };
     for (let n = 0; n < samples; n++) {
       const drawn = rows.slots.map((i) => {
@@ -32539,7 +32555,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const notes = notesCount(st.own), talent = m.skilling.talents(p).barterPanelXp || 0;
       const gear = gearOn ? gearWorth(offers.equipment) : {};
       const xpP = !capped.has("barter") && P && P.xp ? P.xp.barter || 0 : 0;
-      const opt = { L, notes, xpN: notes + talent, offers, info: items2, mats, gear, goldP, xpP, charm };
+      const late = P && ctx.panelPrices ? ctx.panelPrices.later : null;
+      const goldBuyP = !late ? goldP : typeof late.gold === "number" ? Math.max(goldP, late.gold) : NO_BUY;
+      if (late) info(typeof late.gold === "number" ? LATE_GOLD_NOTE : LATE_GOLD_WAIT_NOTE);
+      const opt = { L, notes, xpN: notes + talent, offers, info: items2, mats, gear, goldP, goldBuyP, xpP, charm };
       const r6 = (x) => typeof x === "number" ? +x.toPrecision(6) : x;
       const sig = JSON.stringify([
         opt.L,
@@ -32547,6 +32566,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         opt.xpN,
         charm,
         r6(goldP),
+        r6(goldBuyP),
         r6(xpP),
         offers.resource.length,
         offers.equipment.length,
@@ -32573,7 +32593,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           break;
         }
       }
-      if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + "|sell", { ...opt, goldP: 1e9 });
+      if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + "|sell", { ...opt, goldBuyP: NO_BUY });
       if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
       if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
       info(UNIFORM_NOTE);
@@ -32598,7 +32618,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const { pools, craftXp } = effectsOf(v);
       const ways = {};
       for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
+      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     let panelPick = null;
@@ -32632,7 +32652,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         if (!panelNow.opt.priced) return tr;
         if (openWin.left === null) {
           const o = panelNow.opt, XP = openWin.xpPaid ? 0 : panelXp(o.L, o.xpN);
-          const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, gold: panelNow.goldHeld });
+          const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, goldBuyP: o.goldBuyP, gold: panelNow.goldHeld });
           const v2 = { xp: r.finish ? XP : 0, gold: 0, sold: {}, bought: {}, crafted: {} };
           let used = 0;
           for (const t of r.trades) {

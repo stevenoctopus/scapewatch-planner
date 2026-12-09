@@ -242,6 +242,10 @@ export function panelTradeValue({ L, notes = 0, offers, spare = {}, want = {}, v
 // seed (the same panels every call, so it is reproducible and smooth in its inputs); its 95% half-width is reported.
 export const PANEL_SAMPLES = 4000, FLIP_POINTS = 3, PANEL_SEED = 0x5eed;
 export const BANK_NOTE = "Barter reroll credits are held for the last level before the Barter goal: the programme that holds them (each held window counted for its XP alone, at what windows rolled one after another from the XP now to the goal pay, and for no trade) is shorter than the one that rolls them as they come. They are rolled together once their XP covers what Barter still needs, each window at the level the account then has. Not weighed: holding only some of the credits, or for a level in between";
+/** A gold a window's buy pays is counted at this: no buy is worth it (a window that only sells). */
+export const NO_BUY = 1e9;
+export const LATE_GOLD_NOTE = "a Barter window's buys count a gold at the most it can be worth late in the game (stages.js laterBounds: an account with every skill at 99 making gold for Alms) when that is more than the stage's own price of gold, and its sales count a gold at the stage's own price: a trade the plan makes is worth making at every price of gold between the two. Not weighed: trades that only pay with sales and buys netted against each other";
+export const LATE_GOLD_WAIT_NOTE = "the most a gold can be worth late in the game is not known yet (it comes with the boosts pass): until then the plan's Barter windows make no buy, as the Automator makes none";
 export const SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
 /** The window open in the game (the owner, 8 Dec 2026: "the tool needs to respect the current window"). */
 export const OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
@@ -393,12 +397,12 @@ export function seenPanel({ rows, charges, xp = 0, xpP = 0, info = {}, mats = {}
   for (const t of trades) if (t.keep) { if (keptSeen.has(t.id)) t.keep = 0; else keptSeen.add(t.id); }
   return { worth: res.worth, finish: !!res.finish && C > 0, short, trades };
 }
-export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
+export function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = new Set(), goldP = 0, goldBuyP = goldP, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
   const C = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
   const R = { buy: priceRange('buy', notes), sell: priceRange('sell', notes) };
   const types = BARTER.SLOT_TYPES, r = rng(seed);
   const price = (e, side, u) => { const [lo, hi] = R[side]; return Math.max(1, Math.floor((e.value || 0) * (lo + (hi - lo) * u))); };
-  const solve = panelSolver({ C, B, info, mats, gear, goldP });
+  const solve = panelSolver({ C, B, info, mats, gear, goldP, goldBuyP });
   const acc = { fin: 0, gold: 0, sold: {}, bought: {}, gear: {}, crafted: {}, worth: 0 };
   for (let n = 0; n < samples; n++) {
     const drawn = rows.slots.map(i => {

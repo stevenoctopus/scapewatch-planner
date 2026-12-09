@@ -316,7 +316,7 @@
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
 import { trackRates, isAmmo, itemPool, planAmmoIds, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
-import { panelCatalog, panelOffers, panelOptimal, seenPanel, panelXp, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, SELL_ONLY_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, NOTES as BARTER_NOTES } from './barter.js';
+import { panelCatalog, panelOffers, panelOptimal, seenPanel, panelXp, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, SELL_ONLY_NOTE, NO_BUY, LATE_GOLD_NOTE, LATE_GOLD_WAIT_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, blueprintKey, FINISH_XP_NOTE } from './craftLog.js';
@@ -1233,10 +1233,16 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const notes = notesCount(st.own), talent = (m.skilling.talents(p).barterPanelXp || 0);
     const gear = gearOn ? gearWorth(offers.equipment) : {};
     const xpP = !capped.has('barter') && P && P.xp ? P.xp.barter || 0 : 0;
-    const opt = { L, notes, xpN: notes + talent, offers, info: items, mats, gear, goldP, xpP, charm };
+    // what a gold paid for a buy is counted at (LATE_GOLD_NOTE): with the late-game bound handed in (ctx.panelPrices.later,
+    // the app's: simApp.js priorOf), the larger of it and the stage's own price; with the bound asked for and not known
+    // yet, no buy; with none asked for (a solve outside the app), the stage's own price
+    const late = P && ctx.panelPrices ? ctx.panelPrices.later : null;
+    const goldBuyP = !late ? goldP : typeof late.gold === 'number' ? Math.max(goldP, late.gold) : NO_BUY;
+    if (late) info(typeof late.gold === 'number' ? LATE_GOLD_NOTE : LATE_GOLD_WAIT_NOTE);
+    const opt = { L, notes, xpN: notes + talent, offers, info: items, mats, gear, goldP, goldBuyP, xpP, charm };
     // the same inputs (to 6 digits) give the same panel: kept from the last call
     const r6 = x => (typeof x === 'number' ? +x.toPrecision(6) : x);
-    const sig = JSON.stringify([opt.L, notes, opt.xpN, charm, r6(goldP), r6(xpP), offers.resource.length, offers.equipment.length,
+    const sig = JSON.stringify([opt.L, notes, opt.xpN, charm, r6(goldP), r6(goldBuyP), r6(xpP), offers.resource.length, offers.equipment.length,
       Object.keys(items).sort().map(id => [id, Math.floor(items[id].held), Math.floor(items[id].need), r6(items[id].price), ...(items[id].craft ? [items[id].craft.keep, r6(items[id].craft.cost)] : [])]),
       Object.keys(mats).sort().map(pl => [pl, Math.floor(mats[pl])]), Object.keys(gear).sort().map(id => [id, r6(gear[id])])]);
     const solved = (key, o) => {
@@ -1254,7 +1260,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     let earns = false;
     for (const id in tracks || {}) { const t = tracks[id]; if (t && t.known && t.gold > 0) { earns = true; break; } }
     // (or the plan's windows only sell: SELL_ONLY_NOTE)
-    if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + '|sell', { ...opt, goldP: 1e9 });
+    if (v.gold < 0 && (sellOnly || !(goldHeld > 0) && !(barterGold && earns) || !barterGold && !(goldHeld > 0))) v = solved(sig + '|sell', { ...opt, goldBuyP: NO_BUY });
     if (lastLp && lastLp.prior) info(PANEL_PRIOR_NOTE);
     if (Object.keys(wayOf).length) info(CRAFT_SELL_NOTE);
     info(UNIFORM_NOTE); info(BARTER_NOTES.panelSplit); info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
@@ -1282,7 +1288,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // (opt: what the panel was solved with, for the Automator's panel as rolled: firstSplit's `panel`)
     const ways = {};
     for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-    return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items, mats, gear, ways, poolOf } };
+    return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, goldBuyP, xpP, info: items, mats, gear, ways, poolOf } };
   }
   // The candidate tracks with their panels in them (the split counts what a Barter or slay task's credits buy): each
   // track that pays credits gets, per hour, its panels × (panel XP to Barter, net gold, net pool units).
@@ -1338,7 +1344,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       if (!panelNow.opt.priced) return tr;
       if (openWin.left === null) {
         const o = panelNow.opt, XP = openWin.xpPaid ? 0 : panelXp(o.L, o.xpN);
-        const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, gold: panelNow.goldHeld });
+        const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, goldBuyP: o.goldBuyP, gold: panelNow.goldHeld });
         const v = { xp: r.finish ? XP : 0, gold: 0, sold: {}, bought: {}, crafted: {} };
         let used = 0;
         for (const t of r.trades) {

@@ -185,8 +185,11 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
     const nx = (snap.stage && snap.stage.next) || {}, pool = { ...(snap.prices.pool || {}) }, need = { ...(snap.need || {}) };
     for (const pl in nx.pools || {}) if (!(pool[pl] > 0)) pool[pl] = nx.pools[pl];
     for (const pl in nx.need || {}) need[pl] = (need[pl] || 0) + nx.need[pl];
-    return { prices: { ...snap.prices, xp, pool }, finish: snap.finish, need };
+    // (later: the most a gold can be worth late in the game, from the boosts pass; null until it is known. The
+    // solve's Barter windows count their buys at it: barter.js LATE_GOLD_NOTE)
+    return { prices: { ...snap.prices, xp, pool }, finish: snap.finish, need, later: { gold: lateGold() } };
   }
+  const lateGold = () => (boostState && boostState.bounds && typeof boostState.bounds.gold === 'number' ? boostState.bounds.gold : null);
   async function computeNow() {
     if (nowBusy) { nowAgain = true; return; }
     nowBusy = true;
@@ -274,6 +277,9 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
       if (r && !r.error) { boostState = { sig, at: new Date(), base: r.base, list: r.list, later: r.later || null, bounds: r.bounds || null, ms: now() - t0 }; boostError = null; }
       else boostError = (r && r.error) || 'the worker gave no boost values';
       attachBoosts();
+      // the late-game price of gold came in or moved: the solve's Barter windows count their buys at it, so the
+      // solve is made once more with it (as the first solve is made again with its own prices)
+      if (panelPrior && (panelPrior.later ? panelPrior.later.gold : null) !== lateGold()) { panelPrior = { ...panelPrior, later: { gold: lateGold() } }; nowUnpriced = true; requestNow(); }
       for (const fn of boostListeners) { try { fn(boostState); } catch (e) { /* a listener's problem */ } }
     } catch (e) {
       // (a newer pass ended this one: nothing to report)

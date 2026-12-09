@@ -12,7 +12,7 @@ import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, rawPool, madePool, GOLD_POOL, stallPools } from '../src/core/sim/rates.js';
 import { simulate, DONATE_COL, PANEL_PRIOR_NOTE } from '../src/core/sim/simulate.js';
-import { OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE } from '../src/core/sim/barter.js';
+import { OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, LATE_GOLD_NOTE, LATE_GOLD_WAIT_NOTE } from '../src/core/sim/barter.js';
 
 const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 
@@ -460,4 +460,25 @@ test('credits held for a later level or rolled as they come: both programmes are
   assert.ok(rich.finish < last.finish, rich.finish + ' vs ' + last.finish);
   // one level from the goal there is no later level to hold for: nothing is compared
   assert.equal(run(24).firstSplit.panel.pick, null);
+});
+
+test('a window\'s buys count a gold at the late-game bound handed in with the prices; with the bound not known yet no buy is made', () => {
+  const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  const run = later => simulate(m, { ...player({ barter: 24 }), gold: 1e6, bank: [] }, { detours: [], levers: [] },
+    { ad, levers: {}, goals: { barter: X(25) }, log: false, measured: { barterStalls: { fish_stall: stall } },
+      panelPrices: { prices: { xp: { barter: 0.001 }, pool: {}, row: {}, luck: 0, gold: 0, log: {} }, finish: 1, need: {}, ...(later ? { later } : {}) } }, { noGear: true, expected: false, firstSplit: { tracks: () => ({}) } });
+  // no bound asked for (a solve outside the app): the stage's own price of gold, here 0, so the charges are bought up
+  const fs = l => run(l).firstSplit, free = fs(null);
+  assert.equal(free.panel.goldBuyP, 0);
+  // a bound of 0 (Alms done: gold is worth nothing later) is the same plan
+  assert.equal(fs({ gold: 0 }).finish, free.finish);
+  // a gold worth more later than the window's XP pays for: no buy, and with nothing to sell the windows give nothing
+  const dearR = run({ gold: 1 }), dear = dearR.firstSplit;
+  assert.equal(dear.panel.goldBuyP, 1);
+  assert.ok(dear.finish > free.finish, dear.finish + ' vs ' + free.finish);
+  assert.ok(dearR.unknown.includes(LATE_GOLD_NOTE));
+  // the bound asked for and not known yet: no buy either, as the Automator makes none
+  const waitR = run({ gold: null }), wait = waitR.firstSplit;
+  assert.equal(wait.finish, dear.finish);
+  assert.ok(waitR.unknown.includes(LATE_GOLD_WAIT_NOTE) && !waitR.unknown.includes(LATE_GOLD_NOTE));
 });
