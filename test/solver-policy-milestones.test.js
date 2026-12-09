@@ -1,0 +1,55 @@
+// Milestone values (src/solver/policy/milestones.js): the hours of an account's plan that a log entry saves if it is
+// owned now, read off the plan's own answer. Hand-made plan, then the real game (skips where its files are missing).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { skillHours, speedUp, milestones, markValue } from '../src/solver/policy/milestones.js';
+import { planOf, currentRates } from '../src/solver/policy/plan.js';
+import { gameSim } from '../src/solver/sim/game.js';
+import { game, logData, logMissing } from './solver/game.js';
+
+const skip = logMissing() || false;
+const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+
+test('the hours a plan spends on each skill, and the activity that holds most of them', () => {
+  const plan = { x: new Map([['do:fish/raw_shrimp', 3600], ['lucky:fish/raw_shrimp', 360], ['do:fish/raw_perch', 7200], ['do:mine/copper_ore', 720], ['kill:rat', 99], ['do:cook/shrimp', 0]]),
+    model: { columns: [{ id: 'do:fish/raw_shrimp', hours: 10 / 3600 }, { id: 'lucky:fish/raw_shrimp', hours: 10 / 3600 }, { id: 'do:fish/raw_perch', hours: 10 / 3600 },
+      { id: 'do:mine/copper_ore', hours: 5 / 3600 }, { id: 'kill:rat', hours: 1 }, { id: 'do:cook/shrimp', hours: 1 }] } };
+  const h = skillHours(plan);
+  assert.deepEqual([...h.keys()], ['fish', 'mine']);
+  near(h.get('fish').hours, 11 + 20);
+  assert.equal(h.get('fish').lead, 'fish/raw_perch');
+  near(h.get('mine').hours, 1);
+});
+
+test('the share of an activity\'s hours that better rates save: the same output in less time', () => {
+  const a = { seconds: 10, yield: 0.5, double: 0, xpBonus: 0 };
+  assert.equal(speedUp(a, a), 0);
+  near(speedUp(a, { ...a, seconds: 8 }), 0.2); // a fifth less time an action
+  near(speedUp(a, { ...a, xpBonus: 0.25 }), 0.2); // a quarter more XP an action: four fifths of the actions
+  near(speedUp(a, { ...a, yield: 1 }), 0.5);
+  near(speedUp(a, { ...a, double: 1, seconds: 5 }), 0.75);
+});
+
+test('real game: a milestone is an entry whose ownership changes the account\'s rates; its value is the hours of the plan it saves, and the account is left as it was', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), plan = planOf(g, data, sim);
+  const before = JSON.stringify(currentRates(g, data, sim).activity);
+  const ids = ['feeble/feeble_rage_slime/enchanted_lantern_t1', 'pets/fish/normal', 'pets/all_skills/normal', 'skilling_gather/fish/raw_shrimp', 'raid_gauntlet/satchel_t1'];
+  const list = milestones(g, data, sim, plan, { only: ids });
+  const of = id => list.find(m => m.id === id);
+  // the lantern speeds every skill up: more than 1% of the whole plan; a skill's pet saves a share of that skill's hours only
+  assert.ok(of(ids[0]).saved > 0.01 * plan.hours, of(ids[0]).saved + ' of ' + plan.hours);
+  assert.ok(of(ids[1]).saved > 0 && of(ids[1]).saved < skillHours(plan).get('fish').hours);
+  assert.ok(of(ids[2]).saved > of(ids[1]).saved);
+  // what is only a mark in the log is not listed: every such entry saves the same by being counted, and that is in a milestone's value too
+  const mark = markValue(g, data, sim, plan);
+  assert.equal(of(ids[3]), undefined);
+  assert.ok(mark > 0 && mark < of(ids[1]).saved, mark + ' against ' + of(ids[1]).saved);
+  // a satchel is listed with its bag slots, which are named and not valued; it saves no less than its mark
+  assert.equal(of(ids[4]).bag, g.G.SATCHEL_SLOTS_PER);
+  assert.ok(of(ids[4]).saved >= mark - 1e-9);
+  // the best first, and nothing owned is listed
+  assert.deepEqual(list.map(m => m.saved), list.map(m => m.saved).sort((a, b) => b - a));
+  assert.equal(JSON.stringify(currentRates(g, data, sim).activity), before);
+  sim.book.owned.add(ids[1]); sim.account.took([ids[1]]); // as the log book gives an entry
+  assert.equal(milestones(g, data, sim, plan, { only: ids }).find(m => m.id === ids[1]), undefined);
+});

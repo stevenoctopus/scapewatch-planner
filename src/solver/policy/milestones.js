@@ -1,0 +1,78 @@
+// Milestone values: for each log entry the account does not own and whose ownership changes its rates (a tool, a
+// pet, a cape, a lantern, a ledger, a satchel…), the hours of the account's plan (plan.js planOf) it would save if
+// it were owned now. The order in which such entries are won is what a route turns on: an account's levels change
+// its rates little, what it owns changes them many times over.
+//
+// An ESTIMATE for the policy to steer by, never a proof, and rough on purpose:
+//   - first order: each entry by itself against the account as it is (two entries together save less than their sum);
+//   - by the plan's own answer: the hours it spends on each skill's activities, scaled by how much faster the same
+//     output comes; the skill's activity that holds most of its hours stands for the skill;
+//   - skilling only: fights, raids and the Barter panel are not at the account's own rates in the plan yet, and a
+//     change of the Lucky chance is not valued;
+//   - walking is not in the plan: a walking speed gain is valued on the walking still to come if the share of the
+//     time walked stays what it has been (half, before an hour is played); bag slots are named and not valued.
+import { unlocks, withOwned } from '../entries/index.js';
+import { walkSpeed, bagSlots } from '../sim/walk.js';
+import { PLAN } from '../sim/readings.js';
+import { activityRates } from './plan.js';
+
+/** The hours `plan` spends on each skill's activities: Map(skill → { hours, lead (the activity key holding most of them) }); skills with none are left out. */
+export function skillHours(plan) {
+  const byKey = new Map(), out = new Map();
+  for (const c of plan.model.columns) {
+    const m = /^(?:do|lucky):(.+)$/.exec(c.id), h = m ? (plan.x.get(c.id) || 0) * c.hours : 0;
+    if (h > 0) byKey.set(m[1], (byKey.get(m[1]) || 0) + h);
+  }
+  for (const [key, h] of byKey) {
+    const skill = key.split('/')[0], s = out.get(skill) || out.set(skill, { hours: 0, lead: key, most: 0 }).get(skill);
+    s.hours += h;
+    if (h > s.most) { s.most = h; s.lead = key; }
+  }
+  for (const s of out.values()) delete s.most;
+  return out;
+}
+
+/** The share of an activity's hours that rates `b` save over rates `a` ({ seconds, yield, double, xpBonus }): the same XP in less time. */
+export function speedUp(a, b) {
+  const out = r => (1 + r.xpBonus) * (1 + r.double) * r.yield;
+  return 1 - (b.seconds / a.seconds) / (out(b) / out(a));
+}
+
+const trial = (game, sim, plan, hours, base, e, readings) => {
+  const { G, modules } = game, d = sim.d, byKey = sim.log.world.activities;
+  return withOwned(d, e, G.SHARD_SETS, () => {
+    let skilling = 0;
+    for (const s of hours.values()) skilling += s.hours * speedUp(plan.rates.activity[s.lead], activityRates(game, sim, byKey.get(s.lead), readings));
+    return { skilling, walk: speedOf(d, G, modules) / base.walk, bag: bagSlots(d, G) - base.bag };
+  });
+};
+const speedOf = (d, G, modules) => { const s = walkSpeed(d, G, modules); return s.base * (1 + s.bonus); };
+
+/**
+ * The hours of `plan` that one more entry in the log saves by being counted, whatever it is (the game's rates rise
+ * with the number of entries owned): every entry not owned is worth this much, a milestone is worth it too.
+ */
+export function markValue(game, data, sim, plan, { readings = PLAN } = {}) {
+  const d = sim.d, e = sim.log.entries.find(x => !sim.book.owned.has(x.id) && !unlocks(d, x));
+  return e ? trial(game, sim, plan, skillHours(plan), { walk: speedOf(d, game.G, game.modules), bag: bagSlots(d, game.G) }, e, readings).skilling : 0;
+}
+
+/**
+ * The milestones of the account of `sim` by its `plan`: every entry not owned that unlocks something (more than its
+ * mark in the log), as [{ id, saved (hours of the plan, the mark's own value in it), skilling, walking (the two
+ * parts of saved), walk (the walking speed's factor), bag (slots more) }], the most hours saved first. `only`: the
+ * entry ids to look at (all the entries otherwise).
+ */
+export function milestones(game, data, sim, plan, { only = null, readings = PLAN } = {}) {
+  const { G, modules } = game, d = sim.d, hours = skillHours(plan);
+  const base = { walk: speedOf(d, G, modules), bag: bagSlots(d, G) };
+  const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5, walking = plan.hours * walked / (1 - walked);
+  const out = [];
+  for (const e of sim.log.entries) {
+    if ((only && !only.includes(e.id)) || sim.book.owned.has(e.id) || !unlocks(d, e)) continue;
+    const m = trial(game, sim, plan, hours, base, e, readings);
+    m.walking = walking * (1 - 1 / m.walk);
+    out.push({ id: e.id, saved: m.skilling + m.walking, ...m });
+  }
+  return out.sort((a, b) => b.saved - a.saved);
+}

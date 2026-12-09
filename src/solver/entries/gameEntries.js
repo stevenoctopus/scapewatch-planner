@@ -130,6 +130,29 @@ export function own(d, entry, sets = []) {
   }
 }
 
+/** Whether owning `entry` is more than its mark in the log: own() also writes where the client's rate code reads (unlocks, pets, capes, quests). */
+export function unlocks(d, entry) {
+  const item = d.itemsData && d.itemsData[entry.itemId];
+  return !!(item && (item.unlockType || item.slot === 'special')) || ['pets', 'capes', 'lucky_tools', 'quests'].includes(entry.section);
+}
+
+/**
+ * Try `entry` on the account: it is owned (and counted) while `fn` runs, and the client copy `d` is as it was
+ * afterwards, also when `fn` throws. Returns what `fn` returns.
+ */
+export function withOwned(d, entry, sets, fn) {
+  const was = { unlocks: d.unlocks, pets: d.pets, capes: d.capes, collections: d.collections, completed: d.quests.completed, count: d.collectionsCount };
+  d.unlocks = structuredClone(was.unlocks); d.pets = structuredClone(was.pets); d.capes = structuredClone(was.capes);
+  d.collections = structuredClone(was.collections); d.quests.completed = [...was.completed];
+  try {
+    own(d, entry, sets);
+    d.collectionsCount = (was.count || 0) + 1;
+    return fn();
+  } finally {
+    d.unlocks = was.unlocks; d.pets = was.pets; d.capes = was.capes; d.collections = was.collections; d.quests.completed = was.completed; d.collectionsCount = was.count;
+  }
+}
+
 /** Whether the account on the client copy `d` owns `entry`: read where own() writes, and where the server's own state has it. */
 export function owns(d, entry) {
   const { section, group, itemId } = entry;

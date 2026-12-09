@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { own, owns, gameEntries, collectionLog, buildWorld, needFaults, lootShare, gatesOf, unitFault, fortressBandChance } from '../src/solver/entries/index.js';
+import { own, owns, unlocks, withOwned, gameEntries, collectionLog, buildWorld, needFaults, lootShare, gatesOf, unitFault, fortressBandChance } from '../src/solver/entries/index.js';
 import { REGISTER, registered } from '../src/solver/rules/register.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -61,6 +61,21 @@ test('owns() reads an account for an entry the way own() writes it: log sections
   // as the server sends them: a log entry holds the time it was stamped, a pet its count, an account that never had one has no row
   const sent = { ...d(), collections: { chest_t0: { coin_purse_t0: 1796328709597 } }, pets: { mine: { normal: 0, shiny: 2 } } };
   assert.deepEqual(kinds.map(e => owns(sent, e)), [true, false, true, false, false, false, false, false, false]);
+});
+
+test('withOwned() tries an entry on an account and leaves the account as it was; unlocks() says whether an entry is more than its mark in the log', () => {
+  const d = { itemsData: { pickaxe_t1: { unlockType: 'tool' }, coin_purse_t0: {}, blade: { slot: 'special' } }, unlocks: { tools: {} }, pets: {}, capes: {}, collections: { chest_t0: {} }, quests: { active: {}, completed: [] }, collectionsCount: 3 };
+  const before = JSON.stringify(d);
+  const pet = { section: 'pets', group: 'mine', itemId: 'normal' };
+  const seen = withOwned(d, pet, [], () => [owns(d, pet), d.collectionsCount]);
+  assert.deepEqual(seen, [true, 4]);
+  assert.equal(JSON.stringify(d), before);
+  // also when what is tried throws
+  assert.throws(() => withOwned(d, { section: 'quests', itemId: 'lost_net' }, [], () => { throw new Error('no'); }), /no/);
+  assert.equal(JSON.stringify(d), before);
+  assert.deepEqual([pet, { section: 'capes', group: 'mine', itemId: 'cape' }, { section: 'lucky_tools', group: 'mine', itemId: 'pickaxe_lucky' }, { section: 'quests', itemId: 'lost_net' },
+    { section: 'task_completion_unlocks', itemId: 'pickaxe_t1' }, { section: 'feeble', group: 'feeble_rat', itemId: 'blade', mob: true },
+    { section: 'chest_t0', itemId: 'coin_purse_t0' }, { section: 'skilling_gather', group: 'mine', itemId: 'copper_ore' }].map(e => unlocks(d, e)), [true, true, true, true, true, true, false, false]);
 });
 
 test('a list the game\'s own counter does not agree with is refused, and so is a wrong server total', () => {

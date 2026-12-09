@@ -35,21 +35,28 @@ const bestOf = (game, data) => bests.get(game) || bests.set(game, bestEver(game,
 const BY_ACTIONS = ['cook', 'smith', 'craft', 'imbue', 'brew', 'discover', 'bard'];
 
 /**
+ * The rates of activity `a` for the account of `sim` today: { seconds, double, xpBonus, yield, failXp, lucky, input,
+ * scrapDivisor }. An activity above the account's level: its rates on the day it is reached.
+ */
+export function activityRates(game, sim, a, readings = PLAN) {
+  const { G } = game, d = sim.d, at = d.skills[a.skill], was = at.level;
+  let r;
+  try { if (was < a.level) at.level = a.level; r = skillingRates(d, G, a, readings); } finally { at.level = was; }
+  return { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail,
+    lucky: sim.weights._calcLuckChance(null, a.skill, false), input: a.input || null, scrapDivisor: r.scrapDivisor };
+}
+
+/**
  * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
  * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky, input, scrapDivisor } } for every activity and
  * `bag` (its slots). `optimistic` names the parts still at the best-ever figures.
  */
 export function currentRates(game, data, sim, readings = PLAN) {
   const { G, modules } = game, d = sim.d, best = bestOf(game, data);
-  const lucky = skill => sim.weights._calcLuckChance(null, skill, false);
   const activity = {}, skilling = {};
   for (const [key, a] of sim.log.world.activities) {
-    // an activity above the account's level: its rates on the day it is reached
-    const at = d.skills[a.skill], was = at.level;
-    let r;
-    try { if (was < a.level) at.level = a.level; r = skillingRates(d, G, a, readings); } finally { at.level = was; }
-    activity[key] = { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail, lucky: lucky(a.skill),
-      input: a.input || null, scrapDivisor: r.scrapDivisor };
+    const was = d.skills[a.skill].level;
+    activity[key] = activityRates(game, sim, a, readings);
     if (!skilling[a.skill] || (a.level <= was && a.level >= skilling[a.skill].level)) skilling[a.skill] = { ...activity[key], level: a.level };
   }
   const middle = key => { const r = sim.queue.sizeRange(key), m = (r.min + r.max) / 2; return { min: m, max: m }; };

@@ -447,4 +447,20 @@ size levers, rerolls and teleports are next. And the plan at today's rates is a 
 25,900 hours are top-tier XP at the rates of the day each tier is reached, so a day of early play moves it by about
 1% whichever policy plays (25,540 hours left against 25,565).
 
-Not built yet: rerolls, lanes, levers, values for slay tasks, and the search over milestone orders.
+`milestones.js` gives the milestone values: for each entry the account does not own and that unlocks something (a
+tool, a pet, a cape, a lantern, a ledger, a satchel: `entries` `unlocks()`), the hours of the plan it would save if
+it were owned now. The entry is tried on the account (`withOwned()`, which leaves the account as it was), the rates
+of each skill's leading activity are read again, and the plan's hours on that skill are scaled by how much faster
+the same output comes (`speedUp`). It is first order (each entry by itself), skilling only, and a walking speed gain
+is valued on the walking still to come at the share walked so far; bag slots are named and not valued. `markValue`
+is what any entry saves just by being counted. Why this is the heart of a route: an account's levels change its
+rates little (success from 70% to 100% over thirty levels), what it owns changes them about twenty times over (a
+10 second action against the best-ever 2, 85% double gathers, 132% more XP).
+
+On a new account (plan about 25,900 hours; estimates, see above): the Feeble Rage Slime's Enchanted Lantern saves
+about 790 hours of skilling, the lanterns of the higher masters 900 to 2,500 each, the Fortress ledgers 730 to 1,060,
+the pet or the cape of all skills 735 (790 shiny or trimmed), the Globes of Skills 5% and 10% of all walking, and every entry about
+4 hours by its mark alone. The whole table of 1,029 entries takes about 20 seconds.
+
+Not built yet: picks that go for the milestones, rerolls, lanes, levers, values for slay tasks, and the search over
+milestone orders.
