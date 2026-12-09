@@ -113,7 +113,7 @@ export function gameBoundInput(game, data, { total, log, held = null, best: rate
     slotsPerDay: daily.luckySlots,
     optionRollsPerDay: daily.optionRolls + thanksPerDay * G.THANKS_REWARD_REROLL_CREDITS / Math.min(G.REROLL_COST, G.SLAY_REROLL_COST) * optionsPerRow,
     ...registered('slay.corruptionRolls').value,
-    chaosTaskRolls: taskRolls !== null ? taskRolls : registered('slay.corruptionRolls').value.chaosTaskRolls * registered('slay.taskLoot').value.bound,
+    chaosTaskRolls: taskRolls !== null ? taskRolls : registered('slay.corruptionRolls').value.chaosTaskRolls * registered('slay.taskLoot').value.rolls,
     reducer: special('slay_double'), extender: special('slay_skip'),
     panel: best.panel,
   };

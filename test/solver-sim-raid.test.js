@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { raidWave, waveGap, slotGrowth } from '../src/solver/sim/raid.js';
 import { newSim } from '../src/solver/sim/play.js';
-import { fightSheet } from '../src/solver/sim/fight.js';
+import { fightSheet, raidOdds } from '../src/solver/sim/fight.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 import { seq, G as FG, SKILLS, client, scripted } from './solver/fights.js';
@@ -144,6 +144,25 @@ test('a dungeon run: the host and four clones through the waves, the corrupted w
   assert.equal(sim.items.get('copper_ore'), 1);
 });
 
+test('a dry run of a dungeon tells what a run would be and leaves the account as it was: clock, XP, food, potions, log and luck', () => {
+  const d = client();
+  d.activePotions.melee.push({ potionId: 'skirmish_t0', attacksRemaining: 3 });
+  const sim = makeRaid({ d, blows: tens(80), uniform: seq(0.999, 0.999, 0.999, 0.2) });
+  sim.items.set('shrimp', 10);
+  sim.vitals.hp = 10;
+  const own = seq(0.5);
+  const dry = sim.raid('feeble', { dry: { uniform: own } });
+  assert.deepEqual([dry.completed, dry.waves, dry.seconds, dry.bites], [true, 3, 43, 5]);
+  assert.deepEqual([sim.clock, sim.account.skills.delve.xp, sim.items.get('shrimp'), sim.eaten, sim.vitals.hp, sim.items.get('copper_ore') || 0, sim.items.get('raw_shrimp') || 0], [0, 0, 10, 0, 10, 0, 0]);
+  assert.deepEqual(d.activePotions.melee, [{ potionId: 'skirmish_t0', attacksRemaining: 3 }]);
+  assert.equal(sim.book.owned.has('raid_feeble/milestone/glyph'), false);
+  // the run played after it is the first run: its Glyph, its potion charges, its food, and the account's own luck for the common
+  const r = sim.raid('feeble');
+  assert.deepEqual([r.completed, r.seconds, r.bites, sim.clock, sim.items.get('shrimp')], [true, 43, 5, 43, 5]);
+  assert.deepEqual(r.entries, ['raid_feeble/milestone/glyph']);
+  assert.deepEqual(d.activePotions.melee, []);
+});
+
 test('the rares roll once per completed run, the Tablet counts runs, the Glyph asks for the time', () => {
   const sim = makeRaid({ blows: tens(80), uniform: seq(0) });
   assert.deepEqual(sim.raid('feeble').entries.sort(), ['raid_feeble/milestone/glyph', 'raid_feeble/rare/salve']);
@@ -256,6 +275,20 @@ test('on the real game: the Feeble Dungeon is seven waves; a level 70 party clea
     assert.deepEqual([w.completed, w.wiped, weak.deaths], [false, true, 1], 'seed ' + seed);
     assert.ok(weak.account.skills.delve.xp > 0 && weak.account.skills.delve.xp <= w.damage / 2);
   }
+});
+
+test('on the real game: the odds of a dungeon for an account as it stands, by dry runs: a level 70 party clears the Feeble Dungeon, a level 10 party never does, and the account is left as it was', { skip }, () => {
+  const g = game(), data = logData(), strong = levelled(g, data, 1, 70, 'platinum_dagger');
+  const before = JSON.stringify([strong.clock, strong.vitals, [...strong.items], strong.account.skills.delve.xp, strong.deaths]);
+  const odds = raidOdds(g, strong, 'feeble', { runs: 10 });
+  assert.equal(odds.cleared, 1);
+  assert.ok(odds.seconds > 6 * 14 && odds.seconds < 400 && odds.runs === 10, JSON.stringify(odds));
+  assert.equal(JSON.stringify([strong.clock, strong.vitals, [...strong.items], strong.account.skills.delve.xp, strong.deaths]), before);
+  // the luck of the account is untouched: its next run is the run it would have had
+  const next = strong.raid('feeble').run, twin = levelled(g, data, 1, 70, 'platinum_dagger');
+  assert.equal(next, twin.raid('feeble').run);
+  const weak = raidOdds(g, levelled(g, data, 1, 10, 'copper_dagger'), 'feeble', { runs: 10 });
+  assert.deepEqual([weak.cleared, weak.wiped], [0, 1]);
 });
 
 test('on the real game: a boss\'s first swing is a crit whenever it hits', { skip }, () => {

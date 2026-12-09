@@ -105,7 +105,7 @@ test('real game: an account\'s own fights and food in its rates: the odds agains
   assert.equal(armed.hp, sim.vitals.hp + 10 * 6);
   const plan = planOf(g, data, sim), kill = plan.model.columns.find(c => c.id === 'kill:feeble_rage_slime');
   assert.ok(kill.hours * 3600 >= rage.seconds && kill.uses.hp >= rage.taken, JSON.stringify([kill.hours * 3600, kill.uses]));
-  // a kill on its task pays the loot rolls the simulator plays (one under the plan's reading of slay.taskLoot, and no
+  // a kill on its task pays the loot rolls the simulator plays (one by rule slay.taskLoot, and no
   // Chaos master's doubling under the Feeble master), not the floor's four
   assert.ok(kill.makes['lootRoll:feeble_rage_slime'] >= 1 && kill.makes['lootRoll:feeble_rage_slime'] < 1.1, kill.makes['lootRoll:feeble_rage_slime']);
   const cook = plan.model.columns.find(c => c.id === 'do:cook/shrimp');

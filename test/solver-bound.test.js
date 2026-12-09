@@ -434,10 +434,10 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   assert.equal(input.xpForLevel(120), G.XP_AT_EXTENDED_MAX_LEVEL);
   near(input.rules.optionsPerRow, 3.2);
   assert.deepEqual(input.rules.creditsPerTask, { skilling: 2, slay: 1 });
-  // loot rolls of a kill on a Chaos master task: doubled, and doubled again in case the old patch note "Slay-task
-  // kills give 2x normal loot" still holds (rule slay.taskLoot is open; the bound takes the reading with more rolls)
-  assert.deepEqual([input.rules.reducer, input.rules.extender, input.rules.chaosTaskRolls], [0.6, 0.6, 4]);
-  assert.equal(registered('slay.taskLoot').status, 'unknown');
+  // loot rolls of a kill on a Chaos master task: doubled, and not doubled again for being on a task: the old patch
+  // note "Slay-task kills give 2x normal loot" does not show in the server's loot roll counters (rule slay.taskLoot, measured)
+  assert.deepEqual([input.rules.reducer, input.rules.extender, input.rules.chaosTaskRolls], [0.6, 0.6, 2]);
+  assert.deepEqual([registered('slay.taskLoot').status, registered('slay.taskLoot').value], ['measured', { rolls: 1 }]);
   // the five tiered dungeons: their waves, a corrupted wave and a boss wave; the endless raids have no fixed length
   assert.deepEqual(input.raids, [{ id: 'feeble', waves: 7 }, { id: 'dire', waves: 7 }, { id: 'savage', waves: 8 }, { id: 'fell', waves: 9 }, { id: 'ancient', waves: 10 }]);
   assert.equal(input.best.raidWaveSeconds, 3);

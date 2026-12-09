@@ -122,14 +122,14 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **307.4 hours** for the 1,659 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **311.7 hours** for the 1,659 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
-The sampled floor for the same entries: **350.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
-draws from 317 to 435). A draw on which the solver loses accuracy is counted at the best of what
+The sampled floor for the same entries: **360.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
+draws from 327 to 424). A draw on which the solver loses accuracy is counted at the best of what
 the row prices at hand prove for it (the mean form's, the last solved draw's, the hardest solved draw's: any row
 prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
 the last of them, not for one.
@@ -159,6 +159,7 @@ Steven's decision of 2026-12-09; no log entry needs it). A test keeps that list 
 | The Slay bonus the server may add to levels in a fight (up to 4) counted on the strength skill | 327.3 h, sampled 370.4 h ± 0.8 | 1,659 |
 | Quest XP taken with each skill's best XP bonus on top of the Alms tiers: nothing published says bonuses stop short of it (`xp.bonusScope`; Steven says they do, to be read off one quest reward) | 306.8 h, sampled 350.1 h ± 0.8 | 1,659 |
 | No XP amount rounded: the server carries a gain's fraction, read off its own XP messages (`xp.rounding`, measured; `node scripts/replay.mjs`) | 307.4 h, sampled 350.7 h ± 0.9 | 1,659 |
+| One loot roll a kill on a slay task, two under the Chaos master: the server's loot roll counters on one account show no second roll (`slay.taskLoot`, measured; it was counted as two and four) | 311.7 h, sampled 360.7 h ± 0.9 | 1,659 |
 
 ## Step 5: the simulator (`src/solver/sim/`)
 
@@ -406,12 +407,12 @@ simulation by `policy/held.js` `heldOf`): it is then the floor of what is left t
 with; the XP, reroll and Barter credits, lamps, chests, scrolls and waiting Lucky tasks are at hand; quests done
 ask and give nothing more; clears done count toward each Tablet (and toward no drop). Every rate stays the best
 the game ever allows, so early play hardly moves it: from the account of the 9 Dec export, four days in, the floor
-of what is left is 307.1 hours against 307.4 for a new account. That is the unlock ramp the floor does not see yet.
+of what is left is 311.4 hours against 311.7 for a new account. That is the unlock ramp the floor does not see yet.
 A new account's own state gives the new account's floor (tested).
 
 Two corrections to the floor made here: what comes by the day (the Lucky Stamp, the thank-you credits) is counted
 by the game's clock, so a stretch of t days can hold t + 2 days' worth, and those two are now at hand from the
-start (the floor stays 307.4 hours); and the simulator's shared skill credit pool starts at 239, as the wiki gives it.
+start (the floor did not move); and the simulator's shared skill credit pool starts at 239, as the wiki gives it.
 
 What a thing is worth comes from the row prices of a solved programme: `economy.js` `worth(model, rowPrices)` gives
 a function of `{ makes, uses }` that returns hours. On the floor itself no column is worth more than its time, and
@@ -517,8 +518,9 @@ work.
   counts toward the pets and capes of all skills, 88 plan hours of bonus on any gathering task. The plan now leaves
   those fights out (`best.offTask` false).
 - The real game's model input did not carry an activity's input, so cooked food took no raw fish.
-- The plan counted the floor's four loot rolls a kill on its task (the bound's reading of rule `slay.taskLoot`,
-  doubled for the Chaos master); the simulator plays one under the Feeble master. `planOf` now passes the
+- The plan counted the floor's four loot rolls a kill on its task (the bound's reading of rule `slay.taskLoot` at
+  the time, doubled for the Chaos master; the floor now counts one and two, as measured); the simulator plays one
+  under the Feeble master. `planOf` now passes the
   simulator's count. The lantern therefore asks 500 Rage Slime kills on average, not 125.
 
 With them fixed an armed new account values a Rage Slime task at about 104 plan hours an hour, fishing the shrimp

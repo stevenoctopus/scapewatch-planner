@@ -133,9 +133,9 @@ export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
-  // the loot rolls of a kill on its task as the simulator plays them: the reading of slay.taskLoot, doubled under the Chaos master
+  // the loot rolls of a kill on its task as the simulator plays them: rule slay.taskLoot, doubled under the Chaos master
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
-  const taskRolls = readings['slay.taskLoot'] * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
+  const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats

@@ -18,7 +18,6 @@ export const PLAN = {
   'combat.serverBonuses': 0, // what only the server adds to the player's levels in a fight is left out
   'combat.luckyShares': 'chosen', // a Lucky slay task doubles the trained skill's share only ('all': every share)
   'spirit.luckyXp': false,   // a Lucky slay task does not double Spirit XP
-  'slay.taskLoot': 1,        // loot rolls of a kill on a slay task
   'slay.corruptionSlates': 'outside', // the slates' corruption chance is not doubled on a Chaos master task
   'slay.corruptedReKill': { counts: false, wait: true }, // the corrupted mob comes after a respawn wait; its re-kill does not count toward the task
   'craft.xp': { bonus: false }, // a recipe pays its bare xpPerCraft, as one gain per request

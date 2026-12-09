@@ -39,11 +39,15 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier, startMs = 0, chests = null, held = null }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform: luck, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier, startMs = 0, chests = null, held = null }) {
+  // the simulation's own luck; a dry run (raid) plays on another source and puts this one back
+  let source = luck;
+  const uniform = () => source();
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const raidOf = new Map(raids.map(r => [r.id, r])), partySize = registered('raid.fullParty').value.size;
   const mobEntry = new Map(entries.filter(e => e.mob).map(e => [e.group + '/' + e.itemId, e.id]));
+  const taskLoot = registered('slay.taskLoot').value.rolls;
   const corruption = registered('slay.corruptionRolls').value, grown = registered('slay.corruptedStats').value.mult;
   const book = logbook(entries, { uniform, curve, readings });
   let version = 0;
@@ -457,7 +461,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (mob.spiritXPOnKill) gainXp('spirit', flat('spirit', mob.spiritXPOnKill, readings['spirit.luckyXp'] ? doubled : 0), out.entries);
       sim.vitals.spirit = Math.min(sheet.maxSpirit, sim.vitals.spirit + spiritRegen(d, G, sheet.maxSpirit));
       // loot
-      const rolls = (onTask ? readings['slay.taskLoot'] * (chaosTask ? corruption.chaosTaskRolls : 1) : 1) * (corrupted ? corruption.reKillRolls : 1);
+      const rolls = (onTask ? taskLoot * (chaosTask ? corruption.chaosTaskRolls : 1) : 1) * (corrupted ? corruption.reKillRolls : 1);
       for (let i = 0; i < rolls; i++) {
         const loot = lootRoll(enc, d.itemsData || {}, { rares: onTask, once: id => book.owned.has(mobEntry.get(taskId + '/' + id)), uniform });
         for (const [id, n] of loot.items) pack(id, n);
@@ -795,15 +799,32 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * host dealt more than the gate's share of the damage (raid.rareGate), counts for the Tablet and may earn the
      * Glyph by its time, and gives one common (raid.commons). A wipe gives none of that. A member out of HP is out of
      * the wave and back for the next; what that costs the host is as rule raid.death is read.
-     * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), damage (the
+     * dry: a dry run ({ uniform: the luck to play it on }): what the run would be, with nothing paid, rolled, used
+     * up or kept, and the account, its clock and its own luck left as they were (fight.js raidOdds).
+     * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), died (how often the host ran out of HP), damage (the
      * host's), share (of the party's damage), attacks, bites, ammo, entries }.
      */
-    raid(raidId) {
+    raid(raidId, { dry = null } = {}) {
       const raid = raidOf.get(raidId);
       if (!raid) throw new Error('sim: no raid ' + raidId);
       if (raid.endless || !raid.bossWave) throw new Error('sim: the ' + raidId + ' raid is not built yet');
       for (const [skill, need] of [['slay', raid.slayLevelRequired], ['delve', raid.delveLevelRequired]])
         if (need > account.skills[skill].level) throw new Error('sim: ' + raidId + ' needs ' + skill + ' level ' + need);
+      if (dry && !dry.playing) {
+        // a dry run: played on copies and on the caller's luck, and everything put back as it was
+        const was = { items: sim.items, vitals: { ...sim.vitals }, clock: sim.clock, eaten: sim.eaten, potions: d.activePotions && structuredClone(d.activePotions),
+          source, version, changed: changed.has(sim.loadout), fought };
+        sim.items = new Map(sim.items);
+        if (dry.uniform) source = dry.uniform;
+        try { return sim.raid(raidId, { dry: { playing: true } }); } finally {
+          sim.items = was.items; sim.clock = was.clock; sim.eaten = was.eaten;
+          for (const k of Object.keys(sim.vitals)) if (!(k in was.vitals)) delete sim.vitals[k];
+          Object.assign(sim.vitals, was.vitals);
+          if (was.potions) d.activePotions = was.potions;
+          source = was.source; version = was.version + 1; fought = was.fought;
+          if (was.changed) changed.add(sim.loadout); else changed.delete(sim.loadout);
+        }
+      }
       const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, attacks: 0, bites: 0, ammo: 0, entries: [] };
       const death = readings['raid.death'];
       const loadout = sim.loadout, clones = partySize - 1;
@@ -847,7 +868,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           total += b.damage;
           if (b.by !== 0 || !(b.damage > 0)) continue;
           out.damage += b.damage;
-          gainXp('delve', b.damage * rate * (1 + bonusOf('delve')), out.entries);
+          if (!dry) gainXp('delve', b.damage * rate * (1 + bonusOf('delve')), out.entries);
         }
         if (w.wiped) { out.wiped = true; break; }
         out.waves++;
@@ -861,8 +882,10 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       out.share = total > 0 ? out.damage / total : 0;
       const host = party[0];
       Object.assign(sim.vitals, { hp: host.hp, spirit: host.spirit, biteReady: host.biteReady });
+      if (!out.wiped) out.completed = true;
+      out.died = host.died || 0;
+      if (dry) return out; // nothing of a dry run is paid, rolled or kept
       if (!out.wiped) {
-        out.completed = true;
         if (!host.dead) gainXp('delve', G.RAID_DELVE_COMPLETION_XP[raid.id] || 0, out.entries);
         out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { ms: out.run * 1000, share: out.share })));
         const commons = raid.dropTable && raid.dropTable.common || [];
