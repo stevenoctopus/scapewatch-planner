@@ -97,7 +97,8 @@ const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are pl
  * The odds of the account of `sim`, as it stands, in every tiered dungeon it can enter: { raidId: fight.js raidOdds }
  * by `runs` dry runs each. The runs are played on what the account holds and on a stock of the best food its
  * levels reach (the plan prices the HP a clear eats, so a clear must not fail for the food the account has not
- * made yet). Kept while nothing they hang on changes: levels, gear, potions, the kinds of food and ammo held.
+ * made yet). Kept while nothing they hang on changes: levels, gear, potions, the kinds of food and ammo held, and
+ * what the account owns (unlocks, pets, capes, the number of log entries).
  */
 export function raidsOf(game, data, sim, { runs = 20 } = {}) {
   const d = sim.d, heal = healOf(game, d), level = skill => sim.account.skills[skill] ? sim.account.skills[skill].level : 1;
@@ -107,7 +108,8 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
     if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
   }
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
-  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, d.activePotions || null]);
+  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, d.activePotions || null,
+    d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null]);
   const kept = raidsKept.get(sim);
   if (kept && kept.stamp === stamp && kept.runs === runs) return kept.odds;
   const odds = {};
@@ -172,6 +174,19 @@ export function currentRates(game, data, sim, readings = PLAN) {
  * that way.
  */
 export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
+  const { rates, input } = planInput(game, data, sim, { readings, only });
+  const r = lowerBound(input);
+  if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
+  return { ...r, rates, worth: worth(r.model, r.rowPrices) };
+}
+
+/**
+ * What planOf() solves: { rates (currentRates), input (the model's input, bound/model.js boundModel) }. `only` as in
+ * planOf. `now`: every entry stays, but the play is held to what the account has as it is now, as with `only`
+ * (the activities reached, the mobs beaten, the dungeons cleared; nothing at the floor's best-ever figures): the
+ * columns of a phase that comes before the account has grown (order.js).
+ */
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false } = {}) {
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
@@ -181,8 +196,8 @@ export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
-  if (only) {
-    input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = [];
+  if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = []; }
+  if (only || now) {
     input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
     input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);
     // and nothing that is still at the floor's best-ever figures (`optimistic`): no dungeon it does not clear, no Fortress run, no Barter panel, no fight time at the top damage rate
@@ -197,9 +212,7 @@ export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
     const ways = e.need.ways.flatMap(w => !timed(w) ? [w] : fast(w) > 0 ? [{ ...w, chance: w.chance * fast(w) }] : only ? [] : [w]);
     return ways.length ? [{ ...e, need: { ...e.need, ways } }] : [];
   });
-  const r = lowerBound(input);
-  if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
-  return { ...r, rates, worth: worth(r.model, r.rowPrices) };
+  return { rates, input };
 }
 
 /**

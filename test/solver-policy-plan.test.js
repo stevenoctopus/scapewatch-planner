@@ -206,9 +206,13 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   const fast = own.times.filter(s => s < 150).length / own.times.length;
   if (fast > 0) near(planOf(g, data, strong, { only: [glyph] }).x.get('run:feeble'), 1 / fast);
   else assert.throws(() => planOf(g, data, strong, { only: [glyph] }), /cannot be had/);
+  // an entry more in the log (the game's combat sums read the share of the log owned): played again
+  strong.d.collectionsCount = (strong.d.collectionsCount || 0) + 1;
+  const counted = currentRates(g, data, strong).raidOdds.feeble;
+  assert.notEqual(counted, odds);
   // a level gained: the odds are played again
   strong.account.addXp('life', data.xpTable[71] - strong.account.skills.life.xp);
-  assert.notEqual(currentRates(g, data, strong).raidOdds.feeble, odds);
+  assert.notEqual(currentRates(g, data, strong).raidOdds.feeble, counted);
   // a level 10 fighter with a Copper Dagger enters it and never clears it: the floor's figures stay (six waits of 3 s, no HP), and nothing of it can be had now
   const weak = levelled(g, data, 1, 10, 'copper_dagger'), w = currentRates(g, data, weak);
   assert.equal(w.raidOdds.feeble.cleared, 0);

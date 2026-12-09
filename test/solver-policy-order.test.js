@@ -1,0 +1,39 @@
+// The hours of an order of milestones on the real game (src/solver/policy/order.js): the phase programme
+// (phases.js) with each phase at the account's own rates as they stand once the milestones before it are owned.
+// Skips where the game's files are missing.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { orderPlan } from '../src/solver/policy/order.js';
+import { planOf } from '../src/solver/policy/plan.js';
+import { gameSim } from '../src/solver/sim/game.js';
+import { game, logData, logMissing } from './solver/game.js';
+
+const skip = logMissing() || false;
+const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+
+test('real game: the hours of an order of milestones: the lantern first at an armed new account\'s rates, then the rest with the lantern owned', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const plan = planOf(g, data, sim);
+  // no milestone first: the plan itself
+  near(orderPlan(g, data, sim, []).hours, plan.hours);
+  const first = orderPlan(g, data, sim, [[lantern]]);
+  assert.equal(first.phases.length, 2);
+  near(first.phases[0].hours + first.phases[1].hours, first.hours);
+  // the first phase holds the lantern's kills at today's rates (1 in 500 a loot roll, just over one roll a kill) and their food
+  const kills = (first.x.get('kill:feeble_rage_slime@p0') || 0) + (first.x.get('luckykill:feeble_rage_slime@p0') || 0);
+  assert.ok(kills > 450 && kills <= 500 + 1e-6, kills + ' kills');
+  assert.ok(first.phases[0].hours > 5 && first.phases[0].hours < 40, first.phases[0].hours);
+  // nothing of the first phase uses what the account has not reached
+  for (const [id, n] of first.x) {
+    const m = n > 1e-9 && /^(?:do|lucky):(.+)@p0$/.exec(id);
+    if (m) { const a = sim.log.world.activities.get(m[1]); assert.ok(a.level <= sim.account.skills[a.skill].level, id); }
+  }
+  // the lantern is worth going for first: the whole is shorter than the plan at today's rates
+  assert.ok(first.hours < plan.hours, first.hours + ' against ' + plan.hours);
+  // the account is as it was: the lantern is not owned, and the plan is the same plan
+  assert.equal(sim.book.owned.has(lantern), false);
+  near(planOf(g, data, sim).hours, plan.hours);
+  // a milestone that cannot be had as the account is now cannot come first
+  assert.throws(() => orderPlan(g, data, sim, [['raid_gauntlet/gauntlet_banner_t1']]), /cannot be had/);
+});
