@@ -731,7 +731,15 @@ candidate saves against what it costs is not the measure to pick by; the change 
 by that measure levels are candidates in their own right: Fish to 30 takes 9 hours and brings the estimate down
 by 535, to 60 takes 86 and brings it down by 1,032. The builder now picks that way.
 
-Not built yet: the other gates (the level of an activity, strength, masters, dungeons, the Fortress), task
+The strength for a mob is a gate too. `gatesOf(game, data, sim, entry)` gives the steps that have to come before an
+entry: the levels its quest asks, and for the drop of a mob the account does not beat the levels `strength.js`
+finds (the least fight damage that beats it in what the account wears) with the Slay level the mob asks, each
+skill's levels as rungs. Counted for a new account with the dagger: of the 336 entries that save 10 hours or
+more, 107 are drops of mobs it cannot be sent to or beat, 54 are entries of dungeons and the Fortress, 20 are
+tasks of tiers it has not reached, 3 are rewards of quests that ask every skill. Gear for the stronger mobs, the
+higher masters, the dungeons and the Fortress are the gates still missing.
+
+Not built yet: the other gates (the level of an activity, gear, masters, dungeons, the Fortress), task
 prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,

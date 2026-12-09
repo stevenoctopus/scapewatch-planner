@@ -2,7 +2,8 @@
 // plan for every hour it takes comes next. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainBuild } from '../src/solver/policy/build.js';
+import { chainBuild, gatesOf } from '../src/solver/policy/build.js';
+import { strengthFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost } from '../src/solver/policy/chain.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
@@ -56,4 +57,20 @@ test('real game: an entry behind a gate comes with its gate: a quest reward afte
   assert.ok(hours < 0.5 * stepCost(g, data, sim, reward).hours, hours + ' against ' + stepCost(g, data, sim, reward).hours);
   // asked for more hours gained an hour than it brings, it is not taken
   assert.deepEqual(chainBuild(g, data, sim, { only: [reward], skills: [], least: 100 }).steps, []);
+});
+
+test('real game: the gate of a mob\'s drop is the strength to beat the mob: the levels strength.js finds, as rungs, and the Slay level the mob asks', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), trowel = 'feeble/feeble_mushroom/enchanted_trowel_t1';
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const need = strengthFor(g, data, sim, 'feeble_mushroom'), steps = gatesOf(g, data, sim, trowel);
+  // every level strength.js asks is the last rung of its skill, with the tenths below it first
+  for (const s of need.steps) {
+    const mine = steps.filter(x => x.skill === s.skill).map(x => x.level);
+    assert.equal(mine.at(-1), s.level, s.skill + ' ' + mine.join(','));
+    assert.deepEqual(mine.slice(0, -1), [10, 20, 30, 40, 50, 60, 70, 80, 90].filter(l => l > sim.account.skills[s.skill].level && l < s.level));
+  }
+  assert.ok(steps.some(s => s.skill === 'slay' && s.level === 9) && steps.length >= need.steps.length, JSON.stringify(steps));
+  // a mob the account beats has no gate, nor has an entry that is no mob's drop and no quest's reward
+  assert.deepEqual(gatesOf(g, data, sim, lantern), []);
+  assert.deepEqual(gatesOf(g, data, sim, chest), []);
 });

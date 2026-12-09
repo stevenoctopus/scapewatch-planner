@@ -11,18 +11,57 @@
 // many that save only that mark are left to the rest), and for every skill the next rung of its level: the level
 // that opens its next activity, every tenth level for a skill that has none.
 //
-// Gates. A quest's reward is behind the levels the quest asks. A step's XP opens nothing inside the step (chain.js),
-// so one step from level 1 to 80 would be costed on the first activities alone: the levels are taken as rungs, a
-// step each, and the reward comes after them. Such a candidate is measured and taken as a whole.
-// Not gates yet: the level that opens an entry's activity, the strength for a mob, a master, a dungeon, the
-// Fortress: an entry behind one of those cannot be had and is passed over until the account has grown past it.
+// Gates (gatesOf). A quest's reward is behind the levels the quest asks, a mob's drop behind the strength to beat
+// the mob (strength.js). A step's XP opens nothing inside the step (chain.js), so one step from level 1 to 80
+// would be costed on the first activities alone: the levels are taken as rungs, a step each, and the entry comes
+// after them. Such a candidate is measured and taken as a whole.
+// Not gates yet: the level that opens an entry's activity, gear for a mob too strong for any level in what the
+// account wears, a master, a dungeon, the Fortress: an entry behind one of those cannot be had and is passed over
+// until the account has grown past it.
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
-import { planOf } from './plan.js';
+import { planOf, currentRates } from './plan.js';
+import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan } from './chain.js';
 import { PLAN } from '../sim/readings.js';
+
+// the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
+const marks = (sim, skill) => {
+  const opens = new Set([...sim.log.world.activities.values()].filter(a => a.skill === skill).map(a => a.level));
+  return opens.size ? [...opens].sort((a, b) => a - b) : [10, 20, 30, 40, 50, 60, 70, 80, 90];
+};
+/** The rungs of `skill` from the account's level up to `level`: [{ skill, level }], the last one `level` itself. */
+const rungs = (sim, skill, level) => {
+  const now = sim.account.skills[skill].level;
+  return level > now ? [...marks(sim, skill).filter(l => l > now && l < level), level].map(l => ({ skill, level: l })) : [];
+};
+
+/**
+ * The steps that have to come before entry `id` for the account of `sim` as it is: the levels its quest asks, and
+ * for a mob's drop the strength to beat the mob (strength.js: the levels of the least fight damage that does it,
+ * and the Slay level the mob and its master ask), each skill's levels as rungs. [] where nothing stands before it
+ * that this reads; a mob that no training within strength.js' reach beats gives no gate either (the entry cannot
+ * be had then, and its cost says so).
+ */
+export function gatesOf(game, data, sim, id, { readings = PLAN } = {}) {
+  const skills = sim.account.skills, asks = new Map(), entry = sim.log.entries.find(e => e.id === id);
+  const ask = (skill, level) => { if (level > skills[skill].level && level > (asks.get(skill) || 0)) asks.set(skill, level); };
+  let beaten = null;
+  for (const w of entry.need.ways || []) {
+    if (w.from.of === 'quest') {
+      const quest = data.quests.find(q => q.id === w.from.quest);
+      for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) ask(skill, level);
+    } else if (w.from.of === 'lootRoll') {
+      beaten = beaten || currentRates(game, data, sim, readings).mobs;
+      if (beaten[w.from.encounter]) continue;
+      const need = strengthFor(game, data, sim, w.from.encounter, { readings });
+      for (const s of (need && need.steps) || []) ask(s.skill, s.level);
+    }
+  }
+  return [...asks].flatMap(([skill, level]) => rungs(sim, skill, level));
+}
 
 /**
  * first: steps to begin with, as given. only: the entry ids to choose among (all otherwise). skills: the skills
@@ -34,32 +73,12 @@ import { PLAN } from '../sim/readings.js';
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
 export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, readings = PLAN } = {}) {
-  const notes = [], pending = [], skills = sim.account.skills, byId = new Map(sim.log.entries.map(e => [e.id, e]));
-  const opens = new Map();
-  for (const a of sim.log.world.activities.values()) (opens.get(a.skill) || opens.set(a.skill, new Set()).get(a.skill)).add(a.level);
-  // the rungs from the account's level up to `level`
-  const rungs = (skill, level) => {
-    const marks = opens.has(skill) ? [...opens.get(skill)].sort((a, b) => a - b) : Array.from({ length: Math.floor(level / 10) }, (_, i) => 10 * (i + 1));
-    return [...marks.filter(l => l > skills[skill].level && l < level), level].map(l => ({ skill, level: l }));
-  };
-  // the steps that have to come before an entry: the levels its quests ask and the account has not got
-  const gatesOf = id => {
-    const out = [];
-    for (const w of byId.get(id).need.ways || []) {
-      if (w.from.of !== 'quest') continue;
-      const quest = data.quests.find(q => q.id === w.from.quest);
-      for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) if (level > skills[skill].level && !out.some(s => s.skill === skill && s.level >= level)) out.push(...rungs(skill, level));
-    }
-    return out;
-  };
+  const notes = [], pending = [], skills = sim.account.skills;
+  const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   const passed = step => typeof step !== 'string' && step.level !== undefined && step.level <= skills[step.skill].level;
   // the next rung of a skill above the account's level, or null at the top
-  const rung = skill => {
-    const level = skills[skill].level, marks = opens.has(skill) ? [...opens.get(skill)].sort((a, b) => a - b) : [10, 20, 30, 40, 50, 60, 70, 80, 90];
-    const next = marks.find(l => l > level) || (level < game.G.MAX_LEVEL ? game.G.MAX_LEVEL : null);
-    return next && next <= game.G.MAX_LEVEL ? { skill, level: next } : null;
-  };
+  const rung = skill => rungs(sim, skill, game.G.MAX_LEVEL)[0] || null;
   let table = null, age = 0;
   const pick = (i, done) => {
     if (i < first.length) { notes.push({}); return first[i]; }
@@ -75,7 +94,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     for (const skill of asked || Object.keys(skills)) { const step = rung(skill); if (step && !table.some(c => c.step.skill === skill)) table.push({ step }); }
     // a candidate measured: the fall of the chain's hours with its steps taken next, and that fall for each hour of them
     const measure = c => {
-      c.gates = typeof c.step === 'string' ? gatesOf(c.step) : [];
+      c.gates = typeof c.step === 'string' ? gates(c.step) : [];
       try {
         const left = [...c.gates, c.step], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
         const r = chainPlan(game, data, sim, next, { readings });
