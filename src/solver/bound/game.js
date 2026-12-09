@@ -1,6 +1,6 @@
 // The lower bound on the real game: gathers the model's input (model.js) from the game's own code and data, the
 // wiki's activity tables and the rules register, and solves it. Nothing here is a rate typed by hand.
-import { collectionLog } from '../entries/index.js';
+import { collectionLog, fortressBandChance } from '../entries/index.js';
 import { registered } from '../rules/register.js';
 import { bestEver, gifts } from './best.js';
 import { lowerBound } from './model.js';
@@ -29,6 +29,23 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   // a tiered dungeon is its listed waves, then a corrupted wave and a boss wave (rule raid.waves)
   const raids = data.raids.filter(r => !r.endless && r.waves && r.waves.length).map(r => ({ id: r.id, waves: r.waves.length + (r.corruptedWave ? 1 : 0) + (r.bossWave ? 1 : 0) }));
 
+  // the endless raids (rule raid.endlessClock). Chaos Dungeon waves are paced like dungeon waves. The Fortress runs
+  // on a clock, and each of its waves rolls every unlocked rare band; the band's chance is taken at the reading that
+  // favours the player (needs.js fortressBandChance), under which every band is at its top rate once the last opens.
+  const best = bestEver(game, data);
+  const milestoneWaves = r => [...new Set(r.dropTable.milestone.filter(m => m.targetWave !== undefined).map(m => m.targetWave))].sort((a, b) => a - b);
+  const endless = data.raids.filter(r => r.endless).map(r => {
+    if (r.kind !== 'skilling') {
+      return { id: r.id, firstWaveSeconds: 0, waveSeconds: best.raidWaveSeconds, reach: milestoneWaves(r),
+        missing: { kill: 'the mobs of a ' + r.name + ' wave are made by the server and are not recorded yet (rule chaos.waves)' } };
+    }
+    const bands = G.GAUNTLET_RARE_TIER_KEYS;
+    return { id: r.id, firstWaveSeconds: G.GAUNTLET_FIRST_WAVE_DELAY_SEC, waveSeconds: G.GAUNTLET_WAVE_INTERVAL_SEC, reach: milestoneWaves(r), bands,
+      chance: (band, wave) => fortressBandChance(G, band, wave, { best: true }),
+      steadyFrom: Math.max(G.GAUNTLET_RARE_CAP_L, ...bands.map(b => G.GAUNTLET_RARE_TIER_START[b])),
+      missing: { deposits: 'no top rate of deposits in a ' + r.name + ' run is established yet' } };
+  });
+
   const g = gifts(game, data);
   // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
   g.xp.luck += log.entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
@@ -47,7 +64,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     ...registered('slay.corruptionRolls').value,
     reducer: special('slay_double'), extender: special('slay_skip'),
   };
-  return { entries: log.entries, activities, encounters, raids, best: bestEver(game, data), gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
+  return { entries: log.entries, activities, encounters, raids, endless, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
 }
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added to the result. */

@@ -129,7 +129,57 @@ test('a dungeon run takes at least the waits between its waves', () => {
   near(lowerBound(b({ entries: [glyph, tablet, rare] })).hours, 400 * 18 / 3600);
   // a raid the model has no run time for stays open
   const chaos = { id: 'raid_chaos/tablet', need: { ways: [{ from: { of: 'run', raid: 'chaos' }, chance: 1, feat: { wave: 20 } }] } };
-  assert.deepEqual(lowerBound(b({ entries: [chaos] })).entries.omitted, [{ id: 'raid_chaos/tablet', open: ['run:chaos'] }]);
+  assert.deepEqual(lowerBound(b({ entries: [chaos] })).entries.omitted, [{ id: 'raid_chaos/tablet', open: ['reach:chaos/20'] }]);
+});
+
+// an endless raid on a clock: the first wave after 120 s, then one every 20 s
+const fort = more => ({ id: 'fort', firstWaveSeconds: 120, waveSeconds: 20, reach: [20, 40], ...more });
+const feat = (id, f) => ({ id: 'raid_fort/' + id, need: { ways: [{ from: { of: 'run', raid: 'fort' }, chance: 1, feat: f }] } });
+
+test('an endless raid: reaching a wave takes at least the time until that wave arrives', () => {
+  const banner20 = feat('banner20', { wave: 20 }), banner40 = feat('banner40', { wave: 40 }), glyph20 = feat('glyph20', { wave: 20, underMs: 600000 });
+  const b = entries => lowerBound(base({ endless: [fort()], entries }));
+  near(b([banner20]).hours, (120 + 19 * 20) / 3600);
+  near(b([glyph20]).hours, (120 + 19 * 20) / 3600); // "within a time" is left out of the floor: reaching the wave is asked either way
+  // the run that reaches wave 40 has reached wave 20 on the way
+  const r = b([banner20, glyph20, banner40]);
+  near(r.hours, (120 + 39 * 20) / 3600);
+  assert.equal(r.entries.covered.length, 3);
+});
+
+test('an endless raid: what its model has no top rate for stays open, with the reason given', () => {
+  const ledger = feat('ledger', { deposits: 800 });
+  const special = { id: 'raid_fort/special', need: { ways: [{ from: { of: 'kill', raid: 'fort', band: 't1' }, chance: null, curve: 'x.curve', factor: 1 }] } };
+  const r = lowerBound(base({ endless: [fort({ missing: { deposits: 'no top rate of deposits yet', kill: 'the mobs of a wave are not known' } })], entries: [ledger, special] }));
+  assert.deepEqual(r.entries.omitted, [{ id: 'raid_fort/ledger', open: ['deposits:fort'] }, { id: 'raid_fort/special', open: ['kill:fort/t1'] }]);
+  assert.deepEqual(r.open.get('deposits:fort'), ['no top rate of deposits yet']);
+  assert.deepEqual(r.open.get('kill:fort/t1'), ['the mobs of a wave are not known']);
+});
+
+test('an endless raid: rares that roll each wave at a chance that rises with depth', () => {
+  // the band rolls at 1% x waves in, up to 3%: a run of 1, 2, 3 waves expects 0.01, 0.03, 0.06 hits, and every wave
+  // after the third 0.03 more for 20 s. Two items, and a hit gives one that is not owned yet: 2 expected hits.
+  const rare = id => ({ id: 'raid_fort/' + id, need: { ways: [{ from: { of: 'wave', raid: 'fort', band: 't1' }, chance: null, curve: 'x.curve', factor: 1, pool: { id: 'fort_t1', weight: 1 } }] } });
+  const raid = fort({ reach: [3], bands: ['t1'], chance: (band, wave) => 0.01 * Math.min(wave, 3), steadyFrom: 3 });
+  // nothing says a run has to end, so the floor is the steady rate: 2 / 0.03 waves of 20 s
+  const r = lowerBound(base({ endless: [raid], entries: [rare('a'), rare('b')] }));
+  near(r.hours, 2 / 0.03 * 20 / 3600);
+  assert.equal(r.entries.covered.length, 2);
+  // with wave 3 to reach: that run's 160 s bring 0.06 hits, the other 1.94 at the steady rate
+  near(lowerBound(base({ endless: [raid], entries: [rare('a'), rare('b'), feat('banner3', { wave: 3 })] })).hours, (160 + 1.94 / 0.03 * 20) / 3600);
+  // a rare at a fifth of the band's rate (factor) asks five times the waves
+  const fifth = { id: 'raid_fort/gem', need: { ways: [{ from: { of: 'wave', raid: 'fort', band: 't1' }, chance: null, curve: 'x.curve', factor: 0.2 }] } };
+  near(lowerBound(base({ endless: [raid], entries: [fifth] })).hours, 5 / 0.03 * 20 / 3600);
+  // the model refuses a raid whose rate still changes after the wave it calls steady
+  assert.throws(() => lowerBound(base({ endless: [{ ...raid, chance: (band, wave) => 0.01 * Math.min(wave, 5) }], entries: [rare('a')] })), /steady/);
+});
+
+test('the floor names the rules its covered entries rest on', () => {
+  const way = (chance, rules) => [{ from: { of: 'gathered', item: 'tin_ore' }, chance, rules }];
+  const a = { id: 'log/a', need: { ways: way(0.5, ['activity.loot', 'pet.kindSplit']) } };
+  const c = { id: 'chest/c', need: { ways: [{ from: { of: 'chestRoll', tier: 0 }, chance: 0.01, rules: ['chest.rolls'] }] } };
+  const r = lowerBound(base({ activities: [copper], entries: [a, c] }));
+  assert.deepEqual(r.rules, ['activity.loot', 'pet.kindSplit']); // the chest entry is left out, so its rule is not leaned on
 });
 
 test('what the model cannot bound yet is left out and named', () => {
@@ -169,6 +219,16 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   // the five tiered dungeons: their waves, a corrupted wave and a boss wave; the endless raids have no fixed length
   assert.deepEqual(input.raids, [{ id: 'feeble', waves: 7 }, { id: 'dire', waves: 7 }, { id: 'savage', waves: 8 }, { id: 'fell', waves: 9 }, { id: 'ancient', waves: 10 }]);
   assert.equal(input.best.raidWaveSeconds, 3);
+  // the endless raids: the Chaos Dungeon's waves come at least 3 s apart; the Fortress runs on a clock
+  const [chaos, fortress] = input.endless;
+  assert.deepEqual([chaos.id, chaos.firstWaveSeconds, chaos.waveSeconds, chaos.reach, chaos.bands], ['chaos', 0, 3, [20, 40, 60, 80, 100, 120, 140], undefined]);
+  assert.match(chaos.missing.kill, /chaos\.waves/);
+  assert.deepEqual([fortress.id, fortress.firstWaveSeconds, fortress.waveSeconds, fortress.reach], ['gauntlet', 120, 20, [20, 40, 60, 80, 100, 120, 140]]);
+  assert.deepEqual(fortress.bands, ['t1', 't2', 't3', 't4', 't5', 'c', 'c7']);
+  assert.equal(fortress.steadyFrom, 121); // under the reading that favours the player every band is at its top rate from wave 121
+  near(fortress.chance('c7', 121), 64 * G.GAUNTLET_RARE_DROP_BASE, 1e-12);
+  assert.equal(fortress.chance('c7', 120), 0);
+  assert.match(fortress.missing.deposits, /deposit/);
   // every skill of the game is in the ledger
   assert.deepEqual(Object.keys(XP_LEDGER).sort(), logData().skills.map(s => s.id).sort());
 });
@@ -178,6 +238,15 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   assert.equal(r.entries.covered.length + r.entries.omitted.length, 2368);
   for (const id of ['capes/mine/trimmed', 'capes/slay/trimmed', 'pets/fish/shiny', 'raid_ancient/dungeon_tablet_t5', 'raid_feeble/enchanted_salve_t1', 'feeble/feeble_acid_slime/feeble_gem', 'skilling_gather/fish/raw_shrimp',
     'task_completion_unlocks/expert_lucky_protractor']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
+  for (const id of ['raid_gauntlet/gauntlet_banner_c7', 'raid_chaos/chaos_glyph_apex', 'raid_chaos/chaos_tablet_feeble', 'raid_gauntlet/beacon_haste_t1', 'raid_gauntlet/satchel_c7']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
+  for (const id of ['raid_gauntlet/gauntlet_ledger_t1', 'raid_chaos/dual_wield_t1']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
+  // the Fortress rares: 11 expected hits in each band (10 in the last) cannot take less than the hits at the top
+  // rate of 64 x base a wave, 20 s a wave, with all seven bands rolling at once
+  const hits = [...r.x].filter(([id]) => /^(run|more):gauntlet/.test(id));
+  assert.ok(hits.length, 'the floor plays the Fortress');
+  const fortHours = hits.reduce((t, [id, n]) => t + n * r.model.columns.find(c => c.id === id).hours, 0);
+  assert.ok(fortHours >= 11 / (64 * 0.0002381) * 20 / 3600 - 1e-6, 'Fortress hours ' + fortHours);
+  for (const id of ['fortress.rareCurve', 'fortress.rareCap', 'fortress.rareBandStart', 'pet.kindSplit']) assert.ok(r.rules.includes(id), id + ' is named');
   for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade', 'chest_t0/enchanted_compass_t0']) {
     assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   }

@@ -216,6 +216,13 @@ test('real game: Fortress and Chaos Dungeon rares carry their band and the regis
   assert.equal(fortressBandChance(G, 't2', 20), 0);
   near(fortressBandChance(G, 't2', 27), 7 * 0.0002381, 1e-12);
   near(fortressBandChance(G, 't1', 500), 64 * 0.0002381, 1e-12);
+  // the reading that favours the player, for the bound: a later band does not start its ramp again (rule
+  // fortress.rareBandStart is open), so once it is unlocked it rolls at the first band's rate
+  assert.equal(fortressBandChance(G, 't2', 20, { best: true }), 0);
+  near(fortressBandChance(G, 't2', 27, { best: true }), 27 * 0.0002381, 1e-12);
+  near(fortressBandChance(G, 'c7', 121, { best: true }), 64 * 0.0002381, 1e-12);
+  near(fortressBandChance(G, 't1', 10, { best: true }), 0.002381, 1e-9);
+  assert.equal(registered('fortress.rareBandStart').status, 'unknown');
   // wiki dungeons: components from the C6 band at 1/5 of its rate, one of three at random; tools in the C7 band
   const blade = way('raid_chaos/chaos_blade');
   assert.deepEqual([blade.from.band, blade.factor], ['c', 0.2]); near(blade.share, 1 / 3);

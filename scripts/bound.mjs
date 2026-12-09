@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadGame } from '../src/solver/rules/gameRules.js';
 import { gameLowerBound } from '../src/solver/bound/game.js';
+import { registered } from '../src/solver/rules/register.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = process.env.SW_GAME_DATA || '/mnt/project-files/data/game-data';
@@ -50,6 +51,14 @@ const section = id => id.split('/')[0];
 const tally = (list, key) => { const m = new Map(); for (const x of list) m.set(key(x), (m.get(key(x)) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1]); };
 console.log('\nCovered entries by section:');
 console.log('  ' + tally(r.entries.covered, section).map(([k, c]) => k + ' ' + c).join(', '));
+
+// the rules the game does not publish that the covered entries lean on: an unknown one is taken at the reading that
+// favours the player, so the floor holds either way; a measured, stated or assumed one is taken as written
+console.log('\nRules behind the covered entries that the game does not publish:');
+for (const id of r.rules) {
+  const rule = registered(id);
+  if (rule.status !== 'published') console.log('  ' + rule.status.padEnd(9) + ' ' + id.padEnd(26) + (rule.status === 'unknown' ? 'taken as: ' + rule.bound : rule.rule));
+}
 
 console.log('\nLeft out, by what is still open:');
 const kind = res => res.replace(/[:/].*$/, '') + (res.startsWith('xp:') ? ':' + res.slice(3) : '');

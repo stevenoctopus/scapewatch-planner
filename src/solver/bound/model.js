@@ -10,6 +10,8 @@
 //   kill:<mob>                 a clear on a slay task     luckykill:<mob>            the same on a Lucky slay task
 //                              (the kill, a corrupted re-kill when it happens, and the wait for the respawn)
 //   run:<raid>                 one run of a tiered dungeon (the waits between its waves)
+//   run:<raid>@<waves>         one run of an endless raid that lasts until that wave arrives
+//   more:<raid>                one more wave of such a run, past the wave from which every wave is the same
 //   idle                       an hour of nothing (so that what accrues with time, like the daily stamp, costs time)
 //
 // What holds the Lucky columns back is the Lucky slot. A finished task brings a new row of offers, each Lucky with
@@ -20,6 +22,13 @@
 // Level gates: an activity that needs level L can only be done once XP(L) is reached, and that XP can only come
 // from activities below L or from gifts. One row per skill and gate level says so. It holds for every route that
 // finishes the log, because the log needs every skill's cape.
+//
+// Endless raids (the Fortress, the Chaos Dungeon): wave w of a run cannot arrive before a known time, so a run that
+// sees `waves` waves costs at least that time. It counts as reaching every milestone wave up to there, and for a
+// rare that rolls once a wave it makes the sum of that wave-by-wave chance: the expected number of hits is the
+// expected sum of the chances of the waves played, however the player chooses when to leave a run. Past the wave
+// where the chances stop changing, each further wave is one `more` column. Nothing here says how deep a run can
+// get: no limit is the reading that favours the player.
 //
 // Resources that are not closed (ledger below, and every unit that has no column yet) make the needs on them drop
 // out; lowerBound() reports which entries the floor covers and which it had to leave out, and why.
@@ -39,6 +48,8 @@ export function unitResources(u) {
     case 'scroll': return ['scroll:t' + u.tier];
     case 'task': return u.kinds.map(k => 'task:' + k + (u.tier !== undefined ? '/t' + u.tier : ''));
     case 'run': return ['run:' + u.raid];
+    case 'reach': return ['reach:' + u.raid + '/' + u.wave];
+    case 'deposits': return ['deposits:' + u.raid];
     case 'wave': return ['wave:' + u.raid + '/' + u.band];
     case 'kill': return ['kill:' + u.raid + '/' + u.band];
     case 'quest': return ['quest:' + u.quest];
@@ -47,12 +58,22 @@ export function unitResources(u) {
   }
 }
 
-/** The chance of a way at the reading that favours the player (so the bound stays a bound). */
-const wayChance = w => Math.max(w.best !== undefined ? w.best : w.chance || 0, w.then ? w.then.chance : 0) * (w.share !== undefined ? w.share : 1);
+/**
+ * The chance of a way at the reading that favours the player (so the bound stays a bound). A way on a curve has no
+ * fixed chance: its unit is counted in expected hits of the curve, of which the way gets its factor.
+ */
+const wayChance = w => (w.chance === null ? (w.factor !== undefined ? w.factor : 1) : Math.max(w.best !== undefined ? w.best : w.chance || 0, w.then ? w.then.chance : 0))
+  * (w.share !== undefined ? w.share : 1);
+
+/** What a way is counted in: a feat of a run is its own unit (a wave reached, deposits in one run). */
+const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits', raid: w.from.raid }
+  : w.feat && w.feat.wave !== undefined ? { of: 'reach', raid: w.from.raid, wave: w.feat.wave } : w.from;
 
 /**
  * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot }], encounters: [{ taskId,
- *          level, slayXp }], raids: [{ id, waves }], best (best.js bestEver), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
+ *          level, slayXp }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
+ *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
+ *          best (best.js bestEver), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
  *          reKillXp, chaosTaskRolls, reducer, extender }, xpLedger: { skill: { closed, sources?, missing? } } }
  * Returns the economy { resources, columns, needs } and entryNeeds: Map(entry id → [need id]).
@@ -148,12 +169,38 @@ export function boundModel(input) {
     const hours = (r.waves - 1) * best.raidWaveSeconds / HOUR;
     columns.push({ id: 'run:' + r.id, hours, makes: { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours } });
   }
+  // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
+  for (const r of input.endless || []) {
+    const bands = r.bands || [], steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
+    for (const b of bands) for (const later of [1, 2, 10, 100, 1000, 100000]) {
+      if (r.chance(b, steady + later) !== r.chance(b, steady)) throw new Error('bound: the chance of ' + r.id + '/' + b + ' is not steady from wave ' + steady);
+    }
+    const lengths = bands.length ? Array.from({ length: steady }, (_, i) => i + 1) : r.reach;
+    const hits = Object.fromEntries(bands.map(b => [b, 0]));
+    let seen = 0;
+    for (const waves of lengths) {
+      const hours = (r.firstWaveSeconds + (waves - 1) * r.waveSeconds) / HOUR, makes = { [slot]: slotsPerHour * hours };
+      for (const w of r.reach) if (w <= waves) makes[countable('reach:' + r.id + '/' + w)] = 1;
+      for (; seen < waves; seen++) for (const b of bands) hits[b] += r.chance(b, seen + 1);
+      for (const b of bands) if (hits[b] > 0) makes[countable('wave:' + r.id + '/' + b)] = hits[b];
+      columns.push({ id: 'run:' + r.id + '@' + waves, hours, makes });
+    }
+    if (bands.length) {
+      const hours = r.waveSeconds / HOUR, makes = { [slot]: slotsPerHour * hours };
+      for (const b of bands) makes[countable('wave:' + r.id + '/' + b)] = r.chance(b, steady);
+      columns.push({ id: 'more:' + r.id, hours, makes });
+    }
+  }
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
 
   // ---- the entries' needs ----
   const byId = new Map(entries.map(e => [e.id, e]));
-  const unit = u => u.of === 'xp' ? [xp(u.skill)] : unitResources(u).map(id => declare(id, { closed: false, missing: ['nothing in the model makes this yet'] }));
-  const termsOf = ways => ways.flatMap(w => unit(w.from).map(res => [res, wayChance(w)]));
+  const why = u => ((input.endless || []).find(r => r.id === u.raid) || {}).missing || {};
+  const unit = w => {
+    const u = wayUnit(w);
+    return u.of === 'xp' ? [xp(u.skill)] : unitResources(u).map(id => declare(id, { closed: false, missing: [why(u)[u.of] || 'nothing in the model makes this yet'] }));
+  };
+  const termsOf = ways => ways.flatMap(w => unit(w).map(res => [res, wayChance(w)]));
   const pools = new Map();
   for (const e of entries) {
     const ids = [], add = n => { needs.push(n); ids.push(n.id); };
@@ -165,11 +212,11 @@ export function boundModel(input) {
       const one = ways.length === 1 ? ways[0] : null;
       const chain = one && one.after ? one.after.map(id => byId.get(id)) : [];
       const sameUnit = x => x && x.need.ways && x.need.ways.length === 1 && JSON.stringify(x.need.ways[0].from) === JSON.stringify(one.from);
-      if (one && one.count) add({ id: e.id, terms: unit(one.from).map(res => [res, 1]), atLeast: one.count });
+      if (one && one.count) add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: one.count });
       else if (chain.length && chain.every(sameUnit)) {
         // links owned in turn, each from the same kind of roll: the rolls of every link add up
         const rolls = [e, ...chain].reduce((t, x) => t + 1 / wayChance(x.need.ways[0]), 0);
-        add({ id: e.id, terms: unit(one.from).map(res => [res, 1]), atLeast: rolls });
+        add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: rolls });
       } else add({ id: e.id, terms: termsOf(ways), atLeast: 1 });
     }
     entryNeeds.set(e.id, ids);
@@ -182,6 +229,7 @@ export function boundModel(input) {
 /**
  * The floor on the hours to a full log that this model proves, and what it rests on:
  * { hours, entries: { covered: [id], omitted: [{ id, open: [resource] }] }, open: Map(resource → why it is open),
+ *   rules: [id] the registered rules the covered entries' needs name,
  *   holds: [{ need, hours, resource?, amount?, ids? }] the needs that hold the floor up, largest first (a need on
  *   one resource stands for all `ids` that need less of it), x: Map(column → amount), model }.
  */
@@ -196,5 +244,7 @@ export function lowerBound(input) {
   }
   const open = new Map(Object.entries(model.resources).filter(([, d]) => !d.closed).map(([id, d]) => [id, d.missing || []]));
   const holds = [...r.price].filter(([, h]) => h > 1e-9).map(([need, hours]) => ({ need, hours, ...(r.merged.get(need) || {}) })).sort((a, b) => b.hours - a.hours);
-  return { hours: r.hours, value: r.value, entries: { covered, omitted }, open, holds, x: r.x, model, rows: r.rows, columns: r.columns };
+  const own = new Set(covered), rules = new Set();
+  for (const e of input.entries) if (own.has(e.id)) for (const id of [...(e.need.rules || []), ...(e.need.ways || []).flatMap(w => w.rules || [])]) rules.add(id);
+  return { hours: r.hours, value: r.value, entries: { covered, omitted }, open, holds, rules: [...rules].sort(), x: r.x, model, rows: r.rows, columns: r.columns };
 }

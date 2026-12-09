@@ -215,7 +215,7 @@ function raidWays(entry, world) {
   if (raid === 'gauntlet') {
     const band = items[id].gauntletRareTier;
     return [{ from: { of: 'wave', raid, band }, chance: null, curve: 'fortress.rareCurve', factor: 1, pool: { id: 'fortress_' + band, weight: 1 },
-      open: 'fortress.rarePick', rules: ['fortress.rareCurve', 'fortress.rareCap', 'fortress.rarePick'] }];
+      open: 'fortress.rarePick', rules: ['fortress.rareCurve', 'fortress.rareCap', 'fortress.rareBandStart', 'fortress.rarePick'] }];
   }
   if (raid === 'chaos') {
     const rules = ['chaos.specialCurve', 'chaos.waves'], curve = 'chaos.specialCurve', div = 1 / G.CHAOS_RAID_MATERIAL_RATE_DIV;
@@ -308,8 +308,13 @@ export function needFaults(entries, world) {
   return out;
 }
 
-/** The per-wave chance of one Fortress rare band at `wave` under the registered curve (0 before the band opens). */
-export function fortressBandChance(G, band, wave) {
-  const into = wave - G.GAUNTLET_RARE_TIER_START[band] + 1;
-  return into <= 0 ? 0 : G.GAUNTLET_RARE_DROP_BASE * Math.min(into, G.GAUNTLET_RARE_CAP_L);
+/**
+ * The per-wave chance of one Fortress rare band at `wave` under the registered curve (0 before the band opens).
+ * `best` gives the reading that favours the player, for the lower bound: where a later band's ramp counts from is
+ * open (rule fortress.rareBandStart), so there every unlocked band counts its waves from the start of the run.
+ */
+export function fortressBandChance(G, band, wave, { best = false } = {}) {
+  const start = G.GAUNTLET_RARE_TIER_START[band];
+  if (wave < start) return 0;
+  return G.GAUNTLET_RARE_DROP_BASE * Math.min(best ? wave : wave - start + 1, G.GAUNTLET_RARE_CAP_L);
 }

@@ -84,13 +84,25 @@ against.
   activity's level must come from the activities below it), the Lucky slot limit (Lucky tasks are held to the share
   of offered tasks that can be Lucky, plus the daily tools), and compiles each entry's need: `n >= 1 / chance` rolls
   for a chance entry (the expected count, which every route must reach on average), the sum over a relic chain, one
-  hit per member of a pool, the XP of a cape.
+  hit per member of a pool, the XP of a cape. A tiered dungeon run costs the waits between its waves. A run of an
+  endless raid costs the time until its last wave arrives (the Fortress clock, the Chaos Dungeon's wave gap), counts
+  as reaching every milestone wave on the way, and for the Fortress rares makes the sum of the wave-by-wave chance.
 - **`bound/game.js`** gathers all of that for the real game.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The first floor (2026-12-09, build bb1d2538): **217 hours** for the 1,066 entries the model covers. It is far below
-any real finish time, and the method makes it so: it charges every action at a finished account's speed from the first
-hour, and it leaves out every need whose sources are not all counted yet (crafting, chests, raids, quests, gold,
-combat XP). Later steps raise it: the sampled bound (step 4), closing more of the ledger, and rates that depend on
-what is owned.
+The floor today (2026-12-09, build bb1d2538): **256 hours** for the 1,253 of 2,368 entries the model covers. It is
+far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
+from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, chests, Chaos
+Dungeon specials, Fortress deposits, quests, gold, combat XP). Later steps raise it: the sampled bound (step 4),
+closing more of the ledger, and rates that depend on what is owned.
+
+The script also lists the rules behind the covered entries that the game does not publish. An **unknown** rule is
+taken at the reading that favours the player, so the floor holds whichever way it turns out. A **measured**,
+**stated** or **assumed** rule is taken as written: the floor is proven given those, and each names how to settle it.
+
+| Stage | Floor | Entries covered |
+|---|---|---|
+| Skilling and slay XP, gathered items, loot rolls, tasks, Lucky slots | 217 h | 1,066 |
+| Tiered dungeon runs | 251 h | 1,156 |
+| Fortress and Chaos Dungeon runs, Fortress rares | 256 h | 1,253 |
