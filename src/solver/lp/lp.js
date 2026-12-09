@@ -79,17 +79,19 @@ export function solveLP(problem, { every = EVERY } = {}) {
   /** Build the table again for the basis as it is: B⁻¹ × the first table. False when the basis is singular or its solution is not feasible. */
   const rebuild = () => {
     const M = Array.from({ length: m }, (_, i) => { const r = new Float64Array(2 * m); for (let k = 0; k < m; k++) r[k] = T0[i][basis[k]]; r[m + i] = 1; return r; });
+    const at = new Int32Array(2 * m);
     for (let k = 0; k < m; k++) {
       let p = -1, big = 1e-11;
       for (let i = k; i < m; i++) if (Math.abs(M[i][k]) > big) { big = Math.abs(M[i][k]); p = i; }
       if (p < 0) return false;
       if (p !== k) { const t = M[p]; M[p] = M[k]; M[k] = t; }
       const row = M[k], piv = row[k];
-      for (let j = k; j < 2 * m; j++) row[j] /= piv;
+      let count = 0; // only where the pivot's row is not zero is anything taken off another row
+      for (let j = k; j < 2 * m; j++) if (row[j] !== 0) { row[j] /= piv; at[count++] = j; }
       for (let i = 0; i < m; i++) {
         if (i === k) continue;
         const f = M[i][k];
-        if (f !== 0) { const Mi = M[i]; for (let j = k; j < 2 * m; j++) Mi[j] -= f * row[j]; }
+        if (f !== 0) { const Mi = M[i]; for (let q = 0; q < count; q++) { const j = at[q]; Mi[j] -= f * row[j]; } }
       }
     }
     for (let k = 0; k < m; k++) {
@@ -111,17 +113,21 @@ export function solveLP(problem, { every = EVERY } = {}) {
     for (let i = 0; i < m; i++) { const cb = cost[basis[i]]; if (cb !== 0) { const row = T[i]; for (let j = 0; j < W; j++) d[j] -= cb * row[j]; } }
     return d;
   };
+  // a pivot touches only the columns where its row is not zero (the others would have nothing taken off them):
+  // the table of a programme in phases is mostly zeros, and the same numbers come out
+  const filled = new Int32Array(W);
   const pivot = (d, r, c) => {
     const row = T[r], p = row[c];
-    for (let j = 0; j < W; j++) row[j] /= p;
+    let count = 0;
+    for (let j = 0; j < W; j++) if (row[j] !== 0) { row[j] /= p; filled[count++] = j; }
     row[c] = 1;
     for (let i = 0; i < m; i++) {
       if (i === r) continue;
       const f = T[i][c];
-      if (f !== 0) { const Ti = T[i]; for (let j = 0; j < W; j++) Ti[j] -= f * row[j]; Ti[c] = 0; }
+      if (f !== 0) { const Ti = T[i]; for (let q = 0; q < count; q++) { const j = filled[q]; Ti[j] -= f * row[j]; } Ti[c] = 0; }
     }
     const f = d[c];
-    if (f !== 0) { for (let j = 0; j < W; j++) d[j] -= f * row[j]; d[c] = 0; }
+    if (f !== 0) { for (let q = 0; q < count; q++) { const j = filled[q]; d[j] -= f * row[j]; } d[c] = 0; }
     basis[r] = c;
   };
   /**

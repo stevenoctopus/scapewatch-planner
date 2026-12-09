@@ -651,7 +651,9 @@ the Fortress are no steps yet.
 Costing an order faster: a resource has a row of its own in a phase before the last only where that phase can run
 short of it (a column of the phase uses it, or a need on it is due there), which changes no answer; and the models
 of the phases are shared between the orders of one search (a phase is the same whenever the same steps are behind
-it). An order of 17 steps for a new account takes about 16 s by itself, of which 10 are the solve.
+it). An order of 17 steps for a new account took about 16 s by itself, of which 10 were the solve. The solver
+now leaves alone the columns where a pivot's row is zero (in a pivot and when the table is built again; the same
+numbers come out), and the same order takes about 10 s, half of it the 18 phase models.
 
 The plan for now, and the route policy following an order. `orderPlan` also returns `now`: the first phase's
 columns, the account's rates, and `worth({ makes, uses })`, what a thing made or used now is worth at the prices
