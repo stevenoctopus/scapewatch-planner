@@ -491,5 +491,22 @@ the mob to come back; worth its kills and its end, less the HP they cost at the 
 would not live through has no value and is picked only when a row holds nothing else: a mob it beats in fewer than
 95% of lives, or more HP lost over the task than is at hand (its own and its food's).
 
-Not built yet: gear to make and wear as a goal with its inputs, food stocked before a slay task, the slay lane and
-master, rerolls, levers, and the search over milestone orders.
+`milestoneBonus` also passes a milestone's worth back through what is used up on the way: a unit of a thing a column
+uses is worth what the column brings, by its best use (the HP a kill costs, then the food that gives the HP, then the
+food's raw). `gear.js` holds the first weapon as a goal: `weaponGoal` is null for an account that beats a mob, and
+otherwise the main-hand recipe its levels allow, made only of things its activities make, that beats the most mobs
+it can be sent to (a new account: a copper weapon of 10 Copper Bars); `goalBonus` values the bars and the ore still
+missing at a share of the milestones behind those mobs; `geared(policy)` makes and wears the weapon the moment its
+materials are held, and turns the slay lane on (two slay options a row) while any task it can roll would be lived
+through. `route.js` `routePolicy(game, data)` puts it all together; the HP at hand is read anew at every choice, less
+what a slay task under way is expected to cost (the next task is chosen as this one starts: without that the same
+food was promised to two tasks and the account died 3 to 8 times a run), and a quarter more HP than the mean is
+asked for (`hpAsked`).
+
+Played from a new account (three seeds, this branch only, up to about 60 hours of play each): the Copper Dagger is
+made at hour 5 to 8, the first slay task is done by hour 9 to 17, and the Feeble Rage Slime's lantern was won at
+hours 36 and 51 in two seeds and not yet at hour 66 in the third (it is 1 in 500 a loot roll, and only one slay
+option in three is the Rage Slime's), with one death a run.
+
+Not built yet: the lever on the mob wanted, rerolls, the master and the daily tools, armour and later weapons, the
+levers against walking, and the search over milestone orders.

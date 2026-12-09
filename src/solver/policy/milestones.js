@@ -81,7 +81,8 @@ export function milestones(game, data, sim, plan, { only = null, readings = PLAN
  * What a unit of each thing made is worth toward the milestones in `list` (milestones()), by the needs of `plan`'s
  * model: Map(resource → hours). A milestone won at a chance per unit: its hours saved times the chance. One reached
  * at a threshold: the unit's share of the threshold. One that asks for several things: the value split evenly over
- * them. It is the value of winning the milestone NOW and not at the end of the plan, an estimate like the list's.
+ * them. A thing that is used up on the way (HP, the food that gives it, the food's raw) is worth what its best use
+ * brings. It is the value of winning the milestone NOW and not at the end of the plan, an estimate like the list's.
  */
 export function milestoneBonus(plan, list) {
   const saved = new Map(list.map(m => [m.id, m.saved])), rows = new Map(), out = new Map();
@@ -89,5 +90,22 @@ export function milestoneBonus(plan, list) {
   for (const [id, needs] of rows) for (const n of needs) for (const [res, coef] of n.terms) {
     if (coef > 0 && n.atLeast > 0) out.set(res, (out.get(res) || 0) + saved.get(id) / needs.length * coef / n.atLeast);
   }
+  // what is used up on the way: a unit of a thing a column uses is worth what the column brings toward the
+  // milestones, by its best use (the HP a kill costs, then the food that gives the HP, then the food's raw)
+  for (let round = 0; round < 4; round++) {
+    let moved = false;
+    for (const c of plan.model.columns || []) {
+      let brings = 0;
+      for (const [res, n] of Object.entries(c.makes || {})) brings += n * (out.get(res) || 0);
+      if (!(brings > 0)) continue;
+      for (const [res, n] of Object.entries(c.uses || {})) {
+        if (!(n > 0) || NOT_PASSED.test(res)) continue;
+        if (brings / n > (out.get(res) || 0) + 1e-12) { out.set(res, brings / n); moved = true; }
+      }
+    }
+    if (!moved) break;
+  }
   return out;
 }
+/** Things used whose worth is not passed back this way: Lucky slots and credits come with play, not from work chosen for them. */
+const NOT_PASSED = /^(slot|credit):/;

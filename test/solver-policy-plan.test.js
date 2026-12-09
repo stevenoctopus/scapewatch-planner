@@ -63,6 +63,12 @@ test('the planner solves the plan again only when an activity is newly reached o
   assert.equal(plan(sim).n, 2);
   sim.tasksDone.fish = 3;
   assert.equal(plan(sim).n, 3); // three tasks since the last solve
+  // and when what the caller says the plan hangs on has changed
+  let worn = 'bare';
+  const geared = planner(s => ({ n: ++solved }), { every: 99, stamp: () => worn });
+  assert.deepEqual([geared(sim).n, geared(sim).n], [4, 4]);
+  worn = 'dagger';
+  assert.equal(geared(sim).n, 5);
 });
 
 test('the planner keeps its last plan when a solve fails, and says how often; with no plan yet the failure is the caller\'s', () => {
@@ -97,4 +103,29 @@ test('real game: an account\'s own fights and food in its rates: the odds agains
   const plan = planOf(g, data, sim), kill = plan.model.columns.find(c => c.id === 'kill:feeble_rage_slime');
   assert.ok(kill.hours * 3600 >= rage.seconds && kill.uses.hp >= rage.taken, JSON.stringify([kill.hours * 3600, kill.uses]));
   assert.ok(plan.model.columns.find(c => c.id === 'do:cook/shrimp').makes.hp > 0);
+});
+
+test('real game: the route policy of a new account goes for its first weapon: the ore and the bars it is made of are worth a share of the lantern behind it', { skip }, async () => {
+  const { routePolicy } = await import('../src/solver/policy/route.js');
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const policy = routePolicy(g, data, { only: ['feeble/feeble_rage_slime/enchanted_lantern_t1'] }), plan = policy.plans(sim);
+  assert.deepEqual(plan.goal.uses, [{ itemId: 'copper_bar', qty: 10 }]);
+  assert.deepEqual(plan.goals.map(x => [x.resource, x.upTo]), [['action:smith/copper_bar', 10], ['gathered:copper_ore', 10]]);
+  assert.ok(plan.goals[0].perUnit * 10 > 0.01 * plan.hours);
+  assert.ok(plan.bonus.get('lootRoll:feeble_rage_slime') > 0);
+  // with the bars at hand the weapon is made and worn at the next choice, and the plan is solved anew for the armed account
+  sim.items.set('copper_bar', 10);
+  sim.queue.fill();
+  policy.choose(sim);
+  assert.equal(sim.d.equipmentLoadouts[sim.loadout].mainhand, plan.goal.item);
+  const armed = policy.plans(sim);
+  assert.ok(armed !== plan && armed.goal === null && Object.keys(armed.rates.mobs).length === 3);
+  assert.ok(armed.bonus.get('hp') > 0);
+  // the HP at hand is read anew at every look, whenever the plan was solved
+  sim.items.set('shrimp', 7);
+  assert.equal(policy.plans(sim).rates.hp, sim.vitals.hp + 7 * 6);
+  // and less what a slay task under way is expected to cost: the next task is chosen as this one starts
+  sim.task = { kind: 'slay', taskId: 'feeble_rage_slime', quantity: 3, lucky: false };
+  const left = policy.plans(sim);
+  near(left.rates.hp, sim.vitals.hp + 7 * 6 - 3 * left.rates.mobs.feeble_rage_slime.taken);
 });

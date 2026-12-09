@@ -8,6 +8,7 @@
 // (`do:<activity>`, or `lucky:<activity>` for a task that is Lucky already, whose slot is not paid again: picking
 // another task of its row would lose it).
 import { PLAN } from '../sim/readings.js';
+import { hpAsked } from './plan.js';
 
 const HOUR = 3600;
 /** The share of lives an account has to win against a mob for its task to be taken (plan.js counts a mob as beaten by the same share). */
@@ -51,10 +52,12 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   return { hours, bonus, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }
 
-/** What the plan carries toward the milestones for `makes` (plan.bonus), in hours. */
+/** What the plan carries toward the milestones (plan.bonus) and its goals (plan.goals) for `makes`, in hours. */
 const bonusOf = (plan, makes) => {
   let bonus = 0;
   if (plan.bonus) for (const [res, n] of Object.entries(makes)) bonus += n * (plan.bonus.get(res) || 0);
+  // and toward a goal (gear.js goalBonus), up to what the goal still asks
+  for (const g of plan.goals || []) bonus += g.perUnit * Math.min(makes[g.resource] || 0, g.upTo);
   return bonus;
 };
 
@@ -63,14 +66,15 @@ const bonusOf = (plan, makes) => {
  * (plan.rates.fights, plan.js currentRates): the walk to the mob, a fight a kill and the wait for the mob to come
  * back between kills; worth its kills and its end, less the HP they cost at the plan's price. No value (null) for a
  * task the account would not live through: a mob it does not beat or cannot be sent to, or more HP lost over the
- * task than is at hand (its own and its food's: HP does not come back between kills). A kill that counts twice or
+ * task, and a quarter more (plan.js hpAsked), than is at hand (its own and its food's: HP does not come back between
+ * kills). A kill that counts twice or
  * not at all, the corrupted mob and its loot's bank trips are left out.
  */
 function slayValue(plan, sim, task, from) {
   const odds = plan.rates.fights && plan.rates.fights[task.taskId], col = column(plan, (task.lucky ? 'luckykill:' : 'kill:') + task.taskId);
   if (!odds || !col || !(odds.killed >= BEATEN)) return null;
   const kills = task.quantity, lost = kills * odds.taken / odds.killed;
-  if (lost > plan.rates.hp + 1e-9) return null;
+  if (hpAsked(lost) > plan.rates.hp + 1e-9) return null;
   const makes = {};
   for (const [res, n] of Object.entries(col.makes)) makes[res] = kills * (n - (col.task && col.task.makes[res] !== undefined ? col.task.per * col.task.makes[res] : 0));
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;

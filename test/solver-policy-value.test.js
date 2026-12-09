@@ -98,8 +98,9 @@ test('a slay task takes the walk to its mob, its fights and the waits for the mo
 test('a slay task the account would not live through has no value: a mob it does not beat, one it cannot be sent to, or more HP lost than is at hand', () => {
   assert.equal(taskValue(fighting(), account(), { kind: 'slay', taskId: 'rat', quantity: 4 }), null);
   assert.equal(taskValue(fighting(), account(), { kind: 'slay', taskId: 'wolf', quantity: 4 }), null);
-  assert.equal(taskValue(fighting(), account(), { kind: 'slay', taskId: 'slime', quantity: 13 }), null); // 52 HP against 50
-  assert.ok(taskValue(fighting({ hp: 52 }), account(), { kind: 'slay', taskId: 'slime', quantity: 13 }));
+  // a margin is kept over the mean HP lost (a quarter more): 10 kills of 4 HP ask for 50 HP at hand
+  assert.equal(taskValue(fighting({ hp: 49 }), account(), { kind: 'slay', taskId: 'slime', quantity: 10 }), null);
+  assert.ok(taskValue(fighting({ hp: 50 }), account(), { kind: 'slay', taskId: 'slime', quantity: 10 }));
   // a plan with no fights of the account's own values no slay task
   assert.equal(taskValue(plan(), account(), { kind: 'slay', taskId: 'slime', quantity: 4 }), null);
 });

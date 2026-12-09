@@ -31,8 +31,6 @@ import { fightSheet, fightOdds } from '../sim/fight.js';
 import { PLAN } from '../sim/readings.js';
 import { heldOf } from './held.js';
 
-/** The share of lives an account has to win against a mob for the mob to count as beaten. */
-const BEATEN = 0.95;
 const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
 const bestOf = (game, data) => bests.get(game) || bests.set(game, bestEver(game, data)).get(game);
 
@@ -49,6 +47,38 @@ export function activityRates(game, sim, a, readings = PLAN) {
   try { if (was < a.level) at.level = a.level; r = skillingRates(d, G, a, readings); } finally { at.level = was; }
   return { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail,
     lucky: sim.weights._calcLuckChance(null, a.skill, false), input: a.input || null, scrapDivisor: r.scrapDivisor };
+}
+
+/** The share of lives an account has to win against a mob for the mob to count as beaten. */
+export const BEATEN = 0.95;
+
+const healOf = (game, d) => { const tips = game.newTooltips(d), bonus = tips._computeHealBonus(), mult = tips._computeFoodHealMult(); return item => Math.floor((item.healHP + bonus) * mult + 1e-9); };
+
+/** The HP the account of `sim` has at hand: its own now, and what the food it holds heals. */
+export function hpAtHand(game, sim) {
+  const d = sim.d, heal = healOf(game, d);
+  let hp = sim.vitals ? sim.vitals.hp : 0;
+  for (const [id, held] of sim.items) { const item = held > 0 && d.itemsData && d.itemsData[id]; if (item && item.healHP > 0) hp += held * heal(item); }
+  return hp;
+}
+
+/** The HP to have at hand for a fight that costs `lost` HP on average: a quarter more, for the luck of the blows and the corrupted mob a kill can bring back. */
+export const hpAsked = lost => 1.25 * lost;
+
+/**
+ * The odds of the account of `sim`, as it is geared now, against every mob it can be sent to (its Slay level reaches
+ * the mob and the mob's master): { taskId: { seconds, taken, dealt, killed, lives (sim/fight.js fightOdds), node } }.
+ */
+export function fightsOf(game, data, sim, readings = PLAN) {
+  const { G, modules } = game, d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {};
+  for (const e of data.encounters) {
+    if (!e.isSlay || (e.slayRequired || 1) > slayLevel) continue;
+    const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_'));
+    if (!tier || tier.levelMin > slayLevel) continue;
+    const sheet = fightSheet(d, G, modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
+    fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings }), node: e.nodeId };
+  }
+  return fights;
 }
 
 /**
@@ -72,23 +102,15 @@ export function currentRates(game, data, sim, readings = PLAN) {
     respawnSeconds: respawnSeconds(d, G, true), corruption: corruptionChance(d, G, false, readings) };
   // fights: the odds against every mob the account can be sent to now; the ones it beats go into the plan at their
   // own time and HP, the others (and the mobs not reached yet) stay at the floor's figures
-  const slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {}, mobs = {};
-  for (const e of data.encounters) {
-    if (!e.isSlay || (e.slayRequired || 1) > slayLevel) continue;
-    const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_'));
-    if (!tier || tier.levelMin > slayLevel) continue;
-    const sheet = fightSheet(d, G, modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
-    const o = fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings }), node: e.nodeId };
-    if (o.killed >= BEATEN) mobs[e.taskId] = { seconds: o.seconds / o.killed, taken: o.taken / o.killed };
-  }
+  const fights = fightsOf(game, data, sim, readings), mobs = {};
+  for (const [id, o] of Object.entries(fights)) if (o.killed >= BEATEN) mobs[id] = { seconds: o.seconds / o.killed, taken: o.taken / o.killed };
   // food: what one item an activity makes heals now, and the HP at hand (the account's own and its food's)
-  const tips = game.newTooltips(d), heal = item => Math.floor((item.healHP + tips._computeHealBonus()) * tips._computeFoodHealMult() + 1e-9), food = {};
+  const heal = healOf(game, d), food = {};
   for (const [key, a] of sim.log.world.activities) { const item = d.itemsData && d.itemsData[a.id]; if (item && item.healHP > 0) food[key] = { heal: heal(item) }; }
-  let hp = sim.vitals ? sim.vitals.hp : 0;
-  for (const [id, held] of sim.items) { const item = held > 0 && d.itemsData && d.itemsData[id]; if (item && item.healHP > 0) hp += held * heal(item); }
+  const hp = hpAtHand(game, sim);
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  return { ...best, skilling, activity, taskSize, slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp,
+  return { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     optimistic: ['combat', 'raids', 'panel'] };
 }
@@ -109,15 +131,16 @@ export function planOf(game, data, sim, { readings = PLAN } = {}) {
 
 /**
  * A plan kept until it is stale: `solve(sim)` (for the real game: sim => planOf(game, data, sim)) runs again only
- * when an activity is newly reached or `every` tasks have been done since the last solve. Returns sim => plan, with
+ * when an activity is newly reached, `every` tasks have been done since the last solve, or `stamp(sim)` (a string of
+ * the caller's: what else the plan hangs on) has changed. Returns sim => plan, with
  * `failed`: how many solves threw and left the last plan standing.
  */
-export function planner(solve, { every = 5 } = {}) {
+export function planner(solve, { every = 5, stamp = null } = {}) {
   let plan = null, reached = '', tasks = 0;
   const look = sim => {
     const open = {}, done = Object.values(sim.tasksDone).reduce((t, n) => t + n, 0);
     for (const a of sim.log.world.activities.values()) if (a.level <= sim.account.skills[a.skill].level) open[a.skill] = (open[a.skill] || 0) + 1;
-    const now = JSON.stringify(open);
+    const now = JSON.stringify(open) + (stamp ? stamp(sim) : '');
     if (!plan || now !== reached || done - tasks >= every) {
       // a solve that fails (the simplex does not finish on every programme yet) leaves the last plan standing:
       // the plan is an estimate to steer by, and it is tried again when the next task is done

@@ -45,6 +45,25 @@ test('what a unit of a thing is worth toward the milestones it can bring: the ho
   near(bonus.get('xp:mine'), 10 / 100);
 });
 
+test('a thing that is used up on the way to a milestone is worth what its best use brings: the HP a kill costs, the food that gives it, the raw the food is made of', () => {
+  const plan = { model: {
+    needs: [{ id: 'lantern', terms: [['lootRoll:slime', 0.002]], atLeast: 1 }],
+    columns: [
+      { id: 'kill:slime', hours: 0.01, makes: { 'lootRoll:slime': 2, 'xp:slay': 5 }, uses: { hp: 10 } },
+      { id: 'luckykill:slime', hours: 0.01, makes: { 'lootRoll:slime': 2 }, uses: { hp: 10, 'slot:lucky': 0.1 } },
+      { id: 'kill:rat', hours: 0.01, makes: { 'lootRoll:rat': 2 }, uses: { hp: 40 } },
+      { id: 'do:cook/shrimp', hours: 0.001, makes: { hp: 5, 'xp:cook': 10 }, uses: { 'gathered:raw_shrimp': 1 } },
+      { id: 'do:fish/raw_shrimp', hours: 0.001, makes: { 'gathered:raw_shrimp': 1 } },
+    ] } };
+  const bonus = milestoneBonus(plan, [{ id: 'lantern', saved: 500 }]);
+  near(bonus.get('lootRoll:slime'), 1); // 500 hours at 1 in 500
+  near(bonus.get('hp'), 2 * 1 / 10); // a kill brings 2 rolls and costs 10 HP
+  near(bonus.get('gathered:raw_shrimp'), 5 * 0.2); // a raw shrimp becomes 5 HP
+  // what is not used up on the way has no such worth, and a Lucky slot is not priced this way
+  assert.equal(bonus.has('slot:lucky'), false);
+  assert.equal(bonus.has('xp:cook'), false);
+});
+
 test('real game: a milestone is an entry whose ownership changes the account\'s rates; its value is the hours of the plan it saves, and the account is left as it was', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), plan = planOf(g, data, sim);
   const before = JSON.stringify(currentRates(g, data, sim).activity);
