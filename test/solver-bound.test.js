@@ -235,6 +235,26 @@ test('a kill pays its flat Spirit XP, five times that on a corrupted re-kill, an
   assert.equal(boundModel(base({ encounters: [{ taskId: 'rat', level: 1, slayXp: 4 }] })).columns.find(c => c.id === 'idle').makes['xp:spirit'], undefined);
 });
 
+test('damage takes fight time at the top damage rate; a kill is at least its mob\'s HP; a point of damage pays the shares of one chosen skill', () => {
+  // 100 damage a second at best. Each point pays 0.2 Life and, by the skill chosen, 0.2 Dodge or 0.2 Defend.
+  const fighter = () => { const best = base().best; best.damage = { perSecond: 100, trains: [{ id: 'strike', xp: { strike: 0.5, life: 0.2, dodge: 0.2 } }, { id: 'heft', xp: { heft: 0.5, life: 0.2, defend: 0.2 } }] }; return best; };
+  const ledger = { mine: { closed: true }, slay: { closed: true }, life: { closed: true }, dodge: { closed: true }, defend: { closed: true } };
+  const b = over => base({ best: fighter(), xpLedger: ledger, ...over });
+  // Life alone: 7,200 XP is 36,000 damage, 360 s of fighting
+  near(lowerBound(b({ entries: [cape('life', 7200)] })).hours, 360 / 3600);
+  // Dodge and Defend come from different choices: 7,200 of each is 72,000 damage, which pays 14,400 Life as well
+  near(lowerBound(b({ entries: [cape('dodge', 7200), cape('defend', 7200), cape('life', 14400)] })).hours, 720 / 3600);
+  // a mob of 50 HP: a clear is 1.8 s of respawn and at least 0.5 s of fight; 10,000 Slay XP is 2,500 clears
+  const slime = { taskId: 'slime', level: 1, slayXp: 4, hp: 50 };
+  near(lowerBound(b({ encounters: [slime], entries: [cape('slay', 10000)] })).hours, 2500 * 2.3 / 3600);
+  // the damage of those kills counts: 125,000 of it is 25,000 Life XP, and 30,000 Life XP takes 250 s more
+  near(lowerBound(b({ encounters: [slime], entries: [cape('slay', 10000), cape('life', 30000)] })).hours, (2500 * 2.3 + 250) / 3600);
+  // the attack skills stay open here (their other sources are not listed), so a need on one is left out
+  const open = lowerBound(b({ entries: [cape('strike', 7200)] }));
+  assert.equal(open.hours, 0);
+  assert.deepEqual(open.entries.omitted.map(o => o.id), ['capes/strike/trimmed']);
+});
+
 test('the Barter panel: tasks pay credits, credits buy panels, and a panel used up pays XP', () => {
   // a Barter task pays 2 credits, a slay task 1; a panel costs 10 and pays 1,000 XP
   const panel = { skill: 'barter', xp: 1000, cost: 10, creditsPerTask: 2, creditsPerSlayTask: 1 };
@@ -301,7 +321,24 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   const whale = input.activities.find(a => a.skill === 'fish' && a.id === 'raw_whale');
   assert.deepEqual([whale.level, whale.xp, whale.kind], [99, 286, 'gathering']); // wiki: XP (Success) 286
   assert.equal(input.encounters.length, 74);
-  assert.deepEqual(input.encounters.find(m => m.taskId === 'chaos_furious_slime'), { taskId: 'chaos_furious_slime', level: 110, slayXp: 300, spiritXp: 220 });
+  assert.deepEqual(input.encounters.find(m => m.taskId === 'chaos_furious_slime'), { taskId: 'chaos_furious_slime', level: 110, slayXp: 300, spiritXp: 220, hp: 1000 });
+  // fights: the top damage rate, and what a point of damage pays by the skill chosen (0.5, 0.2 to Life, 0.2 to Dodge
+  // beside an accuracy skill or to Defend beside a strength skill), each at its best XP bonus and doubled, since
+  // nothing proves which shares a Lucky slay task doubles (rule combat.luckyShares)
+  const dmg = input.best.damage, xb = input.best.xpBonus;
+  assert.equal(dmg.perSecond, input.best.combat.damagePerSecond);
+  assert.deepEqual(dmg.trains.map(t => t.id).sort(), ['draw', 'focus', 'heft', 'sight', 'strike', 'surge']);
+  const train = id => dmg.trains.find(t => t.id === id).xp;
+  assert.deepEqual(Object.keys(train('strike')).sort(), ['dodge', 'life', 'strike']);
+  assert.deepEqual(Object.keys(train('surge')).sort(), ['defend', 'life', 'surge']);
+  near(train('sight').sight, 0.5 * (1 + xb('sight')) * 2);
+  near(train('sight').life, 0.2 * (1 + xb('life')) * 2);
+  near(train('sight').dodge, 0.2 * (1 + xb('dodge')) * 2);
+  near(train('draw').defend, 0.2 * (1 + xb('defend')) * 2);
+  // Life starts at level 10: that XP is a gift
+  near(input.gifts.xp.life, gifts(game(), logData()).xp.life + G.LIFE_STARTING_XP);
+  for (const skill of ['life', 'dodge', 'defend']) assert.equal(XP_LEDGER[skill].closed, true, skill + ' is closed');
+  for (const skill of ['strike', 'heft', 'sight', 'draw', 'focus', 'surge']) assert.equal(XP_LEDGER[skill].closed, false, skill + ' is open: gems');
   // the Barter panel, and the one panel that may come free before any credit is spent
   assert.equal(input.rules.panel.skill, 'barter');
   near(input.gifts.xp.barter, gifts(game(), logData()).xp.barter + input.rules.panel.xp);
@@ -358,6 +395,8 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   for (const id of ['raid_gauntlet/gauntlet_banner_c7', 'raid_chaos/chaos_glyph_apex', 'raid_chaos/chaos_tablet_feeble', 'raid_gauntlet/beacon_haste_t1', 'raid_gauntlet/satchel_c7']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['raid_gauntlet/gauntlet_ledger_t1', 'raid_chaos/dual_wield_t1']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   for (const id of ['capes/vigor/trimmed', 'capes/spirit/trimmed', 'capes/barter/trimmed', 'pets/barter/shiny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
+  for (const id of ['capes/life/trimmed', 'capes/dodge/trimmed', 'capes/defend/trimmed', 'pets/life/shiny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
+  for (const id of ['capes/strike/trimmed', 'capes/luck/trimmed']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   for (const id of ['quests/longha_trade_route', 'quests/mastery_trial_ancient', 'quest_unlocks/lucky_stamp', 'quest_unlocks/barters_penny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['chest_t0/enchanted_compass_t0', 'chest_t10/reducer_c', 'chest_d2/enchanted_lantern_d2', 'skilling_gather/discover/treasure_chest_t10']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   // the 31 tools of the second chest line need 31 hits. The best song rolls a scroll of each tier 1 time in 248 per
@@ -380,7 +419,8 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   // of the rules the game does not publish, the floor may lean on a reading only where the register says how the
   // bound reads the rule (`bound`); the ones taken as written are listed here, so a new one cannot slip in unseen
   const asWritten = r.rules.filter(id => registered(id).status !== 'published' && !registered(id).bound);
-  assert.deepEqual(asWritten, ['events.ignored', 'fortress.rareCap']);
+  // (combat.firstAttack: damage takes fight time; pvp.defence: a defending clone earns its owner nothing)
+  assert.deepEqual(asWritten, ['combat.firstAttack', 'events.ignored', 'fortress.rareCap', 'pvp.defence']);
   for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade']) {
     assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   }
@@ -397,4 +437,14 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   // the chest tools are Bard time, which the crude floor does not have: the two add up
   assert.ok(r.hours > crude + d2Hours * 0.98, r.hours + ' hours against ' + crude + ' and ' + d2Hours + ' for the chest tools');
   assert.ok(r.hours < 100000);
+  // Dodge and Defend come from different choices of the trained skill, so their 100M XP each is damage twice over:
+  // the floor's kills and fight hours together are at least that damage at the top rate
+  const dmg = input.best.damage, t = dmg.trains.find(x => x.id === 'strike').xp.dodge;
+  const fightHours = [...r.x].reduce((sum, [id, n]) => {
+    const kill = /^(lucky)?kill:(.*)$/.exec(id);
+    return sum + (id === 'fight' ? n : kill ? n * input.encounters.find(m => m.taskId === kill[2]).hp / dmg.perSecond / 3600 : 0);
+  }, 0);
+  const least = (2 * 100e6 - input.gifts.xp.dodge - input.gifts.xp.defend) / t / dmg.perSecond / 3600;
+  assert.ok(least > 25, 'Dodge and Defend take ' + least + ' hours of fighting');
+  assert.ok(fightHours >= least * (1 - 1e-6), fightHours + ' hours of fighting against ' + least);
 });

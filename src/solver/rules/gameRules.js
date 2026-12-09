@@ -22,6 +22,9 @@
 // Where Constants starts: its first key, which no other object in the bundle has. The name before it is the bundle's
 // (minified) name for Constants, which the other modules use.
 const CONSTANTS_AT = /([A-Za-z_$][\w$]*)=\{RELEASE_DATE_ISO:/;
+// The caches the game declares in the same statement just before the Constants object (`const c=new WeakMap,y={…`):
+// some rules keep their working in them, so a loaded copy needs its own.
+const CACHES_BEFORE = /\bconst ((?:[A-Za-z_$][\w$]*=new WeakMap,)+)$/;
 // Where the client state object starts, by its first keys.
 const CLIENT_AT = /([A-Za-z_$][\w$]*)=\{connected:!1,initialized:!1/;
 // Where the Unlocks and Collections panel object starts, by its first keys. It holds the game's own list of what is
@@ -78,7 +81,9 @@ function refuse(src, what, forbidden) {
 export function constantsSource(text) {
   const m = CONSTANTS_AT.exec(text);
   if (!m) throw new Error('game rules: the Constants module was not found in the game script');
-  return { name: m[1], src: balanced(text, m.index + m[1].length + 1) };
+  const before = CACHES_BEFORE.exec(text.slice(Math.max(0, m.index - 200), m.index));
+  const caches = before ? before[1].split(',').filter(Boolean).map(c => c.split('=')[0]) : [];
+  return { name: m[1], src: balanced(text, m.index + m[1].length + 1), caches };
 }
 
 /**
@@ -86,9 +91,9 @@ export function constantsSource(text) {
  * G.successRate(level, reqLevel, sources) is exactly what the game computes.
  */
 export function loadGameRules(text) {
-  const { src } = constantsSource(text);
+  const { src, caches } = constantsSource(text);
   refuse(src, 'the Constants module', FORBIDDEN);
-  const G = new Function('Math', 'Date', 'window', 'document', 'return (' + src + ')')(Math, Date);
+  const G = new Function('Math', 'Date', 'window', 'document', ...caches, 'return (' + src + ')')(Math, Date, undefined, undefined, ...caches.map(() => new WeakMap()));
   const gone = REQUIRED.filter(k => G[k] === undefined);
   if (gone.length) throw new Error('game rules: the Constants module lacks ' + gone.join(', '));
   return Object.freeze(G);
@@ -154,10 +159,12 @@ export function loadGame(text, data = {}) {
   }
   const client = clientSource(text);
   refuse(client, 'the client state object', CLIENT_FORBIDDEN);
-  const make = new Function(name, 'window', ...SHADOWED, 'return (' + client + ')');
+  // On the game's page the shared modules are globals, and the client names them bare as well as through `window`.
+  const shared = MODULES.map(m => page[m]);
+  const make = new Function(name, 'window', ...MODULES, ...SHADOWED, 'return (' + client + ')');
   const panel = panelSource(text);
   refuse(panel, 'the Collections panel object', PANEL_FORBIDDEN);
-  const makePanel = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...SHADOWED, 'process', 'return (' + panel + ')');
-  return { G, modules: page, newClient: () => make(G, page), newPanel: client => makePanel(G, client, page) };
+  const makePanel = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...MODULES, ...SHADOWED, 'process', 'return (' + panel + ')');
+  return { G, modules: page, newClient: () => make(G, page, ...shared), newPanel: client => makePanel(G, client, page, ...shared) };
 }
 

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { game, logMissing, logData } from './solver/game.js';
-import { maxedAccount, bestEver, gifts } from '../src/solver/bound/best.js';
+import { maxedAccount, bestEver, gifts, specialAtBest } from '../src/solver/bound/best.js';
 
 const skip = logMissing() || false;
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
@@ -99,4 +99,63 @@ test('the Barter panel at its best: top level, every Trader\'s Notes tier and th
   assert.equal(p.steps >= 7, true); // seven tiers of Trader's Notes, and Broker's Favor on top
   near(p.xp, G.barterPanelXp(G.maxLevelFor('barter'), p.steps) * (1 + best.skilling.barter.xpBonus));
   assert.deepEqual([p.cost, p.creditsPerTask, p.creditsPerSlayTask], [10, 3, 1]); // 2 a Barter task and 1 more with a Potion of Discovery; 1 a slay task with the Penny
+});
+
+test('a gear special is read at the most damage its published text allows', () => {
+  // a blow worth 100 every 2 s with a max hit of 80, against a mob of at most 1,000 HP and 100 spirit that hits for
+  // at most 360; with more crit the blow would be worth 100 + 1,000 x chance + 100 x damage
+  const base = { blow: 100, maxHit: 80, interval: 2, mobHp: 1000, mobSpirit: 100, mobBlow: 360, withCrit: (chance, damage) => 100 + 1000 * chance + 100 * damage };
+  const at = (effect, params) => specialAtBest({ effect, params }, base);
+  // a 70% chance of a second strike at full damage, which can strike once more: 1 + 0.7 + 0.49
+  near(at('extra_strike', { chance: 0.7, dmgMult: 1, chain: 1 }).blow, 219);
+  near(at('double_shot', { chance: 0.5, dmgMult: 0.45, chain: 0 }).blow, 122.5);
+  near(at('arc', { chance: 0.8, dmgMult: 1.1, chain: 1 }).blow, 100 * (1 + 0.88 + 0.88 ** 2));
+  // a burst that hits the target too adds its share; one that only hits the others adds nothing against one mob
+  near(at('cleave', { chance: 0.7, splash: 0.4, primaryToo: true }).blow, 128);
+  near(at('cleave', { chance: 0.4, splash: 0.2, primaryToo: false }).blow, 100);
+  near(at('steady_aim', { dmgPerStack: 0.8, maxStacks: 3 }).blow, 340); // always at full stacks
+  near(at('pct_hp_damage', { dmgPct: 0.07, capMaxHit: 2 }).blow, 170); // 7% of 1,000 HP
+  near(at('pct_hp_damage', { dmgPct: 0.5, capMaxHit: 2 }).blow, 260); // capped at 2 x the max hit
+  near(at('full_hp_strike', { dmgPct: 0.2 }).blow, 300); // as if every blow met a mob at full health
+  near(at('execute', { hpThreshold: 0.2 }).blow, 125); // a kill needs only 80% of the HP
+  near(at('missing_hp_crit', { critDmgPerMissing: 1, critChancePerMissing: 0.5 }).blow, 100 + 500 + 100); // as if the mob had no health left
+  near(at('soul_siphon', { spiritPct: 0.55, dmgMult: 1.5 }).blow, 182.5); // as if every blow drained a full spirit bar
+  assert.deepEqual(at('momentum', { hitReduction: 0.17, missReduction: 0.5 }), { blow: 100, interval: 1 });
+  // a reflected killing blow, at most once per cooldown
+  assert.deepEqual(at('vengeance', { cooldownMs: 180000, healPct: 0.2 }), { blow: 100, interval: 2, perSecond: 2 });
+  for (const effect of ['pin', 'taunt', 'sunder', 'force_hit', 'damage_reduction', 'slay_skip', 'slay_double']) assert.deepEqual(at(effect, {}), { blow: 100, interval: 2 }, effect);
+  // a special the model has no reading for must not pass unseen
+  assert.throws(() => at('time_stop', {}), /time_stop/);
+});
+
+test('the top damage rate: the game\'s own attack code on the best gear, levels, potion and crit of each weapon style', { skip }, () => {
+  const g = game(), { G, modules } = g, data = logData(), best = bestEver(g, data), c = best.combat;
+  const d = maxedAccount(g, data), talent = d.getTalentCombat();
+  assert.deepEqual(Object.keys(c.styles).sort(), Object.keys(G.COMBAT_STYLE_MAP).sort());
+  const dagger = c.styles.stab;
+  // the fastest dagger at the Vigor cap and with the attack speed talents
+  near(dagger.interval, 2.1 * (1 - G.VIGOR_REDUCTION_CAP) * (1 - talent.attackSpeedPct / 100));
+  assert.equal(talent.attackSpeedPct, 5);
+  // strength score: Heft 99 with the best potion and every cape, pet, tool and talent, at the top spirit modifier,
+  // plus the best strength gear of every slot
+  const levels = 99 + 22 + d.getCombatBonus('heft');
+  const gear = slot => Math.max(...Object.values(data.items).filter(it => it.type === 'equipment' && it.slot === slot && (slot !== 'mainhand' || it.attackStyle === 'stab')).map(it => it.meleeStrength || 0));
+  const equip = G.EQUIPMENT_SLOTS.reduce((t, slot) => t + gear(slot), 0);
+  assert.equal(dagger.maxHit, G.MAX_HIT_BASE + Math.floor((Math.floor(2 * levels * (1 + G.SPIRIT_FACTOR_CAP)) + equip) / 5) + talent.maxHitBonus);
+  // crit: every source, the slates, the Collector, the Specials Armory and the talents
+  assert.ok(d.getShardSetCritChancePct() > 0 && d.getSpecialsArmoryCrit().owned === d.getSpecialsArmoryCrit().total, 'the maxed account owns the slates and every special');
+  near(dagger.critChance, Math.min(1, G.critChance(d.getCritSources()) + talent.critChanceBonus));
+  assert.equal(dagger.critMaxHit, G.critDamage(dagger.maxHit, G.critDamageMult(d.getCritSources()) + talent.critDamageMultBonus * 100));
+  // a blow at its best: it always hits for the max hit, crits at the crit chance, and the gauntlets add half the crit chance
+  near(dagger.blow, (dagger.maxHit + dagger.critChance * (dagger.critMaxHit - dagger.maxHit)) * (1 + 0.5 * dagger.critChance));
+  // each style with its best special; the top rate is the best of them
+  for (const [style, s] of Object.entries(c.styles)) {
+    assert.ok(s.perSecond >= s.blow / s.interval, style + ' is no slower with its special');
+    assert.ok(s.perSecond <= c.damagePerSecond, style);
+  }
+  assert.equal(c.damagePerSecond, Math.max(...Object.values(c.styles).map(s => s.perSecond)));
+  assert.ok(c.damagePerSecond > 300 && c.damagePerSecond < 3000, 'top damage a second ' + c.damagePerSecond);
+  // the most HP and spirit a slay mob has (HP is LIFE_HP_MULT x its life)
+  assert.equal(c.mobHp, 1000);
+  assert.equal(c.mobSpirit, Math.max(...data.encounters.map(e => data.mobTypes[e.mobs[0].mobType].spirit)));
 });

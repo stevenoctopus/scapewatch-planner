@@ -39,6 +39,13 @@ test('the loaded rules are the script\'s own values and functions, frozen', () =
   assert.throws(() => { 'use strict'; G.MAX_LEVEL = 1; });
 });
 
+test('a rule that keeps its working in the cache declared beside the Constants object finds that cache', () => {
+  const G = loadGameRules(script(CONSTS + ',counted(e){var i=n.get(e);return i||(i={keys:Object.keys(e).length},n.set(e,i)),i}'));
+  const items = { a: 1, b: 2 };
+  assert.equal(G.counted(items).keys, 2);
+  assert.equal(G.counted(items), G.counted(items)); // the same cached answer, as in the game
+});
+
 test('each shared module is found by the name it registers under, and runs against the rules', () => {
   assert.deepEqual(Object.keys(moduleSources(script())).sort(), ['CombatMath', 'EffectiveLevel', 'RaidTreeEffects', 'SpecialEffects']);
   const { modules } = loadGame(script());
@@ -52,6 +59,11 @@ test('a client copy answers from its own state; a method that touches the page t
   near(a.rate('mine', 40), 0.80); near(b.rate('mine', 40), 0.75); // two copies do not share state
   assert.equal(a.talents(), 7); // window is the modules object
   assert.throws(() => a.draw());
+});
+
+test('a client method that names a shared module bare, as the game does on its page, reaches that module', () => {
+  const { newClient } = loadGame(script(CONSTS, 'connected:!1,initialized:!1,top:function(){return CombatMath.hit()+1}'));
+  assert.equal(newClient().top(), 100);
 });
 
 test('a script whose rules module reaches for the page or the network is refused, not run', () => {

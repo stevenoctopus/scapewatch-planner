@@ -9,6 +9,8 @@
 //   do:<skill>/<activity>      a normal action           lucky:<skill>/<activity>   a cooldown of a Lucky task
 //   kill:<mob>                 a clear on a slay task     luckykill:<mob>            the same on a Lucky slay task
 //                              (the kill, a corrupted re-kill when it happens, and the wait for the respawn)
+//   fight                      an hour of hitting a mob, on a task or off it, at the top damage rate
+//   train:<skill>              a point of damage paid out as XP with that attack skill chosen (no time)
 //   run:<raid>                 one run of a tiered dungeon (the waits between its waves)
 //   run:<raid>@<waves>         one run of an endless raid that lasts until that wave arrives
 //   more:<raid>                one more wave of such a run, past the wave from which every wave is the same
@@ -87,10 +89,10 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
 /**
  * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
- *          level, slayXp, spiritXp? }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
+ *          level, slayXp, spiritXp?, hp? }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
  *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }] }],
- *          best (best.js bestEver; best.walkXpPerHour is optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
+ *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
  *          reKillXp, chaosTaskRolls, reducer, extender, panel?: { skill, xp, cost, creditsPerTask, creditsPerSlayTask } }, xpLedger: { skill: { closed, sources?, missing? } } }
  * Returns the economy { resources, columns, needs } and entryNeeds: Map(entry id → [need id]).
@@ -171,8 +173,13 @@ export function boundModel(input) {
   // The mob of a new task is already there, so only the kills after a task's first wait for a respawn. A task is at
   // least the smallest size, and with the Reducer a kill can count twice: at least minKills kills per task.
   const minKills = Math.ceil(slaySize.min / (rules.reducer > 0 ? 2 : 1));
+  // Damage is dealt only while a mob stands in front of the player, at no more than the top damage rate (rule
+  // combat.firstAttack: the wait for a respawn stores up no attack). So a kill adds the time its mob's HP takes at
+  // that rate to the wait, and a point of damage, wherever it is dealt, takes its share of a second.
+  const dmg = best.damage, damage = dmg && declare('damage', { closed: true, sources: ['kills on a slay task: the mob\'s HP', 'fight time at the top damage rate'] });
   for (const m of encounters) {
-    const hours = s.respawnSeconds * (1 - 1 / minKills) / HOUR, c = s.corruption || 0;
+    const c = s.corruption || 0, fight = dmg ? (m.hp || 0) / dmg.perSecond : 0;
+    const hours = (s.respawnSeconds * (1 - 1 / minKills) + fight) / HOUR;
     const tasks = (1 + c) * (1 + rules.reducer) / slaySize.min;
     const make = lucky => {
       const amount = m.slayXp * (1 + rules.reKillXp * c) * (1 + (s.xpBonus || 0)) * (lucky ? rules.luckyXp : 1);
@@ -180,6 +187,7 @@ export function boundModel(input) {
       if (lucky) out[luck] = amount, out['xp:any'] += amount;
       out[countable('lootRoll:' + m.taskId)] = (1 + rules.reKillRolls * c) * rules.chaosTaskRolls;
       out['task:slay'] = tasks;
+      if (fight) out[damage] = m.hp;
       if (panel) out[credit] = tasks * panel.creditsPerSlayTask;
       // Spirit XP is flat per kill. Whether a Lucky task doubles it like Slay XP is not published (rule
       // spirit.luckyXp), so the bound doubles it.
@@ -227,6 +235,15 @@ export function boundModel(input) {
     columns.push({ id: 'open:t' + c.tier, hours: 0, uses: { [scroll]: 1 }, makes });
   }
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
+  // ---- fights: an hour of nothing but hitting, on a slay task or off it, and what a point of damage pays ----
+  if (dmg) {
+    columns.push({ id: 'fight', hours: 1, makes: { [damage]: HOUR * dmg.perSecond, [slot]: slotsPerHour } });
+    for (const t of dmg.trains) {
+      const makes = {};
+      for (const [skill, amount] of Object.entries(t.xp)) xpMakes(skill, 1, amount, makes);
+      columns.push({ id: 'train:' + t.id, hours: 0, uses: { [damage]: 1 }, makes });
+    }
+  }
   // ---- walking: every hour of play can be walked at top speed as well, and walking pays Vigor XP ----
   if (best.walkXpPerHour) for (const c of columns) if (c.hours > 0) xpMakes('vigor', 1, c.hours * best.walkXpPerHour, c.makes);
   // ---- fights off a slay task: they pay the mob's Spirit XP too, and nothing proves a least time for such a kill.

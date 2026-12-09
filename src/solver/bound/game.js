@@ -37,8 +37,17 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   const encounters = data.encounters.map(e => {
     if (e.mobs.length !== 1) throw new Error('bound: ' + e.taskId + ' is not one mob (rule slay.respawn)');
     const mob = data.mobTypes[e.mobs[0].mobType];
-    return { taskId: e.taskId, level: e.slayRequired, slayXp: mob.slayXPOnKill, spiritXp: mob.spiritXPOnKill };
+    return { taskId: e.taskId, level: e.slayRequired, slayXp: mob.slayXPOnKill, spiritXp: mob.spiritXPOnKill, hp: mob.life * G.LIFE_HP_MULT };
   });
+  // fights (rules combat.xpPerDamage, combat.topDamage): the top damage rate, and what a point of damage pays by the
+  // skill chosen: the chosen skill, Life, and Dodge beside an accuracy skill or Defend beside a strength skill. Each
+  // share is taken at its skill's best XP bonus and doubled as on a Lucky slay task: the game's text says a Lucky
+  // slay task doubles "Slay and focus XP", and nothing proves the other shares are not doubled, or how much of a
+  // player's damage can be dealt on Lucky tasks (rule combat.luckyShares).
+  const share = (skill, part) => part * (1 + best.xpBonus(skill)) * G.LUCK_TASK_XP_MULT;
+  const pairs = new Map(Object.values(G.COMBAT_STYLE_MAP).flatMap(m => [[m.accSkill, 'dodge'], [m.strSkill, 'defend']]));
+  best.damage = { perSecond: best.combat.damagePerSecond, trains: [...pairs].map(([skill, second]) => ({ id: skill,
+    xp: { [skill]: share(skill, G.COMBAT_XP_CHOSEN_MULTIPLIER), life: share('life', G.COMBAT_XP_LIFE_MULTIPLIER), [second]: share(second, G.COMBAT_XP_SECONDARY_MULTIPLIER) } })) };
 
   // a tiered dungeon is its listed waves, then a corrupted wave and a boss wave (rule raid.waves)
   const raids = data.raids.filter(r => !r.endless && r.waves && r.waves.length).map(r => ({ id: r.id, waves: r.waves.length + (r.corruptedWave ? 1 : 0) + (r.bossWave ? 1 : 0) }));
@@ -79,6 +88,8 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   for (const [tier, n] of Object.entries(g.chests)) g.xp.discover += n * chestXp(Number(tier));
   // nothing says whether a panel is there before any credit is spent: the bound hands out one (rule barter.firstPanel)
   g.xp.barter += best.panel.xp;
+  // Life starts at level 10
+  g.xp.life += G.LIFE_STARTING_XP;
 
   const special = effect => Math.max(0, ...Object.values(data.items).filter(it => it.special && it.special.effect === effect).flatMap(it => Object.values(it.special.params)));
   const optionsPerRow = G.QUEUE_OPTIONS_PER_SLOT + G.FOURTH_OPTION_CHANCE;
@@ -106,7 +117,8 @@ export function gameBoundInput(game, data, { total, log } = {}) {
 export const MODEL_RULES = ['activity.xp', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
   'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
-  'quest.steps', 'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope'];
+  'quest.steps', 'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope',
+  'combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.specials', 'combat.luckyShares', 'pvp.fight', 'pvp.defence'];
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added, and `rules` also names MODEL_RULES. */
 export function gameLowerBound(game, data, opts) {

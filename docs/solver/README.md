@@ -95,23 +95,34 @@ against.
   own speed sum with every source owned), and the Spirit XP of fights off a slay task (every mob once more each best
   respawn, since no least time for such a kill is proven). A Barter panel is a column that costs no time, only the
   credits Barter and slay tasks pay; its charges and gold are not counted, which only lowers the floor.
+  Damage takes fight time: no attack is stored up while a mob is away (`combat.firstAttack`), so a kill on a slay
+  task adds its mob's HP at the top damage rate to the wait for the respawn, and a `fight` column is an hour of
+  nothing but hitting, on a task or off it. The top rate is the game's own attack code (`CombatMath.computeAttack`)
+  on the best account: the fastest weapon of a style at the Vigor cap, every attack a hit at its max hit, the crit
+  chance of every crit source, and the style's best gear special read in the player's favour. A point of damage
+  pays the chosen attack skill, Life, and Dodge or Defend by the kind of skill chosen (`train:<skill>` columns),
+  each at its best XP bonus and doubled as on a Lucky task. That closes Life, Dodge and Defend. The six attack
+  skills stay open until gems are counted.
 - **`bound/game.js`** gathers all of that for the real game.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **298 hours** for the 1,641 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **328 hours** for the 1,659 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
-Dungeon specials, Fortress deposits, gold, combat XP), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
+Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
 The script also lists the rules behind the floor that the game does not publish, in two groups. Most are rules the
 floor **holds either way** on: the register's `bound` says how the lower bound reads the rule, which is the reading
 that favours the player, or says that the bound does not lean on the rule at all (the Fortress ramp, for one: an
 unlocked band is taken at its top rate from its first wave). The other group is the rules the floor **depends on**,
-taken as written. Today that is two: the Fortress rare rate tops out at 64 x its base (`fortress.rareCap`, from a
-client constant and the HUD's "rate maxed" text), and seasonal events are left out (`events.ignored`, Steven's
-decision). A test keeps that list from growing unseen.
+taken as written. Today that is four: the Fortress rare rate tops out at 64 x its base (`fortress.rareCap`, from a
+client constant and the HUD's "rate maxed" text); seasonal events are left out (`events.ignored`, Steven's
+decision); the wait for a respawn stores up no attack (`combat.firstAttack`, from the client's combat view, which
+restarts the attack timer when a mob appears; to be timed in the live game); and a clone that defends in PvP earns
+its owner no XP (`pvp.defence`; a PvP fight the player fights is counted as fight time like any other). A test
+keeps that list from growing unseen.
 
 | Stage | Floor | Entries covered |
 |---|---|---|
@@ -122,3 +133,4 @@ decision). A test keeps that list from growing unseen.
 | Slay-task loot read in the player's favour (an old patch note may still hold: twice the loot rolls) | 267 h | 1,382 |
 | Vigor, Spirit and Barter XP closed: walking, kills on and off a task, the Barter panel | 298 h | 1,400 |
 | Quests, at no time of their own (their levels, dungeons cleared and Fortress waves held are asked for) | 298 h | 1,641 |
+| Fight time: a kill costs its mob's HP at the top damage rate; Life, Dodge and Defend XP closed | 328 h | 1,659 |

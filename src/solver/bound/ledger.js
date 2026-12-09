@@ -9,8 +9,12 @@ const gift = ['quest rewards (a gift, at the full Alms bonus)', 'lamps (a gift: 
 const gather = { closed: true, rules: ['activity.xp', 'xp.slates', 'xp.lamps', 'lucky.effect'],
   sources: ['actions of its activities, at the best-ever XP bonus, double gather included', 'Lucky tasks (2x)', ...gift] };
 const materials = 'whose materials come from drops, chests, Barter and quests that are not counted as items yet';
-const damage = ['XP per point of damage dealt, which needs a proven top damage rate (triggered specials run on the server)', 'gems (flat XP to a combat skill; gem drops are not counted as items yet)'];
-const combat = { closed: false, sources: ['damage dealt on slay tasks', 'gems', 'combat lamps', ...gift], missing: damage };
+const damage = ['gems (flat XP to one of the six attack skills; gem drops are not counted as items yet)'];
+const combat = { closed: false, sources: ['0.5 XP per point of damage dealt while it is the chosen skill', 'gems', 'combat lamps (a gift)', ...gift], missing: damage };
+// Life, Dodge and Defend: only damage pays them (gems and combat lamps go to the six attack skills, by their own
+// tooltips), and damage takes fight time at the top damage rate.
+const fought = (...own) => ({ closed: true, rules: ['combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.specials', 'combat.luckyShares', 'pvp.fight', 'pvp.defence', 'xp.slates', 'xp.lamps', 'xp.bonusScope'],
+  sources: [...own, 'damage: a mob\'s HP for each kill on a slay task, and fight time at the top damage rate on a task or off it; every share doubled as if on a Lucky task', ...gift, 'raids pay none (Atlas systems/delve)'] });
 
 export const XP_LEDGER = {
   fish: gather, mine: gather, forage: gather, invoke: gather, farm: gather, plunder: gather,
@@ -32,7 +36,10 @@ export const XP_LEDGER = {
     sources: ['actions', 'Lucky tasks (2x)', 'the Barter panel: paid when its last charge is spent; each roll costs credits that only Barter and slay tasks pay (charges and gold are not counted, which only lowers the floor)', ...gift] },
   discover: { closed: false, sources: ['actions', 'Lucky tasks', 'opening chests ((tier + 1) x 250)', 'finishing a Potion of Discovery', ...gift],
     missing: ['Discover XP from finishing a Potion of Discovery: instant, limited by Jars of Dirt and Barding Notes, which are not counted as items yet'] },
-  life: combat, strike: combat, heft: combat, sight: combat, draw: combat, focus: combat, surge: combat, dodge: combat, defend: combat,
+  strike: combat, heft: combat, sight: combat, draw: combat, focus: combat, surge: combat,
+  life: fought('0.2 XP per point of damage dealt in a fight', 'its starting XP (level 10)'),
+  dodge: fought('0.2 XP per point of damage dealt while an accuracy skill is the chosen one'),
+  defend: fought('0.2 XP per point of damage dealt while a strength skill is the chosen one'),
   spirit: { closed: true, rules: ['spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'slay.respawn', 'slay.corruptionRolls', 'xp.slates', 'xp.lamps'],
     sources: ['kills on slay tasks: a flat amount per mob (mobs.json), 5x on a corrupted re-kill, doubled on a Lucky task', 'kills off a slay task: every mob once at the start and once more every best respawn, in every hour of play', ...gift, 'raids pay none (Atlas systems/delve)'] },
   slay: { closed: true, rules: ['slay.respawn', 'slay.corruptionRolls', 'slay.luckyLoot', 'xp.slates', 'xp.lamps'],

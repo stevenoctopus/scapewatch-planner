@@ -28,10 +28,45 @@ export function maxedAccount(game, data) {
   d.unlocks = {};
   for (const b of Object.values(BUCKET)) d.unlocks[b] = {};
   for (const [id, it] of Object.entries(data.items)) if (BUCKET[it.unlockType]) d.unlocks[BUCKET[it.unlockType]][id] = true;
+  // the shard sets with their slates, and every gear special (the Specials Armory counts the ones ever owned)
+  for (const set of G.SHARD_SETS) d.unlocks[set.bucket] = Object.fromEntries([...set.shardIds, set.slateId].map(id => [id, true]));
+  d.unlocks.specials = Object.fromEntries(Object.entries(data.items).filter(([, it]) => it.slot === 'special').map(([id]) => [id, true]));
   d.collectionsCount = d.collectionsTotal = 1; // the Collector bonus runs on the share of the log owned
   d.raidTrees = {};
   for (const tree of ['delve', 'fortify']) d.raidTrees[tree] = { allocated: modules.RAID_TREES_DATA[tree].nodes.map(n => n.id) };
   return d;
+}
+
+/**
+ * One gear special at the reading of its published text (items.json `desc`) that deals the most damage to a single
+ * mob. What a special really does is decided on the server (rule combat.specials), so each is taken as if its
+ * condition always held: full stacks, a mob always at full health for the one and at no health for the other.
+ * base: { blow, maxHit, interval, mobHp, mobSpirit, mobBlow, withCrit(chance, damage) → blow with that much more
+ * crit chance and crit damage }. Returns { blow, interval, perSecond? }: the expected damage of one attack, the time
+ * between attacks, and damage that comes with time alone.
+ */
+export function specialAtBest(special, base) {
+  const p = special.params || {}, out = { blow: base.blow, interval: base.interval };
+  switch (special.effect) {
+    case 'extra_strike': case 'double_shot': case 'arc': { // a chance of one more strike, which may chain on
+      let link = 1;
+      for (let k = 0; k <= (p.chain || 0); k++) { link *= p.chance * p.dmgMult; out.blow += base.blow * link; }
+      return out;
+    }
+    case 'cleave': if (p.primaryToo) out.blow *= 1 + p.chance * p.splash; return out;
+    case 'steady_aim': out.blow *= 1 + p.dmgPerStack * p.maxStacks; return out;
+    case 'pct_hp_damage': out.blow += Math.min(p.dmgPct * base.mobHp, p.capMaxHit * base.maxHit); return out;
+    case 'full_hp_strike': out.blow += p.dmgPct * base.mobHp; return out;
+    case 'execute': out.blow /= 1 - p.hpThreshold; return out;
+    case 'missing_hp_crit': out.blow = base.withCrit(p.critChancePerMissing, p.critDmgPerMissing); return out;
+    case 'soul_siphon': out.blow += p.dmgMult * p.spiritPct * base.mobSpirit; return out;
+    case 'momentum': out.interval *= 1 - Math.max(p.hitReduction || 0, p.missReduction || 0); return out;
+    case 'vengeance': out.perSecond = base.mobBlow / (p.cooldownMs / 1000); return out;
+    // nothing for the damage dealt to one mob: strikes at other enemies, sure hits (every blow already hits),
+    // defence, and the slay-task specials
+    case 'pin': case 'taunt': case 'sunder': case 'force_hit': case 'damage_reduction': case 'slay_skip': case 'slay_double': return out;
+    default: throw new Error('best: no reading for the gear special ' + special.effect);
+  }
 }
 
 /**
@@ -44,6 +79,8 @@ export function maxedAccount(game, data) {
  *   walk             { vigorLevel, bonus, pixelsPerSecond } the top walking speed
  *   walkXpPerHour    the Vigor XP an hour of walking at that speed pays
  *   panel            { skill, steps, xp, cost, creditsPerTask, creditsPerSlayTask } one Barter panel at its best
+ *   combat           { styles: { style: { maxHit, critMaxHit, critChance, interval, blow, special, perSecond } },
+ *                      damagePerSecond, mobHp, mobSpirit } the most damage a second against one slay mob
  */
 export function bestEver(game, data) {
   const { G, modules } = game;
@@ -139,8 +176,45 @@ export function bestEver(game, data) {
   const panel = { skill: 'barter', steps, xp: G.barterPanelXp(G.maxLevelFor('barter'), steps) * (1 + xpBonus('barter')), cost: G.BARTER_REROLL_COST,
     creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK + G.DISCOVERY_TASK_BONUS, creditsPerSlayTask: G.BARTER_PENNY_SLAY_CREDIT };
 
+  // Combat: the most damage a second against one mob, from the game's own attack code (CombatMath.computeAttack).
+  // Per weapon style: its fastest weapon at the Vigor cap with the attack speed talents; the strength skill at its
+  // top level with the best potion, every cape, pet, tool and talent and the top spirit modifier; the best
+  // strength gear of every slot (as if one set held them all); every crit source. A blow always hits and rolls its
+  // max hit, crits at the crit chance, and meets no defence. Then the style's best gear special (specialAtBest).
+  const equipment = Object.values(data.items).filter(it => it.type === 'equipment');
+  const slayMobs = data.encounters.map(e => data.mobTypes[e.mobs[0].mobType]);
+  const combat = { styles: {}, mobHp: Math.max(...slayMobs.map(m => m.life)) * G.LIFE_HP_MULT, mobSpirit: Math.max(...slayMobs.map(m => m.spirit || 0)) };
+  // the hardest blow a slay mob can land: its best strength at the top spirit modifier, as a crit
+  const mobBlow = Math.max(...slayMobs.map(m => G.critDamage(G.maxHit(G.buildScore(Math.max(m.heft, m.draw, m.surge), Math.max(m.meleeStrength || 0, m.rangeStrength || 0, m.magicStrength || 0), 0, true, G.SPIRIT_FACTOR_CAP)), G.mobCritDamageMult(m.slayLevel))));
+  const fighting = d.getTalentCombat(), critSources = d.getCritSources();
+  const critShare = Math.max(0, ...Object.values(data.items).flatMap(it => (it.passives || []).filter(x => x.effect === 'crit_chance_damage').map(x => x.params.pct)));
+  const gearSpecials = Object.entries(data.items).filter(([, it]) => it.slot === 'special' && it.special).map(([id, it]) => ({ id, ...it.special }));
+  for (const [style, map] of Object.entries(G.COMBAT_STYLE_MAP)) {
+    const weapons = equipment.filter(it => it.slot === 'mainhand' && it.attackStyle === style);
+    if (!weapons.length) throw new Error('best: no weapon of style ' + style);
+    const equipBonus = sum(G.EQUIPMENT_SLOTS, slot => Math.max(0, ...(slot === 'mainhand' ? weapons : equipment.filter(it => it.slot === slot)).map(it => it[map.strBonus] || 0)));
+    const potion = Math.max(0, ...Object.values(G.COMBAT_POTION_BOOSTS).filter(x => x.style === map.potionStyle).map(x => x.str || 0));
+    const attack = (chance, damage) => modules.CombatMath.computeAttack({
+      spirit: true, spiritCapePetBonus: G.SPIRIT_FACTOR_CAP, usesAmmo: false, maxHitBonus: fighting.maxHitBonus, minHitBonus: fighting.minHitBonus,
+      acc: { level: 1 }, str: { level: d.skills[map.strSkill].level, equipBonus, potion, cape: d.getCombatBonus(map.strSkill) },
+      crit: { sources: critSources, chanceBonus: fighting.critChanceBonus + chance, damageMultBonus: fighting.critDamageMultBonus + damage },
+      critChanceDamagePct: critShare });
+    const blowOf = a => (a.maxHit + a.critChance * (a.critMaxHit - a.maxHit)) * (1 + a.damageBonus);
+    const a = attack(0, 0);
+    const interval = Math.min(...weapons.map(it => it.attackSpeed)) * (1 - G.VIGOR_REDUCTION_CAP) * (1 - (fighting.attackSpeedPct || 0) / 100);
+    const base = { blow: blowOf(a), maxHit: a.maxHit, interval, mobHp: combat.mobHp, mobSpirit: combat.mobSpirit, mobBlow, withCrit: (chance, damage) => blowOf(attack(chance, damage)) };
+    const top = { special: null, perSecond: base.blow / interval };
+    for (const sp of gearSpecials) {
+      if (sp.requiresStyle && sp.requiresStyle.length && !sp.requiresStyle.includes(style)) continue;
+      const r = specialAtBest(sp, base), perSecond = r.blow / r.interval + (r.perSecond || 0);
+      if (perSecond > top.perSecond) top.special = sp.id, top.perSecond = perSecond;
+    }
+    combat.styles[style] = { maxHit: a.maxHit, critMaxHit: a.critMaxHit, critChance: a.critChance, interval, blow: base.blow, ...top };
+  }
+  combat.damagePerSecond = Math.max(...Object.values(combat.styles).map(x => x.perSecond));
+
   // the wait before a raid's next wave: the game's floor, which a full party with every perk reaches
-  return { skilling, slay, taskSize, xpBonus, raidWaveSeconds: G.RAID_WAVE_RESPAWN_MIN, walk, walkXpPerHour, panel };
+  return { skilling, slay, taskSize, xpBonus, raidWaveSeconds: G.RAID_WAVE_RESPAWN_MIN, walk, walkXpPerHour, panel, combat };
 }
 
 /**
