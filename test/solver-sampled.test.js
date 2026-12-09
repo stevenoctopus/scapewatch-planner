@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundModel, lowerBound } from '../src/solver/bound/model.js';
-import { SURE, drawNeeds, sampledBound } from '../src/solver/bound/sampled.js';
+import { SURE, drawNeeds, sampledBound, seeded } from '../src/solver/bound/sampled.js';
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
 const base = (over = {}) => ({
@@ -111,4 +111,25 @@ test('the sampled floor: two drops of one mob take the wait for the later of the
   assert.equal(sampledBound(input, { samples: 50, seed: 7 }).mean, sampledBound(input, { samples: 50, seed: 7 }).mean);
   // the floor is the better of the two proven numbers
   assert.equal(r.hours, Math.max(r.wald, r.mean));
+});
+
+test('competing clocks: the sampled floor is under the true wait, whether one roll gives its drops together or one at most', () => {
+  // two drops at 0.2 and 0.3 a kill. The true mean kills until both are had, worked out exactly:
+  const p1 = 0.2, p2 = 0.3;
+  const independent = 1 / p1 + 1 / p2 - 1 / (1 - (1 - p1) * (1 - p2)); // each rolled on its own every kill
+  const exclusive = 1 / p1 + 1 / p2 - 1 / (p1 + p2);                    // a kill gives one of them at most
+  // and by playing it out, to check the two formulas themselves
+  const rnd = seeded(99);
+  const play = both => { let a = false, b = false, n = 0; while (!(a && b)) { n++; const u = rnd(), v = both ? rnd() : u; if (u < p1) a = true; if (both ? v < p2 : (u >= p1 && u < p1 + p2)) b = true; } return n; };
+  const mean = both => { let t = 0; for (let i = 0; i < 40000; i++) t += play(both); return t / 40000; };
+  assert.ok(Math.abs(mean(true) - independent) < 0.1 && Math.abs(mean(false) - exclusive) < 0.1);
+  // the sampled floor reads the roll as checks in turn (0.2, then 0.3 of the 0.8 left): 5.67 kills, under both
+  const input = base({ encounters: [slime], entries: [drop('ring', p2), drop('gem', p1)] });
+  const r = sampledBound(input, { samples: 4000, seed: 3 });
+  const kills = r.mean * 3600 / 1.8, se = r.se * 3600 / 1.8;
+  const q2 = p2 / (1 - p1), checks = 1 / p1 + 1 / q2 - 1 / (1 - (1 - p1) * (1 - q2));
+  assert.ok(Math.abs(kills - checks) < 4 * se, kills + ' against ' + checks);
+  assert.ok(kills + 4 * se < independent && kills + 4 * se < exclusive, kills + ' kills against ' + independent + ' and ' + exclusive);
+  // and above the mean form, which only asks for the rarer drop's 5 kills
+  assert.ok(kills - 4 * se > 5);
 });
