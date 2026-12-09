@@ -10,7 +10,9 @@
 //   - nothing that is still to come as a gift is counted: no quest's XP, lamp or chest, nothing of the Alms path
 //     (the floor counts them all at hand, which would lift every skill past its first tiers for free);
 //   - walking pays Vigor XP for the share of the time walked so far (half, before an hour is played);
-//   - fights, raids and the Barter panel are still at the floor's best-ever figures (`optimistic` names them);
+//   - a fight with a mob the account can be sent to and beats is at its own odds (sim/fight.js fightOdds: the mean
+//     time of a kill and the HP it costs; HP is what is at hand and what food made gives); the mobs it cannot beat or
+//     reach yet, raids and the Barter panel are still at the floor's best-ever figures (`optimistic` names them);
 //   - the XP of the processing skills, Bard and Discover is counted from their actions alone (the floor leaves
 //     those skills open because crafting and finishing pay XP too; here they are closed so that their work has a
 //     price).
@@ -25,9 +27,12 @@ import { skillingRates } from '../sim/skilling.js';
 import { xpBonus } from '../sim/xp.js';
 import { respawnSeconds, corruptionChance } from '../sim/slay.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
+import { fightSheet, fightOdds } from '../sim/fight.js';
 import { PLAN } from '../sim/readings.js';
 import { heldOf } from './held.js';
 
+/** The share of lives an account has to win against a mob for the mob to count as beaten. */
+const BEATEN = 0.95;
 const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
 const bestOf = (game, data) => bests.get(game) || bests.set(game, bestEver(game, data)).get(game);
 
@@ -65,9 +70,25 @@ export function currentRates(game, data, sim, readings = PLAN) {
   const bonus = skill => xpBonus(d, G, skill, readings);
   const slay = { ...best.slay, lucky: sim.weights._calcLuckChance(null, null, true), xpBonus: bonus('slay'), spiritXpBonus: bonus('spirit'),
     respawnSeconds: respawnSeconds(d, G, true), corruption: corruptionChance(d, G, false, readings) };
+  // fights: the odds against every mob the account can be sent to now; the ones it beats go into the plan at their
+  // own time and HP, the others (and the mobs not reached yet) stay at the floor's figures
+  const slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {}, mobs = {};
+  for (const e of data.encounters) {
+    if (!e.isSlay || (e.slayRequired || 1) > slayLevel) continue;
+    const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_'));
+    if (!tier || tier.levelMin > slayLevel) continue;
+    const sheet = fightSheet(d, G, modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
+    const o = fights[e.taskId] = fightOdds(game, sheet, { lives: 100, readings });
+    if (o.killed >= BEATEN) mobs[e.taskId] = { seconds: o.seconds / o.killed, taken: o.taken / o.killed };
+  }
+  // food: what one item an activity makes heals now, and the HP at hand (the account's own and its food's)
+  const tips = game.newTooltips(d), heal = item => Math.floor((item.healHP + tips._computeHealBonus()) * tips._computeFoodHealMult() + 1e-9), food = {};
+  for (const [key, a] of sim.log.world.activities) { const item = d.itemsData && d.itemsData[a.id]; if (item && item.healHP > 0) food[key] = { heal: heal(item) }; }
+  let hp = sim.vitals ? sim.vitals.hp : 0;
+  for (const [id, held] of sim.items) { const item = held > 0 && d.itemsData && d.itemsData[id]; if (item && item.healHP > 0) hp += held * heal(item); }
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  return { ...best, skilling, activity, taskSize, slay, xpBonus: bonus, bag: bagSlots(d, G),
+  return { ...best, skilling, activity, taskSize, slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     optimistic: ['combat', 'raids', 'panel'] };
 }

@@ -147,6 +147,11 @@ export function boundModel(input) {
   const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, free: gifts.panelCredits || 0, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
   if (panel) columns.push({ id: 'panel', hours: 0, uses: { [credit]: panel.cost }, makes: xpMakes(panel.skill, 1, panel.xp) });
 
+  // ---- HP, where the rates are an account's own (a plan, never the floor: the floor asks no HP of a fight) ----
+  // best.mobs: { taskId: { seconds, taken } } the mean fight and HP lost of one kill; best.food: { 'skill/activity':
+  // { heal } } what one item an activity makes heals; best.hp: the HP at hand (the account's own and its food's)
+  const hp = (best.mobs || best.food) ? declare('hp', { closed: true, free: best.hp || 0, sources: ['the HP at hand', 'food made'] }) : null;
+
   // ---- skilling ----
   for (const a of activities) {
     // the skill's best-ever figures, or the activity's own where they are given (a plan at an account's own rates:
@@ -170,8 +175,12 @@ export function boundModel(input) {
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
       m[slot] = slotsPerHour * hours + (lucky ? 0 : f('skilling') * tasks);
       if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
+      if (food) m[hp] = food.heal * times * items;
       return m;
     };
+    // food: every item made heals, and takes one of its raw, which has to be gathered
+    const food = hp && best.food && best.food[a.skill + '/' + a.id];
+    const eats = (times, lucky) => (food && a.input ? { [countable('gathered:' + a.input)]: times * (1 + b.double) * (lucky ? 1 : got) } : {});
     // `task`: what of the column comes by the finished task ({ per: tasks in one unit of the column, makes: what one
     // task brings }), so that who values one whole task (policy/value.js) can tell it from its actions
     const byTask = (times, lucky) => {
@@ -179,9 +188,9 @@ export function boundModel(input) {
       if (panel && a.skill === panel.skill) makes[credit] = panel.creditsPerTask;
       return { per: times * (1 + b.double) * (lucky ? 1 : got) / size.min, makes };
     };
-    columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), task: byTask(1, false) });
+    columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) });
     // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
-    columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max }, task: byTask(2, true) });
+    columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) });
   }
 
   // ---- slay: one clear = the kill, the corrupted re-kill when it happens, and the respawn ----
@@ -195,7 +204,9 @@ export function boundModel(input) {
   // that rate to the wait, and a point of damage, wherever it is dealt, takes its share of a second.
   const dmg = best.damage, damage = dmg && declare('damage', { closed: true, sources: ['kills on a slay task: the mob\'s HP', 'fight time at the top damage rate'] });
   for (const m of encounters) {
-    const c = s.corruption || 0, fight = dmg ? (m.hp || 0) / dmg.perSecond : 0;
+    // an account's own odds against this mob, where given: the fight's mean time and the HP it costs (the re-kill of a corrupted mob too)
+    const own = hp && best.mobs && best.mobs[m.taskId];
+    const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0, lost = own ? { [hp]: own.taken * (1 + c) } : {};
     const hours = (s.respawnSeconds * (1 - 1 / minKills) + fight) / HOUR;
     const tasks = (1 + c) * (1 + rules.reducer) / slaySize.min;
     const make = lucky => {
@@ -204,7 +215,7 @@ export function boundModel(input) {
       if (lucky) out[luck] = amount, out['xp:any'] += amount;
       out[countable('lootRoll:' + m.taskId)] = (1 + rules.reKillRolls * c) * rules.chaosTaskRolls;
       out['task:slay'] = tasks;
-      if (fight) out[damage] = m.hp;
+      if (fight && damage) out[damage] = m.hp;
       if (panel) out[credit] = tasks * panel.creditsPerSlayTask;
       // Spirit XP is flat per kill. Whether a Lucky task doubles it like Slay XP is not published (rule
       // spirit.luckyXp), so the bound doubles it.
@@ -217,8 +228,8 @@ export function boundModel(input) {
       if (panel) makes[credit] = panel.creditsPerSlayTask;
       return { per: tasks, makes };
     };
-    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false), task: byTask(false) });
-    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max }, task: byTask(true) });
+    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false) });
+    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true) });
   }
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
   for (const r of input.raids || []) {

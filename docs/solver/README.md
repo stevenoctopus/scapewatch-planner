@@ -479,6 +479,12 @@ with a Copper Dagger alone it kills a Feeble Rage Slime in 48 seconds and loses 
 back between kills, so the roughly 250 on-task kills to the first lantern ask for a weapon first and then for some
 2,500 HP of food at these levels (less as the combat levels rise).
 
-Not built yet: fights and food in the plan at the account's own rates (kill time, HP as a thing made by cooking and
-used by kills), values for slay tasks, gear to make and wear, rerolls, lanes, levers, and the search over milestone
-orders.
+The plan now holds fights and food at the account's own rates. `currentRates` gives `fights` (the odds against
+every mob the account can be sent to now), `mobs` (those it beats in at least 95% of lives: the mean time and HP of
+one kill), `food` (what an item an activity makes heals now) and `hp` (the HP at hand, the account's own and its
+food's). In `model.js` such a mob's kill takes its own time and uses `hp`, a closed resource that food made gives,
+and a food's activity uses the raw it is made of. Mobs the account cannot beat or reach yet stay at the floor's
+figures, so the plan does not yet ask for the weapon that makes them beatable.
+
+Not built yet: values for slay tasks (and refusing the ones the account would die on), gear to make and wear as a
+goal with its inputs, the slay lane and master, rerolls, levers, and the search over milestone orders.

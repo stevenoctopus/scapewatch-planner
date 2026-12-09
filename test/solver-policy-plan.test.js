@@ -80,3 +80,21 @@ test('the planner keeps its last plan when a solve fails, and says how often; wi
   assert.equal(plan(sim).n, 1);
   assert.equal(plan.failed, 1);
 });
+
+test('real game: an account\'s own fights and food in its rates: the odds against each mob it can be sent to, the mobs it beats at their own time and HP, what its food heals', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), rates = currentRates(g, data, sim);
+  // a new account can be sent to the three slimes of Slay 1 and, unarmed, beats none of them: none is in the plan at its own figures
+  assert.deepEqual(Object.keys(rates.fights).sort(), ['feeble_acid_slime', 'feeble_frost_slime', 'feeble_rage_slime']);
+  assert.equal(rates.fights.feeble_rage_slime.killed, 0);
+  assert.deepEqual(rates.mobs, {});
+  assert.equal(rates.food['cook/shrimp'].heal, 6);
+  assert.equal(rates.hp, sim.vitals.hp);
+  // with a Copper Dagger it beats them, and a kill has its own time and HP in the plan; food at hand is HP at hand
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger'); sim.items.set('shrimp', 10);
+  const armed = currentRates(g, data, sim), rage = armed.mobs.feeble_rage_slime;
+  assert.ok(armed.fights.feeble_rage_slime.killed > 0.95 && rage.seconds > 20 && rage.seconds < 90 && rage.taken > 3, JSON.stringify(rage));
+  assert.equal(armed.hp, sim.vitals.hp + 10 * 6);
+  const plan = planOf(g, data, sim), kill = plan.model.columns.find(c => c.id === 'kill:feeble_rage_slime');
+  assert.ok(kill.hours * 3600 >= rage.seconds && kill.uses.hp >= rage.taken, JSON.stringify([kill.hours * 3600, kill.uses]));
+  assert.ok(plan.model.columns.find(c => c.id === 'do:cook/shrimp').makes.hp > 0);
+});

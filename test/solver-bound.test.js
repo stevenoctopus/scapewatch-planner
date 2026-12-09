@@ -154,6 +154,24 @@ test('a column says what of it comes by the finished task, so that one whole tas
   near(col('do:mine/copper').makes['task:skilling'], 0.1);
 });
 
+test('an account\'s own fights (a plan, not the floor): a kill takes its own time and costs HP, which is what is at hand and what cooked food gives, and the food\'s raw is gathered first', () => {
+  const shrimp = { skill: 'fish', id: 'raw_shrimp', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'raw_shrimp', weight: 1 }] };
+  const cooked = { skill: 'cook', id: 'shrimp', tier: 0, level: 1, xp: 10, kind: 'processing', input: 'raw_shrimp', loot: null };
+  const slime = { taskId: 'slime', level: 1, slayXp: 4 };
+  const own = over => { const x = base({ activities: [shrimp, cooked], encounters: [slime], entries: [cape('slay', 400)],
+    xpLedger: { fish: { closed: true }, cook: { closed: true }, slay: { closed: true } } }); x.best.skilling.fish = plain; x.best.skilling.cook = plain; Object.assign(x.best, over); return x; };
+  // 100 kills. A kill is 28 s of fight and 1.8 s of respawn (tasks of 10), and costs 10 HP: 1,000 HP, of which 20 are
+  // at hand; a cooked shrimp heals 5: 196 of them, each one action of 2 s to cook and one of 2 s to fish
+  const r = lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10 } }, hp: 20, food: { 'cook/shrimp': { heal: 5 } } }));
+  near(r.hours, (100 * 29.8 + 196 * 4) / 3600);
+  near(r.x.get('do:cook/shrimp'), 196);
+  near(r.x.get('do:fish/raw_shrimp'), 196);
+  // with no food known the HP at hand is all there is: 2 kills, and the cape is out of reach
+  assert.throws(() => lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10 } }, hp: 20 })), /infeasible|no way|cannot/i);
+  // a mob with no odds of its own keeps the floor's figures (the wait for the respawn alone here), and no HP is asked
+  near(lowerBound(own({ mobs: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).hours, 100 * 1.8 / 3600);
+});
+
 test('a chain of relics takes the tasks of each link in turn; tasks are counted at their smallest size', () => {
   const way = chance => [{ from: { of: 'task', kinds: ['skilling', 'slay'] }, chance }];
   const novice = { id: 'relics/novice', need: { ways: way(0.01) } };
