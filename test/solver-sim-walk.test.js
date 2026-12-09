@@ -2,7 +2,7 @@
 // the walk to a task's node and the bank trips of a task.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { walkSpeed, walkSeconds, bagSlots } from '../src/solver/sim/walk.js';
+import { walkSpeed, walkSeconds, walkPixels, bagSlots } from '../src/solver/sim/walk.js';
 import { newSim } from '../src/solver/sim/play.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
@@ -43,6 +43,12 @@ test('a walk takes its pixels at the speed of now; a movement potion speeds it u
   d.activePotions.movement = [{ potionId: 'swift', yardsRemaining: 300 }];
   near(walkSeconds(d, G, 100, { base: 10, bonus: 0 }), 100 / 15);
   assert.equal(d.activePotions.movement[0].yardsRemaining, 200);
+  // where the potion is in effect without draining (the first waves of a Fortress run), it lasts the whole way
+  near(walkSeconds(d, G, 1000, { base: 10, bonus: 0 }, { drain: false }), 1000 / 15);
+  assert.equal(d.activePotions.movement[0].yardsRemaining, 200);
+  // the other way round: the px walked in a time, with the potion draining
+  near(walkPixels(d, G, 30, { base: 10, bonus: 0 }), 200 + (30 - 200 / 15) * 10);
+  assert.deepEqual(d.activePotions.movement, []);
 });
 
 test('the bag holds INVENTORY_SLOTS and SATCHEL_SLOTS_PER more for every satchel owned', () => {

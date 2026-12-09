@@ -135,3 +135,16 @@ test('a way that asks for a share of the run\'s damage rolls only above it; mile
   assert.deepEqual(book.roll(run, { ms: 1, share: 0.05 }), []); // "over 5%"
   assert.deepEqual(book.roll(run, { ms: 1, share: 0.051 }), ['salve', 'tablet']);
 });
+
+test('a pool whose pick is read as any member, owned or not: a hit on an owned member gives nothing', () => {
+  const wave = { of: 'wave', raid: 'gauntlet', band: 't1' };
+  const way = { from: wave, chance: 0.5, pool: { id: 'band', weight: 1 }, open: 'fortress.rarePick' };
+  const book = logbook([entry('beacon', way), entry('satchel', way), entry('spice', way), entry('notes', way)], { uniform: seq(0.4, 0.3, 0.4, 0.3, 0.4, 0.8, 0.6), readings: { 'fortress.rarePick': 'any' } });
+  assert.deepEqual(book.roll(wave), ['satchel']); // hit; 0.3 of four members is the second
+  assert.deepEqual(book.roll(wave), []);          // hit, on the satchel again: nothing
+  assert.deepEqual(book.roll(wave), ['notes']);   // hit; 0.8 of four is the fourth, though two are owned by now
+  assert.deepEqual(book.roll(wave), []);          // 0.6: no hit
+  const kind = logbook([entry('beacon', way), entry('satchel', way)], { uniform: seq(0.4, 0.3, 0.4, 0.9) });
+  assert.deepEqual(kind.roll(wave), ['beacon']);  // without that reading a hit gives a member not yet owned
+  assert.deepEqual(kind.roll(wave), ['satchel']);
+});

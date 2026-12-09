@@ -1,7 +1,7 @@
 // The simulator on the real game: a fresh account, the whole log, the queue, all on the game's own code.
 import { newSim } from './play.js';
 import { newQueue } from './queue.js';
-import { collectionLog, emptyAccount } from '../entries/index.js';
+import { collectionLog, emptyAccount, fortressBandChance } from '../entries/index.js';
 import { seeded } from '../bound/sampled.js';
 
 /**
@@ -15,8 +15,13 @@ export function gameSim(game, data, { seed = 1, total } = {}) {
   const d = emptyAccount(game, data), uniform = seeded(seed);
   d.nodesData = data.nodes; d.skillsData = { skills: data.skills };
   if (data.paths) d.pathsData = data.paths;
+  // a chance the game gives as a curve: the Fortress bands at their registered ramp (the Chaos Dungeon is not played yet)
+  const curve = (way, ctx) => {
+    if (way.curve === 'fortress.rareCurve') return fortressBandChance(G, way.from.band, ctx.wave);
+    throw new Error('sim: nothing rolls on ' + way.curve + ' yet');
+  };
   const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
-    entries: log.entries, total: log.total, uniform, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids });
+    entries: log.entries, total: log.total, uniform, curve, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids });
   game.rollWith(uniform); // the game's attack code rolls with this run's luck
   const weights = game.newWeights(d);
   const itemOf = new Map(log.entries.map(e => [e.id, e.itemId]));

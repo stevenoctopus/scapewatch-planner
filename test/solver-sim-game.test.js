@@ -63,3 +63,20 @@ test('teleport crystals on the real map: a Perfect Crystal\'s charge takes a far
   // the client's own plan agrees that this walk is over the head charge's distance
   assert.ok(far[1] > g.G.TELEPORT_TIER_THRESHOLDS[sim.d.activePotions.teleport[0].tier]);
 });
+
+test('a fresh account\'s Fortress run on the real game: tier 0 bags, a wipe within the first waves, Fortify XP, back where it was', { skip }, () => {
+  const g = game(), sim = gameSim(g, logData(), { seed: 5 }), at = sim.place;
+  const r = sim.fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'forage'] });
+  assert.deepEqual(r.tiers, { mine: 0, fish: 0, forage: 0 });
+  assert.equal(r.reason, 'wipe');
+  // the first wave lands at 120 s; level 1 bags hold the army for a handful of waves and no more
+  assert.ok(r.waves >= 3 && r.waves <= 20, 'waves ' + r.waves);
+  assert.ok(r.seconds > g.G.GAUNTLET_FIRST_WAVE_DELAY_SEC && r.seconds === sim.clock);
+  assert.ok(r.share > 0.05 && r.share < 0.2, 'share ' + r.share); // a fifth of the work, less the four clones' cut
+  assert.ok(sim.account.skills.fortify.xp > g.G.fortifyCompletionXP(r.waves));
+  assert.deepEqual([r.entries, r.commons, sim.place], [[], [], at]);
+  // the bands roll on the registered ramp, and only for a share over a twentieth
+  assert.deepEqual(sim.book.roll({ of: 'wave', raid: 'gauntlet', band: 't1' }, { wave: 64, share: 0.04 }), []);
+  for (let i = 0; i < 2000; i++) for (const id of sim.book.roll({ of: 'wave', raid: 'gauntlet', band: 't1' }, { wave: 64, share: 0.16 })) assert.match(id, /^raid_gauntlet\/.*_t1$/);
+  assert.ok(sim.book.owned.size > 0 && sim.book.owned.size <= 11, 'owned ' + sim.book.owned.size);
+});

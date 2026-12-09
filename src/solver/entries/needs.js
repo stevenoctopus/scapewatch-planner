@@ -220,8 +220,8 @@ function raidWays(entry, world) {
   }
   if (raid === 'gauntlet') {
     const band = items[id].gauntletRareTier;
-    return [{ from: { of: 'wave', raid, band }, chance: null, curve: 'fortress.rareCurve', factor: 1, pool: { id: 'fortress_' + band, weight: 1 },
-      open: 'fortress.rarePick', rules: ['fortress.rareCurve', 'fortress.rareCap', 'fortress.rareBandStart', 'fortress.rarePick'] }];
+    return [{ from: { of: 'wave', raid, band }, chance: null, curve: 'fortress.rareCurve', factor: 1, pool: { id: 'fortress_' + band, weight: 1 }, minShare: G.GAUNTLET_LOOT_MIN_CONTRIB,
+      open: 'fortress.rarePick', rules: ['fortress.rareCurve', 'fortress.rareCap', 'fortress.rareBandStart', 'fortress.rarePick', 'fortress.rewards'] }];
   }
   if (raid === 'chaos') {
     const rules = ['chaos.specialCurve', 'chaos.waves'], curve = 'chaos.specialCurve', div = 1 / G.CHAOS_RAID_MATERIAL_RATE_DIV;

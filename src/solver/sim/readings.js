@@ -40,6 +40,9 @@ export const PLAN = {
   'raid.completionXp': 'alive', // the flat Delve XP of a clear is paid to a host still standing, with no XP bonus
   'raid.commons': 1,         // how many of its common a cleared run gives a host still standing
   'raid.death': 'death',     // a host out of HP in a raid pays as for a death (and stays where it was)
+  'fortress.walk': { stretch: 1.03 }, // Fortress paths are 3% longer than the straight lines between its spots
+  'fortress.rarePick': 'any', // a Fortress band hit gives any item of the band, owned or not
+  'fortress.rewards': { clones: 'scaled', commons: 1 }, // each clone takes its penalty off the host's share; one of a section's common
   'craft.save': 0,           // the chance a craft keeps its materials
 };
 

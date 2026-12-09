@@ -211,6 +211,7 @@ test('real game: Fortress and Chaos Dungeon rares carry their band and the regis
   const idol = way('raid_gauntlet/corruptors_idol_c7');
   assert.deepEqual(idol.from, { of: 'wave', raid: 'gauntlet', band: 'c7' });
   assert.equal(idol.chance, null); assert.equal(idol.curve, 'fortress.rareCurve');
+  assert.equal(idol.minShare, G.GAUNTLET_LOOT_MIN_CONTRIB); // over a twentieth of the deposits (rule fortress.rewards)
   // measured 7 Dec: band T1 reads wave x 0.02381% (0.24% at wave 10); a band is shut before its first wave
   near(fortressBandChance(G, 't1', 10), 0.002381, 1e-9);
   assert.equal(fortressBandChance(G, 't2', 20), 0);

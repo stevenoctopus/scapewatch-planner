@@ -190,6 +190,8 @@ values, each tied to its registered rule.
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
 - `raid.js` one raid wave fought by a party (`raidWave`), the gap between waves, the corruption of a wave's slots;
   `sim.raid(id)` in `play.js` runs a tiered dungeon with clones.
+- `fortress.js` the Fortress: the battle of one run on its clocks (`fortressBattle`), one bag of a member
+  (`bagTrip`), the Fortify XP of a bag (`fortifyXp`); `sim.fortress({ you, clones })` in `play.js` runs one.
 - `walk.js` walking: the account's speed (the Movement Speed panel's sum), the time of a walk with movement potions
   draining, the bag's size. `play.js` has `place`, `walk(node)` on the game's own routes, the walk to each task's
   node, the bag, and the bank trips of a task (rule bank.trips, an assumption).
@@ -225,5 +227,17 @@ A first reading: with melee daggers and all combat skills level, a party of leve
 Dungeon every time, level 50 clears about half its runs, level 70 clears every run in about 190 seconds, which is
 still over the Glyph's 150.
 
-Not built yet: the Chaos Dungeon, the Fortress, gold, Barter, quests, Potions of Discovery on tasks.
+The Fortress is in (`fortress.js` and `sim.fortress`): the host and four clones each work their role bag by bag
+(walk out, gather until the bag is full, walk over, process every raw, walk back), the deposits feed the army, and
+the battle runs on the game's own wave formulas until the army is wiped or overrun. The host's actions pay Fortify
+XP when a bag is turned in, the waves survived pay theirs at the end, each cleared wave rolls the open rare bands
+at the registered ramp, the run's end checks Banners and Ledgers, and every 20 waves survived give a common. A
+movement potion speeds the host's walks and drains only from wave 6. What the server decides is read on the
+cautious side and registered: the order and rounding of a round (`fortress.battle`), the bag trip
+(`fortress.cycle`, `fortress.walk`), no double gather or saved raw (`fortress.extras`), a band hit that can land
+on an owned item (`fortress.rarePick`), and what the rewards ask of a host with clones (`fortress.rewards`).
+First reading: a fresh account's party is wiped at wave 6 to 10, depending on the roles; with every role skill at
+14 it reaches wave 11 to 16, close to the runs recorded on one account at those levels.
+
+Not built yet: the Chaos Dungeon, gold, Barter, quests, Potions of Discovery on tasks.
 

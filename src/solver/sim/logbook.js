@@ -38,9 +38,10 @@ function eventKeys(u) {
 
 /**
  * entries: [{ id, need }] (entries/needs.js). uniform(): numbers in [0, 1). curve(way, ctx): the chance of one unit
- * of a way whose chance the game gives as a curve (before its factor).
+ * of a way whose chance the game gives as a curve (before its factor). readings: how open rules are read
+ * (readings.js); a pool way's `open` names the rule of its pick.
  */
-export function logbook(entries, { uniform, curve } = {}) {
+export function logbook(entries, { uniform, curve, readings = {} } = {}) {
   const owned = new Set(), counts = new Map();
   const filed = new Map(); // key → [{ entry, way }]
   const thresholds = entries.filter(e => e.need.at);
@@ -74,7 +75,9 @@ export function logbook(entries, { uniform, curve } = {}) {
     roll(unit, ctx = {}) {
       const got = [], pools = new Map(), seen = new Set();
       for (const key of eventKeys(unit)) for (const { entry, way } of filed.get(key) || []) {
-        if (owned.has(entry.id) || seen.has(entry.id) || got.includes(entry.id)) continue;
+        // a pool whose pick is read as 'any' keeps its owned members: a hit can land on one of them
+        const any = way.pool && way.open && readings[way.open] === 'any';
+        if ((owned.has(entry.id) && !any) || seen.has(entry.id) || got.includes(entry.id)) continue;
         if (way.pool) { (pools.get(way.pool.id) || pools.set(way.pool.id, []).get(way.pool.id)).push({ entry, way }); continue; }
         seen.add(entry.id);
         if (way.count) { // certain at its count of units
@@ -87,8 +90,10 @@ export function logbook(entries, { uniform, curve } = {}) {
         if (p === null || p <= 0) continue;
         if (p >= 1 || uniform() < p) got.push(entry.id);
       }
-      // a pool: one roll for a hit, then one of its members not yet owned, by weight
+      // a pool: one roll for a hit, then one of its members not yet owned, by weight (or any member, owned ones
+      // too, where the pick is read so: then a hit on an owned member gives nothing)
       for (const members of pools.values()) {
+        if (members.every(m => owned.has(m.entry.id))) continue;
         const p = chanceOf(members[0].way, ctx);
         if (p === null || p <= 0 || !(p >= 1 || uniform() < p)) continue;
         const total = members.reduce((t, m) => t + m.way.pool.weight, 0);
@@ -97,7 +102,7 @@ export function logbook(entries, { uniform, curve } = {}) {
           let at = uniform() * total;
           for (const m of members) { at -= m.way.pool.weight; if (at < 0) { pick = m; break; } }
         }
-        got.push(pick.entry.id);
+        if (!owned.has(pick.entry.id)) got.push(pick.entry.id);
       }
       for (const id of got) owned.add(id);
       return got;

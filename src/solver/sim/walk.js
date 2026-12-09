@@ -32,10 +32,12 @@ export function walkSpeed(d, G, modules) {
 
 /**
  * The seconds `pixels` of walking take at `speed` ({ base, bonus }), with the movement potions of d.activePotions
- * draining as they are walked on: one charge per px, the first of the queue in effect.
+ * draining as they are walked on: one charge per px, the first of the queue in effect. drain: false is for where
+ * the potion in effect loses no charge (the first waves of a Fortress run): it lasts the whole way.
  */
-export function walkSeconds(d, G, pixels, speed) {
+export function walkSeconds(d, G, pixels, speed, { drain = true } = {}) {
   const queue = d.activePotions && d.activePotions.movement || [];
+  if (!drain) return pixels / (speed.base * (1 + speed.bonus + (queue.length ? G.MOVEMENT_POTION_LOOKUP[queue[0].potionId].speedMultiplier : 0)));
   let seconds = 0, left = pixels;
   while (left > 0 && queue.length) {
     const head = queue[0], part = Math.min(left, head.yardsRemaining);
@@ -44,6 +46,19 @@ export function walkSeconds(d, G, pixels, speed) {
     if (!(head.yardsRemaining > 0)) queue.shift();
   }
   return seconds + left / (speed.base * (1 + speed.bonus));
+}
+
+/** The px walked in `seconds` at `speed`, the movement potions draining as in walkSeconds. */
+export function walkPixels(d, G, seconds, speed) {
+  const queue = d.activePotions && d.activePotions.movement || [];
+  let pixels = 0, left = seconds;
+  while (left > 0 && queue.length) {
+    const head = queue[0], pace = speed.base * (1 + speed.bonus + G.MOVEMENT_POTION_LOOKUP[head.potionId].speedMultiplier);
+    const part = Math.min(left * pace, head.yardsRemaining);
+    pixels += part; left -= part / pace; head.yardsRemaining -= part;
+    if (!(head.yardsRemaining > 0)) queue.shift(); else break;
+  }
+  return pixels + Math.max(0, left) * speed.base * (1 + speed.bonus);
 }
 
 /** How many items the bag holds. */
