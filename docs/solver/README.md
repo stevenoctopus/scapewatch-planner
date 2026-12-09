@@ -160,7 +160,7 @@ Steven's decision of 2026-12-09; no log entry needs it). A test keeps that list 
 | Quest XP taken with each skill's best XP bonus on top of the Alms tiers: nothing published says bonuses stop short of it (`xp.bonusScope`; Steven says they do, to be read off one quest reward) | 306.8 h, sampled 350.1 h ± 0.8 | 1,659 |
 | No XP amount rounded: the server carries a gain's fraction, read off its own XP messages (`xp.rounding`, measured; `node scripts/replay.mjs`) | 307.4 h, sampled 350.7 h ± 0.9 | 1,659 |
 
-## Step 5: the simulator (`src/solver/sim/`), in progress
+## Step 5: the simulator (`src/solver/sim/`)
 
 The simulator plays the game event by event on the game's own rule code and tells what a route really takes. It
 shares the requirement list with the bound, so a drop's chance is written down once. Where a rule is open, the bound
@@ -387,3 +387,18 @@ median, 141 to 231 s).
 
 Not built yet: the Chaos Dungeon (its waves are made by the server; it waits for recorded runs).
 
+
+## Step 6: the policy (`src/solver/policy/`), in progress
+
+`play.js` is the loop around the task queue. In the game a task is always being done, and when it ends the top
+row's picked task starts at once while a new row comes in. So every choice on the rows is made while a task goes
+on. `play(sim, policy, { tasks, seconds, until })` asks the policy as each task starts, with the queue full and the
+new row in sight (`policy.choose(sim)`, which plays through the simulation's own moves); what it sets then stands
+when that task ends. A policy asked after a task's end would know more than a player can, so the loop gives it no
+such look. It stops when the log is full, after a number of tasks, after a time, or at the caller's own end, and
+leaves the next task on `sim.task` so play can go on.
+
+`firstOfLane()` is the plain policy every other one is held against: in each row the first task of the kind the
+lane toggle is on, no reroll, no lever, no tool.
+
+Not built yet: values per task from the bound's prices, rerolls, lanes, levers, and the search over milestone orders.
