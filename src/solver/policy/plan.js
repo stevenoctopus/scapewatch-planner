@@ -218,9 +218,10 @@ export function planOf(game, data, sim, { readings = PLAN, only = null, inputs =
  * (the activities reached, the mobs beaten, the dungeons cleared; nothing at the floor's best-ever figures): the
  * columns of a phase that comes before the account has grown (order.js). `inputs`: the plan counts what processing
  * takes (an action takes its input, or runs on scraps at a share of its XP; what the account holds is at hand) and
- * can make the recipes of `crafts` (item ids) that its levels allow now.
+ * can make the recipes of `crafts` (item ids) that its levels allow now. `quests`: with `only`, the quests (ids) that
+ * stay in the model, with the levels and runs they ask (none otherwise): for an entry that is a quest's reward.
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [] } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null } = {}) {
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
@@ -231,7 +232,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
-  if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = []; }
+  if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = quests ? input.quests.filter(q => quests.includes(q.id)) : []; }
   if (only || now) {
     input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
     input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);

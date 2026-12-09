@@ -712,7 +712,18 @@ of every tier, and the chest tools. The entries that save the most are all behin
 (quests that ask level 70 and 80 in every skill), the lanterns of the higher masters' mobs and of the Chaos
 Dungeon, the Fortress ledgers and banners.
 
-Not built yet: gates as steps of the chain (levels, strength, quests, dungeons), task prices from the chain, a score for a stretch of play at fixed prices, a
+Gates as steps, first the levels a quest asks. `stepCost` costs a quest's reward with the levels its quest asks
+(`planInput` keeps the quests named beside `only`). The builder puts those levels before the reward as rungs, a
+step each at the levels that open the skill's activities, because the XP of a step opens nothing inside the step:
+Bard 80 and Discover 80 from level 1 cost 5,035 hours as one step on the first activities and 434 hours as rungs.
+A candidate with a gate is costed and taken whole. Reading: those rungs and their reward (an instrument that
+saves 71 hours) bring the whole estimate down by 1,735 hours, though the reward returns only 0.16 hours for each
+hour of its gate: XP earned rung by rung is far cheaper than the plan of the rest takes it to be. So what a
+candidate saves against what it costs is not the measure to pick by; the change of the chain's own hours is, and
+by that measure levels are candidates in their own right. That is the next change to the builder.
+
+Not built yet: picking by the change of the chain's hours with level rungs as candidates, the other gates
+(the level of an activity, strength, masters, dungeons, the Fortress), task prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
 and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a

@@ -2,7 +2,7 @@
 // before it give, the XP it pays carried on, the plan of the rest last. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainPlan } from '../src/solver/policy/chain.js';
+import { chainPlan, stepCost } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { planOf } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -51,4 +51,13 @@ test('real game: a level as a step: its XP is what the step costs, and a step th
   assert.ok(chain.steps[0].hours > 0.5 && chain.steps[0].hours < 6, 'fish 10 ' + chain.steps[0].hours);
   assert.ok(chain.steps[0].xp.fish >= data.xpTable[10] - 1e-6);
   assert.throws(() => chainPlan(g, data, sim, [{ skill: 'fish', level: 10 }, { skill: 'fish', level: 5 }]), /chain: fish 5 is reached already/);
+});
+
+test('real game: a quest reward as a step: the levels its quest asks are what the step costs, and nothing more once they are had', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), reward = 'quest_unlocks/enchanted_instrument_q1'; // quest mastery_bard_discover: Bard 80 and Discover 80
+  const cost = stepCost(g, data, sim, reward);
+  assert.ok(cost.hours > 100, 'hours ' + cost.hours);
+  for (const skill of ['bard', 'discover']) assert.ok(cost.xp[skill] >= data.xpTable[80] - 1, skill + ' ' + cost.xp[skill]);
+  for (const skill of ['bard', 'discover']) Object.assign(sim.account.skills[skill], { level: 80, xp: data.xpTable[80] });
+  assert.ok(stepCost(g, data, sim, reward).hours < 0.01);
 });

@@ -27,9 +27,10 @@ import { planInput } from './plan.js';
  * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
  * steps before (`done`, as returned), so it can choose by the account as it then is (build.js).
  * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays } }], rest (the hours of the plan
- * of what is left once every step is behind the account) }. The account of `sim` is left as it was.
+ * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. The account of
+ * `sim` is left as it was.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
@@ -59,6 +60,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN } = {}) {
   const go = i => {
     const step = Array.isArray(steps) ? steps[i] : steps(i, out);
     if (step === undefined || step === null) {
+      if (!wanted) return;
       const { input } = planInput(game, data, sim, { readings, inputs: true });
       rest = solveEconomy(boundModel(input)).hours;
       return;
@@ -92,7 +94,9 @@ export function stepCost(game, data, sim, step, { readings = PLAN } = {}) {
       if (sim.book.owned.has(step)) throw new Error('chain: ' + step + ' is owned already');
     }
     // the step alone, as the account is now: only what it has reached, and no other need
-    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [] });
+    // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
+    const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
+    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests });
     const model = boundModel(input);
     const needs = k === 'entry' ? model.needs
       : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]
