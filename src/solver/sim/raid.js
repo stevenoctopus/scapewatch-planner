@@ -1,0 +1,108 @@
+// Raids in the simulator: one wave of a dungeon fought by a party (the host and its clones), the gap between
+// waves, and which slots of a wave are corrupted.
+//
+// What the game publishes: raids follow the combat rules of normal fights (patch note: ammo, combat and spirit
+// potions, auto-eat), so every attack is the game's own attack roll, as in fight.js; the waves, the corrupted wave
+// and the boss wave (raids.json, with its developer comment on corruption and on the boss's three swings); the gap
+// between waves (Constants RAID_WAVE_RESPAWN_*, the lobby's own label).
+//
+// What runs on the server and is read as readings.js and the register say:
+//   who attacks whom: each attack picks one of those still standing on the other side, every one alike
+//     (raid.targets);
+//   the clocks: every member and every mob attacks once per interval of its own, the first a full interval after
+//     the wave appears; on the same moment the mobs strike first, then the bites, then the members
+//     (combat.firstAttack, combat.mob, food.autoEat);
+//   each swing of a boss's attack picks a member of its own, another one while there is one (raid.boss);
+//   spirit as in a slay fight: an attack spends its share before it is resolved, a damaging hit taken spends one
+//     (combat.spirit); a member who is out of HP is out of the run (raid.death).
+
+import { PLAN } from './readings.js';
+
+/** The seconds between a cleared wave and the next: the base less every member's respawn cut, a clone's cut one
+ *  second (RAID_CLONE_RESPAWN_PENALTY) under its host's. `cut`: the host's respawn reduction in seconds. */
+export function waveGap(G, cut, clones) {
+  return Math.max(G.RAID_WAVE_RESPAWN_MIN, G.RAID_WAVE_RESPAWN_BASE - cut - clones * (cut - G.RAID_CLONE_RESPAWN_PENALTY));
+}
+
+/**
+ * The stat multiplier of each slot of a wave of `size` mobs (0: not corrupted). kind 'corrupted': one corruption
+ * step (`step`, 1.25) on the outer slots and two on the centre; 'boss': the boss in the centre is left alone, the
+ * slots beside it carry two steps and the outer ones one (raids.json's comment; rule raid.corruption).
+ */
+export function slotGrowth(kind, size, step) {
+  const centre = Math.floor(size / 2), two = 1 + 2 * (step - 1);
+  return Array.from({ length: size }, (_, i) => {
+    if (kind === 'corrupted') return i === centre ? two : step;
+    if (kind === 'boss') return i === centre ? 0 : Math.abs(i - centre) === 1 ? two : step;
+    return 0;
+  });
+}
+
+/**
+ * One wave, from the moment its mobs appear until they or the party are all out of HP.
+ * party: [{ hp, spirit, interval, first?, biteReady?, dead? }], changed in place (first: seconds to the member's
+ *   first attack where that is not one interval; biteReady: the run's clock from which it may eat again).
+ * mobs: [{ hp, interval, swings? }] (swings: how often one attack of the mob swings, 1 unless told).
+ * strike(i, j, spirit): the final damage of one attack of member i on mob j (spirit: the member has some left).
+ * struck(j, i, spirit, k): the final damage of swing k of an attack of mob j on member i.
+ * pick(n): which of n still standing is attacked, 0 to n - 1.
+ * food: auto-eat, or nothing: { cooldown, wants(member), take(member) → HP given (0: nothing fit) }.
+ * clock: the run's clock when the wave appears. onKill(i, j): member i took mob j's last HP.
+ * spiritLow(member): called after every event that spent a member's spirit, once it is resolved.
+ * Returns { seconds, cleared, wiped, blows: [{ by, mob, damage (the HP it counted for), at, kill? }],
+ * attacks: { party, mobs }, bites, taken }.
+ */
+export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN, food = null, clock = 0, onKill = null, spiritLow = null }) {
+  const out = { seconds: 0, cleared: false, wiped: false, blows: [], attacks: { party: 0, mobs: 0 }, bites: 0, taken: 0 };
+  const overkill = readings['combat.overkill'];
+  const foes = mobs.map(m => ({ hp: m.hp, interval: m.interval, swings: m.swings || 1, next: m.interval }));
+  const next = party.map(m => (m.dead ? Infinity : m.first !== undefined ? m.first : m.interval));
+  const standing = list => list.map((x, i) => i).filter(i => (list === party ? !party[i].dead : foes[i].hp > 0));
+  const biteWhen = (m, now) => (food && !m.dead && food.wants(m) ? Math.max(now, (m.biteReady || 0) - clock) : Infinity);
+  const bite = party.map(m => biteWhen(m, 0));
+  for (;;) {
+    // the next event: a mob's attack, then a bite, then a member's attack, each side in slot order
+    let kind = null, who = -1, at = Infinity;
+    foes.forEach((f, j) => { if (f.hp > 0 && f.next < at) { kind = 'mob'; who = j; at = f.next; } });
+    bite.forEach((t, i) => { if (t < at) { kind = 'bite'; who = i; at = t; } });
+    next.forEach((t, i) => { if (t < at) { kind = 'member'; who = i; at = t; } });
+    out.seconds = at;
+    if (kind === 'mob') {
+      const foe = foes[who], hit = new Set();
+      foe.next += foe.interval; out.attacks.mobs++;
+      // each swing of the attack picks a member the attack has not swung at yet, while there is one (raid.boss)
+      for (let k = 0; k < foe.swings; k++) {
+        const alive = standing(party), fresh = alive.filter(i => !hit.has(i)), from = fresh.length ? fresh : alive;
+        const i = from[pick(from.length)], m = party[i];
+        hit.add(i);
+        const damage = struck(who, i, m.spirit > 0, k);
+        if (!(damage > 0)) continue;
+        m.spirit = Math.max(0, m.spirit - G.SPIRIT_DRAIN_PER_HIT_TAKEN);
+        out.taken += damage;
+        m.hp = Math.max(0, m.hp - damage);
+        if (m.hp <= 0) {
+          m.dead = true; next[i] = Infinity; bite[i] = Infinity;
+          if (!standing(party).length) { out.wiped = true; return out; }
+          continue;
+        }
+        if (spiritLow) spiritLow(m);
+        bite[i] = biteWhen(m, at);
+      }
+      continue;
+    }
+    if (kind === 'bite') {
+      const m = party[who];
+      if (food.take(m) > 0) { out.bites++; m.biteReady = clock + at + food.cooldown; bite[who] = biteWhen(m, at); } else bite[who] = Infinity; // nothing fit to eat until more HP is lost
+      continue;
+    }
+    const m = party[who], alive = standing(foes), j = alive[pick(alive.length)], foe = foes[j];
+    next[who] += m.interval; out.attacks.party++;
+    m.spirit = Math.max(0, m.spirit - G.SPIRIT_DRAIN_PER_ATTACK);
+    const damage = strike(who, j, m.spirit > 0), blow = { by: who, mob: j, damage: overkill ? damage : Math.min(damage, foe.hp), at };
+    foe.hp -= damage;
+    if (foe.hp <= 0) { blow.kill = true; if (onKill) onKill(who, j); }
+    out.blows.push(blow);
+    if (spiritLow) spiritLow(m);
+    if (!standing(foes).length) { out.cleared = true; return out; }
+  }
+}

@@ -237,7 +237,7 @@ function raidWays(entry, world) {
     throw new Error('needs: no rule for the Chaos Dungeon drop ' + id);
   }
   if (g.oneInChance !== G.RAID_RARE_ONE_IN[raid]) throw new Error('needs: the game shows another rate for ' + id);
-  return [{ from: { of: 'run', raid }, chance: 1 / g.oneInChance, rules: ['raid.rares'] }];
+  return [{ from: { of: 'run', raid }, chance: 1 / g.oneInChance, minShare: registered('raid.rares').value.minShare, rules: ['raid.rares'] }];
 }
 
 function almanacWays(entry, world) {

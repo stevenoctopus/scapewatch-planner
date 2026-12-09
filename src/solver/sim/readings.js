@@ -33,6 +33,13 @@ export const PLAN = {
   'bank.trips': 'bag',       // a full bag is walked to the nearest bank and back; loot fills it too
   'teleport.delay': 6,       // seconds a teleport takes before the account stands at the bank or the task
   'teleport.random': 'equal', // a Faulty Crystal lands at any bank of the map with the same chance
+  'raid.targets': 'random',  // each attack in a raid picks one of those still standing on the other side, all alike
+  'raid.boss': 'spread',     // a boss's swings go to different members while there are enough; the first can miss
+  'raid.clones': 'host',     // a clone is the host as it stands at the start, on the host's food, ammo and potions
+  'raid.respawnCut': 'alms', // only the Alms tiers cut the gap between waves
+  'raid.completionXp': 'alive', // the flat Delve XP of a clear is paid to a host still standing, with no XP bonus
+  'raid.commons': 1,         // how many of its common a cleared run gives a host still standing
+  'raid.death': 'death',     // a host out of HP in a raid pays as for a death (and stays where it was)
   'craft.save': 0,           // the chance a craft keeps its materials
 };
 

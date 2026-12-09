@@ -125,3 +125,13 @@ test('a loot roll that says which rares dropped stamps exactly those, with no se
   assert.deepEqual(book.roll(roll, { drops: new Set(['rod_t1']) }), ['rod']);
   assert.deepEqual(book.roll(roll, { drops: new Set(['rod_t1', 'feeble_gem']) }), ['gem']);
 });
+
+test('a way that asks for a share of the run\'s damage rolls only above it; milestones of the same run do not ask', () => {
+  const run = { of: 'run', raid: 'feeble' };
+  const book = logbook([
+    entry('salve', { from: run, chance: 1, minShare: 0.05 }),
+    entry('tablet', { from: run, count: 2, chance: 1 }),
+  ], { uniform: seq(0.5) });
+  assert.deepEqual(book.roll(run, { ms: 1, share: 0.05 }), []); // "over 5%"
+  assert.deepEqual(book.roll(run, { ms: 1, share: 0.051 }), ['salve', 'tablet']);
+});

@@ -100,21 +100,22 @@ export function combatXp(G, damage, { skills, train, bonus, lucky = false, readi
 /**
  * The two sides of a fight between the account on the client copy `d` and `mob` (a mobs.json stat block).
  * loadout: the equipment loadout fought with. held(itemId): how many of an item the account has (for ammo).
- * corrupted: the stat multiplier of a corrupted mob (rule slay.corruptedStats), or nothing.
- * Returns { player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }, skills: { acc, str },
+ * corrupted: the stat multiplier of a corrupted mob (rule slay.corruptedStats), or nothing. potionUse: the potion
+ * switch that counts, 'combat' or 'raid'.
+ * Returns { player: { interval, strike(spirit) }, mob: { interval, hp, swings, strike(spirit, { crit }) }, skills: { acc, str },
  * potionStyle (the potion queue of the style fought with), ammo
  * (the ammo item an attack uses, or null), maxHp, maxSpirit }. `spirit` is whether the player has spirit left.
  * The sheet holds the account as it is when it is built: build a new one after a level or an unlock is gained.
  */
-export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrupted = 0, readings = PLAN } = {}) {
+export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrupted = 0, potionUse = 'combat', readings = PLAN } = {}) {
   const { CombatMath, SpecialEffects } = modules;
   const stats = d.computeLoadoutStats(loadout);
   const style = G.resolveCombatStyle(stats.attackStyle, loadout), map = G.COMBAT_STYLE_MAP[style];
   if (!map) throw new Error('fight: no combat style ' + style);
   const worn = d.equipmentLoadouts && d.equipmentLoadouts[loadout] || null;
   const level = skill => (d.skills[skill] ? d.skills[skill].level : 1);
-  // combat potions count unless the player has switched them off for combat
-  const potions = d.combatPotionUse && d.combatPotionUse.combat === false ? {} : d.getPotionBoosts(), talents = d.getTalentCombat();
+  // combat potions count unless the player has switched them off for this kind of fight (`potionUse`: 'combat' or 'raid')
+  const potions = d.combatPotionUse && d.combatPotionUse[potionUse] === false ? {} : d.getPotionBoosts(), talents = d.getTalentCombat();
   const ammoItem = worn && worn.ammo && d.itemsData && d.itemsData[worn.ammo] && d.itemsData[worn.ammo].ammoType === map.ammoType ? worn.ammo : null;
   const usesAmmo = !!map.ammoType;
   const extra = readings['combat.serverBonuses'] || 0; // spirit sources only the server counts
@@ -144,6 +145,7 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     vigor: { level: grown(mob.vigor) },
     crit: { sources: 0, chanceBonus: G.mobCritChance(mob.slayLevel) - G.critChance(0), damageMultBonus: (G.mobCritDamageMult(mob.slayLevel) - G.critDamageMult(0)) / 100 },
   };
+  const sureCrit = { ...mobAttack, crit: { ...mobAttack.crit, chanceBonus: mobAttack.crit.chanceBonus + 1 } };
   const defence = {
     spiritCapePetBonus: extra,
     dodge: { level: level('dodge'), equipBonus: stats[own.defBonus] || 0, potion: potions.dodge || 0, cape: d.getCombatBonus('dodge') },
@@ -159,7 +161,9 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     mob: {
       interval: CombatMath.computeAttack(mobAttack).attackInterval,
       hp: grown(mob.life) * G.LIFE_HP_MULT,
-      strike: spirit => CombatMath.resolveAttack(mobAttack, defender(spirit)).finalDamage,
+      // crit: the swing is a crit whenever it hits (a boss's first swing)
+      strike: (spirit, { crit = false } = {}) => CombatMath.resolveAttack(crit ? sureCrit : mobAttack, defender(spirit)).finalDamage,
+      swings: mob.bossSwings || 1,
     },
     skills: { acc: map.accSkill, str: map.strSkill }, potionStyle: map.potionStyle,
     ammo: usesAmmo ? ammoItem : null,

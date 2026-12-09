@@ -1,0 +1,256 @@
+// Raids in the simulator (src/solver/sim/raid.js): one wave fought by a party, the gap between waves, and the
+// corruption of a wave's slots. Hand-made parties and mobs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { raidWave, waveGap, slotGrowth } from '../src/solver/sim/raid.js';
+import { newSim } from '../src/solver/sim/play.js';
+import { fightSheet } from '../src/solver/sim/fight.js';
+import { gameSim } from '../src/solver/sim/game.js';
+import { game, logData, logMissing } from './solver/game.js';
+import { seq, G as FG, SKILLS, client, scripted } from './solver/fights.js';
+
+const G = { SPIRIT_DRAIN_PER_ATTACK: 2, SPIRIT_DRAIN_PER_HIT_TAKEN: 1, RAID_WAVE_RESPAWN_BASE: 10, RAID_WAVE_RESPAWN_MIN: 3, RAID_CLONE_RESPAWN_PENALTY: 1 };
+const member = (over = {}) => ({ hp: 20, spirit: 10, interval: 3, ...over });
+const first = () => 0; // always the first of those still standing
+
+test('a party fights a wave together: each member attacks on its own clock, the wave ends with its last mob', () => {
+  const party = [member(), member({ interval: 4 })], mobs = [{ hp: 10, interval: 100 }, { hp: 6, interval: 100 }];
+  const r = raidWave({ G, party, mobs, strike: () => 4, struck: () => 0, pick: first });
+  // 3 s: 4 on mob 0; 4 s: 4; 6 s: 4, mob 0 is dead (the last blow counts for the 2 HP it took); 8 s and 9 s: mob 1
+  assert.equal(r.seconds, 9);
+  assert.equal(r.cleared, true);
+  assert.deepEqual(r.blows, [
+    { by: 0, mob: 0, damage: 4, at: 3 }, { by: 1, mob: 0, damage: 4, at: 4 }, { by: 0, mob: 0, damage: 2, at: 6, kill: true },
+    { by: 1, mob: 1, damage: 4, at: 8 }, { by: 0, mob: 1, damage: 2, at: 9, kill: true }]);
+  assert.deepEqual(party.map(m => m.spirit), [4, 6]); // 2 an attack
+});
+
+test('each attack picks its target among those still standing, on both sides', () => {
+  const asked = [], picks = [1, 0, 0];
+  const party = [member(), member({ interval: 5 })], mobs = [{ hp: 3, interval: 4 }, { hp: 3, interval: 100 }];
+  const hit = [];
+  const r = raidWave({ G, party, mobs, pick: n => { asked.push(n); return picks.shift(); },
+    strike: (i, j) => { hit.push('p' + i + '>m' + j); return 3; }, struck: (j, i) => { hit.push('m' + j + '>p' + i); return 1; } });
+  // 3 s: member 0 picks mob 1 of two and kills it; 4 s: mob 0 picks member 0; 5 s: member 1 has one mob left
+  assert.deepEqual(hit, ['p0>m1', 'm0>p0', 'p1>m0']);
+  assert.deepEqual(asked, [2, 2, 1]);
+  assert.equal(r.seconds, 5);
+  assert.equal(party[0].hp, 19);
+  assert.equal(party[0].spirit, 10 - 2 - 1); // an attack made, a damaging hit taken
+});
+
+test('on the same moment the mobs strike first; a member out of HP attacks no more; the party can wipe', () => {
+  const party = [member({ hp: 5 }), member({ hp: 5, interval: 7 })], mobs = [{ hp: 100, interval: 3 }];
+  const blows = [];
+  const r = raidWave({ G, party, mobs, pick: first, strike: i => { blows.push(i); return 1; }, struck: () => 5 });
+  // 3 s: the mob kills member 0 before its own attack of that moment; 6 s: it kills member 1 before 7 s
+  assert.deepEqual(blows, []);
+  assert.equal(r.wiped, true);
+  assert.equal(r.cleared, false);
+  assert.equal(r.seconds, 6);
+  assert.deepEqual(party.map(m => [m.hp, !!m.dead]), [[0, true], [0, true]]);
+});
+
+test('a boss swings several times in one attack, each swing at another member while there is one', () => {
+  const party = [member(), member(), member()], mobs = [{ hp: 100, interval: 2.5, swings: 3 }];
+  const swings = [], asked = [];
+  raidWave({ G, party, mobs, pick: n => { asked.push(n); return 0; }, strike: () => 100, struck: (j, i, spirit, k) => { swings.push([i, k]); return k === 0 ? 4 : 0; } });
+  assert.deepEqual(swings, [[0, 0], [1, 1], [2, 2]]);
+  assert.deepEqual(asked, [3, 2, 1, 1]); // three swings, then member 0's attack on the one mob
+  assert.equal(party[0].hp, 16);
+  assert.equal(party[0].spirit, 10 - 1 - 2); // one damaging swing taken, then its own attack at 3 s ends the wave
+  // two members left for three swings: the third swing picks among both again
+  const two = [member(), member()], again = [];
+  raidWave({ G, party: two, mobs, pick: () => 0, strike: () => 100, struck: (j, i) => { again.push(i); return 0; } });
+  assert.deepEqual(again, [0, 1, 0]);
+});
+
+test('spirit is spent before an attack is resolved; a kill is told to the caller', () => {
+  const party = [member({ spirit: 3 })], mobs = [{ hp: 9, interval: 100 }];
+  const with_ = [], kills = [];
+  raidWave({ G, party, mobs, pick: first, strike: (i, j, spirit) => { with_.push(spirit); return 3; }, struck: () => 0,
+    onKill: (i, j) => { kills.push([i, j, party[i].spirit]); party[i].spirit += 3; } });
+  assert.deepEqual(with_, [true, false, false]); // 3 -> 1 -> 0 -> 0
+  assert.deepEqual(kills, [[0, 0, 0]]);
+  assert.equal(party[0].spirit, 3);
+});
+
+test('every member eats on its own cooldown, from the moment its HP is low enough', () => {
+  // the mob hits every 2 s: member 0, member 1, member 0; member 0 ends the wave at 6.5 s
+  const party = [member({ interval: 6.5, biteReady: 0 }), member({ interval: 100, biteReady: 104 })], mobs = [{ hp: 100, interval: 2 }];
+  const bites = [], targets = [0, 1, 0];
+  const food = { cooldown: 5, wants: m => m.hp <= 15, take: m => { bites.push(party.indexOf(m)); m.hp += 4; return 4; } };
+  const r = raidWave({ G, party, mobs, clock: 100, food, pick: n => (n === 2 ? targets.shift() : 0), strike: () => 100, struck: () => 6 });
+  // 2 s: member 0 is hit (14) and bites at once (18), ready again at 107; 4 s: member 1 is hit (14) and was ready
+  // at 104; 6 s: member 0 is hit (12): its next bite would be at 7 s
+  assert.deepEqual(bites, [0, 1]);
+  assert.equal(r.bites, 2);
+  assert.equal(r.seconds, 6.5);
+  assert.deepEqual(party.map(m => [m.hp, m.biteReady]), [[12, 107], [18, 109]]);
+});
+
+test('the gap between waves: 10 s less the party\'s respawn cuts, a clone one second less than its host, 3 s at least', () => {
+  assert.equal(waveGap(G, 0, 4), 14); // no perks: each clone adds a second
+  assert.equal(waveGap(G, 1, 4), 9);
+  assert.equal(waveGap(G, 2, 4), 4);
+  assert.equal(waveGap(G, 3, 4), 3);
+  assert.equal(waveGap(G, 0, 0), 10);
+});
+
+test('a corrupted wave raises its outer slots by a quarter and its centre by a half; a boss wave leaves the boss alone', () => {
+  assert.deepEqual(slotGrowth('corrupted', 5, 1.25), [1.25, 1.25, 1.5, 1.25, 1.25]);
+  assert.deepEqual(slotGrowth('boss', 5, 1.25), [1.25, 1.5, 0, 1.5, 1.25]);
+  assert.deepEqual(slotGrowth('plain', 5, 1.25), [0, 0, 0, 0, 0]);
+});
+
+// --- a whole dungeon run (src/solver/sim/play.js raid) on a small hand-made game ---
+const GR = { ...FG, RAID_DELVE_XP_TIER_MULT: { feeble: 0.5 }, RAID_DELVE_COMPLETION_XP: { feeble: 100 },
+  RAID_WAVE_RESPAWN_BASE: 10, RAID_WAVE_RESPAWN_MIN: 3, RAID_CLONE_RESPAWN_PENALTY: 1 };
+const slime = { life: 5, attackStyle: 'crush', attackSpeed: 10, slayLevel: 1 };
+const warden = { life: 20, attackStyle: 'crush', attackSpeed: 9, slayLevel: 1, isBoss: true, bossSwings: 3 };
+const dungeon = { id: 'feeble', tier: 1, slayLevelRequired: 2, waves: [['slime', 'slime']], corruptedWave: ['slime', 'slime', 'slime'], bossWave: ['slime', 'warden', 'slime'],
+  dropTable: { common: [{ itemId: 'raw_shrimp', maxQuantity: 50 }, { itemId: 'copper_ore', maxQuantity: 50 }] } };
+const run = { of: 'run', raid: 'feeble' };
+const logEntries = [
+  { id: 'raid_feeble/rare/salve', need: { ways: [{ from: run, chance: 0.01, minShare: 0.05 }] } },
+  { id: 'raid_feeble/milestone/glyph', need: { ways: [{ from: run, feat: { underMs: 50000 }, chance: 1 }] } },
+  { id: 'raid_feeble/milestone/tablet', need: { ways: [{ from: run, count: 2, chance: 1 }] } },
+];
+const makeRaid = ({ uniform = seq(0.999), blows = [], mobBlows = [], d = client(), slay = 2 } = {}) => {
+  const sim = newSim({ G: GR, d, skills: [...SKILLS, 'delve'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map(), entries: logEntries, uniform,
+    modules: scripted(blows, mobBlows), encounters: [], mobTypes: { slime, warden }, raids: [dungeon, { id: 'chaos', endless: true, waves: [] }],
+    tooltips: { _computeHealBonus: () => 0, _computeFoodHealMult: () => 1, _eatCooldownSeconds: () => 5, _computePotionEfficiency: () => 1 } });
+  sim.account.skills.slay.level = slay;
+  return sim;
+};
+const tens = n => Array(n).fill(10);
+
+test('a dungeon run: the host and four clones through the waves, the corrupted wave and the boss wave, with the gap between them', () => {
+  const sim = makeRaid({ blows: tens(40) });
+  const r = sim.raid('feeble');
+  // every attack takes the last mob standing, 10 a blow, five members every 3 s
+  // wave 1: two slimes of 10 HP: 3 s. Then 14 s (10 s, and a second for each clone).
+  // corrupted wave: 14, 16 and 14 HP: five blows at 3 s, the host's again at 6 s. Then 14 s.
+  // boss wave: 16 HP, the warden's 40 HP, 16 HP: 6 s.
+  assert.equal(r.seconds, 3 + 14 + 6 + 14 + 6);
+  assert.equal(sim.clock, 43);
+  assert.deepEqual([r.completed, r.wiped, r.waves], [true, false, 3]);
+  // the host's blows counted for 10, then 10 and 4, then 10 and 10: half of each as Delve XP, and 100 for the clear
+  assert.equal(r.damage, 44);
+  assert.ok(Math.abs(r.share - 44 / 136) < 1e-12);
+  assert.equal(sim.account.skills.delve.xp, 5 + 5 + 2 + 5 + 5 + 100);
+  assert.deepEqual(r.entries, ['raid_feeble/milestone/glyph']); // under 50 s; no luck with the rare at 0.999
+  // one common, one of it at least (how many more is the server's)
+  assert.equal(sim.items.get('copper_ore'), 1);
+});
+
+test('the rares roll once per completed run, the Tablet counts runs, the Glyph asks for the time', () => {
+  const sim = makeRaid({ blows: tens(80), uniform: seq(0) });
+  assert.deepEqual(sim.raid('feeble').entries.sort(), ['raid_feeble/milestone/glyph', 'raid_feeble/rare/salve']);
+  assert.deepEqual(sim.raid('feeble').entries, ['raid_feeble/milestone/tablet']);
+  assert.equal(sim.items.get('raw_shrimp'), 2);
+});
+
+test('a dungeon asks for its levels; the endless raids are not built yet', () => {
+  assert.throws(() => makeRaid({ slay: 1 }).raid('feeble'), /feeble needs slay level 2/);
+  assert.throws(() => makeRaid().raid('chaos'), /not built yet/);
+  assert.throws(() => makeRaid().raid('nowhere'), /no raid nowhere/);
+});
+
+test('clones share the host\'s ammo: every member\'s attack takes an arrow', () => {
+  const d = client({ equipmentLoadouts: { range_1: { ammo: 'arrow' } }, computeLoadoutStats: () => ({ attackStyle: 'range', attackSpeed: 3 }) });
+  const sim = makeRaid({ d, blows: tens(40) });
+  sim.loadout = 'range_1';
+  sim.items.set('arrow', 100);
+  const r = sim.raid('feeble');
+  assert.equal(r.completed, true);
+  assert.equal(r.attacks, 2 + 6 + 8);
+  assert.deepEqual([r.ammo, sim.items.get('arrow')], [16, 84]);
+});
+
+test('clones share the host\'s potions and food: every member\'s attack takes a charge, every member\'s bite a food', () => {
+  const d = client();
+  d.activePotions.melee.push({ potionId: 'skirmish_t0', attacksRemaining: 3 });
+  const blows = tens(40), sim = makeRaid({ d, blows });
+  sim.items.set('shrimp', 10);
+  sim.vitals.hp = 10; // of 20: under the eating threshold from the start, and so are the clones, who start as the host is
+  const r = sim.raid('feeble');
+  assert.equal(r.completed, true);
+  assert.deepEqual(d.activePotions.melee, []);
+  assert.deepEqual(blows.potion.slice(0, 4), [2, 2, 2, 0]); // the potion's three attacks, whoever made them
+  assert.deepEqual([r.bites, sim.eaten, sim.items.get('shrimp')], [5, 5, 5]); // a shrimp each as the run starts
+  assert.equal(sim.vitals.hp, 16);
+});
+
+test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP and the host pays as for a death', () => {
+  const sim = makeRaid({ blows: [4, 4, 4, 4, 4], mobBlows: Array(20).fill(40) });
+  sim.items.set('gold', 1000);
+  const r = sim.raid('feeble');
+  // 3 s: the last slime falls to three blows, the other is left with 2 HP; it kills a member every 10 s
+  assert.deepEqual([r.completed, r.wiped, r.seconds, r.waves], [false, true, 50, 0]);
+  assert.equal(sim.account.skills.delve.xp, 2);
+  assert.deepEqual(r.entries, []);
+  assert.equal(sim.items.get('copper_ore'), undefined);
+  assert.equal(sim.vitals.hp, 1);
+  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25 - 10, 1000 - 10 * 15]);
+});
+
+test('a boss\'s first swing is asked for as a sure crit', () => {
+  const mobBlows = [], sim = makeRaid({ blows: Array(80).fill(5), mobBlows });
+  assert.equal(sim.raid('feeble').completed, true);
+  // the warden (an attack every 9 s) attacked once before it fell: three swings, the first a sure crit
+  assert.deepEqual(mobBlows.sure.filter((s, i) => mobBlows.speed[i] === 9), [true, false, false]);
+});
+
+test('a raid is entered from its lobby: no walk, and the account is where it was afterwards, bag and all', () => {
+  const d = client({ nodesData: [{ id: 'home_bank', type: 'bank' }, { id: 'feeble_raid', type: 'raid' }], pathsData: {}, getPathDistance() { throw new Error('a walk was asked for'); } });
+  const sim = newSim({ G: { ...GR, RESPAWN_NODE_ID: 'home_bank' }, d, skills: [...SKILLS, 'delve'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map(), entries: [], uniform: seq(0.999),
+    modules: scripted(tens(40), []), encounters: [], mobTypes: { slime, warden }, raids: [{ ...dungeon, nodeId: 'feeble_raid' }],
+    tooltips: { _computeHealBonus: () => 0, _computeFoodHealMult: () => 1, _eatCooldownSeconds: () => 5, _computePotionEfficiency: () => 1 } });
+  sim.account.skills.slay.level = 2;
+  const r = sim.raid('feeble');
+  assert.deepEqual([r.completed, r.seconds, sim.place, sim.walked.pixels], [true, 43, 'home_bank', 0]);
+});
+
+// --- on the real game (skips where the game's files are missing) ---
+const skip = logMissing() || false;
+const levelled = (g, data, seed, level, weapon) => {
+  const sim = gameSim(g, data, { seed });
+  for (const k of ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'slay']) sim.account.addXp(k, data.xpTable[level] - sim.account.skills[k].xp);
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() });
+  sim.items.set(weapon, 1); sim.equip('melee_1', weapon);
+  sim.items.set('perch', 500);
+  return sim;
+};
+
+test('on the real game: the Feeble Dungeon is seven waves; a level 70 party clears it, a level 10 party is wiped', { skip }, () => {
+  const g = game(), data = logData();
+  for (let seed = 1; seed <= 3; seed++) {
+    const strong = levelled(g, data, seed, 70, 'platinum_dagger'), r = strong.raid('feeble');
+    assert.deepEqual([r.completed, r.waves, strong.deaths], [true, 7, 0], 'seed ' + seed);
+    // six gaps of 10 s less the Alms tiers reached (none at Alms 1), a second more for each clone
+    assert.ok(r.run > 6 * 14 && r.run < 400, 'run ' + r.run);
+    assert.ok(r.share > 0.1 && r.share < 0.35, 'share ' + r.share);
+    // Delve XP: half the host's damage, blow by blow rounded down, and 100 for the clear
+    const xp = strong.account.skills.delve.xp;
+    assert.ok(xp <= 100 + r.damage / 2 && xp > 100 + r.damage / 2 - r.attacks / 2, 'Delve XP ' + xp);
+    assert.equal(strong.place, g.G.RESPAWN_NODE_ID);
+    const weak = levelled(g, data, seed, 10, 'copper_dagger'), w = weak.raid('feeble');
+    assert.deepEqual([w.completed, w.wiped, weak.deaths], [false, true, 1], 'seed ' + seed);
+    assert.ok(weak.account.skills.delve.xp > 0 && weak.account.skills.delve.xp <= w.damage / 2);
+  }
+});
+
+test('on the real game: a boss\'s first swing is a crit whenever it hits', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const sheet = fightSheet(sim.d, g.G, g.modules, data.mobTypes.feeble_boss, { loadout: 'melee_1' });
+  assert.equal(sheet.mob.swings, 3);
+  // the same three rolls (it hits, a middling blow, a crit roll that fails): the sure crit is the larger blow
+  g.rollWith(seq(0, 0.5, 0.99));
+  const plain = sheet.mob.strike(true), sure = sheet.mob.strike(true, { crit: true });
+  assert.ok(plain > 0 && sure > plain, plain + ' against ' + sure);
+  // a miss stays a miss
+  g.rollWith(seq(0.9999, 0.5, 0));
+  assert.equal(sheet.mob.strike(true, { crit: true }), 0);
+  g.rollWith(null);
+});

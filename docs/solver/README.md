@@ -188,6 +188,8 @@ values, each tied to its registered rule.
 - `craft.js` a recipe of the Smith, Craft or Imbue panel: its level, trimmed cape and whetstone blueprint gates, the
   materials used, the items made (ammo by the batch), the XP. `gear.js` wearing: an item on its slot of a loadout,
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
+- `raid.js` one raid wave fought by a party (`raidWave`), the gap between waves, the corruption of a wave's slots;
+  `sim.raid(id)` in `play.js` runs a tiered dungeon with clones.
 - `walk.js` walking: the account's speed (the Movement Speed panel's sum), the time of a walk with movement potions
   draining, the bag's size. `play.js` has `place`, `walk(node)` on the game's own routes, the walk to each task's
   node, the bag, and the bank trips of a task (rule bank.trips, an assumption).
@@ -213,5 +215,15 @@ client's own plan does. How long a teleport takes (taken as 6 seconds) and which
 as any bank alike) are open rules, and the simulator holds one tier at a time because the order of several tiers
 is not published.
 
-Not built yet: raids, gold, Barter, quests, Potions of Discovery on tasks.
+Tiered dungeons are in (`raid.js` and `sim.raid`): the host and four clones fight wave after wave on the game's
+own attack roll, with the corrupted wave, the boss's three swings, the gap between waves, shared food, ammo and
+potions, Delve XP for the host's own damage, and at a clear the rares, the Glyph, the Tablet count and one common.
+The mobs the simulator builds have the HP, attack time, crit and max hit the server sent in the one recorded Feeble
+run. Who attacks whom, what a clone is, what a raid death costs and how many commons a run gives are open rules
+(`raid.targets`, `raid.boss`, `raid.clones`, `raid.death`, `raid.commons` and others), read on the cautious side.
+A first reading: with melee daggers and all combat skills level, a party of level 10 or 30 is wiped in the Feeble
+Dungeon every time, level 50 clears about half its runs, level 70 clears every run in about 190 seconds, which is
+still over the Glyph's 150.
+
+Not built yet: the Chaos Dungeon, the Fortress, gold, Barter, quests, Potions of Discovery on tasks.
 

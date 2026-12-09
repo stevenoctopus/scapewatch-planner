@@ -16,9 +16,14 @@
 // count toward the task (slay.corruptedReKill).
 
 /** Seconds until the mob is back after a kill. */
-export function respawnSeconds(d, G, onTask) {
+/** The seconds the Alms tiers reached take off a respawn. */
+export function almsRespawnCut(d, G) {
   const alms = d.skills.alms ? d.skills.alms.level : 1;
-  let cut = G.RESPAWN_REDUCTION_TIERS.filter(t => alms >= t.almsLevel).reduce((t, x) => t + x.reduction, 0);
+  return G.RESPAWN_REDUCTION_TIERS.filter(t => alms >= t.almsLevel).reduce((t, x) => t + x.reduction, 0);
+}
+
+export function respawnSeconds(d, G, onTask) {
+  let cut = almsRespawnCut(d, G);
   for (const set of G.SHARD_SETS) if (d.unlocks && d.unlocks[set.bucket] && d.unlocks[set.bucket][set.slateId]) cut += set.slate.respawnReduction;
   return Math.max(0, G.COMBAT_BASE_RESPAWN_TIME * (onTask ? 1 : G.COMBAT_OFF_SLAY_RESPAWN_MULT) - cut);
 }

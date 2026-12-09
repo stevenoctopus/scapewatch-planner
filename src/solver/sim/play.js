@@ -16,7 +16,8 @@ import { wear, takeOff, shed } from './gear.js';
 import { ammoSaver } from './ammo.js';
 import { drink, spend, spiritCharge } from './potions.js';
 import { walkSpeed, walkSeconds, bagSlots } from './walk.js';
-import { respawnSeconds, corruptionChance, spiritRegen, lootRoll } from './slay.js';
+import { respawnSeconds, almsRespawnCut, corruptionChance, spiritRegen, lootRoll } from './slay.js';
+import { raidWave, waveGap, slotGrowth } from './raid.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
@@ -28,9 +29,10 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {} }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [] }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
+  const raidOf = new Map(raids.map(r => [r.id, r])), partySize = registered('raid.fullParty').value.size;
   const mobEntry = new Map(entries.filter(e => e.mob).map(e => [e.group + '/' + e.itemId, e.id]));
   const corruption = registered('slay.corruptionRolls').value, grown = registered('slay.corruptedStats').value.mult;
   const book = logbook(entries, { uniform, curve });
@@ -130,6 +132,23 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     const sheet = fightSheet(d, G, modules, mobTypes[enc.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, corrupted: corrupted ? grown : 0, readings });
     sheets.set(key, { version, sheet });
     return sheet;
+  };
+  // a raid slot's sheet: the mob with its slot's corruption, against the loadout of the run
+  const slotSheet = (mobId, growth, loadout) => {
+    const key = 'raid|' + mobId + '|' + growth + '|' + loadout, kept = sheets.get(key);
+    if (kept && kept.version === version) return kept.sheet;
+    if (!mobTypes[mobId]) throw new Error('sim: no mob ' + mobId);
+    const sheet = fightSheet(d, G, modules, mobTypes[mobId], { loadout, held: id => sim.items.get(id) || 0, corrupted: growth, potionUse: 'raid', readings });
+    sheets.set(key, { version, sheet });
+    return sheet;
+  };
+  // what a death costs: a skip's reroll credits and the gold, or what is left of each; the HP of rule death.hp
+  const deathCost = kind => {
+    sim.deaths++;
+    sim.credits -= Math.min(sim.credits, kind === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST);
+    const gold = sim.items.get('gold') || 0;
+    if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
+    sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
   };
   const sim = {
     clock: 0, d, account, book, items: new Map(),
@@ -402,12 +421,89 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * rule death.hp is read to give.
      */
     die(kind) {
-      sim.deaths++;
-      sim.credits -= Math.min(sim.credits, kind === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST);
-      const gold = sim.items.get('gold') || 0;
-      if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
-      sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
+      deathCost(kind);
       if (mapped) { sim.place = G.RESPAWN_NODE_ID; emptyBag(); } // back at the respawn bank
+    },
+    /**
+     * Run a tiered dungeon once, the host with clones for a full party (rules raid.fullParty, raid.party): its
+     * waves, its corrupted wave and its boss wave (raid.js), with the gap between waves. A raid is entered from its
+     * lobby wherever the account stands, and the account is back there afterwards (raid.place): no walk. Everyone fights with the loadout the account has on (the raid loadout); the clones start as the host
+     * is and use the host's food, ammo and potions (raid.clones). The host's own damage pays Delve XP at the
+     * dungeon's rate, blow by blow; a cleared run pays the flat Delve XP, rolls the dungeon's rares when the
+     * host dealt more than their share of the damage, counts for the Tablet and may earn the Glyph by its time,
+     * and gives one common (raid.commons). A wipe gives none of that. A host out of HP is out of the run and pays
+     * as rule raid.death is read.
+     * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), damage (the
+     * host's), share (of the party's damage), attacks, bites, ammo, entries }.
+     */
+    raid(raidId) {
+      const raid = raidOf.get(raidId);
+      if (!raid) throw new Error('sim: no raid ' + raidId);
+      if (raid.endless || !raid.bossWave) throw new Error('sim: the ' + raidId + ' raid is not built yet');
+      for (const [skill, need] of [['slay', raid.slayLevelRequired], ['delve', raid.delveLevelRequired]])
+        if (need > account.skills[skill].level) throw new Error('sim: ' + raidId + ' needs ' + skill + ' level ' + need);
+      const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, attacks: 0, bites: 0, ammo: 0, entries: [] };
+      const loadout = sim.loadout, clones = partySize - 1, down = x => Math.floor(x + 1e-9);
+      const swapped = readings['gear.swap'] && (changed.has(loadout) || fought !== loadout);
+      changed.delete(loadout); fought = loadout;
+      const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.raid === false);
+      const party = Array.from({ length: partySize }, () => ({ hp: sim.vitals.hp, spirit: sim.vitals.spirit, biteReady: sim.vitals.biteReady }));
+      const waves = [...raid.waves.map(ids => ['plain', ids]), ['corrupted', raid.corruptedWave], ['boss', raid.bossWave]];
+      const rate = G.RAID_DELVE_XP_TIER_MULT[raid.id], gap = waveGap(G, almsRespawnCut(d, G), clones);
+      let total = 0;
+      for (const [kind, ids] of waves) {
+        const growth = slotGrowth(kind, ids.length, grown), slot = j => slotSheet(ids[j], growth[j], loadout), first = slot(0);
+        for (const m of party) {
+          m.interval = first.player.interval;
+          m.first = out.waves === 0 && swapped ? m.interval * G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : undefined;
+        }
+        const w = raidWave({
+          G, party, readings, clock: sim.clock,
+          mobs: ids.map((id, j) => ({ hp: slot(j).mob.hp, interval: slot(j).mob.interval, swings: slot(j).mob.swings })),
+          pick: n => Math.min(n - 1, Math.floor(uniform() * n)),
+          strike(i, j, spirit) {
+            const at = slot(j), damage = at.player.strike(spirit);
+            if (at.ammo && sim.items.get(at.ammo) > 0) { // the host's ammo, whoever shoots
+              const save = ammoSaver(d, G, d.itemsData[at.ammo].ammoType, perAmmoItem);
+              if (!(save > 0 && uniform() < save)) { sim.items.set(at.ammo, sim.items.get(at.ammo) - 1); out.ammo++; }
+            }
+            if (potionsOn && spend(d, at.potionStyle)) version++;
+            return damage;
+          },
+          struck(j, i, spirit, k) {
+            const at = slot(j), damage = at.mob.strike(spirit, { crit: k === 0 && at.mob.swings > 1 });
+            if (potionsOn && spend(d, 'defensive')) version++;
+            return damage;
+          },
+          food: eating(first, sim.clock),
+          onKill(i) { party[i].spirit = Math.min(first.maxSpirit, party[i].spirit + spiritRegen(d, G, first.maxSpirit)); },
+          spiritLow: d.activePotions ? m => spiritCharge(d, G, m, first.maxSpirit) : null,
+        });
+        sim.clock += w.seconds; out.run += w.seconds; out.attacks += w.attacks.party; out.bites += w.bites;
+        for (const b of w.blows) {
+          total += b.damage;
+          if (b.by !== 0 || !(b.damage > 0)) continue;
+          out.damage += b.damage;
+          gainXp('delve', down(b.damage * rate * (1 + bonusOf('delve'))), out.entries);
+        }
+        if (w.wiped) { out.wiped = true; break; }
+        out.waves++;
+        if (out.waves < waves.length) { sim.clock += gap; out.run += gap; }
+      }
+      out.seconds += out.run;
+      out.share = total > 0 ? out.damage / total : 0;
+      const host = party[0];
+      Object.assign(sim.vitals, { hp: host.hp, spirit: host.spirit, biteReady: host.biteReady });
+      if (!out.wiped) {
+        out.completed = true;
+        if (!host.dead) gainXp('delve', G.RAID_DELVE_COMPLETION_XP[raid.id] || 0, out.entries);
+        out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { ms: out.run * 1000, share: out.share })));
+        const commons = raid.dropTable && raid.dropTable.common || [];
+        if (commons.length && !host.dead) keep(commons[Math.min(commons.length - 1, Math.floor(uniform() * commons.length))].itemId, readings['raid.commons']);
+      }
+      if (host.dead && readings['raid.death'] === 'death') deathCost('slay'); // the account stays where it was
+      else if (host.dead) sim.vitals.hp = 1;
+      return out;
     },
     /**
      * Run a slay task to its end or to the account's death: { kind: 'slay', taskId, quantity, lucky, chaosTask }.

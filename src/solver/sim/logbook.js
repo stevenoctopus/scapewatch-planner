@@ -8,7 +8,8 @@
 //   roll(unit, ctx?)   one unit happened: one action, loot roll, chest roll, finished task, run, wave, …
 //                      An action is { of: 'action', skill, activity, tier } and also counts for ways earned per
 //                      action of its tier; a task is { of: 'task', kind, tier? }; other units are as in world.js.
-//                      ctx is what a way's feat or curve asks about: { ms, wave, deposits }.
+//                      ctx is what a way's feat or curve asks about: { ms, wave, deposits }, and for a run the
+//                      share of the party's damage that was the account's own: { share }.
 //                      An action may say which loot row it drew, { row }: ways that are a row of the loot table
 //                      (way.row, with way.sub the share inside the row) then follow that draw.
 //   gain(skill, xp)    one XP gain of that size
@@ -53,6 +54,8 @@ export function logbook(entries, { uniform, curve } = {}) {
       if (f.wave !== undefined && !(ctx.wave >= f.wave)) return null;
       if (f.deposits !== undefined && !(ctx.deposits >= f.deposits)) return null;
     }
+    // a drop that asks for more than a share of the run's damage (rule raid.rares)
+    if (w.minShare !== undefined && ctx.share !== undefined && !(ctx.share > w.minShare)) return null;
     if (w.then && has(w.then.after)) return w.then.chance;
     if (w.after && !has(w.after)) return null;
     // the event names the loot row it drew: the row decides, and only the pick inside the row is still rolled
