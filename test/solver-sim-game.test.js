@@ -184,6 +184,25 @@ test('the daily tools on the real game: the trials\' rewards, each once a day of
   assert.deepEqual(sim.queue.tools(row()), ['stamp', 'seal', 'writ']);
 });
 
+test('Plunder on the real game: a failed attempt takes the game\'s own damage for its tier, a success gives one HP back', { skip }, () => {
+  const g = game(), sim = gameSim(g, logData(), { seed: 11 });
+  const act = [...sim.log.world.activities.values()].filter(a => a.skill === 'plunder' && a.level <= 1).sort((a, b) => a.tier - b.tier)[0];
+  sim.walk(act.nodes[0]);
+  const max = sim.d.getEffectiveMaxHP();
+  let hp = sim.vitals.hp, fails = 0, checked = 0;
+  assert.equal(hp, max);
+  for (let i = 0; i < 40; i++) {
+    const bites = sim.eaten, c = sim.act('plunder/' + act.id);
+    hp = c.failed ? Math.max(0, hp - g.G.plunderFailDamage(act.tier)) : Math.min(max, hp + g.G.PASSIVE_HP_REGEN);
+    if (c.failed) fails++;
+    if (sim.eaten === bites) { assert.equal(sim.vitals.hp, hp); checked++; } // nothing heals but a success...
+    else { assert.ok(sim.vitals.hp > hp); hp = sim.vitals.hp; } // ...and a bite of food the plunder itself brought in
+    if (c.died) break;
+  }
+  assert.ok(fails > 0 && checked > 20, fails + ' failed, ' + checked + ' checked');
+  assert.equal(g.G.plunderFailDamage(act.tier), act.tier + 1);
+});
+
 test('the Fortress spots are no places for a task: no activity is offered there', { skip }, () => {
   const sim = gameSim(game(), logData(), { seed: 1 });
   for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);

@@ -303,8 +303,12 @@ account back with full HP and Spirit (`death.hp`, now published), the queue's `d
 never-Lucky row it adds, and a death in a raid costs no reroll credits. Where the account comes back is the
 client's constant, Longha Bank; the wiki names Duneridge Bank (`death.respawn`, assumed).
 
-Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the NEW TASKS bar, bank diaries, the damage of a
-failed Plunder attempt (tier + 1, per the wiki's dying guide). The dungeon code has not yet been checked against the
+Plunder is dangerous as the game has it (`plunder.damage`): a failed attempt deals its tier + 1, a success gives one
+HP back, auto-eat takes a bite right after the damage when HP is at the threshold (the plan's side of
+`food.autoEat`), and an attempt that takes the last HP ends the task as a death that also loses what the bag holds
+(the bag's contents are tracked for this). A Lucky Plunder task has no failed attempts.
+
+Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the NEW TASKS bar, bank diaries. The dungeon code has not yet been checked against the
 wiki's dungeon guide, which says the dead revive between waves, a wipe still pays its commons, and rares have no
 contribution gate.
 

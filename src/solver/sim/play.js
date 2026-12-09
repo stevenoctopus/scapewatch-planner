@@ -72,15 +72,21 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   // the map, where the client copy has one: nodes by id, the bag, and the px walked that have not paid Vigor XP yet
   const mapped = !!(d.nodesData && d.pathsData), nodeOf = new Map((d.nodesData || []).map(n => [n.id, n]));
   const speedNow = speed || (() => walkSpeed(d, G, modules));
-  const bag = { slots: 0, kinds: new Set() };
+  const bag = { slots: 0, kinds: new Set(), items: new Map(), last: null };
   let unpaid = 0;
   // an item made or looted away from a bank goes into the bag: a stackable item takes one slot, another one each
   const pack = (id, n = 1) => {
     keep(id, n);
     if (!mapped) return;
     if (d.itemsData && d.itemsData[id] && d.itemsData[id].stackable) { if (!bag.kinds.has(id)) { bag.kinds.add(id); bag.slots++; } } else bag.slots += n;
+    bag.items.set(id, (bag.items.get(id) || 0) + n); bag.last = id;
   };
-  const emptyBag = () => { bag.slots = 0; bag.kinds.clear(); };
+  const emptyBag = () => { bag.slots = 0; bag.kinds.clear(); bag.items.clear(); };
+  // a Plunder death loses the inventory (plunder.damage): what the bag holds goes out of the items
+  const loseBag = () => {
+    for (const [id, n] of bag.items) { const held = sim.items.get(id) || 0; sim.items.set(id, held - Math.min(held, n)); }
+    emptyBag();
+  };
   /** Walk `pixels`: the time, the movement potion drained, Vigor XP per VIGOR_XP_PER_PIXELS px (rule vigor.walkXp). */
   const travel = (pixels, won) => {
     const seconds = walkSeconds(d, G, pixels, speedNow());
@@ -97,9 +103,10 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     while (mapped && node && node.type !== 'bank' && bag.slots >= slots) {
       out.seconds += travel(2 * node.nearestBankDistance, out.entries);
       out.trips++;
-      const over = bag.slots - slots;
+      const over = bag.slots - slots, last = bag.last;
       emptyBag();
-      bag.slots = over;
+      bag.slots = over; // what did not fit stays in the bag: the items packed last
+      if (over > 0 && last) bag.items.set(last, over);
     }
   };
   // auto-eat in a fight (food.js): one food out of the items when HP is low enough, healed by the game's own code
@@ -240,6 +247,14 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         sim.vitals.hp = Math.min(d.getEffectiveMaxHP(), sim.vitals.hp + G.PASSIVE_HP_REGEN);
         sim.vitals.spirit = Math.min(d.getEffectiveMaxSpirit(), sim.vitals.spirit + G.PASSIVE_SPIRIT_REGEN);
       }
+      // a failed Plunder attempt hurts (plunder.damage); auto-eat answers it once the damage is in (food.autoEat)
+      let died = false;
+      if (sim.vitals && c.failed && act.skill === 'plunder') {
+        sim.vitals.hp = Math.max(0, sim.vitals.hp - G.plunderFailDamage(act.tier));
+        died = sim.vitals.hp <= 0;
+        const food = !died && eating({ maxHp: d.getEffectiveMaxHP() }, sim.clock);
+        if (food && food.wants(sim.vitals) && sim.clock >= (sim.vitals.biteReady || 0) - 1e-9 && food.take(sim.vitals) > 0) sim.vitals.biteReady = sim.clock + food.cooldown;
+      }
       for (const drawn of c.rows) {
         const row = drawn === 'gold_jackpot' ? 'gold' : drawn; // the log knows one gold
         won.push(...account.took(book.roll(unit, { row })));
@@ -259,12 +274,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         for (const id of as.extra) { pack(id); won.push(...account.took(book.roll(gathered, { row: id }))); }
       }
       if (mapped && act.input) bag.slots++; // processing: one of the inputs carried is used, or was to be
-      return { ...c, entries: won };
+      return { ...c, died, entries: won };
     },
     /**
      * Run one queue task to its end: { kind: 'skilling', activity, quantity, lucky }. Returns { seconds, cooldowns,
      * progress, entries }. A finished skilling task pays its reroll credit (queue.credits) and rolls what a finished
-     * task rolls (the relics and telescopes, by the log book).
+     * task rolls (the relics and telescopes, by the log book). A Plunder task ends unpaid, with `died`, when a failed
+     * attempt takes the last HP (plunder.damage).
      */
     runTask(task) {
       if (task.kind === 'slay') return sim.slayTask(task);
@@ -278,6 +294,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         while (out.progress < task.quantity) {
           const c = sim.act(task.activity, { lucky: task.lucky });
           out.seconds += c.seconds; out.cooldowns++; out.progress += c.progress; out.entries.push(...c.entries);
+          if (c.died) { out.died = true; sim.die(act.skill); return out; } // out of HP on a failed Plunder attempt
           if (out.progress < task.quantity) bankTrips(sim.place, out); // a full bag is banked while the task goes on
         }
       } finally { carried = null; }
@@ -620,9 +637,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     /**
      * Dying (the client's own text): the task is cancelled, at the price of skipping it in reroll credits and
      * DEATH_GOLD_PER_TOTAL_LEVEL gold per total level, or what is left of each. The account comes back with full HP
-     * and spirit (death.hp). The row the death adds to the queue is the queue's deathRow().
+     * and spirit (death.hp). A death on a Plunder task (kind 'plunder') also loses what the bag holds
+     * (plunder.damage). The row the death adds to the queue is the queue's deathRow().
      */
     die(kind) {
+      if (kind === 'plunder' && G.DEATH_THIEVING_LOSE_INVENTORY) loseBag(); // before the gold is taken: the most that can be lost
       deathCost(kind);
       if (mapped) { sim.place = G.RESPAWN_NODE_ID; sim.seen.add(sim.place); emptyBag(); } // back at the respawn bank
     },
