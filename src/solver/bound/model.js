@@ -273,8 +273,10 @@ export function boundModel(input) {
   for (const r of input.endless || []) {
     // (a plan at an account's own figures, `own`: one run as it goes for that account: its mean time, the hits it
     // expects of each band, the share of runs that clear a wave or bring in that many deposits, and its XP. What
-    // its runs reach is made by them alone; what they do not reach stays at the floor's figures below, or, with
-    // `own.alone`, cannot be had.)
+    // of waves and deposits its runs reach is made by them alone; what they do not reach stays at the floor's
+    // figures below, or, with `own.alone`, cannot be had. A band is had the cheaper way of the two, its own runs
+    // or the floor's: a band asks many hits, a run that barely reaches it rolls few, and a plan must not grow
+    // on the day an account reaches a band.)
     const own = r.own, reached = new Set();
     if (own) {
       const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
@@ -286,7 +288,7 @@ export function boundModel(input) {
       columns.push({ id: 'run:' + r.id, hours, makes });
       if (own.alone) continue;
     }
-    const bands = (r.bands || []).filter(b => !reached.has('wave:' + r.id + '/' + b)), steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
+    const bands = r.bands || [], steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
     for (const b of bands) for (const later of [1, 2, 10, 100, 1000, 100000]) {
       if (r.chance(b, steady + later) !== r.chance(b, steady)) throw new Error('bound: the chance of ' + r.id + '/' + b + ' is not steady from wave ' + steady);
     }

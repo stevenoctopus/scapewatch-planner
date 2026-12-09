@@ -768,8 +768,9 @@ most Fortify XP a second, looked for once for each set of tiers the roles are pl
 a time. `fortressFigures` turns the runs into one column of the model (`own` on an endless raid, model.js): the
 mean time of a run, the hits each band expects on the ramp while the host holds its share, the share of runs that
 clear each Banner's wave and bring in each Ledger's deposits, and the Fortify XP. What the runs reach is made by
-them alone; what they do not reach stays at the floor's figures (a band counts as reached only when every run
-rolls it), or cannot be had where the play is held to the account as it is. Fortify XP is closed in the plan: the
+them alone; what they do not reach stays at the floor's figures, or cannot be had where the play is held to the
+account as it is. A band is had the cheaper way of the two, the account's own runs or the floor's figures (see
+"Jumps" below). Fortify XP is closed in the plan: the
 runs are its only source. The deposits of a Ledger are their own resource now (`deposits:<raid>/<least>`).
 
 Readings (estimates; no Fortify tree, potions or tools). Every role skill at level 1: runs end near wave 10 and
@@ -783,9 +784,33 @@ the runs deeper); Fish to 10 alone is worth 2,300. With every skill at 50 the pl
 steady to about half a percent between accounts that differ a little, which at 85,000 hours of Fortress is a few
 hundred hours: gains below that, for a step that changes a role's rates, are not to be trusted yet.
 
-Open in this: one party serves every Fortress entry; the party is not looked for again inside a tier; a band the
-account has just reached is rolled by few waves a run, so reaching it can make the plan dearer than leaving it at
-the floor's figures did.
+Open in this: one party serves every Fortress entry; the party is not looked for again inside a tier.
+
+Jumps. Whatever an account cannot do yet is in its plan at the floor's figures, which are far better than its own
+will be on the day it can. So a plan can grow on the day the account reaches something: the hours were there
+before and were not counted. For a Fortress band this was 33.2 hits rolled by two or three waves a run, thousands
+of hours, where the day before the band cost next to nothing; a step that took the runs into a band looked like a
+loss. A band is therefore had the cheaper way now (`fortressFigures` gives the mean hits of the runs, the model
+keeps the floor's columns for every band): what the 400M Fortify XP of runs rolls on the way is the account's
+own, the rest is still the floor's, and reaching a band never makes a plan longer. With every skill at 50 the
+plan is 43,324 hours (19,627 of Fortress runs), at 99 47,248 (6,872). The 99 plan is still the longer one, and
+that is the same jump for mobs: at 99 the account beats 59 mobs where it beat 33, and in a Copper Dagger and no
+armour their kills eat about 20,000 hours of Raw Stinger fished and cooked, which the plan at 50 does not count
+because it does not beat those mobs yet. Totals of accounts that reach different things are not to be compared;
+the builder's measure of a step has to leave out what the step newly reaches (next), and armour and weapons
+have to be steps of their own.
+
+Luck XP is closed in the plan (`ledger.luck`): Lucky tasks are its source (the combat mirror is left out). The
+400M of the Luck cape are about 2,100 hours of Lucky tasks at the best activities and add 57 hours to the plan
+of a new account. Still free or left out in a plan: Alms XP (gold is not in the model), Delve XP (the dungeon
+runs pay none in the model), the 383 first crafts and 61 first finishes of the full plan, the Chaos Dungeon's
+kills and the Ledgers beyond the runs' reach: 625 of 2,368 entries.
+
+The builder looks again. A candidate that could not be had when it was measured (a telescope whose tasks the
+account's levels do not offer yet) is measured again when the account reaches something new (`reachOf`: the
+activities, mobs and dungeons of its plan, the Fortress depth by bands); mob drops are left to `refresh`, their
+gates are too dear to measure at every step. `chainBuild(..., { log })` is told each step as it is taken, and
+each look again.
 
 Pools as the simulator plays them. A pool (the 31 tools of a chest pool, the 11 rares of a Fortress band) gives
 one member a hit, and which one is luck's. The floor counts one new member a hit, which is the reading that

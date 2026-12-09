@@ -23,6 +23,8 @@
 //     what those runs reach; the mobs it cannot beat or reach yet, the dungeons it cannot enter or never clears,
 //     what its Fortress runs do not reach, the Chaos Dungeon and the Barter panel are still at the floor's
 //     best-ever figures (`optimistic` names them);
+//   - Luck XP is counted from Lucky tasks alone, at the account's own Lucky chance (the trimmed Luck cape asks
+//     400M of it), without the combat XP a Lucky slay task mirrors;
 //   - a pool of drops is counted as the simulator plays it (the hits it takes to own the members asked for);
 //   - the XP of the processing skills, Bard and Discover is counted from their actions alone (the floor leaves
 //     those skills open because crafting and finishing pay XP too; here they are closed so that their work has a
@@ -209,19 +211,16 @@ export function fortressOf(game, data, sim, { runs = 20 } = {}) {
 /**
  * What one Fortress run of fortressOf's party makes, for the model (bound/model.js `own`): its mean seconds; of
  * each band the hits its cleared waves expect on the ramp the simulator rolls by (entries fortressBandChance),
- * counted only where the host held over the game's least share of the deposits when the wave fell, and only for
- * a band that every run rolls (a band asks many hits: one that a run in twenty rolls once is not reached yet, and
- * stays at the floor's figures like a mob the account does not beat); the share of
+ * counted only where the host held over the game's least share of the deposits when the wave fell (the model has
+ * a band the cheaper way of these runs and the floor's, so a band that a run in twenty rolls once does not stand
+ * for the whole of it at that pace, and reaching a band never makes a plan longer); the share of
  * runs that cleared each wave of `reach` and brought in each of the host deposits of `least`; its mean Fortify XP.
  */
 export function fortressFigures(game, f, { bands, reach, least }) {
   const G = game.G, runs = f.odds.runs, n = runs.length, min = G.GAUNTLET_LOOT_MIN_CONTRIB || 0;
   const share = test => runs.filter(test).length / n;
   return { seconds: f.odds.seconds,
-    hits: Object.fromEntries(bands.map(b => {
-      const each = runs.map(r => r.clears.reduce((u, c) => u + (c.share > min ? fortressBandChance(G, b, c.wave) : 0), 0));
-      return [b, each.every(h => h > 0) ? each.reduce((t, h) => t + h, 0) / n : 0];
-    })),
+    hits: Object.fromEntries(bands.map(b => [b, runs.reduce((t, r) => t + r.clears.reduce((u, c) => u + (c.share > min ? fortressBandChance(G, b, c.wave) : 0), 0), 0) / n])),
     reach: Object.fromEntries(reach.map(w => [w, share(r => r.waves >= w)])),
     deposits: Object.fromEntries(least.map(x => [x, share(r => r.deposits >= x)])),
     xp: { fortify: f.odds.xp } };
@@ -301,6 +300,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
   for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };
+  // Luck: the XP of Lucky tasks, mirrored (the floor leaves it open because the combat XP of a Lucky slay task is
+  // mirrored too and has no proven top; a plan leaves that part out, which is on the side of too many hours)
+  ledger.luck = { closed: true, sources: ['the XP of Lucky skilling tasks and the Slay XP of Lucky slay tasks, mirrored (the mirrored combat XP of a Lucky slay task is not planned yet)'] };
   // the loot rolls of a kill on its task as the simulator plays them: rule slay.taskLoot, doubled under the Chaos master
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);

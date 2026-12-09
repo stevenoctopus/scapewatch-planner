@@ -315,17 +315,18 @@ test('an endless raid: what its model has no top rate for stays open, with the r
   assert.deepEqual(r.open.get('kill:fort/t1'), ['the mobs of a wave are not known']);
 });
 
-test('an endless raid at an account\'s own figures: a run as it goes for that account, and only what it reaches', () => {
-  // a run of 300 s that expects 0.02 hits of band t1, clears wave 20 in half the runs, deposits 800 in a quarter
+test('an endless raid at an account\'s own figures: a run as it goes for that account; a wave or deposits it reaches are its own, a band is had the cheaper way', () => {
+  // a run of 300 s that expects 5 hits of band t1, clears wave 20 in half the runs, deposits 800 in a quarter
   // of them and pays 50 XP of a skill of its own; it never sees band t2, wave 40 or 2,850 deposits
-  const own = { seconds: 300, hits: { t1: 0.02, t2: 0 }, reach: { 20: 0.5, 40: 0 }, deposits: { 800: 0.25, 2850: 0 }, xp: { fortify: 50 } };
+  const own = { seconds: 300, hits: { t1: 5, t2: 0 }, reach: { 20: 0.5, 40: 0 }, deposits: { 800: 0.25, 2850: 0 }, xp: { fortify: 50 } };
   const rare = (id, band) => ({ id: 'raid_fort/' + id, need: { ways: [{ from: { of: 'wave', raid: 'fort', band }, chance: null, curve: 'x.curve', factor: 1 }] } });
-  const raid = fort({ bands: ['t1', 't2'], chance: (band, wave) => (band === 't1' ? 0.01 : wave > 20 ? 0.01 : 0) * (wave >= 3 ? 3 : wave), steadyFrom: 3, own });
-  const b = entries => lowerBound(base({ endless: [raid], entries, xpLedger: { fortify: { closed: true } } }));
-  near(b([rare('a', 't1')]).hours, 1 / 0.02 * 300 / 3600);
+  const chance = (band, wave) => (band === 't1' ? 0.01 : wave > 20 ? 0.01 : 0) * (wave >= 3 ? 3 : wave);
+  const raid = fort({ bands: ['t1', 't2'], chance, steadyFrom: 3, own });
+  const b = (entries, r = raid) => lowerBound(base({ endless: [r], entries, xpLedger: { fortify: { closed: true } } }));
+  near(b([rare('a', 't1')]).hours, 1 / 5 * 300 / 3600);
   near(b([feat('banner20', { wave: 20 })]).hours, 2 * 300 / 3600);
   near(b([feat('ledger', { deposits: 800 })]).hours, 4 * 300 / 3600);
-  near(b([rare('a', 't1'), feat('banner20', { wave: 20 }), feat('ledger', { deposits: 800 })]).hours, 50 * 300 / 3600); // the same runs
+  near(b([rare('a', 't1'), feat('banner20', { wave: 20 }), feat('ledger', { deposits: 800 })]).hours, 4 * 300 / 3600); // the same runs
   // its XP is the run's
   const pet = { id: 'pets/fortify', need: { ways: [{ from: { of: 'xp', skill: 'fortify' }, chance: 0.001 }] } };
   near(b([pet]).hours, 1000 / 50 * 300 / 3600);
@@ -334,12 +335,17 @@ test('an endless raid at an account\'s own figures: a run as it goes for that ac
   const far = b([rare('b', 't2'), feat('banner40', { wave: 40 }), feat('big ledger', { deposits: 2850 })]);
   near(far.hours, (900 + (1 - 0.03 * 20) / 0.03 * 20) / 3600);
   assert.deepEqual(far.entries.omitted, [{ id: 'raid_fort/big ledger', open: ['deposits:fort/2850'] }]);
-  // and the floor's runs bring nothing of what the account's own runs do reach
-  const both = b([rare('a', 't1'), feat('banner40', { wave: 40 })]);
-  near(both.hours, (50 * 300 + 900) / 3600);
+  // the floor's runs bring no wave that the account's own runs do reach: wave 20 is its own two runs
+  near(b([feat('banner20', { wave: 20 }), feat('banner40', { wave: 40 })]).hours, (2 * 300 + 900) / 3600);
+  // a band that its runs barely reach (0.0002 hits a run: 5,000 runs a hit) is still had at the floor's figures, as
+  // it was before they reached it: reaching a band never makes a plan longer
+  const barely = fort({ bands: ['t1', 't2'], chance, steadyFrom: 3, own: { ...own, hits: { t1: 0.0002, t2: 0 } } });
+  const floor = lowerBound(base({ endless: [fort({ bands: ['t1', 't2'], chance, steadyFrom: 3 })], entries: [rare('a', 't1')] })).hours;
+  assert.ok(floor < 1 && floor > 0);
+  near(b([rare('a', 't1')], barely).hours, floor);
   // `alone`: nothing at the floor's figures, so what its runs do not reach cannot be had
   const held = lowerBound(base({ endless: [{ ...raid, own: { ...own, alone: true } }], entries: [rare('a', 't1'), rare('b', 't2'), feat('banner40', { wave: 40 })], xpLedger: { fortify: { closed: true } } }));
-  near(held.hours, 50 * 300 / 3600);
+  near(held.hours, 1 / 5 * 300 / 3600);
   assert.deepEqual(held.entries.omitted.map(o => o.id), ['raid_fort/b', 'raid_fort/banner40']);
 });
 

@@ -111,12 +111,14 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * whose rungs to choose among (all otherwise). worth: the hours an entry has to save, by milestones.js' reading, to
  * be a candidate. most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
- * a pool gives (chain.js poolDraw).
+ * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
+ * hours of the plan of the account before it }), and ({ i, again: [step] }) the candidates looked at again because
+ * the account has reached something new (a long build shows where it is).
  * Returns chain.js chainPlan's result for the chain built, each candidate taken with `gain` (the hours the chain
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
@@ -124,13 +126,22 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   const passed = step => typeof step !== 'string' && step.pool === undefined && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
   // the next rung of a skill above the account's level, or null at the top
   const rung = skill => rungs(sim, skill, game.G.MAX_LEVEL)[0] || null;
+  const mobDrop = new Set(sim.log.entries.filter(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll')).map(e => e.id));
   // the pools: each member's pool, and every pool's members with their weights
   const poolOf = new Map(), weights = new Map();
   for (const e of sim.log.entries) { const w = (e.need.ways || []).find(x => x.pool); if (w) { poolOf.set(e.id, w.pool.id); (weights.get(w.pool.id) || weights.set(w.pool.id, []).get(w.pool.id)).push({ id: e.id, weight: w.pool.weight }); } }
-  let table = null, age = 0;
+  // what the account has reached, as far as it decides what can be had: the activities its levels open, the mobs
+  // it beats, the dungeons it clears, the Fortress bands, Banners and Ledgers its runs get to
+  const reachOf = plan => {
+    const r = plan.rates, f = r.fortress, runs = f ? f.odds.runs : [];
+    return JSON.stringify([[...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length, Object.keys(r.mobs), Object.keys(r.raids),
+      runs.length ? [Math.floor(Math.min(...runs.map(x => x.waves)) / 20), Math.floor(Math.max(...runs.map(x => x.waves)) / 20), Math.floor(Math.log2(1 + Math.max(...runs.map(x => x.deposits))) * 4)] : null]);
+  };
+  const told = (i, step, note, plan) => { if (log) log({ i, step, ...note, ...(plan ? { plan: plan.hours } : {}) }); return step; };
+  let table = null, age = 0, reach = null;
   const pick = (i, done) => {
-    if (i < first.length) { notes.push({}); return first[i]; }
-    while (pending.length) { const next = pending.shift(); if (!passed(next.step)) { notes.push(next.note); return next.step; } }
+    if (i < first.length) { notes.push({}); return told(i, first[i], {}); }
+    while (pending.length) { const next = pending.shift(); if (!passed(next.step)) { notes.push(next.note); return told(i, next.step, next.note); } }
     if (i >= most) return null;
     const plan = planOf(game, data, sim, { readings, inputs: true });
     if (!table || ++age >= refresh) {
@@ -145,6 +156,15 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       }
       table.push(...pools.values());
     }
+    // a candidate that could not be had is looked at again once the account has reached something new (a mob's
+    // drop only when all are measured anew: looking for its gate is the long part)
+    const now = reachOf(plan);
+    if (reach !== null && now !== reach) {
+      const again = table.filter(c => c.rate === -Infinity && !(typeof c.step === 'string' && mobDrop.has(c.step)));
+      for (const c of again) c.rate = undefined;
+      if (log && again.length) log({ i, again: again.map(c => c.step) });
+    }
+    reach = now;
     // the rungs as the account stands: one for each skill, above its level (a rung passed gives way to the next)
     table = table.filter(c => typeof c.step === 'string' || !passed(c.step));
     for (const skill of asked || Object.keys(skills)) { const step = rung(skill); if (step && !table.some(c => c.step.skill === skill)) table.push({ step }); }
@@ -197,7 +217,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         pending.push({ step: c.step, note: { gain: c.gain, rate: c.rate } });
         const next = pending.shift(); // (the first rung of a gate is above the account's level, the entry is not owned)
         notes.push(next.note);
-        return next.step;
+        return told(i, next.step, next.note, plan);
       }
       measure(c);
       c.looked = true;

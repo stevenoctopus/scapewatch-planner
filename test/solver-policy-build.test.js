@@ -131,3 +131,19 @@ test('real game: where gear alone does not make a mob beatable, the food of that
   for (const skill of ['mine', 'smith', 'fish', 'cook']) assert.ok(at({ skill, level }) >= 0 && at({ skill, level }) < first, skill + ' ' + level + ': ' + JSON.stringify(steps));
   assert.ok(at({ skill: 'slay', level: 48 }) > first);
 });
+
+test('real game: a candidate that cannot be had yet is looked at again when the account reaches something new; each step taken is told as it is taken', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), next = 'task_completion_unlocks/telescope_t1'; // one task in 125 of tier 1: no such task before Fish 10
+  assert.throws(() => stepCost(g, data, sim, next), /cannot be had/);
+  const told = [];
+  const built = chainBuild(g, data, sim, { only: [next], skills: ['fish'], most: 2, refresh: 1000, log: x => told.push(x) });
+  // Fish 10 first (the telescope cannot be had); with tier 1 fishing reached the telescope is measured again, and
+  // Fish 20 still comes before it (a level takes the Fortress runs deeper, which is worth far more an hour)
+  assert.deepEqual(built.steps.map(s => s.step), [{ skill: 'fish', level: 10 }, { skill: 'fish', level: 20 }]);
+  assert.deepEqual(told.map(x => x.again || x.step), [{ skill: 'fish', level: 10 }, [next], { skill: 'fish', level: 20 }]);
+  const steps = told.filter(x => x.step);
+  assert.ok(steps.every((x, i) => x.i === i && x.gain === built.steps[i].gain && x.plan > 0));
+  // and it can be had there
+  sim.account.skills.fish.level = 10;
+  try { assert.ok(stepCost(g, data, sim, next).hours > 1); } finally { sim.account.skills.fish.level = 1; }
+});
