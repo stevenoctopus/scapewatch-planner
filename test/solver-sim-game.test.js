@@ -36,7 +36,10 @@ test('playing the queue\'s skilling tasks as they come: time passes, levels come
     tasks++; lucky += task.lucky ? 1 : 0;
   }
   assert.equal(sim.credits, 200 + 60);
-  assert.ok(sim.clock > 60 * 30 * 9 && sim.clock < 60 * 90 * 10 / 0.6, 'seconds ' + sim.clock);
+  // the actions' own time, and on top of it the walks to the tasks and the bank trips
+  const acting = sim.clock - sim.walked.seconds;
+  assert.ok(acting > 60 * 30 * 9 && acting < 60 * 90 * 10 / 0.6, 'seconds ' + acting);
+  assert.ok(sim.walked.seconds > 0 && sim.walked.pixels > 60 * 100, 'walked ' + sim.walked.pixels + ' px');
   assert.ok(sim.d.getTotalLevel() > 39);
   assert.ok(sim.book.owned.size >= 5, 'entries ' + sim.book.owned.size);
   assert.equal(sim.account.entries, sim.book.owned.size);

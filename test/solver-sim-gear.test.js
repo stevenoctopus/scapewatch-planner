@@ -65,6 +65,7 @@ test('on the real game: a copper dagger worn makes the first slime a quicker kil
   armed.items.set('copper_bar', 10);
   armed.craft('copper_dagger');
   assert.deepEqual(armed.equip('melee_1', 'copper_dagger'), { slot: 'mainhand', was: null, off: [] });
+  for (const sim of [bare, armed]) sim.walk('feeble_acid_slime'); // the walk is the same for both: time the fights alone
   const slow = bare.slayTask({ kind: 'slay', taskId: 'feeble_acid_slime', quantity: 3 });
   const fast = armed.slayTask({ kind: 'slay', taskId: 'feeble_acid_slime', quantity: 3 });
   assert.ok(!fast.died && fast.seconds < slow.seconds / 2, fast.seconds + ' s against ' + slow.seconds + ' s');

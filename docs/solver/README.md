@@ -188,6 +188,9 @@ values, each tied to its registered rule.
 - `craft.js` a recipe of the Smith, Craft or Imbue panel: its level, trimmed cape and whetstone blueprint gates, the
   materials used, the items made (ammo by the batch), the XP. `gear.js` wearing: an item on its slot of a loadout,
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
+- `walk.js` walking: the account's speed (the Movement Speed panel's sum), the time of a walk with movement potions
+  draining, the bag's size. `play.js` has `place`, `walk(node)` on the game's own routes, the walk to each task's
+  node, the bag, and the bank trips of a task (rule bank.trips, an assumption).
 - `potions.js` the potion queues of the client copy: what a potion is and lasts, drinking, draining, spirit charges.
 - `play.js` also: `finish` (the Brew panel), `drink`, `useLamp` (a gem or combat lamp for its XP), `scrap` (a gem
   weapon for its gems); combat potions boost a fight through the game's own code and drain with the attacks.
@@ -202,5 +205,8 @@ dies before the first kill, in all of 200 runs, under the cautious readings. Wit
 auto-eat settings it lives through every one of 200 tasks of ten kills, at about 8.6 shrimp and 229 seconds a kill.
 A copper dagger (ten copper bars) brings that to about 42 seconds and 1.3 shrimp a kill.
 
-Not built yet: walking and banks (with movement potions), raids, gold, Barter, quests, Potions of Discovery on tasks.
+Taking the first skilling task of each row as it comes, a fresh account spends about 60% of its first 60 tasks
+walking (about 10,600 px a task at 10.2 px a second): which task is picked, by place, matters from the first hour.
+
+Not built yet: teleport crystals, raids, gold, Barter, quests, Potions of Discovery on tasks.
 

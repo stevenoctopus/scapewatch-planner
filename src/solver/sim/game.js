@@ -14,6 +14,7 @@ export function gameSim(game, data, { seed = 1, total } = {}) {
   const { G } = game, log = collectionLog(game, data, { total });
   const d = emptyAccount(game, data), uniform = seeded(seed);
   d.nodesData = data.nodes; d.skillsData = { skills: data.skills };
+  if (data.paths) d.pathsData = data.paths;
   const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
     entries: log.entries, total: log.total, uniform, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes });
   game.rollWith(uniform); // the game's attack code rolls with this run's luck

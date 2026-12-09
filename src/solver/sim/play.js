@@ -15,6 +15,7 @@ import { crafting, scrapping, finishing } from './craft.js';
 import { wear, takeOff, shed } from './gear.js';
 import { ammoSaver } from './ammo.js';
 import { drink, spend, spiritCharge } from './potions.js';
+import { walkSpeed, walkSeconds, bagSlots } from './walk.js';
 import { respawnSeconds, corruptionChance, spiritRegen, lootRoll } from './slay.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
@@ -27,7 +28,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, encounters = [], mobTypes = {} }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {} }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const mobEntry = new Map(entries.filter(e => e.mob).map(e => [e.group + '/' + e.itemId, e.id]));
@@ -54,6 +55,39 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     won.push(...account.addXp(skill, xp).entries);
   };
   const keep = (id, n = 1) => sim.items.set(id, (sim.items.get(id) || 0) + n);
+  // the map, where the client copy has one: nodes by id, the bag, and the px walked that have not paid Vigor XP yet
+  const mapped = !!(d.nodesData && d.pathsData), nodeOf = new Map((d.nodesData || []).map(n => [n.id, n]));
+  const speedNow = speed || (() => walkSpeed(d, G, modules));
+  const bag = { slots: 0, kinds: new Set() };
+  let unpaid = 0;
+  // an item made or looted away from a bank goes into the bag: a stackable item takes one slot, another one each
+  const pack = (id, n = 1) => {
+    keep(id, n);
+    if (!mapped) return;
+    if (d.itemsData && d.itemsData[id] && d.itemsData[id].stackable) { if (!bag.kinds.has(id)) { bag.kinds.add(id); bag.slots++; } } else bag.slots += n;
+  };
+  const emptyBag = () => { bag.slots = 0; bag.kinds.clear(); };
+  /** Walk `pixels`: the time, the movement potion drained, Vigor XP per VIGOR_XP_PER_PIXELS px (rule vigor.walkXp). */
+  const travel = (pixels, won) => {
+    const seconds = walkSeconds(d, G, pixels, speedNow());
+    sim.clock += seconds;
+    sim.walked.seconds += seconds; sim.walked.pixels += pixels;
+    unpaid += pixels;
+    const xp = Math.floor(unpaid / G.VIGOR_XP_PER_PIXELS + 1e-9);
+    if (xp > 0) { unpaid -= xp * G.VIGOR_XP_PER_PIXELS; gainXp('vigor', xp, won); }
+    return seconds;
+  };
+  /** The bank trips a full bag asks for at node `at`: there and back, as often as the bag is full. */
+  const bankTrips = (at, out) => {
+    const node = nodeOf.get(at), slots = bagSlots(d, G);
+    while (mapped && node && node.type !== 'bank' && bag.slots >= slots) {
+      out.seconds += travel(2 * node.nearestBankDistance, out.entries);
+      out.trips++;
+      const over = bag.slots - slots;
+      emptyBag();
+      bag.slots = over;
+    }
+  };
   // auto-eat in a fight (food.js): one food out of the items when HP is low enough, healed by the game's own code
   const perSweet = registered('food.saver').value.perSweet, perAmmoItem = registered('ammo.saver').value.perItem;
   const changed = new Set(); // loadouts whose gear changed since they were last fought with
@@ -99,6 +133,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   };
   const sim = {
     clock: 0, d, account, book, items: new Map(),
+    place: mapped ? G.RESPAWN_NODE_ID : null, // the node the account stands at, where there is a map
+    walked: { seconds: 0, pixels: 0 }, // all the walking so far: to tasks and on bank trips
     // fights: HP and spirit now, the loadout fought with, the XP toggle ('acc' or 'str'), deaths so far
     vitals: modules ? { hp: d.getEffectiveMaxHP(), spirit: d.getEffectiveMaxSpirit() } : null,
     loadout: 'melee_1', train: 'str', deaths: 0,
@@ -111,6 +147,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const act = activities.get(key);
       if (!act) throw new Error('sim: no activity ' + key);
       if (act.level > account.skills[act.skill].level) throw new Error('sim: ' + act.id + ' needs ' + act.skill + ' level ' + act.level);
+      if (mapped && act.nodes && !act.nodes.includes(sim.place)) throw new Error('sim: ' + act.id + ' is not offered at ' + sim.place);
       const c = cooldown(act, ratesOf(key, act), { lucky, stock: act.input ? sim.items.get(act.input) || 0 : 0, uniform, readings });
       sim.clock += c.seconds;
       if (c.used) sim.items.set(act.input, sim.items.get(act.input) - c.used);
@@ -130,10 +167,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (act.input) { keep(row); continue; }
         // a raw gathered may turn into its rare version; the log follows what it turned into
         const as = gatheredAs(G, row, uniform), gathered = { of: 'gathered', item: row };
-        keep(as.item);
+        pack(as.item);
         won.push(...account.took(book.roll(gathered, { row: as.item === row ? null : as.item })));
-        for (const id of as.extra) { keep(id); won.push(...account.took(book.roll(gathered, { row: id }))); }
+        for (const id of as.extra) { pack(id); won.push(...account.took(book.roll(gathered, { row: id }))); }
       }
+      if (mapped && act.input) bag.slots++; // processing: one of the inputs carried is used, or was to be
       return { ...c, entries: won };
     },
     /**
@@ -144,11 +182,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     runTask(task) {
       if (task.kind === 'slay') return sim.slayTask(task);
       if (task.kind !== 'skilling') throw new Error('sim: ' + task.kind + ' tasks are not built yet');
-      const act = activities.get(task.activity), out = { seconds: 0, cooldowns: 0, progress: 0, entries: [] };
+      const act = activities.get(task.activity), out = { seconds: 0, cooldowns: 0, progress: 0, trips: 0, entries: [] };
       if (!act) throw new Error('sim: no activity ' + task.activity);
+      if (mapped && task.node) { const w = sim.walk(task.node); out.seconds += w.seconds; out.entries.push(...w.entries); }
       while (out.progress < task.quantity) {
         const c = sim.act(task.activity, { lucky: task.lucky });
         out.seconds += c.seconds; out.cooldowns++; out.progress += c.progress; out.entries.push(...c.entries);
+        if (out.progress < task.quantity) bankTrips(sim.place, out); // a full bag is banked while the task goes on
       }
       sim.credits += G.REROLL_CREDIT_PER_TASK_COMPLETE;
       sim.tasksDone[act.skill]++;
@@ -222,7 +262,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const rolls = (onTask ? readings['slay.taskLoot'] * (chaosTask ? corruption.chaosTaskRolls : 1) : 1) * (corrupted ? corruption.reKillRolls : 1);
       for (let i = 0; i < rolls; i++) {
         const loot = lootRoll(enc, d.itemsData || {}, { rares: onTask, once: id => book.owned.has(mobEntry.get(taskId + '/' + id)), uniform });
-        for (const [id, n] of loot.items) keep(id, n);
+        for (const [id, n] of loot.items) pack(id, n);
         if (onTask) out.entries.push(...account.took(book.roll({ of: 'lootRoll', encounter: taskId }, { drops: loot.drops })));
       }
       if (onTask && !corrupted) out.corrupts = uniform() < sim.corruption(chaosTask);
@@ -288,6 +328,19 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       unwear();
       return r;
     },
+    /**
+     * Walk to node `to` along the game's own route (the client copy's getPathDistance). Every route passes a bank,
+     * where the bag is emptied at no cost. Returns { seconds, pixels, entries }.
+     */
+    walk(to) {
+      if (!mapped) throw new Error('sim: no map to walk on');
+      if (!nodeOf.has(to)) throw new Error('sim: no node ' + to);
+      const won = [], pixels = to === sim.place ? 0 : d.getPathDistance(sim.place, to);
+      const seconds = pixels > 0 ? travel(pixels, won) : 0;
+      if (to !== sim.place) emptyBag();
+      sim.place = to;
+      return { seconds, pixels, entries: won };
+    },
     /** Drink `quantity` of a potion held (potions.js): each joins its queue at the Potion Efficiency of now. */
     drink(potionId, { quantity = 1 } = {}) {
       const have = sim.items.get(potionId) || 0;
@@ -320,6 +373,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const gold = sim.items.get('gold') || 0;
       if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
       sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
+      if (mapped) { sim.place = G.RESPAWN_NODE_ID; emptyBag(); } // back at the respawn bank
     },
     /**
      * Run a slay task to its end or to the account's death: { kind: 'slay', taskId, quantity, lucky, chaosTask }.
@@ -327,7 +381,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * what a finished task rolls.
      */
     slayTask(task) {
-      const out = { seconds: 0, kills: 0, progress: 0, died: false, entries: [] };
+      const out = { seconds: 0, kills: 0, progress: 0, trips: 0, died: false, entries: [] };
+      const at = mapped && encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId;
+      if (at) { const w = sim.walk(at); out.seconds += w.seconds; out.entries.push(...w.entries); }
       let wait = false, corrupted = false;
       while (out.progress < task.quantity) {
         const k = sim.kill(task.taskId, { wait, onTask: true, lucky: !!task.lucky, chaosTask: !!task.chaosTask, corrupted });
@@ -335,6 +391,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (k.died) { out.died = true; sim.die('slay'); return out; }
         out.kills++; out.progress += k.counts;
         wait = true; corrupted = k.corrupts;
+        if (at && out.progress < task.quantity) bankTrips(at, out); // loot fills the bag too (rule bank.trips)
       }
       sim.tasksDone.slay++;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'slay' })));

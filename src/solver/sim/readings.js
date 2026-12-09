@@ -30,6 +30,7 @@ export const PLAN = {
   'ammo.use': 'attack',      // one arrow or missile per attack, hit or miss; nothing is equipped in place of ammo that ran out
   'spirit.potion': 'after',  // a spirit charge fires after the attack or hit that left spirit low is resolved, one per event
   'potion.efficiency': 'drunk', // Potion Efficiency counts at the Alms level when the potion is drunk
+  'bank.trips': 'bag',       // a full bag is walked to the nearest bank and back; loot fills it too
   'craft.save': 0,           // the chance a craft keeps its materials
 };
 
