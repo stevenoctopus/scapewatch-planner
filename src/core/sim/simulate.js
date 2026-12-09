@@ -1146,14 +1146,29 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     return panelsPerHour({ barterTasks: b, discoveryBarterTasks: t.src.discovery ? b : 0, slayTasks: t.src.slayTasksPerHour > 0 ? t.src.slayTasksPerHour : 0 }, penny);
   }
   // What one panel is worth now (panelOptimal at the state and the last split's prices), or null below Barter 10
-  let panelNow = null, panelSig = null, panelSigV = null;
+  let panelNow = null;
+  const panelMemo = new Map(); // the panel solver's answers by their inputs (the newest few: now and the held level, per mode tried)
   st.barterCredits = Math.max(0, +(p0.barterRerollCredits || 0) || 0);
-  // roll every whole 10 credits held now, each panel as `v` says (its XP as a lump, its gold, its units)
-  function burstPanels(v) {
-    const n = Math.floor(st.barterCredits / 10 + 1e-9);
-    if (!(n > 0)) return;
-    st.barterCredits -= n * 10;
-    panelLump(n, v, panelNow);
+  // Roll every whole 10 credits held now. A window pays and trades by the Barter level it is rolled at and the stock
+  // of that moment, so the windows are rolled in runs at one level: as many as take Barter to its next level, and no
+  // more than the stock a window sells from lasts for (then the window is priced again at the level and stock after
+  // them). Returns the windows rolled.
+  function burstPanels() {
+    let left = Math.floor(st.barterCredits / 10 + 1e-9), rolled = 0;
+    const sk = st.skills.barter, T = st.xpTable && st.xpTable.xpForLevel;
+    for (let guard = 0; left > 0 && guard < 64; guard++) {
+      const L = st.xpTable ? Math.max(sk.level, levelFor(sk.xp, st.xpTable)) : sk.level;
+      const pn = L === sk.level ? (panelNow = panelPer()) : panelPer(L);
+      if (!pn) break;
+      let n = left;
+      const next = T && T[L + 1] !== undefined ? T[L + 1] - sk.xp : Infinity;
+      if (pn.v.xp > 0 && next < Infinity) n = Math.min(n, Math.max(1, Math.ceil(next / pn.v.xp - 1e-9)));
+      for (const pl in pn.pools) if (pn.pools[pl] < 0) n = Math.min(n, Math.max(1, Math.floor(Math.max(0, st.stock[pl] || 0) / -pn.pools[pl] + 1e-9)));
+      if (pn.v.gold < 0 && pn.goldHeld > 0) n = Math.min(n, Math.max(1, Math.floor(pn.goldHeld / -pn.v.gold + 1e-9)));
+      st.barterCredits -= n * 10; left -= n; rolled += n;
+      panelLump(n, pn.v, pn);
+    }
+    return rolled;
   }
   // n panels traded now, each as `v` says (its XP as a lump, its gold) with `fx`'s pool units and craft XP per panel
   function panelLump(n, v, fx, detail = null) {
@@ -1224,8 +1239,10 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const sig = JSON.stringify([opt.L, notes, opt.xpN, charm, r6(goldP), r6(xpP), offers.resource.length, offers.equipment.length,
       Object.keys(items).sort().map(id => [id, Math.floor(items[id].held), Math.floor(items[id].need), r6(items[id].price), ...(items[id].craft ? [items[id].craft.keep, r6(items[id].craft.cost)] : [])]),
       Object.keys(mats).sort().map(pl => [pl, Math.floor(mats[pl])]), Object.keys(gear).sort().map(id => [id, r6(gear[id])])]);
-    let v = panelSig === sig ? panelSigV : panelOptimal(opt);
-    panelSig = sig; panelSigV = v;
+    let v = panelMemo.get(sig);
+    if (v) panelMemo.delete(sig); else v = panelOptimal(opt);
+    panelMemo.set(sig, v);
+    if (panelMemo.size > 8) panelMemo.delete(panelMemo.keys().next().value);
     // buys are paid from the gold held or earned: with no gold pool and none held, the panel only sells (the split
     // can't pay a buy from donated gold it doesn't see)
     const goldHeld = barterGold ? (st.stock[GOLD_POOL] || 0) : st.gold || 0;
@@ -1263,10 +1280,34 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   }
   // The candidate tracks with their panels in them (the split counts what a Barter or slay task's credits buy): each
   // track that pays credits gets, per hour, its panels × (panel XP to Barter, net gold, net pool units).
-  // Banking (BANK_NOTE): while Barter's goal is open and a panel rolled at its last level (Lb) is worth more than one
-  // rolled now, the credits are banked: the split counts each credit's panel XP at Lb (it arrives with the burst), and
-  // nothing else of the panel; the run pays none of it until the burst (panelBank, the advance's burst event).
-  let panelBank = null; // { v: per-panel at Lb, Lb } while banking
+  // Holding (BANK_NOTE). While Barter's goal is open the credits can be held for a later level instead of rolled as
+  // they come: a window pays more XP the higher the level it is rolled at (panelXp), so held credits are counted for
+  // their XP alone, at what the windows pay when they are rolled one after another from the XP now to the goal
+  // (heldXp: the least a held window pays), and for no trade (what a later window will find to trade is not known
+  // now). Which is shorter is solved, not ruled: the split is solved once with the credits held and once with them
+  // rolled as they come (their windows' XP, gold and units at the level now, in the tracks), and the shorter programme
+  // is the plan (plan: panelCmp; a tie rolls). The choice stands while Barter's level and the goals met stand
+  // (panelPick). Held, the run pays nothing of the windows until the burst (panelBank, the advance's burst event),
+  // which rolls them window by window at the level the account then has (burstPanels).
+  let panelBank = null; // { v: per-panel at Lb, Lb, xp: XP a held window is counted for } while holding
+  let panelPick = null; // { key (Barter level | goals met), mode: 'hold' | 'roll' }: the choice solved for this state
+  let panelCmp = null;  // { key, stage: 'hold' | 'roll', hold: the held programme's finish } while the two are solved
+  let panelCmpOk = false; // this plan solves a split (no quest leg, farm or train): the two can be compared
+  // The XP a held window is counted for: windows rolled one after another from Barter XP x pay panelXp at the level
+  // each is rolled at, so n of them cover g − x; each is counted (g − x) / n, less than any window rolled later than
+  // that sequence pays (its level is at least as high). In units of a level-Lb window's XP (≤ 1).
+  function heldShare(x, g, xpN, Lb) {
+    const T = st.xpTable && st.xpTable.xpForLevel, top = panelXp(Lb, xpN);
+    if (!T || !(g > x) || !(top > 0)) return 0;
+    let n = 0, cur = x;
+    for (let guard = 0; cur < g && guard < 200; guard++) {
+      const L = levelFor(cur, st.xpTable), f = panelXp(L, xpN);
+      if (!(f > 0)) return 0;
+      const to = Math.min(g, T[L + 1] !== undefined ? T[L + 1] : g), k = Math.max(1, Math.ceil((to - cur) / f - 1e-9));
+      n += k; cur += k * f;
+    }
+    return n > 0 ? Math.min(1, (g - x) / n / top) : 0;
+  }
   let panelRolled = false; // withPanels rolled the credits held: the state moved under the plan being made
   function withPanels(tr) {
     panelNow = panelPer();
@@ -1300,25 +1341,35 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       openWin = null;
     }
     const sk = st.skills.barter, g = goals.barter;
-    if (g != null && !goalDone.has('barter') && st.xpTable) {
+    let held = null;
+    if (g != null && !goalDone.has('barter') && !capped.has('barter') && st.xpTable) {
       const Lb = Math.max(sk.level, levelFor(g, st.xpTable) - 1);
       if (Lb > sk.level) {
-        const late = panelPer(Lb);
-        if (late && late.v.worth > panelNow.v.worth + 1e-12) { panelBank = { v: late.v, Lb }; info(BANK_NOTE); }
+        const late = panelPer(Lb), xp = late ? late.v.xp * heldShare(sk.xp, g, panelNow.opt.xpN, Lb) : 0;
+        if (xp > 0) held = { v: late.v, Lb, xp };
       }
+    }
+    if (!held) panelCmp = null;
+    else {
+      const key = sk.level + '|' + goalDone.size;
+      if (panelCmp && panelCmp.key !== key) panelCmp = null;
+      if (panelPick && panelPick.key !== key) panelPick = null;
+      if (!panelPick && !panelCmp && panelCmpOk) panelCmp = { key, stage: 'hold', hold: null };
+      if (panelCmp ? panelCmp.stage === 'hold' : panelPick && panelPick.mode === 'hold') { panelBank = held; if (!panelCmp) info(BANK_NOTE); }
     }
     info(PAYOUT_LEVEL_NOTE);
     // credits held while rolling as they come (at the start, or left after a burst): rolled now, before the split
     // reads the stock. The panels trade the stock, pay gold and pay XP, so the tracks worked out before them (their
     // panels priced on the stock as it was, the levels as they were) are another state's: the split is chosen again
     // for the state after the roll (panelRolled: plan hands back to the run's loop, as for xpcAgain).
-    if (!panelBank && st.barterCredits >= 10) { burstPanels(panelNow.v); panelRolled = true; return tr; }
+    // (while the two programmes are being solved nothing is rolled: both are solved on the state as it stands)
+    if (!panelBank && !panelCmp && st.barterCredits >= 10 && burstPanels() > 0) { panelRolled = true; return tr; }
     if (panelBank) {
       let out = null;
       for (const id in tr) {
         const t = tr[id], k = panelsOf(t);
-        if (!(k > 0) || !(panelBank.v.xp > 0)) continue;
-        const bank = k * panelBank.v.xp;
+        if (!(k > 0) || !(panelBank.xp > 0)) continue;
+        const bank = k * panelBank.xp;
         (out || (out = { ...tr }))[id] = { ...t, xp: { ...t.xp, barter: ((t.xp && t.xp.barter) || 0) + bank }, panels: k, panelBankXp: bank };
       }
       return out || tr;
@@ -2376,6 +2427,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const left = gateLeft();
     if (hold) active = staleActive;
     else {
+      panelCmpOk = !quest && !farm && !train;
       active = withPanels(withDiscovery(withWalkPotions(withTravel(withFights(tracks, farm ? [...left, farm.target] : left)))));
       // (the credits held were rolled just now: nothing is solved on tracks from before the roll)
       if (panelRolled) { panelRolled = false; xpcAgain = true; return true; }
@@ -2383,7 +2435,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     }
     const key = structKey(active), spec = chestSpec(active, st, true);
     if (quest) active = withQuestSeg(active);
-    keep = !!keep && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
+    keep = !!keep && !panelCmp && !quest && !farm && !train && key === planKey && goalDone.size === planGoals && poolsHold(active, lastShares)
       && queueSig(spec, spec && queueAt(spec, lastShares).q) === planQueue;
     // (a held plan the state has left (a goal met, a pool empty, the chest queue moved, an entry the split served now
     // owned) is solved again on the tracks as they stand: the split moves on, the rates wait for the next fresh plan)
@@ -2472,6 +2524,19 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       // the bank's materials cover everything asked for with crafts alone (no hour is needed: the programme has no
       // positive finish): those crafts are made now and the split is chosen again
       if (a.error && String(a.error).startsWith('no positive finish') && xpcCols && xpCraftInstant(need.xp)) { xpcAgain = true; return true; }
+      // Barter credits held or rolled (withPanels): this was one of the two programmes. The held one is solved first,
+      // then the rolled one on the same state; the shorter is the plan, a tie rolls (a programme that cannot be
+      // solved counts as endless).
+      if (panelCmp && !hold) {
+        // (a programme that had to drop a requirement is no plan for it: endless too)
+        const f = !a.error && !a.infeasible && !infeasible.size && a.finish != null ? a.finish : Infinity;
+        if (panelCmp.stage === 'hold') { panelCmp.hold = f; panelCmp.stage = 'roll'; return plan(tracks, false); }
+        const mode = panelCmp.hold < f * (1 - 1e-9) ? 'hold' : 'roll';
+        panelPick = { key: panelCmp.key, mode, hold: panelCmp.hold, roll: f };
+        panelCmp = null;
+        // (held: its programme is solved again as the plan; rolled with credits in hand: they are rolled first)
+        if (mode === 'hold' || st.barterCredits >= 10) return plan(tracks, false);
+      }
       if (a.error) { block('error: ' + a.error); return false; }
       if (a.infeasible) { for (const n of a.infeasible) infeasible.set(n, why(a, n)); shares = {}; }
       else {
@@ -3114,7 +3179,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
       const x = o.info[id], pl = o.poolOf[id], use = pl ? Math.max(0, -(matRate[pl] || 0) * lpRes.finish) : 0;
       info[id] = use > 0 ? { ...x, need: Math.max(x.need || 0, (x.craftNeed || 0) + use) } : x;
     }
-    return { ...o, info, bank: panelBank ? { level: panelBank.Lb } : null };
+    return { ...o, info, bank: panelBank ? { level: panelBank.Lb, xp: panelBank.xp, goal: goals.barter } : null, pick: panelPick && panelPick.hold != null ? { mode: panelPick.mode, hold: panelPick.hold, roll: panelPick.roll } : null };
   }
   function firstSplit() {
     const real = lpLog.calls.get(lpRes.prices) || null;
@@ -3278,7 +3343,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     // a pool the Barter panels sell from is down to the 1 a sell keeps: the panels are priced again (panelValue)
     // banking: the burst falls when the banked panels' XP covers what Barter still needs
     if (panelRate && panelRate.bank && panelBank) {
-      const per = panelBank.v.xp / 10, rem = goals.barter - st.skills.barter.xp - st.barterCredits * per, gain = (xpRate.barter || 0) + panelRate.credits * per;
+      const per = panelBank.xp / 10, rem = goals.barter - st.skills.barter.xp - st.barterCredits * per, gain = (xpRate.barter || 0) + panelRate.credits * per;
       if (rem <= 0) consider(0, { burst: true }); else if (gain > 0) consider(rem / gain, { burst: true });
     }
     if (panelRate) for (const id in panelRate.gear) if (!gearGot[id]) consider(Math.max(0, (ONE - (gearHaz[id] || 0)) / panelRate.gear[id]), { gearBuy: id });
@@ -3360,7 +3425,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     if (goldPooled) st.gold = st.stock[GOLD_POOL] || 0;
     if (hit.stock) { push('stock', { pool: hit.stock, empty: true }); dirty = hard = true; }
     if (hit.panel) dirty = true;
-    if (hit.burst && panelBank) { burstPanels(panelBank.v); panelBank = null; }
+    if (hit.burst && panelBank) { panelBank = null; panelPick = { key: st.skills.barter.level + '|' + goalDone.size, mode: 'roll' }; burstPanels(); dirty = hard = true; }
     if (hit.gearBuy && gearOn && !gearGot[hit.gearBuy]) { gearGot[hit.gearBuy] = 1; p = gearPlayer(p0, m.items, STYLE_MAP, gearGot, ammoIds).player; push('gear', { items: [hit.gearBuy], barter: true }); dirty = hard = true; }
     const questDue = !!hit.quest;
     if (hit.questFree) dirty = true;

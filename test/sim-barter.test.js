@@ -161,10 +161,11 @@ test('simulate: Barter on gold kept runs while the gold lasts; with no gold, on 
   const base = trackRates(initState(p(big), m), toPlayer(initState(p(big), m), p(big)), m, ctx())['skill:barter:t0'], withP = seen['skill:barter:t0'];
   near(withP.panels, withP.src.tasksPerHour * 2 / 10);
   assert.ok(withP.xp.barter > base.xp.barter);
-  // credits banked while a panel at the goal's last level is worth more, then rolled together (Steven: credits are limited)
+  // credits held for the goal's last level while the programme that holds them is the shorter one, then rolled
+  // together, each window at the level the account has when it is rolled
   const burst = b.r.timeline.filter(e => e.kind === 'barterPanels');
   assert.ok(burst.length && burst[0].detail.panels >= 1 && burst[0].detail.xp > 0, JSON.stringify(burst));
-  assert.ok(b.r.unknown.some(n => n.startsWith('Barter reroll credits are banked')));
+  assert.ok(b.r.unknown.some(n => n.startsWith('Barter reroll credits are held')));
   // below Barter 10 there are none
   const d = run(p(big), ctx({ goals: { barter: X(9) } }));
   assert.equal(d.r.barterPanels, undefined);
@@ -417,4 +418,34 @@ test('a panel as it stands (seenPanel): the plan\'s solver on the rows rolled; s
   assert.equal(seenPanel({ ...base, rows: rows(600), gold: 1e6 }).finish, false);
   // no charges left: nothing to trade
   assert.deepEqual(seenPanel({ ...base, rows: rows(20), charges: 0 }), { worth: 0, finish: false, short: false, trades: [] });
+});
+
+test('credits held for a later level or rolled as they come: both programmes are solved and the shorter is the plan', () => {
+  const m = model(), stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  const prior = { prices: { xp: { barter: 0.001 }, pool: {}, row: {}, luck: 0, gold: 0, log: {} }, finish: 1, need: {} };
+  const run = (lvl, gold = 1e6, bank = []) => simulate(m, { ...player({ barter: lvl }), gold, bank }, { detours: [], levers: [] },
+    { ad, levers: {}, goals: { barter: X(25) }, log: false, measured: { barterStalls: { fish_stall: stall } }, panelPrices: prior }, { noGear: true, expected: false, firstSplit: { tracks: () => ({}) } });
+  // far from the goal: a window held for level 24 pays enough more XP that the programme holding the credits is shorter
+  const far = run(17).firstSplit, pf = far.panel.pick;
+  assert.equal(pf.mode, 'hold');
+  assert.ok(pf.hold < pf.roll, JSON.stringify(pf));
+  assert.equal(far.finish, pf.hold);
+  assert.equal(far.panel.bank.level, 24);
+  assert.equal(far.panel.bank.goal, X(25));
+  // a held window is counted for less than a level-24 window: the windows are rolled one after another from the XP now
+  assert.ok(far.panel.bank.xp > 0 && far.panel.bank.xp < panelXp(24), JSON.stringify(far.panel.bank));
+  // two levels from the goal the little more XP no longer pays for the trades given up: rolled as they come
+  const near2 = run(23).firstSplit, pn = near2.panel.pick;
+  assert.equal(pn.mode, 'roll');
+  assert.ok(pn.roll <= pn.hold, JSON.stringify(pn));
+  assert.equal(near2.finish, pn.roll);
+  assert.equal(near2.panel.bank, null);
+  // a rolled programme that cannot be met (every Barter track would buy with gold the account has not got) is no
+  // plan: the held one stands
+  const poor = run(17, 300, [{ itemId: 'shrimp', qty: 5000 }]).firstSplit;
+  assert.equal(poor.panel.pick.mode, 'hold');
+  assert.equal(poor.panel.pick.roll, Infinity);
+  assert.ok(poor.finish > 0 && !poor.infeasible.length, JSON.stringify(poor.infeasible));
+  // one level from the goal there is no later level to hold for: nothing is compared
+  assert.equal(run(24).firstSplit.panel.pick, null);
 });

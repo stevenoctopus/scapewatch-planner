@@ -76,6 +76,10 @@ test('at the plan\'s prices: a used-up panel is rerolled unless the plan banks t
   assert.equal(roll(PANEL), true);
   assert.equal(roll({ ...PANEL, bank: { level: 29 } }), false);
   assert.equal(roll({ ...PANEL, bank: { level: 20 } }), true, 'the level is reached: the banked credits are rolled');
+  // held for level 29 at 280 XP a window: one window in hand covers a goal 200 XP away, not one 400 XP away
+  const at = (goal, xp) => { const s = setupPlan({ bank: BANK(), slots: SLOTS, panel: { ...PANEL, bank: { level: 29, xp: 280, goal } }, charges: 0, credits: 12 }); s.player.skills.barter.xp = xp; return s.bp.plan({}).reroll; };
+  assert.equal(at(1000, 800), true, 'the held window covers what Barter still needs: rolled');
+  assert.equal(at(1000, 600), false);
   assert.equal(setupPlan({ bank: BANK(), slots: SLOTS, panel: PANEL, charges: 0, credits: 9 }).bp.plan({}).reroll, false);
 });
 

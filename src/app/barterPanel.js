@@ -16,8 +16,9 @@
 // - a sale's gold counts at the plan's price for gold (nothing in a stage that leaves Alms for later), a buy's gold
 //   at the most a gold can be worth later (stages.js laterBounds), so a trade made is worth making at any price of
 //   gold in between. Until that bound is known no buy is made.
-// - the plan banks the reroll credits while a panel rolled at the Barter goal's last level is worth more (BANK_NOTE):
-//   then a used-up panel is not rerolled.
+// - the plan holds the reroll credits for the Barter goal's last level when the programme that holds them is the
+//   shorter one (BANK_NOTE): then a used-up panel is not rerolled, until that level is reached or the held windows'
+//   XP covers what Barter still needs.
 // - before that solve has priced its panels (its first pass) nothing is traded.
 // Without the plan's prices the old estimate below stands.
 
@@ -66,8 +67,12 @@ export function createBarterPanel({ conn, cfg, planner, status, crafting = null 
     });
     const r = seenPanel({ rows, charges, xp, xpP: pn.xpP || 0, info, mats, gear, goldP: pn.goldP || 0, goldBuyP: Math.max(pn.goldP || 0, bound || 0), gold: bankQty(p, 'gold') });
     const trades = r.trades.map(t => ({ i: t.row, side: t.side, itemId: t.id, price: t.price, qty: t.qty, ...(t.crafted > 0 ? { craft: info[t.id].craft.recipe, crafted: t.crafted, keep: t.keep } : {}) }));
-    const banking = !!(pn.bank && lvl < pn.bank.level);
-    const reroll = charges <= 0 && (p.barterRerollCredits || 0) >= 10 && !banking;
+    // held (BANK_NOTE) until the level is reached or the held windows' XP covers what Barter still needs (bank.xp a
+    // window, bank.goal the Barter XP of the goal: the plan's own burst)
+    const credits = p.barterRerollCredits || 0, bxp = (p.skills.barter && p.skills.barter.xp) || 0;
+    const covered = !!(pn.bank && pn.bank.xp > 0 && pn.bank.goal > 0 && Math.floor(credits / 10) * pn.bank.xp >= pn.bank.goal - bxp);
+    const banking = !!(pn.bank && lvl < pn.bank.level && !covered);
+    const reroll = charges <= 0 && credits >= 10 && !banking;
     return { charges, trades, reroll, panelXp: xp, source: 'plan', worth: r.worth, finish: r.finish, banking, ...(bound === null ? { wait: 'buys wait for the late-game price of gold' } : {}) };
   }
 
