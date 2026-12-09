@@ -665,6 +665,11 @@ changes (fishing the lantern's food) is as good now as later; what is told apart
 faster. For an unarmed new account a Rage Slime task is worth less than nothing before the dagger (its kills
 cost more food than they bring) and about its time after it.
 
+The XP toggle. A fight pays most of its XP to the skill the toggle is on (accuracy or strength of the style
+fought with), and no policy set it: every fight trained strength. `train.js` `trained(policy, { planOf })` puts
+`sim.train` on the skill the plan for now pays more of its damage to (its `train:<skill>` columns) before each
+task is chosen; a plan that pays no damage out leaves it. `routePolicy` does this with or without an order.
+
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
 and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a

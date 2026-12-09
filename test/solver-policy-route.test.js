@@ -54,3 +54,15 @@ test('real game: the route policy follows an order: an unarmed new account value
   assert.deepEqual(policy.left(sim), []);
   near(policy.plans(sim).hours, orderPlan(g, data, sim, []).hours);
 });
+
+test('real game: the route policy trains what the order asks next: with a Strike level as its step, an armed account fights with the XP toggle on accuracy', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  assert.equal(sim.train, 'str');
+  const policy = routePolicy(g, data, { order: [{ skill: 'strike', level: 3 }] });
+  const x = policy.plans(sim).x;
+  assert.ok(x.get('train:strike') > 0 && !(x.get('train:heft') > x.get('train:strike')), JSON.stringify([x.get('train:strike'), x.get('train:heft')]));
+  sim.queue.fill();
+  policy.choose(sim);
+  assert.equal(sim.train, 'acc');
+});

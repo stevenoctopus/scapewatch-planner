@@ -2,14 +2,16 @@
 // the milestone values on it (milestones.js) and the first weapon as a goal (gear.js) give every task in the rows a
 // worth per hour (value.js); the weapon is made and worn when it can be, the lane follows what the account can live
 // through, and the task worth most is picked; with a price for a credit, rows are rerolled while a credit gains
-// more than it (reroll.js), and on request the Slay pool's levers are set (levers.js). Still without the other
-// levers, the daily tools and the master's choice.
+// more than it (reroll.js), and on request the Slay pool's levers are set (levers.js); the XP toggle of a fight is
+// put on the skill the plan pays its damage to (train.js). Still without the other levers, the daily tools and the
+// master's choice.
 import { planOf, planner, hpAtHand } from './plan.js';
 import { byWorth } from './value.js';
 import { milestones, milestoneBonus, capsOf } from './milestones.js';
 import { weaponGoal, goalBonus, geared } from './gear.js';
 import { rerolling } from './reroll.js';
 import { levered } from './levers.js';
+import { trained } from './train.js';
 import { orderPlan } from './order.js';
 import { crafting } from '../sim/craft.js';
 import { PLAN } from '../sim/readings.js';
@@ -77,7 +79,8 @@ export function routePolicy(game, data, { every = 1, table = 25, only = null, re
   Object.defineProperty(plans, 'failed', { get: () => kept.failed });
   const picks = byWorth(plans, { readings }), rolls = reroll ? rerolling(picks, { planOf: plans, price: reroll, readings }) : null;
   const tuned = levers ? levered(rolls || picks, { planOf: plans, readings }) : null;
-  const policy = geared(tuned || rolls || picks, { goalOf: sim => plans(sim).goal, planOf: plans });
+  // the XP toggle is put where the plan pays its damage (train.js) before the task is chosen
+  const policy = geared(trained(tuned || rolls || picks, { planOf: plans }), { goalOf: sim => plans(sim).goal, planOf: plans });
   policy.plans = plans;
   policy.left = left;
   Object.defineProperty(policy, 'rerolls', { get: () => (rolls ? rolls.rerolls : 0) });
