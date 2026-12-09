@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.41
+// @version      0.51.42
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -239,7 +239,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.41" : "dev";
+  var VERSION = true ? "0.51.42" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7901,7 +7901,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
   var OPEN_STUCK_NOTE = "the open Barter window has charges left that the plan has no trade for while its buys wait for the late-game price of gold: no new window is counted and no held credit is rolled until that price is known";
-  var OPEN_DROP_NOTE = "the open Barter window has charges left that the plan has no trade for (using them up would cost more hours than the window's XP is worth at the split's prices): it is dropped for a new window when the plan next rolls a credit. The game's client sends a reroll at any number of charges left (game.js); that the server takes it follows from the owner's description (8 Dec 2026) and has not been seen by the tool. Not weighed: keeping the window for stock that arrives later or for prices that change";
+  var OPEN_DROP_NOTE = \`the open Barter window has charges left that the plan has no trade for (using them up would cost more hours than the window's XP is worth at the split's prices): it is dropped for a new window when the plan next rolls a credit. The game takes a reroll at any number of charges left (the owner, 8 Dec 2026: "you can reroll when charges are left"; the client's button checks the Barter level and the credits only). Not weighed: keeping the window for stock that arrives later or for prices that change\`;
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
   var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\xB1" + hw.toFixed(1) + " (95%)";
@@ -21925,7 +21925,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.41" : "dev";
+  var VERSION = true ? "0.51.42" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -28041,7 +28041,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var SELL_ONLY_NOTE = "the plan's Barter windows only sell: with their buys in it (each window's, paid from the gold held and earned, on every track that earns credits) the programme could not be met. Not weighed: buying on some windows only";
   var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
   var OPEN_STUCK_NOTE = "the open Barter window has charges left that the plan has no trade for while its buys wait for the late-game price of gold: no new window is counted and no held credit is rolled until that price is known";
-  var OPEN_DROP_NOTE = "the open Barter window has charges left that the plan has no trade for (using them up would cost more hours than the window's XP is worth at the split's prices): it is dropped for a new window when the plan next rolls a credit. The game's client sends a reroll at any number of charges left (game.js); that the server takes it follows from the owner's description (8 Dec 2026) and has not been seen by the tool. Not weighed: keeping the window for stock that arrives later or for prices that change";
+  var OPEN_DROP_NOTE = \\\`the open Barter window has charges left that the plan has no trade for (using them up would cost more hours than the window's XP is worth at the split's prices): it is dropped for a new window when the plan next rolls a credit. The game takes a reroll at any number of charges left (the owner, 8 Dec 2026: "you can reroll when charges are left"; the client's button checks the Barter level and the credits only). Not weighed: keeping the window for stock that arrives later or for prices that change\\\`;
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
   var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\\\xB1" + hw.toFixed(1) + " (95%)";
