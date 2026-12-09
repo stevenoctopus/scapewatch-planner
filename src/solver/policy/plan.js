@@ -161,6 +161,7 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
 }
 
 const fortsKept = new WeakMap(); // sim → { parties: Map(the roles' tiers → party), odds: Map(stamp → result) }
+const partiesFound = new WeakMap(); // game → Map(an account's stamp, tiers and things held → the party its search found)
 
 /**
  * The Fortress runs of the account of `sim` as it stands: { party: { you, clones }, odds (sim/fortress.js
@@ -186,6 +187,10 @@ export function fortressOf(game, data, sim, { runs = 20 } = {}) {
   const kept = fortsKept.get(sim) || fortsKept.set(sim, { parties: new Map(), odds: new Map() }).get(sim);
   if (kept.odds.has(stamp)) return kept.odds.get(stamp);
   const key = JSON.stringify(tiers);
+  // (the search is the same play on the same luck for every account that is the same in what the runs hang on and
+  // in what it holds, so its party is looked up where one such account has been searched before)
+  const found = partiesFound.get(game) || partiesFound.set(game, new Map()).get(game), twin = key + stamp + JSON.stringify([...sim.items].sort());
+  if (!kept.parties.has(key) && found.has(twin)) kept.parties.set(key, found.get(twin));
   if (!kept.parties.has(key)) {
     const size = 5, score = party => { const o = fortressOdds(sim, { you: party[0], clones: party.slice(1) }, { runs: 3, seed: 7 }); return o.xp / o.seconds; };
     let party = Array.from({ length: size }, (_, i) => roles[i % roles.length]);
@@ -200,7 +205,7 @@ export function fortressOf(game, data, sim, { runs = 20 } = {}) {
       if (!best) break;
       party = best.party; at = best.s;
     }
-    kept.parties.set(key, party);
+    kept.parties.set(key, party); found.set(twin, party);
   }
   const party = kept.parties.get(key), out = { tiers, party: { you: party[0], clones: party.slice(1) } };
   out.odds = fortressOdds(sim, out.party, { runs });

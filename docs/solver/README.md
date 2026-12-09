@@ -832,6 +832,13 @@ the thank-you reward (1,000 gold and 1,000 Alms XP every 12 hours), quest and ch
 raids, the Barter panel's sales. Not in either, gold going out: Chaos and God processing (1M each), the Phantom
 and Syndicate Gauntlets (10M and 20M), what a death costs.
 
+Nothing still to come is handed out in a plan. The floor hands the account, at once and at their most, the
+Luck XP every new log entry pays (2.84M) and a first Barter panel; a plan did too, so a Luck level cost nothing
+as a step and the builder took Luck to 70 at hour 0. A plan (`future: false`) now leaves both out: Luck XP is
+the Lucky tasks', and a panel comes when its credits are spent. The party search of the Fortress is looked up
+between accounts that are the same in all the runs hang on and in what they hold (`partiesFound`): the same
+play on the same luck, not played again.
+
 The builder looks again. A candidate that could not be had when it was measured (a telescope whose tasks the
 account's levels do not offer yet) is measured again when the account reaches something new (`reachOf`: the
 activities, mobs and dungeons of its plan, the Fortress depth by bands); mob drops are left to `refresh`, their

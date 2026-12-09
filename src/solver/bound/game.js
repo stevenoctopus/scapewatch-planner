@@ -91,12 +91,15 @@ export function gameBoundInput(game, data, { total, log, held = null, best: rate
   });
 
   const g = gifts(game, data, { xpBonus: best.xpBonus, held, future });
-  // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
-  g.xp.luck += entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
+  // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each.
+  // (A plan, `future: false`, hands out nothing that is still to come: that XP comes entry by entry, at the Luck
+  // level of the day, and is left out there, which leaves a plan on the long side by under a hundredth of the
+  // Luck cape's XP.)
+  if (future) g.xp.luck += entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
   // the chests the game hands out pay their opening XP too
   for (const [tier, n] of Object.entries(g.chests)) g.xp.discover += n * chestXp(Number(tier));
   // nothing says whether a panel is there before any credit is spent: the bound hands out one (rule barter.firstPanel)
-  g.xp.barter += best.panel.xp;
+  if (future) g.xp.barter += best.panel.xp;
   // Life starts at level 10 (an account under way has that XP among its own)
   if (!held) g.xp.life += G.LIFE_STARTING_XP;
   if (held) { g.luckySlots = held.luckySlots || 0; g.panelCredits = held.barterCredits || 0; }

@@ -70,6 +70,12 @@ test('real game: a level as a step: its XP is what the step costs, and a step th
   assert.throws(() => chainPlan(g, data, sim, [{ skill: 'fish', level: 10 }, { skill: 'fish', level: 5 }]), /chain: fish 5 is reached already/);
 });
 
+test('real game: a Luck level as a step costs the Lucky tasks that pay it: no XP is at hand for entries not had yet', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const cost = stepCost(g, data, sim, { skill: 'luck', level: 10 });
+  assert.ok(cost.hours > 0.1 && cost.xp.luck >= data.xpTable[10], JSON.stringify(cost).slice(0, 300));
+});
+
 test('real game: a quest reward as a step: the levels its quest asks are what the step costs, and nothing more once they are had', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), reward = 'quest_unlocks/enchanted_instrument_q1'; // quest mastery_bard_discover: Bard 80 and Discover 80
   const cost = stepCost(g, data, sim, reward);

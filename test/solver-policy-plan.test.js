@@ -335,6 +335,15 @@ test('real game: an account\'s own Fortress runs in its plan: the party that pay
   // and back: the same account has the same runs again, whatever was looked at in between
   Object.assign(fish, was[0]); Object.assign(cook, was[1]);
   assert.equal(fortressOf(g, data, sim), f);
+  // another account that is the same in all of that, and holds the same things, is not searched again: its party
+  // is the one found (the search is the same play on the same luck), and only its own runs are played
+  const counted = other => { let n = 0; const play = other.fortress; other.fortress = (...a) => { n++; return play(...a); }; const o = fortressOf(g, data, other); return { n, o }; };
+  const twin = counted(gameSim(g, data, { seed: 2 }));
+  assert.deepEqual([twin.o.party, twin.o.odds.xp], [f.party, f.odds.xp]);
+  assert.ok(twin.n <= 2 * f.odds.runs.length, String(twin.n)); // (a run is entered and played)
+  // one that holds something else is searched on its own
+  const fed = gameSim(g, data, { seed: 1 }); fed.items.set('shrimp', 50);
+  assert.ok(counted(fed).n > 6 * f.odds.runs.length);
 });
 
 test('real game: what a kill pays the fighting skills at the account\'s own rates: the mob\'s HP as damage, a point of damage half an XP to the skill chosen and a fifth each to Life and to Dodge or Defend', { skip }, () => {
@@ -387,4 +396,11 @@ test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms 
   // gold held is at hand
   sim.items.set('gold', 5000);
   try { assert.equal(planOf(g, data, sim).model.resources.gold.free, 5000); } finally { sim.items.delete('gold'); }
+});
+
+test('real game: a plan hands out nothing that is still to come: no Luck XP of the entries not had yet, no Barter panel before a credit is spent', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  // (the floor hands out both at once, at their most: there they can only shorten it)
+  const xp = planInput(g, data, sim).input.gifts.xp;
+  assert.deepEqual([xp.luck || 0, xp.barter || 0], [0, 0]);
 });
