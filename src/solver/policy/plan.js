@@ -105,15 +105,22 @@ export function fightFood(game, sim) {
  * auto-eat (fightFood); `killed` is the share of them the account did not die in.
  */
 export function fightsOf(game, data, sim, readings = PLAN) {
-  const { G, modules } = game, d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {}, food = fightFood(game, sim);
+  const d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {}, food = fightFood(game, sim);
   for (const e of data.encounters) {
     if (!e.isSlay || (e.slayRequired || 1) > slayLevel) continue;
-    const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_'));
-    if (!tier || tier.levelMin > slayLevel) continue;
-    const sheet = fightSheet(d, G, modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
-    fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings, food }), node: e.nodeId, skills: sheet.skills };
+    if (masterLevel(game, e) > slayLevel) continue;
+    fights[e.taskId] = fightOf(game, data, sim, e, { food, readings });
   }
   return fights;
+}
+
+/** The Slay level of the master whose tasks the mob of encounter `e` is on (Infinity when no master has it). */
+export const masterLevel = (game, e) => { const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_')); return tier ? tier.levelMin : Infinity; };
+
+/** fightsOf's odds against the mob of one encounter `e`, whether or not the account can be sent to it; food: fightFood's. */
+export function fightOf(game, data, sim, e, { food = fightFood(game, sim), readings = PLAN } = {}) {
+  const sheet = fightSheet(sim.d, game.G, game.modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
+  return { ...fightOdds(game, sheet, { lives: 100, readings, food }), node: e.nodeId, skills: sheet.skills };
 }
 
 const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are played again only when what they hang on changes

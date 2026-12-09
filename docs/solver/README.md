@@ -495,7 +495,7 @@ would not live through has no value and is picked only when a row holds nothing 
 
 `milestoneBonus` also passes a milestone's worth back through what is used up on the way: a unit of a thing a column
 uses is worth what the column brings, by its best use (the HP a kill costs, then the food that gives the HP, then the
-food's raw). `gear.js` holds the first weapon as a goal: `weaponGoal` is null for an account that beats a mob, and
+food's raw). `gear.js` holds the first weapon as a goal: `weaponGoal` is null for an account with a main-hand weapon, and
 otherwise the main-hand recipe its levels allow, made only of things its activities make, that beats the most mobs
 it can be sent to (a new account: a copper weapon of 10 Copper Bars); `goalBonus` values the bars and the ore still
 missing at a share of the milestones behind those mobs; `geared(policy)` makes and wears the weapon the moment its
@@ -597,14 +597,43 @@ to the skill chosen, a fifth each to Life and to Dodge or Defend, at the account
 the style it fights with. The plan closes the six attack skills (the floor leaves them open, since gems pay their XP
 too). So a level of a fighting skill can be a step of an order: for an armed new account Heft 5 takes 2.5 hours of
 kills, Heft 10 takes 7.5, and Heft 10 first makes the whole 4.5 plan hours shorter, because the kills of the rest
-are faster after it. What that account beats with its Copper Dagger, by levels (share of 100 fights won): at Slay
-12 alone the four first slimes; with Heft and Strike 10 the seven first; with those, Life, Defend and Dodge at 20
-every slime, and the mushroom, rat, zombie and goblin 73% to 93% of the time, still short of the 95% that counts
-as beaten. The next mob milestones need levels and a better weapon together.
+are faster after it. (These readings were taken before fights were counted with food; see below.)
+
+Fights with the food eaten in them. The plan first played each life of a mob from full HP with no food, and so
+held far too few mobs for beaten: the simulator eats in a fight (auto-eat at 75% HP, a bite every 5 s, only while
+a mob stands; rule food.autoEat, whose timing on the server is not published). `fightOdds` now takes `food` and
+plays the lives one after the other as the kills of a slay task: HP is carried from one life to the next, auto-eat
+bites by the game's own choice of food, and a death starts again at full HP. `fightsOf` gives it every food the
+account's levels reach (`fightFood`), as much as a fight asks: the plan prices the HP, and who sends the account to
+a fight checks the HP at hand. Readings for a new account (shrimp heals 6 of its 20 HP): unarmed it wins every
+fight against the three first slimes by eating through it, at 302 s and 67 HP a Rage Slime (30 kills played in the
+simulator agree); with a Copper Dagger it beats all eight slimes up to Slay 8 (four before), and the mushroom, rat,
+zombie and goblin in 42% to 50% of lives, 82% with Heft and Strike at 10, 92% to 96% with both at 15. The first
+weapon is therefore no hard gate but a far better order, and `weaponGoal` hangs on having no main-hand weapon.
+Still rough: 95% of lives is lax for a task of 20 to 60 kills (a death cancels the task), and spirit starts full in
+every life.
+
+Counting inputs, and a weapon made as a step. With `inputs` (`planInput`; `orderPlan` turns it on for an order
+that makes an item) every processing action takes one of its input whether it succeeds or fails, less what the
+material save keeps (rule process.failInput), or runs on scraps at half its XP with nothing made (rule
+process.scraps: column `scrap:<activity>`); an item is a thing at hand (`item:<id>`), free where the account holds
+it, and a recipe is a column of no time (rule craft.instant) that takes its materials and pays its XP. A step
+`{ craft: item }` of an order is one craft of the recipe, by the levels the account has when its phase starts, and
+the phases after it fight with the item worn. An unarmed new account's Copper Dagger is 14.3 smelting actions (ten
+succeed) and 20.6 mining actions. Food in every plan now takes one raw an action, not one a success.
+
+What it takes to beat a mob: `strength.js` `strengthFor(game, data, sim, taskId, { wearing })` finds the least
+fight damage whose XP, split between the two skills of the style (five splits are tried), lifts the account to
+levels at which it beats the mob, and gives those levels and the Slay level the mob asks as steps. With a Copper
+Dagger the mushroom asks about 31,000 damage (Heft 19, Life 16, Defend 12), the rat 35,000, the zombie 37,000, the
+goblin 28,000; an Iron Dagger lowers that by a tenth to a third. Behind those steps the mushroom's trowel is an
+order `orderPlan` can cost (32.5 hours of slime kills at today's rates, then 5.1 hours for the drop). The training
+phase is at the rates of its start, so it is too long: levels on the way should be steps of their own.
 
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
-what it takes to beat the next mob (levels and gear together, as steps of an order), and the search over
-milestone orders itself. The reroll price and the
+and the search over milestone orders itself (which also has to choose the weapon and the levels on the way to a
+mob). `inputs` is not on in the plan the route policy picks by: a task's value would have to take off what the
+task uses first. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
 replace.
