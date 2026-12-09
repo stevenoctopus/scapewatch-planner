@@ -40,6 +40,7 @@ export function maxedAccount(game, data) {
  *   slay             { lucky, luckyTools, xpBonus, respawnSeconds, corruption }
  *   taskSize[kind]   { min, max } actions or kills of one task, kind: gathering | processing | slay
  *   xpBonus(skill)   the XP bonus fraction of any skill
+ *   raidWaveSeconds  the shortest wait before a raid's next wave
  */
 export function bestEver(game, data) {
   const { G } = game;
@@ -101,7 +102,8 @@ export function bestEver(game, data) {
     corruption: G.CHAOS_CORRUPTION_MULT * (G.SLAY_CORRUPTION_CHANCE + idols * G.CORRUPTORS_IDOL_CHANCE_PER
       + (talents.corruptChancePct || 0) / 100 + sum(slates, s => s.corruptionChance)),
   };
-  return { skilling, slay, taskSize, xpBonus };
+  // the wait before a raid's next wave: the game's floor, which a full party with every perk reaches
+  return { skilling, slay, taskSize, xpBonus, raidWaveSeconds: G.RAID_WAVE_RESPAWN_MIN };
 }
 
 /**

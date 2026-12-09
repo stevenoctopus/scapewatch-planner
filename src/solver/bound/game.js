@@ -26,6 +26,9 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     return { taskId: e.taskId, level: e.slayRequired, slayXp: data.mobTypes[e.mobs[0].mobType].slayXPOnKill };
   });
 
+  // a tiered dungeon is its listed waves, then a corrupted wave and a boss wave (rule raid.waves)
+  const raids = data.raids.filter(r => !r.endless && r.waves && r.waves.length).map(r => ({ id: r.id, waves: r.waves.length + (r.corruptedWave ? 1 : 0) + (r.bossWave ? 1 : 0) }));
+
   const g = gifts(game, data);
   // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
   g.xp.luck += log.entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
@@ -44,7 +47,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     ...registered('slay.corruptionRolls').value,
     reducer: special('slay_double'), extender: special('slay_skip'),
   };
-  return { entries: log.entries, activities, encounters, best: bestEver(game, data), gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
+  return { entries: log.entries, activities, encounters, raids, best: bestEver(game, data), gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
 }
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added to the result. */

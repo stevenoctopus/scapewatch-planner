@@ -18,7 +18,7 @@ const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1
 const plain = { seconds: 2, success: 1, double: 0, xpBonus: 0, lucky: 0 };
 const base = (over = {}) => ({
   activities: [], encounters: [], entries: [],
-  best: { skilling: { mine: plain }, slay: { lucky: 0, xpBonus: 0, respawnSeconds: 2, corruption: 0 },
+  best: { skilling: { mine: plain }, slay: { lucky: 0, xpBonus: 0, respawnSeconds: 2, corruption: 0 }, raidWaveSeconds: 3,
     taskSize: { gathering: { min: 10, max: 30 }, processing: { min: 10, max: 30 }, slay: { min: 10, max: 30 } } },
   gifts: { xp: {}, rerollCredits: 0 },
   xpForLevel: l => ({ 1: 0, 50: 100000 })[l],
@@ -117,6 +117,21 @@ test('a pool of drops needs one hit per member', () => {
   near(r.hours, 300 * 2 * 0.9 / 3600);
 });
 
+test('a dungeon run takes at least the waits between its waves', () => {
+  // 7 waves, 3 s before each wave after the first: 18 s a run. 100 runs for the Tablet, 400 expected for a 1 in 400 rare
+  const way = more => [{ from: { of: 'run', raid: 'feeble' }, chance: 1, ...more }];
+  const tablet = { id: 'raid_feeble/tablet', need: { ways: way({ count: 100 }) } };
+  const glyph = { id: 'raid_feeble/glyph', need: { ways: way({ feat: { underMs: 150000 } }) } };
+  const rare = { id: 'raid_feeble/salve', need: { ways: way({ chance: 1 / 400 }) } };
+  const b = over => base({ raids: [{ id: 'feeble', waves: 7 }], ...over });
+  near(lowerBound(b({ entries: [glyph] })).hours, 18 / 3600);
+  near(lowerBound(b({ entries: [glyph, tablet] })).hours, 100 * 18 / 3600);
+  near(lowerBound(b({ entries: [glyph, tablet, rare] })).hours, 400 * 18 / 3600);
+  // a raid the model has no run time for stays open
+  const chaos = { id: 'raid_chaos/tablet', need: { ways: [{ from: { of: 'run', raid: 'chaos' }, chance: 1, feat: { wave: 20 } }] } };
+  assert.deepEqual(lowerBound(b({ entries: [chaos] })).entries.omitted, [{ id: 'raid_chaos/tablet', open: ['run:chaos'] }]);
+});
+
 test('what the model cannot bound yet is left out and named', () => {
   const chest = { id: 'chest_t0/compass', need: { ways: [{ from: { of: 'chestRoll', tier: 0 }, chance: 0.01 }] } };
   const smith = cape('smith', 1e6);
@@ -151,6 +166,9 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   near(input.rules.optionsPerRow, 3.2);
   assert.deepEqual(input.rules.creditsPerTask, { skilling: 2, slay: 1 });
   assert.deepEqual([input.rules.reducer, input.rules.extender, input.rules.chaosTaskRolls], [0.6, 0.6, 2]);
+  // the five tiered dungeons: their waves, a corrupted wave and a boss wave; the endless raids have no fixed length
+  assert.deepEqual(input.raids, [{ id: 'feeble', waves: 7 }, { id: 'dire', waves: 7 }, { id: 'savage', waves: 8 }, { id: 'fell', waves: 9 }, { id: 'ancient', waves: 10 }]);
+  assert.equal(input.best.raidWaveSeconds, 3);
   // every skill of the game is in the ledger
   assert.deepEqual(Object.keys(XP_LEDGER).sort(), logData().skills.map(s => s.id).sort());
 });
@@ -158,7 +176,7 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
 test('real game: the first floor, what it covers, and that it is not below a cruder floor worked out by hand', { skip }, () => {
   const r = floor(), input = gameBoundInput(game(), logData());
   assert.equal(r.entries.covered.length + r.entries.omitted.length, 2368);
-  for (const id of ['capes/mine/trimmed', 'capes/slay/trimmed', 'pets/fish/shiny', 'feeble/feeble_acid_slime/feeble_gem', 'skilling_gather/fish/raw_shrimp',
+  for (const id of ['capes/mine/trimmed', 'capes/slay/trimmed', 'pets/fish/shiny', 'raid_ancient/dungeon_tablet_t5', 'raid_feeble/enchanted_salve_t1', 'feeble/feeble_acid_slime/feeble_gem', 'skilling_gather/fish/raw_shrimp',
     'task_completion_unlocks/expert_lucky_protractor']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade', 'chest_t0/enchanted_compass_t0']) {
     assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');

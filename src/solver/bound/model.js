@@ -9,6 +9,7 @@
 //   do:<skill>/<activity>      a normal action           lucky:<skill>/<activity>   a cooldown of a Lucky task
 //   kill:<mob>                 a clear on a slay task     luckykill:<mob>            the same on a Lucky slay task
 //                              (the kill, a corrupted re-kill when it happens, and the wait for the respawn)
+//   run:<raid>                 one run of a tiered dungeon (the waits between its waves)
 //   idle                       an hour of nothing (so that what accrues with time, like the daily stamp, costs time)
 //
 // What holds the Lucky columns back is the Lucky slot. A finished task brings a new row of offers, each Lucky with
@@ -51,7 +52,7 @@ const wayChance = w => Math.max(w.best !== undefined ? w.best : w.chance || 0, w
 
 /**
  * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot }], encounters: [{ taskId,
- *          level, slayXp }], best (best.js bestEver), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
+ *          level, slayXp }], raids: [{ id, waves }], best (best.js bestEver), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
  *          reKillXp, chaosTaskRolls, reducer, extender }, xpLedger: { skill: { closed, sources?, missing? } } }
  * Returns the economy { resources, columns, needs } and entryNeeds: Map(entry id → [need id]).
@@ -141,6 +142,11 @@ export function boundModel(input) {
     };
     columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false) });
     columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max } });
+  }
+  // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
+  for (const r of input.raids || []) {
+    const hours = (r.waves - 1) * best.raidWaveSeconds / HOUR;
+    columns.push({ id: 'run:' + r.id, hours, makes: { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours } });
   }
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
 
