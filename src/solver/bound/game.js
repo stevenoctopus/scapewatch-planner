@@ -118,7 +118,7 @@ export const MODEL_RULES = ['activity.xp', 'xp.rounding', 'xp.slates', 'xp.lamps
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
   'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
   'quest.steps', 'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope',
-  'combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.specials', 'combat.luckyShares', 'pvp.fight', 'pvp.defence', 'slay.corruptedStats'];
+  'combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.serverBonuses', 'combat.specials', 'combat.luckyShares', 'pvp.fight', 'pvp.defence', 'slay.corruptedStats'];
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added, and `rules` also names MODEL_RULES. */
 export function gameLowerBound(game, data, opts) {

@@ -1,0 +1,184 @@
+// Slay fights in the simulator (src/solver/sim/fight.js): one mob's life, and the two sides' attacks as the game's
+// own attack code is asked for them.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mobLife, fightSheet, combatXp } from '../src/solver/sim/fight.js';
+import { PLAN } from '../src/solver/sim/readings.js';
+import { game, logData, logMissing } from './solver/game.js';
+import { emptyAccount } from '../src/solver/entries/index.js';
+
+const G = { SPIRIT_DRAIN_PER_ATTACK: 2, SPIRIT_DRAIN_PER_HIT_TAKEN: 1 };
+const side = (interval, damage, more = {}) => ({ interval, strike: () => damage, ...more });
+
+test('each side attacks once per interval of its own, the first a full interval after the mob appears; the mob dies when its HP is used up', () => {
+  const state = { hp: 20, spirit: 0 };
+  const r = mobLife({ G, player: side(3, 4), mob: side(5, 1, { hp: 10 }), state });
+  assert.equal(r.killed, true);
+  assert.equal(r.died, false);
+  assert.equal(r.seconds, 9); // the player's attacks at 3, 6 and 9
+  assert.deepEqual(r.hits, [4, 4, 2]); // the last blow counts for the HP that was left
+  assert.equal(r.taken, 1); // the mob's one attack, at 5
+  assert.equal(state.hp, 19);
+  assert.deepEqual(r.attacks, { player: 3, mob: 1 });
+});
+
+test('when both attacks fall on the same moment the mob\'s comes first, and a player out of HP deals no blow', () => {
+  const state = { hp: 1, spirit: 0 };
+  const r = mobLife({ G, player: side(2, 5), mob: side(2, 1, { hp: 1 }), state });
+  assert.equal(r.died, true);
+  assert.equal(r.killed, false);
+  assert.equal(r.seconds, 2);
+  assert.deepEqual(r.hits, []);
+  assert.equal(state.hp, 0);
+});
+
+test('an attack spends its spirit first and has the spirit modifier only if some is left; a damaging hit taken spends one', () => {
+  const asked = [];
+  const player = { interval: 2, strike: spirit => { asked.push(spirit); return 1; } };
+  const defended = [];
+  const mob = { interval: 3, hp: 3, strike: spirit => { defended.push(spirit); return 1; } };
+  const state = { hp: 9, spirit: 5 };
+  mobLife({ G, player, mob, state });
+  // 2 s: attack, spirit 5 → 3. 3 s: hit taken with spirit, 3 → 2. 4 s: attack, 2 → 0, no modifier. 6 s: the mob's
+  // attack comes first, taken without spirit; then the player's third attack ends it.
+  assert.deepEqual(asked, [true, false, false]);
+  assert.deepEqual(defended, [true, false]);
+  assert.equal(state.spirit, 0);
+});
+
+test('a mob\'s miss spends no spirit and a player\'s miss is a blow of nothing', () => {
+  const state = { hp: 9, spirit: 1 };
+  const blows = [0, 3];
+  const r = mobLife({ G: { ...G, SPIRIT_DRAIN_PER_ATTACK: 0 }, player: { interval: 2, strike: () => blows.shift() }, mob: side(3, 0, { hp: 3 }), state });
+  assert.deepEqual(r.hits, [0, 3]);
+  assert.equal(r.taken, 0);
+  assert.equal(state.spirit, 1);
+});
+
+test('a hit\'s XP: half to the trained skill, a fifth to Life and a fifth to Dodge or Defend, each share rounded down hit by hit', () => {
+  const C = { COMBAT_XP_CHOSEN_MULTIPLIER: 0.5, COMBAT_XP_LIFE_MULTIPLIER: 0.2, COMBAT_XP_SECONDARY_MULTIPLIER: 0.2, LUCK_TASK_XP_MULT: 2 };
+  const bonus = { heft: 0.1, life: 0, defend: 0.5, strike: 0, dodge: 0 };
+  const xp = (damage, opts) => combatXp(C, damage, { skills: { acc: 'strike', str: 'heft' }, train: 'str', bonus: s => bonus[s], ...opts });
+  assert.deepEqual(xp(10), { heft: 5, life: 2, defend: 3 }); // 5.5, 2, 3
+  assert.deepEqual(xp(1), { heft: 0, life: 0, defend: 0 });
+  assert.deepEqual(xp(10, { train: 'acc' }), { strike: 5, life: 2, dodge: 2 });
+  // a Lucky slay task doubles the trained skill's share and nothing else (the plan's reading of combat.luckyShares)
+  // and that doubling is +100% beside the other bonuses (lucky.xpOrder): 0.5 x 10 x (1 + 0.1 + 1)
+  assert.deepEqual(xp(10, { lucky: true }), { heft: 10, life: 2, defend: 3 });
+});
+
+// a client copy and rules just large enough to build the two sides from
+const rules = {
+  LIFE_HP_MULT: 2, UNARMED_STYLE: 'crush', CRIT_BASE: 0.05,
+  COMBAT_STYLE_MAP: {
+    crush: { accSkill: 'strike', strSkill: 'heft', accBonus: 'crushAttack', defBonus: 'crushDefense', strBonus: 'meleeStrength' },
+    range: { accSkill: 'sight', strSkill: 'draw', accBonus: 'rangeAttack', defBonus: 'rangeDefense', strBonus: 'rangeStrength', ammoType: 'arrow' },
+  },
+  resolveCombatStyle: style => style,
+  critChance: () => 0.05, critDamageMult: () => 120, mobCritChance: slay => 0.05 + slay / 1000, mobCritDamageMult: slay => 120 + slay / 4,
+};
+const copy = (over = {}) => ({
+  skills: { strike: { level: 11 }, heft: { level: 12 }, sight: { level: 13 }, draw: { level: 14 }, dodge: { level: 15 }, defend: { level: 16 }, vigor: { level: 17 }, life: { level: 18 }, spirit: { level: 19 } },
+  equipmentLoadouts: { melee_1: { mainhand: 'club' }, range_1: { mainhand: 'bow', ammo: 'arrow_1' } },
+  itemsData: { arrow_1: { ammoType: 'arrow' } },
+  computeLoadoutStats: l => (l === 'range_1' ? { attackStyle: 'range', attackSpeed: 2.2, rangeAttack: 7, rangeStrength: 8, crushDefense: 1 } : { attackStyle: 'crush', attackSpeed: 3, crushAttack: 5, meleeStrength: 6, crushDefense: 4, rangeDefense: 9 }),
+  getPotionBoosts: () => ({ heft: 2, dodge: 3 }),
+  getCombatBonus: skill => ({ strike: 1, heft: 2, dodge: 3, defend: 4, vigor: 5 })[skill] || 0,
+  getTalentCombat: () => ({ maxHitBonus: 1, minHitBonus: 2, critChanceBonus: 0.03, critDamageMultBonus: 0.04, attackSpeedPct: 10 }),
+  getCritSources: () => 6,
+  getEffectiveMaxHP: () => 40, getEffectiveMaxSpirit: () => 21,
+  ...over,
+});
+const slime = { life: 10, spirit: 1, strike: 3, heft: 4, sight: 1, draw: 1, dodge: 5, defend: 6, vigor: 7, slayLevel: 8, attackStyle: 'crush', attackSpeed: 4.5, crushAttack: 9, crushDefense: 2, rangeDefense: 3, meleeStrength: 10 };
+const recording = () => {
+  const calls = [];
+  return { calls, modules: {
+    CombatMath: {
+      computeAttack: (a, b) => ({ attackInterval: a.weaponSpeed }),
+      resolveAttack: (a, b) => { calls.push([a, b]); return { finalDamage: 7 }; },
+    },
+    SpecialEffects: { attackerPassives: () => ({ penetration: 0.1, critChanceDamagePct: 0.2, critFloorPct: 0.3 }), defenderPassives: () => ({ postReduction: 0.4, reductionMult: 0.5, critTakenReduction: 0.6 }) },
+  } };
+};
+
+test('the player\'s attack is asked of the game\'s attack code as the game\'s own dashboard asks it, with the gear\'s passives', () => {
+  const rec = recording();
+  const sheet = fightSheet(copy(), rules, rec.modules, slime, { loadout: 'melee_1' });
+  assert.equal(sheet.player.strike(true), 7);
+  const [a, b] = rec.calls[0];
+  assert.deepEqual(a, {
+    spirit: true, spiritCapePetBonus: 0, usesAmmo: false, hasAmmo: true, maxHitBonus: 1, minHitBonus: 2, weaponSpeed: 3,
+    acc: { level: 11, equipBonus: 5, potion: 0, cape: 1 }, str: { level: 12, equipBonus: 6, potion: 2, cape: 2 },
+    vigor: { level: 17, bonuses: 5 }, crit: { sources: 6, chanceBonus: 0.03, damageMultBonus: 0.04 },
+    penetration: 0.1, critChanceDamagePct: 0.2, critFloorPct: 0.3,
+  });
+  // the mob keeps its spirit through the fight (the plan's reading of combat.spirit)
+  assert.deepEqual(b, { spirit: true, dodge: { level: 5, equipBonus: 2 }, defend: { level: 6 } });
+  assert.equal(sheet.player.strike(false), 7);
+  assert.equal(rec.calls[1][0].spirit, false);
+  assert.ok(Math.abs(sheet.player.interval - 2.7) < 1e-12); // the weapon's interval less the talents' 10%
+  assert.deepEqual(sheet.skills, { acc: 'strike', str: 'heft' });
+  assert.equal(sheet.maxHp, 40);
+  assert.equal(sheet.maxSpirit, 21);
+});
+
+test('the mob\'s attack: its skills and bonuses of its own style, its crits by its Slay level, against the player\'s Dodge and Defend', () => {
+  const rec = recording();
+  const sheet = fightSheet(copy(), rules, rec.modules, slime, { loadout: 'melee_1' });
+  assert.equal(sheet.mob.hp, 20);
+  assert.equal(sheet.mob.interval, 4.5); // as the attack code gives it for the mob's speed and Vigor
+  sheet.mob.strike(false);
+  const [a, b] = rec.calls[0];
+  assert.deepEqual(a.acc, { level: 3, equipBonus: 9 });
+  assert.deepEqual(a.str, { level: 4, equipBonus: 10 });
+  assert.deepEqual(a.vigor, { level: 7 });
+  assert.equal(a.spirit, true);
+  assert.ok(Math.abs(a.crit.chanceBonus - 0.008) < 1e-12);
+  assert.ok(Math.abs(a.crit.damageMultBonus - 0.02) < 1e-12);
+  assert.deepEqual(b, { spirit: false, spiritCapePetBonus: 0,
+    dodge: { level: 15, equipBonus: 4, potion: 3, cape: 3 }, defend: { level: 16, potion: 0, cape: 4 },
+    postReduction: 0.4, reductionMult: 0.5, critTakenReduction: 0.6 });
+});
+
+test('a ranged loadout uses ammo: without any held the attack is asked for with none', () => {
+  const rec = recording();
+  const held = { arrow_1: 0 };
+  const sheet = fightSheet(copy(), rules, rec.modules, slime, { loadout: 'range_1', held: id => held[id] || 0 });
+  sheet.player.strike(true);
+  assert.equal(rec.calls[0][0].usesAmmo, true);
+  assert.equal(rec.calls[0][0].hasAmmo, false);
+  assert.equal(sheet.ammo, 'arrow_1');
+  held.arrow_1 = 3;
+  sheet.player.strike(true);
+  assert.equal(rec.calls[1][0].hasAmmo, true);
+  assert.deepEqual(rec.calls[1][1].dodge, { level: 5, equipBonus: 3 }); // the mob's defence against this style
+});
+
+test('a corrupted mob has every stat a quarter higher, rounded up', () => {
+  const rec = recording();
+  const sheet = fightSheet(copy(), rules, rec.modules, slime, { loadout: 'melee_1', corrupted: 1.25 });
+  assert.equal(sheet.mob.hp, 26); // life 10 → 13
+  sheet.mob.strike(true);
+  assert.deepEqual(rec.calls[0][0].str, { level: 5, equipBonus: 13 });
+  sheet.player.strike(true);
+  assert.deepEqual(rec.calls[1][1].dodge, { level: 7, equipBonus: 3 });
+});
+
+test('on the real game: a fresh account fights the Feeble Acid Slime unarmed, and the rolls are the simulation\'s', { skip: logMissing() || false }, () => {
+  const g = game(), data = logData();
+  const d = emptyAccount(g, data);
+  d.skills = Object.fromEntries(data.skills.map(s => [s.id, { level: s.id === 'life' ? 10 : 1, xp: 0 }]));
+  const sheet = fightSheet(d, g.G, g.modules, data.mobTypes.feeble_acid_slime, { loadout: 'melee_1' });
+  assert.equal(sheet.mob.hp, 20);
+  assert.equal(sheet.maxHp, 20);
+  assert.ok(Math.abs(sheet.player.interval - 10 * (1 - 2 * 0.0025)) < 1e-9); // unarmed 10 s, Vigor level 1
+  assert.ok(Math.abs(sheet.mob.interval - 4.5 * (1 - 2 * 0.0025)) < 1e-9);
+  assert.deepEqual(sheet.skills, { acc: 'strike', str: 'heft' });
+  // a roll of 0.99 misses; rolls of 0 hit for the least, with a crit (5%) on top
+  g.rollWith(() => 0.99);
+  assert.equal(sheet.player.strike(false), 0);
+  g.rollWith(() => 0);
+  assert.equal(sheet.player.strike(false), 2); // least hit 1, a crit makes it 2 (at least one more)
+  g.rollWith(null);
+  assert.ok(Object.keys(PLAN).includes('combat.spirit'));
+});

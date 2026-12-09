@@ -52,6 +52,19 @@ test('each shared module is found by the name it registers under, and runs again
   assert.equal(modules.CombatMath.hit(), 99);
 });
 
+test('a shared module\'s rolls come from the source the loader is given, and from Math.random until then', () => {
+  const text = script().replace('hit:function(){return q.MAX_LEVEL}', 'hit:function(){return q.MAX_LEVEL},roll:function(){return Math.random()+Math.floor(1.5)}');
+  const g = loadGame(text);
+  const free = g.modules.CombatMath.roll();
+  assert.ok(free >= 1 && free < 2);
+  const draws = [0.25, 0.75];
+  g.rollWith(() => draws.shift());
+  assert.equal(g.modules.CombatMath.roll(), 1.25);
+  assert.equal(g.modules.CombatMath.roll(), 1.75);
+  g.rollWith(null);
+  assert.ok(g.modules.CombatMath.roll() < 2);
+});
+
 test('a client copy answers from its own state; a method that touches the page throws instead of acting', () => {
   const { newClient } = loadGame(script());
   const a = newClient(), b = newClient();

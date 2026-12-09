@@ -115,3 +115,13 @@ test('an action that says which loot row it drew stamps that row\'s entry, with 
   assert.deepEqual(book.roll(dig, { row: 'misc' }), ['notes']); // draw 0.05 under the 10% share
   assert.deepEqual(book.roll(dig, { row: 'jar_of_dirt' }), ['jar']); // no draw needed
 });
+
+test('a loot roll that says which rares dropped stamps exactly those, with no second roll', () => {
+  const roll = { of: 'lootRoll', encounter: 'slime' };
+  const gem = entry('gem', { from: roll, chance: 1 / 500, drop: 'feeble_gem' });
+  const rod = entry('rod', { from: roll, chance: 1 / 100, drop: 'rod_t1' });
+  const book = logbook([gem, rod], { uniform: () => { throw new Error('rolled again'); } });
+  assert.deepEqual(book.roll(roll, { drops: new Set() }), []);
+  assert.deepEqual(book.roll(roll, { drops: new Set(['rod_t1']) }), ['rod']);
+  assert.deepEqual(book.roll(roll, { drops: new Set(['rod_t1', 'feeble_gem']) }), ['gem']);
+});

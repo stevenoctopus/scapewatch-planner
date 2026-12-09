@@ -57,6 +57,8 @@ export function logbook(entries, { uniform, curve } = {}) {
     if (w.after && !has(w.after)) return null;
     // the event names the loot row it drew: the row decides, and only the pick inside the row is still rolled
     if (w.row !== undefined && ctx.row !== undefined) return w.chance > 0 && ctx.row === w.row ? (w.sub !== undefined ? w.sub : 1) : 0;
+    // a loot roll that names the rares it dropped: the drop decides
+    if (w.drop !== undefined && ctx.drops !== undefined) return w.chance > 0 && ctx.drops.has(w.drop) ? 1 : 0;
     if (w.chance === null) {
       if (!curve) throw new Error('logbook: no curve given for ' + w.curve);
       return curve(w, ctx) * (w.factor !== undefined ? w.factor : 1);

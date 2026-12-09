@@ -9,6 +9,10 @@ import { newAccount } from './account.js';
 import { logbook } from './logbook.js';
 import { skillingRates, cooldown, gatheredAs } from './skilling.js';
 import { PLAN } from './readings.js';
+import { fightSheet, mobLife, combatXp } from './fight.js';
+import { respawnSeconds, corruptionChance, spiritRegen, lootRoll } from './slay.js';
+import { xpBonus } from './xp.js';
+import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
 
 /**
@@ -18,12 +22,15 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, encounters = [], mobTypes = {} }) {
   const byId = new Map(entries.map(e => [e.id, e]));
+  const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
+  const mobEntry = new Map(entries.filter(e => e.mob).map(e => [e.group + '/' + e.itemId, e.id]));
+  const corruption = registered('slay.corruptionRolls').value, grown = registered('slay.corruptedStats').value.mult;
   const book = logbook(entries, { uniform, curve });
   let version = 0;
   const account = newAccount({ G, skills, xpTable, book, own(id) {
-    ownOnClient(d, byId.get(id));
+    ownOnClient(d, byId.get(id), G.SHARD_SETS);
     d.collectionsCount = (d.collectionsCount || 0) + 1;
     version++;
   }, levelled() { version++; } });
@@ -41,8 +48,22 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   const gainXp = (skill, xp, won) => {
     won.push(...account.addXp(skill, xp).entries);
   };
+  const keep = (id, n = 1) => sim.items.set(id, (sim.items.get(id) || 0) + n);
+  const sheets = new Map(); // encounter and loadout → { version, sheet }
+  const sheetOf = (taskId, corrupted) => {
+    const key = taskId + '|' + sim.loadout + '|' + corrupted, kept = sheets.get(key);
+    if (kept && kept.version === version) return kept.sheet;
+    const enc = encounterOf.get(taskId);
+    if (!enc) throw new Error('sim: no encounter ' + taskId);
+    const sheet = fightSheet(d, G, modules, mobTypes[enc.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, corrupted: corrupted ? grown : 0, readings });
+    sheets.set(key, { version, sheet });
+    return sheet;
+  };
   const sim = {
     clock: 0, d, account, book, items: new Map(),
+    // fights: HP and spirit now, the loadout fought with, the XP toggle ('acc' or 'str'), deaths so far
+    vitals: modules ? { hp: d.getEffectiveMaxHP(), spirit: d.getEffectiveMaxSpirit() } : null,
+    loadout: 'melee_1', train: 'str', deaths: 0,
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
     tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
     /** One cooldown of the activity `key` ('skill/activity'). Returns cooldown()'s result with `entries` won. */
@@ -58,7 +79,10 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         gainXp(act.skill, share, won);
         if (lucky) gainXp('luck', share, won); // rule lucky.mirror
       }
-      const keep = id => sim.items.set(id, (sim.items.get(id) || 0) + 1);
+      if (sim.vitals && !c.failed) { // a successful action restores HP and spirit (one of each per cooldown)
+        sim.vitals.hp = Math.min(d.getEffectiveMaxHP(), sim.vitals.hp + G.PASSIVE_HP_REGEN);
+        sim.vitals.spirit = Math.min(d.getEffectiveMaxSpirit(), sim.vitals.spirit + G.PASSIVE_SPIRIT_REGEN);
+      }
       for (const row of c.rows) {
         won.push(...account.took(book.roll(unit, { row })));
         if (row === null) continue;
@@ -77,6 +101,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * task rolls (the relics and telescopes, by the log book).
      */
     runTask(task) {
+      if (task.kind === 'slay') return sim.slayTask(task);
       if (task.kind !== 'skilling') throw new Error('sim: ' + task.kind + ' tasks are not built yet');
       const act = activities.get(task.activity), out = { seconds: 0, cooldowns: 0, progress: 0, entries: [] };
       if (!act) throw new Error('sim: no activity ' + task.activity);
@@ -87,6 +112,87 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       sim.credits += G.REROLL_CREDIT_PER_TASK_COMPLETE;
       sim.tasksDone[act.skill]++;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'skilling', tier: act.tier })));
+      return out;
+    },
+    /** The chance that a kill on a slay task corrupts the mob (doubled parts on a Chaos master's task). */
+    corruption: chaosTask => corruptionChance(d, G, chaosTask, readings),
+    /**
+     * Fight the mob of encounter `taskId` until it or the account is out of HP. wait: the mob was just killed, so
+     * its respawn is waited for first. onTask: it is the active slay task's mob. corrupted: it is the corrupted
+     * mob a kill brought back. Returns { seconds, killed, died, counts (toward the task), corrupts (the kill
+     * corrupted the mob), entries }.
+     */
+    kill(taskId, { wait = false, onTask = true, lucky = false, chaosTask = false, corrupted = false } = {}) {
+      const enc = encounterOf.get(taskId), sheet = sheetOf(taskId, corrupted), mob = mobTypes[enc.mobs[0].mobType];
+      const out = { seconds: wait ? respawnSeconds(d, G, onTask) : 0, killed: false, died: false, counts: 0, corrupts: false, entries: [] };
+      const life = mobLife({ G, player: sheet.player, mob: sheet.mob, state: sim.vitals, readings });
+      out.seconds += life.seconds;
+      sim.clock += out.seconds;
+      const bonus = skill => xpBonus(d, G, skill, readings);
+      const chosen = sheet.skills[sim.train];
+      for (const damage of life.hits) {
+        if (!(damage > 0)) continue;
+        const xp = combatXp(G, damage, { skills: sheet.skills, train: sim.train, bonus, lucky: lucky && onTask, readings });
+        for (const [skill, amount] of Object.entries(xp)) if (amount > 0) gainXp(skill, amount, out.entries);
+        if (lucky && onTask && xp[chosen] > 0) gainXp('luck', xp[chosen], out.entries); // rule lucky.mirror
+      }
+      if (life.died) { out.died = true; return out; }
+      out.killed = true;
+      const down = x => Math.floor(x + 1e-9), times = corrupted ? corruption.reKillXp : 1;
+      const doubled = lucky && onTask ? G.LUCK_TASK_XP_MULT - 1 : 0;
+      const flat = (skill, base, more) => down(readings['lucky.xpOrder'] === 'mult' ? base * (1 + bonus(skill)) * (1 + more) * times : base * (1 + bonus(skill) + more) * times);
+      if (onTask && mob.slayXPOnKill) {
+        const xp = flat('slay', mob.slayXPOnKill, doubled);
+        gainXp('slay', xp, out.entries);
+        if (doubled) gainXp('luck', xp, out.entries);
+      }
+      if (mob.spiritXPOnKill) gainXp('spirit', flat('spirit', mob.spiritXPOnKill, readings['spirit.luckyXp'] ? doubled : 0), out.entries);
+      sim.vitals.spirit = Math.min(sheet.maxSpirit, sim.vitals.spirit + spiritRegen(d, G, sheet.maxSpirit));
+      // loot
+      const rolls = (onTask ? readings['slay.taskLoot'] * (chaosTask ? corruption.chaosTaskRolls : 1) : 1) * (corrupted ? corruption.reKillRolls : 1);
+      for (let i = 0; i < rolls; i++) {
+        const loot = lootRoll(enc, d.itemsData || {}, { rares: onTask, once: id => book.owned.has(mobEntry.get(taskId + '/' + id)), uniform });
+        for (const [id, n] of loot.items) keep(id, n);
+        if (onTask) out.entries.push(...account.took(book.roll({ of: 'lootRoll', encounter: taskId }, { drops: loot.drops })));
+      }
+      if (onTask && !corrupted) out.corrupts = uniform() < sim.corruption(chaosTask);
+      // how far the kill moves the task: the Reducer and the Extender, when worn
+      out.counts = corrupted && !readings['slay.corruptedReKill'].counts ? 0 : 1;
+      if (onTask && out.counts) for (const { special } of modules.SpecialEffects.getEquippedSpecials(d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], d.itemsData || {})) {
+        if (special.effect === 'slay_double' && uniform() < special.params.doubleChance) out.counts = 2;
+        if (special.effect === 'slay_skip' && uniform() < special.params.skipChance) out.counts = 0;
+      }
+      return out;
+    },
+    /**
+     * Dying (the client's own text): the task is cancelled, at the price of skipping it in reroll credits and
+     * DEATH_GOLD_PER_TOTAL_LEVEL gold per total level, or what is left of each. The account comes back with the HP
+     * rule death.hp is read to give.
+     */
+    die(kind) {
+      sim.deaths++;
+      sim.credits -= Math.min(sim.credits, kind === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST);
+      const gold = sim.items.get('gold') || 0;
+      if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
+      sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
+    },
+    /**
+     * Run a slay task to its end or to the account's death: { kind: 'slay', taskId, quantity, lucky, chaosTask }.
+     * Returns { seconds, kills, progress, died, entries }. A finished slay task pays no reroll credit and rolls
+     * what a finished task rolls.
+     */
+    slayTask(task) {
+      const out = { seconds: 0, kills: 0, progress: 0, died: false, entries: [] };
+      let wait = false, corrupted = false;
+      while (out.progress < task.quantity) {
+        const k = sim.kill(task.taskId, { wait, onTask: true, lucky: !!task.lucky, chaosTask: !!task.chaosTask, corrupted });
+        out.seconds += k.seconds; out.entries.push(...k.entries);
+        if (k.died) { out.died = true; sim.die('slay'); return out; }
+        out.kills++; out.progress += k.counts;
+        wait = true; corrupted = k.corrupts;
+      }
+      sim.tasksDone.slay++;
+      out.entries.push(...account.took(book.roll({ of: 'task', kind: 'slay' })));
       return out;
     },
   };

@@ -170,6 +170,8 @@ export function moduleSources(text) {
  *  - newWeights(client): a copy of the game's Task Weights screen object reading that client copy. Set its `weights`
  *    ({ skills: { skill: lever }, activities, nodes }) and call its working (_calcLuckChance, _getLuckUnlockCount,
  *    _activityLeverMult, _getQuestSextantBonus, …); the methods that draw need a page and throw.
+ *  - rollWith(uniform): from now on the shared modules' rolls (Math.random inside them) take their numbers from
+ *    uniform(), numbers in [0, 1); rollWith(null) gives them back to Math.random.
  *  - slayTiers: the queue panel's table of slay masters, [{ id, prefix, levelMin, levelMax, master }] (null when the
  *    script has none).
  * `data.raidTrees` is the game's raid-trees.json (the talent trees); without it talents count for nothing.
@@ -180,10 +182,14 @@ export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel
   const page = {}; // what the modules see as `window`
   if (data.raidTrees) page.RAID_TREES_DATA = data.raidTrees;
   const srcs = moduleSources(text);
+  // The shared modules roll with Math.random (CombatMath.resolveAttack). They are given a Math of their own whose
+  // random can be pointed at a simulation's source of numbers, so the game's own roll code runs on those.
+  let source = null;
+  const rolling = Object.create(Math, { random: { value: () => (source ? source() : Math.random()) } });
   for (const m of MODULES) {
     if (!srcs[m]) throw new Error('game rules: the ' + m + ' module was not found in the game script');
     refuse(srcs[m], 'the ' + m + ' module', FORBIDDEN);
-    new Function(name, 'Math', 'module', 'require', 'window', 'document', 'return ' + srcs[m])(G, Math)(page);
+    new Function(name, 'Math', 'module', 'require', 'window', 'document', 'return ' + srcs[m])(G, rolling)(page);
     if (!page[m]) throw new Error('game rules: the ' + m + ' module did not load');
   }
   const client = clientSource(text);
@@ -211,6 +217,6 @@ export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel
     return makeWeights = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...MODULES, ...SHADOWED, 'process', 'return (' + weights + ')');
   };
   return { G, modules: page, newClient: () => make(G, page, ...shared), newPanel: client => makePanel(G, client, page, ...shared),
-    newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers };
+    newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers, rollWith(uniform) { source = uniform || null; } };
 }
 

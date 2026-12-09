@@ -7,14 +7,16 @@ import { seeded } from '../bound/sampled.js';
 /**
  * game: loadGame()'s result. data: the game's data files and the wiki tables (entries/world.js). seed: the run's luck.
  * Returns the simulation (play.js) with `queue` (queue.js), `weights` (the lever settings the queue rolls by, as the
- * game's Task Weights screen holds them: set weights.weights) and `log`.
+ * game's Task Weights screen holds them: set weights.weights) and `log`. The game's shared modules roll with this
+ * simulation's numbers from here on (one simulation at a time per loaded game).
  */
 export function gameSim(game, data, { seed = 1, total } = {}) {
   const { G } = game, log = collectionLog(game, data, { total });
   const d = emptyAccount(game, data), uniform = seeded(seed);
   d.nodesData = data.nodes; d.skillsData = { skills: data.skills };
   const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
-    entries: log.entries, total: log.total, uniform });
+    entries: log.entries, total: log.total, uniform, modules: game.modules, encounters: data.encounters, mobTypes: data.mobTypes });
+  game.rollWith(uniform); // the game's attack code rolls with this run's luck
   const weights = game.newWeights(d);
   const itemOf = new Map(log.entries.map(e => [e.id, e.itemId]));
   const ownsItem = id => { for (const e of sim.book.owned) if (itemOf.get(e) === id) return true; return false; };

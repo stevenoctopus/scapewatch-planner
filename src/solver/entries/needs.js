@@ -20,6 +20,8 @@
 //   row      where the chance is a row of the activity's loot table: the row's id (an item id, 'scroll_t<k>' for
 //            Bard's scroll row of tier k, 'misc_subtable'), and `sub` the share inside that row. The simulator
 //            draws the row once and stamps by it; the chance says the same thing as a number.
+//   drop     where the way is a mob's rare drop: the item a loot roll drops. The simulator rolls each rare of a
+//            loot roll once (it needs the item as well as the entry) and stamps by what dropped.
 //   after    entry ids that must be owned before this way can grant it (the relic chain, the Extender's tiers).
 //   then     { after, chance }: the chance once those entries are owned (a shiny telescope roll falls back).
 //   feat     what one run must achieve: { underMs }, { wave }, { wave, underMs } or { deposits }.
@@ -267,7 +269,7 @@ export function needOf(entry, world) {
     return { ways: quests.map(q => certain({ of: 'quest', quest: q.id }, ['quest.rewards'])) };
   }
   if (entry.mob) {
-    return { ways: [{ from: { of: 'lootRoll', encounter: entry.group }, chance: 1 / entry.game.oneInChance, rules: ['mob.rares', 'mob.rareIndependent'] }] };
+    return { ways: [{ from: { of: 'lootRoll', encounter: entry.group }, chance: 1 / entry.game.oneInChance, drop: entry.itemId, rules: ['mob.rares', 'mob.rareIndependent'] }] };
   }
   throw new Error('needs: no rule for section ' + s);
 }

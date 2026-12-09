@@ -18,6 +18,7 @@
 // Open rules are read as readings.js says.
 
 import { PLAN } from './readings.js';
+import { xpBonus } from './xp.js';
 
 /** The skills whose spare roll is a double gather (the client's own list); the others save materials instead. */
 const GATHER = ['fish', 'mine', 'forage', 'invoke', 'farm', 'plunder', 'bard', 'vigor'];
@@ -29,9 +30,7 @@ const GATHER = ['fish', 'mine', 'forage', 'invoke', 'farm', 'plunder', 'bard', '
  * uses an input.
  */
 export function skillingRates(d, G, act, readings = PLAN) {
-  const slates = G.SHARD_SETS.filter(s => d.unlocks && d.unlocks[s.bucket] && d.unlocks[s.bucket][s.slateId]);
-  let bonus = d.getSkillXpBonus(act.skill) + slates.reduce((t, s) => t + s.slate.allXP, 0);
-  if (readings['xp.bonusCap'] != null) bonus = Math.min(bonus, readings['xp.bonusCap']);
+  const bonus = xpBonus(d, G, act.skill, readings);
   const success = Math.round(act.xp * (1 + bonus));
   return {
     seconds: d.actionDurationFor(act.skill, act.level),

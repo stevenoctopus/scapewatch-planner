@@ -137,9 +137,10 @@ test('the top damage rate: the game\'s own attack code on the best gear, levels,
   // the fastest dagger at the Vigor cap and with the attack speed talents
   near(dagger.interval, 2.1 * (1 - G.VIGOR_REDUCTION_CAP) * (1 - talent.attackSpeedPct / 100));
   assert.equal(talent.attackSpeedPct, 5);
-  // strength score: Heft 99 with the best potion and every cape, pet, tool and talent, at the top spirit modifier,
-  // plus the best strength gear of every slot
-  const levels = 99 + 22 + d.getCombatBonus('heft');
+  // strength score: Heft 99 with the best potion and every cape, pet, tool and talent, the Slay bonus the server may
+  // add in full (rule combat.serverBonuses), at the top spirit modifier, plus the best strength gear of every slot
+  assert.equal(G.SLAY_BONUS_MAX, 4);
+  const levels = 99 + 22 + d.getCombatBonus('heft') + G.SLAY_BONUS_MAX;
   const gear = slot => Math.max(...Object.values(data.items).filter(it => it.type === 'equipment' && it.slot === slot && (slot !== 'mainhand' || it.attackStyle === 'stab')).map(it => it.meleeStrength || 0));
   const equip = G.EQUIPMENT_SLOTS.reduce((t, slot) => t + gear(slot), 0);
   assert.equal(dagger.maxHit, G.MAX_HIT_BASE + Math.floor((Math.floor(2 * levels * (1 + G.SPIRIT_FACTOR_CAP)) + equip) / 5) + talent.maxHitBonus);

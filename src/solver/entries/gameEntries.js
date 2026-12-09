@@ -70,9 +70,31 @@ function listSection(section, G, panel, d) {
   return out;
 }
 
-/** Mark `entry` as owned on the client copy `d`, the way the game stores it. */
-export function own(d, entry) {
+/**
+ * Which bucket of the client's `unlocks` an item of each unlockType is kept in: the names the client's own code
+ * reads them under. The shards and slates are kept in their set's bucket (Constants SHARD_SETS).
+ */
+const UNLOCK_BUCKET = { tool: 'tools', feather: 'feathers', shard: 'shards', medallion: 'medallions', blueprint: 'blueprints', conduit: 'conduits',
+  sweet: 'sweets', compass: 'compasses', coin_purse: 'coinPurses', looters_sack: 'lootersSacks', relic: 'relics', glyph: 'glyphs', tablet: 'tablets',
+  banner: 'banners', ledger: 'ledgers', beacon: 'beacons', satchel: 'satchels', spice: 'spices', notes: 'notes', corruption: 'corruptions',
+  queue_insert: 'queueInserts', barter_charm: 'barterCharms', queue_row: 'queueRows', lucky_stamp: 'luckyStamps', bounty_seal: 'bountySeals',
+  masters_writ: 'mastersWrits', fourth_option: 'fourthOptions', globe: 'globes', quest_cape: 'questCape', almanac: 'almanacs', hotsauce: 'hotsauces' };
+
+/**
+ * Mark `entry` as owned on the client copy `d`, the way the game stores it: in the log (`collections`), and an
+ * item that unlocks something also in the `unlocks` bucket the client's rate code reads. `sets`: the game's
+ * SHARD_SETS, for the shards and slates.
+ */
+export function own(d, entry, sets = []) {
   const { section, group, itemId } = entry;
+  const item = d.itemsData && d.itemsData[itemId];
+  if (item && item.unlockType) {
+    const set = sets.find(x => x.shardType === item.unlockType || x.slateType === item.unlockType);
+    const bucket = set ? set.bucket : UNLOCK_BUCKET[item.unlockType];
+    if (!bucket) throw new Error('entries: no unlocks bucket known for unlock type ' + item.unlockType);
+    (d.unlocks[bucket] ||= {})[itemId] = true;
+  }
+  if (item && item.slot === 'special') (d.unlocks.specials ||= {})[itemId] = true; // the Specials Armory counts every special ever owned
   if (section === 'pets') {
     const key = group === 'all_skills' ? 'allSkills' : group;
     (d.pets[key] ||= { normal: 0, shiny: 0 })[itemId] = 1;
@@ -120,7 +142,7 @@ export function gameEntries(game, data, { total } = {}) {
   // the game's own counter, on an account owning nothing and on one owning exactly the list
   const count = () => Object.fromEntries(sections.map(s => [s, panel._computeSectionStats(s)]));
   const before = count();
-  for (const e of entries) own(d, e);
+  for (const e of entries) own(d, e, G.SHARD_SETS);
   const after = count();
   for (const s of sections) {
     const mine = entries.filter(e => e.section === s).length;

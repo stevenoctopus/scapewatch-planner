@@ -192,7 +192,8 @@ export function bestEver(game, data) {
 
   // Combat: the most damage a second against one mob, from the game's own attack code (CombatMath.computeAttack).
   // Per weapon style: its fastest weapon at the Vigor cap with the attack speed talents; the strength skill at its
-  // top level with the best potion, every cape, pet, tool and talent and the top spirit modifier; the best
+  // top level with the best potion, every cape, pet, tool and talent, the Slay bonus in full and the top spirit
+  // modifier (both added by the server alone: rule combat.serverBonuses); the best
   // strength gear of every slot (as if one set held them all); every crit source. A blow always hits and rolls its
   // max hit, crits at the crit chance, and meets no defence. Then the style's best gear special (specialAtBest).
   const equipment = Object.values(data.items).filter(it => it.type === 'equipment');
@@ -213,7 +214,7 @@ export function bestEver(game, data) {
     const potion = Math.max(0, ...Object.values(G.COMBAT_POTION_BOOSTS).filter(x => x.style === map.potionStyle).map(x => x.str || 0));
     const attack = (chance, damage) => modules.CombatMath.computeAttack({
       spirit: true, spiritCapePetBonus: G.SPIRIT_FACTOR_CAP, usesAmmo: false, maxHitBonus: fighting.maxHitBonus, minHitBonus: fighting.minHitBonus,
-      acc: { level: 1 }, str: { level: d.skills[map.strSkill].level, equipBonus, potion, cape: d.getCombatBonus(map.strSkill) },
+      acc: { level: 1 }, str: { level: d.skills[map.strSkill].level, equipBonus, potion, cape: d.getCombatBonus(map.strSkill), slay: G.SLAY_BONUS_MAX },
       crit: { sources: critSources, chanceBonus: fighting.critChanceBonus + chance, damageMultBonus: fighting.critDamageMultBonus + damage },
       critChanceDamagePct: critShare });
     const blowOf = a => (a.maxHit + a.critChance * (a.critMaxHit - a.maxHit)) * (1 + a.damageBonus);

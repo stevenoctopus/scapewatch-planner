@@ -12,6 +12,17 @@ export const PLAN = {
   'activity.failLoot': false, // a failed action rolls no loot
   'double.loot': 'own draw', // the extra item of a double gather is drawn on its own
   'lucky.lastInput': 'skipped', // a Lucky processing cooldown with one input left resolves once
+  'xp.rounding': 'down',     // XP the client shows no figure for (damage, kills) is rounded down gain by gain
+  'combat.spirit': 'spent first', // an attack spends its spirit before it is resolved
+  'combat.mob': { spirit: true, tie: 'mob', round: 'up' }, // a mob never runs out of spirit, attacks first on a tie, corrupted stats round up
+  'combat.overkill': false,  // a blow pays XP for the HP it removed only
+  'combat.serverBonuses': 0, // what only the server adds to the player's levels in a fight is left out
+  'combat.luckyShares': 'chosen', // a Lucky slay task doubles the trained skill's share only ('all': every share)
+  'spirit.luckyXp': false,   // a Lucky slay task does not double Spirit XP
+  'slay.taskLoot': 1,        // loot rolls of a kill on a slay task
+  'slay.corruptionSlates': 'outside', // the slates' corruption chance is not doubled on a Chaos master task
+  'slay.corruptedReKill': { counts: false, wait: true }, // the corrupted mob comes after a respawn wait; its re-kill does not count toward the task
+  'death.hp': 1,             // HP after a death ('full': all of it)
 };
 
 /** What is wrong with PLAN against the register's rules: a key that is no open rule there. */

@@ -242,3 +242,45 @@ test('real game: quests and quest unlocks are granted by completing the quest th
   assert.ok(entry('quest_unlocks/' + q.rewards.unlocks[0]).need.ways.some(w => w.from.quest === q.id));
   assert.equal(log().entries.filter(e => e.section === 'quests').length, 200);
 });
+
+test('an entry won is stored the way the game stores it: an unlock goes into the bucket the game\'s rate code reads', { skip: logMissing() || false }, async () => {
+  const { own, emptyAccount } = await import('../src/solver/entries/index.js');
+  const g = game(), data = logData(), log = collectionLog(g, data);
+  const d = emptyAccount(g, data);
+  d.skills = Object.fromEntries(data.skills.map(s => [s.id, { level: 1, xp: 0 }]));
+  const entryOf = itemId => log.entries.find(e => e.itemId === itemId);
+  // a skilling tool dropped by a mob raises that skill's XP bonus
+  const tool = log.entries.find(e => e.mob && data.items[e.itemId].unlockType === 'tool' && data.items[e.itemId].tier === 0);
+  const skill = data.items[tool.itemId].unlockSkill, before = d.getSkillXpBonus(skill);
+  own(d, tool, g.G.SHARD_SETS);
+  assert.equal(d.unlocks.tools[tool.itemId], true);
+  assert.ok(d.getSkillXpBonus(skill) > before);
+  assert.equal(d.collections[tool.group][tool.itemId], true);
+  // the other kinds, each in its own bucket; a shard in its set's bucket; a gear special in the Specials Armory
+  const kinds = { conduit: 'conduits', corruption: 'corruptions', satchel: 'satchels', notes: 'notes', spice: 'spices', hotsauce: 'hotsauces', glyph: 'glyphs',
+    tablet: 'tablets', globe: 'globes', lucky_stamp: 'luckyStamps', coin_purse: 'coinPurses', looters_sack: 'lootersSacks', barter_charm: 'barterCharms',
+    queue_row: 'queueRows', queue_insert: 'queueInserts', bounty_seal: 'bountySeals', masters_writ: 'mastersWrits', fourth_option: 'fourthOptions',
+    quest_cape: 'questCape', almanac: 'almanacs', feather: 'feathers', shard: 'shards', blueprint: 'blueprints', sweet: 'sweets', medallion: 'medallions',
+    compass: 'compasses', relic: 'relics', banner: 'banners', ledger: 'ledgers', beacon: 'beacons' };
+  const types = new Set(Object.values(data.items).map(it => it.unlockType).filter(Boolean));
+  for (const type of types) {
+    const e = log.entries.find(x => data.items[x.itemId] && data.items[x.itemId].unlockType === type);
+    if (!e) continue;
+    own(d, e, g.G.SHARD_SETS);
+    const set = g.G.shardSetForUnlockType(type);
+    const bucket = set ? set.bucket : type === 'tool' ? 'tools' : kinds[type];
+    assert.ok(bucket, 'a bucket for unlock type ' + type);
+    assert.equal(d.unlocks[bucket][e.itemId], true, type);
+  }
+  const special = log.entries.find(e => data.items[e.itemId] && data.items[e.itemId].slot === 'special');
+  own(d, special, g.G.SHARD_SETS);
+  assert.equal(d.unlocks.specials[special.itemId], true);
+  assert.ok(d.hasSlate(g.G.SHARD_SETS[0]) === false);
+});
+
+test('a mob\'s rare drop is tied to the item a loot roll drops, so a simulated drop and its entry are one event', { skip: logMissing() || false }, () => {
+  const log = collectionLog(game(), logData());
+  const mobs = log.entries.filter(e => e.mob);
+  assert.ok(mobs.length > 500);
+  for (const e of mobs) assert.equal(e.need.ways[0].drop, e.itemId, e.id);
+});
