@@ -98,3 +98,28 @@ export function solveEconomy({ resources, columns, needs }, { prices } = {}) {
   const rowPrices = new Map(rowKeys.map((k, i) => [k, lp.y[i]]));
   return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length };
 }
+
+/**
+ * What things made and used are worth in hours of the floor, by the row prices of a solve of `model` (its
+ * rowPrices). Returns worth({ makes?: { res: n }, uses?: { res: n } }): the hours by which that much, made and
+ * used once more, lowers the floor at those prices. Every column of the model is worth at most its own time (the
+ * prices are a proof of the floor), and a column in the answer is worth exactly its time. A resource that is open
+ * or whose rows hold nothing up is worth nothing.
+ */
+export function worth({ resources, needs }, rowPrices) {
+  const y = key => rowPrices.get(key) || 0;
+  const made = new Map(); // resource → hours per unit made
+  const add = (res, v) => { if (v) made.set(res, (made.get(res) || 0) + v); };
+  for (const res of Object.keys(resources)) add(res, y('res:' + res) + y('bal:' + res));
+  for (const n of needs) {
+    const terms = n.terms.filter(([, coef]) => coef > 0);
+    if (terms.length > 1) for (const [res, coef] of terms) add(res, coef * y('need:' + n.id));
+  }
+  const known = res => { if (!resources[res]) throw new Error('economy: resource ' + res + ' is not declared'); return res; };
+  return ({ makes = {}, uses = {} }) => {
+    let hours = 0;
+    for (const [res, n] of Object.entries(makes)) hours += n * (made.get(known(res)) || 0);
+    for (const [res, n] of Object.entries(uses)) hours -= n * y('bal:' + known(res));
+    return hours;
+  };
+}

@@ -2,7 +2,7 @@
 // can be worked out on paper.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { solveEconomy } from '../src/solver/bound/economy.js';
+import { solveEconomy, worth } from '../src/solver/bound/economy.js';
 
 const near = (a, b, eps = 1e-7) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
 const closed = { closed: true };
@@ -182,4 +182,24 @@ test('row prices of one solve prove a floor for other amounts without solving ag
   const unlucky = model({ gem: 10, slay: 100000, pick: 100000 });
   near(solveEconomy(unlucky, { prices: first.rowPrices }).hours, 2500 / 600);
   near(solveEconomy(unlucky).hours, 5000 / 600);
+});
+
+test('what a thing made or used is worth, in hours of the floor: a column in the answer is worth its time, and none is worth more', () => {
+  // ore is mined in time, bars are smelted from ore at once: bar XP needs ore, ore XP comes with the mining
+  const model = {
+    resources: { 'xp:mine': closed, 'xp:smith': closed, ore: closed, 'roll:gem': closed },
+    columns: [{ id: 'mine', hours: 1, makes: { 'xp:mine': 1000, ore: 100, 'roll:gem': 100 } }, { id: 'slow', hours: 1, makes: { 'xp:mine': 400, ore: 50 } },
+      { id: 'smelt', hours: 0, uses: { ore: 1 }, makes: { 'xp:smith': 5 } }],
+    needs: [{ id: 'cape', terms: [['xp:mine', 1]], atLeast: 50000 }, { id: 'smith', terms: [['xp:smith', 1]], atLeast: 50000 }, { id: 'gem', terms: [['roll:gem', 0.001], ['xp:mine', 0]], atLeast: 1 }],
+  };
+  const r = solveEconomy(model), w = worth(model, r.rowPrices);
+  // 50,000 Smith XP is 10,000 ore: 100 h of mining, which also covers the Mine XP and the gem
+  near(r.hours, 100);
+  near(w({ makes: { ore: 100 } }), 1); // an hour's ore is worth the hour
+  near(w({ makes: { 'xp:mine': 1e6, 'roll:gem': 1e6 } }), 0); // what is there in plenty is worth nothing more
+  near(w({ uses: { ore: 100 } }), -1);
+  near(w({ makes: { 'xp:smith': 500 } }), 1);
+  for (const c of model.columns) assert.ok(w(c) <= c.hours + 1e-9, c.id + ' is worth ' + w(c) + ' h, more than its ' + c.hours + ' h');
+  for (const id of ['mine', 'smelt']) near(w(model.columns.find(c => c.id === id)), model.columns.find(c => c.id === id).hours);
+  assert.throws(() => w({ makes: { gold: 1 } }), /economy: resource gold is not declared/);
 });
