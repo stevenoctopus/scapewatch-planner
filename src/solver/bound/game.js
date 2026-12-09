@@ -115,7 +115,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
  * the entries' needs name. Each is published, or the model takes it at the reading that favours the player.
  */
 export const MODEL_RULES = ['activity.xp', 'xp.rounding', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
-  'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
+  'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'queue.writ', 'slay.respawn', 'slay.corruptionRolls',
   'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
   'quest.steps', 'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope',
   'combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.serverBonuses', 'combat.specials', 'combat.luckyShares', 'pvp.ignored', 'slay.corruptedStats'];

@@ -22,7 +22,6 @@ export const PLAN = {
   'slay.taskLoot': 1,        // loot rolls of a kill on a slay task
   'slay.corruptionSlates': 'outside', // the slates' corruption chance is not doubled on a Chaos master task
   'slay.corruptedReKill': { counts: false, wait: true }, // the corrupted mob comes after a respawn wait; its re-kill does not count toward the task
-  'death.hp': 1,             // HP after a death ('full': all of it)
   'craft.xp': { bonus: false }, // a recipe pays its bare xpPerCraft, as one gain per request
   'gear.twoHanded': true,    // a two-handed weapon leaves no room for an offhand item
   'gear.copies': 'each',     // every loadout that wears an item needs its own copy
@@ -39,7 +38,7 @@ export const PLAN = {
   'raid.respawnCut': 'alms', // only the Alms tiers cut the gap between waves
   'raid.completionXp': 'alive', // the flat Delve XP of a clear is paid to a host still standing, with no XP bonus
   'raid.commons': 1,         // how many of its common a cleared run gives a host still standing
-  'raid.death': 'death',     // a host out of HP in a raid pays as for a death (and stays where it was)
+  'raid.death': 'death',     // a host out of HP in a raid pays a death's gold, no reroll credits (and stays where it was)
   'fortress.walk': { stretch: 1.03 }, // Fortress paths are 3% longer than the straight lines between its spots
   'fortress.rarePick': 'any', // a Fortress band hit gives any item of the band, owned or not
   'fortress.rewards': { clones: 'scaled', commons: 1 }, // each clone takes its penalty off the host's share; one of a section's common
@@ -47,6 +46,7 @@ export const PLAN = {
   'plunder.gold': { common: 'low', between: 0 }, // a gold roll pays the low end of its range, rounded down; tiers 1 to 9 pay as tier 0
   'barter.stall': { failSpends: true, carried: 'scrap' }, // a failed stall action spends its gold; a task that has spent the gold it carries goes on with scrap coins
   'barter.stallItems': 'even', // a stall sells the raws and processed items of its skills up to one tier above it, all alike
+  'queue.writ': { lucky: false, discovered: 'stood at' }, // a written task is never Lucky; a place is discovered once the account has stood at it
   'barter.panelOdds': 'even', // a panel row holds any item its type can hold, buys or sells, at any modifier of its range, all alike
   'barter.panelPrice': { buy: 'up', sell: 'down', gearShare: 0.75 }, // a buy rounds up, a sale down; a piece of equipment is valued at 0.75 of its recipe's materials
   'quest.visitStep': 'task', // a quest's visit step is done by a finished task at its node, or by its bank ('arrival': by standing there)

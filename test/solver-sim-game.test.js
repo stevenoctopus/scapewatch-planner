@@ -159,6 +159,31 @@ test('levers on the real game: the Luck lever is paid from the 200 shared credit
   assert.ok(share() > was * 1.4 && sim.skillCredits.shared === 200 - 75 - 75, 'fish ' + was + ' to ' + share());
 });
 
+test('the daily tools on the real game: the trials\' rewards, each once a day of the game\'s clock; the writ only writes where the account has stood', { skip }, () => {
+  const g = game(), G = g.G, sim = gameSim(g, logData(), { seed: 3, startMs: 23 * 3600 * 1000 }); // the run starts at 23:00 UTC
+  const row = () => { const r = sim.queue.newRow('skills', 'tier1'); r.picked = 1; r.options[1].lucky = false; return r; };
+  assert.deepEqual(sim.queue.tools(row()), []); // a fresh account has none of them
+  for (const e of sim.log.entries) if (['lucky_stamp', 'bounty_seal', 'masters_writ'].includes(e.itemId)) sim.book.owned.add(e.id);
+  assert.deepEqual(sim.queue.tools(row()), ['stamp', 'seal', 'writ']);
+  // nothing is discovered but the bank the account starts at, and no activity is done there
+  assert.ok(sim.queue.writable().length > 0 && sim.queue.writable().every(w => w.nodes.length === 0));
+  sim.walk('longha_market');
+  const here = sim.queue.writable().filter(w => w.nodes.length);
+  assert.ok(here.length > 0 && here.every(w => w.nodes.length === 1 && w.nodes[0] === 'longha_market'), JSON.stringify(here));
+  const a = row(), size = a.options[1].quantity;
+  sim.queue.seal(a);
+  assert.equal(a.options[1].quantity, G.BOUNTY_SEAL_MULT * size);
+  const b = row();
+  sim.queue.write(b, { activity: here[0].activity, node: 'longha_market' });
+  const range = sim.queue.sizeRange(here[0].activity, G.LEVER_MAX), t = b.options[1];
+  assert.ok(t.written && !t.lucky && t.quantity >= range.min && t.quantity <= range.max, JSON.stringify(t));
+  assert.ok(range.min > sim.queue.sizeRange(here[0].activity).min); // the writ's own lever at its top, the account's at 0
+  assert.deepEqual(sim.queue.tools(row()), ['stamp']);
+  assert.equal(sim.d.mastersWritDay, G.luckyStampDay(sim.now()));
+  sim.clock += 3600; // past 00:00 UTC
+  assert.deepEqual(sim.queue.tools(row()), ['stamp', 'seal', 'writ']);
+});
+
 test('the Fortress spots are no places for a task: no activity is offered there', { skip }, () => {
   const sim = gameSim(game(), logData(), { seed: 1 });
   for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);

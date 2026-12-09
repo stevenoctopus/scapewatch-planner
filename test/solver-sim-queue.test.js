@@ -15,6 +15,8 @@ const G = {
   adjustedBaseQuantity: (base, lever) => Math.max(10, base + lever * 10),
   quantityRange: b => ({ min: Math.round(b * 0.5), max: Math.round(b * 1.5) }),
   encounterRequirementFailure: () => null,
+  LEVER_MIN: -5, LEVER_MAX: 5, PROCESSING_LEVER_MIN: -3, BOUNTY_SEAL_MULT: 2, LUCKY_STAMP_DAY_MS: 86400000,
+  luckyStampDay(ms) { return Math.floor(ms / this.LUCKY_STAMP_DAY_MS); },
 };
 const activities = new Map([
   ['fish/shrimp', { skill: 'fish', id: 'shrimp', tier: 0, level: 1, kind: 'gathering', nodes: ['pond', 'pier'] }],
@@ -33,6 +35,7 @@ const make = (over = {}) => {
     level: s => state.levels[s] || 1, totalLevel: () => state.totalLevel, owns: id => state.owned.has(id),
     luckyChance: (skill, slay) => slay ? state.lucky.slay : state.lucky.skilling, weights: () => state.weights, almanacMult: () => 1,
     ...(over.quests ? { questSteps: () => over.quests, questBonus: () => over.questBonus || 0 } : {}),
+    ...(over.now ? { now: over.now } : {}), ...(over.discovered ? { discovered: over.discovered } : {}), ...(over.daily ? { daily: over.daily } : {}),
   });
 };
 
@@ -113,6 +116,122 @@ test('a reroll keeps the picked option and rolls two new ones of the lane\'s kin
   assert.equal(row.picked, 0);
   assert.deepEqual(row.options.map(o => o.kind), ['skilling', 'slay', 'slay']);
   assert.throws(() => q.reroll(row, 'skills', 'tier1'), /credits/);
+});
+
+test('a reroll keeps the size of a four-option row: the picked option and three new ones', () => {
+  const q = make({ state: { owned: new Set(['fourth_option']) }, uniform: seq(0.1) }); // 0.1: under the Fourth Option's chance
+  const row = q.newRow('skills', 'tier1');
+  assert.equal(row.options.length, 4);
+  row.picked = 3;
+  const kept = row.options[3];
+  q.reroll(row, 'skills', 'tier1');
+  assert.equal(row.options[0], kept);
+  assert.deepEqual(row.options.map(o => o.kind), ['skilling', 'skilling', 'skilling', 'skilling']);
+});
+
+test('the row a death adds: skilling tasks only, none of them Lucky', () => {
+  const q = make({ state: { lucky: { skilling: 1, slay: 1 } } });
+  const row = q.deathRow();
+  assert.deepEqual(row.options.map(o => o.kind), ['skilling', 'skilling', 'skilling']);
+  assert.ok(row.options.every(o => !o.lucky));
+  assert.equal(row.picked, 0);
+  const four = make({ state: { owned: new Set(['fourth_option']), lucky: { skilling: 1, slay: 1 } }, uniform: seq(0.1) }).deathRow();
+  assert.equal(four.options.length, 4);
+  assert.ok(four.options.every(o => o.kind === 'skilling' && !o.lucky));
+});
+
+// --- the daily tools ---
+const DAY = 86400000;
+const tooled = (over = {}) => {
+  const clock = { ms: 5 * DAY + 1000 };
+  const q = make({ now: () => clock.ms, ...over, state: { owned: new Set(['lucky_stamp', 'bounty_seal', 'masters_writ']), ...over.state } });
+  return { q, clock, row: () => { const r = q.newRow('skills', 'tier1'); r.picked = 1; return r; } };
+};
+
+test('a row offers the tools the account owns and has not used today; none without their unlocks', () => {
+  const { q, row } = tooled();
+  assert.deepEqual(q.tools(row()), ['stamp', 'seal', 'writ']);
+  assert.deepEqual(make().tools(make().newRow('skills', 'tier1')), []);
+  assert.throws(() => make().stamp(make().newRow('skills', 'tier1')), /Lucky Stamp/);
+  assert.deepEqual(tooled({ state: { owned: new Set(['bounty_seal']) } }).q.tools(row()), ['seal']);
+});
+
+test('the Lucky Stamp makes the picked task Lucky, once a day: a new one at 00:00 UTC', () => {
+  const { q, clock, row } = tooled();
+  const a = row(), b = row();
+  q.stamp(a);
+  assert.equal(a.options[1].lucky, true);
+  assert.equal(a.options[1].stamped, true);
+  assert.equal(a.options[2].lucky, false);
+  assert.deepEqual(q.tools(b), ['seal', 'writ']);
+  assert.throws(() => q.stamp(b), /today/);
+  clock.ms = 6 * DAY - 1;
+  assert.throws(() => q.stamp(b), /today/);
+  clock.ms = 6 * DAY;
+  q.stamp(b);
+  assert.equal(b.options[1].lucky, true);
+});
+
+test('a task that rolled Lucky cannot be stamped, but it can be sealed and stays Lucky', () => {
+  const { q, row } = tooled({ state: { lucky: { skilling: 1, slay: 1 } } });
+  const a = row();
+  assert.deepEqual(q.tools(a), ['seal', 'writ']);
+  assert.throws(() => q.stamp(a), /already Lucky/);
+  const size = a.options[1].quantity;
+  q.seal(a);
+  assert.equal(a.options[1].quantity, 2 * size);
+  assert.equal(a.options[1].lucky, true);
+  assert.equal(a.options[1].bounty, true);
+});
+
+test('the Bounty Seal doubles the picked task, a fight\'s kills too; one daily tool per task', () => {
+  const { q, clock, row } = tooled();
+  const a = row();
+  a.picked = 0; // the slay task of a skilling row
+  assert.equal(a.options[0].kind, 'slay');
+  const kills = a.options[0].quantity;
+  q.seal(a);
+  assert.equal(a.options[0].quantity, 2 * kills);
+  assert.deepEqual(q.tools(a), []);
+  assert.throws(() => q.stamp(a), /one daily tool/);
+  assert.throws(() => q.write(a, { activity: 'fish/shrimp', node: 'pond' }), /one daily tool/);
+  const b = row();
+  q.stamp(b);
+  clock.ms += DAY;
+  assert.throws(() => q.seal(b), /one daily tool/);
+  a.picked = 1; // another task of the sealed row can still take a tool
+  assert.deepEqual(q.tools(a), ['stamp', 'seal', 'writ']);
+});
+
+test('the Master\'s Writ replaces the picked task with a chosen activity at a discovered place, at the quantity lever asked, never Lucky', () => {
+  const { q, row } = tooled({ state: { lucky: { skilling: 1, slay: 1 }, totalLevel: 100 }, uniform: seq(0) });
+  const a = row();
+  a.picked = 0;
+  q.write(a, { activity: 'fish/shrimp', node: 'pier' });
+  // gathering base 60 + 6 a hundred levels + 10 a pip at +5 = 116: between 58 and 174, the low end at draw 0
+  assert.deepEqual(a.options[0], { kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pier', quantity: 58, lucky: false, written: true });
+  assert.deepEqual(q.tools(a), []);
+  assert.throws(() => q.write(row(), { activity: 'fish/shrimp', node: 'pier' }), /today/);
+});
+
+test('the writ takes any lever from -5 (-3 for processing) to 5, an activity at the account\'s level, a place that has it and is discovered', () => {
+  const fresh = over => tooled({ uniform: seq(0), ...over });
+  let t = fresh();
+  const a = t.row();
+  t.q.write(a, { activity: 'cook/shrimp', node: 'hearth', lever: -3 });
+  assert.equal(a.options[1].quantity, 5); // 40 - 30 = 10: between 5 and 15
+  t = fresh();
+  assert.throws(() => t.q.write(t.row(), { activity: 'cook/shrimp', node: 'hearth', lever: -4 }), /between -3 and 5/);
+  assert.throws(() => t.q.write(t.row(), { activity: 'fish/shrimp', node: 'pond', lever: 6 }), /between -5 and 5/);
+  assert.throws(() => t.q.write(t.row(), { activity: 'fish/crab', node: 'pier' }), /fish level 20/);
+  assert.throws(() => t.q.write(t.row(), { activity: 'fish/shrimp', node: 'hearth' }), /not at hearth/);
+  assert.throws(() => t.q.write(t.row(), { activity: 'fish/eel', node: 'pier' }), /no activity/);
+  t = fresh({ discovered: n => n === 'pond' });
+  assert.throws(() => t.q.write(t.row(), { activity: 'fish/shrimp', node: 'pier' }), /not discovered/);
+  const b = t.row();
+  t.q.write(b, { activity: 'fish/shrimp', node: 'pond', lever: 0 });
+  assert.equal(b.options[1].quantity, 30);
+  assert.deepEqual(t.q.writable().map(w => w.activity + '@' + w.nodes), ['cook/shrimp@', 'fish/shrimp@pond']);
 });
 
 function mulberry(seed) {

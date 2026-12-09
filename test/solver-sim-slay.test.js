@@ -151,8 +151,20 @@ test('death: the task is cancelled at a skip\'s price in reroll credits and 10 g
   assert.equal(sim.credits, 15);
   assert.equal(sim.items.get('gold'), 0); // 11 skills at level 1 would cost 110
   assert.equal(sim.tasksDone.slay, 0);
-  assert.equal(sim.vitals.hp, 1); // the plan's reading of death.hp
+  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // back with full HP and spirit (death.hp)
+  assert.equal(sim.vitals.spirit, sim.d.getEffectiveMaxSpirit());
   assert.equal(sim.deaths, 1);
+});
+
+test('a skip drops the task for a reroll\'s price by its kind, 5 for a skilling task and 10 for a fight, and is refused without the credits', () => {
+  const sim = make({});
+  sim.credits = 17;
+  assert.deepEqual(sim.skip({ kind: 'slay', taskId: 'slime', quantity: 3 }), { credits: 10 });
+  assert.equal(sim.credits, 7);
+  assert.throws(() => sim.skip({ kind: 'slay', taskId: 'slime', quantity: 3 }), /10 credits, 7 held/);
+  sim.skip({ kind: 'skilling', activity: 'fish/raw_crab', quantity: 3 });
+  assert.equal(sim.credits, 2);
+  assert.equal(sim.tasksDone.slay, 0);
 });
 
 test('auto-eat in a fight: the food comes out of the items and heals by the game\'s own bonus code, never over the most HP', () => {
@@ -216,7 +228,7 @@ test('on the real game: a fresh account kills Feeble Acid Slimes unarmed until t
   const r = sim.runTask({ kind: 'slay', taskId: 'feeble_acid_slime', quantity: 5 });
   assert.ok(r.kills === 5 || r.died);
   assert.ok(sim.clock - before > 4.4, 'at least one attack was made');
-  if (r.died) { assert.equal(sim.vitals.hp, 1); assert.equal(sim.deaths, 1); assert.ok(sim.credits < 200); }
+  if (r.died) { assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); assert.equal(sim.deaths, 1); assert.ok(sim.credits < 200); }
   else { assert.equal(sim.account.skills.slay.xp, 5 * 4); assert.ok(sim.vitals.hp >= 1 && sim.vitals.hp <= 20); }
 });
 

@@ -291,5 +291,20 @@ a level pays a shared credit and a finished task one of its skill's. On the real
 game's own Task Weights object, so its Lucky chance and odds read them. Bank diaries, which make node levers partly
 free, are not played yet (`diary.steps`): every pip is paid.
 
-Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the daily tools, skips, bank diaries.
+The daily tools, skips and the row a death adds follow the wiki's task queue and dying guides (read 2026-12-09).
+`queue.tools(row)`, `queue.stamp(row)`, `queue.seal(row)` and `queue.write(row, { activity, node, lever })` work on
+the picked task of a queued row, each once a day of the game's clock (`sim.now()`, a new one at 00:00 UTC; the run's
+start moment is the option `startMs`), one tool a task: the stamp makes a task Lucky, the seal doubles its quantity
+(a task that rolled Lucky stays Lucky), the writ puts a chosen skilling task in its place at a quantity lever of its
+own. Two things about the writ are not published (`queue.writ`): the plan never makes a written task Lucky and
+counts a place as discovered once the account has stood at it (`sim.seen`). A reroll keeps a row's size (three new
+options on a four-option row). `sim.skip(task)` drops a task for a reroll's price by its kind. A death brings the
+account back with full HP and Spirit (`death.hp`, now published), the queue's `deathRow()` is the all-skilling,
+never-Lucky row it adds, and a death in a raid costs no reroll credits. Where the account comes back is the
+client's constant, Longha Bank; the wiki names Duneridge Bank (`death.respawn`, assumed).
+
+Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, the NEW TASKS bar, bank diaries, the damage of a
+failed Plunder attempt (tier + 1, per the wiki's dying guide). The dungeon code has not yet been checked against the
+wiki's dungeon guide, which says the dead revive between waves, a wipe still pays its commons, and rares have no
+contribution gate.
 

@@ -10,13 +10,18 @@
 //   The size is a whole number between half and one and a half of the adjusted base: the kind's default, plus its
 //   bonus per QUANTITY_MILESTONE_INTERVAL total levels, plus 10 per pip of the quantity lever (queue.quantityRoll:
 //   uniform). Every option rolls Lucky on its own (lucky.perOption).
-//   A reroll keeps the picked option and rolls two new ones of the lane's kind, for the lane's price in credits.
-//   Credits are earned by finished tasks (play.js runTask; rule queue.credits).
+//   A reroll keeps the picked option and rolls the others again in the lane's kind, for the lane's price in credits;
+//   the row keeps its size. Credits are earned by finished tasks (play.js runTask; rule queue.credits).
+//   The row a death adds holds skilling tasks only, none of them Lucky (death.cost).
+//   The daily tools (queue.dailyTools) work on the picked task of a queued row, each once a day of the game's clock
+//   (a new one at 00:00 UTC), one tool a task: the Lucky Stamp makes a task that is not Lucky Lucky, the Bounty Seal
+//   doubles its quantity, the Master's Writ puts a chosen skilling task in its place: an activity at the account's
+//   level, at a discovered place that has it, sized by a quantity lever chosen for the writ alone (queue.writ).
 //   While an active quest waits for a visit the roll can serve, a skilling option is a Quests task at the share the
 //   Task Weights window shows: the Quests lever's weight among the rollable skills', plus the points of the Questing
 //   Sextants and telescopes, 100% at most. What the server then rolls is not published (queue.questShare): the plan
 //   takes the shown share as the chance and every task the account can do at such a step's nodes as alike.
-// Not here yet: the daily tools, skips, the NEW TASKS bar.
+// Not here: the rows of the queue themselves and the NEW TASKS bar (held by whoever plays), skips (play.js).
 
 /**
  * G: the game's Constants. activities: Map 'skill/activity' → { skill, id, level, kind, nodes } (entries/world.js).
@@ -26,9 +31,11 @@
  * almanacMult(skill): the game's _activityLeverMult. uniform(): numbers in [0, 1). purse: who holds the reroll
  * credits, as { credits } (the simulation; by default the queue's own). questSteps(): the visit steps the roll can
  * serve, [{ quest, nodes: [node ids] }] (quests.js viableSteps). questBonus(): the Quests points of the account's
- * tools as a fraction (the game's _getQuestSextantBonus).
+ * tools as a fraction (the game's _getQuestSextantBonus). now(): the game's clock in ms since 00:00 UTC of some day.
+ * discovered(node): whether the place is discovered. daily: who holds the day each tool was last used, as the game's
+ * client does ({ luckyStampDay, bountySealDay, mastersWritDay }).
  */
-export function newQueue({ G, activities, encounters, slayTiers, rollable, level, totalLevel, owns, luckyChance, weights, almanacMult, uniform, purse = { credits: G.STARTING_REROLL_CREDITS }, questSteps = () => [], questBonus = () => 0 }) {
+export function newQueue({ G, activities, encounters, slayTiers, rollable, level, totalLevel, owns, luckyChance, weights, almanacMult, uniform, purse = { credits: G.STARTING_REROLL_CREDITS }, questSteps = () => [], questBonus = () => 0, now = () => 0, discovered = () => true, daily = {} }) {
   const bySkill = new Map();
   for (const [key, a] of activities) (bySkill.get(a.skill) || bySkill.set(a.skill, []).get(a.skill)).push({ key, a });
   const leverOf = (skill, id) => { const w = weights().activities; return (w && w[skill] && w[skill][id]) || {}; };
@@ -62,15 +69,15 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       && !G.encounterRequirementFailure(e, Object.fromEntries(Object.keys(e.skillRequired || {}).map(s => [s, level(s)])), totalLevel()));
     return weigh(mobs, e => (leverOf('slay', e.taskId).weight || 0) * (chaos ? G.CHAOS_LEVER_MULT : 1));
   };
-  const sizeRange = key => {
+  const sizeRange = (key, written) => {
     const mob = key.startsWith('mob:'), act = mob ? null : activities.get(key);
     const hundreds = Math.floor(totalLevel() / G.QUANTITY_MILESTONE_INTERVAL);
     const base = mob ? G.DEFAULT_SLAY_QUANTITY + hundreds * G.QUANTITY_BONUS_SLAY
       : act.kind === 'gathering' ? G.DEFAULT_GATHER_QUANTITY + hundreds * G.QUANTITY_BONUS_GATHER : G.DEFAULT_PROCESS_QUANTITY + hundreds * G.QUANTITY_BONUS_PROCESS;
-    const lever = mob ? leverOf('slay', key.slice(4)).quantity : leverOf(act.skill, act.id).quantity;
+    const lever = written !== undefined ? written : mob ? leverOf('slay', key.slice(4)).quantity : leverOf(act.skill, act.id).quantity;
     return G.quantityRange(G.adjustedBaseQuantity(base, lever || 0));
   };
-  const size = key => { const r = sizeRange(key); return r.min + Math.floor(uniform() * (r.max - r.min + 1)); };
+  const size = (key, written) => { const r = sizeRange(key, written); return r.min + Math.floor(uniform() * (r.max - r.min + 1)); };
   const isLucky = chance => chance > 0 && uniform() < chance;
   // the tasks a Quests roll can be: what the account can do at the nodes of the steps on offer
   const questTasks = () => {
@@ -99,6 +106,21 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
     return { kind: 'slay', taskId: e.taskId, master, quantity: size('mob:' + e.taskId), lucky: isLucky(luckyChance(null, true)) };
   };
   const roll = (kind, master) => (kind === 'slay' ? rollSlay(master) : rollSkilling());
+  // the daily tools: the unlock that gives each, and where the day of its last use is kept
+  const TOOLS = { stamp: { item: 'lucky_stamp', name: 'Lucky Stamp', day: 'luckyStampDay' }, seal: { item: 'bounty_seal', name: 'Bounty Seal', day: 'bountySealDay' },
+    writ: { item: 'masters_writ', name: 'Master\'s Writ', day: 'mastersWritDay' } };
+  const today = () => G.luckyStampDay(now());
+  const ready = tool => owns(TOOLS[tool].item) && daily[TOOLS[tool].day] !== today();
+  const hasTool = task => !!(task.stamped || task.bounty || task.written);
+  /** The picked task of a row, once `tool` may be used on it; throws when it may not. */
+  const toolTask = (tool, row) => {
+    const t = TOOLS[tool], task = row.options[row.picked];
+    if (!owns(t.item)) throw new Error('queue: the ' + t.name + ' is not owned');
+    if (daily[t.day] === today()) throw new Error('queue: today\'s ' + t.name + ' is used; a new one comes at 00:00 UTC');
+    if (hasTool(task)) throw new Error('queue: one daily tool per task');
+    return task;
+  };
+  const used = tool => { daily[TOOLS[tool].day] = today(); };
   const queue = {
     get credits() { return purse.credits; },
     set credits(n) { purse.credits = n; },
@@ -126,13 +148,68 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       if (owns('fourth_option') && uniform() < G.FOURTH_OPTION_CHANCE) options.push(roll(mine, master));
       return { options, picked: 0 };
     },
-    /** Keep the row's picked option and roll two new ones of the lane's kind. */
+    /** The row a death adds: skilling tasks only, none of them Lucky (a new row like any other for the Fourth Option). */
+    deathRow() {
+      const options = [];
+      for (let i = 0; i < G.QUEUE_OPTIONS_PER_SLOT; i++) options.push({ ...rollSkilling(), lucky: false });
+      if (owns('fourth_option') && uniform() < G.FOURTH_OPTION_CHANCE) options.push({ ...rollSkilling(), lucky: false });
+      return { options, picked: 0 };
+    },
+    /** Keep the row's picked option and roll its others again, of the lane's kind. */
     reroll(row, lane, master) {
       const cost = lane === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST, mine = lane === 'slay' ? 'slay' : 'skilling';
       if (queue.credits < cost) throw new Error('queue: a reroll costs ' + cost + ' credits, ' + queue.credits + ' held');
       queue.credits -= cost;
-      row.options = [row.options[row.picked], roll(mine, master), roll(mine, master)];
+      const options = [row.options[row.picked]];
+      while (options.length < row.options.length) options.push(roll(mine, master));
+      row.options = options;
       row.picked = 0;
+      return row;
+    },
+    /** The daily tools the row's picked task can take now, of 'stamp', 'seal' and 'writ'. */
+    tools(row) {
+      const task = row.options[row.picked];
+      if (hasTool(task)) return [];
+      return ['stamp', 'seal', 'writ'].filter(tool => ready(tool) && !(tool === 'stamp' && task.lucky));
+    },
+    /** The Lucky Stamp: the row's picked task becomes Lucky. */
+    stamp(row) {
+      const task = toolTask('stamp', row);
+      if (task.lucky) throw new Error('queue: the task is already Lucky');
+      task.lucky = true; task.stamped = true;
+      used('stamp');
+      return row;
+    },
+    /** The Bounty Seal: the row's picked task is doubled, its quantity or its kills. */
+    seal(row) {
+      const task = toolTask('seal', row);
+      task.quantity *= G.BOUNTY_SEAL_MULT; task.bounty = true;
+      used('seal');
+      return row;
+    },
+    /** What the Master's Writ can write now: [{ skill, activity, nodes }], the discovered places of each activity at the account's level. */
+    writable() {
+      const out = [];
+      for (const skill of rollable) for (const x of bySkill.get(skill) || []) {
+        if (x.a.level <= level(skill)) out.push({ skill, activity: x.key, nodes: x.a.nodes.filter(n => discovered(n)) });
+      }
+      return out;
+    },
+    /**
+     * The Master's Writ: the row's picked task is replaced by `activity` at `node`, sized by the quantity lever
+     * given (the highest unless lowered), which is the writ's own and costs nothing.
+     */
+    write(row, { activity, node, lever = G.LEVER_MAX }) {
+      toolTask('writ', row);
+      const a = activities.get(activity);
+      if (!a || !rollable.includes(a.skill)) throw new Error('queue: no activity ' + activity + ' to write');
+      if (a.level > level(a.skill)) throw new Error('queue: ' + activity + ' needs ' + a.skill + ' level ' + a.level);
+      if (!a.nodes.includes(node)) throw new Error('queue: ' + activity + ' is not at ' + node);
+      if (!discovered(node)) throw new Error('queue: ' + node + ' is not discovered');
+      const low = a.kind === 'processing' ? G.PROCESSING_LEVER_MIN : G.LEVER_MIN;
+      if (!Number.isInteger(lever) || lever < low || lever > G.LEVER_MAX) throw new Error('queue: the writ\'s quantity lever moves between ' + low + ' and ' + G.LEVER_MAX);
+      row.options[row.picked] = { kind: 'skilling', skill: a.skill, activity, node, quantity: size(activity, lever), lucky: false, written: true };
+      used('writ');
       return row;
     },
   };

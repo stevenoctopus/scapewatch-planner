@@ -182,7 +182,7 @@ test('clones share the host\'s potions and food: every member\'s attack takes a 
   assert.equal(sim.vitals.hp, 16);
 });
 
-test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP and the host pays as for a death', () => {
+test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP and the host pays a death\'s gold but no reroll credits', () => {
   const sim = makeRaid({ blows: [4, 4, 4, 4, 4], mobBlows: Array(20).fill(40) });
   sim.items.set('gold', 1000);
   const r = sim.raid('feeble');
@@ -191,8 +191,8 @@ test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP
   assert.equal(sim.account.skills.delve.xp, 2);
   assert.deepEqual(r.entries, []);
   assert.equal(sim.items.get('copper_ore'), undefined);
-  assert.equal(sim.vitals.hp, 1);
-  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25 - 10, 1000 - 10 * 15]);
+  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // HP as after any death (death.hp)
+  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000 - 10 * 15]); // a raid death never costs reroll credits
 });
 
 test('a boss\'s first swing is asked for as a sure crit', () => {

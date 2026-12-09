@@ -34,7 +34,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier = () => 0 }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier = () => 0, startMs = 0 }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const raidOf = new Map(raids.map(r => [r.id, r])), partySize = registered('raid.fullParty').value.size;
@@ -154,13 +154,16 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     sheets.set(key, { version, sheet });
     return sheet;
   };
-  // what a death costs: a skip's reroll credits and the gold, or what is left of each; the HP of rule death.hp
-  const deathCost = kind => {
+  // what skipping a task costs: a reroll's price by the task's kind
+  const skipCost = kind => (kind === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST);
+  // what a death costs: a skip's reroll credits and the gold, or what is left of each; back with full HP and spirit (death.hp)
+  const deathCost = (kind, { raid = false } = {}) => {
     sim.deaths++;
-    sim.credits -= Math.min(sim.credits, kind === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST);
+    if (!raid) sim.credits -= Math.min(sim.credits, skipCost(kind)); // a death in a raid never costs reroll credits (death.cost)
     const gold = sim.items.get('gold') || 0;
     if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
-    sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
+    sim.vitals.hp = d.getEffectiveMaxHP();
+    sim.vitals.spirit = d.getEffectiveMaxSpirit();
   };
   // quests: the client copy holds them as the game does ({ active: { id: { currentStep, … } }, completed: [ids] });
   // an event (a finished task, a kill, a raid's end, an arrival) moves every active quest whose current step it
@@ -201,6 +204,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   const sim = {
     clock: 0, d, account, book, items: new Map(),
     place: mapped ? G.RESPAWN_NODE_ID : null, // the node the account stands at, where there is a map
+    seen: new Set(mapped ? [G.RESPAWN_NODE_ID] : []), // every place the account has stood at (discovered for the Master's Writ: queue.writ)
+    /** The game's clock in ms: the moment the run started (startMs, counted from 00:00 UTC of some day) plus the time played. */
+    now: () => startMs + sim.clock * 1000,
     walked: { seconds: 0, pixels: 0 }, // all the walking so far: to tasks and on bank trips
     // fights: HP and spirit now, the loadout fought with, the XP toggle ('acc' or 'str'), deaths so far
     vitals: modules ? { hp: d.getEffectiveMaxHP(), spirit: d.getEffectiveMaxSpirit() } : null,
@@ -570,6 +576,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (pixels > 0) out.seconds += travel(pixels, won);
       out.pixels = pixels;
       sim.place = to;
+      sim.seen.add(to);
       questEvent({ type: 'arrive', nodeId: to });
       return out;
     },
@@ -612,12 +619,23 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     },
     /**
      * Dying (the client's own text): the task is cancelled, at the price of skipping it in reroll credits and
-     * DEATH_GOLD_PER_TOTAL_LEVEL gold per total level, or what is left of each. The account comes back with the HP
-     * rule death.hp is read to give.
+     * DEATH_GOLD_PER_TOTAL_LEVEL gold per total level, or what is left of each. The account comes back with full HP
+     * and spirit (death.hp). The row the death adds to the queue is the queue's deathRow().
      */
     die(kind) {
       deathCost(kind);
-      if (mapped) { sim.place = G.RESPAWN_NODE_ID; emptyBag(); } // back at the respawn bank
+      if (mapped) { sim.place = G.RESPAWN_NODE_ID; sim.seen.add(sim.place); emptyBag(); } // back at the respawn bank
+    },
+    /**
+     * Skip the task being done ({ kind }): it is dropped for a reroll's price by its kind, REROLL_COST for a
+     * skilling task and SLAY_REROLL_COST for a fight, and pays nothing a finished task pays. Refused without the
+     * credits. (The game allows no skip inside a raid or the Fortress; those are single moves here.)
+     */
+    skip(task) {
+      const cost = skipCost(task.kind);
+      if (sim.credits < cost) throw new Error('sim: a skip of a ' + task.kind + ' task costs ' + cost + ' credits, ' + sim.credits + ' held');
+      sim.credits -= cost;
+      return { credits: cost };
     },
     /**
      * Run a tiered dungeon once, the host with clones for a full party (rules raid.fullParty, raid.party): its
@@ -696,7 +714,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         const commons = raid.dropTable && raid.dropTable.common || [];
         if (commons.length && !host.dead) keep(commons[Math.min(commons.length - 1, Math.floor(uniform() * commons.length))].itemId, readings['raid.commons']);
       }
-      if (host.dead && readings['raid.death'] === 'death') deathCost('slay'); // the account stays where it was
+      if (host.dead && readings['raid.death'] === 'death') deathCost('slay', { raid: true }); // the account stays where it was
       else if (host.dead) sim.vitals.hp = 1;
       questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;

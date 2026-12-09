@@ -72,6 +72,23 @@ test('the account starts at the respawn bank; a walk moves it, takes the route\'
   assert.throws(() => sim.walk('moon'), /no node moon/);
 });
 
+test('the places the account has stood at are kept: where it starts and every arrival', () => {
+  const sim = make();
+  assert.deepEqual([...sim.seen], ['home_bank']);
+  sim.walk('pond');
+  sim.walk('home_bank');
+  assert.deepEqual([...sim.seen], ['home_bank', 'pond']);
+});
+
+test('the game\'s clock: the moment the run starts plus the seconds played', () => {
+  const sim = newSim({ G, d: client(), skills: ['fish', 'vigor', 'life', 'luck'], xpTable: { 1: 0, 2: 30 }, activities: new Map(), entries: [], uniform: () => 0.5,
+    speed: () => ({ base: 10, bonus: 0 }), tooltips: { _computePotionEfficiency: () => 1 }, startMs: 5000 });
+  assert.equal(sim.now(), 5000);
+  sim.walk('pond');
+  assert.equal(sim.now(), 5000 + 10 * 1000);
+  assert.equal(make().now(), 0);
+});
+
 test('an activity is done at a node that offers it', () => {
   const sim = make();
   assert.throws(() => sim.act('fish/raw_crab'), /raw_crab is not offered at home_bank/);

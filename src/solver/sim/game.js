@@ -12,7 +12,7 @@ import { seeded } from '../bound/sampled.js';
  * game's Task Weights screen holds them: set weights.weights) and `log`. The game's shared modules roll with this
  * simulation's numbers from here on (one simulation at a time per loaded game).
  */
-export function gameSim(game, data, { seed = 1, total } = {}) {
+export function gameSim(game, data, { seed = 1, total, startMs = 0 } = {}) {
   const { G } = game, log = collectionLog(game, data, { total });
   const d = emptyAccount(game, data), uniform = seeded(seed);
   d.nodesData = data.nodes; d.skillsData = { skills: data.skills };
@@ -29,7 +29,7 @@ export function gameSim(game, data, { seed = 1, total } = {}) {
   weights.weights = weights.weights || { skills: {}, activities: {}, nodes: {} };
   const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
     entries: log.entries, total: log.total, uniform, curve, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids,
-    levers: weights.weights });
+    levers: weights.weights, startMs });
   game.rollWith(uniform); // the game's attack code rolls with this run's luck
   const itemOf = new Map(log.entries.map(e => [e.id, e.itemId]));
   const ownsItem = id => { for (const e of sim.book.owned) if (itemOf.get(e) === id) return true; return false; };
@@ -42,6 +42,7 @@ export function gameSim(game, data, { seed = 1, total } = {}) {
     luckyChance: (skill, slay) => weights._calcLuckChance(null, skill, slay),
     weights: () => weights.weights || {}, almanacMult: skill => weights._activityLeverMult(skill),
     questSteps: () => viableSteps(log.world, d), questBonus: () => weights._getQuestSextantBonus(),
+    now: () => sim.now(), discovered: node => sim.seen.has(node), daily: d,
   });
   return sim;
 }
