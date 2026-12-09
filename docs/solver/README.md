@@ -537,10 +537,18 @@ options of `routePolicy` (`reroll`, `levers`).
 Played from a new account (this branch only). The lantern's hour is mostly luck (500 kills on average, spread as
 wide), so policies are compared by the hour of each on-task Rage Slime kill, from which the mean hour of the lantern
 follows. One seed, about 85 hours of play: with the fixes alone 500 kills by hour 54 and a mean hour of the lantern
-of about 51; with rerolls at 3 seconds a credit and the levers, 500 kills by hour 38 and a mean of about 38, no
-death in either. The first day is slow in every run (the first slay task is done at hour 5 to 12).
+of about 51; with rerolls at 3 seconds a credit and the Slay pool's levers, 500 kills by hour 38 and a mean of about
+38, no death in either. The first day is slow in every run (the first slay task is done at hour 5 to 12).
 
-Not built yet: the skill levers (toward the fish and the cooking the food needs), the master and the daily tools,
-armour and later weapons, the levers against walking, and the search over milestone orders. The reroll price and the
+`levers.js` `tuneSkills` sets the skilling levers the same way: each skill's lever (its share of the skilling tasks,
+from the shared pool) and each reached activity's weight and size levers (the skill's own pool), by what a fresh
+skilling task is worth an hour. On an armed new account short of food it puts Fish three positions up (175 of the
+239 shared credits), which takes fishing shrimp from 6.7% to 12.6% of the skilling tasks rolled, and makes most
+ordinary tasks one position shorter. With them the same seed has 100 kills by hour 15 instead of 20 and 500 by hour
+37 instead of 38 (mean hour of the lantern about 32 to 37; the run ended at 819 kills, so its tail is estimated).
+Half of the time is still walking.
+
+Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
+(nodes, teleports), and the search over milestone orders. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
 replace.
