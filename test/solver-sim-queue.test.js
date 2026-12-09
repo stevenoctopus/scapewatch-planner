@@ -112,9 +112,6 @@ test('a reroll keeps the picked option and rolls two new ones of the lane\'s kin
   assert.equal(row.picked, 0);
   assert.deepEqual(row.options.map(o => o.kind), ['skilling', 'slay', 'slay']);
   assert.throws(() => q.reroll(row, 'skills', 'tier1'), /credits/);
-  // a finished skilling task pays a credit; a slay task pays none
-  q.finished({ kind: 'slay' }); assert.equal(q.credits, 2);
-  q.finished({ kind: 'skilling' }); assert.equal(q.credits, 3);
 });
 
 function mulberry(seed) {

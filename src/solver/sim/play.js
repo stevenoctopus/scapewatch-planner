@@ -15,7 +15,8 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * G: the game's Constants. d: a client copy owning nothing (entries/gameEntries.js emptyAccount). skills: skill ids.
  * xpTable: { level: XP }. activities: Map 'skill/activity' → activity (entries/world.js). entries: the log's entries
  * with needs. total: the size of the log. uniform(): numbers in [0, 1). readings: how open rules are read.
- * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), act() }.
+ * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
+ * tasksDone, act(), runTask() }.
  */
 export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN }) {
   const byId = new Map(entries.map(e => [e.id, e]));
@@ -42,6 +43,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   };
   const sim = {
     clock: 0, d, account, book, items: new Map(),
+    credits: G.STARTING_REROLL_CREDITS, // reroll credits
+    tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
     /** One cooldown of the activity `key` ('skill/activity'). Returns cooldown()'s result with `entries` won. */
     act(key, { lucky = false } = {}) {
       const act = activities.get(key);
@@ -67,6 +70,24 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         for (const id of as.extra) { keep(id); won.push(...account.took(book.roll(gathered, { row: id }))); }
       }
       return { ...c, entries: won };
+    },
+    /**
+     * Run one queue task to its end: { kind: 'skilling', activity, quantity, lucky }. Returns { seconds, cooldowns,
+     * progress, entries }. A finished skilling task pays its reroll credit (queue.credits) and rolls what a finished
+     * task rolls (the relics and telescopes, by the log book).
+     */
+    runTask(task) {
+      if (task.kind !== 'skilling') throw new Error('sim: ' + task.kind + ' tasks are not built yet');
+      const act = activities.get(task.activity), out = { seconds: 0, cooldowns: 0, progress: 0, entries: [] };
+      if (!act) throw new Error('sim: no activity ' + task.activity);
+      while (out.progress < task.quantity) {
+        const c = sim.act(task.activity, { lucky: task.lucky });
+        out.seconds += c.seconds; out.cooldowns++; out.progress += c.progress; out.entries.push(...c.entries);
+      }
+      sim.credits += G.REROLL_CREDIT_PER_TASK_COMPLETE;
+      sim.tasksDone[act.skill]++;
+      out.entries.push(...account.took(book.roll({ of: 'task', kind: 'skilling', tier: act.tier })));
+      return out;
     },
   };
   return sim;

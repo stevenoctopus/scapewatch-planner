@@ -9,7 +9,7 @@ import { game, logData, logMissing } from './solver/game.js';
 const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
 // a small game under the game's own names; the client copy's rates depend on the level, as the game's do
 const G = {
-  XP_HARD_CAP: 1e6, LIFE_STARTING_XP: 0, LUCK_TASK_XP_MULT: 2, SHARD_SETS: [], GOD_RESOURCE_CONVERSION: {}, CHAOS_RESOURCE_CONVERSION: {},
+  XP_HARD_CAP: 1e6, LIFE_STARTING_XP: 0, LUCK_TASK_XP_MULT: 2, SHARD_SETS: [], STARTING_REROLL_CREDITS: 0, REROLL_CREDIT_PER_TASK_COMPLETE: 1, GOD_RESOURCE_CONVERSION: {}, CHAOS_RESOURCE_CONVERSION: {},
   maxLevelFor: () => 5, collectionUnlockLuckXp: level => level * 10, activityFailXP: xp => Math.max(1, Math.floor(xp * 0.1)),
 };
 const client = () => ({
@@ -95,6 +95,25 @@ test('a raw that turns into its God raw is stored as that, and stamps the God ra
   // success 0.1; God 0.05
   assert.deepEqual(sim.act('fish/star_ore').entries, ['skilling_gather/fish/god_ore']);
   assert.deepEqual([...sim.items], [['star_ore', 1], ['god_ore', 1]]);
+});
+
+test('a task runs until its count is reached, then pays its credit and rolls what a finished task rolls', () => {
+  const relic = { id: 'task_completion_unlocks/novice_loupe', section: 'task_completion_unlocks', itemId: 'novice_loupe',
+    need: { ways: [{ from: { of: 'task', kinds: ['skilling'] }, chance: 1 }] } };
+  const sim = make(seq(0.9, 0.1, 0.5), [relic]); // the actions fail, succeed (row draw 0.5), fail, …
+  sim.credits = 7;
+  const r = sim.runTask({ kind: 'skilling', activity: 'fish/raw_crab', quantity: 2, lucky: false });
+  // fail, success, fail(0.5 is not under 0.5), fail, success: draws 0.9 | 0.1 0.5 | 0.9 | 0.1→? see below
+  assert.equal(r.progress, 2);
+  assert.equal(r.cooldowns, r.seconds / 9);
+  assert.ok(r.cooldowns >= 2);
+  assert.deepEqual(r.entries, ['task_completion_unlocks/novice_loupe']);
+  assert.equal(sim.credits, 8);
+  assert.equal(sim.items.get('raw_crab'), 2);
+  assert.equal(sim.tasksDone.fish, 1);
+  // a Lucky task of 4 is two cooldowns at two a cooldown
+  const lucky = sim.runTask({ kind: 'skilling', activity: 'fish/raw_crab', quantity: 4, lucky: true });
+  assert.equal(lucky.cooldowns, 2);
 });
 
 test('the real game: fishing shrimp from a fresh account to level 10', t => {

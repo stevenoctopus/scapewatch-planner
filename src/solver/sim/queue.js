@@ -11,7 +11,7 @@
 //   bonus per QUANTITY_MILESTONE_INTERVAL total levels, plus 10 per pip of the quantity lever (queue.quantityRoll:
 //   uniform). Every option rolls Lucky on its own (lucky.perOption).
 //   A reroll keeps the picked option and rolls two new ones of the lane's kind, for the lane's price in credits.
-//   A finished skilling task pays REROLL_CREDIT_PER_TASK_COMPLETE credits, a slay task none (queue.credits).
+//   Credits are earned by finished tasks (play.js runTask; rule queue.credits).
 // Not here yet: the Quests share of the skill roll, the daily tools, skips, the NEW TASKS bar.
 
 /**
@@ -19,9 +19,10 @@
  * encounters: mobs.json's. slayTiers: the game's masters' table (rules/gameRules.js). rollable: the rollable skills.
  * level(skill), totalLevel(), owns(itemId): the account. luckyChance(skill, slay): the Lucky chance of one rolled
  * task (the game's own _calcLuckChance). weights(): the lever settings { skills, activities, nodes }.
- * almanacMult(skill): the game's _activityLeverMult. uniform(): numbers in [0, 1).
+ * almanacMult(skill): the game's _activityLeverMult. uniform(): numbers in [0, 1). purse: who holds the reroll
+ * credits, as { credits } (the simulation; by default the queue's own).
  */
-export function newQueue({ G, activities, encounters, slayTiers, rollable, level, totalLevel, owns, luckyChance, weights, almanacMult, uniform }) {
+export function newQueue({ G, activities, encounters, slayTiers, rollable, level, totalLevel, owns, luckyChance, weights, almanacMult, uniform, purse = { credits: G.STARTING_REROLL_CREDITS } }) {
   const bySkill = new Map();
   for (const [key, a] of activities) (bySkill.get(a.skill) || bySkill.set(a.skill, []).get(a.skill)).push({ key, a });
   const leverOf = (skill, id) => { const w = weights().activities; return (w && w[skill] && w[skill][id]) || {}; };
@@ -74,7 +75,8 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
   };
   const roll = (kind, master) => (kind === 'slay' ? rollSlay(master) : rollSkilling());
   const queue = {
-    credits: G.STARTING_REROLL_CREDITS,
+    get credits() { return purse.credits; },
+    set credits(n) { purse.credits = n; },
     rowCount() {
       const byLevel = Math.floor(Math.min(totalLevel(), G.TASK_QUEUE_LEVEL_CAP) / G.TASK_QUEUE_LEVEL_STEP);
       return Math.min(G.TASK_QUEUE_SLOTS, G.TASK_QUEUE_BASE_SLOTS + byLevel + (owns('auditors_docket') ? 1 : 0));
@@ -105,8 +107,6 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       row.picked = 0;
       return row;
     },
-    /** A task was completed: its credits. */
-    finished(task) { if (task.kind === 'skilling') queue.credits += G.REROLL_CREDIT_PER_TASK_COMPLETE; },
   };
   return queue;
 }
