@@ -148,3 +148,25 @@ test('real game: the route policy of a new account goes for its first weapon: th
   sim.items.set('raw_shrimp', 0);
   near(policy.plans(sim).caps.get('gathered:raw_shrimp'), raw + 5);
 });
+
+test('real game: the plan of one entry alone is what it takes to get it now at the account\'s own rates: the lantern\'s kills, the food they eat, the fish the food is made of', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const plan = planOf(g, data, sim, { only: [lantern] });
+  assert.deepEqual(plan.entries.covered, [lantern]);
+  // 1 in 500 a loot roll, one roll a kill (and two on the re-kill of a corrupted mob): just under 500 kills
+  const kill = plan.model.columns.find(c => c.id === 'kill:feeble_rage_slime'), kills = plan.x.get('kill:feeble_rage_slime') + (plan.x.get('luckykill:feeble_rage_slime') || 0);
+  near(kills, 500 / kill.makes['lootRoll:feeble_rage_slime'], 1e-6);
+  // the HP they cost, less the HP at hand, is cooked, and what is cooked is fished: hours of fighting and hours of food
+  const cooked = [...plan.x].filter(([id]) => /^(do|lucky):cook\//.test(id)).reduce((t, [, n]) => t + n, 0);
+  assert.ok(cooked > 100, cooked);
+  const fight = kills * kill.hours;
+  assert.ok(plan.hours > fight * 1.2 && plan.hours < fight * 5, plan.hours + ' hours, ' + fight + ' of them fights');
+  assert.ok(plan.hours > 5 && plan.hours < 40, plan.hours);
+  // nothing of it uses what the account has not reached: no fish above its level, no mob it does not beat
+  for (const [id, n] of plan.x) if (n > 1e-9 && /^(do|lucky):(fish|cook)\//.test(id)) assert.ok(/shrimp/.test(id), id);
+  // what is still at the floor's best-ever figures is left out: a Fortress banner cannot be had this way yet
+  assert.throws(() => planOf(g, data, sim, { only: ['raid_gauntlet/gauntlet_banner_t1'] }), /cannot be had/);
+  // an unarmed new account beats no mob: the lantern cannot be had as it is now
+  assert.throws(() => planOf(g, data, gameSim(g, data, { seed: 1 }), { only: [lantern] }));
+});

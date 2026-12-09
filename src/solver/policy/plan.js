@@ -124,9 +124,12 @@ export function currentRates(game, data, sim, readings = PLAN) {
 /**
  * The plan of what is left to the account of `sim`, at its own rates. Returns lowerBound()'s result (hours, entries
  * covered and left out, x, model) with `rates` and `worth({ makes, uses })`: what things made and used are worth in
- * hours of this plan.
+ * hours of this plan. `only`: the entry ids to plan for and no others: the hours are then what it takes to get
+ * those entries now, at today's rates and levels: by the activities reached and the mobs beaten today alone (no
+ * raid, Fortress run, Barter panel or training of the attack skills, which the plan does not have at the account's
+ * own rates yet), with no walking counted; it throws when they cannot be had that way.
  */
-export function planOf(game, data, sim, { readings = PLAN } = {}) {
+export function planOf(game, data, sim, { readings = PLAN, only = null } = {}) {
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
@@ -134,7 +137,17 @@ export function planOf(game, data, sim, { readings = PLAN } = {}) {
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = readings['slay.taskLoot'] * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
+  // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
+  // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
+  if (only) {
+    input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = [];
+    input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
+    input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);
+    // and nothing that is still at the floor's best-ever figures (`optimistic`): no raid, no Fortress run, no Barter panel, no fight time at the top damage rate
+    input.raids = []; input.endless = []; input.rules = { ...input.rules, panel: null }; input.best = { ...input.best, damage: null };
+  }
   const r = lowerBound(input);
+  if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
 }
 
