@@ -123,6 +123,23 @@ test('the Barter panel on the real game: no roll under Barter 10, then rows from
   assert.equal(sim.barterCredits, 0);
 });
 
+test('a first quest on the real game: three visits by tasks at the Longha market, then its XP, items and credits', { skip }, () => {
+  const sim = gameSim(game(), logData(), { seed: 5 });
+  const q = sim.log.world.quests.get('longha_trade_route');
+  assert.deepEqual(q.steps.map(s => s.nodeId), ['longha_bank', 'longha_market', 'longha_bank']);
+  sim.beginQuest('longha_trade_route');
+  // the market's nearest bank is the Longha bank: a task there does the bank's steps and its own
+  const stall = [...sim.log.world.activities.values()].find(a => a.skill === 'barter' && a.nodes.includes('longha_market') && a.level <= 1 && a.buys);
+  const task = { kind: 'skilling', activity: 'barter/' + stall.id, quantity: 1, node: 'longha_market' };
+  for (const done of [1, 2, 3]) { sim.runTask(task); assert.equal(sim.d.quests.active.longha_trade_route.currentStep, done); }
+  const before = { discover: sim.account.skills.discover.xp, credits: sim.credits, gold: sim.items.get('gold') || 0 };
+  const r = sim.claimQuest('longha_trade_route');
+  assert.deepEqual(r.xp, q.rewards.xp); // Alms 1: no quest bonus yet
+  assert.deepEqual([sim.account.skills.discover.xp - before.discover, sim.credits - before.credits, sim.items.get('gold') - before.gold, sim.items.get('leather_strips')], [1650, 20, 250, 15]);
+  assert.ok(r.entries.includes('quests/longha_trade_route'), r.entries.join(' '));
+  assert.deepEqual(sim.d.quests.completed, ['longha_trade_route']);
+});
+
 test('the Fortress spots are no places for a task: no activity is offered there', { skip }, () => {
   const sim = gameSim(game(), logData(), { seed: 1 });
   for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);

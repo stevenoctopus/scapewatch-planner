@@ -21,6 +21,7 @@ import { raidWave, waveGap, slotGrowth } from './raid.js';
 import { fortressBattle, bagTrip, fortifyXp } from './fortress.js';
 import { plunderGold, withPurses, almsXp } from './gold.js';
 import { stallAction, rollPanel, charmRow } from './barter.js';
+import { questXpBonus, questRefusal, stepDone } from './quests.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
@@ -153,6 +154,20 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     if (gold) sim.items.set('gold', gold - Math.min(gold, G.DEATH_GOLD_PER_TOTAL_LEVEL * d.getTotalLevel()));
     sim.vitals.hp = Math.max(1, Math.min(d.getEffectiveMaxHP(), readings['death.hp'] === 'full' ? Infinity : readings['death.hp']));
   };
+  // quests: the client copy holds them as the game does ({ active: { id: { currentStep, … } }, completed: [ids] });
+  // an event (a finished task, a kill, a raid's end, an arrival) moves every active quest whose current step it
+  // completes, one step each
+  if (!d.quests) d.quests = { active: {}, completed: [] };
+  const bankOf = id => (nodeOf.get(id) || {}).nearestBankId;
+  const questEvent = event => {
+    if (!world || !world.quests) return;
+    for (const [id, state] of Object.entries(d.quests.active)) {
+      const q = world.quests.get(id), step = q.steps[state.currentStep];
+      if (!step || !stepDone(step, event, { bankOf, readings })) continue;
+      sim.questLog.push({ quest: id, step: state.currentStep, at: sim.clock });
+      state.currentStep++;
+    }
+  };
   // the Barter panel's inputs: a skill's level (1 for a skill the account does not have) and the Trader's Notes tiers owned
   const levelOf = skill => (account.skills[skill] ? account.skills[skill].level : 1);
   const notesOwned = () => Object.values(d.unlocks && d.unlocks.notes || {}).filter(Boolean).length;
@@ -186,6 +201,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     autoEat: { hpThreshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION }, eaten: 0,
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
     barterCredits: G.STARTING_BARTER_REROLL_CREDITS || 0, // barter reroll credits (the Barter panel's)
+    questLog: [], // every quest step done: { quest, step, at (the clock) }
     panel: null, // the Barter panel as last rolled: { level, charges, slots, charmed } (none before the first roll: the plan of rule barter.firstPanel)
     tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
     /** One cooldown of the activity `key` ('skill/activity'). Returns cooldown()'s result with `entries` won. */
@@ -253,6 +269,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (act.skill === 'barter') sim.barterCredits += G.BARTER_REROLL_CREDIT_PER_BARTER_TASK;
       sim.tasksDone[act.skill]++;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'skilling', tier: act.tier })));
+      questEvent({ type: 'task', nodeId: mapped ? sim.place : task.node });
       return out;
     },
     /** The chance that a kill on a slay task corrupts the mob (doubled parts on a Chaos master's task). */
@@ -308,6 +325,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       }
       if (life.died) { out.died = true; return out; }
       out.killed = true;
+      questEvent({ type: 'kill', taskId });
       const down = x => Math.floor(x + 1e-9), times = corrupted ? corruption.reKillXp : 1;
       const doubled = lucky && onTask ? G.LUCK_TASK_XP_MULT - 1 : 0;
       const flat = (skill, base, more) => down(readings['lucky.xpOrder'] === 'mult' ? base * (1 + bonus(skill)) * (1 + more) * times : base * (1 + bonus(skill) + more) * times);
@@ -368,15 +386,51 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * paid as one XP gain. Returns { xp, entries }.
      */
     useLamp(itemId, skill, { quantity = 1 } = {}) {
-      const item = d.itemsData && d.itemsData[itemId];
-      if (!G.isCombatXpItem(itemId, item)) throw new Error('sim: ' + itemId + ' pays no XP');
-      if (!G.COMBAT_LAMP_SKILLS.includes(skill)) throw new Error('sim: ' + itemId + ' pays ' + G.COMBAT_LAMP_SKILLS.join(', ') + ' only');
+      const item = d.itemsData && d.itemsData[itemId], lamp = !!item && item.consumableType === 'lamp';
+      if (!lamp && !G.isCombatXpItem(itemId, item)) throw new Error('sim: ' + itemId + ' pays no XP');
+      if (lamp && (skill === 'luck' || !account.skills[skill])) throw new Error('sim: a lamp cannot be used on ' + skill);
+      if (!lamp && !G.COMBAT_LAMP_SKILLS.includes(skill)) throw new Error('sim: ' + itemId + ' pays ' + G.COMBAT_LAMP_SKILLS.join(', ') + ' only');
       const have = sim.items.get(itemId) || 0;
       if (!(Number.isInteger(quantity) && quantity > 0) || have < quantity) throw new Error('sim: ' + quantity + ' ' + itemId + ' asked, ' + have + ' held');
       sim.items.set(itemId, have - quantity);
-      const won = [], xp = G.combatXpFlat(itemId, item) * quantity;
+      // a lamp: its multiplier times the chosen skill's level as the request is made (the plan of rule lamp.use); the
+      // Massive Lamp also pays every other skill but Luck by that skill's own level
+      const won = [], xp = (lamp ? item.xpMultiplier * account.skills[skill].level : G.combatXpFlat(itemId, item)) * quantity;
+      const others = lamp && item.allSkillBonus ? Object.keys(account.skills).filter(s => s !== skill && s !== 'luck').map(s => [s, item.allSkillBonus * account.skills[s].level * quantity]) : [];
       gainXp(skill, xp, won);
+      for (const [s, amount] of others) gainXp(s, amount, won);
       return { xp, entries: won };
+    },
+    /**
+     * Begin quest `questId` (quests.js questRefusal): throws when the game would refuse. Takes no time.
+     */
+    beginQuest(questId) {
+      if (!world || !world.quests) throw new Error('sim: no quests to begin');
+      const no = questRefusal(G, world, d, questId, { levelOf, totalLevel: () => Object.values(account.skills).reduce((t, s) => t + s.level, 0) });
+      if (no) throw new Error('sim: ' + no);
+      d.quests.active[questId] = { currentStep: 0, status: 'active', rewardClaimed: false };
+    },
+    /**
+     * Claim a quest whose steps are all done (rule quest.rewards): its XP with the Alms tiers' quest bonus and no
+     * other (the plan of rule xp.bonusScope), rounded down skill by skill, its items, its reroll credits, its log
+     * entry and unlocks. Takes no time. Returns { xp: { skill: XP }, items: [{ itemId, quantity }], credits, entries }.
+     */
+    claimQuest(questId) {
+      const state = d.quests.active[questId], q = state && world.quests.get(questId);
+      if (!q) throw new Error('sim: ' + questId + ' is not active');
+      if (state.currentStep < q.steps.length) throw new Error('sim: ' + questId + ' has steps left');
+      const out = { xp: {}, items: (q.rewards.items || []).map(r => ({ ...r })), credits: q.rewards.rerollCredits || 0, entries: [] };
+      const bonus = questXpBonus(G, levelOf('alms'));
+      delete d.quests.active[questId];
+      for (const [skill, base] of Object.entries(q.rewards.xp || {})) {
+        out.xp[skill] = Math.floor(base * (1 + bonus) + 1e-9);
+        gainXp(skill, out.xp[skill], out.entries);
+      }
+      for (const r of out.items) keep(r.itemId, r.quantity);
+      sim.credits += out.credits;
+      out.entries.push(...account.took(book.roll({ of: 'quest', quest: questId })));
+      if (!d.quests.completed.includes(questId)) d.quests.completed.push(questId);
+      return out;
     },
     /**
      * Give `gold` to Alms (rule alms.donate): the gold is gone, Alms gains the XP the Alms panel shows for it, and no
@@ -482,6 +536,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (pixels > 0) out.seconds += travel(pixels, won);
       out.pixels = pixels;
       sim.place = to;
+      questEvent({ type: 'arrive', nodeId: to });
       return out;
     },
     /**
@@ -609,6 +664,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       }
       if (host.dead && readings['raid.death'] === 'death') deathCost('slay'); // the account stays where it was
       else if (host.dead) sim.vitals.hp = 1;
+      questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;
     },
     /**
@@ -701,6 +757,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         keep(id, rewards.commons);
         out.commons.push(id);
       }
+      questEvent({ type: 'raid', raidId: 'gauntlet', completed: false, waves: b.waves });
       return out;
     },
     /**
@@ -723,6 +780,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       }
       sim.tasksDone.slay++;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'slay' })));
+      questEvent({ type: 'task', nodeId: encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId });
       return out;
     },
   };

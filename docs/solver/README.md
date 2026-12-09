@@ -190,6 +190,8 @@ values, each tied to its registered rule.
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
 - `raid.js` one raid wave fought by a party (`raidWave`), the gap between waves, the corruption of a wave's slots;
   `sim.raid(id)` in `play.js` runs a tiered dungeon with clones.
+- `quests.js` when a quest may begin (`questRefusal`), what completes a step (`stepDone`), the Alms tiers' quest XP
+  bonus (`questXpBonus`).
 - `barter.js` one cooldown at a Barter stall (`stallAction`) and what a stall sells (`stallItems`); the Barter
   panel: what its rows can hold (`panelItems`), a roll (`rollPanel`) and Trader's Charm (`charmRow`).
 - `gold.js` what a Plunder gold row pays, the Coin Purses' share, the XP of gold given to Alms (`sim.donate`).
@@ -268,5 +270,14 @@ server's: by Steven's decision every item a row's type can hold, both sides and 
 (`barter.panelPrice`): the simulator rounds a buy up and a sale down, values equipment at 0.75 of its materials (seen
 on one account's panel) and does not trade potion rows.
 
-Not built yet: the Chaos Dungeon, quests, Potions of Discovery on tasks.
+Quests are in (`quests.js`; `sim.beginQuest`, `sim.claimQuest`, `sim.questLog`): a quest begins when the game
+would allow it (levels, total level, earlier quests, unlocks, five active at most); its steps are done in order by
+what the account does: a finished task at the step's node, a kill of its mob, a completed dungeon run, a Fortress
+run that clears its wave; a finished quest is claimed for its XP (with the Alms tiers' quest bonus only), items,
+reroll credits, log entry and unlocks. What completes a visit step is the server's (`quest.visitStep`): the plan
+asks for a finished task at the node, and for a bank's step at a node whose nearest bank it is, which is where the
+client offers Quests tasks for it. Lamps can be used (`sim.useLamp`): the multiplier times the chosen skill's level,
+any skill but Luck (`lamp.use` for what the tooltip leaves open).
+
+Not built yet: the Chaos Dungeon, the Quests share of the task roll, Potions of Discovery on tasks.
 
