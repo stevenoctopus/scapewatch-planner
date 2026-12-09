@@ -42,6 +42,7 @@ self.onmessage = e => {
     const ui = {
       html: (html, wide) => post('html', { html, wide }),
       status: (text, err) => post('status', { text, err }),
+      solve: pr => post('solve', { pr }),
       data: html => post('data', { html }),
       download: (name, text) => post('download', { name, text }),
     };

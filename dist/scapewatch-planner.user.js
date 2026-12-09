@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.33
+// @version      0.51.34
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -52,6 +52,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 .btns button.go{background:#56401a}
 .btns button.sm{flex:0 0 auto;font-weight:400;color:#bfae8a}
 .st{min-height:16px;color:#cfe3a8}.st.err{color:#ff9d7a}
+.hsv{padding:3px 8px;background:#1a1712;color:#8f8166;border-bottom:1px solid #3a2f1a;font-size:11px}.hsv.run{color:#cfe3a8;background:#1d2a14}.hsv.err{background:#3a1a14;color:#ff9d7a}
 .hst{padding:4px 8px;background:#1d2a14;color:#cfe3a8;border-bottom:1px solid #3a4a2a;font-size:12px;position:sticky;top:0}.hst.err{background:#3a1a14;color:#ff9d7a}
 .spin{display:inline-block;width:9px;height:9px;margin-right:6px;border:2px solid #cfe3a8;border-top-color:transparent;border-radius:50%;animation:swspin .8s linear infinite;vertical-align:-1px}@keyframes swspin{to{transform:rotate(360deg)}}
 .plan{color:#bfae8a}
@@ -60,6 +61,18 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
 
   // src/ui/shell.js
   var esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+  var PHASES = { start: "waiting for the solver", stage: "today's stage", plan: "the whole plan", next: "the stage after" };
+  var secs = (ms) => (ms < 9950 ? (ms / 1e3).toFixed(1) : String(Math.round(ms / 1e3))) + " s";
+  function solveLine(pr, elapsedMs = 0) {
+    if (!pr) return null;
+    if (pr.state === "solving") {
+      const part = PHASES[pr.phase] || "starting";
+      return { busy: true, err: false, text: "Solving the plan" + (pr.again ? " again with its own Barter prices" : "") + ": " + part + (pr.solves > 0 ? ", step " + pr.solves : "") + " \xB7 " + secs(Math.max(0, elapsedMs)) };
+    }
+    if (pr.state === "done") return { busy: false, err: false, text: "Plan solved in " + secs(pr.ms || 0) + (pr.at ? " at " + pr.at : "") + "." };
+    if (pr.state === "failed") return { busy: false, err: true, text: "Plan not solved" + (pr.at ? " at " + pr.at : "") + ": " + (pr.error || "no reason given") + "." };
+    return null;
+  }
   function createShell({ doc, win, version, cfg, onUi, onShell }) {
     let root = null, body = null, pending = null;
     function mount() {
@@ -67,13 +80,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const host = doc.createElement("div");
       host.id = "sw-planner";
       root = host.attachShadow({ mode: "open" });
-      root.innerHTML = `<style>${CSS}</style><div class="p"><div class="h"><b>Scapewatch Planner <small>v${esc(version)}</small></b><button class="col" title="Collapse">${cfg.collapsed ? "\u25B8" : "\u25BE"}</button></div><div class="hst" style="display:none"></div><div class="b"></div></div>`;
+      root.innerHTML = `<style>${CSS}</style><div class="p"><div class="h"><b>Scapewatch Planner <small>v${esc(version)}</small></b><button class="col" title="Collapse">${cfg.collapsed ? "\u25B8" : "\u25BE"}</button></div><div class="hsv" style="display:none"></div><div class="hst" style="display:none"></div><div class="b"></div></div>`;
       doc.documentElement.appendChild(host);
       const p = root.querySelector(".p");
       body = root.querySelector(".b");
       p.style.left = (cfg.x || 16) + "px";
       p.style.top = (cfg.y || 120) + "px";
       body.style.display = cfg.collapsed ? "none" : "";
+      drawSolve();
       if (pending) {
         body.innerHTML = pending.html;
         p.classList.toggle("wide", !!pending.wide);
@@ -165,6 +179,37 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         bar.style.display = "none";
       }, 8e3);
     }
+    let solveTimer = null, solveBase = 0, solvePr = null;
+    function drawSolve() {
+      const bar = root && root.querySelector(".hsv");
+      if (!bar) return;
+      const ln = solveLine(solvePr, solvePr && solvePr.state === "solving" ? Date.now() - solveBase : 0);
+      bar.textContent = "";
+      if (!ln) {
+        bar.style.display = "none";
+        return;
+      }
+      if (ln.busy) {
+        const sp = doc.createElement("span");
+        sp.className = "spin";
+        bar.appendChild(sp);
+      }
+      bar.appendChild(doc.createTextNode(ln.text));
+      bar.classList.toggle("err", !!ln.err);
+      bar.classList.toggle("run", !!ln.busy);
+      bar.style.display = "";
+    }
+    function solve(pr) {
+      const was = solvePr && solvePr.state === "solving", is = pr && pr.state === "solving";
+      if (is && !was) solveBase = Date.now() - (pr.elapsedMs || 0);
+      solvePr = pr;
+      if (is && !solveTimer) solveTimer = setInterval(drawSolve, 250);
+      if (!is && solveTimer) {
+        clearInterval(solveTimer);
+        solveTimer = null;
+      }
+      drawSolve();
+    }
     function data(h) {
       const el = root && root.querySelector(".data");
       if (el) el.outerHTML = h;
@@ -178,11 +223,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 5e3);
     }
-    return { mount, html, status, data, download };
+    return { mount, html, status, solve, data, download };
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.33" : "dev";
+  var VERSION = true ? "0.51.34" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -16222,7 +16267,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
     let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
     const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), clsOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
-    const allocLP = opts.allocate || allocate;
+    const onProgress = typeof ctx.onProgress === "function" ? ctx.onProgress : null;
+    const allocLP0 = opts.allocate || allocate;
+    let lpSolves = 0;
+    const allocLP = !onProgress ? allocLP0 : (...a) => {
+      const r = allocLP0(...a);
+      try {
+        onProgress({ solves: ++lpSolves });
+      } catch (e) {
+      }
+      return r;
+    };
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
       if (lpLog.probe) {
         lpLog.probe.push({ tracks: tr, need, logRates: lr, aux });
@@ -20008,6 +20063,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
     const gear = stage ? stageGear(m, p, ctx) : [];
     const c = stage ? stageCtx(m, p, ctx, stage, { gear }) : ctx;
+    const tell = (x) => {
+      if (typeof ctx.onProgress === "function") {
+        try {
+          ctx.onProgress(x);
+        } catch (e) {
+        }
+      }
+    };
+    tell({ phase: stage ? "stage" : "plan" });
     const res = simulate(m, p, {}, c, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
@@ -20035,6 +20099,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const now2 = new Set((res.firstSplit && res.firstSplit.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
         snap.stage.gear = { open: gear.map((g) => g.id), made: made.map((g) => g.id), now: gear.filter((g) => now2.has(g.key)).map((g) => g.id) };
       }
+      if (opts.stageNext !== false) tell({ phase: "next" });
       const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made, res.firstSplit && res.firstSplit.left || {});
       if (nx) {
         const priced = [];
@@ -20349,6 +20414,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       return JSON.stringify([ctxSig(ctx), lv, p.collectionsCount || 0, (q.completed || []).length, Object.keys(q.active || {}).sort(), bankSig(ctx, p), bucket2(p.rerollCredits || 0), ctx.goals || null, ctx.taskQueue || null]);
     }
     let panelPrior = null, nowUnpriced = false;
+    let nowProg = null;
+    const progListeners = [];
+    const setProg = (pr) => {
+      nowProg = pr;
+      for (const fn of progListeners) {
+        try {
+          fn(pr);
+        } catch (e) {
+        }
+      }
+    };
     function priorOf(snap) {
       if (!snap || !snap.prices || !(snap.finish > 0)) return null;
       const lent = snap.stage && snap.stage.next && snap.stage.next.priced || [];
@@ -20378,8 +20454,11 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const modelState = { killFactor: m.combat && m.combat.getKillFactor ? m.combat.getKillFactor() : 1 };
         let snap = null;
         const prior = panelPrior, ctxNow = prior ? { ...ctx, panelPrices: prior } : ctx;
+        const again = nowUnpriced;
+        setProg({ state: "solving", phase: "start", solves: 0, elapsedMs: 0, again });
+        const onProg = (x) => setProg({ state: "solving", phase: x.phase, solves: x.solves, elapsedMs: now() - t0, again });
         try {
-          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx: ctxNow, modelState }) : nowPrices(m, accountSnapshot(p), ctxNow, { planLevers: true, staged: true });
+          snap = engine ? await engine.now({ p: accountSnapshot(p), ctx: ctxNow, modelState }, onProg) : nowPrices(m, accountSnapshot(p), ctxNow, { planLevers: true, staged: true });
         } catch (e) {
           snap = { error: String(e && e.message || e) };
         }
@@ -20399,6 +20478,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           nowFailed = sig;
           nowError = snap && snap.error || "the worker gave no prices";
         }
+        setProg(nowSnap ? { state: "done", ms: nowSnap.ms, at, hours: snap.finish } : { state: "failed", error: nowError, at });
         for (const fn of nowListeners) {
           try {
             fn(nowSnap);
@@ -20407,6 +20487,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         }
       } catch (e) {
         nowError = String(e && e.message || e);
+        if (nowProg && nowProg.state === "solving") setProg({ state: "failed", error: nowError, at: /* @__PURE__ */ new Date() });
       } finally {
         nowBusy = false;
         if (nowAgain) {
@@ -20559,6 +20640,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
        * { at, prices, finishHours, t, source: 'plan', ms, snap }.
        */
       getNowPrices: () => nowSnap ? { at: nowSnap.at, prices: nowSnap.snap.prices, finishHours: nowSnap.snap.finish, t: nowSnap.snap.t, before: nowSnap.snap.before || [], oneSided: nowSnap.snap.oneSided || [], source: "plan", ms: nowSnap.ms, snap: nowSnap.snap } : null,
+      /** The solve's progress (see nowProg above), and a listener for its changes (returns its remover). */
+      nowProgress: () => nowProg,
+      onNowProgress(fn) {
+        progListeners.push(fn);
+        return () => {
+          const i = progListeners.indexOf(fn);
+          if (i >= 0) progListeners.splice(i, 1);
+        };
+      },
       /** Why there are no live prices (the last attempt's reason), or null. */
       nowError: () => nowError,
       /** Ask for the live prices again (debounced; nothing is computed while the state's signature is unchanged). */
@@ -20642,6 +20732,16 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const nows = /* @__PURE__ */ new Map(), boosts = /* @__PURE__ */ new Map(), talents = /* @__PURE__ */ new Map();
     worker.onmessage = (e) => {
       const d = e.data || {};
+      if (d.t === "progress") {
+        const w = nows.get(d.nid);
+        if (w && w.onProgress) {
+          try {
+            w.onProgress({ phase: d.phase, solves: d.solves || 0 });
+          } catch (er) {
+          }
+        }
+        return;
+      }
       if (d.t === "now") {
         const w = nows.get(d.nid);
         if (!w) return;
@@ -20675,10 +20775,10 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     };
     worker.postMessage({ t: "init", origin });
     return {
-      now(job) {
+      now(job, onProgress = null) {
         const my = ++nid;
         return new Promise((resolve, reject) => {
-          nows.set(my, { resolve, reject });
+          nows.set(my, { resolve, reject, onProgress });
           try {
             worker.postMessage({ t: "now", nid: my, ...job });
           } catch (e) {
@@ -21641,7 +21741,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.33" : "dev";
+  var VERSION = true ? "0.51.34" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -31422,7 +31522,17 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const coarse = opts.coarse ? { grow: opts.coarse.grow > 0 ? opts.coarse.grow : 0.25, minHours: opts.coarse.minHours > 0 ? opts.coarse.minHours : 0.25 } : null;
     let coarseHold = false, coarseSolve = false, staleActive = null, nextFresh = -Infinity;
     const lpLog = opts.firstSplit ? { calls: /* @__PURE__ */ new WeakMap(), queueOf: /* @__PURE__ */ new WeakMap(), clsOf: /* @__PURE__ */ new WeakMap(), probe: null, canned: null } : null;
-    const allocLP = opts.allocate || allocate;
+    const onProgress = typeof ctx.onProgress === "function" ? ctx.onProgress : null;
+    const allocLP0 = opts.allocate || allocate;
+    let lpSolves = 0;
+    const allocLP = !onProgress ? allocLP0 : (...a) => {
+      const r = allocLP0(...a);
+      try {
+        onProgress({ solves: ++lpSolves });
+      } catch (e) {
+      }
+      return r;
+    };
     const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
       if (lpLog.probe) {
         lpLog.probe.push({ tracks: tr, need, logRates: lr, aux });
@@ -35196,6 +35306,15 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const stage = opts.staged && !ctx.goals ? stageOf(m, p) : null;
     const gear = stage ? stageGear(m, p, ctx) : [];
     const c = stage ? stageCtx(m, p, ctx, stage, { gear }) : ctx;
+    const tell = (x) => {
+      if (typeof ctx.onProgress === "function") {
+        try {
+          ctx.onProgress(x);
+        } catch (e) {
+        }
+      }
+    };
+    tell({ phase: stage ? "stage" : "plan" });
     const res = simulate(m, p, {}, c, {
       expected: false,
       ...opts.maxSteps ? { maxSteps: opts.maxSteps } : {},
@@ -35223,6 +35342,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const now2 = new Set((res.firstSplit && res.firstSplit.before || []).filter((b) => b && b.kind === "own").map((b) => b.key));
         snap.stage.gear = { open: gear.map((g) => g.id), made: made.map((g) => g.id), now: gear.filter((g) => now2.has(g.key)).map((g) => g.id) };
       }
+      if (opts.stageNext !== false) tell({ phase: "next" });
       const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made, res.firstSplit && res.firstSplit.left || {});
       if (nx) {
         const priced = [];
@@ -35471,7 +35591,20 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     try {
       const m = await getModel();
       syncModel(m, d.ctx, d.modelState);
-      post({ t: "now", nid: d.nid, val: nowPrices(m, d.p, d.ctx, { planLevers: true, staged: true }) });
+      let phase = "start", solves = 0, last = 0;
+      const onProgress = (x) => {
+        if (x.phase) {
+          phase = x.phase;
+          solves = 0;
+        }
+        if (x.solves) solves++;
+        const t = Date.now();
+        if (x.phase || t - last >= 200) {
+          last = t;
+          post({ t: "progress", nid: d.nid, phase, solves });
+        }
+      };
+      post({ t: "now", nid: d.nid, val: nowPrices(m, d.p, { ...d.ctx, onProgress }, { planLevers: true, staged: true }) });
     } catch (e) {
       post({ t: "now", nid: d.nid, error: msgOf(e) });
     }
@@ -35558,15 +35691,19 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       console.warn("The solve's worker could not start; picks go by the old estimate:", e);
       engine = null;
     }
-    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === "value", locks: () => cfg });
+    const byPlan = () => OLD_STEPS_OFF || cfg.mode === "value";
+    const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, recipeBook: () => crafting.recipeBook(), livePrices: byPlan, locks: () => cfg });
     simRef = sim;
+    sim.onNowProgress((pr) => {
+      if (ui.solve) ui.solve(pr ? { ...pr, at: pr.at ? pr.at.toLocaleTimeString() : void 0 } : null);
+    });
     sim.onNowPrices(() => {
-      if (cfg.mode === "value") auto.markDirty("plan prices");
+      if (byPlan()) auto.markDirty("plan prices");
       auto.solved();
       if (panel) panel.scheduleRender();
     });
     sim.onBoosts(() => {
-      if (cfg.mode === "value") auto.markDirty("boost values");
+      if (byPlan()) auto.markDirty("boost values");
       if (panel) panel.scheduleRender();
     });
     sim.onTalents(() => {
@@ -35721,6 +35858,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const ui = {
         html: (html, wide) => post("html", { html, wide }),
         status: (text, err) => post("status", { text, err }),
+        solve: (pr) => post("solve", { pr }),
         data: (html) => post("data", { html }),
         download: (name, text) => post("download", { name, text })
       };
@@ -35819,6 +35957,9 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
           break;
         case "status":
           shell.status(m.text, m.err);
+          break;
+        case "solve":
+          shell.solve(m.pr);
           break;
         case "data":
           shell.data(m.html);

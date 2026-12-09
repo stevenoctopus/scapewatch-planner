@@ -3,7 +3,8 @@
 // worker (v0.45.2 froze the panel and overnight mode). The other side is worker/simWorker.js.
 //
 // createSimEngine(worker, origin) -> { now(job), boosts(job), talents(job), stop() }
-//   now({ p, ctx, modelState }) -> Promise of the plan's prices at that state (sim/optionValue.js nowPrices).
+//   now({ p, ctx, modelState }, onProgress?) -> Promise of the plan's prices at that state (sim/optionValue.js
+//     nowPrices); onProgress({ phase, solves }) is called while the worker solves (its 'progress' messages).
 //   boosts({ p, ctx, modelState, snap }) -> Promise of the missing unlock drops' worth there (sim/boosts.js).
 //   talents({ p, ctx, modelState, creditHours, respec }) -> Promise of the talent plan there (sim/talentPlan.js).
 
@@ -12,6 +13,11 @@ export function createSimEngine(worker, origin) {
   const nows = new Map(), boosts = new Map(), talents = new Map();
   worker.onmessage = e => {
     const d = e.data || {};
+    if (d.t === 'progress') {
+      const w = nows.get(d.nid);
+      if (w && w.onProgress) { try { w.onProgress({ phase: d.phase, solves: d.solves || 0 }); } catch (er) { /* the listener's problem */ } }
+      return;
+    }
     if (d.t === 'now') {
       const w = nows.get(d.nid);
       if (!w) return;
@@ -40,10 +46,10 @@ export function createSimEngine(worker, origin) {
   };
   worker.postMessage({ t: 'init', origin });
   return {
-    now(job) {
+    now(job, onProgress = null) {
       const my = ++nid;
       return new Promise((resolve, reject) => {
-        nows.set(my, { resolve, reject });
+        nows.set(my, { resolve, reject, onProgress });
         try { worker.postMessage({ t: 'now', nid: my, ...job }); }
         catch (e) { nows.delete(my); reject(new Error('could not send the account to the solve worker (' + (e.message || e) + ')')); }
       });

@@ -168,6 +168,13 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
   // the snapshot, stage.next.priced, are another state's and are left out), what it draws down of each pool, and
   // for the pools it has no use for the stage after's price and draw (stage.next.pools, .need)
   let panelPrior = null, nowUnpriced = false;
+  // The solve's progress, for the bar at the top of the panel (ui/shell.js solveLine): null before the first solve,
+  // then { state: 'solving', phase ('start' | 'stage' | 'plan' | 'next'), solves (programmes of that part done),
+  // elapsedMs, again (the second pass that prices the Barter panels) } while one runs, { state: 'done', ms, at } or
+  // { state: 'failed', error, at } after it. Listeners are told at every change.
+  let nowProg = null;
+  const progListeners = [];
+  const setProg = pr => { nowProg = pr; for (const fn of progListeners) { try { fn(pr); } catch (e) { /* a listener's problem */ } } };
   function priorOf(snap) {
     if (!snap || !snap.prices || !(snap.finish > 0)) return null;
     const lent = (snap.stage && snap.stage.next && snap.stage.next.priced) || [];
@@ -200,7 +207,10 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
       // has no prices of its own when it prices its panels). The first solve has none, so with panels open it is
       // made once more with its own prices.
       const prior = panelPrior, ctxNow = prior ? { ...ctx, panelPrices: prior } : ctx;
-      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx: ctxNow, modelState }) : nowPrices(m, accountSnapshot(p), ctxNow, { planLevers: true, staged: true }); }
+      const again = nowUnpriced;
+      setProg({ state: 'solving', phase: 'start', solves: 0, elapsedMs: 0, again });
+      const onProg = x => setProg({ state: 'solving', phase: x.phase, solves: x.solves, elapsedMs: now() - t0, again });
+      try { snap = engine ? await engine.now({ p: accountSnapshot(p), ctx: ctxNow, modelState }, onProg) : nowPrices(m, accountSnapshot(p), ctxNow, { planLevers: true, staged: true }); }
       catch (e) { snap = { error: String((e && e.message) || e) }; }
       // a failure leaves no prices: the last ones were another state's, so the planner goes back to the old estimate
       // and nowError says why
@@ -212,9 +222,11 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
         attachBoosts(); computeBoosts();
       }
       else { nowSnap = null; nowEnv = null; nowFailed = sig; nowError = (snap && snap.error) || 'the worker gave no prices'; }
+      setProg(nowSnap ? { state: 'done', ms: nowSnap.ms, at, hours: snap.finish } : { state: 'failed', error: nowError, at });
       for (const fn of nowListeners) { try { fn(nowSnap); } catch (e) { /* a listener's problem */ } }
     } catch (e) {
       nowError = String((e && e.message) || e);
+      if (nowProg && nowProg.state === 'solving') setProg({ state: 'failed', error: nowError, at: new Date() });
     } finally {
       nowBusy = false;
       if (nowAgain) { nowAgain = false; requestNow(); }
@@ -334,6 +346,9 @@ export function createSimApp({ conn, getModel, knowledge, rewards = null, pollMs
      * { at, prices, finishHours, t, source: 'plan', ms, snap }.
      */
     getNowPrices: () => (nowSnap ? { at: nowSnap.at, prices: nowSnap.snap.prices, finishHours: nowSnap.snap.finish, t: nowSnap.snap.t, before: nowSnap.snap.before || [], oneSided: nowSnap.snap.oneSided || [], source: 'plan', ms: nowSnap.ms, snap: nowSnap.snap } : null),
+    /** The solve's progress (see nowProg above), and a listener for its changes (returns its remover). */
+    nowProgress: () => nowProg,
+    onNowProgress(fn) { progListeners.push(fn); return () => { const i = progListeners.indexOf(fn); if (i >= 0) progListeners.splice(i, 1); }; },
     /** Why there are no live prices (the last attempt's reason), or null. */
     nowError: () => nowError,
     /** Ask for the live prices again (debounced; nothing is computed while the state's signature is unchanged). */

@@ -33,7 +33,16 @@ async function now(d) {
   try {
     const m = await getModel();
     syncModel(m, d.ctx, d.modelState);
-    post({ t: 'now', nid: d.nid, val: nowPrices(m, d.p, d.ctx, { planLevers: true, staged: true }) });
+    // progress (a 'progress' message per part of the solve, then at most one every 200 ms): which part is being
+    // solved and how many programmes of it are done. A message leaves a worker while it works, so the bar moves.
+    let phase = 'start', solves = 0, last = 0;
+    const onProgress = x => {
+      if (x.phase) { phase = x.phase; solves = 0; }
+      if (x.solves) solves++;
+      const t = Date.now();
+      if (x.phase || t - last >= 200) { last = t; post({ t: 'progress', nid: d.nid, phase, solves }); }
+    };
+    post({ t: 'now', nid: d.nid, val: nowPrices(m, d.p, { ...d.ctx, onProgress }, { planLevers: true, staged: true }) });
   } catch (e) { post({ t: 'now', nid: d.nid, error: msgOf(e) }); }
 }
 

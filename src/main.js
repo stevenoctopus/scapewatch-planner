@@ -47,6 +47,7 @@ const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
       case 'store': try { if (m.v == null) win.localStorage.removeItem(m.k); else win.localStorage.setItem(m.k, m.v); } catch (er) { /* full */ } break;
       case 'html': shell.html(m.html, m.wide); break;
       case 'status': shell.status(m.text, m.err); break;
+      case 'solve': shell.solve(m.pr); break;
       case 'data': shell.data(m.html); break;
       case 'download': shell.download(m.name, m.text); break;
       case 'evalResult': { const r = evals.get(m.id); if (r) { evals.delete(m.id); (m.ok ? r.resolve : r.reject)(m.value); } break; }

@@ -49,6 +49,11 @@ test('now: the prices of the state sent, as nowPrices gives them on the same dat
   assert.ok(r.val.finish > 0 && r.val.prices.xp.fish > 0);
   assert.equal(r.val.t, 0);
   assert.deepEqual(JSON.parse(JSON.stringify(r.val)), JSON.parse(JSON.stringify(direct)));
+  // the solve says which part it is on before it answers (the bar at the top of the panel): goals of the caller's
+  // own are no stage, so the part is the whole plan
+  const i8 = out.findIndex(x => x.t === 'now' && x.nid === 8), pg = out.findIndex(x => x.t === 'progress' && x.nid === 8);
+  assert.ok(pg >= 0 && pg < i8);
+  assert.deepEqual([out[pg].phase, out[pg].solves], ['plan', 0]);
   // a state with nothing left to plan: the reason comes back as the value's error, not as a thrown one
   send({ t: 'now', nid: 9, p, ctx: { ...ctx, goals: { fish: 1 } } });
   const none = await reply(9);

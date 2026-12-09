@@ -357,6 +357,10 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
   // (stages.js stageCtx: the stage's goals, no log, and the gear the stage makes)
   const gear = stage ? stageGear(m, p, ctx) : [];
   const c = stage ? stageCtx(m, p, ctx, stage, { gear }) : ctx;
+  // ctx.onProgress (optional): told which part is being solved ({ phase: 'stage' | 'plan' | 'next' }); simulate adds
+  // { solves } as it goes
+  const tell = x => { if (typeof ctx.onProgress === 'function') { try { ctx.onProgress(x); } catch (e) { /* the listener's problem */ } } };
+  tell({ phase: stage ? 'stage' : 'plan' });
   const res = simulate(m, p, {}, c, {
     expected: false, ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}), ...(opts.planLevers ? { planLevers: true } : {}),
     firstSplit: {
@@ -386,6 +390,7 @@ export function nowPrices(m, p, ctx = {}, opts = {}) {
       snap.stage.gear = { open: gear.map(g => g.id), made: made.map(g => g.id), now: gear.filter(g => now.has(g.key)).map(g => g.id) };
     }
     // (it starts from what today's split leaves of each pool: stages.js, materials today's stage has no use for)
+    if (opts.stageNext !== false) tell({ phase: 'next' });
     const nx = opts.stageNext === false ? null : stagePrices(m, p, ctx, stage, left, made, (res.firstSplit && res.firstSplit.left) || {});
     if (nx) {
       const priced = [];

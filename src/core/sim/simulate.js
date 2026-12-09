@@ -401,7 +401,12 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   // (calls), and while probing (probe: a list) nothing is solved: the programme is recorded and the split's own result
   // is handed back
   const lpLog = opts.firstSplit ? { calls: new WeakMap(), queueOf: new WeakMap(), clsOf: new WeakMap(), probe: null, canned: null } : null;
-  const allocLP = opts.allocate || allocateLP;
+  // ctx.onProgress (optional; the solve's worker, worker/simWorker.js): told { solves: n } after each programme solved,
+  // so a long solve can show that it is moving. It changes nothing in the run.
+  const onProgress = typeof ctx.onProgress === 'function' ? ctx.onProgress : null;
+  const allocLP0 = opts.allocate || allocateLP;
+  let lpSolves = 0;
+  const allocLP = !onProgress ? allocLP0 : (...a) => { const r = allocLP0(...a); try { onProgress({ solves: ++lpSolves }); } catch (e) { /* the listener's problem */ } return r; };
   const allocBase = !lpLog ? allocLP : (tr, need, warm, lr, aux, o) => {
     if (lpLog.probe) { lpLog.probe.push({ tracks: tr, need, logRates: lr, aux }); return { ...lpLog.canned }; }
     const r = allocLP(tr, need, warm, lr, aux, o);

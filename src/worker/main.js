@@ -23,6 +23,7 @@ import { createAlms } from '../app/alms.js';
 import { createFortressRunner } from '../app/fortressRunner.js';
 import { createDungeonRunner } from '../app/dungeonRunner.js';
 import { createSimApp } from '../app/simApp.js';
+import { OLD_STEPS_OFF } from '../app/oldSteps.js';
 import { createSimEngine } from '../app/simEngine.js';
 import { exportData } from '../app/exportData.js';
 import { createPanel } from '../ui/panel.js';
@@ -109,12 +110,17 @@ export function startWorker(win, ui) {
   } catch (e) { console.warn('The solve\'s worker could not start; picks go by the old estimate:', e); engine = null; }
   // the plan's prices at the current state: what value mode's picks and rerolls go by (only with the solve's own
   // worker), and the weight points it would set
-  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, recipeBook: () => crafting.recipeBook(), livePrices: () => cfg.mode === 'value', locks: () => cfg });
+  // (while the old steps are off, app/oldSteps.js, everything that acts reads this solve, so it runs whatever the
+  // Queue tab's mode says)
+  const byPlan = () => OLD_STEPS_OFF || cfg.mode === 'value';
+  const sim = createSimApp({ conn, getModel, knowledge, rewards, engine, recipeBook: () => crafting.recipeBook(), livePrices: byPlan, locks: () => cfg });
   simRef = sim;
+  // the solve's progress, in the bar at the top of the panel (ui/shell.js solve): the time of day goes as text
+  sim.onNowProgress(pr => { if (ui.solve) ui.solve(pr ? { ...pr, at: pr.at ? pr.at.toLocaleTimeString() : undefined } : null); });
   // (new prices re-plan the queue when the picks go by them: value mode)
-  sim.onNowPrices(() => { if (cfg.mode === 'value') auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
+  sim.onNowPrices(() => { if (byPlan()) auto.markDirty('plan prices'); auto.solved(); if (panel) panel.scheduleRender(); });
   // new boost values: shown on the Plan tab, and the queue is planned again when the picks go by the solve's prices
-  sim.onBoosts(() => { if (cfg.mode === 'value') auto.markDirty('boost values'); if (panel) panel.scheduleRender(); });
+  sim.onBoosts(() => { if (byPlan()) auto.markDirty('boost values'); if (panel) panel.scheduleRender(); });
   // the talent plan asked of the solve: shown on the Plan tab, and applied by overnight mode at its next tick
   sim.onTalents(() => { auto.talentsReady(); if (panel) panel.scheduleRender(); });
   panel = createPanel({
