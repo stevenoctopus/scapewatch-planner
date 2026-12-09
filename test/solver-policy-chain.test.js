@@ -1,0 +1,54 @@
+// A chain of steps costed one after the other (src/solver/policy/chain.js): each step alone at the rates the steps
+// before it give, the XP it pays carried on, the plan of the rest last. Skips where the game's files are missing.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chainPlan } from '../src/solver/policy/chain.js';
+import { orderPlan } from '../src/solver/policy/order.js';
+import { planOf } from '../src/solver/policy/plan.js';
+import { gameSim } from '../src/solver/sim/game.js';
+import { game, logData, logMissing } from './solver/game.js';
+
+const skip = logMissing() || false;
+const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+const lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
+
+test('real game: a chain of no steps is the plan of the account as it is', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const chain = chainPlan(g, data, sim, []);
+  near(chain.hours, planOf(g, data, sim, { inputs: true }).hours);
+  assert.deepEqual(chain.steps, []);
+  near(chain.rest, chain.hours);
+});
+
+test('real game: the dagger, then the lantern: each step costs its own hours at the rates before it, and the XP it pays is carried on', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), order = [{ craft: 'copper_dagger' }, lantern];
+  const before = JSON.stringify([sim.account.skills, [...sim.book.owned], sim.d.equipmentLoadouts]);
+  const chain = chainPlan(g, data, sim, order), whole = orderPlan(g, data, sim, order.map(s => [s]));
+  assert.deepEqual(chain.steps.map(s => s.step), order);
+  const [dagger, light] = chain.steps;
+  // the dagger alone: ore mined and bars smelted, well under an hour, paying Mine and Smith XP and no fight
+  assert.ok(dagger.hours > 0.01 && dagger.hours < 1, 'dagger ' + dagger.hours);
+  assert.ok(dagger.xp.mine > 0 && dagger.xp.smith > 0 && !dagger.xp.slay, JSON.stringify(dagger.xp));
+  // the lantern alone, armed: its 500 kills on task and their food; Slay XP on the way
+  assert.ok(light.hours > 6 && light.hours < 20, 'lantern ' + light.hours);
+  assert.ok(light.xp.slay > 0 && light.xp.fish > 0, JSON.stringify(light.xp));
+  // the damage of those kills pays XP though the step asks for none: to Heft (the toggle is on strength), Life and Defend
+  assert.ok(light.xp.heft > 5000 && light.xp.life > 0 && light.xp.defend > 0 && !light.xp.strike, JSON.stringify(light.xp));
+  near(chain.hours, dagger.hours + light.hours + chain.rest);
+  // the two steps cost about what the two phases of one programme do (which may share work between them)
+  near(dagger.hours + light.hours, whole.phases[0].hours + whole.phases[1].hours, 0.05);
+  // the levels that XP gives count in the rest, which one programme does not know of: the chain is under it, not by much
+  assert.ok(chain.hours < whole.hours && chain.hours > 0.97 * whole.hours, chain.hours + ' against ' + whole.hours);
+  // and the lantern is behind the rest: the rest is under the plan of an account that has only made the dagger
+  assert.ok(chain.rest < chainPlan(g, data, sim, [order[0]]).rest - 500);
+  // the account is as it was
+  assert.equal(JSON.stringify([sim.account.skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
+});
+
+test('real game: a level as a step: its XP is what the step costs, and a step the account cannot take throws', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const chain = chainPlan(g, data, sim, [{ skill: 'fish', level: 10 }]);
+  assert.ok(chain.steps[0].hours > 0.5 && chain.steps[0].hours < 6, 'fish 10 ' + chain.steps[0].hours);
+  assert.ok(chain.steps[0].xp.fish >= data.xpTable[10] - 1e-6);
+  assert.throws(() => chainPlan(g, data, sim, [{ skill: 'fish', level: 10 }, { skill: 'fish', level: 5 }]), /chain: fish 5 is reached already/);
+});

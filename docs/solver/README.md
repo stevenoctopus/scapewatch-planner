@@ -684,7 +684,18 @@ drops. A score for a stretch of play has to add up what was made at one plan's p
 hours are nearly all in the last phase, at today's rates: what makes later hours cheaper is levels, tiers and
 gear, so those have to become the steps of an order.
 
-Not built yet: level and tier unlocks as steps of an order, a score for a stretch of play at fixed prices, a
+A chain of steps costed one after the other (`chain.js`). One programme holds about 17 steps; a whole route is a
+chain of hundreds (every boost, the rungs of every level), with the long grind last. `chainPlan(game, data, sim,
+steps)` costs each step alone, at the account's own rates as it then is and with only what it has reached, then
+moves the account on: the step behind it, and the XP the step's answer pays added with the levels that XP gives
+(damage no step asked for is paid to the skill the XP toggle is on). Last comes the plan of the rest. It returns
+`{ hours, steps: [{ step, hours, xp }], rest }`, about 0.3 s a step and 1.5 s for the rest. Against one programme
+it cannot share work between steps, and it knows the levels gained on the way, which the programme does not. For
+a new account the dagger, the Rage Slime lantern and four more boosts take 184 hours of steps and bring the
+estimate from 28,567 to 24,085 hours; the total of a chain is the cost of a real route (the steps, then the
+grind at the rates they leave), so it falls as good steps are added.
+
+Not built yet: the chain built by payback with level rungs as candidates, task prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
 and the choice of the steps the search works on (which milestones, which weapon, which levels on the way to a

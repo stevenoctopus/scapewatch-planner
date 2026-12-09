@@ -1,0 +1,102 @@
+// A chain of steps costed one after the other, for chains too long for one programme (order.js: 17 steps are
+// already a programme of a thousand rows).
+//
+// Each step is costed alone: the least hours that win it for the account as it then is, at its own rates with only
+// what it has reached (plan.js planInput's `now`, what processing takes counted). Then the account moves on: the
+// step is behind it (the entry owned, the level reached, the item worn), and the XP the step's answer pays is
+// added, with the levels that XP gives. The next step is costed there. Last comes the plan of all the rest.
+//
+// An ESTIMATE like order.js, rougher in one way and finer in another. Rougher: one programme may share work
+// between its phases (food made in one for the next, a level's XP paid by a later milestone's kills), a chain may
+// not, and it leaves out what a step leaves over (items made beyond the step, entries won by chance on the way):
+// each is on the side of too many hours. Finer: the levels the XP of a step gives count for every step after it and
+// for the rest, where order.js knows only the levels that are steps themselves.
+//
+// The damage of a step's kills pays XP whether the step asks for it or not: what the step's answer leaves unpaid
+// is paid to the skill the account's XP toggle is on (sim.train), as the simulator would.
+import { boundModel } from '../bound/model.js';
+import { solveEconomy } from '../bound/economy.js';
+import { withOwned } from '../entries/index.js';
+import { crafting } from '../sim/craft.js';
+import { wear } from '../sim/gear.js';
+import { PLAN } from '../sim/readings.js';
+import { planInput } from './plan.js';
+
+/**
+ * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id }.
+ * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays } }], rest (the hours of the plan
+ * of what is left once every step is behind the account) }. The account of `sim` is left as it was.
+ */
+export function chainPlan(game, data, sim, steps, { readings = PLAN } = {}) {
+  const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
+  const top = Math.max(...Object.keys(data.xpTable).map(Number));
+  const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
+  const kind = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : 'level');
+  const name = step => ({ entry: () => step, craft: () => step.craft, level: () => step.skill + ' ' + step.level })[kind(step)]();
+  const out = [];
+  let rest = 0;
+  // the step behind the account while `fn` runs, with the XP its answer paid (all put back afterwards)
+  const behind = (step, xp, fn) => {
+    const was = Object.fromEntries(Object.keys(xp).map(skill => [skill, { ...skills[skill] }]));
+    const gained = () => {
+      for (const [skill, amount] of Object.entries(xp)) { const s = skills[skill]; s.xp = Math.min(G.XP_HARD_CAP, s.xp + amount); s.level = levelAt(skill, s.xp, s.level); }
+      return fn();
+    };
+    try {
+      if (kind(step) === 'entry') {
+        sim.book.owned.add(step);
+        try { return withOwned(d, byId.get(step), G.SHARD_SETS, gained); } finally { sim.book.owned.delete(step); }
+      }
+      if (kind(step) === 'craft') {
+        const worn = d.equipmentLoadouts;
+        try { d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, step.craft, readings); return gained(); } finally { d.equipmentLoadouts = worn; }
+      }
+      return gained();
+    } finally { for (const [skill, s] of Object.entries(was)) Object.assign(skills[skill], s); }
+  };
+  const go = i => {
+    if (i === steps.length) {
+      const { input } = planInput(game, data, sim, { readings, inputs: true });
+      rest = solveEconomy(boundModel(input)).hours;
+      return;
+    }
+    const step = steps[i], k = kind(step);
+    if (k === 'level') {
+      if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
+      if (step.level <= skills[step.skill].level) throw new Error('chain: ' + name(step) + ' is reached already');
+    } else if (k === 'craft') {
+      if (!world.recipes[step.craft]) throw new Error('chain: no recipe makes ' + step.craft);
+      try { crafting(world, d, () => Infinity, step.craft, { readings }); } catch (e) { throw new Error('chain: ' + e.message.replace(/^craft: /, '') + ' when its step comes'); }
+    } else {
+      if (!byId.has(step)) throw new Error('chain: no entry ' + step);
+      if (sim.book.owned.has(step)) throw new Error('chain: ' + step + ' is owned already');
+    }
+    // the step alone, as the account is now: only what it has reached, and no other need
+    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [] });
+    const model = boundModel(input);
+    const needs = k === 'entry' ? model.needs
+      : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]
+        : [{ id: 'craft:' + step.craft, terms: [['crafted:' + step.craft, 1]], atLeast: 1 }];
+    let r;
+    try { r = solveEconomy({ resources: model.resources, columns: model.columns, needs }); }
+    catch (e) { throw new Error('chain: ' + name(step) + ' cannot be had as the account is when its step comes (' + e.message + ')'); }
+    if (r.status !== 'optimal' || (r.omitted && r.omitted.length)) throw new Error('chain: ' + name(step) + ' cannot be had as the account is when its step comes');
+    const columns = new Map(model.columns.map(c => [c.id, c])), xp = {};
+    for (const [id, n] of r.x) for (const skill of Object.keys(skills)) { const made = (columns.get(id).makes || {})['xp:' + skill]; if (made) xp[skill] = (xp[skill] || 0) + n * made; }
+    // damage the answer left unpaid: through the `train:` column of the skill the XP toggle is on (plan.js lists accuracy first)
+    const trains = model.columns.filter(c => c.id.startsWith('train:')), train = trains[sim.train === 'acc' ? 0 : 1];
+    if (train) {
+      const [damage] = Object.keys(train.uses);
+      let left = 0;
+      for (const [id, n] of r.x) { const c = columns.get(id); left += n * (((c.makes || {})[damage] || 0) - ((c.uses || {})[damage] || 0)); }
+      if (left > 0) for (const skill of Object.keys(skills)) { const made = train.makes['xp:' + skill]; if (made) xp[skill] = (xp[skill] || 0) + left * made; }
+    }
+    for (const skill of Object.keys(xp)) if (!(xp[skill] > 1e-6)) delete xp[skill]; // the solver's tie-breaking pushes are no XP
+    // a level's step leaves the account at that level at least (the XP at hand counted toward it)
+    if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);
+    out.push({ step, hours: r.hours, xp });
+    behind(step, xp, () => go(i + 1));
+  };
+  go(0);
+  return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest };
+}
