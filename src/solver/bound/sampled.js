@@ -68,18 +68,29 @@ export function seeded(seed) {
 
 /**
  * The sampled floor of a game (input as for model.js lowerBound):
- * { samples, mean, se, min, max, wald, hours }: the mean of the drawn floors and its standard error, the mean form's
- * floor (`wald`), and `hours`, the better of the two.
+ * { samples, mean, se, min, max, wald, priced, hours }: the mean of the drawn floors and its standard error, the mean
+ * form's floor (`wald`), how many draws were not solved but priced (see below), and `hours`, the better of the two.
  */
-export function sampledBound(input, { samples = 100, seed = 1, onSample } = {}) {
-  const model = boundModel(input), uniform = seeded(seed);
-  const wald = solveEconomy(model).hours;
+export function sampledBound(input, { samples = 100, seed = 1, onSample, wrap = f => f } = {}) {
+  const model = boundModel(input), uniform = seeded(seed), solve = wrap(solveEconomy);
+  const first = solveEconomy(model), wald = first.hours;
+  let prices = first.rowPrices, priced = 0;
   let sum = 0, squares = 0, min = Infinity, max = -Infinity;
   for (let i = 0; i < samples; i++) {
-    const h = solveEconomy({ ...model, needs: drawNeeds(model.needs, uniform) }).hours;
+    const drawn = { ...model, needs: drawNeeds(model.needs, uniform) };
+    let h;
+    try {
+      const r = solve(drawn);
+      h = r.hours; prices = r.rowPrices || prices;
+    } catch (e) {
+      // The solver lost its footing on this draw. Any row prices prove a floor for it (weak duality), so it counts
+      // at what the last solved draw's prices prove: lower than its own floor would be, never higher.
+      if (!/^lp: /.test(e.message)) throw e;
+      h = solveEconomy(drawn, { prices }).hours; priced++;
+    }
     sum += h; squares += h * h; min = Math.min(min, h); max = Math.max(max, h);
     if (onSample) onSample(i + 1, h);
   }
   const mean = sum / samples, se = samples > 1 ? Math.sqrt(Math.max(0, squares / samples - mean * mean) / (samples - 1)) : Infinity;
-  return { samples, mean, se, min, max, wald, hours: Math.max(wald, mean) };
+  return { samples, mean, se, min, max, wald, priced, hours: Math.max(wald, mean) };
 }

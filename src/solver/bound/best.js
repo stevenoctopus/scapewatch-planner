@@ -47,6 +47,16 @@ export function maxedAccount(game, data) {
  * crit chance and crit damage }. Returns { blow, interval, perSecond? }: the expected damage of one attack, the time
  * between attacks, and damage that comes with time alone.
  */
+/** The most separate strikes one attack with this special can be: the attack, and each extra strike or added hit. */
+export function strikesOf(special) {
+  const p = special.params || {};
+  switch (special.effect) {
+    case 'extra_strike': case 'double_shot': case 'arc': return 2 + (p.chain || 0);
+    case 'cleave': case 'pct_hp_damage': case 'full_hp_strike': case 'soul_siphon': return 2;
+    default: return 1;
+  }
+}
+
 export function specialAtBest(special, base) {
   const p = special.params || {}, out = { blow: base.blow, interval: base.interval };
   switch (special.effect) {
@@ -89,6 +99,8 @@ export function bestEver(game, data) {
   const d = maxedAccount(game, data);
   const slates = G.SHARD_SETS.map(s => s.slate);
   const sum = (list, f) => list.reduce((t, x) => t + f(x), 0);
+  // how the server rounds an XP amount is not published (rule xp.rounding): the best case is rounded up
+  const whole = x => Math.ceil(x - 1e-9);
 
   // The client's sum is its tooltip's: tools, pets, capes, perks, medallions, compasses, telescopes, Fortress
   // milestones, beacons, Collector, talents. The slates' XP lines are constants of the game (SHARD_SETS) that the
@@ -168,14 +180,14 @@ export function bestEver(game, data) {
   };
   const pixelsPerSecond = G.totalMovementSpeed(speed);
   const walk = { vigorLevel: speed.vigorLevel, bonus: pixelsPerSecond / G.movementSpeed(speed.vigorLevel) - 1, pixelsPerSecond };
-  const walkXpPerHour = pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + xpBonus('vigor'));
+  const walkXpPerHour = pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * whole(1 + xpBonus('vigor'));
 
   // The Barter panel: a roll costs credits and, once its charges are used up, pays XP for the Barter level and one
   // step for each Trader's Notes tier and for the Broker's Favor talent (the client's _panelXpPayout). Taken with
   // the best Barter XP bonus in case bonuses apply to it. Credits: a Barter task's, one more while a Potion of
   // Discovery has charges (its tooltip: "+1 barter reroll credit on Barter tasks"), and a slay task's with the Penny.
   const steps = Object.values(data.items).filter(it => it.unlockType === 'notes').length + (talents.barterPanelXp || 0);
-  const panel = { skill: 'barter', steps, xp: G.barterPanelXp(G.maxLevelFor('barter'), steps) * (1 + xpBonus('barter')), cost: G.BARTER_REROLL_COST,
+  const panel = { skill: 'barter', steps, xp: whole(G.barterPanelXp(G.maxLevelFor('barter'), steps) * (1 + xpBonus('barter'))), cost: G.BARTER_REROLL_COST,
     creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK + G.DISCOVERY_TASK_BONUS, creditsPerSlayTask: G.BARTER_PENNY_SLAY_CREDIT };
 
   // Combat: the most damage a second against one mob, from the game's own attack code (CombatMath.computeAttack).
@@ -193,6 +205,7 @@ export function bestEver(game, data) {
   const fighting = d.getTalentCombat(), critSources = d.getCritSources();
   const critShare = Math.max(0, ...Object.values(data.items).flatMap(it => (it.passives || []).filter(x => x.effect === 'crit_chance_damage').map(x => x.params.pct)));
   const gearSpecials = Object.entries(data.items).filter(([, it]) => it.slot === 'special' && it.special).map(([id, it]) => ({ id, ...it.special }));
+  let fewest = Infinity, most = 1, timed = 0;
   for (const [style, map] of Object.entries(G.COMBAT_STYLE_MAP)) {
     const weapons = equipment.filter(it => it.slot === 'mainhand' && it.attackStyle === style);
     if (!weapons.length) throw new Error('best: no weapon of style ' + style);
@@ -208,14 +221,19 @@ export function bestEver(game, data) {
     const interval = Math.min(...weapons.map(it => it.attackSpeed)) * (1 - G.VIGOR_REDUCTION_CAP) * (1 - (fighting.attackSpeedPct || 0) / 100);
     const base = { blow: blowOf(a), maxHit: a.maxHit, interval, mobHp: combat.mobHp, mobSpirit: combat.mobSpirit, mobBlow, withCrit: (chance, damage) => blowOf(attack(chance, damage)) };
     const top = { special: null, perSecond: base.blow / interval };
+    combat.strikesPerSecond = Math.max(combat.strikesPerSecond || 0, 1 / interval);
     for (const sp of gearSpecials) {
       if (sp.requiresStyle && sp.requiresStyle.length && !sp.requiresStyle.includes(style)) continue;
       const r = specialAtBest(sp, base), perSecond = r.blow / r.interval + (r.perSecond || 0);
+      fewest = Math.min(fewest, r.interval); most = Math.max(most, strikesOf(sp)); timed += r.perSecond ? 1 / (sp.params.cooldownMs / 1000) : 0;
       if (perSecond > top.perSecond) top.special = sp.id, top.perSecond = perSecond;
     }
     combat.styles[style] = { maxHit: a.maxHit, critMaxHit: a.critMaxHit, critChance: a.critChance, interval, blow: base.blow, ...top };
   }
   combat.damagePerSecond = Math.max(...Object.values(combat.styles).map(x => x.perSecond));
+  // The most separate strikes a second, each of which may round its XP shares up: the shortest time between attacks
+  // any special leaves, the most strikes any special makes of one attack, and the strikes that come with time alone.
+  combat.strikesPerSecond = Math.max(combat.strikesPerSecond, most / fewest) + timed;
 
   // the wait before a raid's next wave: the game's floor, which a full party with every perk reaches
   return { skilling, slay, taskSize, xpBonus, raidWaveSeconds: G.RAID_WAVE_RESPAWN_MIN, walk, walkXpPerHour, panel, combat };

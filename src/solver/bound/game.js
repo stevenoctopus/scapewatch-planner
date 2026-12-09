@@ -32,7 +32,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   // a chest's loot rolls, with the best Potion of Discovery's extra rolls (rules chest.rolls, chest.potionRolls)
   const potionRolls = Math.max(0, ...Object.values(G.DISCOVERY_POTION_LOOKUP).map(p => p.chestBonusRolls || 0));
   // opening one pays chestCompletionXP(tier) Discover XP, taken with the best XP bonus in case bonuses apply to it
-  const chestXp = tier => G.chestCompletionXP(tier) * (1 + best.skilling.discover.xpBonus);
+  const chestXp = tier => Math.ceil(G.chestCompletionXP(tier) * (1 + best.skilling.discover.xpBonus) - 1e-9); // rounded up (rule xp.rounding)
   const chests = Array.from({ length: G.SKILLING_MAX_TIER + 1 }, (_, tier) => ({ tier, rolls: G.scrollSteps(tier) + potionRolls, xp: { skill: 'discover', amount: chestXp(tier) } }));
   const encounters = data.encounters.map(e => {
     if (e.mobs.length !== 1) throw new Error('bound: ' + e.taskId + ' is not one mob (rule slay.respawn)');
@@ -46,7 +46,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   // player's damage can be dealt on Lucky tasks (rule combat.luckyShares).
   const share = (skill, part) => part * (1 + best.xpBonus(skill)) * G.LUCK_TASK_XP_MULT;
   const pairs = new Map(Object.values(G.COMBAT_STYLE_MAP).flatMap(m => [[m.accSkill, 'dodge'], [m.strSkill, 'defend']]));
-  best.damage = { perSecond: best.combat.damagePerSecond, trains: [...pairs].map(([skill, second]) => ({ id: skill,
+  best.damage = { perSecond: best.combat.damagePerSecond, strikesPerSecond: best.combat.strikesPerSecond, trains: [...pairs].map(([skill, second]) => ({ id: skill,
     xp: { [skill]: share(skill, G.COMBAT_XP_CHOSEN_MULTIPLIER), life: share('life', G.COMBAT_XP_LIFE_MULTIPLIER), [second]: share(second, G.COMBAT_XP_SECONDARY_MULTIPLIER) } })) };
 
   // a tiered dungeon is its listed waves, then a corrupted wave and a boss wave (rule raid.waves)
@@ -114,7 +114,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
  * The registered rules the model's own columns rest on (best.js, model.js and the input above), besides the ones
  * the entries' needs name. Each is published, or the model takes it at the reading that favours the player.
  */
-export const MODEL_RULES = ['activity.xp', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
+export const MODEL_RULES = ['activity.xp', 'xp.rounding', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
   'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored',
   'quest.steps', 'vigor.walkXp', 'spirit.killXp', 'spirit.luckyXp', 'spirit.offTask', 'barter.panel', 'barter.firstPanel', 'xp.bonusScope',

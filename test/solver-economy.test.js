@@ -160,3 +160,26 @@ test('the floor is the proven bound, and the report says which needs hold it up'
   near(r.price.get('B'), 4);
   assert.equal(r.status, 'optimal');
 });
+
+test('row prices of one solve prove a floor for other amounts without solving again, never above the true floor', () => {
+  const model = amount => ({
+    resources: { 'roll:slime': closed, 'xp:slay': closed, 'xp:mine': closed },
+    columns: [{ id: 'kill:slime', hours: 1 / 600, makes: { 'roll:slime': 1, 'xp:slay': 40 } }, { id: 'mine/ore', hours: 1, makes: { 'xp:mine': 1000 } }],
+    needs: [
+      { id: 'gem', terms: [['roll:slime', 1 / 500]], atLeast: amount.gem },
+      { id: 'slay', terms: [['xp:slay', 1]], atLeast: amount.slay },
+      { id: 'pick', terms: [['xp:mine', 1], ['xp:slay', 1]], atLeast: amount.pick },
+    ],
+  });
+  const first = solveEconomy(model({ gem: 1, slay: 100000, pick: 100000 })); // 2,500 kills hold everything
+  near(first.hours, 2500 / 600);
+  // twice the Slay XP: the same prices are still the best ones
+  const more = model({ gem: 1, slay: 200000, pick: 100000 });
+  const priced = solveEconomy(more, { prices: first.rowPrices });
+  assert.equal(priced.status, 'priced');
+  near(priced.hours, 5000 / 600);
+  // a gem that takes 10 times the rolls: the old prices put nothing on it, so they prove less than the true floor
+  const unlucky = model({ gem: 10, slay: 100000, pick: 100000 });
+  near(solveEconomy(unlucky, { prices: first.rowPrices }).hours, 2500 / 600);
+  near(solveEconomy(unlucky).hours, 5000 / 600);
+});

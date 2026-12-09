@@ -133,3 +133,16 @@ test('competing clocks: the sampled floor is under the true wait, whether one ro
   // and above the mean form, which only asks for the rarer drop's 5 kills
   assert.ok(kills - 4 * se > 5);
 });
+
+test('a draw the solver gives up on still counts, at what the last solved draw\'s prices prove for it', () => {
+  const input = base({ encounters: [slime], entries: [drop('gem', 1 / 500), drop('shard', 1 / 500)] });
+  const all = sampledBound(input, { samples: 50, seed: 3 });
+  assert.equal(all.priced, 0);
+  let calls = 0;
+  const flaky = (solve) => (model, opts) => { if (!opts && ++calls % 5 === 0) throw new Error('lp: the simplex did not finish'); return solve(model, opts); };
+  const some = sampledBound(input, { samples: 50, seed: 3, wrap: flaky });
+  assert.equal(some.priced, 10);
+  assert.ok(some.mean <= all.mean + 1e-9 && some.mean > 0.9 * all.mean, some.mean + ' against ' + all.mean);
+  // any other failure is not swallowed
+  assert.throws(() => sampledBound(input, { samples: 5, wrap: () => () => { throw new Error('economy: broken'); } }), /broken/);
+});

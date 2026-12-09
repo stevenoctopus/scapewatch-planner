@@ -343,6 +343,8 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   // the Barter panel, and the one panel that may come free before any credit is spent
   assert.equal(input.rules.panel.skill, 'barter');
   near(input.gifts.xp.barter, gifts(game(), logData()).xp.barter + input.rules.panel.xp);
+  assert.equal(input.best.damage.strikesPerSecond, input.best.combat.strikesPerSecond);
+  for (const c of input.chests) assert.equal(Number.isInteger(c.xp.amount), true, 'chest XP of tier ' + c.tier);
   for (const skill of ['vigor', 'spirit', 'barter']) assert.equal(XP_LEDGER[skill].closed, true, skill + ' is closed');
   // every quest, with what its steps ask for that the model counts: levels, dungeons cleared, Fortress waves held
   assert.equal(input.quests.length, 200);
@@ -376,9 +378,9 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   assert.deepEqual(input.chests.map(c => c.rolls), [3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8]);
   assert.deepEqual(input.chests.map(c => c.tier), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   // opening a chest pays (tier + 1) x 250 Discover XP, taken with the best XP bonus; the gift chests' XP is a gift
-  near(input.chests[10].xp.amount, 2750 * (1 + input.best.skilling.discover.xpBonus));
+  near(input.chests[10].xp.amount, Math.ceil(2750 * (1 + input.best.skilling.discover.xpBonus))); // rounded up (rule xp.rounding)
   assert.equal(input.chests[10].xp.skill, 'discover');
-  const giftXp = Object.entries(input.gifts.chests).reduce((t, [tier, n]) => t + n * (Number(tier) + 1) * 250, 0) * (1 + input.best.skilling.discover.xpBonus);
+  const giftXp = Object.entries(input.gifts.chests).reduce((t, [tier, n]) => t + n * Math.ceil((Number(tier) + 1) * 250 * (1 + input.best.skilling.discover.xpBonus)), 0);
   assert.ok(giftXp > 60000, 'gift chest XP ' + giftXp);
   near(input.gifts.xp.discover, gifts(game(), logData()).xp.discover + giftXp);
   const ballad = input.activities.filter(a => a.skill === 'bard').sort((a, b) => b.tier - a.tier)[0];
@@ -431,7 +433,7 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   for (const skill of ['fish', 'mine', 'forage', 'invoke', 'farm', 'plunder']) {
     const b = input.best.skilling[skill];
     const top = Math.max(...input.activities.filter(a => a.skill === skill).map(a => a.xp));
-    crude += 50e6 / (top * (1 + b.xpBonus) * (1 + b.double) * 2) * b.seconds / 3600;
+    crude += 50e6 / (Math.ceil(top * (1 + b.xpBonus)) * (1 + b.double) * 2) * b.seconds / 3600;
   }
   assert.ok(crude > 30, 'the crude floor is ' + crude);
   assert.ok(r.hours > crude, r.hours + ' hours against the crude ' + crude);
@@ -445,7 +447,8 @@ test('real game: the first floor, what it covers, and that it is not below a cru
     const kill = /^(lucky)?kill:(.*)$/.exec(id);
     return sum + (id === 'fight' ? n : kill ? n * input.encounters.find(m => m.taskId === kill[2]).hp / dmg.perSecond / 3600 : 0);
   }, 0);
-  const least = (2 * 100e6 - input.gifts.xp.dodge - input.gifts.xp.defend) / t / dmg.perSecond / 3600;
+  // (a second of fighting also pays each of the two the rounding of its strikes, doubled as on a Lucky task)
+  const least = (2 * 100e6 - input.gifts.xp.dodge - input.gifts.xp.defend) / (t * dmg.perSecond + 2 * dmg.strikesPerSecond * input.rules.luckyXp) / 3600;
   assert.ok(least > 25, 'Dodge and Defend take ' + least + ' hours of fighting');
   assert.ok(fightHours >= least * (1 - 1e-6), fightHours + ' hours of fighting against ' + least);
 });
@@ -456,4 +459,23 @@ test('real game: the sampled floor runs on the real model and is no lower than i
   near(r.wald, floor().hours, 1e-9);
   assert.ok(r.min > 0.9 * r.wald && r.max < 3 * r.wald, 'draws from ' + r.min + ' to ' + r.max + ' against ' + r.wald);
   assert.ok(r.hours >= r.wald);
+});
+
+test('how the server rounds an XP amount is not published, so every amount is counted rounded up', () => {
+  // 10 XP at +25% is 12.5: counted as 13 an action, so 13,000 XP is 1,000 actions
+  const best = base().best; best.skilling.mine = { ...plain, xpBonus: 0.25 };
+  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 13000)], best })).hours, 1000 * 2 / 3600);
+  // a kill's 4 Slay XP at +30% is 5.2: counted as 6
+  const slayer = base().best; slayer.slay.xpBonus = 0.3;
+  const kill = boundModel(base({ encounters: [{ taskId: 'slime', level: 1, slayXp: 4 }], best: slayer })).columns.find(c => c.id === 'kill:slime');
+  near(kill.makes['xp:slay'], 6);
+  // damage XP is paid strike by strike: each strike may round every share up, by less than 1 XP (2 on a Lucky task)
+  const fighter = base().best;
+  fighter.damage = { perSecond: 100, strikesPerSecond: 0.5, trains: [{ id: 'strike', xp: { strike: 0.5, life: 0.2, dodge: 0.2 } }] };
+  const ledger = { mine: { closed: true }, slay: { closed: true }, life: { closed: true }, dodge: { closed: true } };
+  const m = boundModel(base({ best: fighter, xpLedger: ledger, encounters: [{ taskId: 'slime', level: 1, slayXp: 4, hp: 50 }] }));
+  near(m.columns.find(c => c.id === 'fight').makes['xp:life'], 3600 * 0.5 * 2);
+  near(m.columns.find(c => c.id === 'kill:slime').makes['xp:life'], 0.5 * 0.5 * 2); // half a second of fight
+  // Life alone: 7,200 XP from 20 XP of damage a second and 1 XP of rounding a second
+  near(lowerBound(base({ best: fighter, xpLedger: ledger, entries: [cape('life', 7200)] })).hours, 7200 / 21 / 3600);
 });

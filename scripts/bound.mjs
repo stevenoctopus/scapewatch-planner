@@ -41,7 +41,8 @@ if (arg('samples')) {
   const t1 = Date.now();
   const sb = sampledBound(r.input, { samples: arg('samples'), seed: arg('seed') || 1 });
   console.log('Sampled floor: ' + n(sb.mean) + ' hours, the mean of ' + sb.samples + ' draws of every drop\'s luck (standard error ' + n(sb.se) +
-    ', draws from ' + n(sb.min) + ' to ' + n(sb.max) + '). ' + Math.round((Date.now() - t1) / 1000) + ' s.');
+    ', draws from ' + n(sb.min) + ' to ' + n(sb.max) + '). ' + Math.round((Date.now() - t1) / 1000) + ' s.' +
+    (sb.priced ? ' ' + sb.priced + ' draws were counted at what earlier row prices prove (the solver gave up on them); that only lowers the mean.' : ''));
 }
 
 console.log('\nWhat holds the floor up (hours):');

@@ -123,6 +123,8 @@ export function boundModel(input) {
   for (const [skill, levels] of gateLevels) for (const level of levels) {
     needs.push({ id: 'gate:' + skill + '<' + level, terms: [[below(skill, level), 1]], atLeast: xpForLevel(level) });
   }
+  // How the server rounds an XP amount is not published (rule xp.rounding), so one event's amount counts rounded up.
+  const whole = x => Math.ceil(x - 1e-9);
   const xpMakes = (skill, level, amount, into = {}) => {
     into[xp(skill)] = (into[xp(skill)] || 0) + amount;
     into['xp:any'] = (into['xp:any'] || 0) + amount;
@@ -150,7 +152,7 @@ export function boundModel(input) {
     if (!(a.xp > 0)) throw new Error('bound: no XP per action for ' + a.skill + '/' + a.id);
     const size = best.taskSize[a.kind];
     if (!size) throw new Error('bound: no task size for kind ' + a.kind + ' (' + a.skill + '/' + a.id + ')');
-    const hours = b.seconds / HOUR, items = 1 + b.double, xpAction = a.xp * (1 + b.xpBonus) * items;
+    const hours = b.seconds / HOUR, items = 1 + b.double, xpAction = whole(a.xp * (1 + b.xpBonus)) * items;
     const weight = (a.loot || []).reduce((t, r) => t + r.weight, 0);
     const make = (times, lucky) => {
       const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp : 1));
@@ -179,12 +181,19 @@ export function boundModel(input) {
   // combat.firstAttack: the wait for a respawn stores up no attack). So a kill adds the time its mob's HP takes at
   // that rate to the wait, and a point of damage, wherever it is dealt, takes its share of a second.
   const dmg = best.damage, damage = dmg && declare('damage', { closed: true, sources: ['kills on a slay task: the mob\'s HP', 'fight time at the top damage rate'] });
+  // Damage XP is paid strike by strike, and each strike may round each of its shares up by less than 1 XP (twice
+  // that where a Lucky task doubles it): so every second of fighting pays that much to every skill a fight trains.
+  const trained = dmg ? [...new Set(dmg.trains.flatMap(t => Object.keys(t.xp)))] : [];
+  const strikes = (seconds, into) => {
+    if (dmg && dmg.strikesPerSecond && seconds) for (const skill of trained) xpMakes(skill, 1, seconds * dmg.strikesPerSecond * rules.luckyXp, into);
+    return into;
+  };
   for (const m of encounters) {
     const c = s.corruption || 0, fight = dmg ? (m.hp || 0) / dmg.perSecond : 0;
     const hours = (s.respawnSeconds * (1 - 1 / minKills) + fight) / HOUR;
     const tasks = (1 + c) * (1 + rules.reducer) / slaySize.min;
     const make = lucky => {
-      const amount = m.slayXp * (1 + rules.reKillXp * c) * (1 + (s.xpBonus || 0)) * (lucky ? rules.luckyXp : 1);
+      const amount = whole(m.slayXp * (1 + (s.xpBonus || 0))) * (1 + rules.reKillXp * c) * (lucky ? rules.luckyXp : 1);
       const out = xpMakes('slay', m.level, amount);
       if (lucky) out[luck] = amount, out['xp:any'] += amount;
       out[countable('lootRoll:' + m.taskId)] = (1 + rules.reKillRolls * c) * rules.chaosTaskRolls;
@@ -193,7 +202,8 @@ export function boundModel(input) {
       if (panel) out[credit] = tasks * panel.creditsPerSlayTask;
       // Spirit XP is flat per kill. Whether a Lucky task doubles it like Slay XP is not published (rule
       // spirit.luckyXp), so the bound doubles it.
-      if (m.spiritXp) xpMakes('spirit', 1, m.spiritXp * (1 + rules.reKillXp * c) * (1 + (s.spiritXpBonus || 0)) * (lucky ? rules.luckyXp : 1), out);
+      if (m.spiritXp) xpMakes('spirit', 1, whole(m.spiritXp * (1 + (s.spiritXpBonus || 0))) * (1 + rules.reKillXp * c) * (lucky ? rules.luckyXp : 1), out);
+      strikes(fight, out);
       out[slot] = slotsPerHour * hours + (lucky ? 0 : f('slay') * tasks);
       return out;
     };
@@ -244,7 +254,7 @@ export function boundModel(input) {
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
   // ---- fights: an hour of nothing but hitting, on a slay task or off it, and what a point of damage pays ----
   if (dmg) {
-    columns.push({ id: 'fight', hours: 1, makes: { [damage]: HOUR * dmg.perSecond, [slot]: slotsPerHour } });
+    columns.push({ id: 'fight', hours: 1, makes: strikes(HOUR, { [damage]: HOUR * dmg.perSecond, [slot]: slotsPerHour }) });
     for (const t of dmg.trains) {
       const makes = {};
       for (const [skill, amount] of Object.entries(t.xp)) xpMakes(skill, 1, amount, makes);
@@ -256,7 +266,7 @@ export function boundModel(input) {
   // ---- fights off a slay task: they pay the mob's Spirit XP too, and nothing proves a least time for such a kill.
   // What is sure: every mob is there at the start, and none comes back faster than the best respawn. So each mob
   // counts as killed once for free and once more every respawn, in every hour of play, beside what the hour holds.
-  const offTask = encounters.reduce((t, m) => t + (m.spiritXp || 0), 0) * (1 + (s.spiritXpBonus || 0));
+  const offTask = encounters.reduce((t, m) => t + whole((m.spiritXp || 0) * (1 + (s.spiritXpBonus || 0))), 0);
   if (offTask) {
     for (const c of columns) if (c.hours > 0) xpMakes('spirit', 1, c.hours * HOUR / s.respawnSeconds * offTask, c.makes);
     resources[xp('spirit')].free += offTask;

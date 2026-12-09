@@ -89,7 +89,8 @@ test('walking: the client\'s speed formula with every source owned, and 1 Vigor 
   assert.ok(w.bonus > listed + 0.1 && w.bonus < listed + 1, 'bonus ' + w.bonus);
   assert.ok(w.vigorLevel >= 99 && w.vigorLevel < 140, 'effective Vigor ' + w.vigorLevel);
   near(w.pixelsPerSecond, G.movementSpeed(w.vigorLevel) * (1 + w.bonus));
-  near(best.walkXpPerHour, w.pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + best.skilling.vigor.xpBonus));
+  // each point of walking XP with the best bonus, rounded up (rule xp.rounding)
+  near(best.walkXpPerHour, w.pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * Math.ceil(1 + best.skilling.vigor.xpBonus));
   // tiny beside an hour of Vigor actions, but it is a source, so it is counted
   assert.ok(best.walkXpPerHour > 300 && best.walkXpPerHour < 5000, 'walk XP an hour ' + best.walkXpPerHour);
 });
@@ -97,7 +98,7 @@ test('walking: the client\'s speed formula with every source owned, and 1 Vigor 
 test('the Barter panel at its best: top level, every Trader\'s Notes tier and the talent', { skip }, () => {
   const { G } = game(), best = bestEver(game(), logData()), p = best.panel;
   assert.equal(p.steps >= 7, true); // seven tiers of Trader's Notes, and Broker's Favor on top
-  near(p.xp, G.barterPanelXp(G.maxLevelFor('barter'), p.steps) * (1 + best.skilling.barter.xpBonus));
+  near(p.xp, Math.ceil(G.barterPanelXp(G.maxLevelFor('barter'), p.steps) * (1 + best.skilling.barter.xpBonus))); // rounded up (rule xp.rounding)
   assert.deepEqual([p.cost, p.creditsPerTask, p.creditsPerSlayTask], [10, 3, 1]); // 2 a Barter task and 1 more with a Potion of Discovery; 1 a slay task with the Penny
 });
 
@@ -154,6 +155,11 @@ test('the top damage rate: the game\'s own attack code on the best gear, levels,
     assert.ok(s.perSecond <= c.damagePerSecond, style);
   }
   assert.equal(c.damagePerSecond, Math.max(...Object.values(c.styles).map(s => s.perSecond)));
+  // the most strikes a second, for the rounding of damage XP: the fastest weapon with the special that speeds it up
+  // most, and every extra strike a special can add to one attack
+  const fastest = Math.min(...Object.values(c.styles).map(s => s.interval));
+  assert.ok(c.strikesPerSecond >= 2 / fastest && c.strikesPerSecond < 20 / fastest, 'strikes a second ' + c.strikesPerSecond);
+  assert.equal(Number.isInteger(best.panel.xp), true);
   assert.ok(c.damagePerSecond > 300 && c.damagePerSecond < 3000, 'top damage a second ' + c.damagePerSecond);
   // the most HP and spirit a slay mob has (HP is LIFE_HP_MULT x its life), as its corrupted self with +25% stats
   assert.equal(c.mobHp, 1250);

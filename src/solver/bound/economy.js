@@ -15,7 +15,7 @@
 //
 // `free` on a resource is a one-off amount that costs no time (quest rewards, a starting balance).
 // The answer `hours` is the bound checkBound() proves from the row prices, not the solver's own optimum.
-import { solveLP } from '../lp/lp.js';
+import { solveLP, checkBound } from '../lp/lp.js';
 
 /**
  * model: { resources: { id: { closed, free?, sources?, missing? } },
@@ -23,9 +23,12 @@ import { solveLP } from '../lp/lp.js';
  *          needs: [{ id, terms: [[res, coef], …], atLeast }] }
  * Returns { status, hours, value, x: Map(column id → amount), covered: [need id], omitted: [{ id, open: [res] }],
  *           price: Map(need id → hours of the floor this need holds up), merged: Map(need id → { resource, amount,
- *           ids }) for the needs on one resource, which share a row held by the largest, rows, columns }.
+ *           ids }) for the needs on one resource, which share a row held by the largest, rows, columns,
+ *           rowPrices: Map(row key → the row's price) }.
+ * With { prices } (an earlier result's rowPrices) nothing is solved: `hours` is what those prices prove for this
+ * model, a valid floor for it that is never above the solved one (status 'priced').
  */
-export function solveEconomy({ resources, columns, needs }) {
+export function solveEconomy({ resources, columns, needs }, { prices } = {}) {
   const known = res => { if (!resources[res]) throw new Error('economy: resource ' + res + ' is not declared'); return resources[res]; };
   const makers = new Map(), users = new Map();
   const push = (map, res, j, v) => { if (v) (map.get(res) || map.set(res, []).get(res)).push([j, v]); };
@@ -37,7 +40,7 @@ export function solveEconomy({ resources, columns, needs }) {
   const free = res => resources[res].free || 0;
 
   // needs: covered when every resource they count is closed
-  const covered = [], omitted = [], rows = [], rowNeeds = [];
+  const covered = [], omitted = [], rows = [], rowNeeds = [], rowKeys = [];
   const single = new Map(); // resource → { amount, ids, top }: one-resource needs merge into the largest
   for (const n of needs) {
     const open = [...new Set(n.terms.map(([res]) => res).filter(res => !known(res).closed))];
@@ -57,18 +60,18 @@ export function solveEconomy({ resources, columns, needs }) {
       b -= coef * free(res);
       for (const [j, v] of makers.get(res) || []) a.set(j, (a.get(j) || 0) + coef * v);
     }
-    addNeedRow(n.id, a, b);
+    addNeedRow(n.id, a, b, 'need:' + n.id);
   }
   const merged = new Map(); // the need that stands for a merged row → { resource, amount, ids }
   for (const [res, s] of single) {
     const a = new Map((makers.get(res) || []).map(([j, v]) => [j, v]));
     merged.set(s.top, { resource: res, amount: s.amount, ids: s.ids });
-    addNeedRow(s.top, a, s.amount - free(res));
+    addNeedRow(s.top, a, s.amount - free(res), 'res:' + res);
   }
-  function addNeedRow(id, a, b) {
+  function addNeedRow(id, a, b, key) {
     if (b <= 0) return; // met by what is free
     if (!a.size) throw new Error('economy: need ' + id + ' counts only things no column makes');
-    rows.push({ a: [...a], op: '>=', b }); rowNeeds.push(id);
+    rows.push({ a: [...a], op: '>=', b }); rowNeeds.push(id); rowKeys.push(key);
   }
   // balances: a closed resource cannot be used more than is made or given
   for (const [res, list] of users) {
@@ -76,15 +79,22 @@ export function solveEconomy({ resources, columns, needs }) {
     const a = new Map();
     for (const [j, v] of makers.get(res) || []) a.set(j, (a.get(j) || 0) + v);
     for (const [j, v] of list) a.set(j, (a.get(j) || 0) - v);
-    rows.push({ a: [...a].filter(([, v]) => v !== 0), op: '>=', b: -free(res) }); rowNeeds.push(null);
+    rows.push({ a: [...a].filter(([, v]) => v !== 0), op: '>=', b: -free(res) }); rowNeeds.push(null); rowKeys.push('bal:' + res);
   }
 
   const price = new Map(covered.map(id => [id, 0]));
   const x = new Map();
   if (!rows.length) return { status: 'optimal', hours: 0, value: 0, x, covered, omitted, price, merged, rows: 0, columns: columns.length };
-  const lp = solveLP({ cost: columns.map(c => c.hours), rows });
+  const problem = { cost: columns.map(c => c.hours), rows };
+  if (prices) { // no solve: what these row prices prove for this programme (weak duality, checkBound)
+    const proof = checkBound(problem, rowKeys.map(k => prices.get(k) || 0));
+    rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], proof.y[i] * r.b); });
+    return { status: 'priced', hours: Math.max(0, proof.bound), x, covered, omitted, price, merged, rows: rows.length, columns: columns.length };
+  }
+  const lp = solveLP(problem);
   if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
   columns.forEach((c, j) => { if (lp.x[j] > 0) x.set(c.id, lp.x[j]); });
   rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], lp.y[i] * r.b); });
-  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rows: rows.length, columns: columns.length };
+  const rowPrices = new Map(rowKeys.map((k, i) => [k, lp.y[i]]));
+  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length };
 }

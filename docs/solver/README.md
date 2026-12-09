@@ -121,14 +121,15 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **328 hours** for the 1,659 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **327.6 hours** for the 1,659 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
-The sampled floor for the same entries: **371.5 hours**, the mean of 400 draws (standard error 0.9 hours; single
-draws from 339 to 456). Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
+The sampled floor for the same entries: **370.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
+draws from 338 to 455). On 4 of the 400 draws the solver lost accuracy; such a draw is counted at what the row
+prices of the last solved draw prove for it (any row prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
 the last of them, not for one.
 
 The script also lists the rules behind the floor that the game does not publish, in two groups. Most are rules the
@@ -153,3 +154,25 @@ keeps that list from growing unseen.
 | Quests, at no time of their own (their levels, dungeons cleared and Fortress waves held are asked for) | 298 h | 1,641 |
 | Fight time: a kill costs its mob's HP at the top damage rate; Life, Dodge and Defend XP closed | 328 h | 1,659 |
 | The same, sampled: every drop's luck drawn, mean of 400 draws (step 4) | 371.5 h ± 0.9 | 1,659 |
+| Every XP amount counted rounded up, damage XP strike by strike (the server's rounding is not published) | 327.6 h, sampled 370.7 h ± 0.9 | 1,659 |
+
+## Step 5: the simulator (`src/solver/sim/`), in progress
+
+The simulator plays the game event by event on the game's own rule code and tells what a route really takes. It
+shares the requirement list with the bound, so a drop's chance is written down once. Where a rule is open, the bound
+takes the side that favours the player and the simulator the cautious side; `readings.js` holds those sides as
+values, each tied to its registered rule.
+
+- `account.js` every skill's XP and level (the XP table, the 500M cap, Life's start), and the Luck XP each new log
+  entry pays.
+- `logbook.js` which entries are owned and what each event rolls: loot rolls, chest rolls, runs with their feats,
+  counts, chains, pools, XP gains (pets and lucky tools) and thresholds (capes). An action that names the loot row
+  it drew stamps that row's entry without a second roll.
+- `skilling.js` one cooldown of an activity: time, success chance and double gather asked of the client code for the
+  account as it stands, XP as the client's tooltip rounds it, one loot row per item, Lucky tasks.
+- `play.js` the state: clock, account, log, items. The account's skills are the object the client copy reads, and
+  every entry won is marked on the copy as the game stores it, so the next rate asked is this account's.
+
+Not built yet: processing and its materials, the task queue, fights, walking and banks, raids, crafting, gold,
+Barter, quests.
+
