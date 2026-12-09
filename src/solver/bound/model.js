@@ -149,14 +149,18 @@ export function boundModel(input) {
 
   // ---- skilling ----
   for (const a of activities) {
-    const b = best.skilling[a.skill];
+    // the skill's best-ever figures, or the activity's own where they are given (a plan at an account's own rates:
+    // `yield` is then the share of normal actions that succeed and `failXp` what the failed ones pay per action;
+    // the floor leaves both out, which counts every action as a success)
+    const b = (best.activity && best.activity[a.skill + '/' + a.id]) || best.skilling[a.skill];
     if (!b) throw new Error('bound: no best-ever figures for ' + a.skill);
     if (!(a.xp > 0)) throw new Error('bound: no XP per action for ' + a.skill + '/' + a.id);
     const size = best.taskSize[a.kind];
     if (!size) throw new Error('bound: no task size for kind ' + a.kind + ' (' + a.skill + '/' + a.id + ')');
-    const hours = b.seconds / HOUR, items = 1 + b.double, xpAction = whole(a.xp * (1 + b.xpBonus)) * items;
+    const hours = b.seconds / HOUR, got = b.yield === undefined ? 1 : b.yield;
     const weight = (a.loot || []).reduce((t, r) => t + r.weight, 0);
     const make = (times, lucky) => {
+      const items = (1 + b.double) * (lucky ? 1 : got), xpAction = whole(a.xp * (1 + b.xpBonus)) * items + (lucky ? 0 : b.failXp || 0);
       const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp : 1));
       if (lucky) m[luck] = (m[luck] || 0) + xpAction * rules.luckyXp, m['xp:any'] += xpAction * rules.luckyXp;
       m[countable('action:' + a.skill + '/' + a.id)] = times;
@@ -366,5 +370,5 @@ export function lowerBound(input) {
   const holds = [...r.price].filter(([, h]) => h > 1e-9).map(([need, hours]) => ({ need, hours, ...(r.merged.get(need) || {}) })).sort((a, b) => b.hours - a.hours);
   const own = new Set(covered), rules = new Set();
   for (const e of input.entries) if (own.has(e.id)) for (const id of [...(e.need.rules || []), ...(e.need.ways || []).flatMap(w => w.rules || [])]) rules.add(id);
-  return { hours: r.hours, value: r.value, entries: { covered, omitted }, open, holds, rules: [...rules].sort(), x: r.x, model, rows: r.rows, columns: r.columns };
+  return { hours: r.hours, value: r.value, entries: { covered, omitted }, open, holds, rules: [...rules].sort(), x: r.x, model, rows: r.rows, columns: r.columns, rowPrices: r.rowPrices || new Map() };
 }

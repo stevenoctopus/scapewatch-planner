@@ -13,8 +13,10 @@ import { XP_LEDGER } from './ledger.js';
  * do. The entries it owns are done with; its XP, credits, lamps, chests, scrolls and waiting Lucky tasks are at
  * hand; the quests it has done ask and give nothing more, and of a quest under way only the steps still to do
  * ask for anything; the clears it has count toward each Tablet. Every rate stays the best the game ever allows.
+ * best, ledger, future: other figures, another XP ledger and no gifts still to come (policy/plan.js: a plan at an
+ * account's rates, which is an estimate and no floor).
  */
-export function gameBoundInput(game, data, { total, log, held = null } = {}) {
+export function gameBoundInput(game, data, { total, log, held = null, best: rates = null, ledger = XP_LEDGER, future = true } = {}) {
   const { G } = game;
   log = log || collectionLog(game, data, { total });
   const owned = new Set(held ? held.owned : []), entries = log.entries.filter(e => !owned.has(e.id));
@@ -26,7 +28,7 @@ export function gameBoundInput(game, data, { total, log, held = null } = {}) {
   };
   if (xpForLevel(G.MAX_LEVEL) !== G.XP_AT_MAX_LEVEL || xpForLevel(G.EXTENDED_MAX_LEVEL) !== G.XP_AT_EXTENDED_MAX_LEVEL) throw new Error('bound: the XP table and the game\'s constants disagree');
 
-  const best = bestEver(game, data);
+  const best = rates || bestEver(game, data);
   // a scroll row of a loot table (the Bard songs: one row for each scroll tier 0..bardScrollMaxTier) makes a scroll
   const lootOf = a => {
     let tier = 0;
@@ -87,7 +89,7 @@ export function gameBoundInput(game, data, { total, log, held = null } = {}) {
       missing: { deposits: 'no top rate of deposits in a ' + r.name + ' run is established yet' } };
   });
 
-  const g = gifts(game, data, { xpBonus: best.xpBonus, held });
+  const g = gifts(game, data, { xpBonus: best.xpBonus, held, future });
   // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
   g.xp.luck += entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
   // the chests the game hands out pay their opening XP too
@@ -114,7 +116,7 @@ export function gameBoundInput(game, data, { total, log, held = null } = {}) {
     reducer: special('slay_double'), extender: special('slay_skip'),
     panel: best.panel,
   };
-  return { entries, counted: (held && held.counted) || {}, activities, chests, encounters, raids, endless, quests, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
+  return { entries, counted: (held && held.counted) || {}, activities, chests, encounters, raids, endless, quests, best, gifts: g, xpForLevel, rules, xpLedger: ledger };
 }
 
 /**

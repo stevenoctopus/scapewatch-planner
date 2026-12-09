@@ -413,4 +413,22 @@ Two corrections to the floor made here: what comes by the day (the Lucky Stamp, 
 by the game's clock, so a stretch of t days can hold t + 2 days' worth, and those two are now at hand from the
 start (the floor stays 307.4 hours); and the simulator's shared skill credit pool starts at 239, as the wiki gives it.
 
-Not built yet: values per task from the floor's prices, rerolls, lanes, levers, and the search over milestone orders.
+What a thing is worth comes from the row prices of a solved programme: `economy.js` `worth(model, rowPrices)` gives
+a function of `{ makes, uses }` that returns hours. On the floor itself no column is worth more than its time, and
+every column in the answer is worth exactly its time. But the floor's prices cannot rank early tasks: at the best
+rates the game ever allows no level gate binds, so a gate is worth nothing and a point of XP next to nothing.
+
+`plan.js` is the price source the policy steers by: the same programme at the account's OWN rates today
+(`currentRates(game, data, sim)`: each activity's action time, success, double gather, XP bonus and Lucky chance as
+the simulator would play it now; an activity not reached yet as on the day it is reached), with what is left from
+where the account stands and with no gift still to come (`gifts(…, { future: false })`: the floor counts every
+quest's XP and the whole Alms path at hand, which would lift each skill past its first tiers for free).
+`planOf(game, data, sim)` returns the solved plan with `rates` and `worth`. There the level gates bind, so the plan's
+prices see the tier ramp. It is an estimate, never a proof: rates are held as they are today, a task is the middle
+of its size, fights, raids and the Barter panel are still at best-ever figures, and the processing skills' XP is
+counted from their actions alone. A policy is judged by the simulator against the floor, so what it steers by may
+be rough; the simulator and the floor may not. To feed it, `model.js` takes per-activity rates
+(`best.activity['skill/activity']`, with `yield` and `failXp`) where they are given, and `lowerBound()` returns its
+`rowPrices`.
+
+Not built yet: picks by worth per hour, rerolls, lanes, levers, and the search over milestone orders.

@@ -1,0 +1,79 @@
+// The plan at an account's own rates: the floor's programme (bound/model.js) with the rates the account has today
+// in place of the best the game ever allows, and with what is left to do from where it stands (held.js).
+//
+// It is an ESTIMATE for the policy to steer by, never a proof: a policy is judged by the simulator against the
+// floor, so what it steers by may be rough. What is rough here, on purpose:
+//   - rates stay as they are today for all the play to come (the next levels, tools and boosts are not foreseen:
+//     that is the work of the order of milestones); an activity not reached yet is taken as on the day it is
+//     reached;
+//   - a task is the middle of the size the queue rolls now;
+//   - nothing that is still to come as a gift is counted: no quest's XP, lamp or chest, nothing of the Alms path
+//     (the floor counts them all at hand, which would lift every skill past its first tiers for free);
+//   - walking pays Vigor XP for the share of the time walked so far (half, before an hour is played);
+//   - fights, raids and the Barter panel are still at the floor's best-ever figures (`optimistic` names them);
+//   - the XP of the processing skills, Bard and Discover is counted from their actions alone (the floor leaves
+//     those skills open because crafting and finishing pay XP too; here they are closed so that their work has a
+//     price).
+// Its row prices say what a thing made is worth in hours of this plan (economy.js worth): work that the plan needs
+// is worth its own time, work below what the account could do is worth less.
+import { bestEver } from '../bound/best.js';
+import { gameBoundInput } from '../bound/game.js';
+import { lowerBound } from '../bound/model.js';
+import { XP_LEDGER } from '../bound/ledger.js';
+import { worth } from '../bound/economy.js';
+import { skillingRates } from '../sim/skilling.js';
+import { xpBonus } from '../sim/xp.js';
+import { respawnSeconds, corruptionChance } from '../sim/slay.js';
+import { walkSpeed } from '../sim/walk.js';
+import { PLAN } from '../sim/readings.js';
+import { heldOf } from './held.js';
+
+const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
+const bestOf = (game, data) => bests.get(game) || bests.set(game, bestEver(game, data)).get(game);
+
+/** The skills whose XP the floor leaves open only because instant crafting or finishing pays it too. */
+const BY_ACTIONS = ['cook', 'smith', 'craft', 'imbue', 'brew', 'discover', 'bard'];
+
+/**
+ * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
+ * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky } } for every activity. `optimistic` names
+ * the parts still at the best-ever figures.
+ */
+export function currentRates(game, data, sim, readings = PLAN) {
+  const { G, modules } = game, d = sim.d, best = bestOf(game, data);
+  const lucky = skill => sim.weights._calcLuckChance(null, skill, false);
+  const activity = {}, skilling = {};
+  for (const [key, a] of sim.log.world.activities) {
+    // an activity above the account's level: its rates on the day it is reached
+    const at = d.skills[a.skill], was = at.level;
+    let r;
+    try { if (was < a.level) at.level = a.level; r = skillingRates(d, G, a, readings); } finally { at.level = was; }
+    activity[key] = { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail, lucky: lucky(a.skill) };
+    if (!skilling[a.skill] || (a.level <= was && a.level >= skilling[a.skill].level)) skilling[a.skill] = { ...activity[key], level: a.level };
+  }
+  const middle = key => { const r = sim.queue.sizeRange(key), m = (r.min + r.max) / 2; return { min: m, max: m }; };
+  const first = kind => [...sim.log.world.activities].find(([, a]) => a.kind === kind)[0];
+  const taskSize = { gathering: middle(first('gathering')), processing: middle(first('processing')), slay: middle('mob:' + data.encounters.find(e => e.isSlay).taskId) };
+  const bonus = skill => xpBonus(d, G, skill, readings);
+  const slay = { ...best.slay, lucky: sim.weights._calcLuckChance(null, null, true), xpBonus: bonus('slay'), spiritXpBonus: bonus('spirit'),
+    respawnSeconds: respawnSeconds(d, G, true), corruption: corruptionChance(d, G, false, readings) };
+  const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
+  const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
+  return { ...best, skilling, activity, taskSize, slay, xpBonus: bonus,
+    walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
+    optimistic: ['combat', 'raids', 'panel'] };
+}
+
+/**
+ * The plan of what is left to the account of `sim`, at its own rates. Returns lowerBound()'s result (hours, entries
+ * covered and left out, x, model) with `rates` and `worth({ makes, uses })`: what things made and used are worth in
+ * hours of this plan.
+ */
+export function planOf(game, data, sim, { readings = PLAN } = {}) {
+  const rates = currentRates(game, data, sim, readings);
+  const ledger = { ...XP_LEDGER };
+  for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
+  const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false });
+  const r = lowerBound(input);
+  return { ...r, rates, worth: worth(r.model, r.rowPrices) };
+}

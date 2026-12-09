@@ -89,6 +89,10 @@ test('gifts to an account under way: its XP, credits, lamps, chests and scrolls 
   assert.equal(g.rerollCredits, 7 + fresh.rerollCredits - G.STARTING_REROLL_CREDITS - (q.rewards.rerollCredits || 0));
   assert.deepEqual([g.chests[1], g.chests[2]], [(fresh.chests[1] || 0) + 3, (fresh.chests[2] || 0) + 2]);
   assert.equal(g.lamps.get('small_lamp'), fresh.lamps.get('small_lamp') + 1);
+  // with nothing counted that is still to come (a plan's cautious side): only what is held
+  const now = gifts(game(), data, { held, future: false });
+  near(now.xp.fish, 500 + Math.max(lamp.xpMultiplier, lamp.allSkillBonus || 0) * G.maxLevelFor('fish'));
+  assert.deepEqual([now.rerollCredits, now.chests], [7, { 1: 3, 2: 2 }]);
 });
 test('gifts: the treasure chests the quests and the Alms path hand out', { skip }, () => {
   const g = gifts(game(), logData());

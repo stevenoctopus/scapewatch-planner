@@ -122,6 +122,21 @@ test('an account under way: Lucky tasks waiting in its queue are slots at hand, 
   near(lowerBound(b({ entries: [tablet], counted: { 'raid_feeble/tablet': 250 } })).hours, 0);
 });
 
+test('an activity can have rates of its own: its time, the share of its actions that succeed and what the failed ones pay', () => {
+  // copper at 4 s, 3 in 4 succeed for 10 XP and a failed one pays 1: 7.75 XP an action; iron keeps the skill's rates
+  const best = base().best; best.activity = { 'mine/copper': { ...plain, seconds: 4, yield: 0.75, failXp: 0.25 } };
+  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], best })).hours, 1e6 / 7.75 * 4 / 3600);
+  // the first-action entry of the ore: 99 of 100 successes gather it, so 1 / (0.75 x 0.99) actions on average
+  const ore = { id: 'first/copper_ore', need: { ways: [{ from: { of: 'gathered', item: 'copper_ore' }, chance: 1 }] } };
+  near(lowerBound(base({ activities: [copper], entries: [ore], best })).hours, 1 / (0.75 * 0.99) * 4 / 3600);
+  // 100,000 XP of copper to reach iron (12,903.2 actions of 4 s), then iron at the skill's 2 s and 40 XP
+  near(lowerBound(base({ activities: [copper, iron], entries: [cape('mine', 1e6)], best })).hours, (1e5 / 7.75 * 4 + 9e5 / 40 * 2) / 3600);
+  // a Lucky action never fails
+  const lucky = base().best; lucky.skilling.mine = { ...plain, lucky: 0.1 }; lucky.activity = { 'mine/copper': { ...plain, lucky: 0.1, yield: 0.5, failXp: 0 } };
+  const n = 1e6 / (5 + 20 * 0.03 * 0.5 * 30 / 0.7);
+  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], best: lucky })).hours, (n + n * 0.03 * 0.5 * 30 / 0.7) * 2 / 3600);
+});
+
 test('a chain of relics takes the tasks of each link in turn; tasks are counted at their smallest size', () => {
   const way = chance => [{ from: { of: 'task', kinds: ['skilling', 'slay'] }, chance }];
   const novice = { id: 'relics/novice', need: { ways: way(0.01) } };
