@@ -13,6 +13,7 @@
 //   train:<skill>              a point of damage paid out as XP with that attack skill chosen (no time)
 //   run:<raid>                 one run of a tiered dungeon (the waits between its waves)
 //   run:<raid>@<waves>         one run of an endless raid that lasts until that wave arrives
+//                              (run:<raid> for an endless raid too: one run at an account's own figures, a plan)
 //   more:<raid>                one more wave of such a run, past the wave from which every wave is the same
 //   open:t<tier>               a finished treasure scroll opened as its chest (no time: see below)
 //   panel                      one Barter panel rolled and used up (no time: paid for with the credits tasks pay)
@@ -68,7 +69,7 @@ export function unitResources(u) {
     case 'task': return u.kinds.map(k => 'task:' + k + (u.tier !== undefined ? '/t' + u.tier : ''));
     case 'run': return ['run:' + u.raid];
     case 'reach': return ['reach:' + u.raid + '/' + u.wave];
-    case 'deposits': return ['deposits:' + u.raid];
+    case 'deposits': return ['deposits:' + u.raid + '/' + u.least];
     case 'wave': return ['wave:' + u.raid + '/' + u.band];
     case 'kill': return ['kill:' + u.raid + '/' + u.band];
     case 'quest': return ['quest:' + u.quest];
@@ -85,14 +86,15 @@ const wayChance = w => (w.chance === null ? (w.factor !== undefined ? w.factor :
   * (w.share !== undefined ? w.share : 1);
 
 /** What a way is counted in: a feat of a run is its own unit (a wave reached, deposits in one run). */
-const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits', raid: w.from.raid }
+const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits', raid: w.from.raid, least: w.feat.deposits }
   : w.feat && w.feat.wave !== undefined ? { of: 'reach', raid: w.from.raid, wave: w.feat.wave } : w.from;
 
 /**
  * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
  *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
- *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
+ *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
+ *          own?: { seconds, hits: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, alone? } (a plan: one run at an account's own figures) }],
  *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }] }],
  *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, fight?: false, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
@@ -269,7 +271,22 @@ export function boundModel(input) {
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
   const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be
   for (const r of input.endless || []) {
-    const bands = r.bands || [], steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
+    // (a plan at an account's own figures, `own`: one run as it goes for that account: its mean time, the hits it
+    // expects of each band, the share of runs that clear a wave or bring in that many deposits, and its XP. What
+    // its runs reach is made by them alone; what they do not reach stays at the floor's figures below, or, with
+    // `own.alone`, cannot be had.)
+    const own = r.own, reached = new Set();
+    if (own) {
+      const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
+      const put = (res, n) => { if (n > 0) { makes[countable(res)] = n; reached.add(res); } };
+      for (const [b, n] of Object.entries(own.hits || {})) put('wave:' + r.id + '/' + b, n);
+      for (const [w, n] of Object.entries(own.reach || {})) put('reach:' + r.id + '/' + w, n);
+      for (const [least, n] of Object.entries(own.deposits || {})) put('deposits:' + r.id + '/' + least, n);
+      for (const [skill, amount] of Object.entries(own.xp || {})) xpMakes(skill, 1, amount, makes);
+      columns.push({ id: 'run:' + r.id, hours, makes });
+      if (own.alone) continue;
+    }
+    const bands = (r.bands || []).filter(b => !reached.has('wave:' + r.id + '/' + b)), steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
     for (const b of bands) for (const later of [1, 2, 10, 100, 1000, 100000]) {
       if (r.chance(b, steady + later) !== r.chance(b, steady)) throw new Error('bound: the chance of ' + r.id + '/' + b + ' is not steady from wave ' + steady);
     }
@@ -278,7 +295,7 @@ export function boundModel(input) {
     let seen = 0;
     for (const waves of lengths) {
       const hours = (r.firstWaveSeconds + (waves - 1) * r.waveSeconds) / HOUR, makes = { [slot]: slotsPerHour * hours };
-      for (const w of r.reach) if (w <= waves) makes[countable('reach:' + r.id + '/' + w)] = 1;
+      for (const w of r.reach) if (w <= waves && !reached.has('reach:' + r.id + '/' + w)) makes[countable('reach:' + r.id + '/' + w)] = 1;
       for (; seen < waves; seen++) for (const b of bands) {
         const c = r.chance(b, seen + 1), res = 'wave:' + r.id + '/' + b;
         hits[b] += c;

@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, BEATEN } from '../src/solver/policy/plan.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
@@ -251,6 +251,55 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   near(wrun.hours * 3600, 18);
   assert.equal(wrun.uses, undefined);
   assert.throws(() => planOf(g, data, weak, { only: [tablet] }), /cannot be had/);
+});
+
+test('what a Fortress run makes for the plan: the mean of its dry runs; a band counts only when every run rolls it, a wave only while the host holds its share', () => {
+  const G = { GAUNTLET_LOOT_MIN_CONTRIB: 0.05, GAUNTLET_RARE_DROP_BASE: 0.001, GAUNTLET_RARE_CAP_L: 2, GAUNTLET_RARE_TIER_START: { t1: 1, t2: 3 } };
+  const clears = (...shares) => shares.map((share, i) => ({ wave: i + 1, share }));
+  const runs = [{ seconds: 100, waves: 3, deposits: 50, xp: 30, clears: clears(0, 0.2, 0.2) }, { seconds: 60, waves: 2, deposits: 20, xp: 10, clears: clears(0.2, 0.2) }];
+  const own = fortressFigures({ G }, { odds: { runs, seconds: 80, xp: 20 } }, { bands: ['t1', 't2'], reach: [2, 3, 4], least: [20, 40, 60] });
+  // band t1: 0.001 at wave 1, 0.002 from wave 2 on; the first run's first wave fell before the host had deposited
+  near(own.hits.t1, ((0.002 + 0.002) + (0.001 + 0.002)) / 2);
+  // band t2 starts at wave 3, which one of the two runs never clears: it is not counted as reached (a band needs
+  // many hits, and a run in two that rolls it once would stand for the whole band at that pace)
+  assert.equal(own.hits.t2, 0);
+  assert.deepEqual([own.seconds, own.reach, own.deposits, own.xp], [80, { 2: 1, 3: 0.5, 4: 0 }, { 20: 1, 40: 0.5, 60: 0 }, { fortify: 20 }]);
+});
+
+test('real game: an account\'s own Fortress runs in its plan: the party that pays the most Fortify XP a second, a run at its mean time with the rare rolls, waves, deposits and Fortify XP of its dry runs; what they do not reach keeps the floor\'s figures', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const f = fortressOf(g, data, sim);
+  // a party of five among the roles open to the account, and its dry runs
+  assert.equal([f.party.you, ...f.party.clones].filter(r => G.GAUNTLET_ROLES[r]).length, 5);
+  assert.ok(f.odds.runs.length >= 3 && f.odds.runs.every(r => r.waves >= 1 && r.waves < 20), JSON.stringify(f.odds.runs.map(r => r.waves)));
+  assert.equal(fortressOf(g, data, sim), f); // kept while nothing it hangs on changes
+  // the run in the plan: its mean time; of band t1 the hits its cleared waves expect on the ramp, while the host
+  // holds over a twentieth of the deposits; no wave 20, so no Banner and nothing of band t2; its Fortify XP
+  const plan = planOf(g, data, sim), run = plan.model.columns.find(c => c.id === 'run:gauntlet'), n = f.odds.runs.length;
+  near(run.hours * 3600, f.odds.seconds);
+  const hits = f.odds.runs.reduce((t, r) => t + r.clears.reduce((u, c) => u + (c.share > G.GAUNTLET_LOOT_MIN_CONTRIB ? G.GAUNTLET_RARE_DROP_BASE * c.wave : 0), 0), 0) / n;
+  near(run.makes['wave:gauntlet/t1'], hits);
+  assert.deepEqual([run.makes['wave:gauntlet/t2'], run.makes['reach:gauntlet/20']], [undefined, undefined]);
+  near(run.makes['xp:fortify'], f.odds.xp);
+  assert.equal(plan.model.resources['xp:fortify'].closed, true);
+  assert.equal(plan.rates.fortress, f);
+  // what its runs do not reach is still at the floor's figures: a run on the clock to wave 40 brings band t2 and the Banners, and nothing of band t1
+  const far = plan.model.columns.find(c => c.id === 'run:gauntlet@40');
+  assert.ok(far.makes['wave:gauntlet/t2'] > 0 && far.makes['reach:gauntlet/20'] === 1 && far.makes['wave:gauntlet/t1'] === undefined, JSON.stringify(far.makes));
+  // one entry alone: a rare of band t1 can be had now by its own runs, a Banner cannot
+  const one = planOf(g, data, sim, { only: ['raid_gauntlet/beacon_haste_t1'] });
+  assert.ok(one.x.get('run:gauntlet') > 0 && !one.model.columns.some(c => c.id.startsWith('run:gauntlet@') || c.id === 'more:gauntlet'));
+  assert.throws(() => planOf(g, data, sim, { only: ['raid_gauntlet/gauntlet_banner_t1'] }), /cannot be had/);
+  // an entry that has nothing to do with the Fortress is planned without playing it
+  assert.equal(planOf(g, data, sim, { only: ['skilling_gather/fish/raw_shrimp'] }).model.columns.some(c => c.id === 'run:gauntlet'), false);
+  // a level that changes a role's rates: the runs are played again
+  const fish = sim.account.skills.fish, cook = sim.account.skills.cook, was = [{ ...fish }, { ...cook }];
+  Object.assign(fish, { level: 10, xp: data.xpTable[10] }); Object.assign(cook, { level: 10, xp: data.xpTable[10] });
+  const grown = fortressOf(g, data, sim);
+  assert.ok(grown !== f && grown.tiers.fish === 1 && grown.odds.xp / grown.odds.seconds > f.odds.xp / f.odds.seconds);
+  // and back: the same account has the same runs again, whatever was looked at in between
+  Object.assign(fish, was[0]); Object.assign(cook, was[1]);
+  assert.equal(fortressOf(g, data, sim), f);
 });
 
 test('real game: what a kill pays the fighting skills at the account\'s own rates: the mob\'s HP as damage, a point of damage half an XP to the skill chosen and a fifth each to Life and to Dodge or Defend', { skip }, () => {

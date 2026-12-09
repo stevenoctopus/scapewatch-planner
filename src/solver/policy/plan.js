@@ -41,6 +41,8 @@ import { xpBonus } from '../sim/xp.js';
 import { respawnSeconds, corruptionChance } from '../sim/slay.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
 import { fightSheet, fightOdds, raidOdds, combatXp } from '../sim/fight.js';
+import { fortressOdds } from '../sim/fortress.js';
+import { fortressBandChance } from '../entries/index.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
@@ -153,6 +155,76 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
   return odds;
 }
 
+const fortsKept = new WeakMap(); // sim → { parties: Map(the roles' tiers → party), odds: Map(stamp → result) }
+
+/**
+ * The Fortress runs of the account of `sim` as it stands: { party: { you, clones }, odds (sim/fortress.js
+ * fortressOdds by `runs` dry runs), tiers } for the party that pays the most Fortify XP a second (the Fortress
+ * cape's 400M XP is by far the most the log asks of the Fortress), or null where it cannot enter or no role is
+ * open to it. The party is looked for once for each set of tiers the roles are played at, on the account that
+ * first shows them: from one member of every open role, every party one member's role away is played three times
+ * on the same luck, the best taken while it pays more than half a percent more, and so on until none does. That
+ * party is then played wherever the roles stand at those tiers, and the runs of an account are kept: the same
+ * account has the same runs again, whatever was looked at in between (the fall of a chain is the difference of
+ * two such figures). A rule of thumb: nothing proves that no other party is better, and one party serves every
+ * Fortress entry (a Ledger might want another host role than a Banner).
+ */
+export function fortressOf(game, data, sim, { runs = 20 } = {}) {
+  const G = game.G, d = sim.d, raid = (data.raids || []).find(r => r.endless && r.kind === 'skilling');
+  const level = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
+  if (!raid || !sim.fortress || (raid.slayLevelRequired || 1) > level('slay')) return null;
+  const tiers = sim.fortressRoles(), roles = Object.keys(tiers);
+  if (!roles.length) return null;
+  // what its runs hang on: the levels of the roles' skills, of Vigor (walking) and of Fortify, and what the account wears, has taken and owns
+  const skills = [...new Set([...Object.values(G.GAUNTLET_ROLES).flatMap(r => [r.gatherSkill, r.processSkill]), 'vigor', 'fortify'])];
+  const stamp = JSON.stringify([runs, skills.map(level), d.equipmentLoadouts || null, d.activePotions || null, d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null]);
+  const kept = fortsKept.get(sim) || fortsKept.set(sim, { parties: new Map(), odds: new Map() }).get(sim);
+  if (kept.odds.has(stamp)) return kept.odds.get(stamp);
+  const key = JSON.stringify(tiers);
+  if (!kept.parties.has(key)) {
+    const size = 5, score = party => { const o = fortressOdds(sim, { you: party[0], clones: party.slice(1) }, { runs: 3, seed: 7 }); return o.xp / o.seconds; };
+    let party = Array.from({ length: size }, (_, i) => roles[i % roles.length]);
+    for (let at = score(party); ;) {
+      let best = null;
+      for (let i = 0; i < size; i++) for (const role of roles) {
+        if (role === party[i]) continue;
+        const next = party.slice(); next[i] = role;
+        const s = score(next);
+        if (s > (best ? best.s : at * 1.005)) best = { party: next, s }; // (by more than the luck of three runs is likely to give)
+      }
+      if (!best) break;
+      party = best.party; at = best.s;
+    }
+    kept.parties.set(key, party);
+  }
+  const party = kept.parties.get(key), out = { tiers, party: { you: party[0], clones: party.slice(1) } };
+  out.odds = fortressOdds(sim, out.party, { runs });
+  if (kept.odds.size >= 2000) kept.odds.delete(kept.odds.keys().next().value); // (played again, an account's runs are the same)
+  kept.odds.set(stamp, out);
+  return out;
+}
+
+/**
+ * What one Fortress run of fortressOf's party makes, for the model (bound/model.js `own`): its mean seconds; of
+ * each band the hits its cleared waves expect on the ramp the simulator rolls by (entries fortressBandChance),
+ * counted only where the host held over the game's least share of the deposits when the wave fell, and only for
+ * a band that every run rolls (a band asks many hits: one that a run in twenty rolls once is not reached yet, and
+ * stays at the floor's figures like a mob the account does not beat); the share of
+ * runs that cleared each wave of `reach` and brought in each of the host deposits of `least`; its mean Fortify XP.
+ */
+export function fortressFigures(game, f, { bands, reach, least }) {
+  const G = game.G, runs = f.odds.runs, n = runs.length, min = G.GAUNTLET_LOOT_MIN_CONTRIB || 0;
+  const share = test => runs.filter(test).length / n;
+  return { seconds: f.odds.seconds,
+    hits: Object.fromEntries(bands.map(b => {
+      const each = runs.map(r => r.clears.reduce((u, c) => u + (c.share > min ? fortressBandChance(G, b, c.wave) : 0), 0));
+      return [b, each.every(h => h > 0) ? each.reduce((t, h) => t + h, 0) / n : 0];
+    })),
+    reach: Object.fromEntries(reach.map(w => [w, share(r => r.waves >= w)])),
+    deposits: Object.fromEntries(least.map(x => [x, share(r => r.deposits >= x)])),
+    xp: { fortify: f.odds.xp } };
+}
+
 /**
  * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
  * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky, input, scrapDivisor } } for every activity and
@@ -233,11 +305,23 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
   if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = quests ? input.quests.filter(q => quests.includes(q.id)) : []; }
+  // the Fortress: a run of the account's own party at its own figures (fortressOf), for what such runs reach; what
+  // they do not reach stays at the floor's figures. With `only` it is played only for an entry that asks for it.
+  const fort = input.endless.find(r => r.bands), touches = w => w.from.raid === (fort && fort.id) || (w.from.of === 'xp' && w.from.skill === 'fortify');
+  if (fort && (!only || input.entries.some(e => (e.need.ways || []).some(touches)))) {
+    const f = fortressOf(game, data, sim);
+    if (f) {
+      const least = [...new Set(sim.log.entries.flatMap(e => (e.need.ways || []).filter(w => w.from.raid === fort.id && w.feat && w.feat.deposits !== undefined).map(w => w.feat.deposits)))];
+      fort.own = fortressFigures(game, f, { bands: fort.bands, reach: fort.reach, least });
+      rates.fortress = f;
+      input.xpLedger = { ...input.xpLedger, fortify: { closed: true, sources: ['the Fortress runs of the account\'s own party'] } };
+    }
+  }
   if (only || now) {
     input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
     input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);
     // and nothing that is still at the floor's best-ever figures (`optimistic`): no dungeon it does not clear, no Fortress run, no Barter panel, no fight time at the top damage rate
-    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = []; input.rules = { ...input.rules, panel: null };
+    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = input.endless.filter(r => r.own).map(r => ({ ...r, own: { ...r.own, alone: true } })); input.rules = { ...input.rules, panel: null };
     // damage is what the kills of the mobs it beats deal (no hour of hitting at the top rate), and a point of it
     // pays what the simulator pays on a task that is not Lucky, to either skill of the style it fights with
     const style = Object.values(rates.fights).map(f => f.skills).find(Boolean);

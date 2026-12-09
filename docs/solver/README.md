@@ -757,7 +757,38 @@ higher set asks more crafting and less fighting. Reading (an estimate, new accou
 Lich's lantern with its gate of 41 steps (Mine, Smith, Fish and Cook to 30, the aluminium set, Strike and Heft
 37, Life 35, Dodge and Defend 28, Slay 48) takes 248.7 hours of steps and brings the estimate down by 2,362 hours.
 
-Not built yet: the other gates (the level of an activity, masters, dungeons, the Fortress), task
+The Fortress at the account's own rates. Until now the plan took the Fortress at the floor's figures (waves on
+the clock, every band at its top chance, deposits and Fortify XP left open), so nothing an account did made its
+Fortress better and the Fortress cost next to nothing. Now `sim.fortress` has a dry run (nothing paid, rolled or
+kept; `clears`: each wave cleared with the host's share then; `xp`: the Fortify XP it would pay),
+`fortressOdds(sim, party, { runs, seed })` (sim/fortress.js) plays a party's dry runs on a luck of its own, each
+member's actions on theirs, so that the runs of two accounts differ only by what differs between the accounts,
+and `fortressOf(game, data, sim)` (plan.js) gives the account's party and its 20 runs: the party that pays the
+most Fortify XP a second, looked for once for each set of tiers the roles are played at by changing one member at
+a time. `fortressFigures` turns the runs into one column of the model (`own` on an endless raid, model.js): the
+mean time of a run, the hits each band expects on the ramp while the host holds its share, the share of runs that
+clear each Banner's wave and bring in each Ledger's deposits, and the Fortify XP. What the runs reach is made by
+them alone; what they do not reach stays at the floor's figures (a band counts as reached only when every run
+rolls it), or cannot be had where the play is held to the account as it is. Fortify XP is closed in the plan: the
+runs are its only source. The deposits of a Ledger are their own resource now (`deposits:<raid>/<least>`).
+
+Readings (estimates; no Fortify tree, potions or tools). Every role skill at level 1: runs end near wave 10 and
+pay about 4,700 Fortify XP an hour; at 60 near wave 45 and 24,000; at 99 near wave 83 and 51,000. The Fortress
+cape asks 400M Fortify XP, so the plan of a new account, everything at today's rates, is now 111,218 hours where
+it was 28,567: about 84,700 of them are Fortress runs at wave 10. That is not the cost of a route (no route grinds
+the Fortress at level 1), it is what the chain now has to bring down, and it does: the Rage Slime lantern, which
+was worth about 1,000 hours, is worth 15,600 (its own boost, and the Fish and Cook levels of the food it eats take
+the runs deeper); Fish to 10 alone is worth 2,300. With every skill at 50 the plan is 44,587 hours, at 99 47,365
+(more of it at the account's own figures: the mobs it beats, the bands it reaches). The figures of the runs are
+steady to about half a percent between accounts that differ a little, which at 85,000 hours of Fortress is a few
+hundred hours: gains below that, for a step that changes a role's rates, are not to be trusted yet.
+
+Open in this: one party serves every Fortress entry; the party is not looked for again inside a tier; a band the
+account has just reached is rolled by few waves a run, so reaching it can make the plan dearer than leaving it at
+the floor's figures did; the pools of Fortress rares are still counted as one new rare a hit, while the simulator
+(reading fortress.rarePick 'any') lets a hit land on a rare already owned.
+
+Not built yet: the other gates (the level of an activity, masters, dungeons, Fortress depth), task
 prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,

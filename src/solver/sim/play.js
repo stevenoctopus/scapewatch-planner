@@ -908,6 +908,19 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;
     },
+    /** The Fortress roles open to the account as it is: { role: the tier it would be played at } (see fortress()). */
+    fortressRoles() {
+      const out = {}, level = skill => account.skills[skill].level;
+      if (!mapped) return out;
+      for (const [role, r] of Object.entries(G.GAUNTLET_ROLES || {})) {
+        const spot = nodeOf.get(r.gatherNodeId), bench = nodeOf.get(r.processNodeId);
+        if (!spot || !bench) continue;
+        const open = (node, skill) => new Set(node.activities.filter(a => a.skill === skill && a.levelRequired <= level(skill)).map(a => a.tier));
+        const gathers = open(spot, r.gatherSkill), makes = open(bench, r.processSkill), tier = Math.max(...[...gathers].filter(t => makes.has(t)));
+        if (tier >= 0) out[role] = tier;
+      }
+      return out;
+    },
     /**
      * One Fortress run: the host in role `you` and four clones in the roles `clones`, each on its bags (fortress.js
      * bagTrip, at the highest tier both skills of the role reach), the army's battle (fortressBattle) until it is
@@ -915,15 +928,29 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * is turned in and at the run's end, where the waves survived pay theirs; each cleared wave rolls the open
      * rare bands for a host with over their share of the deposits; the run's end checks the Banners and Ledgers.
      * No walk to the Fortress, and the account is where it was afterwards (raid.place).
+     * dry: a dry run ({ uniform: the luck to play it on, member?: i => the luck of member i's actions, so that a
+     * change to one member's rates leaves the luck of the others as it was }): what the run would be, with nothing paid, rolled or
+     * kept, and the account, its clock, its potions and its own luck left as they were; its result names `xp` (the
+     * Fortify XP the run would pay) and `clears`: [{ wave, share }], the waves cleared, each with the host's share
+     * when it fell (what its rare rolls would be judged by).
      * Returns { seconds, waves, reason, deposits (the host's), share (of all deposits, less the clones' cut),
      * tiers: { role: tier }, commons (item ids), entries }.
      */
-    fortress({ you, clones = [], until = Infinity } = {}) {
+    fortress({ you, clones = [], until = Infinity, dry = null } = {}) {
       if (!mapped) throw new Error('sim: no map with the Fortress on it');
+      if (dry && !dry.playing) {
+        // a dry run: played on the caller's luck, and the clock, the potions and the account's own luck put back
+        const was = { clock: sim.clock, potions: d.activePotions && structuredClone(d.activePotions), source };
+        if (dry.uniform) source = dry.uniform;
+        try { return sim.fortress({ you, clones, until, dry: { playing: true, member: dry.member } }); }
+        finally { sim.clock = was.clock; if (was.potions) d.activePotions = was.potions; source = was.source; }
+      }
+      // (a dry run pays no XP: it adds up what would be paid; it rolls nothing: it lists the waves cleared)
+      const pay = dry ? (skill, amount) => { out.xp += amount; } : (skill, amount) => gainXp(skill, amount, out.entries);
       const roles = [you, ...clones];
       for (const role of roles) if (!G.GAUNTLET_ROLES[role]) throw new Error('sim: no Fortress role ' + role);
       if (clones.length !== partySize - 1) throw new Error('sim: a Fortress party is the host and four clones');
-      const out = { seconds: 0, waves: 0, reason: 'time', deposits: 0, share: 0, tiers: {}, commons: [], entries: [] };
+      const out = { seconds: 0, waves: 0, reason: 'time', deposits: 0, share: 0, tiers: {}, commons: [], entries: [], ...(dry ? { xp: 0, clears: [] } : {}) };
       const centre = nodeOf.get(G.GAUNTLET_CENTER_NODE_ID), stretch = readings['fortress.walk'].stretch;
       const far = (a, b) => Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y) * stretch;
       const level = skill => account.skills[skill].level;
@@ -941,6 +968,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       };
       for (const role of roles) out.tiers[role] = roleNow(role).tier;
       const start = sim.clock, seed = Math.floor(uniform() * 4294967296), bonus = () => bonusOf('fortify'), bags = [];
+      const lucks = dry && dry.member ? roles.map((_, i) => dry.member(i)) : null; // a dry run can give each member a luck of its own
       // the host's movement potion: in effect on every walk, losing a charge per px only once the wave it drains
       // from has landed (rule fortress.potion). A leg walked up to `end` on the run's clock: its seconds.
       const drainsAt = G.GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE >= 1 ? G.GAUNTLET_FIRST_WAVE_DELAY_SEC + (G.GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE - 1) * G.GAUNTLET_WAVE_INTERVAL_SEC : 0;
@@ -957,11 +985,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       let carried = null, total = 0; // the host's bag under way: { startAt, actions }
       const trips = roles.map((role, i) => (who, startAt) => {
         const now = roleNow(role), speed = speedNow();
-        if (i === 0 && carried) gainXp('fortify', fortifyXp(G, carried.actions, carried.startAt, Infinity) * (1 + bonus()), out.entries); // the bag turned in
+        if (i === 0 && carried) pay('fortify', fortifyXp(G, carried.actions, carried.startAt, Infinity) * (1 + bonus())); // the bag turned in
         const legs = [], before = i === 0 ? potionsNow() : null;
         const walk = i === 0 ? (px, at) => { const leg = { at: startAt + at, px, speed }; legs.push(leg); return (leg.seconds = hostLeg(leg, Infinity)); }
           : px => px / (speed.base * (1 + speed.bonus) * G.GAUNTLET_CLONE_MOVE_MULT);
-        const trip = bagTrip({ G, tier: now.tier, stat: now.stat, bag: bagSlots(d, G), walk, legs: now.legs, gather: now.gather, process: now.process, uniform });
+        const trip = bagTrip({ G, tier: now.tier, stat: now.stat, bag: bagSlots(d, G), walk, legs: now.legs, gather: now.gather, process: now.process, uniform: lucks ? lucks[i] : uniform });
         if (i === 0) carried = { startAt, actions: trip.actions, legs, before };
         return trip;
       });
@@ -976,6 +1004,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         }),
         lanes: wave => G.gauntletWaveLanes(seed, wave), until,
         onClear(wave) {
+          if (dry) { out.clears.push({ wave, share: mine() }); return; }
           for (const band of G.GAUNTLET_RARE_TIER_KEYS) out.entries.push(...account.took(book.roll({ of: 'wave', raid: 'gauntlet', band }, { wave, share: mine() })));
         },
       });
@@ -987,8 +1016,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         for (const leg of carried.legs) hostLeg(leg, b.seconds);
       }
       // the run's end: the actions of the bag under way are paid, and the waves survived
-      if (carried) gainXp('fortify', fortifyXp(G, carried.actions, carried.startAt, b.seconds) * (1 + bonus()), out.entries);
-      gainXp('fortify', G.fortifyCompletionXP(b.waves), out.entries);
+      if (carried) pay('fortify', fortifyXp(G, carried.actions, carried.startAt, b.seconds) * (1 + bonus()));
+      pay('fortify', G.fortifyCompletionXP(b.waves));
+      if (dry) return out; // nothing of a dry run is rolled or kept
       out.entries.push(...account.took(book.roll({ of: 'run', raid: 'gauntlet' }, { wave: b.waves, deposits: out.deposits })));
       // every full section of waves survived: one common of the next dungeon's table, kept however the run ended
       for (let k = 1; k <= Math.floor(b.waves / G.GAUNTLET_LOOT_SECTION_WAVES); k++) {

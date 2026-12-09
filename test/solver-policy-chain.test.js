@@ -37,8 +37,9 @@ test('real game: the dagger, then the lantern: each step costs its own hours at 
   near(chain.hours, dagger.hours + light.hours + chain.rest);
   // the two steps cost about what the two phases of one programme do (which may share work between them)
   near(dagger.hours + light.hours, whole.phases[0].hours + whole.phases[1].hours, 0.05);
-  // the levels that XP gives count in the rest, which one programme does not know of: the chain is under it, not by much
-  assert.ok(chain.hours < whole.hours && chain.hours > 0.97 * whole.hours, chain.hours + ' against ' + whole.hours);
+  // the levels that XP gives count in the rest, which one programme does not know of: the chain is under it (the
+  // Fish and Cook levels of the food eaten take the account's Fortress runs deeper, and most of the rest is the Fortress)
+  assert.ok(chain.hours < whole.hours && chain.hours > 0.8 * whole.hours, chain.hours + ' against ' + whole.hours);
   // and the lantern is behind the rest: the rest is under the plan of an account that has only made the dagger
   assert.ok(chain.rest < chainPlan(g, data, sim, [order[0]]).rest - 500);
   // the account is as it was

@@ -291,9 +291,37 @@ test('an endless raid: what its model has no top rate for stays open, with the r
   const ledger = feat('ledger', { deposits: 800 });
   const special = { id: 'raid_fort/special', need: { ways: [{ from: { of: 'kill', raid: 'fort', band: 't1' }, chance: null, curve: 'x.curve', factor: 1 }] } };
   const r = lowerBound(base({ endless: [fort({ missing: { deposits: 'no top rate of deposits yet', kill: 'the mobs of a wave are not known' } })], entries: [ledger, special] }));
-  assert.deepEqual(r.entries.omitted, [{ id: 'raid_fort/ledger', open: ['deposits:fort'] }, { id: 'raid_fort/special', open: ['kill:fort/t1'] }]);
-  assert.deepEqual(r.open.get('deposits:fort'), ['no top rate of deposits yet']);
+  assert.deepEqual(r.entries.omitted, [{ id: 'raid_fort/ledger', open: ['deposits:fort/800'] }, { id: 'raid_fort/special', open: ['kill:fort/t1'] }]);
+  assert.deepEqual(r.open.get('deposits:fort/800'), ['no top rate of deposits yet']);
   assert.deepEqual(r.open.get('kill:fort/t1'), ['the mobs of a wave are not known']);
+});
+
+test('an endless raid at an account\'s own figures: a run as it goes for that account, and only what it reaches', () => {
+  // a run of 300 s that expects 0.02 hits of band t1, clears wave 20 in half the runs, deposits 800 in a quarter
+  // of them and pays 50 XP of a skill of its own; it never sees band t2, wave 40 or 2,850 deposits
+  const own = { seconds: 300, hits: { t1: 0.02, t2: 0 }, reach: { 20: 0.5, 40: 0 }, deposits: { 800: 0.25, 2850: 0 }, xp: { fortify: 50 } };
+  const rare = (id, band) => ({ id: 'raid_fort/' + id, need: { ways: [{ from: { of: 'wave', raid: 'fort', band }, chance: null, curve: 'x.curve', factor: 1 }] } });
+  const raid = fort({ bands: ['t1', 't2'], chance: (band, wave) => (band === 't1' ? 0.01 : wave > 20 ? 0.01 : 0) * (wave >= 3 ? 3 : wave), steadyFrom: 3, own });
+  const b = entries => lowerBound(base({ endless: [raid], entries, xpLedger: { fortify: { closed: true } } }));
+  near(b([rare('a', 't1')]).hours, 1 / 0.02 * 300 / 3600);
+  near(b([feat('banner20', { wave: 20 })]).hours, 2 * 300 / 3600);
+  near(b([feat('ledger', { deposits: 800 })]).hours, 4 * 300 / 3600);
+  near(b([rare('a', 't1'), feat('banner20', { wave: 20 }), feat('ledger', { deposits: 800 })]).hours, 50 * 300 / 3600); // the same runs
+  // its XP is the run's
+  const pet = { id: 'pets/fortify', need: { ways: [{ from: { of: 'xp', skill: 'fortify' }, chance: 0.001 }] } };
+  near(b([pet]).hours, 1000 / 50 * 300 / 3600);
+  // what its runs do not reach is still at the floor's figures (the clock alone), and what the floor has no figure
+  // for stays open: band t2 from wave 21 at the steady rate of 0.03 a wave of 20 s, wave 40 after 900 s
+  const far = b([rare('b', 't2'), feat('banner40', { wave: 40 }), feat('big ledger', { deposits: 2850 })]);
+  near(far.hours, (900 + (1 - 0.03 * 20) / 0.03 * 20) / 3600);
+  assert.deepEqual(far.entries.omitted, [{ id: 'raid_fort/big ledger', open: ['deposits:fort/2850'] }]);
+  // and the floor's runs bring nothing of what the account's own runs do reach
+  const both = b([rare('a', 't1'), feat('banner40', { wave: 40 })]);
+  near(both.hours, (50 * 300 + 900) / 3600);
+  // `alone`: nothing at the floor's figures, so what its runs do not reach cannot be had
+  const held = lowerBound(base({ endless: [{ ...raid, own: { ...own, alone: true } }], entries: [rare('a', 't1'), rare('b', 't2'), feat('banner40', { wave: 40 })], xpLedger: { fortify: { closed: true } } }));
+  near(held.hours, 50 * 300 / 3600);
+  assert.deepEqual(held.entries.omitted.map(o => o.id), ['raid_fort/b', 'raid_fort/banner40']);
 });
 
 test('an endless raid: rares that roll each wave at a chance that rises with depth', () => {

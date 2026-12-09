@@ -1,7 +1,7 @@
 // The Fortress in the simulator (src/solver/sim/fortress.js): the battle of one run on its clocks. Hand-made waves.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fortressBattle, waveShowing, bagTrip, fortifyXp } from '../src/solver/sim/fortress.js';
+import { fortressBattle, waveShowing, bagTrip, fortifyXp, fortressOdds } from '../src/solver/sim/fortress.js';
 import { newSim } from '../src/solver/sim/play.js';
 import { PLAN } from '../src/solver/sim/readings.js';
 
@@ -202,4 +202,43 @@ test('a role is played at the highest tier both of its skills reach; unknown rol
   assert.equal(makeFort({ levels: { mine: 3 } }).fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'] }).tiers.mine, 0);
   assert.throws(() => makeFort().fortress({ you: 'farm', clones: ['fish', 'fish', 'mine', 'mine'] }), /no Fortress role farm/);
   assert.throws(() => makeFort().fortress({ you: 'mine', clones: ['fish'] }), /four clones/);
+});
+
+test('a dry Fortress run: what the run would be on the caller\'s luck, with nothing paid, rolled or kept', () => {
+  // (a potion that speeds nothing and would lose charges from the first wave on: it is there to be seen untouched)
+  const dry = makeFort({ uniform: seq(0.1), G: { ...GF, GAUNTLET_MOVE_POTION_DRAIN_FROM_WAVE: 1, MOVEMENT_POTION_LOOKUP: { swift: { speedMultiplier: 0 } } } });
+  dry.d.activePotions.movement = [{ potionId: 'swift', yardsRemaining: 1000 }];
+  const r = dry.fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'], dry: { uniform: seq(0.9) } });
+  assert.deepEqual([r.seconds, r.waves, r.reason, r.deposits], [21, 2, 'wipe', 4]);
+  // the waves cleared, each with the host's share when it fell, and the Fortify XP the run would pay
+  assert.deepEqual(r.clears.map(c => c.wave), [1, 2]);
+  near(r.clears.map(c => c.share), [0, 4 / 20 * 0.8]);
+  assert.ok(Math.abs(r.xp - (5.44 + 3.44 + 4)) < 1e-9, 'Fortify XP ' + r.xp);
+  assert.deepEqual([r.entries, r.commons], [[], []]);
+  // nothing happened to the account
+  assert.deepEqual([dry.clock, dry.account.skills.fortify.xp, dry.items.get('ore') || 0, dry.d.activePotions.movement[0].yardsRemaining], [0, 0, 0, 1000]);
+  // and its own luck is as it was: the run played for real is the lucky one
+  assert.deepEqual(dry.fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'] }).entries.sort(), ['banner', 'beacon', 'ledger']);
+});
+
+test('the odds of a Fortress party: dry runs on a luck of their own, the account and its luck left as they were', () => {
+  const sim = makeFort({ uniform: seq(0.1) });
+  sim.d.successChanceFor = () => 0.5; // actions fail by the luck of each run
+  const party = { you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'] };
+  const o = fortressOdds(sim, party, { runs: 6, seed: 3 });
+  assert.equal(o.runs.length, 6);
+  assert.ok(new Set(o.runs.map(r => r.seconds + '/' + r.deposits)).size > 1, 'the runs differ by their luck');
+  near([o.seconds, o.xp], [o.runs.reduce((t, r) => t + r.seconds, 0) / 6, o.runs.reduce((t, r) => t + r.xp, 0) / 6]);
+  assert.ok(o.runs.every(r => r.clears.length === r.waves));
+  assert.deepEqual(fortressOdds(sim, party, { runs: 6, seed: 3 }), o); // the same seed, the same runs
+  assert.deepEqual([sim.clock, sim.account.skills.fortify.xp], [0, 0]);
+  sim.d.successChanceFor = () => 1;
+  assert.deepEqual(sim.fortress(party).entries.sort(), ['banner', 'beacon', 'ledger']); // its own luck is still at its start
+});
+
+test('the Fortress roles open to an account, each with the tier it would be played at', () => {
+  assert.deepEqual(makeFort({ levels: { mine: 3, smith: 2 } }).fortressRoles(), { fish: 0, mine: 1 });
+  // a role whose spots the map does not have, or whose skills reach no tier together, is not open
+  const sim = makeFort({ G: { ...GF, GAUNTLET_ROLES: { ...GF.GAUNTLET_ROLES, farm: { gatherSkill: 'fish', processSkill: 'cook', stat: 'defense', gatherNodeId: 'gauntlet_farm', processNodeId: 'gauntlet_brew' } } } });
+  assert.deepEqual(sim.fortressRoles(), { fish: 0, mine: 0 });
 });
