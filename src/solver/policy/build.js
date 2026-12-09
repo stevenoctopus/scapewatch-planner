@@ -12,12 +12,11 @@
 // that opens its next activity, every tenth level for a skill that has none.
 //
 // Gates (gatesOf). A quest's reward is behind the levels the quest asks, a mob's drop behind the strength to beat
-// the mob (strength.js). A step's XP opens nothing inside the step (chain.js), so one step from level 1 to 80
+// the mob (strength.js), and where no training does it in what the account wears, behind a smithed set of gear. A step's XP opens nothing inside the step (chain.js), so one step from level 1 to 80
 // would be costed on the first activities alone: the levels are taken as rungs, a step each, and the entry comes
 // after them. Such a candidate is measured and taken as a whole.
-// Not gates yet: the level that opens an entry's activity, gear for a mob too strong for any level in what the
-// account wears, a master, a dungeon, the Fortress: an entry behind one of those cannot be had and is passed over
-// until the account has grown past it.
+// Not gates yet: the level that opens an entry's activity, a master, a dungeon, the Fortress: an entry behind one
+// of those cannot be had and is passed over until the account has grown past it.
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
@@ -39,28 +38,68 @@ const rungs = (sim, skill, level) => {
 };
 
 /**
+ * The plain smithed set of `tier` for the loadout the account fights with: the weapon of the kind it holds (a
+ * dagger where it holds none), shield, helmet, body, legs, gloves and belt, each made of bars alone (no gem
+ * upgrade). [item id, …], without what it already wears.
+ */
+const smithedSet = (data, sim, tier) => {
+  const recipes = sim.log.world.recipes, worn = Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {});
+  const held = worn.find(id => data.items[id] && data.items[id].slot === 'mainhand'), kind = held ? held.split('_').at(-1) : 'dagger';
+  const out = [], slots = new Set();
+  for (const [id, it] of Object.entries(data.items)) {
+    const r = recipes[id];
+    if (it.tier !== tier || !it.slot || it.slot === 'ammo' || !r || r.skill !== 'smith' || slots.has(it.slot)) continue;
+    if (r.materials.some(m => data.items[m.itemId] && data.items[m.itemId].slot)) continue; // an upgrade of another item
+    if (it.slot === 'mainhand' && id.split('_').at(-1) !== kind) continue;
+    slots.add(it.slot);
+    if (!worn.includes(id)) out.push(id);
+  }
+  return out;
+};
+
+const FOOD = ['fish', 'cook'];
+
+/**
  * The steps that have to come before entry `id` for the account of `sim` as it is: the levels its quest asks, and
  * for a mob's drop the strength to beat the mob (strength.js: the levels of the least fight damage that does it,
- * and the Slay level the mob and its master ask), each skill's levels as rungs. [] where nothing stands before it
- * that this reads; a mob that no training within strength.js' reach beats gives no gate either (the entry cannot
- * be had then, and its cost says so).
+ * and the Slay level the mob and its master ask), each skill's levels as rungs. Where no training of up to `reach`
+ * damage beats the mob in what the account wears, gear comes first: the lowest tier of plain smithed set
+ * (smithedSet) in which such training does, as { craft } steps after the Mine and Smith levels of that tier, and
+ * then the strength in that set; where the set alone does not do it, with the food of that tier (Fish and Cook at
+ * the tier's level, before the set). (The lowest tier is a rule of thumb: a higher one asks less training and more
+ * smithing. The chain's own hours say whether the whole is worth taking, not whether another tier was better.)
+ * [] where nothing stands before the entry that this reads; a mob no set makes beatable within `reach` gives no
+ * gate either (the entry cannot be had then, and its cost says so).
  */
-export function gatesOf(game, data, sim, id, { readings = PLAN } = {}) {
-  const skills = sim.account.skills, asks = new Map(), entry = sim.log.entries.find(e => e.id === id);
-  const ask = (skill, level) => { if (level > skills[skill].level && level > (asks.get(skill) || 0)) asks.set(skill, level); };
+export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = {}) {
+  const skills = sim.account.skills, entry = sim.log.entries.find(e => e.id === id);
+  const before = new Map(), after = new Map(), crafts = [];
+  const ask = (map, skill, level) => { if (level > skills[skill].level && level > (map.get(skill) || 0)) map.set(skill, level); };
   let beaten = null;
   for (const w of entry.need.ways || []) {
     if (w.from.of === 'quest') {
       const quest = data.quests.find(q => q.id === w.from.quest);
-      for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) ask(skill, level);
+      for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) ask(after, skill, level);
     } else if (w.from.of === 'lootRoll') {
       beaten = beaten || currentRates(game, data, sim, readings).mobs;
       if (beaten[w.from.encounter]) continue;
-      const need = strengthFor(game, data, sim, w.from.encounter, { readings });
-      for (const s of (need && need.steps) || []) ask(s.skill, s.level);
+      let need = strengthFor(game, data, sim, w.from.encounter, { most: reach, readings });
+      for (let tier = 0; !need && !crafts.length && tier < game.G.TIER_LEVELS.length; tier++) {
+        const set = smithedSet(data, sim, tier), level = game.G.TIER_LEVELS[tier];
+        if (!set.length) continue;
+        need = strengthFor(game, data, sim, w.from.encounter, { wearing: set, most: reach, readings });
+        if (need) { crafts.push(...set); for (const skill of ['mine', 'smith']) ask(before, skill, level); continue; }
+        // not on the food the account can make: with the food of that tier (strength.js fights on what Fish and Cook reach)
+        const was = FOOD.map(skill => ({ ...skills[skill] }));
+        for (const skill of FOOD) { skills[skill].level = Math.max(skills[skill].level, level); skills[skill].xp = Math.max(skills[skill].xp, data.xpTable[level]); }
+        try { need = strengthFor(game, data, sim, w.from.encounter, { wearing: set, most: reach, readings }); } finally { FOOD.forEach((skill, i) => Object.assign(skills[skill], was[i])); }
+        if (need) { crafts.push(...set); for (const skill of ['mine', 'smith', ...FOOD]) ask(before, skill, level); }
+      }
+      for (const s of (need && need.steps) || []) ask(after, s.skill, s.level);
     }
   }
-  return [...asks].flatMap(([skill, level]) => rungs(sim, skill, level));
+  const levels = map => [...map].flatMap(([skill, level]) => rungs(sim, skill, level));
+  return [...levels(before), ...crafts.map(craft => ({ craft })), ...levels(after)];
 }
 
 /**
@@ -76,7 +115,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
-  const passed = step => typeof step !== 'string' && step.level !== undefined && step.level <= skills[step.skill].level;
+  // (and an item of a gate that the account wears by then is not made again)
+  const passed = step => typeof step !== 'string' && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
   // the next rung of a skill above the account's level, or null at the top
   const rung = skill => rungs(sim, skill, game.G.MAX_LEVEL)[0] || null;
   let table = null, age = 0;

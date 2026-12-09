@@ -747,7 +747,17 @@ first chest lantern at hour 45, and ends on steps that gain a fraction of an hou
 90, Brew 99). The estimate stops falling there because what would bring it down further is behind the gates
 that are not built.
 
-Not built yet: the other gates (the level of an activity, gear, masters, dungeons, the Fortress), task
+Gear and food are gates of a mob's drop as well. Where no training within `reach` (a million fight damage) beats
+a mob in what the account wears, `gatesOf` goes up the tiers and takes the lowest one whose plain smithed set
+(`smithedSet`: the weapon of the kind held, shield, helmet, body, legs, gloves, belt) makes the mob beatable, first
+on the food the account can make, then with Fish and Cook at the tier's level too. The gate is then the rungs of
+Mine and Smith (and Fish and Cook) to the tier's level, the set as `{ craft }` steps, and the strength rungs in
+that set. `strengthFor` takes a list for `wearing`. The lowest tier is a rule of thumb, not a proven choice: a
+higher set asks more crafting and less fighting. Reading (an estimate, new account with the dagger): the Dire
+Lich's lantern with its gate of 41 steps (Mine, Smith, Fish and Cook to 30, the aluminium set, Strike and Heft
+37, Life 35, Dodge and Defend 28, Slay 48) takes 248.7 hours of steps and brings the estimate down by 2,362 hours.
+
+Not built yet: the other gates (the level of an activity, masters, dungeons, the Fortress), task
 prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,

@@ -74,3 +74,42 @@ test('real game: the gate of a mob\'s drop is the strength to beat the mob: the 
   assert.deepEqual(gatesOf(g, data, sim, lantern), []);
   assert.deepEqual(gatesOf(g, data, sim, chest), []);
 });
+
+test('real game: a mob too strong for any training in what the account wears: its gate is the lowest tier of smithed gear that makes it beatable, the levels to make it, and then the strength', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const drop = sim.log.entries.find(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll' && w.from.encounter === 'dire_mushroom')).id;
+  assert.equal(strengthFor(g, data, sim, 'dire_mushroom', { most: 1e6 }), null);
+  const steps = gatesOf(g, data, sim, drop), crafts = steps.filter(s => s.craft).map(s => s.craft), tier = data.items[crafts[0]].tier, level = g.G.TIER_LEVELS[tier];
+  // one tier's dagger, shield, helmet, body, legs, gloves and belt, after the Mine and Smith levels of that tier
+  assert.deepEqual(crafts.map(id => data.items[id].slot).sort(), ['belt', 'body', 'hands', 'head', 'legs', 'mainhand', 'offhand']);
+  assert.ok(crafts.every(id => data.items[id].tier === tier) && crafts.some(id => id.endsWith('_dagger')), crafts.join(' '));
+  const at = s => steps.findIndex(x => JSON.stringify(x) === JSON.stringify(s)), first = steps.findIndex(s => s.craft), last = steps.length - 1 - [...steps].reverse().findIndex(s => s.craft);
+  for (const skill of ['mine', 'smith']) assert.ok(at({ skill, level }) >= 0 && at({ skill, level }) < first, skill + ' ' + level);
+  // then what it takes to beat the mob in that gear (on that tier's food, where the gate asks Fish and Cook too), the mob's Slay level with it
+  const fed = fn => {
+    const food = ['fish', 'cook'].filter(skill => at({ skill, level }) >= 0), was = food.map(skill => ({ ...sim.account.skills[skill] }));
+    for (const skill of food) Object.assign(sim.account.skills[skill], { level, xp: data.xpTable[level] });
+    try { return fn(); } finally { food.forEach((skill, i) => Object.assign(sim.account.skills[skill], was[i])); }
+  };
+  const need = fed(() => strengthFor(g, data, sim, 'dire_mushroom', { wearing: crafts, most: 1e6 }));
+  for (const s of need.steps) assert.ok(at(s) > last, JSON.stringify(s));
+  assert.ok(at({ skill: 'slay', level: 30 }) > last);
+  // and no lower tier does it within the same reach
+  for (let t = 0; t < tier; t++) {
+    const lower = crafts.map(id => Object.keys(data.items).find(x => data.items[x].tier === t && data.items[x].slot === data.items[id].slot && x.split('_').at(-1) === id.split('_').at(-1) && sim.log.world.recipes[x] && sim.log.world.recipes[x].skill === 'smith' && x.split('_').length === 2));
+    assert.equal(strengthFor(g, data, sim, 'dire_mushroom', { wearing: lower, most: 1e6 }), null, 'tier ' + t);
+  }
+});
+
+test('real game: where gear alone does not make a mob beatable, the food of that tier comes with it: Fish and Cook at the tier\'s level before the strength', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const steps = gatesOf(g, data, sim, 'dire/dire_lich/enchanted_lantern_t2'), crafts = steps.filter(s => s.craft).map(s => s.craft);
+  assert.equal(crafts.length, 7);
+  const level = g.G.TIER_LEVELS[data.items[crafts[0]].tier], at = s => steps.findIndex(x => JSON.stringify(x) === JSON.stringify(s)), first = steps.findIndex(s => s.craft);
+  // no training within reach beats the lich in that set on the food the account can make now
+  assert.equal(strengthFor(g, data, sim, 'dire_lich', { wearing: crafts, most: 1e6 }), null);
+  for (const skill of ['mine', 'smith', 'fish', 'cook']) assert.ok(at({ skill, level }) >= 0 && at({ skill, level }) < first, skill + ' ' + level + ': ' + JSON.stringify(steps));
+  assert.ok(at({ skill: 'slay', level: 48 }) > first);
+});

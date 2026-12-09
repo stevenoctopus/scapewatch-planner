@@ -31,7 +31,7 @@ export function strengthFor(game, data, sim, taskId, { wearing = null, most = 5e
   const levelOf = (skill, xp) => { let l = skills[skill].level; while (data.xpTable[l + 1] !== undefined && data.xpTable[l + 1] <= xp + 1e-6) l++; return l; };
   const worn = d.equipmentLoadouts;
   try {
-    if (wearing) { d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, wearing, readings); }
+    if (wearing) { d.equipmentLoadouts = structuredClone(worn); for (const id of [].concat(wearing)) wear(d, G, () => 1, sim.loadout, id, readings); }
     const style = fightOf(game, data, sim, e, { readings }).skills;
     // the odds against the mob once `damage` has been dealt, `split` of it trained on the accuracy skill
     const trial = (damage, split) => {
