@@ -739,6 +739,14 @@ more, 107 are drops of mobs it cannot be sent to or beat, 54 are entries of dung
 tasks of tiers it has not reached, 3 are rewards of quests that ask every skill. Gear for the stronger mobs, the
 higher masters, the dungeons and the Fortress are the gates still missing.
 
+A build for an unarmed new account with the measured fall, levels as candidates and quest gates (before the mob
+gate; 16 minutes): the chain ends by itself after 82 steps, when no candidate brings it down any more. Those steps
+take 3,234 hours and bring the estimate from 28,567 to 18,715 hours. It begins with the cheap rungs (Vigor 10,
+Bard 10, Plunder 10, Discover 10, Vigor 20 inside five hours), has the Rage Slime lantern at hour 17 and the
+first chest lantern at hour 45, and ends on steps that gain a fraction of an hour for each hour they take (Vigor
+90, Brew 99). The estimate stops falling there because what would bring it down further is behind the gates
+that are not built.
+
 Not built yet: the other gates (the level of an activity, gear, masters, dungeons, the Fortress), task
 prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
