@@ -316,7 +316,7 @@
 
 import { initState, toPlayer, totalLevel, levelFor, unlockKeyOf } from './state.js';
 import { trackRates, isAmmo, itemPool, planAmmoIds, queuePool, fightTrack, fightTracks, combatTrackSkills, xpBonusAt, fortressModelled, fortressCalNotes, isSkillTrackOf, materialStock, poolOfItems, potionPool, JAR_POOL, fightMaterialSources, isFortifyTrack, movementPoolsOf, potionPoolOf, gameTaskSize, FAILED_INPUT_NOTE, POOLED_NOTE, stockNote, PRODUCT_NOTE, PROCESS_PAIRS, GOLD_POOL, stallPools, discoveryChoices, discoveryTrack, discoveryId, makersOf, DISCOVERY_INPUT_NOTE, foodPools } from './rates.js';
-import { panelCatalog, panelOffers, panelOptimal, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, NOTES as BARTER_NOTES } from './barter.js';
+import { panelCatalog, panelOffers, panelOptimal, seenPanel, panelXp, panelOpen, poolAccess, notesCount, panelsPerHour, CHARM_KEY, PENNY_KEY, UNIFORM_NOTE, EQUIP_VALUE_NOTE, GEAR_BUY_NOTE, PANEL_MC_NOTE, BANK_NOTE, PAYOUT_LEVEL_NOTE, CRAFT_SELL_NOTE, OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE, NOTES as BARTER_NOTES } from './barter.js';
 import { allocate as allocateLP } from './allocate.js';
 import { allocateQueued, allocateLevered, sharedCutPool, queueRowCount, rowPolicies, skillDraw, combatDraw, questBonus, QUEUE, queueAux, mergeAux, creditPerTask, DISCOVERY_SLAY_NOTE, DISCOVERY_CHEST_NOTE, CHEST_BONUS_NOTE } from './taskQueue.js';
 import { craftLog, openWay, pieceStock, PIECE_HELD_NOTE, scrapStock, SCRAP_GEAR_NOTE, SCRAP_RESERVE_NOTE, CRAFT_XP_BONUS_NOTE, SAVE_NOTE, blueprintKey, FINISH_XP_NOTE } from './craftLog.js';
@@ -1153,16 +1153,29 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     const n = Math.floor(st.barterCredits / 10 + 1e-9);
     if (!(n > 0)) return;
     st.barterCredits -= n * 10;
+    panelLump(n, v, panelNow);
+  }
+  // n panels traded now, each as `v` says (its XP as a lump, its gold) with `fx`'s pool units and craft XP per panel
+  function panelLump(n, v, fx, detail = null) {
     const xp = n * v.xp, gold = n * v.gold;
     const gained = gainLump('barter', xp);
-    if (panelNow && panelNow.craftXp) for (const sk in panelNow.craftXp) gainLump(sk, n * panelNow.craftXp[sk]);
+    if (fx && fx.craftXp) for (const sk in fx.craftXp) gainLump(sk, n * fx.craftXp[sk]);
     if (barterGold) { st.gold = Math.max(0, (st.gold || 0) + gold); syncGold(); } else if (!donating) st.gold = Math.max(0, (st.gold || 0) + gold);
     else if (gold > 0) gainLump('alms', gold * (1 + almsBonus));
-    if (panelNow) for (const pl in panelNow.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * panelNow.pools[pl]);
+    if (fx) for (const pl in fx.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * fx.pools[pl]);
     panelTot.panels += n; panelTot.xp += gained; panelTot.gold += gold;
-    push('barterPanels', { panels: n, xp: gained, gold });
+    push('barterPanels', { panels: n, xp: gained, gold, ...(detail || {}) });
     dirty = hard = true;
   }
+  // The window open in the game (p0.barterPanel: its rows as rolled, its charges left, whether its XP was paid), or
+  // null when there is none or it is used up: traded once, first, at the first plan that has prices (withPanels).
+  // { rows, charges, xpPaid, left (charges left after the plan's trades; null until traded) }
+  let openWin = (() => {
+    const bp = p0.barterPanel, charges = bp && typeof bp.remainingQty === 'number' ? Math.max(0, bp.remainingQty | 0) : 0;
+    if (!bp || !Array.isArray(bp.slots) || !(charges > 0)) return null;
+    const rows = bp.slots.map(s => (s && s.unlocked !== false && s.itemId && s.price > 0 ? { id: s.itemId, side: s.xpOnBuy ? 'buy' : 'sell', price: s.price } : null));
+    return { rows, charges, xpPaid: !!bp.xpPaid, left: null };
+  })();
   function panelPer(Lat) {
     const sk = st.skills.barter;
     if (!panelCat || !sk || !panelOpen(sk.level)) return null;
@@ -1224,24 +1237,29 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     info(UNIFORM_NOTE); info(BARTER_NOTES.panelSplit); info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
     if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
     if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
-    const pools = {};
-    // (a unit sold from a craft never was in the piece's pool: the crafts made less the units sold is what the
-    // pool gains or loses)
-    for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id] + ((v.crafted && v.crafted[id]) || 0);
-    for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
-    // the crafts a panel makes: their materials drawn and their XP paid, per panel
-    const craftXp = {};
-    for (const id in v.crafted || {}) {
-      const w = wayOf[id], n = v.crafted[id];
-      if (!w || !(n > 0)) continue;
-      for (const pl in w.pools) pools[pl] = (pools[pl] || 0) - n * w.pools[pl];
-      for (const sk in w.xp) craftXp[sk] = (craftXp[sk] || 0) + n * w.xp[sk];
-    }
-    for (const pl in pools) if (!pools[pl]) delete pools[pl];
+    // what a panel's trades (v: sold, bought, crafted, by item) do to the pools and the craft XP they pay
+    const effectsOf = v => {
+      const pools = {};
+      // (a unit sold from a craft never was in the piece's pool: the crafts made less the units sold is what the
+      // pool gains or loses)
+      for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id] + ((v.crafted && v.crafted[id]) || 0);
+      for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
+      // the crafts a panel makes: their materials drawn and their XP paid, per panel
+      const craftXp = {};
+      for (const id in v.crafted || {}) {
+        const w = wayOf[id], n = v.crafted[id];
+        if (!w || !(n > 0)) continue;
+        for (const pl in w.pools) pools[pl] = (pools[pl] || 0) - n * w.pools[pl];
+        for (const sk in w.xp) craftXp[sk] = (craftXp[sk] || 0) + n * w.xp[sk];
+      }
+      for (const pl in pools) if (!pools[pl]) delete pools[pl];
+      return { pools, craftXp };
+    };
+    const { pools, craftXp } = effectsOf(v);
     // (opt: what the panel was solved with, for the Automator's panel as rolled: firstSplit's `panel`)
     const ways = {};
     for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-    return { v, pools, craftXp, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items, mats, gear, ways, poolOf } };
+    return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items, mats, gear, ways, poolOf } };
   }
   // The candidate tracks with their panels in them (the split counts what a Barter or slay task's credits buy): each
   // track that pays credits gets, per hour, its panels × (panel XP to Barter, net gold, net pool units).
@@ -1254,6 +1272,33 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
     panelNow = panelPer();
     panelBank = null;
     if (!panelNow) return tr;
+    // The window open in the game comes first (OPEN_WINDOW_NOTE): its rows as rolled and its charges left, traded by
+    // the panel solver the Automator's panel step uses (barter.seenPanel) on this state at these prices, once. With
+    // no prices yet (the first pass of a solve) nothing is traded, as for a new window. While it has charges left
+    // after that, no new window is counted and no held credit rolled (OPEN_STUCK_NOTE): the split is chosen again
+    // after the trades, as after a roll (panelRolled).
+    if (openWin) {
+      if (!panelNow.opt.priced) return tr;
+      if (openWin.left === null) {
+        const o = panelNow.opt, XP = openWin.xpPaid ? 0 : panelXp(o.L, o.xpN);
+        const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, gold: panelNow.goldHeld });
+        const v = { xp: r.finish ? XP : 0, gold: 0, sold: {}, bought: {}, crafted: {} };
+        let used = 0;
+        for (const t of r.trades) {
+          used += t.qty;
+          if (t.side === 'sell') { v.gold += t.qty * t.price; v.sold[t.id] = (v.sold[t.id] || 0) + t.qty; const c = (t.crafted || 0) + (t.keep || 0); if (c > 0) v.crafted[t.id] = (v.crafted[t.id] || 0) + c; }
+          else { v.gold -= t.qty * t.price; v.bought[t.id] = (v.bought[t.id] || 0) + t.qty; }
+        }
+        openWin.left = Math.max(0, openWin.charges - used);
+        info(OPEN_WINDOW_NOTE);
+        panelLump(1, v, panelNow.effectsOf(v), { open: true, charges: openWin.charges, used, finished: !!r.finish });
+        panelTot.panels -= 1; // (not a window rolled: no credit was spent on it)
+        panelRolled = true;
+        return tr;
+      }
+      if (openWin.left > 0) { info(OPEN_STUCK_NOTE); return tr; }
+      openWin = null;
+    }
     const sk = st.skills.barter, g = goals.barter;
     if (g != null && !goalDone.has('barter') && st.xpTable) {
       const Lb = Math.max(sk.level, levelFor(g, st.xpTable) - 1);
@@ -3074,7 +3119,7 @@ export function simulate(m, p, policy = {}, ctx = {}, opts = {}) {
   function firstSplit() {
     const real = lpLog.calls.get(lpRes.prices) || null;
     const out = {
-      t: st.t, before: timeline.map(e => ({ kind: e.kind, ...(e.detail && e.detail.key ? { key: e.detail.key } : {}) })),
+      t: st.t, before: timeline.map(e => ({ kind: e.kind, ...(e.detail && e.detail.key ? { key: e.detail.key } : {}), ...(e.kind === 'barterPanels' ? { panels: e.detail } : {}) })),
       finish: lpRes.finish, prices: lpRes.prices, shares: lpRes.shares,
       // the requirements nothing could meet (dropped from the programme: plan)
       infeasible: [...infeasible.keys()],

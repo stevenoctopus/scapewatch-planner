@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.35
+// @version      0.51.36
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -227,7 +227,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.35" : "dev";
+  var VERSION = true ? "0.51.36" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -7883,6 +7883,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
   var BANK_NOTE = "Barter reroll credits are banked while a panel rolled at the last level before the Barter goal is worth more than one rolled now (panel XP grows with the level; Steven: credits are limited), then rolled together once the banked panels' XP covers what Barter still needs (priced at that level, the state and prices of the time it is decided)";
+  var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
+  var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
   var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\xB1" + hw.toFixed(1) + " (95%)";
@@ -16983,21 +16985,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const n = Math.floor(st.barterCredits / 10 + 1e-9);
       if (!(n > 0)) return;
       st.barterCredits -= n * 10;
+      panelLump(n, v, panelNow);
+    }
+    function panelLump(n, v, fx, detail = null) {
       const xp = n * v.xp, gold = n * v.gold;
       const gained = gainLump("barter", xp);
-      if (panelNow && panelNow.craftXp) for (const sk in panelNow.craftXp) gainLump(sk, n * panelNow.craftXp[sk]);
+      if (fx && fx.craftXp) for (const sk in fx.craftXp) gainLump(sk, n * fx.craftXp[sk]);
       if (barterGold) {
         st.gold = Math.max(0, (st.gold || 0) + gold);
         syncGold();
       } else if (!donating) st.gold = Math.max(0, (st.gold || 0) + gold);
       else if (gold > 0) gainLump("alms", gold * (1 + almsBonus));
-      if (panelNow) for (const pl in panelNow.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * panelNow.pools[pl]);
+      if (fx) for (const pl in fx.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * fx.pools[pl]);
       panelTot.panels += n;
       panelTot.xp += gained;
       panelTot.gold += gold;
-      push("barterPanels", { panels: n, xp: gained, gold });
+      push("barterPanels", { panels: n, xp: gained, gold, ...detail || {} });
       dirty = hard = true;
     }
+    let openWin = (() => {
+      const bp = p0.barterPanel, charges = bp && typeof bp.remainingQty === "number" ? Math.max(0, bp.remainingQty | 0) : 0;
+      if (!bp || !Array.isArray(bp.slots) || !(charges > 0)) return null;
+      const rows = bp.slots.map((s) => s && s.unlocked !== false && s.itemId && s.price > 0 ? { id: s.itemId, side: s.xpOnBuy ? "buy" : "sell", price: s.price } : null);
+      return { rows, charges, xpPaid: !!bp.xpPaid, left: null };
+    })();
     function panelPer(Lat) {
       const sk = st.skills.barter;
       if (!panelCat || !sk || !panelOpen(sk.level)) return null;
@@ -17077,20 +17088,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
       if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
       if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
-      const pools = {};
-      for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id] + (v.crafted && v.crafted[id] || 0);
-      for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
-      const craftXp = {};
-      for (const id in v.crafted || {}) {
-        const w = wayOf[id], n = v.crafted[id];
-        if (!w || !(n > 0)) continue;
-        for (const pl in w.pools) pools[pl] = (pools[pl] || 0) - n * w.pools[pl];
-        for (const sk2 in w.xp) craftXp[sk2] = (craftXp[sk2] || 0) + n * w.xp[sk2];
-      }
-      for (const pl in pools) if (!pools[pl]) delete pools[pl];
+      const effectsOf = (v2) => {
+        const pools2 = {};
+        for (const id in v2.sold) if (poolOf[id]) pools2[poolOf[id]] = (pools2[poolOf[id]] || 0) - v2.sold[id] + (v2.crafted && v2.crafted[id] || 0);
+        for (const id in v2.bought) if (poolOf[id]) pools2[poolOf[id]] = (pools2[poolOf[id]] || 0) + v2.bought[id];
+        const craftXp2 = {};
+        for (const id in v2.crafted || {}) {
+          const w = wayOf[id], n = v2.crafted[id];
+          if (!w || !(n > 0)) continue;
+          for (const pl in w.pools) pools2[pl] = (pools2[pl] || 0) - n * w.pools[pl];
+          for (const sk2 in w.xp) craftXp2[sk2] = (craftXp2[sk2] || 0) + n * w.xp[sk2];
+        }
+        for (const pl in pools2) if (!pools2[pl]) delete pools2[pl];
+        return { pools: pools2, craftXp: craftXp2 };
+      };
+      const { pools, craftXp } = effectsOf(v);
       const ways = {};
       for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-      return { v, pools, craftXp, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
+      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     let panelRolled = false;
@@ -17098,6 +17113,38 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       panelNow = panelPer();
       panelBank = null;
       if (!panelNow) return tr;
+      if (openWin) {
+        if (!panelNow.opt.priced) return tr;
+        if (openWin.left === null) {
+          const o = panelNow.opt, XP = openWin.xpPaid ? 0 : panelXp(o.L, o.xpN);
+          const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, gold: panelNow.goldHeld });
+          const v2 = { xp: r.finish ? XP : 0, gold: 0, sold: {}, bought: {}, crafted: {} };
+          let used = 0;
+          for (const t of r.trades) {
+            used += t.qty;
+            if (t.side === "sell") {
+              v2.gold += t.qty * t.price;
+              v2.sold[t.id] = (v2.sold[t.id] || 0) + t.qty;
+              const c = (t.crafted || 0) + (t.keep || 0);
+              if (c > 0) v2.crafted[t.id] = (v2.crafted[t.id] || 0) + c;
+            } else {
+              v2.gold -= t.qty * t.price;
+              v2.bought[t.id] = (v2.bought[t.id] || 0) + t.qty;
+            }
+          }
+          openWin.left = Math.max(0, openWin.charges - used);
+          info(OPEN_WINDOW_NOTE);
+          panelLump(1, v2, panelNow.effectsOf(v2), { open: true, charges: openWin.charges, used, finished: !!r.finish });
+          panelTot.panels -= 1;
+          panelRolled = true;
+          return tr;
+        }
+        if (openWin.left > 0) {
+          info(OPEN_STUCK_NOTE);
+          return tr;
+        }
+        openWin = null;
+      }
       const sk = st.skills.barter, g = goals.barter;
       if (g != null && !goalDone.has("barter") && st.xpTable) {
         const Lb = Math.max(sk.level, levelFor(g, st.xpTable) - 1);
@@ -19066,7 +19113,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const real = lpLog.calls.get(lpRes.prices) || null;
       const out = {
         t: st.t,
-        before: timeline.map((e) => ({ kind: e.kind, ...e.detail && e.detail.key ? { key: e.detail.key } : {} })),
+        before: timeline.map((e) => ({ kind: e.kind, ...e.detail && e.detail.key ? { key: e.detail.key } : {}, ...e.kind === "barterPanels" ? { panels: e.detail } : {} })),
         finish: lpRes.finish,
         prices: lpRes.prices,
         shares: lpRes.shares,
@@ -21755,7 +21802,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.35" : "dev";
+  var VERSION = true ? "0.51.36" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
@@ -27865,6 +27912,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   var FLIP_POINTS = 3;
   var PANEL_SEED = 24301;
   var BANK_NOTE = "Barter reroll credits are banked while a panel rolled at the last level before the Barter goal is worth more than one rolled now (panel XP grows with the level; Steven: credits are limited), then rolled together once the banked panels' XP covers what Barter still needs (priced at that level, the state and prices of the time it is decided)";
+  var OPEN_WINDOW_NOTE = "the Barter window open in the game is traded first, as it was rolled (its rows, its charges left), by the plan's own panel solver at the split's prices; unmodelled: no row of it is flipped with Trader's Charm (the Automator does not flip a row yet)";
+  var OPEN_STUCK_NOTE = "unmodelled: the open Barter window has charges left that the plan has no trade for: no new window is counted and no held credit is rolled until it is used up (the Automator never drops a window with charges left); whether to drop it, or to keep its charges for stock that arrives later, is not weighed";
   var PAYOUT_LEVEL_NOTE = "assumed (Steven, 7 Dec 2026; open): panel XP is paid at the Barter level when the last charge is spent, as the client tooltip computes it (the server rule is not in the client); the run rolls and finishes each panel at one level, so a panel held with one charge left while Barter levels (a few hundred XP once) is not used";
   var GEAR_BUY_NOTE = "a gear piece offered at a panel is worth the hours it saves the split: its finish with the fights the split runs re-rated wearing it (a piece on no Pareto front of the owned gear saves none); a fight the split does not run yet is not re-rated, so the worth is a lower bound";
   var PANEL_MC_NOTE = (n, hw) => "estimated: Barter panel outcomes are a Monte Carlo average over " + n + " panels drawn by the equal-chance odds (fixed seed); panel XP per panel \\\\xB1" + hw.toFixed(1) + " (95%)";
@@ -27967,6 +28016,59 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         return { ...res, worth: res.worth - fixed, segs, kept: Object.keys(sold) };
       }
     };
+  }
+  function seenPanel({ rows, charges, xp = 0, xpP = 0, info = {}, mats = {}, gear = {}, goldP = 0, goldBuyP = goldP, gold = Infinity }) {
+    const C2 = Math.max(0, Math.floor(charges || 0)), B = xpP * xp;
+    if (!(C2 > 0)) return { worth: 0, finish: false, short: false, trades: [] };
+    const drawn = (rows || []).map((r) => r && r.id && r.price > 0 ? { e: { id: r.id }, side: r.side, price: r.price } : null);
+    const paid = (res2) => {
+      let g = 0;
+      res2.segs.forEach((sg, i) => {
+        g += (sg.side === "sell" ? 1 : -1) * res2.take[i] * sg.price;
+      });
+      return g;
+    };
+    let res = panelSolver({ C: C2, B, info, mats, gear, goldP, goldBuyP })(drawn), short = false;
+    if (gold + paid(res) < 0) {
+      short = true;
+      res = panelSolver({ C: C2, B, info, mats, gear, goldP, goldBuyP, fill: false })(drawn);
+      let left = gold;
+      res.segs.forEach((sg, i) => {
+        if (sg.side === "sell") left += res.take[i] * sg.price;
+      });
+      const take = res.take.slice();
+      let worth = res.worth, used = 0;
+      for (const i of res.segs.map((_, j) => j).filter((j) => res.segs[j].side === "buy" && take[j] > 0).sort((a, b) => res.segs[b].v - res.segs[a].v || a - b)) {
+        const sg = res.segs[i], q = Math.min(take[i], Math.max(0, Math.floor(left / sg.price)));
+        worth -= (take[i] - q) * sg.v;
+        left -= q * sg.price;
+        take[i] = q;
+      }
+      for (const q of take) used += q;
+      const finish = used >= C2 && C2 > 0;
+      if (res.finish && !finish) worth -= B;
+      res = { ...res, take, worth, finish };
+    }
+    const by = /* @__PURE__ */ new Map();
+    res.segs.forEach((sg, i) => {
+      const q = res.take[i];
+      if (!(q > 0)) return;
+      const key = sg.row + ":" + sg.side;
+      const t = by.get(key) || { row: sg.row, id: sg.id, side: sg.side, price: sg.price, qty: 0, crafted: 0, keep: 0 };
+      t.qty += q;
+      if (sg.craft) {
+        t.crafted += q;
+        if (res.kept.includes(sg.k)) t.keep = 1;
+      }
+      by.set(key, t);
+    });
+    const keptSeen = /* @__PURE__ */ new Set();
+    const trades = [...by.values()].sort((a, b) => a.side === b.side ? a.row - b.row : a.side === "sell" ? -1 : 1);
+    for (const t of trades) if (t.keep) {
+      if (keptSeen.has(t.id)) t.keep = 0;
+      else keptSeen.add(t.id);
+    }
+    return { worth: res.worth, finish: !!res.finish && C2 > 0, short, trades };
   }
   function panelOptimal({ L, notes = 0, xpN = notes, offers, info = {}, mats = {}, gear = /* @__PURE__ */ new Set(), goldP = 0, xpP = 0, charm = false, samples = PANEL_SAMPLES, seed = PANEL_SEED }) {
     const C2 = panelCharges(L), rows = panelRows(L), XP = panelXp(L, xpN), B = xpP * XP;
@@ -32252,21 +32354,30 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const n = Math.floor(st.barterCredits / 10 + 1e-9);
       if (!(n > 0)) return;
       st.barterCredits -= n * 10;
+      panelLump(n, v, panelNow);
+    }
+    function panelLump(n, v, fx, detail = null) {
       const xp = n * v.xp, gold = n * v.gold;
       const gained = gainLump("barter", xp);
-      if (panelNow && panelNow.craftXp) for (const sk in panelNow.craftXp) gainLump(sk, n * panelNow.craftXp[sk]);
+      if (fx && fx.craftXp) for (const sk in fx.craftXp) gainLump(sk, n * fx.craftXp[sk]);
       if (barterGold) {
         st.gold = Math.max(0, (st.gold || 0) + gold);
         syncGold();
       } else if (!donating) st.gold = Math.max(0, (st.gold || 0) + gold);
       else if (gold > 0) gainLump("alms", gold * (1 + almsBonus));
-      if (panelNow) for (const pl in panelNow.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * panelNow.pools[pl]);
+      if (fx) for (const pl in fx.pools) st.stock[pl] = Math.max(0, (st.stock[pl] || 0) + n * fx.pools[pl]);
       panelTot.panels += n;
       panelTot.xp += gained;
       panelTot.gold += gold;
-      push("barterPanels", { panels: n, xp: gained, gold });
+      push("barterPanels", { panels: n, xp: gained, gold, ...detail || {} });
       dirty = hard = true;
     }
+    let openWin = (() => {
+      const bp = p0.barterPanel, charges = bp && typeof bp.remainingQty === "number" ? Math.max(0, bp.remainingQty | 0) : 0;
+      if (!bp || !Array.isArray(bp.slots) || !(charges > 0)) return null;
+      const rows = bp.slots.map((s) => s && s.unlocked !== false && s.itemId && s.price > 0 ? { id: s.itemId, side: s.xpOnBuy ? "buy" : "sell", price: s.price } : null);
+      return { rows, charges, xpPaid: !!bp.xpPaid, left: null };
+    })();
     function panelPer(Lat) {
       const sk = st.skills.barter;
       if (!panelCat || !sk || !panelOpen(sk.level)) return null;
@@ -32346,20 +32457,24 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       info(PANEL_MC_NOTE(v.samples, v.xpHalfWidth));
       if (ctx.recipeBook) info(EQUIP_VALUE_NOTE);
       if (Object.keys(gear).length) info(GEAR_BUY_NOTE);
-      const pools = {};
-      for (const id in v.sold) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) - v.sold[id] + (v.crafted && v.crafted[id] || 0);
-      for (const id in v.bought) if (poolOf[id]) pools[poolOf[id]] = (pools[poolOf[id]] || 0) + v.bought[id];
-      const craftXp = {};
-      for (const id in v.crafted || {}) {
-        const w = wayOf[id], n = v.crafted[id];
-        if (!w || !(n > 0)) continue;
-        for (const pl in w.pools) pools[pl] = (pools[pl] || 0) - n * w.pools[pl];
-        for (const sk2 in w.xp) craftXp[sk2] = (craftXp[sk2] || 0) + n * w.xp[sk2];
-      }
-      for (const pl in pools) if (!pools[pl]) delete pools[pl];
+      const effectsOf = (v2) => {
+        const pools2 = {};
+        for (const id in v2.sold) if (poolOf[id]) pools2[poolOf[id]] = (pools2[poolOf[id]] || 0) - v2.sold[id] + (v2.crafted && v2.crafted[id] || 0);
+        for (const id in v2.bought) if (poolOf[id]) pools2[poolOf[id]] = (pools2[poolOf[id]] || 0) + v2.bought[id];
+        const craftXp2 = {};
+        for (const id in v2.crafted || {}) {
+          const w = wayOf[id], n = v2.crafted[id];
+          if (!w || !(n > 0)) continue;
+          for (const pl in w.pools) pools2[pl] = (pools2[pl] || 0) - n * w.pools[pl];
+          for (const sk2 in w.xp) craftXp2[sk2] = (craftXp2[sk2] || 0) + n * w.xp[sk2];
+        }
+        for (const pl in pools2) if (!pools2[pl]) delete pools2[pl];
+        return { pools: pools2, craftXp: craftXp2 };
+      };
+      const { pools, craftXp } = effectsOf(v);
       const ways = {};
       for (const id in wayOf) ways[id] = { skill: wayOf[id].skill, pools: { ...wayOf[id].pools }, xp: { ...wayOf[id].xp } };
-      return { v, pools, craftXp, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
+      return { v, pools, craftXp, effectsOf, goldHeld, opt: { priced: !!P, L, notes, xpN: opt.xpN, charm, goldP, xpP, info: items2, mats, gear, ways, poolOf } };
     }
     let panelBank = null;
     let panelRolled = false;
@@ -32367,6 +32482,38 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       panelNow = panelPer();
       panelBank = null;
       if (!panelNow) return tr;
+      if (openWin) {
+        if (!panelNow.opt.priced) return tr;
+        if (openWin.left === null) {
+          const o = panelNow.opt, XP = openWin.xpPaid ? 0 : panelXp(o.L, o.xpN);
+          const r = seenPanel({ rows: openWin.rows, charges: openWin.charges, xp: XP, xpP: o.xpP, info: o.info, mats: o.mats, gear: o.gear, goldP: o.goldP, gold: panelNow.goldHeld });
+          const v2 = { xp: r.finish ? XP : 0, gold: 0, sold: {}, bought: {}, crafted: {} };
+          let used = 0;
+          for (const t of r.trades) {
+            used += t.qty;
+            if (t.side === "sell") {
+              v2.gold += t.qty * t.price;
+              v2.sold[t.id] = (v2.sold[t.id] || 0) + t.qty;
+              const c = (t.crafted || 0) + (t.keep || 0);
+              if (c > 0) v2.crafted[t.id] = (v2.crafted[t.id] || 0) + c;
+            } else {
+              v2.gold -= t.qty * t.price;
+              v2.bought[t.id] = (v2.bought[t.id] || 0) + t.qty;
+            }
+          }
+          openWin.left = Math.max(0, openWin.charges - used);
+          info(OPEN_WINDOW_NOTE);
+          panelLump(1, v2, panelNow.effectsOf(v2), { open: true, charges: openWin.charges, used, finished: !!r.finish });
+          panelTot.panels -= 1;
+          panelRolled = true;
+          return tr;
+        }
+        if (openWin.left > 0) {
+          info(OPEN_STUCK_NOTE);
+          return tr;
+        }
+        openWin = null;
+      }
       const sk = st.skills.barter, g = goals.barter;
       if (g != null && !goalDone.has("barter") && st.xpTable) {
         const Lb = Math.max(sk.level, levelFor(g, st.xpTable) - 1);
@@ -34335,7 +34482,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       const real = lpLog.calls.get(lpRes.prices) || null;
       const out = {
         t: st.t,
-        before: timeline.map((e) => ({ kind: e.kind, ...e.detail && e.detail.key ? { key: e.detail.key } : {} })),
+        before: timeline.map((e) => ({ kind: e.kind, ...e.detail && e.detail.key ? { key: e.detail.key } : {}, ...e.kind === "barterPanels" ? { panels: e.detail } : {} })),
         finish: lpRes.finish,
         prices: lpRes.prices,
         shares: lpRes.shares,

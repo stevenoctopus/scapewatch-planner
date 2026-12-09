@@ -12,6 +12,7 @@ import { createModel } from '../src/core/model.js';
 import { initState, toPlayer } from '../src/core/sim/state.js';
 import { trackRates, rawPool, madePool, GOLD_POOL, stallPools } from '../src/core/sim/rates.js';
 import { simulate, DONATE_COL, PANEL_PRIOR_NOTE } from '../src/core/sim/simulate.js';
+import { OPEN_WINDOW_NOTE, OPEN_STUCK_NOTE } from '../src/core/sim/barter.js';
 
 const near = (a, b, msg, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), (msg || '') + ' ' + a + ' vs ' + b);
 
@@ -208,6 +209,42 @@ test('Barter credits held at the start are rolled before the split is chosen: it
   assert.equal(a.gold, b.gold);
   assert.deepEqual(a.src.uses, b.src.uses);
   assert.deepEqual(a.xp, b.xp);
+});
+
+test('the window open in the game is traded first; while it has charges left no new window is counted or rolled', () => {
+  // (the owner, 8 Dec 2026: "the tool needs to respect the current window")
+  const ad2 = { ...ad, cook: { type: 'processing', activities: [{ id: 'shrimp', tier: 0, level: 1, successXP: 9 }, { id: 'perch', tier: 1, level: 10, successXP: 13 }] } };
+  const m = createModel({ nodes: [], paths: [], encounters: [], items: ITEMS, xpTable, activitiesData: ad2 });
+  const stall = stallMix({ 'barter:fish_stall': fishYield }, 'fish_stall');
+  const recipes = { 'cook:shrimp': { input: 'raw_shrimp', output: 'shrimp', type: 'processing' }, 'cook:perch': { input: 'raw_perch', output: 'perch', type: 'processing' } };
+  const prices = { prices: { xp: {}, pool: { [GOLD_POOL]: 0.001 }, row: {}, luck: 0, gold: 0, log: {} }, finish: 1, need: {} };
+  const ctx = (extra = {}) => ({ ad: ad2, levers: {}, goals: { barter: X(18) }, log: false, measured: { barterStalls: { fish_stall: stall }, recipes }, ...extra });
+  const win = charges => ({ slots: [{ type: 'resource', itemId: 'shrimp', baseValue: 5, modifier: 0.8, price: 4, unlocked: true, xpOnBuy: false, charmed: false }, { type: 'resource', itemId: null, price: 0, unlocked: false }], remainingQty: charges, xpPaid: false });
+  const p = charges => ({ ...player({ barter: 17 }), gold: 1e6, barterRerollCredits: 10, bank: [{ itemId: 'shrimp', qty: 6 }], barterPanel: win(charges) });
+  const first = (pl, c) => simulate(m, pl, { detours: [], levers: [] }, c, { noGear: true, expected: false, firstSplit: { tracks: () => ({}) } });
+  const T = 'skill:barter:t0', panelsAt = r => r.timeline.filter(e => e.kind === 'barterPanels');
+  // 85 charges, 6 shrimp nothing needs: 5 are sold (a sale keeps one) for 4 gold each, 80 charges stay. The window
+  // is stuck: the 10 credits held are not rolled and the split's Barter track counts no new window.
+  const a = first(p(85), ctx({ panelPrices: prices })), fa = a.firstSplit, ea = panelsAt(a);
+  assert.equal(ea.length, 1);
+  assert.deepEqual({ ...ea[0].detail, xp: 0 }, { panels: 1, xp: 0, gold: 20, open: true, charges: 85, used: 5, finished: false });
+  near(fa.stock[madePool('cook', 0)], 1);
+  assert.ok(!(fa.lp.tracks[T].panels > 0), 'no new window while the open one has charges');
+  assert.ok(a.unknown.includes(OPEN_WINDOW_NOTE) && a.unknown.includes(OPEN_STUCK_NOTE));
+  assert.deepEqual(fa.lp.tracks[T].xp, fa.probes[0].tracks[T].xp);
+  // 5 charges: the same 5 sales use it up, its XP is paid (17 × 10), and then the credits held roll a new window
+  const b = first(p(5), ctx({ panelPrices: prices })), fb = b.firstSplit, eb = panelsAt(b);
+  assert.equal(eb.length, 2);
+  assert.ok(eb[0].detail.open && eb[0].detail.finished && eb[0].detail.used === 5 && eb[0].detail.xp > 0, JSON.stringify(eb[0]));
+  assert.ok(!eb[1].detail.open && eb[1].detail.panels === 1, JSON.stringify(eb[1]));
+  assert.ok(fb.lp.tracks[T].panels > 0);
+  assert.ok(b.unknown.includes(OPEN_WINDOW_NOTE) && !b.unknown.includes(OPEN_STUCK_NOTE));
+  // with no prices yet (a solve's first pass) nothing of the window is traded, and nothing is rolled past it
+  const c = first(p(85), ctx());
+  assert.equal(panelsAt(c).length, 0);
+  // no window in the state (or one used up): as before, the credits held are rolled
+  const d = first({ ...p(0) }, ctx({ panelPrices: prices }));
+  assert.ok(panelsAt(d).length === 1 && !panelsAt(d)[0].detail.open);
 });
 
 test('the gold split: Alms and Barter share the gold earned; never slower than donating it all, never below 0 gold', () => {
