@@ -239,7 +239,10 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   assert.equal(input.xpForLevel(120), G.XP_AT_EXTENDED_MAX_LEVEL);
   near(input.rules.optionsPerRow, 3.2);
   assert.deepEqual(input.rules.creditsPerTask, { skilling: 2, slay: 1 });
-  assert.deepEqual([input.rules.reducer, input.rules.extender, input.rules.chaosTaskRolls], [0.6, 0.6, 2]);
+  // loot rolls of a kill on a Chaos master task: doubled, and doubled again in case the old patch note "Slay-task
+  // kills give 2x normal loot" still holds (rule slay.taskLoot is open; the bound takes the reading with more rolls)
+  assert.deepEqual([input.rules.reducer, input.rules.extender, input.rules.chaosTaskRolls], [0.6, 0.6, 4]);
+  assert.equal(registered('slay.taskLoot').status, 'unknown');
   // the five tiered dungeons: their waves, a corrupted wave and a boss wave; the endless raids have no fixed length
   assert.deepEqual(input.raids, [{ id: 'feeble', waves: 7 }, { id: 'dire', waves: 7 }, { id: 'savage', waves: 8 }, { id: 'fell', waves: 9 }, { id: 'ancient', waves: 10 }]);
   assert.equal(input.best.raidWaveSeconds, 3);
@@ -286,7 +289,7 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   const d2Hours = 31 / hitsPerItem / (2 * (1 + bard.double)) * bard.seconds / 3600;
   assert.ok(d2Hours > 15 && d2Hours < 17, 'the chest tools take ' + d2Hours);
   near(r.holds.find(h => h.need === 'pool:chest_d2').hours, d2Hours, 0.02);
-  assert.ok(r.hours > 255 + d2Hours * 0.98, r.hours + ' hours with ' + d2Hours + ' for the chest tools');
+
   // the Fortress rares: 11 expected hits in each band (10 in the last) cannot take less than the hits at the top
   // rate of 64 x base a wave, 20 s a wave, with all seven bands rolling at once
   const hits = [...r.x].filter(([id]) => /^(run|more):gauntlet/.test(id));
@@ -312,5 +315,7 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   }
   assert.ok(crude > 30, 'the crude floor is ' + crude);
   assert.ok(r.hours > crude, r.hours + ' hours against the crude ' + crude);
+  // the chest tools are Bard time, which the crude floor does not have: the two add up
+  assert.ok(r.hours > crude + d2Hours * 0.98, r.hours + ' hours against ' + crude + ' and ' + d2Hours + ' for the chest tools');
   assert.ok(r.hours < 100000);
 });

@@ -93,7 +93,7 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **271 hours** for the 1,382 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **267 hours** for the 1,382 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, quests, gold, combat XP). Later steps raise it: the sampled bound (step 4),
@@ -113,3 +113,4 @@ decision). A test keeps that list from growing unseen.
 | Tiered dungeon runs | 251 h | 1,156 |
 | Fortress and Chaos Dungeon runs, Fortress rares | 256 h | 1,253 |
 | Treasure scrolls and chests | 271 h | 1,382 |
+| Slay-task loot read in the player's favour (an old patch note may still hold: twice the loot rolls) | 267 h | 1,382 |

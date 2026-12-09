@@ -76,6 +76,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     slotsPerDay: daily.luckySlots,
     optionRollsPerDay: daily.optionRolls + thanksPerDay * G.THANKS_REWARD_REROLL_CREDITS / Math.min(G.REROLL_COST, G.SLAY_REROLL_COST) * optionsPerRow,
     ...registered('slay.corruptionRolls').value,
+    chaosTaskRolls: registered('slay.corruptionRolls').value.chaosTaskRolls * registered('slay.taskLoot').value.bound,
     reducer: special('slay_double'), extender: special('slay_skip'),
   };
   return { entries: log.entries, activities, chests, encounters, raids, endless, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
@@ -87,7 +88,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
  */
 export const MODEL_RULES = ['activity.xp', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
-  'slay.corruptionSlates', 'slay.luckyLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored'];
+  'slay.corruptionSlates', 'slay.luckyLoot', 'slay.taskLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored'];
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added, and `rules` also names MODEL_RULES. */
 export function gameLowerBound(game, data, opts) {
