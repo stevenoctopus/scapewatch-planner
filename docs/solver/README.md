@@ -806,9 +806,31 @@ their own before those hours mean anything.
 
 Luck XP is closed in the plan (`ledger.luck`): Lucky tasks are its source (the combat mirror is left out). The
 400M of the Luck cape are about 2,100 hours of Lucky tasks at the best activities and add 57 hours to the plan
-of a new account. Still free or left out in a plan: Alms XP (gold is not in the model), Delve XP (the dungeon
+of a new account. Still free or left out in a plan: Delve XP (the dungeon
 runs pay none in the model), the 383 first crafts and 61 first finishes of the full plan, the Chaos Dungeon's
 kills and the Ledgers beyond the runs' reach: 625 of 2,368 entries.
+
+Gold in the plan (`goldOf` in plan.js, `input.gold` in the model; the floor says nothing of gold, because Bard's
+amounts are published nowhere and so have no top). An item rolled at a Plunder activity pays its gold rows by
+their weights, at the amounts of rule plunder.gold as read (the lighter of two gold rows is the jackpot) with the
+Coin Purses' share; Bard's gold is read as 0. `donate` gives gold to Alms for XP at once (rule alms.donate, at
+the account's Alms XP bonus), and Alms XP is closed: the 400M of the Alms cape are gold. A stall action that is
+paid for takes the price, at the account's Barter level, of what the stall sells, each ware alike (rule
+barter.stallItems), failed or not (barter.stall), and with inputs counted what it buys is at hand; the same
+action on scrap coins (`scrap:barter/<stall>`) takes no gold and pays its XP divided. A stall whose wares or
+their prices nobody knows (the general stalls and the Grand Market; the farm stalls, whose unfinished potions
+have no published value) is planned on scrap coins only. Found on the way: the simulator's `stallAction` gets a
+price of NaN for such a ware and so plays it on scrap coins without saying so; to be made a rule or an error.
+
+Readings (estimates; a plan of every skill at a level, no boosts). The Plunder amounts are published for tiers 0
+and 10 only (patch notes; the wiki and the Atlas have none: "server-side"), and how a roll is spread over its
+range is not said. Read low (the low end, tiers 1 to 9 as tier 0) the plan of a new account is 125,642 hours
+(15,296 of them Plunder), read high (the high end, tiers 1 to 9 as tier 10) 116,510 (5,962); at 50: 58,365 and
+47,919; at 99: 57,507 and 49,709, against 47,248 without gold. At 99 the plan gives 330M gold to Alms and pays
+for about 106,000 fish stall actions. Not in yet, all of them gold coming in, so the plan is on the long side:
+the thank-you reward (1,000 gold and 1,000 Alms XP every 12 hours), quest and chest gold, the gold of mobs and
+raids, the Barter panel's sales. Not in either, gold going out: Chaos and God processing (1M each), the Phantom
+and Syndicate Gauntlets (10M and 20M), what a death costs.
 
 The builder looks again. A candidate that could not be had when it was measured (a telescope whose tasks the
 account's levels do not offer yet) is measured again when the account reaches something new (`reachOf`: the

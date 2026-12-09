@@ -187,6 +187,43 @@ test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its 
   near(lowerBound(own({ raids: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).hours, 10 * 18 / 3600);
 });
 
+test('a plan can count gold (input.gold; the floor does not): what a gold roll pays, Alms XP for gold given away, and a stall that takes gold or runs on scrap coins', () => {
+  const rob = { skill: 'plunder', id: 'rob', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'gold', weight: 1 }] };
+  const stall = { skill: 'barter', id: 'stall', tier: 0, level: 1, xp: 10, kind: 'processing', loot: null };
+  const plan = (entries, gold) => { const x = base({ activities: [rob, stall], entries, xpLedger: { plunder: { closed: true }, barter: { closed: true }, alms: { closed: !!gold } }, ...(gold ? { gold } : {}) });
+    x.best.skilling.plunder = plain; x.best.skilling.barter = { ...plain, scrapDivisor: 2 }; return x; };
+  // an item rolled at the robbery pays 5 gold on average; a gold given to Alms is 1.5 XP: 3,000 XP are 2,000 gold, 400 actions of 2 s
+  const gold = { makes: { 'plunder/rob': 5 }, xp: 1.5 };
+  const r = lowerBound(plan([cape('alms', 3000)], gold));
+  near(r.hours, 400 * 2 / 3600);
+  near(r.x.get('donate'), 2000);
+  assert.equal(r.model.resources.gold.closed, true);
+  // gold held is at hand
+  near(lowerBound(plan([cape('alms', 3000)], { ...gold, held: 500 })).hours, 300 * 2 / 3600);
+  // without it (the floor) nothing is said of gold: no column gives it away, no resource counts it
+  const floor = boundModel(plan([cape('alms', 3000)]));
+  assert.ok(!floor.columns.some(c => c.id === 'donate') && floor.resources.gold === undefined);
+  // a stall: an action paid for takes its gold (here 4, 8 a Lucky cooldown) and brings what the stall sells; one
+  // on scrap coins takes none, pays its XP divided and brings nothing. 1,000 Barter XP: 100 paid actions and the
+  // 400 gold of 80 robberies (360 s) against 200 actions on scrap coins (400 s)
+  const costs = price => ({ 'barter/stall': { action: price, lucky: 2 * price, items: { ore: 0.5, bar: 0.5 } } });
+  const cheap = lowerBound(plan([cape('barter', 1000)], { ...gold, costs: costs(4) }));
+  near(cheap.hours, 360 / 3600);
+  const paid = cheap.model.columns.find(c => c.id === 'do:barter/stall'), scrap = cheap.model.columns.find(c => c.id === 'scrap:barter/stall'), lucky = cheap.model.columns.find(c => c.id === 'lucky:barter/stall');
+  assert.deepEqual([paid.uses.gold, paid.makes['xp:barter'], scrap.uses, scrap.makes['xp:barter'], lucky.uses.gold], [4, 10, undefined, 5, 8]);
+  // dearer gold than the time on scrap coins: 40 a paid action
+  const dear = lowerBound(plan([cape('barter', 1000)], { ...gold, costs: costs(40) }));
+  near(dear.hours, 400 / 3600);
+  near(dear.x.get('scrap:barter/stall'), 200);
+  // a stall of which nobody knows what it sells or at what price can only be planned on scrap coins
+  const blind = boundModel(plan([cape('barter', 1000)], { ...gold, costs: { 'barter/stall': { unknown: true } } })).columns.filter(c => /barter\/stall/.test(c.id));
+  assert.deepEqual(blind.map(c => [c.id, c.uses, c.makes['xp:barter']]), [['scrap:barter/stall', undefined, 5]]);
+  // with inputs counted, what a paid action buys is a thing at hand (and no gathering done)
+  const p = plan([cape('barter', 1000)], { ...gold, costs: costs(4) }); p.best.inputs = true;
+  const bought = boundModel(p).columns.find(c => c.id === 'do:barter/stall').makes;
+  assert.deepEqual([bought['item:ore'], bought['item:bar'], bought['gathered:ore']], [0.5, 0.5, undefined]);
+});
+
 test('a plan can count what processing takes and makes, and an item made by a recipe (the floor asks for neither)', () => {
   const ore = { skill: 'mine', id: 'copper_ore', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'copper_ore', weight: 1 }] };
   const bar = { skill: 'smith', id: 'copper_bar', tier: 0, level: 1, xp: 8, kind: 'processing', input: 'copper_ore', loot: null };

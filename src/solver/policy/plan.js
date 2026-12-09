@@ -51,6 +51,7 @@ import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
 import { crafting } from '../sim/craft.js';
+import { plunderGold, withPurses, almsXp } from '../sim/gold.js';
 
 const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
 const bestOf = (game, data) => bests.get(game) || bests.set(game, bestEver(game, data)).get(game);
@@ -286,6 +287,35 @@ export function planOf(game, data, sim, { readings = PLAN, only = null, inputs =
 }
 
 /**
+ * Gold as the simulator pays and takes it (sim/gold.js, sim/barter.js), for the model (bound/model.js input.gold):
+ * `makes`, what an item rolled at an activity pays on average: its gold rows by their weights, Plunder's at the
+ * amounts of rule plunder.gold as read (the lighter of two gold rows is the jackpot), Bard's as bard.gold is read,
+ * each with the Coin Purses' share; `costs`, what one action at a stall takes when it is paid for: the price at
+ * the account's Barter level of what the stall sells, each ware alike (rule barter.stallItems), failed or not as
+ * barter.stall is read, two for a Lucky cooldown, and what a success buys; a stall whose wares or their prices
+ * nobody knows is `unknown`; `xp`, the Alms XP of one gold given away at the account's XP bonus; `held`, the gold in the bank.
+ */
+function goldOf(game, sim, rates, readings) {
+  const G = game.G, d = sim.d, out = { makes: {}, costs: {}, xp: almsXp(G, 1, xpBonus(d, G, 'alms', readings)), held: sim.items.get('gold') || 0 };
+  const level = sim.account.skills.barter.level, how = readings['barter.stall'];
+  for (const [key, a] of sim.log.world.activities) {
+    const loot = a.loot || [], total = loot.reduce((t, r) => t + r.weight, 0), rows = loot.filter(r => r.itemId === 'gold'), top = Math.max(0, ...rows.map(r => r.weight));
+    let per = 0;
+    for (const r of rows) {
+      const gold = a.skill === 'plunder' ? plunderGold(a.tier, r.weight < top ? 'jackpot' : 'common', readings) : readings['bard.gold'];
+      if (gold > 0) per += r.weight / total * withPurses(d, G, gold);
+    }
+    if (per > 0) out.makes[key] = per;
+    if (a.skill !== 'barter') continue;
+    // (the farm stalls sell unfinished potions, which have no published value: their price is not known either)
+    if (!a.buys || a.buys.some(b => !(d.itemsData[b.itemId].value > 0))) { out.costs[key] = { unknown: true }; continue; }
+    const price = a.buys.reduce((t, b) => t + G.barterCost(d.itemsData[b.itemId].value, level), 0) / a.buys.length, r = rates.activity[key];
+    out.costs[key] = { action: how.failSpends ? price : price * (r.yield === undefined ? 1 : r.yield), lucky: 2 * price, items: Object.fromEntries(a.buys.map(b => [b.itemId, 1 / a.buys.length])) };
+  }
+  return out;
+}
+
+/**
  * What planOf() solves: { rates (currentRates), input (the model's input, bound/model.js boundModel) }. `only` as in
  * planOf. `now`: every entry stays, but the play is held to what the account has as it is now, as with `only`
  * (the activities reached, the mobs beaten, the dungeons cleared; nothing at the floor's best-ever figures): the
@@ -311,7 +341,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the loot rolls of a kill on its task as the simulator plays them: rule slay.taskLoot, doubled under the Chaos master
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
+  ledger.alms = { closed: true, sources: ['gold given to Alms (the thank-you reward, quest and chest gold and the panel\'s sales are not planned yet)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
+  input.gold = goldOf(game, sim, rates, readings);
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
   if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = quests ? input.quests.filter(q => quests.includes(q.id)) : []; }

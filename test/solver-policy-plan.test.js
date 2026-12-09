@@ -275,14 +275,16 @@ test('real game: pools in a plan are counted as the simulator plays them: a Fort
   } finally { sim.book.owned.delete('raid_gauntlet/satchel_t1'); }
 });
 
-test('real game: Luck XP has a price in the plan: the XP of Lucky tasks, mirrored, at the account\'s own Lucky chance', { skip }, () => {
+test('real game: Luck XP is counted in the plan: the XP of Lucky tasks, mirrored, at the account\'s own Lucky chance', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), plan = planOf(g, data, sim);
   assert.equal(plan.model.resources['xp:luck'].closed, true);
   assert.ok(plan.entries.covered.includes('capes/luck/trimmed'));
   // what makes it: the Lucky tasks, which the queue offers at the account's own chance
   const lucky = [...plan.x].filter(([id, n]) => /^lucky(kill)?:/.test(id) && n > 1e-9);
   assert.ok(lucky.length > 0 && lucky.every(([id]) => plan.model.columns.find(c => c.id === id).makes['xp:luck'] > 0));
-  assert.ok(plan.worth({ makes: { 'xp:luck': 1 } }) > 0);
+  // (it has no price of its own where the Lucky tasks the plan takes anyway, for the gold of the Alms cape, pay enough of it)
+  const made = lucky.reduce((t, [id, n]) => t + n * plan.model.columns.find(c => c.id === id).makes['xp:luck'], 0);
+  assert.ok(made >= 4e8 - (plan.model.resources['xp:luck'].free || 0) - 1 && plan.worth({ makes: { 'xp:luck': 1 } }) >= 0, String(made));
 });
 
 test('what a Fortress run makes for the plan: the mean of its dry runs; a wave rolls only while the host holds its share', () => {
@@ -356,4 +358,33 @@ test('real game: what a kill pays the fighting skills at the account\'s own rate
   // the plan of everything counts the fighting skills' XP too now (their capes), where the floor leaves them open
   const plan = planOf(g, data, sim);
   assert.ok(plan.entries.covered.includes('capes/heft/cape') && plan.entries.covered.includes('capes/surge/cape'), 'the capes of the fighting skills are in the plan');
+});
+
+test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms XP is gold given away, a stall takes its gold or runs on scrap coins', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const plan = planOf(g, data, sim, { inputs: true }), column = id => plan.model.columns.find(c => c.id === id);
+  // Alms XP has a price now: the Alms cape is gold given away, 1 XP a gold with no bonus yet
+  assert.equal(plan.model.resources['xp:alms'].closed, true);
+  assert.ok(plan.entries.covered.includes('capes/alms/trimmed'));
+  assert.ok(plan.x.get('donate') > 1e6);
+  near(column('donate').makes['xp:alms'], G.ALMS_XP_PER_GOLD);
+  // an item rolled at the Highwaymen: the common row at the low end of its published range, the jackpot row at its amount
+  const rob = sim.log.world.activities.get('plunder/highwaymen'), total = rob.loot.reduce((t, r) => t + r.weight, 0), rows = rob.loot.filter(r => r.itemId === 'gold').map(r => r.weight).sort((a, b) => b - a);
+  assert.equal(rows.length, 2);
+  const per = (rows[0] * 2 + rows[1] * 250) / total, r = plan.rates.activity['plunder/highwaymen'];
+  near(column('do:plunder/highwaymen').makes.gold, per * (1 + r.double) * r.yield);
+  near(column('lucky:plunder/highwaymen').makes.gold, per * (1 + r.double) * 2);
+  // the fish stall: an action paid for takes the price of what it sells, on average, failed or not; on scrap coins it takes none
+  const stall = sim.log.world.activities.get('barter/fish_stall'), price = stall.buys.reduce((t, b) => t + G.barterCost(sim.d.itemsData[b.itemId].value, 1), 0) / stall.buys.length;
+  assert.ok(price >= 1);
+  near(column('do:barter/fish_stall').uses.gold, price);
+  near(column('lucky:barter/fish_stall').uses.gold, 2 * price);
+  assert.ok(column('do:barter/fish_stall').makes['item:' + stall.buys[0].itemId] > 0);
+  assert.equal(column('scrap:barter/fish_stall').uses, undefined);
+  // the general stall, of which nobody knows what it sells, and the farm stall, whose unfinished potions have no
+  // published value: on scrap coins only
+  for (const id of ['general_stall', 'farm_stall']) assert.ok(!column('do:barter/' + id) && column('scrap:barter/' + id), id);
+  // gold held is at hand
+  sim.items.set('gold', 5000);
+  try { assert.equal(planOf(g, data, sim).model.resources.gold.free, 5000); } finally { sim.items.delete('gold'); }
 });

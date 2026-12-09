@@ -145,6 +145,12 @@ export function boundModel(input) {
     sources: ['offers of finished tasks', 'rerolls paid by task, quest and thank-you credits', 'the daily Lucky Stamp and Bounty Seal'] });
   const luck = xp('luck');
 
+  // ---- gold (a plan: input.gold = { makes: { 'skill/activity': gold an item rolled there pays on average },
+  // costs: { 'skill/activity': { action, lucky, items: { item id: share } } } (a stall: the gold one action and one
+  // Lucky cooldown take when paid for, and what a success buys), xp: Alms XP a gold given away, held }). Gold given
+  // to Alms is XP at once (rule alms.donate). The floor says nothing of gold: Bard's amounts are published nowhere.
+  const gold = input.gold ? declare('gold', { closed: true, free: input.gold.held || 0, sources: ['the gold rows of the activities', 'gold held'] }) : null;
+  if (gold) columns.push({ id: 'donate', hours: 0, uses: { [gold]: 1 }, makes: xpMakes('alms', 1, input.gold.xp) });
   // ---- the Barter panel: tasks pay credits, a panel roll costs credits, and a panel used up pays its XP ----
   const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, free: gifts.panelCredits || 0, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
   if (panel) columns.push({ id: 'panel', hours: 0, uses: { [credit]: panel.cost }, makes: xpMakes(panel.skill, 1, panel.xp) });
@@ -173,6 +179,7 @@ export function boundModel(input) {
     if (!size) throw new Error('bound: no task size for kind ' + a.kind + ' (' + a.skill + '/' + a.id + ')');
     const hours = b.seconds / HOUR, got = b.yield === undefined ? 1 : b.yield;
     const weight = (a.loot || []).reduce((t, r) => t + r.weight, 0);
+    const pays = gold && input.gold.makes && input.gold.makes[a.skill + '/' + a.id], stall = gold && input.gold.costs && input.gold.costs[a.skill + '/' + a.id];
     // `scrap`: the action runs on scraps (rule process.scraps): its XP divided, the task moved on, nothing made
     const make = (times, lucky, scrap = false) => {
       const items = (1 + b.double) * (lucky ? 1 : got), xpAction = (whole(a.xp * (1 + b.xpBonus)) * items + (lucky ? 0 : b.failXp || 0)) / (scrap ? b.scrapDivisor : 1);
@@ -190,6 +197,8 @@ export function boundModel(input) {
       if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
       if (food && !scrap) m[hp] = food.heal * times * items;
       if (best.inputs && a.input && !scrap) m[itemRes(a.id)] = (m[itemRes(a.id)] || 0) + times * items;
+      if (pays && !scrap) m[gold] = (m[gold] || 0) + times * items * pays;
+      if (stall && best.inputs && !scrap) for (const [id, share] of Object.entries(stall.items || {})) m[itemRes(id)] = (m[itemRes(id)] || 0) + times * items * share;
       return m;
     };
     // food: every item made heals, and takes one of its raw, which has to be gathered. In a plan that counts what
@@ -198,7 +207,7 @@ export function boundModel(input) {
     // makes is a thing at hand, for the recipes that use it
     const food = hp && best.food && best.food[a.skill + '/' + a.id];
     const taken = (times, lucky) => (best.inputs || b.save !== undefined ? times * (1 - (b.save || 0)) : times * (1 + b.double) * (lucky ? 1 : got));
-    const eats = (times, lucky) => ((food || best.inputs) && a.input ? { [itemRes(a.input)]: taken(times, lucky) } : {});
+    const eats = (times, lucky) => (stall ? { [gold]: lucky ? stall.lucky : stall.action } : (food || best.inputs) && a.input ? { [itemRes(a.input)]: taken(times, lucky) } : {});
     // `task`: what of the column comes by the finished task ({ per: tasks in one unit of the column, makes: what one
     // task brings }), so that who values one whole task (policy/value.js) can tell it from its actions
     const byTask = (times, lucky) => {
@@ -206,14 +215,15 @@ export function boundModel(input) {
       if (panel && a.skill === panel.skill) makes[credit] = panel.creditsPerTask;
       return { per: times * (1 + b.double) * (lucky ? 1 : got) / size.min, makes };
     };
-    columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) });
+    const blind = stall && stall.unknown; // (a stall whose wares are not known: on scrap coins only)
+    if (!blind) columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) });
     // without an input at hand the action runs on scraps (a plan that counts inputs; a Lucky task on scraps is left out)
-    if (best.inputs && a.input) {
+    if (best.inputs && a.input || stall) {
       if (!(b.scrapDivisor > 0)) throw new Error('bound: no scrap divisor for ' + a.skill + '/' + a.id);
       columns.push({ id: 'scrap:' + a.skill + '/' + a.id, hours, makes: make(1, false, true), task: byTask(1, false) });
     }
     // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
-    columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) });
+    if (!blind) columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) });
   }
 
   // ---- recipes a plan asks for (input.crafts: [{ id, skill, xp, uses: [{ itemId, qty }] }]): no time (rule

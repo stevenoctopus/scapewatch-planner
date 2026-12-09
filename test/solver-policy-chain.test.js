@@ -46,8 +46,10 @@ test('real game: the dagger, then the lantern: each step costs its own hours at 
   // the lantern alone, armed: its 500 kills on task and their food; Slay XP on the way
   assert.ok(light.hours > 6 && light.hours < 20, 'lantern ' + light.hours);
   assert.ok(light.xp.slay > 0 && light.xp.fish > 0, JSON.stringify(light.xp));
-  // the damage of those kills pays XP though the step asks for none: to Heft (the toggle is on strength), Life and Defend
-  assert.ok(light.xp.heft > 5000 && light.xp.life > 0 && light.xp.defend > 0 && !light.xp.strike, JSON.stringify(light.xp));
+  // the damage of those kills pays XP though the step asks for none: to Life, and to one attack and one defence
+  // skill, whichever the toggles are on (Heft and Defend, or Strike and Dodge), not to both of a pair
+  const pair = (a, b) => (light.xp[a] > 0) !== (light.xp[b] > 0);
+  assert.ok((light.xp.heft || light.xp.strike) > 5000 && light.xp.life > 0 && pair('heft', 'strike') && pair('defend', 'dodge'), JSON.stringify(light.xp));
   near(chain.hours, dagger.hours + light.hours + chain.rest);
   // the two steps cost about what the two phases of one programme do (which may share work between them)
   near(dagger.hours + light.hours, whole.phases[0].hours + whole.phases[1].hours, 0.05);
