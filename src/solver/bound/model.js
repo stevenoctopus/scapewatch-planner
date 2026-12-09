@@ -1,0 +1,194 @@
+// The lower bound's model of the game: the relaxed economy (economy.js) built from the log's entries and the
+// best-ever figures.
+//
+// Columns are counted in ACTIONS, not hours: one cooldown of a skilling activity, or one clear of a slay mob (the
+// kill plus its respawn). Each costs the shortest time the game allows for it, and makes the most the game can ever
+// give for it (best.js). Counting actions keeps every limit honest at once: XP, items, rolls and finished tasks are
+// all "at most so much per action", whatever account does the action.
+//
+//   do:<skill>/<activity>      a normal action           lucky:<skill>/<activity>   a cooldown of a Lucky task
+//   kill:<mob>                 a clear on a slay task     luckykill:<mob>            the same on a Lucky slay task
+//                              (the kill, a corrupted re-kill when it happens, and the wait for the respawn)
+//   idle                       an hour of nothing (so that what accrues with time, like the daily stamp, costs time)
+//
+// What holds the Lucky columns back is the Lucky slot. A finished task brings a new row of offers, each Lucky with
+// at most the best chance; rerolls bring more offers and cost credits, which tasks, quests and the thank-you reward
+// pay. So Lucky tasks <= f x tasks + what time and gifts add, with f = chance x offers per finished task. A Lucky
+// task lasts at most the largest task size, so one Lucky cooldown uses at least (1 - f) / largest size of a slot.
+//
+// Level gates: an activity that needs level L can only be done once XP(L) is reached, and that XP can only come
+// from activities below L or from gifts. One row per skill and gate level says so. It holds for every route that
+// finishes the log, because the log needs every skill's cape.
+//
+// Resources that are not closed (ledger below, and every unit that has no column yet) make the needs on them drop
+// out; lowerBound() reports which entries the floor covers and which it had to leave out, and why.
+import { solveEconomy } from './economy.js';
+
+const HOUR = 3600;
+
+/** The resource a unit of world.js is counted in; a task unit is one resource per kind of task. */
+export function unitResources(u) {
+  switch (u.of) {
+    case 'action': return ['action:' + u.skill + '/' + (u.activity !== undefined ? u.activity : 't' + u.tier)];
+    case 'gathered': return ['gathered:' + u.item];
+    case 'craft': return ['craft:' + u.item];
+    case 'finish': return ['finish:' + u.item];
+    case 'lootRoll': return ['lootRoll:' + u.encounter];
+    case 'chestRoll': return ['chestRoll:t' + u.tier];
+    case 'scroll': return ['scroll:t' + u.tier];
+    case 'task': return u.kinds.map(k => 'task:' + k + (u.tier !== undefined ? '/t' + u.tier : ''));
+    case 'run': return ['run:' + u.raid];
+    case 'wave': return ['wave:' + u.raid + '/' + u.band];
+    case 'kill': return ['kill:' + u.raid + '/' + u.band];
+    case 'quest': return ['quest:' + u.quest];
+    case 'xp': return ['xp:' + u.skill];
+    default: throw new Error('bound: unit of ' + u.of);
+  }
+}
+
+/** The chance of a way at the reading that favours the player (so the bound stays a bound). */
+const wayChance = w => Math.max(w.best !== undefined ? w.best : w.chance || 0, w.then ? w.then.chance : 0) * (w.share !== undefined ? w.share : 1);
+
+/**
+ * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot }], encounters: [{ taskId,
+ *          level, slayXp }], best (best.js bestEver), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
+ *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
+ *          reKillXp, chaosTaskRolls, reducer, extender }, xpLedger: { skill: { closed, sources?, missing? } } }
+ * Returns the economy { resources, columns, needs } and entryNeeds: Map(entry id → [need id]).
+ */
+export function boundModel(input) {
+  const { entries, activities, encounters, best, gifts, xpForLevel, rules, xpLedger } = input;
+  const resources = {}, columns = [], needs = [], entryNeeds = new Map();
+  const declare = (id, def) => { if (!resources[id]) resources[id] = def; return id; };
+  const xpDef = skill => {
+    const l = xpLedger[skill] || { closed: false, missing: ['XP sources of ' + skill + ' are not listed yet'] };
+    return { closed: !!l.closed, free: (gifts.xp || {})[skill] || 0, sources: l.sources || [], missing: l.missing || [] };
+  };
+  const xp = skill => declare('xp:' + skill, xpDef(skill));
+  const unlisted = Object.keys(gifts.xp || {}).concat(activities.map(a => a.skill), ['slay']).filter(s => !(xpLedger[s] || {}).closed);
+  declare('xp:any', { closed: false, missing: ['XP of every skill, of which these are not closed: ' + [...new Set(unlisted)].join(', ')] });
+  const countable = id => declare(id, { closed: true });
+
+  // ---- level gates: per skill, the levels its activities need, up to the XP the log asks of that skill ----
+  const asked = new Map();
+  for (const e of entries) for (const a of e.need.at || []) asked.set(a.skill, Math.max(asked.get(a.skill) || 0, a.xp !== undefined ? a.xp : xpForLevel(a.level)));
+  const gateLevels = new Map();
+  const addGate = (skill, level) => { if (level > 1 && xpForLevel(level) <= (asked.get(skill) || 0)) (gateLevels.get(skill) || gateLevels.set(skill, new Set()).get(skill)).add(level); };
+  for (const a of activities) addGate(a.skill, a.level);
+  for (const m of encounters) addGate('slay', m.level);
+  const below = (skill, level) => declare('xp:' + skill + '<' + level, { ...xpDef(skill) });
+  for (const [skill, levels] of gateLevels) for (const level of levels) {
+    needs.push({ id: 'gate:' + skill + '<' + level, terms: [[below(skill, level), 1]], atLeast: xpForLevel(level) });
+  }
+  const xpMakes = (skill, level, amount, into = {}) => {
+    into[xp(skill)] = (into[xp(skill)] || 0) + amount;
+    into['xp:any'] = (into['xp:any'] || 0) + amount;
+    for (const l of gateLevels.get(skill) || []) if (level < l) into[below(skill, l)] = amount;
+    return into;
+  };
+
+  // ---- Lucky slots ----
+  const chance = Math.max(best.slay.lucky || 0, ...Object.values(best.skilling).map(b => b.lucky || 0));
+  const offersPerTask = kind => rules.optionsPerRow * (1 + rules.creditsPerTask[kind] / rules.rerollCost);
+  const f = kind => chance * offersPerTask(kind);
+  const slotsPerHour = (rules.slotsPerDay + chance * rules.optionRollsPerDay) / 24;
+  const slot = declare('slot:lucky', { closed: true, free: chance * rules.optionsPerRow * (gifts.rerollCredits || 0) / rules.rerollCost,
+    sources: ['offers of finished tasks', 'rerolls paid by task, quest and thank-you credits', 'the daily Lucky Stamp and Bounty Seal'] });
+  const luck = xp('luck');
+
+  // ---- skilling ----
+  for (const a of activities) {
+    const b = best.skilling[a.skill];
+    if (!b) throw new Error('bound: no best-ever figures for ' + a.skill);
+    if (!(a.xp > 0)) throw new Error('bound: no XP per action for ' + a.skill + '/' + a.id);
+    const size = best.taskSize[a.kind];
+    if (!size) throw new Error('bound: no task size for kind ' + a.kind + ' (' + a.skill + '/' + a.id + ')');
+    const hours = b.seconds / HOUR, items = 1 + b.double, xpAction = a.xp * (1 + b.xpBonus) * items;
+    const weight = (a.loot || []).reduce((t, r) => t + r.weight, 0);
+    const make = (times, lucky) => {
+      const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp : 1));
+      if (lucky) m[luck] = (m[luck] || 0) + xpAction * rules.luckyXp, m['xp:any'] += xpAction * rules.luckyXp;
+      m[countable('action:' + a.skill + '/' + a.id)] = times;
+      m[countable('action:' + a.skill + '/t' + a.tier)] = times;
+      for (const r of a.loot || []) if (r.itemId) { const k = countable('gathered:' + r.itemId); m[k] = (m[k] || 0) + times * items * r.weight / weight; }
+      const tasks = times * items / size.min;
+      m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
+      m[slot] = slotsPerHour * hours + (lucky ? 0 : f('skilling') * tasks);
+      return m;
+    };
+    columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false) });
+    // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
+    columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max } });
+  }
+
+  // ---- slay: one clear = the kill, the corrupted re-kill when it happens, and the respawn ----
+  countable('task:slay');
+  const s = best.slay, slaySize = best.taskSize.slay;
+  // The mob of a new task is already there, so only the kills after a task's first wait for a respawn. A task is at
+  // least the smallest size, and with the Reducer a kill can count twice: at least minKills kills per task.
+  const minKills = Math.ceil(slaySize.min / (rules.reducer > 0 ? 2 : 1));
+  for (const m of encounters) {
+    const hours = s.respawnSeconds * (1 - 1 / minKills) / HOUR, c = s.corruption || 0;
+    const tasks = (1 + c) * (1 + rules.reducer) / slaySize.min;
+    const make = lucky => {
+      const amount = m.slayXp * (1 + rules.reKillXp * c) * (1 + (s.xpBonus || 0)) * (lucky ? rules.luckyXp : 1);
+      const out = xpMakes('slay', m.level, amount);
+      if (lucky) out[luck] = amount, out['xp:any'] += amount;
+      out[countable('lootRoll:' + m.taskId)] = (1 + rules.reKillRolls * c) * rules.chaosTaskRolls;
+      out['task:slay'] = tasks;
+      out[slot] = slotsPerHour * hours + (lucky ? 0 : f('slay') * tasks);
+      return out;
+    };
+    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false) });
+    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max } });
+  }
+  columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
+
+  // ---- the entries' needs ----
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const unit = u => u.of === 'xp' ? [xp(u.skill)] : unitResources(u).map(id => declare(id, { closed: false, missing: ['nothing in the model makes this yet'] }));
+  const termsOf = ways => ways.flatMap(w => unit(w.from).map(res => [res, wayChance(w)]));
+  const pools = new Map();
+  for (const e of entries) {
+    const ids = [], add = n => { needs.push(n); ids.push(n.id); };
+    if (e.need.at) {
+      for (const a of e.need.at) add({ id: e.id + (e.need.at.length > 1 ? '#' + a.skill : ''), terms: [[xp(a.skill), 1]], atLeast: a.xp !== undefined ? a.xp : xpForLevel(a.level) });
+    } else {
+      const ways = e.need.ways;
+      for (const w of ways) if (w.pool) (pools.get(w.pool.id) || pools.set(w.pool.id, { members: new Set(), ways }).get(w.pool.id)).members.add(e.id);
+      const one = ways.length === 1 ? ways[0] : null;
+      const chain = one && one.after ? one.after.map(id => byId.get(id)) : [];
+      const sameUnit = x => x && x.need.ways && x.need.ways.length === 1 && JSON.stringify(x.need.ways[0].from) === JSON.stringify(one.from);
+      if (one && one.count) add({ id: e.id, terms: unit(one.from).map(res => [res, 1]), atLeast: one.count });
+      else if (chain.length && chain.every(sameUnit)) {
+        // links owned in turn, each from the same kind of roll: the rolls of every link add up
+        const rolls = [e, ...chain].reduce((t, x) => t + 1 / wayChance(x.need.ways[0]), 0);
+        add({ id: e.id, terms: unit(one.from).map(res => [res, 1]), atLeast: rolls });
+      } else add({ id: e.id, terms: termsOf(ways), atLeast: 1 });
+    }
+    entryNeeds.set(e.id, ids);
+  }
+  // a pool gives one member that is not owned yet per hit: as many hits as members
+  for (const [id, p] of pools) needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: p.members.size });
+  return { resources, columns, needs, entryNeeds };
+}
+
+/**
+ * The floor on the hours to a full log that this model proves, and what it rests on:
+ * { hours, entries: { covered: [id], omitted: [{ id, open: [resource] }] }, open: Map(resource → why it is open),
+ *   holds: [{ need, hours, resource?, amount?, ids? }] the needs that hold the floor up, largest first (a need on
+ *   one resource stands for all `ids` that need less of it), x: Map(column → amount), model }.
+ */
+export function lowerBound(input) {
+  const model = boundModel(input);
+  const r = solveEconomy(model);
+  const left = new Map(r.omitted.map(o => [o.id, o.open]));
+  const covered = [], omitted = [];
+  for (const e of input.entries) {
+    const open = [...new Set(model.entryNeeds.get(e.id).flatMap(id => left.get(id) || []))];
+    if (open.length) omitted.push({ id: e.id, open }); else covered.push(e.id);
+  }
+  const open = new Map(Object.entries(model.resources).filter(([, d]) => !d.closed).map(([id, d]) => [id, d.missing || []]));
+  const holds = [...r.price].filter(([, h]) => h > 1e-9).map(([need, hours]) => ({ need, hours, ...(r.merged.get(need) || {}) })).sort((a, b) => b.hours - a.hours);
+  return { hours: r.hours, value: r.value, entries: { covered, omitted }, open, holds, x: r.x, model, rows: r.rows, columns: r.columns };
+}

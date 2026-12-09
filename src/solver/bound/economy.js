@@ -1,0 +1,90 @@
+// The relaxed economy: the linear programme whose value is a lower bound on the hours any way of playing needs.
+//
+//   resources   things that are counted: XP in a skill, an item, a kind of roll, Lucky slots, …
+//   columns     things the player can do, in any amount: each costs `hours` per unit (0 for an instant step), makes
+//               some resources and uses some
+//   needs       what the log requires: Σ coef × (amount of a resource ever made) >= atLeast
+//
+// It is a bound because of what it leaves out, and only as long as it leaves nothing IN the player's favour out:
+//   - every column's `makes` per hour must be at least what the game can ever give (best-ever rates), and
+//   - a resource may only hold a need up, or hold a conversion back, when EVERY way the game makes it is a column
+//     here. Such a resource is `closed`. One that still has a source outside the model is open: it is treated as
+//     free, so a need on it is dropped (and reported in `omitted`), and a column that uses it is not held back.
+// Dropping a need or a limit can only lower the answer, so the answer stays a valid floor while the model is
+// still being filled in; it rises as resources are closed.
+//
+// `free` on a resource is a one-off amount that costs no time (quest rewards, a starting balance).
+// The answer `hours` is the bound checkBound() proves from the row prices, not the solver's own optimum.
+import { solveLP } from '../lp/lp.js';
+
+/**
+ * model: { resources: { id: { closed, free?, sources?, missing? } },
+ *          columns: [{ id, hours, makes?: { res: n }, uses?: { res: n } }],
+ *          needs: [{ id, terms: [[res, coef], …], atLeast }] }
+ * Returns { status, hours, value, x: Map(column id → amount), covered: [need id], omitted: [{ id, open: [res] }],
+ *           price: Map(need id → hours of the floor this need holds up), merged: Map(need id → { resource, amount,
+ *           ids }) for the needs on one resource, which share a row held by the largest, rows, columns }.
+ */
+export function solveEconomy({ resources, columns, needs }) {
+  const known = res => { if (!resources[res]) throw new Error('economy: resource ' + res + ' is not declared'); return resources[res]; };
+  const makers = new Map(), users = new Map();
+  const push = (map, res, j, v) => { if (v) (map.get(res) || map.set(res, []).get(res)).push([j, v]); };
+  columns.forEach((c, j) => {
+    if (!(c.hours >= 0)) throw new Error('economy: column ' + c.id + ' has no hours');
+    for (const [res, v] of Object.entries(c.makes || {})) { known(res); if (!(v >= 0)) throw new Error('economy: column ' + c.id + ' makes a negative amount of ' + res); push(makers, res, j, v); }
+    for (const [res, v] of Object.entries(c.uses || {})) { known(res); if (!(v >= 0)) throw new Error('economy: column ' + c.id + ' uses a negative amount of ' + res); push(users, res, j, v); }
+  });
+  const free = res => resources[res].free || 0;
+
+  // needs: covered when every resource they count is closed
+  const covered = [], omitted = [], rows = [], rowNeeds = [];
+  const single = new Map(); // resource → { amount, ids, top }: one-resource needs merge into the largest
+  for (const n of needs) {
+    const open = [...new Set(n.terms.map(([res]) => res).filter(res => !known(res).closed))];
+    if (open.length) { omitted.push({ id: n.id, open }); continue; }
+    covered.push(n.id);
+    const terms = n.terms.filter(([, coef]) => coef > 0);
+    if (terms.length === 1) {
+      const [res, coef] = terms[0], amount = n.atLeast / coef;
+      const s = single.get(res) || single.set(res, { amount: -Infinity, ids: [], top: null }).get(res);
+      s.ids.push(n.id);
+      if (amount > s.amount) { s.amount = amount; s.top = n.id; }
+      continue;
+    }
+    const a = new Map();
+    let b = n.atLeast;
+    for (const [res, coef] of terms) {
+      b -= coef * free(res);
+      for (const [j, v] of makers.get(res) || []) a.set(j, (a.get(j) || 0) + coef * v);
+    }
+    addNeedRow(n.id, a, b);
+  }
+  const merged = new Map(); // the need that stands for a merged row → { resource, amount, ids }
+  for (const [res, s] of single) {
+    const a = new Map((makers.get(res) || []).map(([j, v]) => [j, v]));
+    merged.set(s.top, { resource: res, amount: s.amount, ids: s.ids });
+    addNeedRow(s.top, a, s.amount - free(res));
+  }
+  function addNeedRow(id, a, b) {
+    if (b <= 0) return; // met by what is free
+    if (!a.size) throw new Error('economy: need ' + id + ' counts only things no column makes');
+    rows.push({ a: [...a], op: '>=', b }); rowNeeds.push(id);
+  }
+  // balances: a closed resource cannot be used more than is made or given
+  for (const [res, list] of users) {
+    if (!resources[res].closed) continue;
+    const a = new Map();
+    for (const [j, v] of makers.get(res) || []) a.set(j, (a.get(j) || 0) + v);
+    for (const [j, v] of list) a.set(j, (a.get(j) || 0) - v);
+    rows.push({ a: [...a].filter(([, v]) => v !== 0), op: '>=', b: -free(res) }); rowNeeds.push(null);
+  }
+
+  const price = new Map(covered.map(id => [id, 0]));
+  const x = new Map();
+  if (!rows.length) return { status: 'optimal', hours: 0, value: 0, x, covered, omitted, price, merged, rows: 0, columns: columns.length };
+  const lp = solveLP({ cost: columns.map(c => c.hours), rows });
+  if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
+  columns.forEach((c, j) => { if (lp.x[j] > 0) x.set(c.id, lp.x[j]); });
+  rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], lp.y[i] * r.b); });
+  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rows: rows.length, columns: columns.length };
+}

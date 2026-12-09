@@ -1,0 +1,46 @@
+// The XP ledger: for every skill, every way the game pays XP in it, and whether all of them are in the bound's model.
+//
+// A skill is `closed` only when each source is a column of the model (model.js) or a gift (best.js gifts). Only then
+// may its XP needs (capes, pets, lucky tools) hold the floor up. An open skill lists what is `missing`; the needs on
+// its XP are left out of the floor until that is modelled. Sources were read from the Atlas (systems pages, game
+// data of 2026-10-25) and checked against the current client's constants on 2026-12-09.
+
+const gift = ['quest rewards (a gift, at the full Alms bonus)', 'lamps (a gift: quests and the Alms path)'];
+const gather = { closed: true, rules: ['activity.xp', 'xp.slates', 'xp.lamps', 'lucky.effect'],
+  sources: ['actions of its activities, at the best-ever XP bonus, double gather included', 'Lucky tasks (2x)', ...gift] };
+const materials = 'whose materials come from drops, chests, Barter and quests that are not counted as items yet';
+const damage = ['XP per point of damage dealt, which needs a proven top damage rate (triggered specials run on the server)', 'gems (flat XP to a combat skill; gem drops are not counted as items yet)'];
+const combat = { closed: false, sources: ['damage dealt on slay tasks', 'gems', 'combat lamps', ...gift], missing: damage };
+
+export const XP_LEDGER = {
+  fish: gather, mine: gather, forage: gather, invoke: gather, farm: gather, plunder: gather,
+  bard: { closed: false, sources: [...gather.sources, 'finishing a Potion of Discovery (half its Brew XP)'],
+    missing: ['Bard XP from finishing a Potion of Discovery: instant, limited by Jars of Dirt and Barding Notes, which are not counted as items yet'] },
+  vigor: { closed: false, sources: [...gather.sources, '1 XP per 500 px walked'], missing: ['XP from walking: needs the top walking speed as a column'] },
+  cook: { closed: false, sources: ['actions', 'Lucky tasks', 'soups finished in the Brew panel', 'Globe of Skills auto-process', ...gift],
+    missing: ['Cook XP from finishing soups: instant, ' + materials, 'Globe of Skills auto-process: half the processing XP on items gathered'] },
+  smith: { closed: false, sources: ['actions', 'Lucky tasks', 'crafting recipes', 'Globe of Skills auto-process', ...gift],
+    missing: ['crafting XP per recipe: instant, ' + materials, 'Globe of Skills auto-process'] },
+  craft: { closed: false, sources: ['actions', 'Lucky tasks', 'crafting recipes', 'Globe of Skills auto-process', ...gift],
+    missing: ['crafting XP per recipe: instant, ' + materials, 'Globe of Skills auto-process'] },
+  imbue: { closed: false, sources: ['actions', 'Lucky tasks', 'crafting recipes', 'Globe of Skills auto-process', ...gift],
+    missing: ['crafting XP per recipe: instant, ' + materials, 'Globe of Skills auto-process'] },
+  brew: { closed: false, sources: ['actions', 'Lucky tasks', 'finishing potions and soups', 'Globe of Skills auto-process', ...gift],
+    missing: ['finishing XP: instant, ' + materials, 'Globe of Skills auto-process'] },
+  barter: { closed: false, sources: ['actions', 'Lucky tasks', 'the Barter panel (paid when its last charge is spent)', ...gift],
+    missing: ['Barter panel XP: limited by panel rolls, charges and gold, which are not counted yet'] },
+  discover: { closed: false, sources: ['actions', 'Lucky tasks', 'opening chests ((tier + 1) x 250)', 'finishing a Potion of Discovery', ...gift],
+    missing: ['XP from opening chests: chests are not counted yet', 'Discover XP from finishing a Potion of Discovery'] },
+  life: combat, strike: combat, heft: combat, sight: combat, draw: combat, focus: combat, surge: combat, dodge: combat, defend: combat,
+  spirit: { closed: false, sources: ['a flat amount per kill (mobs.json), 5x on a corrupted re-kill', ...gift],
+    missing: ['not yet checked that kills are its only source besides gifts'] },
+  slay: { closed: true, rules: ['slay.respawn', 'slay.corruptionRolls', 'slay.luckyLoot', 'xp.slates', 'xp.lamps'],
+    sources: ['kills on slay tasks: a flat amount per mob (mobs.json), 5x on a corrupted re-kill', 'Lucky slay tasks (2x)', ...gift, 'raids pay none (Atlas systems/delve)'] },
+  luck: { closed: false, sources: ['the XP of every Lucky task, mirrored 1:1', '10 x Luck level per new log entry (a gift)', ...gift],
+    missing: ['Lucky slay tasks mirror the combat XP of the fight, which has no proven top rate yet'] },
+  alms: { closed: false, sources: ['1 XP per gold donated', 'the thank-you reward', ...gift], missing: ['gold: its sources are not counted yet'] },
+  delve: { closed: false, sources: ['damage dealt in raids x the tier multiplier', 'a flat amount per completed run', ...gift],
+    missing: ['XP per point of damage in raids, which needs a proven top damage rate'] },
+  fortify: { closed: false, sources: ['every Fortress action: 1 + 0.36 x wave', 'waves survived squared at the end of a run', ...gift],
+    missing: ['XP per action grows with the wave number, and no highest wave is established'] },
+};

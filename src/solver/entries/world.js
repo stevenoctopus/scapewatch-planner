@@ -31,7 +31,7 @@ export function buildWorld(game, data) {
     for (const a of n.activities || []) {
       const key = a.skill + '/' + a.activityId;
       let act = activities.get(key);
-      if (!act) activities.set(key, act = { skill: a.skill, id: a.activityId, tier: a.tier, level: a.levelRequired, nodes: [], loot: null });
+      if (!act) activities.set(key, act = { skill: a.skill, id: a.activityId, tier: a.tier, level: a.levelRequired, nodes: [], loot: null, xp: null, kind: null });
       if (act.tier !== a.tier || act.level !== a.levelRequired) throw new Error('world: activity ' + key + ' differs between nodes');
       act.nodes.push(n.id);
     }
@@ -40,6 +40,8 @@ export function buildWorld(game, data) {
   for (const [key, page] of Object.entries(data.loot || {})) {
     const act = activities.get(key);
     if (act && page.loot && page.loot.length) act.loot = page.loot.map(r => ({ itemId: r.itemId, weight: r.weight }));
+    // the wiki's XP of one successful action, and whether it gathers or processes (rule activity.xp)
+    if (act && page.info) { act.xp = Number(page.info['XP (Success)']) || null; act.kind = (page.info.Type || '').toLowerCase() || null; }
   }
   const nodeIds = new Set(data.nodes.map(n => n.id));
   const finishing = new Map();

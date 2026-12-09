@@ -74,6 +74,24 @@ export const REGISTER = [
     rule: 'A completed skilling task pays REROLL_CREDIT_PER_TASK_COMPLETE reroll credits; a combat task pays none.',
     source: 'Client tooltip and changelog v0.9.92.' },
 
+  { id: 'queue.discoveryCredit', status: 'published', value: 1,
+    rule: 'While a Potion of Discovery has charges, every completed task pays one more reroll credit.',
+    source: 'Atlas systems/reroll-credits (developer note).' },
+  { id: 'queue.dailyTools', status: 'published', value: { luckySlots: 2, optionRolls: 1 },
+    rule: 'Once per 24 h each: the Lucky Stamp makes one offered task Lucky; the Bounty Seal doubles one task\'s quantity (on a Lucky task that is one more task\'s worth of Lucky actions); the Master\'s Writ replaces one task with a chosen one (counted as one more offer that may roll Lucky). One daily tool per task.',
+    source: 'Client tool texts (_toolAction, _toolEffect, toolRefused); Constants LUCKY_STAMP_DAY_MS.' },
+
+  // --- XP ---
+  { id: 'activity.xp', status: 'published',
+    rule: 'The XP of one successful action of each activity is the wiki\'s "XP (Success)" for it. The client gets it from the server per activity (successXP) and holds no table.',
+    source: 'Wiki activities/<skill>/<activity>; client _activityTooltipInner.' },
+  { id: 'xp.slates', status: 'published',
+    rule: 'Each slate (Ancient, Chaos) adds +5% XP to all skills, +5% combat XP and +5% Slay XP; each shard +1% combat XP. The client\'s own XP bonus sum (getSkillXpBonus) does not include them, so the best-ever XP bonus adds them on top of it.',
+    source: 'Constants SHARD_SETS; Atlas systems/slates-shards.' },
+  { id: 'xp.lamps', status: 'published',
+    rule: 'Lamps are given by quests and the Alms path only. A lamp pays xpMultiplier x the chosen skill\'s level; a combat lamp pays a flat amount to one of six combat skills.',
+    source: 'quests.json rewards and Constants ALMS_PATH_REWARDS are the only places the game\'s files name a lamp; item data and the lamp tooltip. Barter stock is rolled on the server (rule barter.panelOdds assumes resources and equipment only).' },
+
   // --- First-action log entries ---
   { id: 'log.firstAction', status: 'published',
     rule: 'A gathering, processing or creating entry is stamped only by doing its activity or craft. Chest loot, Bard\'s misc raws, mob and raid drops and Barter never stamp it.',
@@ -83,9 +101,15 @@ export const REGISTER = [
     source: 'Wiki gives those rates per item gathered; not stated outright.', resolve: 'Ask the developer.' },
 
   // --- Slay ---
-  { id: 'slay.corruptionRolls', status: 'published',
-    rule: 'The kill that corrupts a mob pays its own loot roll and the corrupted re-kill pays two (three in all); on a Chaos master task every kill\'s loot rolls double.',
-    source: 'Atlas systems/corruption and systems/mob-drops (developer notes).' },
+  { id: 'slay.corruptionRolls', status: 'published', value: { reKillRolls: 2, reKillXp: 5, chaosTaskRolls: 2 },
+    rule: 'The kill that corrupts a mob pays its own loot roll and the corrupted re-kill pays two (three in all) and 5x Slay and Spirit XP; on a Chaos master task every kill\'s loot rolls double.',
+    source: 'Atlas systems/corruption and systems/mob-drops (developer notes); the client\'s Chaos master tooltip: "double loot on every kill, double corruption chance".' },
+  { id: 'slay.respawn', status: 'published',
+    rule: 'Every slay encounter is one mob. It is back COMBAT_BASE_RESPAWN_TIME (8 s) after it dies on its slay task, less 1 s per Alms tier (30/60/90/120) and per slate. The mob of a new task is already there.',
+    source: 'Constants COMBAT_BASE_RESPAWN_TIME, RESPAWN_REDUCTION_TIERS, SHARD_SETS; mobs.json (74 encounters of one mob); Atlas systems/slay.' },
+  { id: 'slay.luckyLoot', status: 'published',
+    rule: 'A Lucky slay task doubles Slay XP and the combat XP of the fight, not the loot.',
+    source: 'Client text LUCK_DESC: "Lucky slay tasks: 2x Slay and focus XP"; Atlas systems/slay.' },
   { id: 'slay.corruptionSlates', status: 'unknown', bound: 'slates inside the Chaos master doubling', plan: 'slates outside it',
     rule: 'Whether the slates\' +1% corruption each is doubled on a Chaos master task along with base, idols and talents.',
     source: 'Client constant CHAOS_CORRUPTION_MULT, applied by the server; Atlas systems/corruption.', resolve: 'Ask the developer.' },

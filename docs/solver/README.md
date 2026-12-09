@@ -60,3 +60,37 @@ this repository: `SW_WIKI_DATA/activities.json` (default `/mnt/project-files/dat
 `collectionLog` throws if the game's sections, counts or rates no longer agree with the list, naming the section.
 Update `total.json` with the new `collectionsTotal` once the list agrees with the game's counter again, and re-read
 the wiki's activity tables if activities changed.
+
+## Step 3: the lower bound (`src/solver/lp/`, `src/solver/bound/`)
+
+A number of hours that no way of playing can beat, proven from the rules. It is the floor the route is measured
+against.
+
+- **`lp/lp.js`** solves a linear programme and returns the row prices with the answer. `checkBound` recomputes the
+  bound from those prices and the original numbers, so the reported floor does not rest on trusting the solver.
+- **`bound/economy.js`** is the relaxed economy: *resources* (XP in a skill, a kind of roll, Lucky slots), *columns*
+  (things the player can do, each with a cost in hours and what it makes and uses) and *needs* (what the log
+  requires). A resource is **closed** when every way the game makes it is a column; only then may it hold a need up.
+  A need on an open resource is left out and reported. Leaving a need out can only lower the answer, so the floor is
+  valid at every stage and rises as resources are closed.
+- **`bound/best.js`** gives the best the game can ever be: it runs the game's own client code on an account that
+  owns everything (action time, success, double gather, XP bonus), adds what the constants say the server applies
+  on top (the slates' XP), and reads the Lucky chance cap, task sizes, respawn time and corruption chance from the
+  constants. `gifts` is what the game hands out once: quest XP, lamps, reroll credits.
+- **`bound/ledger.js`** is the XP ledger: for every skill, every source of its XP and whether all of them are in the
+  model. An open skill says what is missing.
+- **`bound/model.js`** builds the economy. Columns are counted per action (a skilling cooldown, a slay clear), normal
+  and Lucky, each at the shortest time and the most output the game allows. It adds level gates (the XP up to an
+  activity's level must come from the activities below it), the Lucky slot limit (Lucky tasks are held to the share
+  of offered tasks that can be Lucky, plus the daily tools), and compiles each entry's need: `n >= 1 / chance` rolls
+  for a chance entry (the expected count, which every route must reach on average), the sum over a relic chain, one
+  hit per member of a pool, the XP of a cape.
+- **`bound/game.js`** gathers all of that for the real game.
+
+    node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
+
+The first floor (2026-12-09, build bb1d2538): **217 hours** for the 1,066 entries the model covers. It is far below
+any real finish time, and the method makes it so: it charges every action at a finished account's speed from the first
+hour, and it leaves out every need whose sources are not all counted yet (crafting, chests, raids, quests, gold,
+combat XP). Later steps raise it: the sampled bound (step 4), closing more of the ledger, and rates that depend on
+what is owned.

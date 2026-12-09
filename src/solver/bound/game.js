@@ -1,0 +1,54 @@
+// The lower bound on the real game: gathers the model's input (model.js) from the game's own code and data, the
+// wiki's activity tables and the rules register, and solves it. Nothing here is a rate typed by hand.
+import { collectionLog } from '../entries/index.js';
+import { registered } from '../rules/register.js';
+import { bestEver, gifts } from './best.js';
+import { lowerBound } from './model.js';
+import { XP_LEDGER } from './ledger.js';
+
+/**
+ * data: what collectionLog takes ({ items, encounters, quests, raids, nodes, skills, loot }) plus mobTypes (mobs.json)
+ * and xpTable (xp-table.json's xpForLevel). `log` is collectionLog's result when it is already built.
+ */
+export function gameBoundInput(game, data, { total, log } = {}) {
+  const { G } = game;
+  log = log || collectionLog(game, data, { total });
+  const xpForLevel = level => {
+    const v = data.xpTable[level];
+    if (v === undefined) throw new Error('bound: no XP for level ' + level);
+    return v;
+  };
+  if (xpForLevel(G.MAX_LEVEL) !== G.XP_AT_MAX_LEVEL || xpForLevel(G.EXTENDED_MAX_LEVEL) !== G.XP_AT_EXTENDED_MAX_LEVEL) throw new Error('bound: the XP table and the game\'s constants disagree');
+
+  const activities = [...log.world.activities.values()].map(a => ({ skill: a.skill, id: a.id, tier: a.tier, level: a.level, xp: a.xp, kind: a.kind, loot: a.loot }));
+  const encounters = data.encounters.map(e => {
+    if (e.mobs.length !== 1) throw new Error('bound: ' + e.taskId + ' is not one mob (rule slay.respawn)');
+    return { taskId: e.taskId, level: e.slayRequired, slayXp: data.mobTypes[e.mobs[0].mobType].slayXPOnKill };
+  });
+
+  const g = gifts(game, data);
+  // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
+  g.xp.luck += log.entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
+
+  const special = effect => Math.max(0, ...Object.values(data.items).filter(it => it.special && it.special.effect === effect).flatMap(it => Object.values(it.special.params)));
+  const optionsPerRow = G.QUEUE_OPTIONS_PER_SLOT + G.FOURTH_OPTION_CHANCE;
+  const discovery = registered('queue.discoveryCredit').value, daily = registered('queue.dailyTools').value;
+  const thanksPerDay = 24 * 3600 * 1000 / G.THANKS_REWARD_COOLDOWN_MS;
+  const rules = {
+    luckyXp: G.LUCK_TASK_XP_MULT,
+    optionsPerRow,
+    rerollCost: Math.min(G.REROLL_COST, G.SLAY_REROLL_COST),
+    creditsPerTask: { skilling: G.REROLL_CREDIT_PER_TASK_COMPLETE + discovery, slay: discovery },
+    slotsPerDay: daily.luckySlots,
+    optionRollsPerDay: daily.optionRolls + thanksPerDay * G.THANKS_REWARD_REROLL_CREDITS / Math.min(G.REROLL_COST, G.SLAY_REROLL_COST) * optionsPerRow,
+    ...registered('slay.corruptionRolls').value,
+    reducer: special('slay_double'), extender: special('slay_skip'),
+  };
+  return { entries: log.entries, activities, encounters, best: bestEver(game, data), gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
+}
+
+/** lowerBound() of the real game; see model.js for what it returns. `input` is added to the result. */
+export function gameLowerBound(game, data, opts) {
+  const input = gameBoundInput(game, data, opts);
+  return { ...lowerBound(input), input };
+}
