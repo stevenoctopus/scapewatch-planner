@@ -5,7 +5,7 @@
 // its XP are left out of the floor until that is modelled. Sources were read from the Atlas (systems pages, game
 // data of 2026-10-25) and checked against the current client's constants on 2026-12-09.
 
-const gift = ['quest rewards (a gift, at the full Alms bonus)', 'lamps (a gift: quests and the Alms path)'];
+const gift = ['quest rewards (a gift, at the full Alms bonus and the best XP bonus)', 'lamps (a gift: quests and the Alms path)'];
 const gather = { closed: true, rules: ['activity.xp', 'xp.slates', 'xp.lamps', 'lucky.effect'],
   sources: ['actions of its activities, at the best-ever XP bonus, double gather included', 'Lucky tasks (2x)', ...gift] };
 const materials = 'whose materials come from drops, chests, Barter and quests that are not counted as items yet';

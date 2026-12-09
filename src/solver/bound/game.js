@@ -81,7 +81,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
       missing: { deposits: 'no top rate of deposits in a ' + r.name + ' run is established yet' } };
   });
 
-  const g = gifts(game, data);
+  const g = gifts(game, data, { xpBonus: best.xpBonus });
   // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
   g.xp.luck += log.entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
   // the chests the game hands out pay their opening XP too

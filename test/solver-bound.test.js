@@ -336,13 +336,15 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   near(train('sight').life, 0.2 * (1 + xb('life')) * 2);
   near(train('sight').dodge, 0.2 * (1 + xb('dodge')) * 2);
   near(train('draw').defend, 0.2 * (1 + xb('defend')) * 2);
+  // quest XP is taken with the skill's best XP bonus, in case bonuses apply to it (rule xp.bonusScope)
+  assert.ok(input.gifts.xp.cook > gifts(game(), logData(), {}).xp.cook * (1 + input.best.xpBonus('cook')) * 0.5, 'quest Cook XP carries the bonus');
   // Life starts at level 10: that XP is a gift
-  near(input.gifts.xp.life, gifts(game(), logData()).xp.life + G.LIFE_STARTING_XP);
+  near(input.gifts.xp.life, gifts(game(), logData(), { xpBonus: input.best.xpBonus }).xp.life + G.LIFE_STARTING_XP);
   for (const skill of ['life', 'dodge', 'defend']) assert.equal(XP_LEDGER[skill].closed, true, skill + ' is closed');
   for (const skill of ['strike', 'heft', 'sight', 'draw', 'focus', 'surge']) assert.equal(XP_LEDGER[skill].closed, false, skill + ' is open: gems');
   // the Barter panel, and the one panel that may come free before any credit is spent
   assert.equal(input.rules.panel.skill, 'barter');
-  near(input.gifts.xp.barter, gifts(game(), logData()).xp.barter + input.rules.panel.xp);
+  near(input.gifts.xp.barter, gifts(game(), logData(), { xpBonus: input.best.xpBonus }).xp.barter + input.rules.panel.xp);
   assert.equal(input.best.damage.strikesPerSecond, input.best.combat.strikesPerSecond);
   for (const c of input.chests) assert.equal(Number.isInteger(c.xp.amount), true, 'chest XP of tier ' + c.tier);
   for (const skill of ['vigor', 'spirit', 'barter']) assert.equal(XP_LEDGER[skill].closed, true, skill + ' is closed');
@@ -382,7 +384,7 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   assert.equal(input.chests[10].xp.skill, 'discover');
   const giftXp = Object.entries(input.gifts.chests).reduce((t, [tier, n]) => t + n * Math.ceil((Number(tier) + 1) * 250 * (1 + input.best.skilling.discover.xpBonus)), 0);
   assert.ok(giftXp > 60000, 'gift chest XP ' + giftXp);
-  near(input.gifts.xp.discover, gifts(game(), logData()).xp.discover + giftXp);
+  near(input.gifts.xp.discover, gifts(game(), logData(), { xpBonus: input.best.xpBonus }).xp.discover + giftXp);
   const ballad = input.activities.filter(a => a.skill === 'bard').sort((a, b) => b.tier - a.tier)[0];
   assert.deepEqual(ballad.loot.filter(r => r.resource).map(r => r.resource), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => 'scroll:t' + t));
   assert.equal(ballad.loot.reduce((t, r) => t + r.weight, 0), 248);

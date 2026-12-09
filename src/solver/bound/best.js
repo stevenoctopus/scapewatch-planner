@@ -242,11 +242,13 @@ export function bestEver(game, data) {
 
 /**
  * What the game hands out once, at no cost in time that the bound counts: the most XP each skill can get from
- * quests (at the full Alms bonus) and from lamps, and the reroll credits. Lamps come from quests and the Alms path
+ * quests (at the full Alms bonus, and with the skill's XP bonus `xpBonus(skill)` on top, since nothing published
+ * says whether bonuses apply to quest XP: rule xp.bonusScope; each quest's XP rounded up) and from lamps, and the
+ * reroll credits. Lamps come from quests and the Alms path
  * and nowhere else in the game's files; each skill is credited with ALL of them, spent at its top level, which
  * over-counts (a lamp is spent once) and so keeps the bound valid.
  */
-export function gifts(game, data) {
+export function gifts(game, data, { xpBonus = () => 0 } = {}) {
   const { G } = game;
   const lamps = new Map(); // item id → how many the game ever gives
   const chests = {}; // chest tier → how many the game ever gives
@@ -257,7 +259,7 @@ export function gifts(game, data) {
   };
   const xp = Object.fromEntries(data.skills.map(s => [s.id, 0]));
   for (const q of data.quests) {
-    for (const [skill, v] of Object.entries(q.rewards.xp || {})) xp[skill] += v * (1 + G.QUEST_XP_BONUS_MAX);
+    for (const [skill, v] of Object.entries(q.rewards.xp || {})) xp[skill] += Math.ceil(v * (1 + G.QUEST_XP_BONUS_MAX) * (1 + xpBonus(skill)) - 1e-9);
     for (const r of q.rewards.items || []) give(r.itemId, r.quantity);
   }
   for (const r of G.ALMS_PATH_REWARDS) give(r.itemId, r.qty);

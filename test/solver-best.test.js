@@ -69,6 +69,11 @@ test('gifts: quest XP at the full Alms bonus, and every lamp spent on the one sk
   for (const r of G.ALMS_PATH_REWARDS) lamp(r.itemId, r.qty);
   assert.ok(questFish > 2e6 && lampFish > 1e6);
   near(g.xp.fish, questFish * (1 + G.QUEST_XP_BONUS_MAX) + lampFish);
+  // nothing published says whether a skill's XP bonuses apply to quest XP (rule xp.bonusScope): the bound's side
+  // takes each quest's XP with the bonus it is given, rounded up
+  const boosted = gifts(game(), data, { xpBonus: skill => (skill === 'fish' ? 0.5 : 0) });
+  assert.ok(boosted.xp.fish >= questFish * (1 + G.QUEST_XP_BONUS_MAX) * 1.5 + lampFish && boosted.xp.fish < questFish * (1 + G.QUEST_XP_BONUS_MAX) * 1.5 + lampFish + data.quests.length);
+  near(boosted.xp.cook, g.xp.cook);
   // combat lamps pay a flat amount to one of six combat skills, and nothing to a skilling skill
   assert.ok(g.xp.strike > g.xp.dodge);
   // 180 quests pay 20 reroll credits and 20 pay 100 to 200 (quests.json; the Atlas says 20 for every quest)

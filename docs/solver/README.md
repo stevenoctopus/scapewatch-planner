@@ -121,14 +121,14 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **327.3 hours** for the 1,659 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **306.8 hours** for the 1,659 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
-The sampled floor for the same entries: **370.4 hours**, the mean of 400 draws (standard error 0.8 hours; single
-draws from 338 to 432). On 3 of the 400 draws the solver lost accuracy; such a draw is counted at the best of what
+The sampled floor for the same entries: **350.1 hours**, the mean of 400 draws (standard error 0.8 hours; single
+draws from 318 to 412). A draw on which the solver loses accuracy is counted at the best of what
 the row prices at hand prove for it (the mean form's, the last solved draw's, the hardest solved draw's: any row
 prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
 the last of them, not for one.
@@ -156,6 +156,7 @@ Steven's decision of 2026-12-09; no log entry needs it). A test keeps that list 
 | The same, sampled: every drop's luck drawn, mean of 400 draws (step 4) | 371.5 h ± 0.9 | 1,659 |
 | Every XP amount counted rounded up, damage XP strike by strike (the server's rounding is not published) | 327.6 h, sampled 370.7 h ± 0.9 | 1,659 |
 | The Slay bonus the server may add to levels in a fight (up to 4) counted on the strength skill | 327.3 h, sampled 370.4 h ± 0.8 | 1,659 |
+| Quest XP taken with each skill's best XP bonus on top of the Alms tiers: nothing published says bonuses stop short of it (`xp.bonusScope`; Steven says they do, to be read off one quest reward) | 306.8 h, sampled 350.1 h ± 0.8 | 1,659 |
 
 ## Step 5: the simulator (`src/solver/sim/`), in progress
 
