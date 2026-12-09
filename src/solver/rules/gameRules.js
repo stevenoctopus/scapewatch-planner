@@ -124,7 +124,7 @@ export function panelSource(text) {
 // The working of the Task Weights screen the solver uses. The object also draws the screen (hundreds of methods,
 // with text patterns the simple reader above cannot step over), so only these methods are taken, each as written.
 const WEIGHTS_METHODS = ['_getLuckUnlockCount', '_calcLuckChance', '_isRelicEnabled', '_getOwnedTelescopeCount', '_getSkillLever',
-  '_getActivityLever', '_getNodeLever', '_leverMult', '_activityLeverMult', '_slayLeverMult', '_getQuestSextantBonus', '_hasViableQuestSteps'];
+  '_getActivityLever', '_getNodeLever', '_leverMult', '_activityLeverMult', '_slayLeverMult', '_getQuestSextantBonus', '_hasViableQuestSteps', '_calcSkillPercentages', '_calcQuestDisplayPct'];
 
 /** An object literal holding the Task Weights screen's working methods (WEIGHTS_METHODS), cut from the bundle `text`. */
 export function weightsSource(text) {

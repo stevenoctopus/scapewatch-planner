@@ -52,3 +52,19 @@ export function stepDone(step, event, { bankOf, readings }) {
   if (step.type === 'raid') return event.type === 'raid' && event.raidId === step.raidId && (step.wave ? event.waves >= step.wave : !!event.completed);
   throw new Error('quests: unknown step type ' + step.type);
 }
+
+/**
+ * The visit steps the task roll can serve, as the client's Task Weights window tells them (_hasViableQuestSteps):
+ * the current step of an active quest when it is a visit to a node that offers activities, or to a bank with
+ * nodes that offer activities and have it as their nearest bank. Returns [{ quest, nodes: [node ids] }].
+ */
+export function viableSteps(world, d) {
+  const out = [], byId = new Map(d.nodesData.map(n => [n.id, n])), busy = n => n.activities && n.activities.length > 0;
+  for (const [id, state] of Object.entries(d.quests.active)) {
+    const q = world.quests.get(id), step = q && q.steps[state.currentStep], node = step && step.type === 'visit' && byId.get(step.nodeId);
+    if (!node) continue;
+    const nodes = node.type === 'bank' ? d.nodesData.filter(n => n.id !== node.id && n.nearestBankId === node.id && busy(n)).map(n => n.id) : busy(node) ? [node.id] : [];
+    if (nodes.length) out.push({ quest: id, nodes });
+  }
+  return out;
+}

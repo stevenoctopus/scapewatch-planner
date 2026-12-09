@@ -127,7 +127,15 @@ test('a first quest on the real game: three visits by tasks at the Longha market
   const sim = gameSim(game(), logData(), { seed: 5 });
   const q = sim.log.world.quests.get('longha_trade_route');
   assert.deepEqual(q.steps.map(s => s.nodeId), ['longha_bank', 'longha_market', 'longha_bank']);
+  assert.equal(sim.queue.questShare(), 0); // no quest, no Quests tasks
   sim.beginQuest('longha_trade_route');
+  // the share of Quests tasks is what the game's own Task Weights window shows for it (whole percents there)
+  const shown = sim.weights._calcQuestDisplayPct(sim.weights._calcSkillPercentages());
+  assert.ok(shown > 0 && Math.abs(sim.queue.questShare() * 100 - shown) <= 1, 'the game shows ' + shown + '%, the sim has ' + sim.queue.questShare());
+  const offer = sim.queue.rollSkilling.bind(sim.queue);
+  let quest = null;
+  for (let i = 0; i < 200 && !quest; i++) { const o = offer(); if (o.quest) quest = o; }
+  assert.ok(quest && quest.quest === 'longha_trade_route' && sim.d.nodesData.find(n => n.id === quest.node).nearestBankId === 'longha_bank', JSON.stringify(quest));
   // the market's nearest bank is the Longha bank: a task there does the bank's steps and its own
   const stall = [...sim.log.world.activities.values()].find(a => a.skill === 'barter' && a.nodes.includes('longha_market') && a.level <= 1 && a.buys);
   const task = { kind: 'skilling', activity: 'barter/' + stall.id, quantity: 1, node: 'longha_market' };

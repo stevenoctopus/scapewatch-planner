@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newSim } from '../src/solver/sim/play.js';
-import { questXpBonus, stepDone } from '../src/solver/sim/quests.js';
+import { questXpBonus, stepDone, viableSteps } from '../src/solver/sim/quests.js';
 import { PLAN } from '../src/solver/sim/readings.js';
 import { seq, G as FG, SKILLS, client, scripted } from './solver/fights.js';
 
@@ -136,4 +136,14 @@ test('a lamp pays its multiplier times the chosen skill\'s level; Luck cannot be
   const vigor = sim.account.skills.vigor.xp, luck = sim.account.skills.luck.xp, level = sim.account.skills.fish.level;
   assert.equal(sim.useLamp('massive_lamp', 'fish').xp, 1000 * level);
   assert.deepEqual([sim.account.skills.vigor.xp - vigor, sim.account.skills.luck.xp - luck], [100, 0]);
+});
+
+test('the steps the task roll can serve, as the client tells them: an active quest\'s current visit step at a node with activities, or at a bank with such nodes around it', () => {
+  const act = [{ skill: 'fish', activityId: 'raw_crab' }];
+  const map = [{ id: 'bank', type: 'bank' }, { id: 'pond', type: 'skill', nearestBankId: 'bank', activities: act }, { id: 'pier', type: 'skill', nearestBankId: 'bank', activities: act },
+    { id: 'den', type: 'combat', nearestBankId: 'bank', activities: [] }, { id: 'far', type: 'skill', nearestBankId: 'other', activities: act }];
+  const world = { quests: new Map([quest('a', [{ type: 'visit', nodeId: 'pond' }]), quest('b', [{ type: 'visit', nodeId: 'bank' }]), quest('c', [{ type: 'visit', nodeId: 'den' }]),
+    quest('d', [{ type: 'kill', mobId: 'slime' }]), quest('e', [{ type: 'visit', nodeId: 'pond' }])].map(q => [q.id, q])) };
+  const d = { nodesData: map, quests: { active: { a: { currentStep: 0 }, b: { currentStep: 0 }, c: { currentStep: 0 }, d: { currentStep: 0 }, e: { currentStep: 1 } }, completed: [] } };
+  assert.deepEqual(viableSteps(world, d), [{ quest: 'a', nodes: ['pond'] }, { quest: 'b', nodes: ['pond', 'pier'] }]);
 });

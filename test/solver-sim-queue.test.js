@@ -32,6 +32,7 @@ const make = (over = {}) => {
     G, activities, encounters, slayTiers, rollable: ['cook', 'fish'], uniform: over.uniform || seq(0.5),
     level: s => state.levels[s] || 1, totalLevel: () => state.totalLevel, owns: id => state.owned.has(id),
     luckyChance: (skill, slay) => slay ? state.lucky.slay : state.lucky.skilling, weights: () => state.weights, almanacMult: () => 1,
+    ...(over.quests ? { questSteps: () => over.quests, questBonus: () => over.questBonus || 0 } : {}),
   });
 };
 
@@ -118,3 +119,37 @@ function mulberry(seed) {
   let a = seed >>> 0;
   return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
 }
+
+// --- the Quests share of a skilling roll ---
+test('with a quest step to visit, a skilling option is a Quests task at the share the game shows: the Quests lever\'s weight among the skills\', plus the tools\' points', () => {
+  // cook, fish and Quests weigh 10 each: a third, and 5 points from the tools
+  const quests = [{ quest: 'errand', nodes: ['pier'] }];
+  const q = make({ quests, questBonus: 0.05, uniform: seq(0.38, 0.5) });
+  near(q.questShare(), 1 / 3 + 0.05);
+  // 0.38 is under the share: the task is the one the account can do at the step's node (the crab asks for Fish 20)
+  assert.deepEqual(q.rollSkilling(), { kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pier', quantity: 60, lucky: false, quest: 'errand' });
+  // 0.39 is over it: an ordinary roll follows (0.6: fish, 0.2: the pond)
+  const o = make({ quests, questBonus: 0.05, uniform: seq(0.39, 0.6, 0.2, 0.5) }).rollSkilling();
+  assert.deepEqual([o.activity, o.node, o.quest], ['fish/shrimp', 'pond', undefined]);
+  // the Quests lever counts like a skill's; the share stops at 100%
+  near(make({ quests, state: { weights: { skills: { quests: 4 } } } }).questShare(), 10 * 1.25 ** 4 / (20 + 10 * 1.25 ** 4));
+  assert.equal(make({ quests, questBonus: 0.9 }).questShare(), 1);
+});
+
+test('no Quests share without a step the account can do a task for; then no draw is spent on it', () => {
+  assert.equal(make().questShare(), 0);
+  assert.equal(make({ quests: [{ quest: 'errand', nodes: ['nowhere'] }] }).questShare(), 0);
+  const o = make({ quests: [{ quest: 'errand', nodes: ['nowhere'] }], uniform: seq(0.6, 0.2, 0.5) }).rollSkilling();
+  assert.deepEqual([o.activity, o.node], ['fish/shrimp', 'pond']);
+});
+
+test('a Quests task is any task the account can do at a viable step\'s nodes, each alike; the odds of a skilling option count it', () => {
+  // two steps: the pier (the shrimp) and the hearth (cooking): 0.7 of two tasks is the second
+  const quests = [{ quest: 'errand', nodes: ['pier'] }, { quest: 'supper', nodes: ['hearth'] }];
+  const o = make({ quests, uniform: seq(0.1, 0.7, 0.5) }).rollSkilling();
+  assert.deepEqual([o.activity, o.node, o.quest], ['cook/shrimp', 'hearth', 'supper']);
+  const odds = make({ quests: [{ quest: 'errand', nodes: ['pier'] }], questBonus: 0.05 }).skillingOdds(), share = 1 / 3 + 0.05;
+  near(odds.get('fish/shrimp@pier'), (1 - share) * 0.25 + share);
+  near(odds.get('cook/shrimp@hearth'), (1 - share) * 0.5);
+  near([...odds.values()].reduce((t, p) => t + p, 0), 1);
+});

@@ -2,6 +2,7 @@
 import { newSim } from './play.js';
 import { newQueue } from './queue.js';
 import { stallItems } from './barter.js';
+import { viableSteps } from './quests.js';
 import { collectionLog, emptyAccount, fortressBandChance } from '../entries/index.js';
 import { seeded } from '../bound/sampled.js';
 
@@ -37,6 +38,7 @@ export function gameSim(game, data, { seed = 1, total } = {}) {
     level: skill => sim.account.skills[skill].level, totalLevel: () => d.getTotalLevel(), owns: ownsItem,
     luckyChance: (skill, slay) => weights._calcLuckChance(null, skill, slay),
     weights: () => weights.weights || {}, almanacMult: skill => weights._activityLeverMult(skill),
+    questSteps: () => viableSteps(log.world, d), questBonus: () => weights._getQuestSextantBonus(),
   });
   return sim;
 }

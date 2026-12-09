@@ -279,5 +279,10 @@ asks for a finished task at the node, and for a bank's step at a node whose near
 client offers Quests tasks for it. Lamps can be used (`sim.useLamp`): the multiplier times the chosen skill's level,
 any skill but Luck (`lamp.use` for what the tooltip leaves open).
 
-Not built yet: the Chaos Dungeon, the Quests share of the task roll, Potions of Discovery on tasks.
+The Quests share of the task roll is in (`queue.js`): while an active quest waits for a visit the roll can serve,
+a skilling option is a Quests task at the share the game's own Task Weights window shows (the simulator's figure is
+checked against the game's code on the real data). Which task the server then rolls is not published
+(`queue.questShare`): the plan takes every task the account can do at such a step's nodes as alike.
+
+Not built yet: the Chaos Dungeon, Potions of Discovery on tasks, levers and daily tools.
 
