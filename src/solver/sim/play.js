@@ -34,7 +34,8 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * xpTable: { level: XP }. activities: Map 'skill/activity' → activity (entries/world.js). entries: the log's entries
  * with needs. total: the size of the log. uniform(): numbers in [0, 1). readings: how open rules are read.
  * held: an account under way instead of a fresh one, on a client copy that already shows it (accountFrom):
- * { xp: { skill: XP }, owned: [entry ids], items: { id: count }, credits, barterCredits }.
+ * { xp: { skill: XP }, owned: [entry ids], items: { id: count }, credits, barterCredits,
+ * skillCredits: { shared, own: { skill: credits } }, tasksDone: { skill: count } }.
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
@@ -294,7 +295,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
     barterCredits: G.STARTING_BARTER_REROLL_CREDITS || 0, // barter reroll credits (the Barter panel's)
     levers, // the lever settings the queue rolls by: { skills: { skill: position }, activities: { skill: { id: { weight, quantity } } }, nodes: { skill: { node: position } } }
-    skillCredits: { shared: G.STARTING_TOTAL_SKILL_CREDITS || 0, own: Object.fromEntries(skills.map(s => [s, G.STARTING_INDIVIDUAL_SKILL_CREDITS || 0])) },
+    // skill credits (rule lever.credits): the shared pool is its start and one credit a level of the total level, the levels an account starts with too
+    skillCredits: { shared: (G.STARTING_TOTAL_SKILL_CREDITS || 0) + levelsHeld * (G.TOTAL_CREDIT_PER_LEVEL_UP || 0), own: Object.fromEntries(skills.map(s => [s, G.STARTING_INDIVIDUAL_SKILL_CREDITS || 0])) },
     scrolls: d.scrolls, // the treasure scrolls held, as the game keeps them: id → { tier, steps: [{ targetNodeId, completed }], completedSteps, totalSteps }
     diaryLog: [], // every diary step done: { bank, key, tier (of the bank's diary then), at (the clock) }
     scrollLog: [], // every scroll finished: { tier, at (the clock), by ('walk' or 'discover') }
@@ -999,6 +1001,17 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     for (const [id, n] of Object.entries(held.items || {})) if (n > 0) sim.items.set(id, n);
     if (held.credits !== undefined) sim.credits = held.credits;
     if (held.barterCredits !== undefined) sim.barterCredits = held.barterCredits;
+    // the skill credits and finished tasks the account has; what it does not name stays as a new account's
+    const pools = held.skillCredits || {};
+    if (pools.shared !== undefined) sim.skillCredits.shared = pools.shared;
+    for (const [skill, n] of Object.entries(pools.own || {})) {
+      if (!(skill in sim.skillCredits.own)) throw new Error('sim: the account holds credits of ' + skill + ', which is no skill');
+      sim.skillCredits.own[skill] = n;
+    }
+    for (const [skill, n] of Object.entries(held.tasksDone || {})) {
+      if (!(skill in sim.tasksDone)) throw new Error('sim: the account finished tasks of ' + skill + ', which is no skill');
+      sim.tasksDone[skill] = n;
+    }
   }
   return sim;
 }

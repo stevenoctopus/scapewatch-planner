@@ -26,8 +26,30 @@
 //   the Surveyor's Mark lets it be set; rows below the bar stay where they are. Rows can be dragged, an option picked
 //   in any row. The lane toggle and the master steer only the rows rolled after they are set; a death puts the
 //   toggle back on Skilling and adds the death's row.
+//   A queue under way: the server's login message holds the task being done and the rows as the game keeps them
+//   (taskQueue: [{ options: [{ kind: 'skill' | 'slay', task }], selectedIndex }]); taskFrom and rowsFrom turn them
+//   into this queue's tasks and rows, and take() starts the queue from them.
 // Not here: skips and what a death costs (play.js), and which row, option, lane and bar to choose (whoever plays).
 import { registered } from '../rules/register.js';
+
+/**
+ * A task as the server sends it, as this queue holds tasks: an option of a row ({ kind: 'skill' | 'slay', task }) or
+ * a task by itself (the one being done). A task partly done is what is left of it, with `done` what is done.
+ */
+export function taskFrom(option) {
+  const t = option.task || option, slay = option.task ? option.kind === 'slay' : t.taskId !== undefined && t.activityId === undefined;
+  const done = (slay ? t.killCount : t.progress) || 0, whole = slay ? t.killTarget : t.quantity;
+  const out = slay ? { kind: 'slay', taskId: t.taskId, master: t.tierId, quantity: whole - done, lucky: !!t.lucky }
+    : { kind: 'skilling', skill: t.skill, activity: t.skill + '/' + t.activityId, node: t.nodeId, quantity: whole - done, lucky: !!t.lucky };
+  for (const mark of ['stamped', 'bounty', 'written']) if (t[mark]) out[mark] = true;
+  if (done) out.done = done;
+  return out;
+}
+
+/** The rows of a queue as the server sends them (taskQueue), as this queue holds rows: [{ options, picked }]. */
+export function rowsFrom(taskQueue) {
+  return (taskQueue || []).filter(r => r && r.options).map(r => ({ options: r.options.map(taskFrom), picked: r.selectedIndex || 0 }));
+}
 
 /**
  * G: the game's Constants. activities: Map 'skill/activity' → { skill, id, level, kind, nodes } (entries/world.js).
@@ -162,6 +184,27 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
     setMaster(master) {
       pool(master);
       queue.master = master;
+    },
+    /**
+     * Start from a queue under way: its rows ([{ options, picked }], top first), the lane toggle, the master and
+     * how many rows sit above the NEW TASKS bar. Throws on what the game could not hold: more rows than the
+     * account has, a task that is no activity at its node or no slay mob, a pick outside its row.
+     */
+    take({ rows, lane, master, bar } = {}) {
+      if (lane !== undefined) queue.setLane(lane);
+      if (master !== undefined) queue.setMaster(master);
+      if (rows.length > queue.rowCount()) throw new Error('queue: ' + rows.length + ' rows, the account has ' + queue.rowCount());
+      rows.forEach((r, i) => {
+        if (!Number.isInteger(r.picked) || r.picked < 0 || r.picked >= r.options.length) throw new Error('queue: row ' + i + ' has no option ' + r.picked);
+        for (const o of r.options) {
+          if (o.kind === 'slay') { if (!encounters.some(e => e.isSlay && e.taskId === o.taskId)) throw new Error('queue: no mob ' + o.taskId); continue; }
+          const a = activities.get(o.activity);
+          if (!a) throw new Error('queue: no activity ' + o.activity);
+          if (!a.nodes.includes(o.node)) throw new Error('queue: ' + o.activity + ' is not at ' + o.node);
+        }
+      });
+      queue.rows = rows.map(r => ({ options: r.options.map(o => ({ ...o })), picked: r.picked }));
+      if (bar !== undefined && bar !== null) barAt = bar;
     },
     /** Roll rows until the queue is full; each enters just above the bar (queue.rowGain). Returns how many came. */
     fill() {

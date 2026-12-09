@@ -1,7 +1,7 @@
 // The simulator's task queue (src/solver/sim/queue.js): what the game rolls into a row, and what a reroll does.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newQueue } from '../src/solver/sim/queue.js';
+import { newQueue, taskFrom, rowsFrom } from '../src/solver/sim/queue.js';
 
 const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, a + ' is not ' + b);
@@ -352,4 +352,39 @@ test('the slay master is chosen among those the Slay level reaches', () => {
   q.setLane('slay');
   q.fill();
   assert.equal(q.rows[0].options[1].taskId, 'dire_wolf');
+});
+
+test('a task as the server sends it becomes the queue\'s own: a skilling task by activity and node, a fight by mob and master, the tool marks kept', () => {
+  assert.deepEqual(taskFrom({ kind: 'skill', task: { skill: 'fish', type: 'gathering', activityId: 'shrimp', tier: 0, quantity: 52, progress: 0, nodeId: 'pier' } }),
+    { kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pier', quantity: 52, lucky: false });
+  assert.deepEqual(taskFrom({ kind: 'slay', task: { tierId: 'tier1', taskId: 'feeble_slime', killTarget: 46, killCount: 0, lucky: true, stamped: true } }),
+    { kind: 'slay', taskId: 'feeble_slime', master: 'tier1', quantity: 46, lucky: true, stamped: true });
+  assert.deepEqual(taskFrom({ kind: 'skill', task: { skill: 'cook', activityId: 'shrimp', quantity: 80, progress: 0, nodeId: 'hearth', bounty: true } }),
+    { kind: 'skilling', skill: 'cook', activity: 'cook/shrimp', node: 'hearth', quantity: 80, lucky: false, bounty: true });
+  // the task being done comes bare, with what is done of it: what is left is the task
+  assert.deepEqual(taskFrom({ skill: 'fish', activityId: 'shrimp', quantity: 52, progress: 12, nodeId: 'pond' }),
+    { kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pond', quantity: 40, lucky: false, done: 12 });
+  assert.deepEqual(taskFrom({ tierId: 'tier1', taskId: 'feeble_rat', killTarget: 30, killCount: 29 }), { kind: 'slay', taskId: 'feeble_rat', master: 'tier1', quantity: 1, lucky: false, done: 29 });
+  assert.deepEqual(rowsFrom([{ options: [{ kind: 'slay', task: { tierId: 'tier1', taskId: 'feeble_slime', killTarget: 46 } }, { kind: 'skill', task: { skill: 'fish', activityId: 'shrimp', quantity: 52, nodeId: 'pier' } }], selectedIndex: 1 }]),
+    [{ options: [{ kind: 'slay', taskId: 'feeble_slime', master: 'tier1', quantity: 46, lucky: false }, { kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pier', quantity: 52, lucky: false }], picked: 1 }]);
+});
+
+test('a queue under way is taken as it stands: its rows, picks, lane, master and bar; play goes on from them', () => {
+  const q = make({ state: { levels: { fish: 1, cook: 1, slay: 30 }, totalLevel: 32 } });
+  const rows = [0, 1, 2].map(i => ({ options: [{ kind: 'slay', taskId: 'feeble_slime', master: 'tier1', quantity: 40 + i, lucky: false }, { kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pier', quantity: 50 + i, lucky: false }], picked: 1 }));
+  q.take({ rows, lane: 'slay', master: 'tier2', bar: 3 });
+  assert.deepEqual([q.rows.length, q.lane, q.master, q.bar], [3, 'slay', 'tier2', 3]);
+  assert.notEqual(q.rows[0], rows[0]); // the queue's own copies
+  assert.equal(q.fill(), 2);
+  assert.equal(q.rows[4].options.filter(o => o.kind === 'slay').length, 2); // rolled on the slay lane
+  assert.deepEqual(q.advance(), { kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pier', quantity: 50, lucky: false });
+  // what the game could not hold is refused
+  const one = (over, row = {}) => ({ rows: [{ options: [{ kind: 'skilling', skill: 'fish', activity: 'fish/shrimp', node: 'pier', quantity: 5, lucky: false, ...over }], picked: 0, ...row }] });
+  assert.throws(() => make().take(one({ activity: 'fish/whale' })), /queue: no activity fish\/whale/);
+  assert.throws(() => make().take(one({ node: 'hearth' })), /queue: fish\/shrimp is not at hearth/);
+  assert.throws(() => make().take({ rows: [{ options: [{ kind: 'slay', taskId: 'feeble_bat', master: 'tier1', quantity: 5 }], picked: 0 }] }), /queue: no mob feeble_bat/);
+  assert.throws(() => make().take(one({}, { picked: 1 })), /queue: row 0 has no option 1/);
+  assert.throws(() => make().take({ rows: Array.from({ length: 6 }, () => one({}).rows[0]) }), /queue: 6 rows, the account has 5/);
+  assert.throws(() => make().take({ rows: [], lane: 'raids' }), /queue: no lane raids/);
+  assert.throws(() => make().take({ rows: [], master: 'tier2' }), /queue: master tier2 needs Slay 30/);
 });

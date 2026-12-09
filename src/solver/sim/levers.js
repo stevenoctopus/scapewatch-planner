@@ -6,8 +6,8 @@
 //   totalCreditCostToPosition(position) = 25 x (2^|position| - 1); an activity's weight and quantity levers, a
 //   mob's (the Slay pool) and a node's from the skill's own pool at individualCreditCostToPosition = 5 x
 //   (2^|position| - 1). Moving a lever pays or gives back the difference between the two positions' costs. A node
-//   lever is free up to the diary tier of the node's bank. The shared pool starts at STARTING_TOTAL_SKILL_CREDITS
-//   and gains TOTAL_CREDIT_PER_LEVEL_UP a level; a skill's own starts at STARTING_INDIVIDUAL_SKILL_CREDITS and
+//   lever is free up to the diary tier of the node's bank. The shared pool is STARTING_TOTAL_SKILL_CREDITS
+//   and TOTAL_CREDIT_PER_LEVEL_UP a level of the total level (the wiki: 239 on a new account); a skill's own starts at STARTING_INDIVIDUAL_SKILL_CREDITS and
 //   gains INDIVIDUAL_CREDIT_PER_TASK_COMPLETE a finished task of the skill.
 
 /** The credits a lever costs at `position`: lever 'skill' (shared pool), 'weight', 'quantity' or 'node' (own pool; `floor`: the free pips of a node lever). */

@@ -5,6 +5,7 @@ import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing, exportFile, exportData } from './solver/game.js';
 import { accountFrom } from '../src/solver/entries/index.js';
 import { walkSpeed } from '../src/solver/sim/walk.js';
+import { taskFrom, rowsFrom } from '../src/solver/sim/queue.js';
 
 const skip = logMissing() || false;
 
@@ -185,15 +186,15 @@ test('a first quest on the real game: three visits by tasks at the Longha market
   assert.deepEqual(sim.d.quests.completed, ['longha_trade_route']);
 });
 
-test('levers on the real game: the Luck lever is paid from the 200 shared credits and raises the game\'s own Lucky chance; a skill lever shifts the roll', { skip }, () => {
+test('levers on the real game: the shared pool of a new account is 239 credits (200 and its total level), the Luck lever is paid from it and raises the game\'s own Lucky chance; a skill lever shifts the roll', { skip }, () => {
   const sim = gameSim(game(), logData(), { seed: 2 });
-  assert.equal(sim.skillCredits.shared, 200);
+  assert.equal(sim.skillCredits.shared, 239);
   const lucky = () => sim.weights._calcLuckChance(null, 'fish', false), before = lucky();
   assert.deepEqual(sim.setLever({ lever: 'skill', skill: 'luck', to: 2 }), { from: 0, to: 2, cost: 75 });
   assert.ok(Math.abs(lucky() - before - 2 * game().G.LUCK_STEP_PER_LEVER) < 1e-12, 'Lucky chance ' + before + ' to ' + lucky());
   const share = () => [...sim.queue.skillingOdds()].filter(([k]) => k.startsWith('fish/')).reduce((t, [, p]) => t + p, 0), was = share();
   sim.setLever({ lever: 'skill', skill: 'fish', to: 2 });
-  assert.ok(share() > was * 1.4 && sim.skillCredits.shared === 200 - 75 - 75, 'fish ' + was + ' to ' + share());
+  assert.ok(share() > was * 1.4 && sim.skillCredits.shared === 239 - 75 - 75, 'fish ' + was + ' to ' + share());
 });
 
 test('the daily tools on the real game: the trials\' rewards, each once a day of the game\'s clock; the writ only writes where the account has stood', { skip }, () => {
@@ -308,4 +309,32 @@ test('a simulation from an export\'s account: its levels, the log entries it own
   assert.ok(r.seconds > 0 && sim.account.skills.fish.xp > before);
   // an account whose log the list does not count like the server is refused
   assert.throws(() => gameSim(game(), logData(), { init: { ...init, collectionsCount: init.collectionsCount + 1 } }), /sim: the server counts \d+ log entries on this account, the list finds \d+/);
+});
+
+test('a simulation from an export goes on with the account\'s queue: the task being done, the rows and picks, the lane, the master, and with the server\'s Task Weights message its levers, skill credits and finished tasks', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
+  const { gameInit: init, customState: custom } = exportData();
+  const sim = gameSim(game(), logData(), { seed: 3, init, custom });
+  // the rows as the server sent them; the server's row count is the rule's (queue.rows)
+  assert.equal(sim.queue.rowCount(), init.queueSlots);
+  assert.deepEqual(sim.queue.rows, rowsFrom(init.taskQueue));
+  assert.deepEqual([sim.queue.lane, sim.queue.master, sim.queue.bar], [init.queueLane, init.queueMaster, Math.min(init.queueInsertAt, init.taskQueue.length)]);
+  const doing = init.slayTask && init.slayTask.active ? init.slayTask.active : init.currentTask;
+  assert.deepEqual(sim.task, doing ? taskFrom(doing) : null);
+  // the levers the queue rolls by are the account's, on the simulation's own copy
+  assert.deepEqual(sim.levers, custom.weights);
+  assert.notEqual(sim.levers, custom.weights);
+  assert.equal(sim.weights.weights, sim.levers);
+  assert.equal(sim.skillCredits.shared, custom.totalSkillCredits);
+  for (const [skill, n] of Object.entries(custom.individualSkillCredits)) assert.deepEqual([skill, sim.skillCredits.own[skill]], [skill, n]);
+  for (const [skill, n] of Object.entries(custom.tasksCompleted)) assert.deepEqual([skill, sim.tasksDone[skill]], [skill, n]);
+  assert.equal(sim.tasksDone.slay, init.slayTask.tasksCompleted);
+  // the roll follows those levers: every chance sums to 1
+  const odds = [...sim.queue.skillingOdds().values()];
+  assert.ok(Math.abs(odds.reduce((a, b) => a + b, 0) - 1) < 1e-9);
+  // play goes on: the top row's picked task is next and a new row comes in
+  const top = sim.queue.rows[0], next = sim.queue.advance();
+  assert.deepEqual(next, top.options[top.picked]);
+  assert.equal(sim.queue.rows.length, init.taskQueue.length);
+  // an account whose rows the rule does not count like the server is refused
+  assert.throws(() => gameSim(game(), logData(), { init: { ...init, queueSlots: init.queueSlots + 1 } }), /sim: the server gives this account \d+ queue rows, the rule gives \d+/);
 });

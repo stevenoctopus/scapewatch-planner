@@ -75,6 +75,18 @@ test('a simulation can start from an account as it stands: its XP, the entries i
     /sim: the account holds no\/such\/entry, which is no entry of the log/);
 });
 
+test('an account as it stands brings its skill credits and finished tasks: the shared pool, each skill\'s own, the counts', () => {
+  const sim = newSim({
+    G: { ...G, STARTING_TOTAL_SKILL_CREDITS: 200, STARTING_INDIVIDUAL_SKILL_CREDITS: 10 }, d: client(), skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100 }, activities: new Map([['fish/raw_crab', crab]]), entries: [first], uniform: seq(0.1, 0.5),
+    held: { skillCredits: { shared: 13, own: { fish: 4 } }, tasksDone: { fish: 18 } },
+  });
+  // what the account's state does not name stays as a new account has it
+  assert.deepEqual(sim.skillCredits, { shared: 13, own: { fish: 4, life: 10, luck: 10 } });
+  assert.deepEqual(sim.tasksDone, { fish: 18, life: 0, luck: 0 });
+  assert.throws(() => newSim({ G, d: client(), skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30 }, activities: new Map(), entries: [first], uniform: seq(0.5), held: { skillCredits: { own: { sail: 3 } } } }),
+    /sim: the account holds credits of sail, which is no skill/);
+});
+
 test('the client copy reads this account\'s levels, so the next action is at the new level\'s rate', () => {
   const sim = make(seq(0.1, 0.5));
   sim.act('fish/raw_crab'); // 9 s at level 1; 20 XP

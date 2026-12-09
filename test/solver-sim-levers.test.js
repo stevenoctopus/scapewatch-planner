@@ -15,6 +15,7 @@ const activities = new Map([['fish/raw_crab', { skill: 'fish', id: 'raw_crab', t
 const make = (over = {}) => newSim({ G, d: client(), skills: [...SKILLS, 'cook'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities, entries: [], uniform: seq(0.999),
   modules: scripted([10, 10], []), encounters: [encounter], mobTypes: { slime },
   tooltips: { _computeHealBonus: () => 1, _computeFoodHealMult: () => 1.5, _eatCooldownSeconds: () => 5, _computePotionEfficiency: () => 1 }, ...over });
+const total = sim => Object.values(sim.account.skills).reduce((t, s) => t + s.level, 0);
 
 test('a lever\'s cost to a position: the shared pool\'s levers double from 25, a skill\'s own from 5; a node lever is free up to its bank\'s diary tier', () => {
   assert.deepEqual([0, 1, -1, 2, 5].map(p => leverCost(G, 'skill', p)), [0, 25, 25, 75, 775]);
@@ -31,15 +32,17 @@ test('a lever moves between -5 and 5; the quantity lever of a processing activit
 });
 
 test('skill, Quests and Luck levers are paid from the shared pool, and lowering one gives its credits back', () => {
-  const sim = make();
-  assert.deepEqual([sim.skillCredits.shared, sim.skillCredits.own.fish], [200, 10]);
+  const sim = make(), levels = total(sim);
+  // the shared pool is 200 and the total level: the levels an account starts with count too
+  assert.ok(levels >= SKILLS.length + 1);
+  assert.deepEqual([sim.skillCredits.shared, sim.skillCredits.own.fish], [200 + levels, 10]);
   assert.deepEqual(sim.setLever({ lever: 'skill', skill: 'fish', to: 2 }), { from: 0, to: 2, cost: 75 });
-  assert.deepEqual([sim.skillCredits.shared, sim.levers.skills.fish], [125, 2]);
+  assert.deepEqual([sim.skillCredits.shared, sim.levers.skills.fish], [125 + levels, 2]);
   assert.equal(sim.setLever({ lever: 'skill', skill: 'fish', to: -1 }).cost, -50);
   sim.setLever({ lever: 'skill', skill: 'quests', to: 1 });
   sim.setLever({ lever: 'skill', skill: 'luck', to: 2 });
-  assert.deepEqual([sim.skillCredits.shared, sim.levers.skills], [200 - 25 - 25 - 75, { fish: -1, quests: 1, luck: 2 }]);
-  assert.throws(() => sim.setLever({ lever: 'skill', skill: 'cook', to: 5 }), /775 skill credits asked, 75 held/);
+  assert.deepEqual([sim.skillCredits.shared, sim.levers.skills], [200 + levels - 25 - 25 - 75, { fish: -1, quests: 1, luck: 2 }]);
+  assert.throws(() => sim.setLever({ lever: 'skill', skill: 'cook', to: 5 }), new RegExp('775 skill credits asked, ' + (75 + levels) + ' held'));
   assert.throws(() => sim.setLever({ lever: 'skill', skill: 'cook', to: 6 }), /between -5 and 5/);
   assert.throws(() => sim.setLever({ lever: 'skill', skill: 'nope', to: 1 }), /no skill nope/);
 });
@@ -60,9 +63,9 @@ test('an activity\'s weight and quantity levers, a mob\'s and a node\'s are paid
 });
 
 test('credits come in: one shared credit a level gained, one of the skill\'s own a finished task', () => {
-  const sim = make();
+  const sim = make(), levels = total(sim);
   sim.account.addXp('fish', 100); // Fish 1 to 3
-  assert.equal(sim.skillCredits.shared, 202);
+  assert.equal(sim.skillCredits.shared, 200 + levels + 2);
   sim.runTask({ kind: 'skilling', activity: 'fish/raw_crab', quantity: 1 });
   assert.equal(sim.skillCredits.own.fish, 11);
   sim.slayTask({ kind: 'slay', taskId: 'slime', quantity: 1 });

@@ -358,8 +358,14 @@ A simulation can start from an account that is under way (`gameSim(game, data, {
 server's own login message, as the planner's export keeps it (`gameInit`). The game's own `applyInit` puts it on
 the client copy (`accountFrom`), and the simulation takes the XP, the log entries owned (`owns`; their count has to
 equal the server's own, or the start is refused), bank and bag, credits, the place, HP and spirit, the loadout and
-the auto-eat settings from it. Not taken yet: the queue's rows and lever settings, skill credits, the Barter panel
-as rolled and bank diary progress, which the server sends apart.
+the auto-eat settings from it, and the queue: the task being done (`sim.task`), the rows with their picks, the
+lane, the master and the bar (`queue.take`; the server's row count has to be the rule's). With `custom`, the
+server's Task Weights message for the account (the export's `customState`), it also takes the lever settings, the
+skill credits left in the shared pool and in each skill's own, and the finished tasks per skill. Not taken yet: the
+Barter panel as rolled and bank diary progress.
+
+The shared skill credit pool is 200 and the total level, less what the skill levers cost (wiki: 239 on a new
+account), so the levels an account starts with count too (`lever.credits`).
 
 Recorded play is held against the simulator by `replay.js` and `node scripts/replay.mjs [export.json]`. An export
 is one account's play and proves no rule, but a rule read wrongly shows up as recorded play the simulator cannot
