@@ -705,6 +705,13 @@ mob, a quest, a dungeon. Those are passed over until the gate is behind the acco
 gates as steps yet. A level is no candidate in itself: by the plan it saves nothing (what is not reached is costed
 as on the day it is reached), it only opens what is behind it.
 
+A first build for an unarmed new account (the dagger first, all candidates, 15 minutes): 41 steps taking 1,075
+hours bring the estimate from 28,567 to 20,258 hours, and then no entry within reach returns its hours. It takes
+the lanterns of the Rage Slime and of the first two treasure chests, the trainers, the telescopes and compasses
+of every tier, and the chest tools. The entries that save the most are all behind gates: the Globes of Skills
+(quests that ask level 70 and 80 in every skill), the lanterns of the higher masters' mobs and of the Chaos
+Dungeon, the Fortress ledgers and banners.
+
 Not built yet: gates as steps of the chain (levels, strength, quests, dungeons), task prices from the chain, a score for a stretch of play at fixed prices, a
 solver fast enough for long orders, the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
