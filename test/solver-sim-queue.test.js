@@ -107,6 +107,7 @@ test('the Fourth Option: one row in five has a fourth option, of the lane\'s kin
 test('a reroll keeps the picked option and rolls two new ones of the lane\'s kind, for the lane\'s price', () => {
   const q = make();
   assert.equal(q.credits, 12);
+  assert.deepEqual([q.rerollCost('skills'), q.rerollCost('slay')], [5, 10]);
   const row = q.newRow('skills', 'tier1');
   row.picked = 1;
   const kept = row.options[1];

@@ -83,29 +83,63 @@ export function milestones(game, data, sim, plan, { only = null, readings = PLAN
  * at a threshold: the unit's share of the threshold. One that asks for several things: the value split evenly over
  * them. A thing that is used up on the way (HP, the food that gives it, the food's raw) is worth what its best use
  * brings. It is the value of winning the milestone NOW and not at the end of the plan, an estimate like the list's.
+ * The Map also carries what capsOf() reads: `wants` (how much of a thing its largest milestone is expected to ask:
+ * the threshold, or one over the chance) and `links` (for a thing used up: what its best use makes and how much of
+ * the thing a unit of that takes).
  */
 export function milestoneBonus(plan, list) {
-  const saved = new Map(list.map(m => [m.id, m.saved])), rows = new Map(), out = new Map();
+  const saved = new Map(list.map(m => [m.id, m.saved])), rows = new Map(), out = new Map(), lead = new Map();
   for (const n of plan.model.needs) if (saved.has(n.id)) (rows.get(n.id) || rows.set(n.id, []).get(n.id)).push(n);
   for (const [id, needs] of rows) for (const n of needs) for (const [res, coef] of n.terms) {
-    if (coef > 0 && n.atLeast > 0) out.set(res, (out.get(res) || 0) + saved.get(id) / needs.length * coef / n.atLeast);
+    if (!(coef > 0 && n.atLeast > 0)) continue;
+    const share = saved.get(id) / needs.length * coef / n.atLeast;
+    out.set(res, (out.get(res) || 0) + share);
+    if (!lead.has(res) || share > lead.get(res).share) lead.set(res, { share, want: n.atLeast / coef });
   }
+  out.wants = new Map([...lead].map(([res, l]) => [res, l.want]));
+  out.links = new Map();
   // what is used up on the way: a unit of a thing a column uses is worth what the column brings toward the
   // milestones, by its best use (the HP a kill costs, then the food that gives the HP, then the food's raw)
   for (let round = 0; round < 4; round++) {
     let moved = false;
     for (const c of plan.model.columns || []) {
-      let brings = 0;
-      for (const [res, n] of Object.entries(c.makes || {})) brings += n * (out.get(res) || 0);
+      let brings = 0, most = 0, from = null;
+      for (const [res, n] of Object.entries(c.makes || {})) {
+        const b = n * (out.get(res) || 0);
+        brings += b;
+        if (b > most) { most = b; from = res; }
+      }
       if (!(brings > 0)) continue;
       for (const [res, n] of Object.entries(c.uses || {})) {
         if (!(n > 0) || NOT_PASSED.test(res)) continue;
-        if (brings / n > (out.get(res) || 0) + 1e-12) { out.set(res, brings / n); moved = true; }
+        if (brings / n > (out.get(res) || 0) + 1e-12) { out.set(res, brings / n); out.links.set(res, { from, per: n / c.makes[from] }); moved = true; }
       }
     }
     if (!moved) break;
   }
   return out;
+}
+
+/**
+ * How much more of each thing that is used up is worth making, by `bonus` (milestoneBonus()): Map(resource →
+ * units). The milestone behind a thing is expected to ask so much of what the thing's best use makes (bonus.wants;
+ * for a thing made of another that is used up: what is still asked of that one), which takes so much of the thing,
+ * less what is at hand of it (`stock(resource)`). Beyond it more of the thing is worth nothing toward the milestones.
+ */
+export function capsOf(bonus, stock = () => 0) {
+  const caps = new Map(), open = new Set();
+  const asked = res => {
+    if (!bonus.links.has(res)) return bonus.wants.has(res) ? bonus.wants.get(res) : Infinity;
+    if (caps.has(res)) return caps.get(res);
+    if (open.has(res)) return Infinity; // a ring of uses: no cap to be had this way
+    open.add(res);
+    const l = bonus.links.get(res), cap = Math.max(0, asked(l.from) * l.per - (stock(res) || 0));
+    open.delete(res);
+    caps.set(res, cap);
+    return cap;
+  };
+  for (const res of bonus.links.keys()) asked(res);
+  return caps;
 }
 /** Things used whose worth is not passed back this way: Lucky slots and credits come with play, not from work chosen for them. */
 const NOT_PASSED = /^(slot|credit):/;

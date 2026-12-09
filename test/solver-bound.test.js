@@ -283,6 +283,16 @@ test('walking pays Vigor XP in every hour of play, whatever else the hour holds'
   near(lowerBound(b({ activities: [jacks, burpees], entries: [cape('vigor', 1e6)] })).hours, (x + y) * 2 / 3600);
 });
 
+test('a plan can leave out the fights off a slay task (best.offTask false): Spirit XP then comes by the kills of a task alone', () => {
+  const slime = { taskId: 'slime', level: 1, slayXp: 4, spiritXp: 3 };
+  const x = base({ encounters: [slime], xpLedger: { mine: { closed: true }, slay: { closed: true }, spirit: { closed: true } } });
+  x.best.offTask = false;
+  const m = boundModel(x), makes = id => m.columns.find(c => c.id === id).makes['xp:spirit'];
+  assert.equal(makes('idle'), undefined);
+  near(makes('kill:slime'), 3);
+  assert.equal(m.resources['xp:spirit'].free || 0, 0);
+});
+
 test('a kill pays its flat Spirit XP, five times that on a corrupted re-kill, and twice it all on a Lucky task', () => {
   const slime = { taskId: 'slime', level: 1, slayXp: 4, spiritXp: 3 };
   const ledger = { mine: { closed: true }, slay: { closed: true }, spirit: { closed: true } };

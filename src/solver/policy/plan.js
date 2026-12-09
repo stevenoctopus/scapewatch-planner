@@ -10,6 +10,11 @@
 //   - nothing that is still to come as a gift is counted: no quest's XP, lamp or chest, nothing of the Alms path
 //     (the floor counts them all at hand, which would lift every skill past its first tiers for free);
 //   - walking pays Vigor XP for the share of the time walked so far (half, before an hour is played);
+//   - a kill on its slay task pays the loot rolls the simulator plays under its readings and the master in use (the
+//     floor counts the most any reading and master give);
+//   - no fight off a slay task is counted (the floor counts every mob as killed at each respawn beside whatever an
+//     hour holds, since nothing proves a least time for such a kill; a plan has no time of its own for them, and
+//     counted so they would pay Spirit XP, and with it XP toward the entries of all skills, to every action);
 //   - a fight with a mob the account can be sent to and beats is at its own odds (sim/fight.js fightOdds: the mean
 //     time of a kill and the HP it costs; HP is what is at hand and what food made gives); the mobs it cannot beat or
 //     reach yet, raids and the Barter panel are still at the floor's best-ever figures (`optimistic` names them);
@@ -29,6 +34,7 @@ import { respawnSeconds, corruptionChance } from '../sim/slay.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
 import { fightSheet, fightOdds } from '../sim/fight.js';
 import { PLAN } from '../sim/readings.js';
+import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
 
 const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
@@ -112,7 +118,7 @@ export function currentRates(game, data, sim, readings = PLAN) {
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
   return { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
-    optimistic: ['combat', 'raids', 'panel'] };
+    offTask: false, optimistic: ['combat', 'raids', 'panel'] };
 }
 
 /**
@@ -124,7 +130,10 @@ export function planOf(game, data, sim, { readings = PLAN } = {}) {
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
-  const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false });
+  // the loot rolls of a kill on its task as the simulator plays them: the reading of slay.taskLoot, doubled under the Chaos master
+  const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
+  const taskRolls = readings['slay.taskLoot'] * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
+  const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   const r = lowerBound(input);
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
 }

@@ -263,9 +263,11 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       if (owns('fourth_option') && uniform() < G.FOURTH_OPTION_CHANCE) options.push({ ...rollSkilling(), lucky: false });
       return { options, picked: 0 };
     },
+    /** What a reroll costs in credits on `lane`. */
+    rerollCost(lane) { return lane === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST; },
     /** Keep the row's picked option and roll its others again, of the lane's kind. */
     reroll(row, lane, master) {
-      const cost = lane === 'slay' ? G.SLAY_REROLL_COST : G.REROLL_COST, mine = lane === 'slay' ? 'slay' : 'skilling';
+      const cost = queue.rerollCost(lane), mine = lane === 'slay' ? 'slay' : 'skilling';
       if (queue.credits < cost) throw new Error('queue: a reroll costs ' + cost + ' credits, ' + queue.credits + ' held');
       queue.credits -= cost;
       const options = [row.options[row.picked]];

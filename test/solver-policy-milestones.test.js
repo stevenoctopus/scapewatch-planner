@@ -2,7 +2,7 @@
 // owned now, read off the plan's own answer. Hand-made plan, then the real game (skips where its files are missing).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { skillHours, speedUp, milestones, markValue, milestoneBonus } from '../src/solver/policy/milestones.js';
+import { skillHours, speedUp, milestones, markValue, milestoneBonus, capsOf } from '../src/solver/policy/milestones.js';
 import { planOf, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
@@ -62,6 +62,17 @@ test('a thing that is used up on the way to a milestone is worth what its best u
   // what is not used up on the way has no such worth, and a Lucky slot is not priced this way
   assert.equal(bonus.has('slot:lucky'), false);
   assert.equal(bonus.has('xp:cook'), false);
+  // it is worth that only up to what the milestone is expected to ask: 500 rolls are 250 kills and 2,500 HP, which
+  // are 500 shrimp cooked and 500 raw ones
+  const caps = capsOf(bonus, () => 0);
+  near(caps.get('hp'), 2500); near(caps.get('gathered:raw_shrimp'), 500);
+  assert.equal(caps.has('lootRoll:slime'), false); // what goes toward the milestone itself has no cap
+  // less what is at hand: with 1,000 HP and 100 raw shrimp, 1,500 HP are still to make, of 300 shrimp, 200 of them to fish
+  const some = capsOf(bonus, r => ({ hp: 1000, 'gathered:raw_shrimp': 100 }[r] || 0));
+  near(some.get('hp'), 1500); near(some.get('gathered:raw_shrimp'), 200);
+  // with more HP at hand than is asked nothing more is worth making
+  const full = capsOf(bonus, r => (r === 'hp' ? 3000 : 0));
+  assert.deepEqual([full.get('hp'), full.get('gathered:raw_shrimp')], [0, 0]);
 });
 
 test('real game: a milestone is an entry whose ownership changes the account\'s rates; its value is the hours of the plan it saves, and the account is left as it was', { skip }, () => {

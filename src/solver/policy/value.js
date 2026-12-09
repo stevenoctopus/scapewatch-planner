@@ -52,10 +52,13 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   return { hours, bonus, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }
 
-/** What the plan carries toward the milestones (plan.bonus) and its goals (plan.goals) for `makes`, in hours. */
+/**
+ * What the plan carries toward the milestones (plan.bonus; no more of a thing than plan.caps still asks, where it
+ * has a cap: milestones.js capsOf) and its goals (plan.goals) for `makes`, in hours.
+ */
 const bonusOf = (plan, makes) => {
   let bonus = 0;
-  if (plan.bonus) for (const [res, n] of Object.entries(makes)) bonus += n * (plan.bonus.get(res) || 0);
+  if (plan.bonus) for (const [res, n] of Object.entries(makes)) bonus += (plan.caps && plan.caps.has(res) ? Math.min(n, plan.caps.get(res)) : n) * (plan.bonus.get(res) || 0);
   // and toward a goal (gear.js goalBonus), up to what the goal still asks
   for (const g of plan.goals || []) bonus += g.perUnit * Math.min(makes[g.resource] || 0, g.upTo);
   return bonus;
@@ -84,6 +87,22 @@ function slayValue(plan, sim, task, from) {
   return { hours, bonus, seconds, walk, work, trips: 0, cooldowns: kills, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }
 
+/** Where the next walk starts: the node of the task under way (its mob's for a slay task), or where the account stands. */
+export function startOf(plan, sim) {
+  const under = sim.task, fight = under && under.kind === 'slay' && plan.rates.fights && plan.rates.fights[under.taskId];
+  return (under && under.node) || (fight && fight.node) || sim.place;
+}
+
+/** The task worth most per hour of all the rows: { row, option, rate } (indexes), or null when none has a value. */
+export function bestOf(plan, sim, { from = startOf(plan, sim), readings = PLAN } = {}) {
+  let best = null;
+  sim.queue.rows.forEach((row, i) => row.options.forEach((o, j) => {
+    const v = taskValue(plan, sim, o, { from, readings });
+    if (v && (!best || v.rate > best.rate)) best = { row: i, option: j, rate: v.rate };
+  }));
+  return best;
+}
+
 /**
  * The policy that picks by worth: of every task in the rows, the one worth most per hour of its time goes to the
  * top, picked. `planOf(sim)` gives the plan of the account as it is (plan.js planner); the walk is counted from
@@ -93,13 +112,7 @@ function slayValue(plan, sim, task, from) {
 export function byWorth(planOf, { readings = PLAN } = {}) {
   return {
     choose(sim) {
-      const plan = planOf(sim), under = sim.task, fight = under && under.kind === 'slay' && plan.rates.fights && plan.rates.fights[under.taskId];
-      const from = (under && under.node) || (fight && fight.node) || sim.place;
-      let best = null;
-      sim.queue.rows.forEach((row, i) => row.options.forEach((o, j) => {
-        const v = taskValue(plan, sim, o, { from, readings });
-        if (v && (!best || v.rate > best.rate)) best = { row: i, option: j, rate: v.rate };
-      }));
+      const plan = planOf(sim), best = bestOf(plan, sim, { readings });
       if (!best) return;
       sim.queue.pick(best.row, best.option);
       if (best.row > 0) sim.queue.move(best.row, 0);

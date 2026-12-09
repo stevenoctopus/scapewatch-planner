@@ -47,6 +47,9 @@ test('real game: the plan at a new account\'s rates is far above the floor, cove
   // nothing still to come as a gift is counted: no quest XP lifts a skill past its first tiers
   near(plan.model.resources['xp:fish'].free, 0);
   assert.ok(plan.worth({ makes: { 'xp:fish<10': 1 } }) > 0);
+  // and no fight off a slay task: an action of a skill makes no Spirit XP, a kill only its own
+  assert.equal(shrimp.makes['xp:spirit'], undefined);
+  near(plan.model.resources['xp:spirit'].free, 0);
 });
 
 test('the planner solves the plan again only when an activity is newly reached or a number of tasks has been done since', () => {
@@ -102,7 +105,13 @@ test('real game: an account\'s own fights and food in its rates: the odds agains
   assert.equal(armed.hp, sim.vitals.hp + 10 * 6);
   const plan = planOf(g, data, sim), kill = plan.model.columns.find(c => c.id === 'kill:feeble_rage_slime');
   assert.ok(kill.hours * 3600 >= rage.seconds && kill.uses.hp >= rage.taken, JSON.stringify([kill.hours * 3600, kill.uses]));
-  assert.ok(plan.model.columns.find(c => c.id === 'do:cook/shrimp').makes.hp > 0);
+  // a kill on its task pays the loot rolls the simulator plays (one under the plan's reading of slay.taskLoot, and no
+  // Chaos master's doubling under the Feeble master), not the floor's four
+  assert.ok(kill.makes['lootRoll:feeble_rage_slime'] >= 1 && kill.makes['lootRoll:feeble_rage_slime'] < 1.1, kill.makes['lootRoll:feeble_rage_slime']);
+  const cook = plan.model.columns.find(c => c.id === 'do:cook/shrimp');
+  assert.ok(cook.makes.hp > 0);
+  // and the food takes its raw: a shrimp cooked is a raw shrimp fished first
+  assert.ok(cook.uses['gathered:raw_shrimp'] > 0, JSON.stringify(cook.uses));
 });
 
 test('real game: the route policy of a new account goes for its first weapon: the ore and the bars it is made of are worth a share of the lantern behind it', { skip }, async () => {
@@ -128,4 +137,14 @@ test('real game: the route policy of a new account goes for its first weapon: th
   sim.task = { kind: 'slay', taskId: 'feeble_rage_slime', quantity: 3, lucky: false };
   const left = policy.plans(sim);
   near(left.rates.hp, sim.vitals.hp + 7 * 6 - 3 * left.rates.mobs.feeble_rage_slime.taken);
+  // food is worth making only up to the HP the lantern is expected to ask, less the HP at hand
+  sim.task = null;
+  const asked = policy.plans(sim).caps.get('hp');
+  assert.ok(asked > 1000, asked);
+  sim.items.set('shrimp', 17);
+  near(policy.plans(sim).caps.get('hp'), asked - 10 * 6);
+  sim.items.set('raw_shrimp', 5);
+  const raw = policy.plans(sim).caps.get('gathered:raw_shrimp');
+  sim.items.set('raw_shrimp', 0);
+  near(policy.plans(sim).caps.get('gathered:raw_shrimp'), raw + 5);
 });

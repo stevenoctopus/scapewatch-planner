@@ -13,10 +13,11 @@ import { XP_LEDGER } from './ledger.js';
  * do. The entries it owns are done with; its XP, credits, lamps, chests, scrolls and waiting Lucky tasks are at
  * hand; the quests it has done ask and give nothing more, and of a quest under way only the steps still to do
  * ask for anything; the clears it has count toward each Tablet. Every rate stays the best the game ever allows.
+ * taskRolls: the loot rolls of a kill on its slay task, where they are not the floor's (the most any master gives).
  * best, ledger, future: other figures, another XP ledger and no gifts still to come (policy/plan.js: a plan at an
  * account's rates, which is an estimate and no floor).
  */
-export function gameBoundInput(game, data, { total, log, held = null, best: rates = null, ledger = XP_LEDGER, future = true } = {}) {
+export function gameBoundInput(game, data, { total, log, held = null, best: rates = null, ledger = XP_LEDGER, future = true, taskRolls = null } = {}) {
   const { G } = game;
   log = log || collectionLog(game, data, { total });
   const owned = new Set(held ? held.owned : []), entries = log.entries.filter(e => !owned.has(e.id));
@@ -36,7 +37,7 @@ export function gameBoundInput(game, data, { total, log, held = null, best: rate
     if (tier && tier !== G.bardScrollMaxTier(a.tier) + 1) throw new Error('bound: ' + a.skill + '/' + a.id + ' has ' + tier + ' scroll rows');
     return a.loot ? rows : a.loot;
   };
-  const activities = [...log.world.activities.values()].map(a => ({ skill: a.skill, id: a.id, tier: a.tier, level: a.level, xp: a.xp, kind: a.kind, loot: lootOf(a) }));
+  const activities = [...log.world.activities.values()].map(a => ({ skill: a.skill, id: a.id, tier: a.tier, level: a.level, xp: a.xp, kind: a.kind, loot: lootOf(a), input: a.input }));
   // a chest's loot rolls, with the best Potion of Discovery's extra rolls (rules chest.rolls, chest.potionRolls)
   const potionRolls = Math.max(0, ...Object.values(G.DISCOVERY_POTION_LOOKUP).map(p => p.chestBonusRolls || 0));
   // opening one pays chestCompletionXP(tier) Discover XP, taken with the best XP bonus in case bonuses apply to it
@@ -112,7 +113,7 @@ export function gameBoundInput(game, data, { total, log, held = null, best: rate
     slotsPerDay: daily.luckySlots,
     optionRollsPerDay: daily.optionRolls + thanksPerDay * G.THANKS_REWARD_REROLL_CREDITS / Math.min(G.REROLL_COST, G.SLAY_REROLL_COST) * optionsPerRow,
     ...registered('slay.corruptionRolls').value,
-    chaosTaskRolls: registered('slay.corruptionRolls').value.chaosTaskRolls * registered('slay.taskLoot').value.bound,
+    chaosTaskRolls: taskRolls !== null ? taskRolls : registered('slay.corruptionRolls').value.chaosTaskRolls * registered('slay.taskLoot').value.bound,
     reducer: special('slay_double'), extender: special('slay_skip'),
     panel: best.panel,
   };

@@ -287,7 +287,8 @@ export function boundModel(input) {
   // ---- fights off a slay task: they pay the mob's Spirit XP too, and nothing proves a least time for such a kill.
   // What is sure: every mob is there at the start, and none comes back faster than the best respawn. So each mob
   // counts as killed once for free and once more every respawn, in every hour of play, beside what the hour holds.
-  const offTask = encounters.reduce((t, m) => t + whole((m.spiritXp || 0) * (1 + (s.spiritXpBonus || 0))), 0);
+  // A plan at an account's own rates leaves them out (best.offTask false): it has no time of its own for such a fight.
+  const offTask = best.offTask === false ? 0 : encounters.reduce((t, m) => t + whole((m.spiritXp || 0) * (1 + (s.spiritXpBonus || 0))), 0);
   if (offTask) {
     for (const c of columns) if (c.hours > 0) xpMakes('spirit', 1, c.hours * HOUR / s.respawnSeconds * offTask, c.makes);
     resources[xp('spirit')].free += offTask;
