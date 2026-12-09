@@ -28,6 +28,7 @@ export function buildWorld(game, data) {
   const { G } = game;
   const activities = new Map();
   for (const n of data.nodes) {
+    if (n.type === 'gauntlet') continue; // the Fortress spots list their roles' activities, but no task is ever there
     for (const a of n.activities || []) {
       const key = a.skill + '/' + a.activityId;
       let act = activities.get(key);

@@ -101,3 +101,9 @@ test('Barter stalls on the real game: what the reading has each stall sell, and 
   assert.ok(c.spent >= 1 && c.spent <= 5, 'spent ' + c.spent);
   assert.ok(sim.items.get(c.bought[0]) === 1 && sim.account.skills.barter.xp > before);
 });
+
+test('the Fortress spots are no places for a task: no activity is offered there', { skip }, () => {
+  const sim = gameSim(game(), logData(), { seed: 1 });
+  for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);
+  for (const key of sim.queue.skillingOdds().keys()) assert.ok(!key.includes('@gauntlet_'), key);
+});
