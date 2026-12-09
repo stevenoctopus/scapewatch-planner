@@ -796,9 +796,13 @@ own, the rest is still the floor's, and reaching a band never makes a plan longe
 plan is 43,324 hours (19,627 of Fortress runs), at 99 47,248 (6,872). The 99 plan is still the longer one, and
 that is the same jump for mobs: at 99 the account beats 59 mobs where it beat 33, and in a Copper Dagger and no
 armour their kills eat about 20,000 hours of Raw Stinger fished and cooked, which the plan at 50 does not count
-because it does not beat those mobs yet. Totals of accounts that reach different things are not to be compared;
-the builder's measure of a step has to leave out what the step newly reaches (next), and armour and weapons
-have to be steps of their own.
+because it does not beat those mobs yet. Totals of accounts that reach different things are not to be compared.
+So the builder measures a step with the plan after it held to the mobs and dungeons of the plan before
+(`planInput({ reach: { mobs, raids } })`, `chainPlan(..., { reach })`): a mob the step newly beats stays at the
+floor's figures on both sides, and the food of its fights is no loss of the step. Heft 10 for a new account: the
+fall is 26,818 hours as the plans stand and 26,856 measured so; at high levels the difference is the 20,000
+hours above. The chain's own hours are still those of the real plans. Armour and weapons have to be steps of
+their own before those hours mean anything.
 
 Luck XP is closed in the plan (`ledger.luck`): Lucky tasks are its source (the combat mirror is left out). The
 400M of the Luck cape are about 2,100 hours of Lucky tasks at the best activities and add 57 hours to the plan

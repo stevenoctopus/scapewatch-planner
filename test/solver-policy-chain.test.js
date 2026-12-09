@@ -20,6 +20,20 @@ test('real game: a chain of no steps is the plan of the account as it is', { ski
   near(chain.rest, chain.hours);
 });
 
+test('real game: a rest held to a reach: only the mobs and dungeons named are at the account\'s own figures, the others stay at the floor\'s as if not beaten yet', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const full = planOf(g, data, sim, { inputs: true }), beaten = Object.keys(full.rates.mobs);
+  assert.ok(beaten.length >= 2, beaten.join());
+  // held to all it beats: the plan as it is; held to one mob: the others cost no HP and no time of the account's own
+  near(planOf(g, data, sim, { inputs: true, reach: { mobs: beaten, raids: Object.keys(full.rates.raids) } }).hours, full.hours);
+  const one = planOf(g, data, sim, { inputs: true, reach: { mobs: beaten.slice(0, 1), raids: [] } });
+  assert.deepEqual(Object.keys(one.rates.mobs), beaten.slice(0, 1));
+  assert.ok(one.hours < full.hours - 1, one.hours + ' against ' + full.hours);
+  assert.deepEqual(Object.keys(planOf(g, data, sim, { inputs: true }).rates.mobs), beaten); // and the account's rates are left as they were
+  // a chain's rest takes the same reach
+  near(chainPlan(g, data, sim, [], { reach: { mobs: beaten.slice(0, 1), raids: [] } }).hours, one.hours);
+});
+
 test('real game: the dagger, then the lantern: each step costs its own hours at the rates before it, and the XP it pays is carried on', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), order = [{ craft: 'copper_dagger' }, lantern];
   const before = JSON.stringify([sim.account.skills, [...sim.book.owned], sim.d.equipmentLoadouts]);

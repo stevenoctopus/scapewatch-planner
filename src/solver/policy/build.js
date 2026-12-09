@@ -168,13 +168,17 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // the rungs as the account stands: one for each skill, above its level (a rung passed gives way to the next)
     table = table.filter(c => typeof c.step === 'string' || !passed(c.step));
     for (const skill of asked || Object.keys(skills)) { const step = rung(skill); if (step && !table.some(c => c.step.skill === skill)) table.push({ step }); }
-    // a candidate measured: the fall of the chain's hours with its steps taken next, and that fall for each hour of them
+    // a candidate measured: the fall of the chain's hours with its steps taken next, and that fall for each hour of them.
+    // (The plan after it is held to the mobs and dungeons of the plan before: what an account cannot do yet is at the
+    // floor's figures, so the plan grows on the day it first beats a mob, by the food and the time of fights that
+    // were not counted before; those hours are no loss of the step that brings the day.)
+    const held = { mobs: Object.keys(plan.rates.mobs), raids: Object.keys(plan.rates.raids) };
     const measure = c => {
       if (c.members) return measurePool(c);
       c.gates = typeof c.step === 'string' ? gates(c.step) : [];
       try {
         const left = [...c.gates, c.step], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
-        const r = chainPlan(game, data, sim, next, { readings });
+        const r = chainPlan(game, data, sim, next, { readings, reach: held });
         c.gain = plan.hours - r.hours; c.hours = r.hours - r.rest;
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
       } catch (e) { c.gain = 0; c.rate = -Infinity; } // not to be had as the account is
@@ -192,7 +196,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         if (m.gain === undefined || m.id === next) {
           try {
             const left = [...c.gates, { pool: c.step.pool, got: m.id }], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
-            const r = chainPlan(game, data, sim, next, { readings, luck });
+            const r = chainPlan(game, data, sim, next, { readings, luck, reach: held });
             m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
           } catch (e) { m.gain = 0; m.hours = Infinity; }
         }

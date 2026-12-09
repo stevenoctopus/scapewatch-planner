@@ -278,8 +278,8 @@ export function currentRates(game, data, sim, readings = PLAN) {
  * plan does not have at the account's own rates yet), with no walking counted; it throws when they cannot be had
  * that way. `inputs`: as in planInput (what processing takes is counted).
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false } = {}) {
-  const { rates, input } = planInput(game, data, sim, { readings, only, inputs });
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null } = {}) {
+  const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach });
   const r = lowerBound(input);
   if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
@@ -294,9 +294,14 @@ export function planOf(game, data, sim, { readings = PLAN, only = null, inputs =
  * can make the recipes of `crafts` (item ids) that its levels allow now. `quests`: with `only`, the quests (ids) that
  * stay in the model, with the levels and runs they ask (none otherwise): for an entry that is a quest's reward.
  * `next`: with `only`, an entry of a pool stands for the next new member of its pool, whichever luck gives.
+ * `reach`: { mobs: [task ids], raids: [ids] }: only these are at the account's own figures; another mob it beats
+ * or dungeon it clears stays at the floor's, as if not reached yet. For comparing two accounts of which one has
+ * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
+ * day it can, so its plan grows on that day by hours that were not counted before (build.js).
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false } = {}) {
-  const rates = currentRates(game, data, sim, readings);
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null } = {}) {
+  let rates = currentRates(game, data, sim, readings);
+  if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
   for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };

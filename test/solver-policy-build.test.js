@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { chainBuild, gatesOf } from '../src/solver/policy/build.js';
 import { strengthFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
+import { planOf } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -20,10 +21,12 @@ test('real game: a chain built step by step: the steps given first, then at each
   assert.deepEqual(built.steps.map(s => s.step), [dagger, lantern, telescope]);
   for (const s of built.steps.slice(1)) { assert.ok(s.gain > 100 && s.hours > 5, JSON.stringify(s)); near(s.rate, s.gain / s.hours); }
   assert.ok(built.steps[1].rate > built.steps[2].rate);
-  // a gain is the fall of the chain's hours: together they are what the chain is under the chain of the dagger alone
+  // a gain is the fall of the chain's hours: together they are what the chain is under the chain of the dagger alone,
+  // and a little more: the fights of the mobs that the steps' XP newly beats, which are no loss of the steps
   const same = chainPlan(g, data, sim, built.steps.map(s => s.step)), alone = chainPlan(g, data, sim, [dagger]);
   near(built.hours, same.hours); near(built.rest, same.rest);
-  near(built.steps[1].gain + built.steps[2].gain, alone.hours - built.hours);
+  const gains = built.steps[1].gain + built.steps[2].gain, fall = alone.hours - built.hours;
+  assert.ok(gains >= fall - 1e-6 && gains < fall + 100, gains + ' against ' + fall);
   assert.equal(JSON.stringify([sim.account.skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
   // `most` ends the chain, and so does `least`: asked for a gain an hour no step has, the chain stops at the dagger
   assert.deepEqual(chainBuild(g, data, sim, { first: [dagger], only: [lantern], skills: [], most: 2 }).steps.map(s => s.step), [dagger, lantern]);
@@ -146,4 +149,18 @@ test('real game: a candidate that cannot be had yet is looked at again when the 
   // and it can be had there
   sim.account.skills.fish.level = 10;
   try { assert.ok(stepCost(g, data, sim, next).hours > 1); } finally { sim.account.skills.fish.level = 1; }
+});
+
+test('real game: a step is measured with what it newly reaches left out: a mob the account beats only after the step stays at the floor\'s figures in the plan after it, as it was in the plan before', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), heft = { skill: 'heft', level: 10 };
+  const told = [];
+  const built = chainBuild(g, data, sim, { only: ['task_completion_unlocks/telescope_t1'], skills: ['heft'], most: 1, refresh: 1000, log: x => told.push(x) });
+  assert.deepEqual(built.steps.map(s => s.step), [heft]);
+  // Heft 10 beats mobs the new account does not; their fights' food is in the plan from that day, and was not before
+  const before = planOf(g, data, sim, { inputs: true }), reach = { mobs: Object.keys(before.rates.mobs), raids: Object.keys(before.rates.raids) };
+  const open = chainPlan(g, data, sim, [heft]), held = chainPlan(g, data, sim, [heft], { reach });
+  assert.ok(held.hours < open.hours - 1, held.hours + ' against ' + open.hours);
+  near(built.steps[0].gain, before.hours - held.hours);
+  // the chain itself is the real one: its hours are those of the plan with everything it reaches
+  near(built.hours, open.hours);
 });

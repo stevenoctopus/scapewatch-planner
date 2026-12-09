@@ -57,7 +57,7 @@ const nameOf = step => ({ entry: () => step, craft: () => step.craft, pool: () =
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. The account of
  * `sim` is left as it was.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1 } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
@@ -88,7 +88,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     const step = Array.isArray(steps) ? steps[i] : steps(i, out);
     if (step === undefined || step === null) {
       if (!wanted) return;
-      const { input } = planInput(game, data, sim, { readings, inputs: true });
+      const { input } = planInput(game, data, sim, { readings, inputs: true, reach });
       rest = solveEconomy(boundModel(input)).hours;
       return;
     }
