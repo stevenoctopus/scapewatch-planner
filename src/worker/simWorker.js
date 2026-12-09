@@ -60,19 +60,7 @@ async function boosts(d) {
     const sync = () => syncModel(m, d.ctx, d.modelState);
     const finish = q => { sync(); return nowBoostedStages(m, q, d.ctx, async () => { await pause(); sync(); }); };
     const val = await boostWorths(m, d.p, d.snap, finish, { pause });
-    // what leaving Luck XP and gold out of today's values can cost (stages.js stageLater): two solves, then three
-    // (not with goals of the user's own: the solve is then not a stage)
-    val.later = null;
-    if (!d.ctx.goals) {
-      await pause(); sync();
-      // (a failure of the check leaves the boosts' answer as it is: the Plan tab then says the cost is not priced)
-      let bounds = null;
-      try { bounds = laterBounds(m, d.p, d.ctx); } catch (e) { bounds = null; }
-      await pause(); sync();
-      try { val.later = bounds ? stageLater(m, d.p, d.ctx, bounds) : null; } catch (e) { val.later = null; }
-      // (the bounds themselves: the Automator's Barter panel step charges a buy's gold at its highest late price)
-      val.bounds = bounds ? { gold: bounds.gold, luck: bounds.luck } : null;
-    }
+    // (the late-game bounds are not worked out here: `bounds` below, asked of another worker)
     if (my === boostGen) post({ t: 'boosts', bid: d.bid, val });
   } catch (e) { post({ t: 'boosts', bid: d.bid, error: msgOf(e) }); }
 }
@@ -93,10 +81,32 @@ async function talents(d) {
   } catch (e) { post({ t: 'talents', tid: d.tid, error: msgOf(e) }); }
 }
 
+// The late-game bounds (stages.js): the most a gold and a Luck XP made today can be worth (laterBounds: the account
+// with every skill at 99, solved for Luck alone and for Alms alone) and what leaving them out of today's values can
+// cost (stageLater). One calculation that gives the thread back nowhere: seen live on 8 Dec 2026 (v0.51.37, where it
+// was the end of `boosts`), single programmes of it took about 90 s and the whole did not finish in 9.6 minutes, and
+// a solve requested meanwhile was not started for over 9 minutes. So it has a message of its own, which the engine
+// asks of a second worker (app/simEngine.js bounds) and ends with that worker when it takes too long.
+// Not with goals of the user's own: the solve is then not a stage. A failure of either part leaves it null (the Plan
+// tab then says the cost is not priced; the Barter panel step makes no buy without the bound).
+async function bounds(d) {
+  try {
+    const m = await getModel();
+    syncModel(m, d.ctx, d.modelState);
+    let b = null, later = null;
+    if (!d.ctx.goals) {
+      try { b = laterBounds(m, d.p, d.ctx); } catch (e) { b = null; }
+      try { later = b ? stageLater(m, d.p, d.ctx, b) : null; } catch (e) { later = null; }
+    }
+    post({ t: 'bounds', gid: d.gid, val: { bounds: b ? { gold: b.gold, luck: b.luck } : null, later } });
+  } catch (e) { post({ t: 'bounds', gid: d.gid, error: msgOf(e) }); }
+}
+
 self.onmessage = e => {
   const d = e.data || {};
   if (d.t === 'init') { origin = d.origin; return; }
   if (d.t === 'now') { now(d); return; }
   if (d.t === 'boosts') { boosts(d); return; }
+  if (d.t === 'bounds') { bounds(d); return; }
   if (d.t === 'talents') { talents(d); }
 };

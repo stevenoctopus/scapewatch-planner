@@ -70,8 +70,8 @@ test('boosts: answered by its id; nothing to value where no monster drops an unl
   send({ t: 'boosts', bid: 4, p, ctx, snap: { mobs: {} } });
   const r = await new Promise(res => { const chk = () => { const x = out.find(y => y.t === 'boosts' && y.bid === 4); if (x) res(x); else waiters.push(chk); }; chk(); });
   assert.equal(r.error, undefined);
-  // (later: stages.js stageLater, null here: the account has no stage to check)
-  assert.deepEqual(r.val, { base: null, list: [], later: null });
+  // (the late-game bounds and their check are no longer part of this answer: the `bounds` message below)
+  assert.deepEqual(r.val, { base: null, list: [] });
 });
 
 // The `talents` message (sim/talentPlan.js talentPlan on the worker's model): answered by its id with the finish of
@@ -85,4 +85,36 @@ test('talents: answered by its id, the base finish the solve\'s own; no tree, no
   assert.equal(r.val.base, nowPrices(m, p, ctx).finish);
   assert.deepEqual(r.val.trees, {});
   assert.equal(r.val.solves, 1);
+});
+
+// The late-game bounds (stages.js laterBounds, stageLater) have a message of their own, `bounds`, so that the engine
+// can ask them of another worker (app/simEngine.js bounds): one calculation that cannot be interrupted, which on the
+// solve's worker held up every solve requested meanwhile (seen live, 8 Dec 2026). The `boosts` answer no longer
+// carries them, with or without goals of the user's own.
+const within = (find, ms = 2000) => new Promise((res, rej) => {
+  const t = setTimeout(() => rej(new Error('no answer within ' + ms + ' ms')), ms);
+  const chk = () => { const x = find(); if (x) { clearTimeout(t); res(x); } else waiters.push(chk); };
+  chk();
+});
+const ctxStage = { ad, levers: {}, measured: { goldPerAction: {} } }; // (no goals of the user's own: the solve is a stage)
+
+test('boosts: the late-game bounds are not worked out with the boosts (the solve\'s worker stays free for a solve)', async () => {
+  serve = true;
+  send({ t: 'boosts', bid: 11, p, ctx: ctxStage, snap: { mobs: {} } });
+  const r = await within(() => out.find(y => y.t === 'boosts' && y.bid === 11));
+  assert.equal(r.error, undefined);
+  assert.deepEqual(Object.keys(r.val).sort(), ['base', 'list']);
+});
+
+test('bounds: answered by its id with { bounds, later }; with goals of the user\'s own there is nothing to bound', async () => {
+  serve = true;
+  send({ t: 'bounds', gid: 5, p, ctx: ctxStage });
+  const r = await within(() => out.find(y => y.t === 'bounds' && y.gid === 5));
+  assert.equal(r.error, undefined);
+  assert.deepEqual(Object.keys(r.val).sort(), ['bounds', 'later']);
+  // (the values are stages.js's own, tested in sim-stages.test.js: here only that they are its answer's shape)
+  assert.ok(r.val.bounds === null || (typeof r.val.bounds === 'object' && 'gold' in r.val.bounds && 'luck' in r.val.bounds), JSON.stringify(r.val.bounds));
+  send({ t: 'bounds', gid: 6, p, ctx });
+  const g = await within(() => out.find(y => y.t === 'bounds' && y.gid === 6));
+  assert.deepEqual(g.val, { bounds: null, later: null });
 });
