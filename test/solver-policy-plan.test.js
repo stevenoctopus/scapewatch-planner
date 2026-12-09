@@ -2,7 +2,9 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planner } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner } from '../src/solver/policy/plan.js';
+import { boundModel } from '../src/solver/bound/model.js';
+import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { gameLowerBound } from '../src/solver/bound/game.js';
@@ -221,4 +223,27 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   near(wrun.hours * 3600, 18);
   assert.equal(wrun.uses, undefined);
   assert.throws(() => planOf(g, data, weak, { only: [tablet] }), /cannot be had/);
+});
+
+test('real game: what a kill pays the fighting skills at the account\'s own rates: the mob\'s HP as damage, a point of damage half an XP to the skill chosen and a fifth each to Life and to Dodge or Defend', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  // played with what the account has now: the two skills of the style it fights with can be chosen, at its own XP bonuses, on no Lucky task
+  const { rates, input } = planInput(g, data, sim, { now: true }), model = boundModel(input);
+  assert.deepEqual(input.best.damage.trains.map(t => t.id).sort(), ['heft', 'strike']);
+  const heft = input.best.damage.trains.find(t => t.id === 'heft').xp, strike = input.best.damage.trains.find(t => t.id === 'strike').xp;
+  near(heft.heft, 0.5 * (1 + rates.xpBonus('heft'))); near(heft.life, 0.2 * (1 + rates.xpBonus('life'))); near(heft.defend, 0.2 * (1 + rates.xpBonus('defend')));
+  near(strike.strike, 0.5 * (1 + rates.xpBonus('strike'))); near(strike.dodge, 0.2 * (1 + rates.xpBonus('dodge')));
+  // a kill of a mob it beats is that mob's HP in damage (a Rage Slime: 28); damage comes by kills alone, there is no hour of free hitting
+  assert.equal(model.columns.find(c => c.id === 'kill:feeble_rage_slime').makes.damage, 28);
+  assert.equal(model.columns.find(c => c.id === 'fight'), undefined);
+  near(model.columns.find(c => c.id === 'train:heft').makes['xp:heft'], heft.heft);
+  // so a level of a fighting skill can be a step of an order: Heft 5 is 1,481 XP, at 14 XP a Rage Slime or the like
+  const r = orderPlan(g, data, sim, [[{ skill: 'heft', level: 5 }]]);
+  const damage = [...r.x].reduce((t, [id, n]) => { const m = /^(?:lucky)?kill:(.+)@p0$/.exec(id); return t + (m ? n * model.columns.find(c => c.id === 'kill:' + m[1]).makes.damage : 0); }, 0);
+  near(damage * heft.heft, data.xpTable[5] - sim.account.skills.heft.xp, 1e-6);
+  assert.ok(r.phases[0].hours > 0.5 && r.phases[0].hours < 10, r.phases[0].hours);
+  // the plan of everything counts the fighting skills' XP too now (their capes), where the floor leaves them open
+  const plan = planOf(g, data, sim);
+  assert.ok(plan.entries.covered.includes('capes/heft/cape') && plan.entries.covered.includes('capes/surge/cape'), 'the capes of the fighting skills are in the plan');
 });

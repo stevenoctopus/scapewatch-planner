@@ -94,7 +94,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
  *          level, slayXp, spiritXp?, hp? }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
  *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }] }],
- *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
+ *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, fight?: false, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
  *          reKillXp, chaosTaskRolls, reducer, extender, panel?: { skill, xp, cost, creditsPerTask, creditsPerSlayTask } }, xpLedger: { skill: { closed, sources?, missing? } } }
  * Returns the economy { resources, columns, needs } and entryNeeds: Map(entry id → [need id]).
@@ -277,7 +277,8 @@ export function boundModel(input) {
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
   // ---- fights: an hour of nothing but hitting, on a slay task or off it, and what a point of damage pays ----
   if (dmg) {
-    columns.push({ id: 'fight', hours: 1, makes: { [damage]: HOUR * dmg.perSecond, [slot]: slotsPerHour } }); // damage XP is the damage's shares: no strike is rounded (xp.rounding)
+    // (an account's own damage, a plan: `fight` false, the kills of the mobs it beats are all the damage there is)
+    if (dmg.fight !== false) columns.push({ id: 'fight', hours: 1, makes: { [damage]: HOUR * dmg.perSecond, [slot]: slotsPerHour } }); // damage XP is the damage's shares: no strike is rounded (xp.rounding)
     for (const t of dmg.trains) {
       const makes = {};
       for (const [skill, amount] of Object.entries(t.xp)) xpMakes(skill, 1, amount, makes);

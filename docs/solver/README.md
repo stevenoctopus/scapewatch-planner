@@ -591,9 +591,20 @@ first takes 12.2 hours and makes the whole 854 plan hours shorter; that lantern 
 is 0.9 hours shorter than the other way round (what each saves on the other's phase). The hours are dominated by
 the last phase, which is still at nearly today's rates, so only differences between orders mean something yet.
 
+Fight XP at the account's own rates: where the play is held to what the account has now (`only`, `now`), damage is
+the HP of the mobs it kills and a point of it pays what the simulator pays on a task that is not Lucky (half an XP
+to the skill chosen, a fifth each to Life and to Dodge or Defend, at the account's XP bonuses), to either skill of
+the style it fights with. The plan closes the six attack skills (the floor leaves them open, since gems pay their XP
+too). So a level of a fighting skill can be a step of an order: for an armed new account Heft 5 takes 2.5 hours of
+kills, Heft 10 takes 7.5, and Heft 10 first makes the whole 4.5 plan hours shorter, because the kills of the rest
+are faster after it. What that account beats with its Copper Dagger, by levels (share of 100 fights won): at Slay
+12 alone the four first slimes; with Heft and Strike 10 the seven first; with those, Life, Defend and Dodge at 20
+every slime, and the mushroom, rat, zombie and goblin 73% to 93% of the time, still short of the 95% that counts
+as beaten. The next mob milestones need levels and a better weapon together.
+
 Not built yet: the master and the daily tools, armour and later weapons, better food, the levers against walking
 (nodes, teleports), the Fortress and the Chaos Dungeon at the account's own rates, a policy that runs dungeons,
-the attack skills' XP at the account's own rates (what it takes to beat the next mob), and the search over
+what it takes to beat the next mob (levels and gear together, as steps of an order), and the search over
 milestone orders itself. The reroll price and the
 plan's worth of XP today against a milestone (XP later comes at better rates) are estimates that search has to
 replace.

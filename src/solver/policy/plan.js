@@ -24,7 +24,11 @@
 //     figures (`optimistic` names them);
 //   - the XP of the processing skills, Bard and Discover is counted from their actions alone (the floor leaves
 //     those skills open because crafting and finishing pay XP too; here they are closed so that their work has a
-//     price).
+//     price), and the XP of the six attack skills from the damage of fights alone (the floor leaves them open
+//     because gems pay it too). In the plan of everything that damage is still the floor's (an hour of hitting
+//     at the top rate, every share doubled as on a Lucky task); where the play is held to what the account has
+//     now (`only`, `now`) it is the HP of the mobs it kills, paid at its own XP bonuses to either skill of the
+//     style it fights with.
 // Its row prices say what a thing made is worth in hours of this plan (economy.js worth): work that the plan needs
 // is worth its own time, work below what the account could do is worth less.
 import { bestEver } from '../bound/best.js';
@@ -36,7 +40,7 @@ import { skillingRates } from '../sim/skilling.js';
 import { xpBonus } from '../sim/xp.js';
 import { respawnSeconds, corruptionChance } from '../sim/slay.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
-import { fightSheet, fightOdds, raidOdds } from '../sim/fight.js';
+import { fightSheet, fightOdds, raidOdds, combatXp } from '../sim/fight.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
@@ -46,6 +50,8 @@ const bestOf = (game, data) => bests.get(game) || bests.set(game, bestEver(game,
 
 /** The skills whose XP the floor leaves open only because instant crafting or finishing pays it too. */
 const BY_ACTIONS = ['cook', 'smith', 'craft', 'imbue', 'brew', 'discover', 'bard'];
+/** The fighting skills the floor leaves open because gems pay their XP too: the skills a style's damage can be paid to. */
+const attackSkills = G => [...new Set(Object.values(G.COMBAT_STYLE_MAP || {}).flatMap(m => [m.accSkill, m.strSkill]))];
 
 /**
  * The rates of activity `a` for the account of `sim` today: { seconds, double, xpBonus, yield, failXp, lucky, input,
@@ -77,7 +83,8 @@ export const hpAsked = lost => 1.25 * lost;
 
 /**
  * The odds of the account of `sim`, as it is geared now, against every mob it can be sent to (its Slay level reaches
- * the mob and the mob's master): { taskId: { seconds, taken, dealt, killed, lives (sim/fight.js fightOdds), node } }.
+ * the mob and the mob's master): { taskId: { seconds, taken, dealt, killed, lives (sim/fight.js fightOdds), node,
+ * skills ({ acc, str }: the two skills the style fought with can pay its damage to) } }.
  */
 export function fightsOf(game, data, sim, readings = PLAN) {
   const { G, modules } = game, d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {};
@@ -86,7 +93,7 @@ export function fightsOf(game, data, sim, readings = PLAN) {
     const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_'));
     if (!tier || tier.levelMin > slayLevel) continue;
     const sheet = fightSheet(d, G, modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
-    fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings }), node: e.nodeId };
+    fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings }), node: e.nodeId, skills: sheet.skills };
   }
   return fights;
 }
@@ -190,6 +197,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const rates = currentRates(game, data, sim, readings);
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
+  for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };
   // the loot rolls of a kill on its task as the simulator plays them: rule slay.taskLoot, doubled under the Chaos master
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
@@ -201,7 +209,12 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
     input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);
     // and nothing that is still at the floor's best-ever figures (`optimistic`): no dungeon it does not clear, no Fortress run, no Barter panel, no fight time at the top damage rate
-    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = []; input.rules = { ...input.rules, panel: null }; input.best = { ...input.best, damage: null };
+    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = []; input.rules = { ...input.rules, panel: null };
+    // damage is what the kills of the mobs it beats deal (no hour of hitting at the top rate), and a point of it
+    // pays what the simulator pays on a task that is not Lucky, to either skill of the style it fights with
+    const style = Object.values(rates.fights).map(f => f.skills).find(Boolean);
+    const trains = style ? ['acc', 'str'].map(train => ({ id: style[train], xp: combatXp(game.G, 1, { skills: style, train, bonus: rates.xpBonus, readings }) })) : [];
+    input.best = { ...input.best, damage: trains.length ? { fight: false, trains } : null };
   }
   // a Glyph asks a clear under a time: in a dungeon the account clears, the share of its clears that are that fast
   // (none of them: the floor's figure stays, one clear, and with `only` the entry cannot be had now)
