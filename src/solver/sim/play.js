@@ -11,8 +11,8 @@ import { skillingRates, cooldown, gatheredAs } from './skilling.js';
 import { PLAN } from './readings.js';
 import { fightSheet, mobLife, combatXp } from './fight.js';
 import { pickFood, foodSaver } from './food.js';
-import { crafting } from './craft.js';
-import { wear, takeOff } from './gear.js';
+import { crafting, scrapping } from './craft.js';
+import { wear, takeOff, shed } from './gear.js';
 import { ammoSaver } from './ammo.js';
 import { respawnSeconds, corruptionChance, spiritRegen, lootRoll } from './slay.js';
 import { xpBonus } from './xp.js';
@@ -80,6 +80,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     if (bonuses.version !== version) { bonuses.version = version; bonuses.of.clear(); }
     if (!bonuses.of.has(skill)) bonuses.of.set(skill, xpBonus(d, G, skill, readings));
     return bonuses.of.get(skill);
+  };
+  // items left the account: loadouts that wore one with no copy left lose it
+  const unwear = () => {
+    if (!d.equipmentLoadouts) return;
+    for (const loadout of shed(d, G, id => sim.items.get(id) || 0, readings)) { changed.add(loadout); version++; }
   };
   const sheets = new Map(); // encounter and loadout → { version, sheet }
   const sheetOf = (taskId, corrupted) => {
@@ -222,11 +227,37 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (!world) throw new Error('sim: no recipes to craft from');
       const c = crafting(world, d, id => sim.items.get(id) || 0, itemId, { skill, quantity, readings });
       for (const u of c.uses) sim.items.set(u.itemId, sim.items.get(u.itemId) - u.qty);
+      unwear();
       keep(itemId, c.made);
       const won = [];
       if (c.xp > 0) gainXp(c.skill, c.xp, won);
       won.push(...account.took(book.roll({ of: 'craft', item: itemId })));
       return { made: c.made, xp: c.xp, entries: won };
+    },
+    /**
+     * Use `quantity` of a gem or a combat lamp for its flat XP to attack skill `skill` (rules gem.xp, xp.lamps),
+     * paid as one XP gain. Returns { xp, entries }.
+     */
+    useLamp(itemId, skill, { quantity = 1 } = {}) {
+      const item = d.itemsData && d.itemsData[itemId];
+      if (!G.isCombatXpItem(itemId, item)) throw new Error('sim: ' + itemId + ' pays no XP');
+      if (!G.COMBAT_LAMP_SKILLS.includes(skill)) throw new Error('sim: ' + itemId + ' pays ' + G.COMBAT_LAMP_SKILLS.join(', ') + ' only');
+      const have = sim.items.get(itemId) || 0;
+      if (!(Number.isInteger(quantity) && quantity > 0) || have < quantity) throw new Error('sim: ' + quantity + ' ' + itemId + ' asked, ' + have + ' held');
+      sim.items.set(itemId, have - quantity);
+      const won = [], xp = G.combatXpFlat(itemId, item) * quantity;
+      gainXp(skill, xp, won);
+      return { xp, entries: won };
+    },
+    /** Scrap a gem weapon for the gems of its upgrades (craft.js scrapping). Returns { gems, gold (paid) }. */
+    scrap(itemId) {
+      if (!world) throw new Error('sim: no recipes to scrap by');
+      const r = scrapping(world, id => sim.items.get(id) || 0, itemId);
+      sim.items.set(itemId, sim.items.get(itemId) - 1);
+      if (r.gold) sim.items.set('gold', sim.items.get('gold') - r.gold);
+      for (const [id, n] of Object.entries(r.gems)) keep(id, n);
+      unwear();
+      return r;
     },
     /** Put an item held on a loadout (gear.js). Returns { slot, was, off }; throws when it cannot be worn. */
     equip(loadout, itemId) {

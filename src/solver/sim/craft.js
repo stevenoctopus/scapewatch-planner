@@ -8,6 +8,7 @@
 // The server does the craft and sends back what was made, the XP and any material saved. How it reads the XP bonus
 // and the material save for a recipe is not published (rules craft.xp, craft.save): the simulator pays the bare
 // xpPerCraft as one gain per request and saves nothing. A craft takes no time (rule craft.instant).
+// A gem weapon can be scrapped for its gems (rule gem.scrap).
 import { gatesOf } from '../entries/world.js';
 import { PLAN } from './readings.js';
 
@@ -32,4 +33,28 @@ export function crafting(world, d, held, itemId, { skill, quantity = 1, readings
   for (const u of uses) if (held(u.itemId) < u.qty) throw new Error('craft: ' + itemId + ' needs ' + u.qty + ' ' + u.itemId + ', ' + held(u.itemId) + ' held');
   const bonus = readings['craft.xp'].bonus ? d.getSkillXpBonus(by) : 0;
   return { skill: by, uses, made: (world.items[itemId].batchSize || 1) * quantity, xp: Math.round(recipe.xpPerCraft * quantity * (1 + bonus)) };
+}
+
+/**
+ * What scrapping gem weapon `itemId` gives and costs (the client's own scrap dialog): every gem of its chain of
+ * upgrades comes back, the weapon is destroyed, and it costs SCRAP_GEM_COST_BY_TIER[its gem tier] gold.
+ * Returns { gems { gem id: n }, gold }, or throws with the reason it cannot be scrapped.
+ */
+export function scrapping(world, held, itemId) {
+  const { G, recipes, items } = world, gems = {};
+  if (!(held(itemId) > 0)) throw new Error('scrap: no ' + itemId + ' held');
+  for (let at = itemId, steps = 0; recipes[at] && steps < 16; steps++) {
+    let weapon = null;
+    for (const m of recipes[at].materials) {
+      if (G.GEM_IDS_BY_TIER.includes(m.itemId)) gems[m.itemId] = (gems[m.itemId] || 0) + m.qty;
+      else weapon = m.itemId;
+    }
+    if (!weapon || !(items[weapon] && items[weapon].gemTier)) break;
+    at = weapon;
+  }
+  if (!Object.keys(gems).length || !(recipes[itemId].materials.some(m => G.GEM_IDS_BY_TIER.includes(m.itemId)))) throw new Error('scrap: ' + itemId + ' holds no gems');
+  const tier = items[itemId].gemTier || Math.max(...Object.keys(gems).map(id => G.GEM_IDS_BY_TIER.indexOf(id) + 1));
+  const gold = G.SCRAP_GEM_COST_BY_TIER[tier] || 0;
+  if (held('gold') < gold) throw new Error('scrap: ' + itemId + ' needs ' + gold + ' gold, ' + held('gold') + ' held');
+  return { gems, gold };
 }

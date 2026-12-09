@@ -45,3 +45,23 @@ export function takeOff(d, G, loadout, slot) {
   if (was) delete worn[slot];
   return was;
 }
+
+/**
+ * After items left the account: empty every slot whose item is no longer covered by what is held (with one copy
+ * per loadout that wears it, where rule gear.copies is read so). The first loadouts in the game's order keep
+ * theirs. Returns the loadouts that lost an item.
+ */
+export function shed(d, G, held, readings = PLAN) {
+  const worn = new Map(), lost = [];
+  for (const loadout of Object.keys(G.LOADOUT_DEFS)) {
+    const slots = d.equipmentLoadouts[loadout];
+    for (const [slot, itemId] of Object.entries(slots || {})) {
+      const item = d.itemsData[itemId], each = readings['gear.copies'] === 'each' && !(item && item.stackable);
+      const before = worn.get(itemId) || 0;
+      if (held(itemId) > (each ? before : 0)) { worn.set(itemId, before + 1); continue; }
+      delete slots[slot];
+      if (!lost.includes(loadout)) lost.push(loadout);
+    }
+  }
+  return lost;
+}
