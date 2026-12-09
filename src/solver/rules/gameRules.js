@@ -137,6 +137,24 @@ export function weightsSource(text) {
   return '{weights:null,slayData:null,' + parts.join(',') + '}';
 }
 
+// What a food heals, as the item tooltips work it out: the flat bonus (Life pets and capes, max capes, all-skills
+// pets, talents, to the game's cap) and the Chef's Spice multiplier. The object they sit in draws tooltips, so only
+// these methods are taken, each as written.
+const TOOLTIP_METHODS = ['_computeHealBonus', '_computeFoodHealMult', '_computePotionEfficiency', '_eatCooldownSeconds'];
+
+/** An object literal holding the item tooltips' working methods (TOOLTIP_METHODS), cut from the bundle `text`. */
+export function tooltipsSource(text) {
+  const parts = TOOLTIP_METHODS.map(name => {
+    // the first in the script is the working one; a later object of the HUD only passes the call on to it
+    const head = text.indexOf(name + ':function(');
+    if (head < 0) throw new Error('game rules: the item tooltips have no ' + name);
+    const body = text.indexOf('{', head), src = text.slice(head, body) + balanced(text, body);
+    if (!/\breturn\b/.test(src) || /\._compute\w+\(\)/.test(src)) throw new Error('game rules: ' + name + ' is not the working method');
+    return src;
+  });
+  return '{' + parts.join(',') + '}';
+}
+
 /** The shared modules of MODULES found in the bundle `text`: { name: source of its `(function(e){…})` }. */
 export function moduleSources(text) {
   const out = {};
@@ -170,6 +188,9 @@ export function moduleSources(text) {
  *  - newWeights(client): a copy of the game's Task Weights screen object reading that client copy. Set its `weights`
  *    ({ skills: { skill: lever }, activities, nodes }) and call its working (_calcLuckChance, _getLuckUnlockCount,
  *    _activityLeverMult, _getQuestSextantBonus, …); the methods that draw need a page and throw.
+ *  - newTooltips(client): the item tooltips' working methods reading that client copy: _computeHealBonus() (the flat
+ *    heal bonus of a food), _computeFoodHealMult() (the Chef's Spice multiplier), _computePotionEfficiency(),
+ *    _eatCooldownSeconds() (the wait between two bites of auto-eat).
  *  - rollWith(uniform): from now on the shared modules' rolls (Math.random inside them) take their numbers from
  *    uniform(), numbers in [0, 1); rollWith(null) gives them back to Math.random.
  *  - slayTiers: the queue panel's table of slay masters, [{ id, prefix, levelMin, levelMax, master }] (null when the
@@ -216,7 +237,15 @@ export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel
     refuse(weights, 'the Task Weights object', PANEL_FORBIDDEN);
     return makeWeights = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...MODULES, ...SHADOWED, 'process', 'return (' + weights + ')');
   };
+  let makeTooltips = null;
+  const tooltipsMaker = () => {
+    if (makeTooltips) return makeTooltips;
+    const tips = tooltipsSource(text);
+    refuse(tips, 'the item tooltips', PANEL_FORBIDDEN);
+    return makeTooltips = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...MODULES, ...SHADOWED, 'process', 'return (' + tips + ')');
+  };
   return { G, modules: page, newClient: () => make(G, page, ...shared), newPanel: client => makePanel(G, client, page, ...shared),
+    newTooltips: client => tooltipsMaker()(G, client, page, ...shared),
     newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers, rollWith(uniform) { source = uniform || null; } };
 }
 

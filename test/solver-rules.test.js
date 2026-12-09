@@ -285,3 +285,17 @@ test('the slay masters are the game\'s own table: tier, mob name prefix and Slay
   assert.equal(slayTiers.find(t => t.prefix === 'Chaos').levelMax, G.EXTENDED_MAX_LEVEL);
   assert.ok(Object.isFrozen(slayTiers));
 });
+
+test('the item tooltips\' own code gives what a food heals on an account', { skip: gameMissing() || false }, () => {
+  const g = game(), d = account(), tips = g.newTooltips(d);
+  assert.equal(tips._computeHealBonus(), 0);
+  assert.equal(tips._computeFoodHealMult(), 1);
+  d.pets = { life: { normal: 1, shiny: 0 }, allSkills: { normal: 1, shiny: 1 } };
+  d.capes = { life: { skillCape: true }, maxCape: true };
+  d.unlocks.spices = { chefs_spice_t1: true, chefs_spice_t2: true };
+  assert.equal(tips._computeHealBonus(), 5);
+  assert.ok(Math.abs(tips._computeFoodHealMult() - 1.4) < 1e-12);
+  assert.equal(tips._eatCooldownSeconds(), 5);
+  d.unlocks.hotsauces = { hot_sauce_t1: true, hot_sauce_t2: true };
+  assert.equal(tips._eatCooldownSeconds(), 4.5);
+});

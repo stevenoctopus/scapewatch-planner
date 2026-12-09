@@ -20,11 +20,12 @@ const G = {
   spiritRegenOnKill: (max, pct, min) => Math.max(3 + (min || 0), Math.floor(max * (0.1 + (pct || 0)))),
   COMBAT_TOOL_SKILLS: ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend'],
   COMBAT_STYLE_MAP: { crush: { accSkill: 'strike', strSkill: 'heft', accBonus: 'crushAttack', defBonus: 'crushDefense', strBonus: 'meleeStrength' } },
+  FOOD_AUTO_EAT_HP_THRESHOLD: 0.75, FOOD_AUTO_EAT_MAX_WASTE_FRACTION: 0.25, FOOD_SAVER_ALMS_TIERS: [{ almsLevel: 2, bonus: 0.02 }], SWEET_SAVER_ITEMS: ['sweet_1'],
   resolveCombatStyle: style => style, critChance: () => 0.05, critDamageMult: () => 120, mobCritChance: () => 0.05, mobCritDamageMult: () => 120,
 };
 const SKILLS = ['fish', 'life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'vigor', 'slay', 'alms', 'luck'];
 const client = (over = {}) => ({
-  skills: null, unlocks: {}, collections: {}, collectionsCount: 0, itemsData: { reducer_t1: { slot: 'special', special: { effect: 'slay_double', params: { doubleChance: 0.3 } } }, rod_t1: { unlockType: 'tool' } },
+  skills: null, unlocks: {}, collections: {}, collectionsCount: 0, itemsData: { shrimp: { healHP: 6 }, crab: { healHP: 18 }, reducer_t1: { slot: 'special', special: { effect: 'slay_double', params: { doubleChance: 0.3 } } }, rod_t1: { unlockType: 'tool' } },
   equipmentLoadouts: {},
   actionDurationFor: () => 5, successChanceFor: () => 1, doubleGatherOrSaveFor: () => 0,
   getSkillXpBonus: () => 0, getTotalLevel() { return Object.values(this.skills).reduce((t, s) => t + s.level, 0); },
@@ -54,6 +55,7 @@ const crab = { skill: 'fish', id: 'raw_crab', tier: 0, level: 1, kind: 'gatherin
 const make = ({ uniform = seq(0.999), blows = [], mobBlows = [], d = client(), entries = [rare('feeble_gem'), rare('rod_t1')] } = {}) => newSim({
   G, d, skills: SKILLS, xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map([['fish/raw_crab', crab]]), entries, uniform,
   modules: scripted(blows, mobBlows), encounters: [encounter], mobTypes: { slime },
+  tooltips: { _computeHealBonus: () => 1, _computeFoodHealMult: () => 1.5, _eatCooldownSeconds: () => 5 },
 });
 
 test('a kill takes the fight\'s time and pays damage XP blow by blow, then the mob\'s Slay and Spirit XP', () => {
@@ -189,6 +191,35 @@ test('death: the task is cancelled at a skip\'s price in reroll credits and 10 g
   assert.equal(sim.deaths, 1);
 });
 
+test('auto-eat in a fight: the food comes out of the items and heals by the game\'s own bonus code, never over the most HP', () => {
+  const sim = make({ blows: [1, 1, 1, 10], mobBlows: [8] });
+  sim.items.set('shrimp', 3);
+  assert.deepEqual(sim.autoEat, { hpThreshold: 0.75, maxWaste: 0.25 });
+  const r = sim.kill('slime'); // 10 s: HP 12 of 20, a shrimp heals floor((6 + 1) x 1.5) = 10, of which 2 go to waste
+  assert.equal(sim.vitals.hp, 20);
+  assert.equal(sim.items.get('shrimp'), 2);
+  assert.equal(r.bites, 1);
+  assert.equal(sim.eaten, 1);
+});
+
+test('auto-eat: with the threshold set lower no bite is taken, and the Food Saver keeps a food at its chance', () => {
+  const low = make({ blows: [1, 1, 1, 10], mobBlows: [8] });
+  low.items.set('shrimp', 3);
+  low.autoEat.hpThreshold = 0.5;
+  low.kill('slime');
+  assert.equal(low.vitals.hp, 12);
+  assert.equal(low.items.get('shrimp'), 3);
+  // Alms 2 (2%) and one Enchanted Sweet (5%): a roll of 0.05 keeps the food
+  const d = client();
+  d.unlocks.sweets = { sweet_1: true };
+  const sim = make({ d, blows: [1, 1, 1, 10], mobBlows: [8], uniform: seq(0.05, 0.999, 0.999, 0.999, 0.999, 0.999, 0.999) });
+  sim.account.skills.alms.level = 2;
+  sim.items.set('shrimp', 3);
+  sim.kill('slime');
+  assert.equal(sim.vitals.hp, 20);
+  assert.equal(sim.items.get('shrimp'), 3);
+});
+
 test('XP bonus: the client\'s sum, the slates\' shares for the kind of skill, and the cap', () => {
   const sets = [{ bucket: 'ancientShards', slateId: 'slate', shardIds: ['s1', 's2'], perShardCombatXP: 0.01, slate: { allXP: 0.05, combatXP: 0.05, slayXP: 0.05 } }];
   const d = { unlocks: { ancientShards: { slate: true, s1: true } }, getSkillXpBonus: skill => (skill === 'fish' ? 0.9 : 0.1) };
@@ -198,6 +229,21 @@ test('XP bonus: the client\'s sum, the slates\' shares for the kind of skill, an
   near(xpBonus(d, rules, 'slay', {}), 0.2);
   near(xpBonus(d, rules, 'heft', {}), 0.21);
   near(xpBonus(d, rules, 'fish', { 'xp.bonusCap': 0.75 }), 0.75);
+});
+
+test('on the real game: with shrimp at hand the same account lives through fights it dies in without', { skip: logMissing() || false }, () => {
+  const g = game(), data = logData();
+  let fed = 0, unfed = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const bare = gameSim(g, data, { seed });
+    if (bare.slayTask({ kind: 'slay', taskId: 'feeble_acid_slime', quantity: 1 }).died) unfed++;
+    const sim = gameSim(g, data, { seed });
+    sim.items.set('shrimp', 200);
+    const r = sim.slayTask({ kind: 'slay', taskId: 'feeble_acid_slime', quantity: 1 });
+    if (r.died) fed++;
+    else assert.ok(sim.items.get('shrimp') < 200, 'it ate');
+  }
+  assert.ok(fed < unfed, fed + ' deaths with food against ' + unfed + ' without');
 });
 
 test('on the real game: a fresh account kills Feeble Acid Slimes unarmed until the task is done or it dies', { skip: logMissing() || false }, () => {

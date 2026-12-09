@@ -18,6 +18,8 @@
 //     (combat.serverBonuses);
 //   a blow counts, for XP, for the HP it removed (combat.overkill), and every XP share of a hit is rounded down
 //     (xp.rounding).
+//   auto-eat takes its bite only while a mob stands, after the mob's attack when both fall on the same moment
+//     (food.autoEat; the rest of the food rules are in food.js).
 
 import { PLAN } from './readings.js';
 
@@ -25,14 +27,22 @@ import { PLAN } from './readings.js';
  * One life of a mob, from the moment it appears until it or the player is out of HP.
  * player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }: strike gives the final damage of one
  * attack (0 for a miss), told whether the PLAYER has spirit. state: { hp, spirit }, changed in place.
- * Returns { seconds, hits (the damage each player attack counted for), taken, attacks: { player, mob }, killed, died }.
+ * food: auto-eat, or nothing: { clock (the simulation's clock when the mob appears), cooldown (seconds between
+ * bites), wants(state) (HP is at or below the eating threshold), take(state) (eat one food: the HP it gave, 0 when
+ * nothing fits) }; state.biteReady is the clock time from which the next bite may be taken.
+ * Returns { seconds, hits (the damage each player attack counted for), taken, attacks: { player, mob }, bites,
+ * killed, died }.
  */
-export function mobLife({ G, player, mob, state, readings = PLAN }) {
-  const out = { seconds: 0, hits: [], taken: 0, attacks: { player: 0, mob: 0 }, killed: false, died: false };
+export function mobLife({ G, player, mob, state, readings = PLAN, food = null }) {
+  const out = { seconds: 0, hits: [], taken: 0, attacks: { player: 0, mob: 0 }, bites: 0, killed: false, died: false };
   const overkill = readings['combat.overkill'];
   let hp = mob.hp, nextPlayer = player.interval, nextMob = mob.interval;
+  // auto-eat: the next bite, in seconds of this life (the cooldown is kept on the simulation's clock)
+  const ready = () => Math.max(0, (state.biteReady || 0) - food.clock);
+  const biteWhen = now => (food && food.wants(state) ? Math.max(now, ready()) : Infinity);
+  let nextBite = biteWhen(0);
   for (;;) {
-    if (nextMob <= nextPlayer) {
+    if (nextMob <= nextPlayer && nextMob <= nextBite) {
       out.seconds = nextMob; nextMob += mob.interval; out.attacks.mob++;
       const damage = mob.strike(state.spirit > 0);
       if (damage > 0) {
@@ -40,7 +50,17 @@ export function mobLife({ G, player, mob, state, readings = PLAN }) {
         out.taken += damage;
         state.hp = Math.max(0, state.hp - damage);
         if (state.hp <= 0) { out.died = true; return out; }
+        nextBite = biteWhen(out.seconds);
       }
+      continue;
+    }
+    if (nextBite <= nextPlayer) {
+      out.seconds = nextBite;
+      if (food.take(state) > 0) {
+        out.bites++;
+        state.biteReady = food.clock + nextBite + food.cooldown;
+        nextBite = biteWhen(nextBite);
+      } else nextBite = Infinity; // nothing fit to eat until more HP is lost
       continue;
     }
     out.seconds = nextPlayer; nextPlayer += player.interval; out.attacks.player++;
@@ -79,6 +99,7 @@ export function combatXp(G, damage, { skills, train, bonus, lucky = false, readi
  * corrupted: the stat multiplier of a corrupted mob (rule slay.corruptedStats), or nothing.
  * Returns { player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }, skills: { acc, str }, ammo
  * (the ammo item an attack uses, or null), maxHp, maxSpirit }. `spirit` is whether the player has spirit left.
+ * The sheet holds the account as it is when it is built: build a new one after a level or an unlock is gained.
  */
 export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrupted = 0, readings = PLAN } = {}) {
   const { CombatMath, SpecialEffects } = modules;
@@ -97,15 +118,18 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
   const own = G.COMBAT_STYLE_MAP[mob.attackStyle];
   if (!own) throw new Error('fight: no combat style ' + mob.attackStyle + ' for a mob');
 
-  const attacker = spirit => ({
-    spirit, spiritCapePetBonus: extra, usesAmmo, hasAmmo: !usesAmmo || (!!ammoItem && held(ammoItem) > 0),
+  // the account's side is read once: a sheet is the account as it is now (only spirit and the ammo held move
+  // within a fight), so a level or an unlock gained calls for a new sheet
+  const attack = {
+    spiritCapePetBonus: extra, usesAmmo,
     maxHitBonus: talents.maxHitBonus || 0, minHitBonus: talents.minHitBonus || 0, weaponSpeed: stats.attackSpeed,
     acc: { level: level(map.accSkill), equipBonus: stats[map.accBonus] || 0, potion: potions[map.accSkill] || 0, cape: d.getCombatBonus(map.accSkill) },
     str: { level: level(map.strSkill), equipBonus: stats[map.strBonus] || 0, potion: potions[map.strSkill] || 0, cape: d.getCombatBonus(map.strSkill) },
     vigor: { level: level('vigor'), bonuses: d.getCombatBonus('vigor') },
     crit: { sources: d.getCritSources(), chanceBonus: talents.critChanceBonus || 0, damageMultBonus: talents.critDamageMultBonus || 0 },
     ...SpecialEffects.attackerPassives(worn, d.itemsData),
-  });
+  };
+  const attacker = spirit => ({ ...attack, spirit, hasAmmo: !usesAmmo || (!!ammoItem && held(ammoItem) > 0) });
   const mobDefence = { spirit: mobSpirit, dodge: { level: grown(mob.dodge), equipBonus: grown(mob[map.defBonus]) }, defend: { level: grown(mob.defend) } };
   const mobAttack = {
     spirit: mobSpirit, usesAmmo: false, hasAmmo: true, weaponSpeed: mob.attackSpeed,
@@ -114,12 +138,13 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     vigor: { level: grown(mob.vigor) },
     crit: { sources: 0, chanceBonus: G.mobCritChance(mob.slayLevel) - G.critChance(0), damageMultBonus: (G.mobCritDamageMult(mob.slayLevel) - G.critDamageMult(0)) / 100 },
   };
-  const defender = spirit => ({
-    spirit, spiritCapePetBonus: extra,
+  const defence = {
+    spiritCapePetBonus: extra,
     dodge: { level: level('dodge'), equipBonus: stats[own.defBonus] || 0, potion: potions.dodge || 0, cape: d.getCombatBonus('dodge') },
     defend: { level: level('defend'), potion: potions.defend || 0, cape: d.getCombatBonus('defend') },
     ...SpecialEffects.defenderPassives(worn, d.itemsData),
-  });
+  };
+  const defender = spirit => ({ ...defence, spirit });
   return {
     player: {
       interval: CombatMath.computeAttack(attacker(true), mobDefence).attackInterval * (1 - (talents.attackSpeedPct || 0) / 100),

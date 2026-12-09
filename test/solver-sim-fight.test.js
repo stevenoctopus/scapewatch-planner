@@ -182,3 +182,47 @@ test('on the real game: a fresh account fights the Feeble Acid Slime unarmed, an
   g.rollWith(null);
   assert.ok(Object.keys(PLAN).includes('combat.spirit'));
 });
+
+// ---- food ----
+const eater = (over = {}) => ({ clock: 0, cooldown: 5, wants: s => s.hp <= 15, take: s => { s.hp += 4; return 4; }, ...over });
+
+test('auto-eat: a bite once HP is at or below the threshold, and not again before the cooldown has passed', () => {
+  const state = { hp: 20, spirit: 0 };
+  const r = mobLife({ G, player: side(11, 100), mob: side(2, 3, { hp: 50 }), state, food: eater() });
+  // 4 s: HP 14, bite → 18. 6 s: 15, the next bite waits until 9 s. 8 s: 12. 9 s: bite → 16. 10 s: 13. 11 s: the kill.
+  assert.equal(r.bites, 2);
+  assert.equal(state.hp, 13);
+  assert.equal(state.biteReady, 14);
+});
+
+test('auto-eat: on the same moment as the mob\'s attack the attack comes first', () => {
+  const state = { hp: 20, spirit: 0 };
+  const r = mobLife({ G, player: side(11, 100), mob: side(5, 10, { hp: 50 }), state, food: eater({ take: s => { s.hp += 6; return 6; } }) });
+  // 5 s: HP 10, bite → 16, ready at 10 s. 10 s: the attack lands first (6), then the bite (12).
+  assert.equal(r.bites, 2);
+  assert.equal(state.hp, 12);
+});
+
+test('auto-eat: with nothing fit to eat the fight goes on, and the cooldown of an earlier fight still counts', () => {
+  const none = { hp: 20, spirit: 0 };
+  const r = mobLife({ G, player: side(11, 100), mob: side(2, 3, { hp: 50 }), state: none, food: eater({ take: () => 0 }) });
+  assert.equal(r.bites, 0);
+  assert.equal(none.hp, 5);
+  // the last bite was at 98 s on the clock, this mob appeared at 100 s: no bite before 103 s
+  const state = { hp: 10, spirit: 0, biteReady: 103 };
+  const times = [];
+  mobLife({ G, player: side(4, 100), mob: side(50, 0, { hp: 50 }), state, food: eater({ clock: 100, take: s => { times.push(s.hp); s.hp += 4; return 4; } }) });
+  assert.deepEqual(times, [10]); // one bite, at 3 s; the next would be at 8 s, after the kill at 4 s
+  assert.equal(state.biteReady, 108);
+});
+
+test('which food: the one that heals most without wasting more than the set share of its heal', async () => {
+  const { pickFood } = await import('../src/solver/sim/food.js');
+  const foods = [{ id: 'shrimp', heal: 6, held: 3 }, { id: 'crab', heal: 18, held: 1 }, { id: 'whale', heal: 52, held: 0 }];
+  assert.equal(pickFood(foods, 5, 0.25), 'shrimp'); // 1 of 6 wasted
+  assert.equal(pickFood(foods, 4, 0.25), null); // shrimp would waste a third
+  assert.equal(pickFood(foods, 14, 0.25), 'crab'); // 4 of 18 wasted: within a quarter
+  assert.equal(pickFood(foods, 13, 0.25), 'shrimp');
+  assert.equal(pickFood(foods, 60, 0.25), 'crab'); // none held of the whale
+  assert.equal(pickFood(foods, 4, 1), 'crab');
+});

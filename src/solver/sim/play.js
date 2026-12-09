@@ -10,6 +10,7 @@ import { logbook } from './logbook.js';
 import { skillingRates, cooldown, gatheredAs } from './skilling.js';
 import { PLAN } from './readings.js';
 import { fightSheet, mobLife, combatXp } from './fight.js';
+import { pickFood, foodSaver } from './food.js';
 import { respawnSeconds, corruptionChance, spiritRegen, lootRoll } from './slay.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
@@ -22,7 +23,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, encounters = [], mobTypes = {} }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, encounters = [], mobTypes = {} }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const mobEntry = new Map(entries.filter(e => e.mob).map(e => [e.group + '/' + e.itemId, e.id]));
@@ -49,6 +50,32 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     won.push(...account.addXp(skill, xp).entries);
   };
   const keep = (id, n = 1) => sim.items.set(id, (sim.items.get(id) || 0) + n);
+  // auto-eat in a fight (food.js): one food out of the items when HP is low enough, healed by the game's own code
+  const perSweet = registered('food.saver').value.perSweet;
+  const eating = (sheet, clock) => tooltips && {
+    clock, cooldown: tooltips._eatCooldownSeconds(),
+    wants: s => s.hp <= sim.autoEat.hpThreshold * sheet.maxHp + 1e-9,
+    take(s) {
+      const bonus = tooltips._computeHealBonus(), mult = tooltips._computeFoodHealMult(), foods = [];
+      for (const [id, held] of sim.items) {
+        const item = held > 0 && d.itemsData && d.itemsData[id];
+        if (item && item.healHP > 0) foods.push({ id, held, heal: Math.floor((item.healHP + bonus) * mult + 1e-9) });
+      }
+      const id = pickFood(foods, sheet.maxHp - s.hp, sim.autoEat.maxWaste);
+      if (id === null) return 0;
+      const save = foodSaver(d, G, perSweet), before = s.hp;
+      if (!(save > 0 && uniform() < save)) sim.items.set(id, sim.items.get(id) - 1);
+      s.hp = Math.min(sheet.maxHp, s.hp + foods.find(f => f.id === id).heal);
+      sim.eaten++;
+      return s.hp - before;
+    },
+  } || null;
+  const bonuses = { version: -1, of: new Map() }; // a skill's XP bonus, kept until a level or an entry changes it
+  const bonusOf = skill => {
+    if (bonuses.version !== version) { bonuses.version = version; bonuses.of.clear(); }
+    if (!bonuses.of.has(skill)) bonuses.of.set(skill, xpBonus(d, G, skill, readings));
+    return bonuses.of.get(skill);
+  };
   const sheets = new Map(); // encounter and loadout → { version, sheet }
   const sheetOf = (taskId, corrupted) => {
     const key = taskId + '|' + sim.loadout + '|' + corrupted, kept = sheets.get(key);
@@ -64,6 +91,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     // fights: HP and spirit now, the loadout fought with, the XP toggle ('acc' or 'str'), deaths so far
     vitals: modules ? { hp: d.getEffectiveMaxHP(), spirit: d.getEffectiveMaxSpirit() } : null,
     loadout: 'melee_1', train: 'str', deaths: 0,
+    // auto-eat as the player has it set (the game's own settings to start with), and the bites taken so far
+    autoEat: { hpThreshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION }, eaten: 0,
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
     tasksDone: Object.fromEntries(skills.map(s => [s, 0])), // finished tasks per skill
     /** One cooldown of the activity `key` ('skill/activity'). Returns cooldown()'s result with `entries` won. */
@@ -120,15 +149,16 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * Fight the mob of encounter `taskId` until it or the account is out of HP. wait: the mob was just killed, so
      * its respawn is waited for first. onTask: it is the active slay task's mob. corrupted: it is the corrupted
      * mob a kill brought back. Returns { seconds, killed, died, counts (toward the task), corrupts (the kill
-     * corrupted the mob), entries }.
+     * corrupted the mob), bites (foods auto-eat took), entries }.
      */
     kill(taskId, { wait = false, onTask = true, lucky = false, chaosTask = false, corrupted = false } = {}) {
       const enc = encounterOf.get(taskId), sheet = sheetOf(taskId, corrupted), mob = mobTypes[enc.mobs[0].mobType];
-      const out = { seconds: wait ? respawnSeconds(d, G, onTask) : 0, killed: false, died: false, counts: 0, corrupts: false, entries: [] };
-      const life = mobLife({ G, player: sheet.player, mob: sheet.mob, state: sim.vitals, readings });
+      const out = { seconds: wait ? respawnSeconds(d, G, onTask) : 0, killed: false, died: false, counts: 0, corrupts: false, bites: 0, entries: [] };
+      const life = mobLife({ G, player: sheet.player, mob: sheet.mob, state: sim.vitals, readings, food: eating(sheet, sim.clock + out.seconds) });
+      out.bites = life.bites;
       out.seconds += life.seconds;
       sim.clock += out.seconds;
-      const bonus = skill => xpBonus(d, G, skill, readings);
+      const bonus = bonusOf;
       const chosen = sheet.skills[sim.train];
       for (const damage of life.hits) {
         if (!(damage > 0)) continue;

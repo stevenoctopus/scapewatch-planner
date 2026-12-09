@@ -183,12 +183,15 @@ values, each tied to its registered rule.
   (`rollWith` in the loader). `combatXp` splits a blow's XP.
 - `slay.js` what surrounds the fight: the respawn, the corruption chance, spirit back on a kill, the loot roll (a
   common row, and on the slay task every rare on its own; the log follows the items that dropped).
+- `food.js` food: which food auto-eat takes (`pickFood`) and the Food Saver chance. What a bite heals and the time
+  between bites come from the game's own item code (`newTooltips` in the loader); `mobLife` takes the bites.
 - `play.js` also: `kill`, `slayTask` (kills to the count, corrupted re-kills, the Reducer and Extender) and `die`
   (the task cancelled at the game's price in reroll credits and gold).
 - `game.js` all of it on the real game: `gameSim(game, data, { seed })`.
 
 A first reading from it: a fresh account that fights the first mob (Feeble Acid Slime) unarmed and without food
-dies before the first kill, in all of 200 runs, under the cautious readings. Food comes next.
+dies before the first kill, in all of 200 runs, under the cautious readings. With shrimp at hand and the game's own
+auto-eat settings it lives through every one of 200 tasks of ten kills, at about 8.6 shrimp and 229 seconds a kill.
 
-Not built yet: food and auto-eat, ammo saving, gear, walking and banks, raids, crafting, gold, Barter, quests.
+Not built yet: ammo saving, potions, gear, walking and banks, raids, crafting, gold, Barter, quests.
 
