@@ -129,9 +129,13 @@ export function solveLP(problem) {
  *   cost · x  >=  y · b  -  Σ_j max(0, Σ_i y_i a_ij - cost_j) · x_j     for every feasible x.
  * Prices of the wrong sign for their row are set to zero first (that keeps them valid). A column whose priced value
  * exceeds its cost is charged at its upper limit problem.upper[j] (a number no feasible x_j of interest can pass).
- * Columns without a limit must fit outright: the prices are scaled down by one factor until every such column with
- * a positive cost fits, and if a zero-cost column without a limit still does not fit, nothing is proven (-Infinity).
- * `excess` is the largest overrun found before any scaling (0 for exact prices); the returned y is the scaled one.
+ * Columns without a limit must fit outright. A zero-cost column (an instant conversion) cannot be scaled to fit, so
+ * its overrun is first moved onto the price of a row it draws on (raising the price of a >= row where the column's
+ * coefficient is negative lowers the column's priced value, and any such price is still a valid one); the columns
+ * that feed that row then have to fit in turn. If a zero-cost column has no such row, nothing is proven (-Infinity).
+ * Then the prices are scaled down by one factor until every column with a positive cost fits, which keeps the
+ * zero-cost ones fitting. `excess` is the largest overrun found before any of this (0 for exact prices); the
+ * returned y is the final one, and `bound` is computed from it.
  */
 export function checkBound(problem, yIn) {
   const n = problem.cost.length;
@@ -148,11 +152,33 @@ export function checkBound(problem, yIn) {
   });
   const limit = j => (problem.upper && Number.isFinite(problem.upper[j]) ? problem.upper[j] : null);
   let excess = 0, shrink = 1;
+  for (let j = 0; j < n; j++) excess = Math.max(excess, priced[j] - problem.cost[j]);
+
+  // zero-cost columns without a limit: move the overrun onto the price of the row the column draws on most
+  const free = [];
+  for (let j = 0; j < n; j++) if (!(problem.cost[j] > 0) && limit(j) === null) free.push(j);
+  if (free.some(j => priced[j] > problem.cost[j])) {
+    const draws = new Map(free.map(j => [j, []]));
+    problem.rows.forEach((r, i) => { for (const [j, v] of r.a) if (draws.has(j) && (v < 0 ? r.op !== '<=' : v > 0 && r.op !== '>=')) draws.get(j).push([i, v]); });
+    for (let pass = 0, moved = true; moved; pass++) {
+      if (pass > 1000) return { bound: -Infinity, y, excess };
+      moved = false;
+      for (const j of free) {
+        const over = priced[j] - problem.cost[j];
+        if (over <= 0) continue;
+        const rows = draws.get(j);
+        if (!rows.length) return { bound: -Infinity, y, excess };
+        const [i, v] = rows.reduce((a, b) => (Math.abs(b[1]) > Math.abs(a[1]) ? b : a));
+        const step = -(over / v) * (1 + 1e-9) - Math.sign(v) * Number.MIN_VALUE;
+        y[i] += step; by += step * problem.rows[i].b;
+        for (const [k, a] of problem.rows[i].a) priced[k] += step * a;
+        moved = true;
+      }
+    }
+  }
   for (let j = 0; j < n; j++) {
     const over = priced[j] - problem.cost[j];
-    if (over <= 0) continue;
-    excess = Math.max(excess, over);
-    if (limit(j) !== null) continue;
+    if (over <= 0 || limit(j) !== null) continue;
     if (!(problem.cost[j] > 0)) return { bound: -Infinity, y, excess };
     shrink = Math.min(shrink, problem.cost[j] / priced[j]);
   }

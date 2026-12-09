@@ -30,7 +30,7 @@ export const XP_LEDGER = {
   barter: { closed: false, sources: ['actions', 'Lucky tasks', 'the Barter panel (paid when its last charge is spent)', ...gift],
     missing: ['Barter panel XP: limited by panel rolls, charges and gold, which are not counted yet'] },
   discover: { closed: false, sources: ['actions', 'Lucky tasks', 'opening chests ((tier + 1) x 250)', 'finishing a Potion of Discovery', ...gift],
-    missing: ['XP from opening chests: chests are not counted yet', 'Discover XP from finishing a Potion of Discovery'] },
+    missing: ['Discover XP from finishing a Potion of Discovery: instant, limited by Jars of Dirt and Barding Notes, which are not counted as items yet'] },
   life: combat, strike: combat, heft: combat, sight: combat, draw: combat, focus: combat, surge: combat, dodge: combat, defend: combat,
   spirit: { closed: false, sources: ['a flat amount per kill (mobs.json), 5x on a corrupted re-kill', ...gift],
     missing: ['not yet checked that kills are its only source besides gifts'] },

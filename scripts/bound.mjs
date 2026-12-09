@@ -56,7 +56,7 @@ console.log('  ' + tally(r.entries.covered, section).map(([k, c]) => k + ' ' + c
 // a rule, the floor holds whichever way the rule turns out; a rule taken as written is one the floor depends on.
 const unpublished = r.rules.map(registered).filter(rule => rule.status !== 'published');
 console.log('\nRules the game does not publish that the floor depends on:');
-for (const rule of unpublished.filter(x => !x.bound)) console.log('  ' + rule.status.padEnd(9) + ' ' + rule.id.padEnd(24) + rule.rule + ' To settle: ' + rule.resolve);
+for (const rule of unpublished.filter(x => !x.bound)) console.log('  ' + rule.status.padEnd(9) + ' ' + rule.id.padEnd(24) + rule.rule + (rule.resolve ? ' To settle: ' + rule.resolve : ''));
 console.log('\nRules the game does not publish that the floor holds either way on, and how it reads them:');
 for (const rule of unpublished.filter(x => x.bound)) console.log('  ' + rule.status.padEnd(9) + ' ' + rule.id.padEnd(24) + rule.bound);
 

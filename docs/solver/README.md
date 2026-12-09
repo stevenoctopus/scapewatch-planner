@@ -87,13 +87,15 @@ against.
   hit per member of a pool, the XP of a cape. A tiered dungeon run costs the waits between its waves. A run of an
   endless raid costs the time until its last wave arrives (the Fortress clock, the Chaos Dungeon's wave gap), counts
   as reaching every milestone wave on the way, and for the Fortress rares makes the sum of the wave-by-wave chance.
+  Treasure scrolls are rolled by the Bard songs; a rolled scroll counts as finished (no least time for its steps is
+  proven) and is one chest, opened in no time for its loot rolls and its Discover XP. Gift chests are free rolls.
 - **`bound/game.js`** gathers all of that for the real game.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **256 hours** for the 1,253 of 2,368 entries the model covers. It is
+The floor today (2026-12-09, build bb1d2538): **271 hours** for the 1,382 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
-from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, chests, Chaos
+from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
 Dungeon specials, Fortress deposits, quests, gold, combat XP). Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
@@ -101,11 +103,13 @@ The script also lists the rules behind the floor that the game does not publish,
 floor **holds either way** on: the register's `bound` says how the lower bound reads the rule, which is the reading
 that favours the player, or says that the bound does not lean on the rule at all (the Fortress ramp, for one: an
 unlocked band is taken at its top rate from its first wave). The other group is the rules the floor **depends on**,
-taken as written. Today that is one rule: the Fortress rare rate tops out at 64 x its base (`fortress.rareCap`, from
-a client constant and the HUD's "rate maxed" text). A test keeps that list from growing unseen.
+taken as written. Today that is two: the Fortress rare rate tops out at 64 x its base (`fortress.rareCap`, from a
+client constant and the HUD's "rate maxed" text), and seasonal events are left out (`events.ignored`, Steven's
+decision). A test keeps that list from growing unseen.
 
 | Stage | Floor | Entries covered |
 |---|---|---|
 | Skilling and slay XP, gathered items, loot rolls, tasks, Lucky slots | 217 h | 1,066 |
 | Tiered dungeon runs | 251 h | 1,156 |
 | Fortress and Chaos Dungeon runs, Fortress rares | 256 h | 1,253 |
+| Treasure scrolls and chests | 271 h | 1,382 |

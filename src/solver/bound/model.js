@@ -12,6 +12,7 @@
 //   run:<raid>                 one run of a tiered dungeon (the waits between its waves)
 //   run:<raid>@<waves>         one run of an endless raid that lasts until that wave arrives
 //   more:<raid>                one more wave of such a run, past the wave from which every wave is the same
+//   open:t<tier>               a finished treasure scroll opened as its chest (no time: see below)
 //   idle                       an hour of nothing (so that what accrues with time, like the daily stamp, costs time)
 //
 // What holds the Lucky columns back is the Lucky slot. A finished task brings a new row of offers, each Lucky with
@@ -29,6 +30,12 @@
 // expected sum of the chances of the waves played, however the player chooses when to leave a run. Past the wave
 // where the chances stop changing, each further wave is one `more` column. Nothing here says how deep a run can
 // get: no limit is the reading that favours the player.
+//
+// Treasure scrolls are rolled by the activities whose loot table has a scroll row (the Bard songs). Finishing a
+// scroll means walking past its steps, and nothing proves a least time for that, so a rolled scroll counts as a
+// finished one, at no cost: it stamps the chest's first-action entry and is one chest. Opening it makes the chest's
+// loot rolls and pays the chest's XP. Chests handed out by quests and the Alms path are loot rolls for free, and
+// stamp nothing (their XP is part of the gifts).
 //
 // Resources that are not closed (ledger below, and every unit that has no column yet) make the needs on them drop
 // out; lowerBound() reports which entries the floor covers and which it had to leave out, and why.
@@ -70,7 +77,8 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
   : w.feat && w.feat.wave !== undefined ? { of: 'reach', raid: w.from.raid, wave: w.feat.wave } : w.from;
 
 /**
- * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot }], encounters: [{ taskId,
+ * input: { entries: [{ id, need }], activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
+ *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
  *          level, slayXp }], raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column } }],
  *          best (best.js bestEver), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
@@ -132,7 +140,7 @@ export function boundModel(input) {
       if (lucky) m[luck] = (m[luck] || 0) + xpAction * rules.luckyXp, m['xp:any'] += xpAction * rules.luckyXp;
       m[countable('action:' + a.skill + '/' + a.id)] = times;
       m[countable('action:' + a.skill + '/t' + a.tier)] = times;
-      for (const r of a.loot || []) if (r.itemId) { const k = countable('gathered:' + r.itemId); m[k] = (m[k] || 0) + times * items * r.weight / weight; }
+      for (const r of a.loot || []) if (r.resource || r.itemId) { const k = countable(r.resource || 'gathered:' + r.itemId); m[k] = (m[k] || 0) + times * items * r.weight / weight; }
       const tasks = times * items / size.min;
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
       m[slot] = slotsPerHour * hours + (lucky ? 0 : f('skilling') * tasks);
@@ -190,6 +198,15 @@ export function boundModel(input) {
       for (const b of bands) makes[countable('wave:' + r.id + '/' + b)] = r.chance(b, steady);
       columns.push({ id: 'more:' + r.id, hours, makes });
     }
+  }
+  // ---- chests: a finished scroll is a chest, and opening it is its loot rolls; gift chests are rolls for free ----
+  for (const c of input.chests || []) {
+    const scroll = declare('scroll:t' + c.tier, { closed: true, sources: ['the scroll rows of the activities that roll scrolls'] });
+    const roll = declare('chestRoll:t' + c.tier, { closed: true, free: ((gifts.chests || {})[c.tier] || 0) * c.rolls,
+      sources: ['chests of finished scrolls', 'chests handed out by quests and the Alms path'] });
+    const makes = c.xp ? xpMakes(c.xp.skill, 1, c.xp.amount) : {};
+    makes[roll] = c.rolls;
+    columns.push({ id: 'open:t' + c.tier, hours: 0, uses: { [scroll]: 1 }, makes });
   }
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
 

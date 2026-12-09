@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { boundModel, lowerBound } from '../src/solver/bound/model.js';
 import { gameBoundInput, gameLowerBound } from '../src/solver/bound/game.js';
 import { XP_LEDGER } from '../src/solver/bound/ledger.js';
+import { gifts } from '../src/solver/bound/best.js';
 import { registered } from '../src/solver/rules/register.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -174,6 +175,29 @@ test('an endless raid: rares that roll each wave at a chance that rises with dep
   assert.throws(() => lowerBound(base({ endless: [{ ...raid, chance: (band, wave) => 0.01 * Math.min(wave, 5) }], entries: [rare('a')] })), /steady/);
 });
 
+test('treasure scrolls come from the activity that rolls them, and a chest is the loot rolls of a finished scroll', () => {
+  // the song rolls a tier 0 scroll 1 time in 100. A finished scroll stamps the chest's entry and is a chest of 2 rolls.
+  const song = { skill: 'mine', id: 'song', tier: 0, level: 1, xp: 1, kind: 'gathering', loot: [{ resource: 'scroll:t0', weight: 1 }, { itemId: 'gold', weight: 99 }] };
+  const first = { id: 'skilling_gather/discover/treasure_chest_t0', need: { ways: [{ from: { of: 'scroll', tier: 0 }, chance: 1 }] } };
+  const purse = { id: 'chest_t0/coin_purse_t0', need: { ways: [{ from: { of: 'chestRoll', tier: 0 }, chance: 0.01 }] } };
+  const b = over => base({ activities: [song], chests: [{ tier: 0, rolls: 2 }], ...over });
+  near(lowerBound(b({ entries: [first] })).hours, 100 * 2 / 3600);
+  // 100 expected rolls for the purse: 50 chests, 50 scrolls, 5,000 actions
+  const r = lowerBound(b({ entries: [first, purse] }));
+  near(r.hours, 5000 * 2 / 3600);
+  assert.equal(r.entries.covered.length, 2);
+  // chests the game hands out (quests, the Alms path) are rolls that cost no time, but they stamp nothing
+  const gifted = { xp: {}, rerollCredits: 0, chests: { 0: 10 } };
+  near(lowerBound(b({ entries: [first, purse], gifts: gifted })).hours, 4000 * 2 / 3600);
+  near(lowerBound(b({ entries: [first], gifts: gifted })).hours, 100 * 2 / 3600);
+  // opening a chest pays XP: with 500 XP a chest, an action is worth 1 XP and a hundredth of a chest, 6 XP in all
+  const paid = b({ chests: [{ tier: 0, rolls: 2, xp: { skill: 'mine', amount: 500 } }], entries: [cape('mine', 6e5)] });
+  near(lowerBound(paid).hours, 1e5 * 2 / 3600);
+  // a tier whose chests the model was not told about stays open
+  const t1 = { id: 'chest_t1/coin_purse_t1', need: { ways: [{ from: { of: 'chestRoll', tier: 1 }, chance: 0.01 }] } };
+  assert.deepEqual(lowerBound(b({ entries: [t1] })).entries.omitted, [{ id: 'chest_t1/coin_purse_t1', open: ['chestRoll:t1'] }]);
+});
+
 test('the floor names the rules its covered entries rest on', () => {
   const way = (chance, rules) => [{ from: { of: 'gathered', item: 'tin_ore' }, chance, rules }];
   const a = { id: 'log/a', need: { ways: way(0.5, ['activity.loot', 'pet.kindSplit']) } };
@@ -230,6 +254,18 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   near(fortress.chance('c7', 121), 64 * G.GAUNTLET_RARE_DROP_BASE, 1e-12);
   assert.equal(fortress.chance('c7', 120), 0);
   assert.match(fortress.missing.deposits, /deposit/);
+  // chests: ceil((tier + 1) / 2) loot rolls and the best Potion of Discovery's 2 more; the Bard songs roll the scrolls
+  assert.deepEqual(input.chests.map(c => c.rolls), [3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8]);
+  assert.deepEqual(input.chests.map(c => c.tier), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  // opening a chest pays (tier + 1) x 250 Discover XP, taken with the best XP bonus; the gift chests' XP is a gift
+  near(input.chests[10].xp.amount, 2750 * (1 + input.best.skilling.discover.xpBonus));
+  assert.equal(input.chests[10].xp.skill, 'discover');
+  const giftXp = Object.entries(input.gifts.chests).reduce((t, [tier, n]) => t + n * (Number(tier) + 1) * 250, 0) * (1 + input.best.skilling.discover.xpBonus);
+  assert.ok(giftXp > 60000, 'gift chest XP ' + giftXp);
+  near(input.gifts.xp.discover, gifts(game(), logData()).xp.discover + giftXp);
+  const ballad = input.activities.filter(a => a.skill === 'bard').sort((a, b) => b.tier - a.tier)[0];
+  assert.deepEqual(ballad.loot.filter(r => r.resource).map(r => r.resource), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(t => 'scroll:t' + t));
+  assert.equal(ballad.loot.reduce((t, r) => t + r.weight, 0), 248);
   // every skill of the game is in the ledger
   assert.deepEqual(Object.keys(XP_LEDGER).sort(), logData().skills.map(s => s.id).sort());
 });
@@ -241,6 +277,16 @@ test('real game: the first floor, what it covers, and that it is not below a cru
     'task_completion_unlocks/expert_lucky_protractor']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['raid_gauntlet/gauntlet_banner_c7', 'raid_chaos/chaos_glyph_apex', 'raid_chaos/chaos_tablet_feeble', 'raid_gauntlet/beacon_haste_t1', 'raid_gauntlet/satchel_c7']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['raid_gauntlet/gauntlet_ledger_t1', 'raid_chaos/dual_wield_t1']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
+  for (const id of ['chest_t0/enchanted_compass_t0', 'chest_t10/reducer_c', 'chest_d2/enchanted_lantern_d2', 'skilling_gather/discover/treasure_chest_t10']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
+  // the 31 tools of the second chest line need 31 hits. The best song rolls a scroll of each tier 1 time in 248 per
+  // item, a Lucky cooldown is at most 2 x 1.85 items, and a tier T chest is its rolls at 1 in chestDToolOneIn(T, 2).
+  // The gift chests are worth under half a hit.
+  const bard = input.best.skilling.bard, { G } = game();
+  const hitsPerItem = input.chests.reduce((t, c) => t + c.rolls / G.chestDToolOneIn(c.tier, 2), 0) / 248;
+  const d2Hours = 31 / hitsPerItem / (2 * (1 + bard.double)) * bard.seconds / 3600;
+  assert.ok(d2Hours > 15 && d2Hours < 17, 'the chest tools take ' + d2Hours);
+  near(r.holds.find(h => h.need === 'pool:chest_d2').hours, d2Hours, 0.02);
+  assert.ok(r.hours > 255 + d2Hours * 0.98, r.hours + ' hours with ' + d2Hours + ' for the chest tools');
   // the Fortress rares: 11 expected hits in each band (10 in the last) cannot take less than the hits at the top
   // rate of 64 x base a wave, 20 s a wave, with all seven bands rolling at once
   const hits = [...r.x].filter(([id]) => /^(run|more):gauntlet/.test(id));
@@ -252,8 +298,8 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   // of the rules the game does not publish, the floor may lean on a reading only where the register says how the
   // bound reads the rule (`bound`); the ones taken as written are listed here, so a new one cannot slip in unseen
   const asWritten = r.rules.filter(id => registered(id).status !== 'published' && !registered(id).bound);
-  assert.deepEqual(asWritten, ['fortress.rareCap']);
-  for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade', 'chest_t0/enchanted_compass_t0']) {
+  assert.deepEqual(asWritten, ['events.ignored', 'fortress.rareCap']);
+  for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade']) {
     assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   }
   // cruder floor: the last 50M XP of each closed gathering skill (level 99 to the trimmed cape), every action Lucky

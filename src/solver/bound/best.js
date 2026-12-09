@@ -115,7 +115,12 @@ export function bestEver(game, data) {
 export function gifts(game, data) {
   const { G } = game;
   const lamps = new Map(); // item id → how many the game ever gives
-  const give = (itemId, n) => { const it = data.items[itemId]; if (it && /lamp$/.test(it.consumableType || '')) lamps.set(itemId, (lamps.get(itemId) || 0) + n); };
+  const chests = {}; // chest tier → how many the game ever gives
+  const give = (itemId, n) => {
+    const it = data.items[itemId];
+    if (it && /lamp$/.test(it.consumableType || '')) lamps.set(itemId, (lamps.get(itemId) || 0) + n);
+    if (G.isChestItem(itemId)) chests[G.getChestTier(itemId)] = (chests[G.getChestTier(itemId)] || 0) + n;
+  };
   const xp = Object.fromEntries(data.skills.map(s => [s.id, 0]));
   for (const q of data.quests) {
     for (const [skill, v] of Object.entries(q.rewards.xp || {})) xp[skill] += v * (1 + G.QUEST_XP_BONUS_MAX);
@@ -129,5 +134,5 @@ export function gifts(game, data) {
     else if (it.consumableType === 'combat_lamp') for (const s of combatLampSkills) xp[s] += n * it.xpFlat;
     else throw new Error('gifts: unknown lamp kind ' + it.consumableType);
   }
-  return { xp, lamps, rerollCredits: G.STARTING_REROLL_CREDITS + data.quests.reduce((t, q) => t + (q.rewards.rerollCredits || 0), 0) };
+  return { xp, lamps, chests, rerollCredits: G.STARTING_REROLL_CREDITS + data.quests.reduce((t, q) => t + (q.rewards.rerollCredits || 0), 0) };
 }

@@ -79,10 +79,17 @@ test('checkBound proves a bound from any valid prices and refuses to overstate f
   assert.ok(scaled.bound <= 13);
   // with upper limits the overrun is charged instead: x1 <= 10 costs (4 - 3) * 10
   near(checkBound({ ...p, upper: [10, 10] }, [2, 0]).bound, 16 - 10);
-  // a zero-cost column the prices overcharge, with no limit: nothing is proven
+  // a zero-cost column (an instant conversion: 2 of what column 1 makes into 5 of what is needed) cannot be scaled
+  // to fit. Its overrun is moved onto the price of what it uses, which the column that makes that then has to fit.
   const free = { cost: [1, 0], rows: [row([10, -2], '>=', 0), row([0, 5], '>=', 100)] };
-  assert.equal(checkBound(free, [0, 1]).bound, -Infinity);
-  near(checkBound(free, [0.1, 0.04]).bound, 4);
+  near(checkBound(free, [0.1, 0.04]).bound, 4);         // the exact prices: 20 conversions, 4 units of time
+  const off = checkBound(free, [0.1, 0.04 * (1 + 1e-12)]); // the rounding a solver leaves behind
+  near(off.bound, 4, 1e-9); assert.ok(off.bound <= 4);
+  for (const j of [0, 1]) assert.ok(free.rows.reduce((t, r, i) => t + off.y[i] * (r.a.find(([k]) => k === j) || [j, 0])[1], 0) <= free.cost[j] + 1e-15, 'column ' + j + ' fits the returned prices');
+  const wild = checkBound(free, [0, 1]);                // even from wild prices the result is a bound that holds
+  assert.ok(wild.bound <= 4 + 1e-12 && wild.bound > 0 && wild.excess === 5);
+  // a zero-cost column that uses nothing has no such price to take its overrun: nothing is proven
+  assert.equal(checkBound({ cost: [1, 0], rows: [row([1, 5], '>=', 100)] }, [1]).bound, -Infinity);
 });
 
 test('random programmes: the proven bound never exceeds the value, and equals it at the optimum', () => {

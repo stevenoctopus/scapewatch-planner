@@ -74,3 +74,9 @@ test('gifts: quest XP at the full Alms bonus, and every lamp spent on the one sk
   // 180 quests pay 20 reroll credits and 20 pay 100 to 200 (quests.json; the Atlas says 20 for every quest)
   assert.equal(g.rerollCredits, 200 + 180 * 20 + 100 + 125 + 16 * 150 + 175 + 200);
 });
+test('gifts: the treasure chests the quests and the Alms path hand out', { skip }, () => {
+  const g = gifts(game(), logData());
+  // quests: 9 of tier 6, 1 of tier 7, 18 of tier 8; the Alms path: 2 each of tiers 1 to 8
+  assert.deepEqual(g.chests, { 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 11, 7: 3, 8: 20 });
+});
+

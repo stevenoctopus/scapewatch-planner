@@ -20,7 +20,20 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   };
   if (xpForLevel(G.MAX_LEVEL) !== G.XP_AT_MAX_LEVEL || xpForLevel(G.EXTENDED_MAX_LEVEL) !== G.XP_AT_EXTENDED_MAX_LEVEL) throw new Error('bound: the XP table and the game\'s constants disagree');
 
-  const activities = [...log.world.activities.values()].map(a => ({ skill: a.skill, id: a.id, tier: a.tier, level: a.level, xp: a.xp, kind: a.kind, loot: a.loot }));
+  const best = bestEver(game, data);
+  // a scroll row of a loot table (the Bard songs: one row for each scroll tier 0..bardScrollMaxTier) makes a scroll
+  const lootOf = a => {
+    let tier = 0;
+    const rows = (a.loot || []).map(r => (r.itemId === 'scroll_drop' ? { resource: 'scroll:t' + tier++, weight: r.weight } : r));
+    if (tier && tier !== G.bardScrollMaxTier(a.tier) + 1) throw new Error('bound: ' + a.skill + '/' + a.id + ' has ' + tier + ' scroll rows');
+    return a.loot ? rows : a.loot;
+  };
+  const activities = [...log.world.activities.values()].map(a => ({ skill: a.skill, id: a.id, tier: a.tier, level: a.level, xp: a.xp, kind: a.kind, loot: lootOf(a) }));
+  // a chest's loot rolls, with the best Potion of Discovery's extra rolls (rules chest.rolls, chest.potionRolls)
+  const potionRolls = Math.max(0, ...Object.values(G.DISCOVERY_POTION_LOOKUP).map(p => p.chestBonusRolls || 0));
+  // opening one pays chestCompletionXP(tier) Discover XP, taken with the best XP bonus in case bonuses apply to it
+  const chestXp = tier => G.chestCompletionXP(tier) * (1 + best.skilling.discover.xpBonus);
+  const chests = Array.from({ length: G.SKILLING_MAX_TIER + 1 }, (_, tier) => ({ tier, rolls: G.scrollSteps(tier) + potionRolls, xp: { skill: 'discover', amount: chestXp(tier) } }));
   const encounters = data.encounters.map(e => {
     if (e.mobs.length !== 1) throw new Error('bound: ' + e.taskId + ' is not one mob (rule slay.respawn)');
     return { taskId: e.taskId, level: e.slayRequired, slayXp: data.mobTypes[e.mobs[0].mobType].slayXPOnKill };
@@ -32,7 +45,6 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   // the endless raids (rule raid.endlessClock). Chaos Dungeon waves are paced like dungeon waves. The Fortress runs
   // on a clock, and each of its waves rolls every unlocked rare band; the band's chance is taken at the reading that
   // favours the player (needs.js fortressBandChance), under which every band is at its top rate once the last opens.
-  const best = bestEver(game, data);
   const milestoneWaves = r => [...new Set(r.dropTable.milestone.filter(m => m.targetWave !== undefined).map(m => m.targetWave))].sort((a, b) => a - b);
   const endless = data.raids.filter(r => r.endless).map(r => {
     if (r.kind !== 'skilling') {
@@ -49,6 +61,8 @@ export function gameBoundInput(game, data, { total, log } = {}) {
   const g = gifts(game, data);
   // every new log entry pays Luck XP for the Luck level at the time: at most the top level's amount for each
   g.xp.luck += log.entries.length * G.collectionUnlockLuckXp(G.maxLevelFor('luck'));
+  // the chests the game hands out pay their opening XP too
+  for (const [tier, n] of Object.entries(g.chests)) g.xp.discover += n * chestXp(Number(tier));
 
   const special = effect => Math.max(0, ...Object.values(data.items).filter(it => it.special && it.special.effect === effect).flatMap(it => Object.values(it.special.params)));
   const optionsPerRow = G.QUEUE_OPTIONS_PER_SLOT + G.FOURTH_OPTION_CHANCE;
@@ -64,7 +78,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
     ...registered('slay.corruptionRolls').value,
     reducer: special('slay_double'), extender: special('slay_skip'),
   };
-  return { entries: log.entries, activities, encounters, raids, endless, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
+  return { entries: log.entries, activities, chests, encounters, raids, endless, best, gifts: g, xpForLevel, rules, xpLedger: XP_LEDGER };
 }
 
 /**
@@ -73,7 +87,7 @@ export function gameBoundInput(game, data, { total, log } = {}) {
  */
 export const MODEL_RULES = ['activity.xp', 'xp.slates', 'xp.lamps', 'xp.bonusCap', 'lucky.perOption', 'lucky.effect', 'lucky.mirror', 'lucky.mirrorPastCap',
   'lucky.progress', 'lucky.xpOrder', 'queue.fourthOption', 'queue.credits', 'queue.discoveryCredit', 'queue.dailyTools', 'slay.respawn', 'slay.corruptionRolls',
-  'slay.corruptionSlates', 'slay.luckyLoot', 'raid.waves', 'raid.endlessClock'];
+  'slay.corruptionSlates', 'slay.luckyLoot', 'raid.waves', 'raid.endlessClock', 'bard.table', 'scroll.chest', 'scroll.overLimit', 'chest.rolls', 'chest.potionRolls', 'events.ignored'];
 
 /** lowerBound() of the real game; see model.js for what it returns. `input` is added, and `rules` also names MODEL_RULES. */
 export function gameLowerBound(game, data, opts) {
