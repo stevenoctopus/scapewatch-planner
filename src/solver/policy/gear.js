@@ -1,24 +1,25 @@
-// The first weapon as a goal. An account that beats none of the mobs it can be sent to (a new one is unarmed) has
-// every slay milestone behind a weapon. The goal is the weapon it can make now that beats the most of those mobs;
-// what the weapon is made of is worth a share of the goal's value until enough of it is held, and the policy makes
-// and wears the weapon the moment it can (a craft takes no time: rule craft.instant).
-// An ESTIMATE and a first step: one weapon, by the odds of fights (sim/fight.js fightOdds); armour, later weapons and
-// the loadout to fight with are not chosen yet.
+// The first weapon as a goal. An unarmed account wins its fights only by eating through them (a new one takes
+// minutes and a dozen shrimp a slime), so every slay milestone is far behind a weapon. The goal is the weapon it
+// can make now that beats the most of the mobs it can be sent to; what the weapon is made of is worth a share of the
+// goal's value until enough of it is held, and the policy makes and wears the weapon the moment it can (a craft
+// takes no time: rule craft.instant).
+// An ESTIMATE and a first step: one weapon, by the odds of fights (plan.js fightsOf); armour, later weapons and
+// the loadout to fight with are not chosen yet (as steps of an order they are order.js's { craft }).
 import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
 import { PLAN } from '../sim/readings.js';
 import { fightsOf, BEATEN, hpAsked } from './plan.js';
 
 /**
- * The weapon goal of the account of `sim`, whose rates are `rates` (plan.js currentRates): null when it beats a mob
- * already or no weapon it can make now beats one; else { item, uses: [{ itemId, qty }] (the recipe's materials),
+ * The weapon goal of the account of `sim`: null when the loadout it fights with has a weapon in the main hand
+ * already or no weapon it can make now beats a mob; else { item, uses: [{ itemId, qty }] (the recipe's materials),
  * beats: [taskId] }. Of the main-hand recipes its levels allow, made only of things its activities make, the one that
  * beats the most mobs it can be sent to,
  * then the one of the fewest materials, then the quickest kills. The account is left wearing what it wore.
  */
 export function weaponGoal(game, data, sim, rates, { readings = PLAN } = {}) {
-  if (Object.keys(rates.mobs || {}).length) return null;
   const { G } = game, d = sim.d, world = sim.log.world;
+  if (((d.equipmentLoadouts || {})[sim.loadout] || {}).mainhand) return null;
   let best = null;
   for (const id of Object.keys(world.recipes)) {
     const item = d.itemsData[id];

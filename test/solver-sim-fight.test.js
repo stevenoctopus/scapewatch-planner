@@ -244,3 +244,28 @@ test('fightOdds(): the mean of many lives of a mob, rolled from a source of its 
   const weak = fightOdds(g, { ...sheet, maxHp: 6 }, { lives: 4000, seed: 7 });
   assert.ok(weak.killed > 0.1 && weak.killed < 0.9, 'killed ' + weak.killed);
 });
+
+test('fightOdds() with food: the lives follow one another as on a slay task, HP is carried from one to the next and eaten back by auto-eat, and a death starts again at full HP', () => {
+  let source = () => 0.99;
+  const g = { G: { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 }, rollWith(f) { const was = source; source = f; return was; } };
+  // a player who hits 5 every second, a mob of 20 HP that hits 3 every second: a life is 4 s and costs 12 HP of 40
+  const sheet = { player: { interval: 1, strike: () => 5 }, mob: { interval: 1, hp: 20, strike: () => 3 }, maxHp: 40, maxSpirit: 0 };
+  // without food every life starts at full HP: it never dies, and nothing is eaten
+  const none = fightOdds(g, sheet, { lives: 100 });
+  assert.deepEqual([none.killed, none.taken, none.seconds, none.eaten], [1, 12, 4, 0]);
+  // food that keeps up (10 HP a bite, a bite every 2 s, eaten at 75% HP or less): never dies, and eats back what the mob takes
+  const auto = { threshold: 0.75, maxWaste: 0.25 };
+  const fed = fightOdds(g, sheet, { lives: 100, food: { ...auto, cooldown: 2, foods: [{ id: 'crab', heal: 10 }] } });
+  assert.deepEqual([fed.killed, fed.taken, fed.seconds], [1, 12, 4]);
+  assert.ok(fed.eaten > 11 && fed.eaten <= 12, 'eaten ' + fed.eaten);
+  // food that does not keep up (4 HP every 5 s against 12 HP a life): HP sinks from life to life until it dies, about every fifth life
+  const thin = fightOdds(g, sheet, { lives: 100, food: { ...auto, cooldown: 5, foods: [{ id: 'shrimp', heal: 4 }] } });
+  assert.ok(thin.killed > 0.7 && thin.killed < 0.9, 'killed ' + thin.killed);
+  assert.ok(thin.eaten > 2 && thin.eaten < 5, 'eaten ' + thin.eaten);
+  // of two foods auto-eat takes the one the game's rule picks: the larger wastes too much until enough HP is lost
+  const two = fightOdds(g, sheet, { lives: 100, food: { ...auto, cooldown: 2, foods: [{ id: 'shrimp', heal: 4 }, { id: 'whale', heal: 30 }] } });
+  assert.equal(two.killed, 1);
+  // a mob that kills from full HP in one life is not beaten by any food
+  const hard = fightOdds(g, { ...sheet, maxHp: 9 }, { lives: 50, food: { ...auto, cooldown: 5, foods: [{ id: 'shrimp', heal: 4 }] } });
+  assert.equal(hard.killed, 0);
+});

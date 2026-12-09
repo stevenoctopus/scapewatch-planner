@@ -83,18 +83,35 @@ export function hpAtHand(game, sim) {
 export const hpAsked = lost => 1.25 * lost;
 
 /**
+ * The food auto-eat is given in the odds of a fight: every food the account's levels reach (the activity that makes
+ * it, and one that makes its raw), as much of each as a fight asks, bitten by the account's own auto-eat settings.
+ * What it holds now is not looked at: the plan prices the HP a fight takes, and who sends the account to a fight
+ * sees to the food at hand (value.js).
+ */
+export function fightFood(game, sim) {
+  const d = sim.d, heal = healOf(game, d), acts = [...sim.log.world.activities.values()];
+  const reached = a => a.level <= (sim.account.skills[a.skill] ? sim.account.skills[a.skill].level : 1);
+  const foods = acts.filter(a => d.itemsData && d.itemsData[a.id] && d.itemsData[a.id].healHP > 0 && reached(a)
+    && (!a.input || acts.some(b => reached(b) && (b.id === a.input || (b.loot || []).some(r => r.itemId === a.input)))))
+    .map(a => ({ id: a.id, heal: heal(d.itemsData[a.id]) }));
+  return { foods, cooldown: game.newTooltips(d)._eatCooldownSeconds(), threshold: sim.autoEat.hpThreshold, maxWaste: sim.autoEat.maxWaste };
+}
+
+/**
  * The odds of the account of `sim`, as it is geared now, against every mob it can be sent to (its Slay level reaches
- * the mob and the mob's master): { taskId: { seconds, taken, dealt, killed, lives (sim/fight.js fightOdds), node,
- * skills ({ acc, str }: the two skills the style fought with can pay its damage to) } }.
+ * the mob and the mob's master): { taskId: { seconds, taken, dealt, eaten, killed, lives (sim/fight.js fightOdds),
+ * node, skills ({ acc, str }: the two skills the style fought with can pay its damage to) } }. The lives are played
+ * as the kills of a slay task: one after the other, with HP carried on and the food its levels reach eaten by
+ * auto-eat (fightFood); `killed` is the share of them the account did not die in.
  */
 export function fightsOf(game, data, sim, readings = PLAN) {
-  const { G, modules } = game, d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {};
+  const { G, modules } = game, d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {}, food = fightFood(game, sim);
   for (const e of data.encounters) {
     if (!e.isSlay || (e.slayRequired || 1) > slayLevel) continue;
     const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_'));
     if (!tier || tier.levelMin > slayLevel) continue;
     const sheet = fightSheet(d, G, modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
-    fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings }), node: e.nodeId, skills: sheet.skills };
+    fights[e.taskId] = { ...fightOdds(game, sheet, { lives: 100, readings, food }), node: e.nodeId, skills: sheet.skills };
   }
   return fights;
 }

@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, BEATEN } from '../src/solver/policy/plan.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
@@ -99,13 +99,13 @@ test('the planner keeps its last plan when a solve fails, and says how often; wi
 
 test('real game: an account\'s own fights and food in its rates: the odds against each mob it can be sent to, the mobs it beats at their own time and HP, what its food heals', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), rates = currentRates(g, data, sim);
-  // a new account can be sent to the three slimes of Slay 1 and, unarmed, beats none of them: none is in the plan at its own figures
+  // a new account can be sent to the three slimes of Slay 1 and, unarmed, wins only by eating through the fight: minutes and several times its HP a kill
   assert.deepEqual(Object.keys(rates.fights).sort(), ['feeble_acid_slime', 'feeble_frost_slime', 'feeble_rage_slime']);
-  assert.equal(rates.fights.feeble_rage_slime.killed, 0);
-  assert.deepEqual(rates.mobs, {});
+  assert.deepEqual(Object.keys(rates.mobs).sort(), ['feeble_acid_slime', 'feeble_frost_slime', 'feeble_rage_slime']);
+  assert.ok(rates.mobs.feeble_rage_slime.seconds > 200 && rates.mobs.feeble_rage_slime.taken > 2 * sim.vitals.hp, JSON.stringify(rates.mobs.feeble_rage_slime));
   assert.equal(rates.food['cook/shrimp'].heal, 6);
   assert.equal(rates.hp, sim.vitals.hp);
-  // with a Copper Dagger it beats them, and a kill has its own time and HP in the plan; food at hand is HP at hand
+  // with a Copper Dagger a kill is several times quicker, and has its own time and HP in the plan; food at hand is HP at hand
   sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger'); sim.items.set('shrimp', 10);
   const armed = currentRates(g, data, sim), rage = armed.mobs.feeble_rage_slime;
   assert.ok(armed.fights.feeble_rage_slime.killed > 0.95 && rage.seconds > 20 && rage.seconds < 90 && rage.taken > 3, JSON.stringify(rage));
@@ -174,8 +174,31 @@ test('real game: the plan of one entry alone is what it takes to get it now at t
   for (const [id, n] of plan.x) if (n > 1e-9 && /^(do|lucky):(fish|cook)\//.test(id)) assert.ok(/shrimp/.test(id), id);
   // what is still at the floor's best-ever figures is left out: a Fortress banner cannot be had this way yet
   assert.throws(() => planOf(g, data, sim, { only: ['raid_gauntlet/gauntlet_banner_t1'] }), /cannot be had/);
-  // an unarmed new account beats no mob: the lantern cannot be had as it is now
-  assert.throws(() => planOf(g, data, gameSim(g, data, { seed: 1 }), { only: [lantern] }));
+  // an unarmed new account wins its fights only by eating through them: the lantern can be had, at several times the hours
+  const bare = planOf(g, data, gameSim(g, data, { seed: 1 }), { only: [lantern] });
+  assert.ok(bare.hours > 4 * plan.hours, bare.hours + ' unarmed against ' + plan.hours);
+});
+
+test('real game: fights are counted with the food eaten in them, as the simulator plays a slay task: a mob that takes more HP in a life than the account has is beaten when auto-eat keeps up', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  sim.account.addXp('slay', data.xpTable[8] - sim.account.skills.slay.xp);
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const spark = fightsOf(g, data, sim).feeble_spark_slime, maxHp = sim.d.getEffectiveMaxHP();
+  // a life of the Spark Slime costs a new account more HP than it has: only the shrimp eaten in the fight carry it through
+  assert.ok(spark.taken > maxHp, spark.taken + ' HP a life of ' + maxHp);
+  assert.ok(spark.eaten > maxHp / 2 && spark.eaten <= spark.taken + 1e-9, 'eaten ' + spark.eaten);
+  assert.ok(spark.killed >= BEATEN, 'killed ' + spark.killed);
+  // so it is a mob the account beats, in the plan at its own time and HP; the HP is food to make
+  const rates = currentRates(g, data, sim);
+  near(rates.mobs.feeble_spark_slime.taken, spark.taken / spark.killed);
+  // unarmed it wins too, by eating: minutes and several times its HP a kill (the simulator's own kills agree)
+  const bare = gameSim(g, data, { seed: 1 }), rage = fightsOf(g, data, bare).feeble_rage_slime;
+  assert.ok(rage.killed >= BEATEN && rage.seconds > 200 && rage.eaten > 2 * bare.d.getEffectiveMaxHP(), JSON.stringify(rage));
+  bare.items.set('shrimp', 1000);
+  let seconds = 0, bites = 0;
+  for (let i = 0; i < 20; i++) { const k = bare.kill('feeble_rage_slime', { wait: false }); assert.equal(k.killed, true); seconds += k.seconds; bites += k.bites; }
+  assert.ok(Math.abs(seconds / 20 - rage.seconds) < 0.25 * rage.seconds, seconds / 20 + ' s a kill against ' + rage.seconds);
+  assert.ok(Math.abs(bites * 6 / 20 - rage.eaten) < 0.25 * rage.eaten, bites * 6 / 20 + ' HP eaten a kill against ' + rage.eaten);
 });
 
 const levelled = (g, data, seed, level, weapon) => {

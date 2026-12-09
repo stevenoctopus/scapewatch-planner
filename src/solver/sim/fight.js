@@ -22,6 +22,7 @@
 //     (food.autoEat; the rest of the food rules are in food.js).
 
 import { PLAN } from './readings.js';
+import { pickFood } from './food.js';
 
 /**
  * One life of a mob, from the moment it appears until it or the player is out of HP.
@@ -78,23 +79,44 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
 
 /**
  * The odds of a fight by many lives of the mob: an ESTIMATE for whoever plans (the simulation itself plays every
- * fight roll by roll). `sheet`: fightSheet()'s result. Each life starts at full HP and spirit, with no food and no
- * potion bought for it, and is rolled from a source of this function's own (`seed`); the game's rolls go back to
- * whoever had them. Returns { seconds (mean of a life, to the kill or the death), taken (mean HP lost in a life),
- * dealt (mean damage dealt), killed (the share of lives the mob lost), lives }.
+ * fight roll by roll). `sheet`: fightSheet()'s result. Each life is rolled from a source of this function's own
+ * (`seed`); the game's rolls go back to whoever had them. No potion is bought for a life.
+ * Without `food` each life starts at full HP and nothing is eaten. With `food` ({ foods: [{ id, heal }] (as much of
+ * each as is asked), cooldown (seconds between bites), threshold (the share of max HP at or below which auto-eat
+ * bites), maxWaste (food.js pickFood) }) the lives follow one another as the kills of a slay task do: HP is carried
+ * from one life to the next (it does not come back between kills) and auto-eat bites while a mob stands; a death
+ * starts the next life at full HP. Spirit starts full in every life either way.
+ * Returns { seconds (mean of a life, to the kill or the death), taken (mean HP lost in a life), dealt (mean damage
+ * dealt), eaten (mean HP food gave back in a life), killed (the share of lives the mob lost), lives }.
  */
-export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN } = {}) {
+export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN, food = null } = {}) {
   let a = seed >>> 0;
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
-  const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, killed: 0, lives };
+  const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, eaten: 0, killed: 0, lives };
+  const fresh = () => ({ hp: sheet.maxHp, spirit: sheet.maxSpirit });
+  const larder = food ? food.foods.map(f => ({ ...f, held: Infinity })) : [];
+  let state = fresh(), clock = 0;
   try {
     for (let i = 0; i < lives; i++) {
-      const life = mobLife({ G: game.G, player: sheet.player, mob: sheet.mob, state: { hp: sheet.maxHp, spirit: sheet.maxSpirit }, readings });
-      out.seconds += life.seconds; out.taken += life.taken; out.killed += life.killed ? 1 : 0;
-      out.dealt += life.hits.reduce((t, x) => t + x, 0);
+      if (!food) state = fresh(); else state.spirit = sheet.maxSpirit;
+      const eat = food && {
+        clock, cooldown: food.cooldown, wants: s => s.hp <= food.threshold * sheet.maxHp + 1e-9,
+        take(s) {
+          const id = pickFood(larder, sheet.maxHp - s.hp, food.maxWaste);
+          if (id === null) return 0;
+          const before = s.hp;
+          s.hp = Math.min(sheet.maxHp, s.hp + larder.find(f => f.id === id).heal);
+          out.eaten += s.hp - before;
+          return s.hp - before;
+        },
+      };
+      const life = mobLife({ G: game.G, player: sheet.player, mob: sheet.mob, state, readings, food: eat || null });
+      out.seconds += life.seconds; out.taken += life.taken; out.dealt += life.hits.reduce((t, h) => t + h, 0); out.killed += life.killed ? 1 : 0;
+      clock += life.seconds;
+      if (life.died) state = fresh();
     }
   } finally { game.rollWith(was); }
-  for (const k of ['seconds', 'taken', 'dealt', 'killed']) out[k] /= lives;
+  for (const k of ['seconds', 'taken', 'dealt', 'eaten', 'killed']) out[k] /= lives;
   return out;
 }
 

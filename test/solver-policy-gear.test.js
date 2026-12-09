@@ -54,7 +54,7 @@ test('the geared policy makes and wears the goal\'s weapon as soon as its inputs
   assert.equal(sim.queue.lane, 'skills');
 });
 
-test('real game: a new account beats no mob, and its goal is a weapon it can make now that beats the mobs it can be sent to; an armed account has no such goal', { skip }, () => {
+test('real game: a new account has no weapon, and its goal is one it can make now that beats the mobs it can be sent to; an armed account has no such goal', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
   const worn = JSON.stringify(sim.d.equipmentLoadouts), goal = weaponGoal(g, data, sim, currentRates(g, data, sim));
   assert.equal(sim.d.itemsData[goal.item].slot, 'mainhand');

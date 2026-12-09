@@ -77,9 +77,10 @@ test('real game: a level is a step of an order: a milestone behind a level canno
 test('real game: a weapon made is a step of an order: an unarmed account mines, smelts and makes a Copper Dagger, and fights with it in the phases after', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
   const worn = JSON.stringify(sim.d.equipmentLoadouts), items = JSON.stringify([...sim.items]);
-  // unarmed it beats no mob: the lantern cannot come first
-  assert.throws(() => orderPlan(g, data, sim, [[lantern]]), /cannot be had/);
+  // unarmed it wins its fights only by eating through them: the lantern first costs several times what the dagger and then the lantern do
+  const bare = orderPlan(g, data, sim, [[lantern]]);
   const r = orderPlan(g, data, sim, [[{ craft: 'copper_dagger' }], [lantern]]);
+  assert.ok(bare.phases[0].hours > 3 * (r.phases[0].hours + r.phases[1].hours), bare.phases[0].hours + ' against ' + r.phases[0].hours + ' + ' + r.phases[1].hours);
   assert.equal(r.phases.length, 3);
   // the first phase: one dagger made of ten bars, each of an ore; a failed smelt uses its ore too, so more ore than bars
   const at = (id, k) => r.x.get(id + '@p' + k) || 0;
@@ -95,7 +96,6 @@ test('real game: a weapon made is a step of an order: an unarmed account mines, 
   // the second: the lantern's kills, with the dagger worn
   const kills = at('kill:feeble_rage_slime', 1) + at('luckykill:feeble_rage_slime', 1);
   assert.ok(kills > 450 && kills <= 500 + 1e-6, kills + ' kills');
-  assert.equal(at('kill:feeble_rage_slime', 0), 0);
   // the account is as it was: nothing worn, nothing made
   assert.deepEqual([JSON.stringify(sim.d.equipmentLoadouts), JSON.stringify([...sim.items])], [worn, items]);
   // a recipe above the account's level is no step until its level is one before it
