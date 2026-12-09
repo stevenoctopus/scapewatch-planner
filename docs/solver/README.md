@@ -140,9 +140,8 @@ unlocked band is taken at its top rate from its first wave). The other group is 
 taken as written. Today that is four: the Fortress rare rate tops out at 64 x its base (`fortress.rareCap`, from a
 client constant and the HUD's "rate maxed" text); seasonal events are left out (`events.ignored`, Steven's
 decision); the wait for a respawn stores up no attack (`combat.firstAttack`, from the client's combat view, which
-restarts the attack timer when a mob appears; to be timed in the live game); and a clone that defends in PvP earns
-its owner no XP (`pvp.defence`; a PvP fight the player fights is counted as fight time like any other). A test
-keeps that list from growing unseen.
+restarts the attack timer when a mob appears; to be timed in the live game); and PvP is left out (`pvp.ignored`,
+Steven's decision of 2026-12-09; no log entry needs it). A test keeps that list from growing unseen.
 
 | Stage | Floor | Entries covered |
 |---|---|---|

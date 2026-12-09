@@ -13,7 +13,7 @@ const damage = ['gems (flat XP to one of the six attack skills; gem drops are no
 const combat = { closed: false, sources: ['0.5 XP per point of damage dealt while it is the chosen skill', 'gems', 'combat lamps (a gift)', ...gift], missing: damage };
 // Life, Dodge and Defend: only damage pays them (gems and combat lamps go to the six attack skills, by their own
 // tooltips), and damage takes fight time at the top damage rate.
-const fought = (...own) => ({ closed: true, rules: ['combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.serverBonuses', 'combat.specials', 'combat.luckyShares', 'pvp.fight', 'pvp.defence', 'xp.slates', 'xp.lamps', 'xp.bonusScope'],
+const fought = (...own) => ({ closed: true, rules: ['combat.xpPerDamage', 'combat.firstAttack', 'combat.damageRoll', 'combat.serverBonuses', 'combat.specials', 'combat.luckyShares', 'pvp.ignored', 'xp.slates', 'xp.lamps', 'xp.bonusScope'],
   sources: [...own, 'damage: a mob\'s HP for each kill on a slay task, and fight time at the top damage rate on a task or off it; every share doubled as if on a Lucky task', ...gift, 'raids pay none (Atlas systems/delve)'] });
 
 export const XP_LEDGER = {

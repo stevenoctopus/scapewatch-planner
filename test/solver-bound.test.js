@@ -422,8 +422,8 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   // of the rules the game does not publish, the floor may lean on a reading only where the register says how the
   // bound reads the rule (`bound`); the ones taken as written are listed here, so a new one cannot slip in unseen
   const asWritten = r.rules.filter(id => registered(id).status !== 'published' && !registered(id).bound);
-  // (combat.firstAttack: damage takes fight time; pvp.defence: a defending clone earns its owner nothing)
-  assert.deepEqual(asWritten, ['combat.firstAttack', 'events.ignored', 'fortress.rareCap', 'pvp.defence']);
+  // (combat.firstAttack: damage takes fight time; events.ignored and pvp.ignored: Steven's decisions to leave them out)
+  assert.deepEqual(asWritten, ['combat.firstAttack', 'events.ignored', 'fortress.rareCap', 'pvp.ignored']);
   for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade']) {
     assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   }

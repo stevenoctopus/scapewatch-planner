@@ -347,13 +347,9 @@ export const REGISTER = [
   { id: 'combat.luckyShares', status: 'unknown', bound: 'every share of all damage is doubled', plan: 'the chosen skill\'s share is doubled, on damage dealt on a Lucky slay task',
     rule: 'Which combat XP a Lucky slay task doubles, and on which damage. The game\'s text says "Lucky slay tasks: 2x Slay and focus XP"; it does not say that Life and the Dodge or Defend share are left as they are, and nothing published limits how much damage can be dealt while a Lucky task is held.',
     source: 'Client text LUCK_DESC; Atlas systems/slay (developer note: a Lucky slay task pays double Slay XP per kill).', resolve: 'Read the XP drops of a hit on a Lucky slay task.' },
-  { id: 'pvp.fight', status: 'unknown', bound: 'a duel or clan battle the player fights pays no more than a slay fight: its time counts as fight time at the top damage rate', plan: 'PvP is not played',
-    rule: 'Whether damage dealt in a PvP duel or a clan battle pays combat XP. PvP fights are 3 rounds against another player\'s clone, 3 attacks and 3 remote attacks a day, for bloodcoins; no published text names any XP.',
-    source: 'Constants PVP_*; client patch notes ("1v1 clone duels for bloodcoins"). The Atlas has no page on PvP.', resolve: 'Fight one duel and read the XP drops.' },
-  { id: 'pvp.defence', status: 'assumed',
-    rule: 'A clone that defends its owner in a PvP fight earns the owner no XP, and PvP stamps no collection log entry.',
-    source: 'No log entry names PvP or bloodcoins (items.json, the Collections panel). The duel text says the defender "lose[s] nothing but bloodcoins"; in raids a clone is never paid XP (Atlas systems/fortress).',
-    resolve: 'Be attacked once and compare XP before and after; ask the developer.' },
+  { id: 'pvp.ignored', status: 'steven',
+    rule: 'PvP (clone duels and clan battles for bloodcoins) is left out of the model: the route and its floor are for play without it. No collection log entry names PvP or bloodcoins, so the full log does not need it. What a PvP fight pays in XP, to the attacker or to the owner of the defending clone, is not published and is not asked.',
+    source: 'Steven, 2026-12-09: chose "Leave PvP out" when asked "Leave PvP out of the route, like seasonal events?". Constants PVP_* and BLOODCOINS_PER_TASK (1 a task; staked in duels and ranked on the PvP leaderboards; the client has no shop for them); items.json and the Collections panel (no PvP entry); client patch notes ("1v1 clone duels for bloodcoins").' },
 
   // --- Quests and scrolls ---
   { id: 'quest.steps', status: 'published',

@@ -112,6 +112,11 @@ test('the register is well formed: every rule has a source and a status, every o
   for (const r of REGISTER) if (r.status === 'unknown') assert.ok(r.bound && r.plan, r.id);
 });
 
+test('PvP is left out of the model by Steven\'s decision: one rule, and no PvP question stays open', () => {
+  assert.equal(registered('pvp.ignored').status, 'steven');
+  assert.deepEqual(REGISTER.filter(r => r.id.startsWith('pvp.')).map(r => r.id), ['pvp.ignored']);
+});
+
 // --- The game's real modules against what is published ---
 
 const skip = gameMissing() || false; // (node:test skips on null as well)
