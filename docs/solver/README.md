@@ -190,6 +190,7 @@ values, each tied to its registered rule.
   weapons on their own family's loadouts, two-handed weapons. `ammo.js` the Arrow and Missile Savers.
 - `raid.js` one raid wave fought by a party (`raidWave`), the gap between waves, the corruption of a wave's slots;
   `sim.raid(id)` in `play.js` runs a tiered dungeon with clones.
+- `gold.js` what a Plunder gold row pays, the Coin Purses' share, the XP of gold given to Alms (`sim.donate`).
 - `fortress.js` the Fortress: the battle of one run on its clocks (`fortressBattle`), one bag of a member
   (`bagTrip`), the Fortify XP of a bag (`fortifyXp`); `sim.fortress({ you, clones })` in `play.js` runs one.
 - `walk.js` walking: the account's speed (the Movement Speed panel's sum), the time of a walk with movement potions
@@ -241,5 +242,12 @@ guide (`fortress.loop`).
 First reading: a fresh account's party is wiped at wave 6 to 10, depending on the roles; with every role skill at
 14 it reaches wave 11 to 16, close to the runs recorded on one account at those levels.
 
-Not built yet: the Chaos Dungeon, gold, Barter, quests, Potions of Discovery on tasks.
+Gold is in (`gold.js`): a Plunder gold row pays by its tier and by which of the table's two gold rows it is, each
+Coin Purse adds 1%, scrap coins come as a stack, and `sim.donate(gold)` gives gold to Alms for the XP the game's
+Alms panel shows, floor(gold x (1 + the Alms XP bonus)), at no time. The game publishes Plunder's amounts for the
+first and the last tier only (rule `plunder.gold`), so the simulator takes the low end of the range and pays
+tiers 1 to 9 as tier 0, and the bound's side is the high end with tiers 1 to 9 as tier 10. Bard's gold amount is
+not published and counts as nothing (`bard.gold`).
+
+Not built yet: the Chaos Dungeon, Barter, quests, Potions of Discovery on tasks.
 

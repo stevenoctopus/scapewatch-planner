@@ -46,7 +46,10 @@ export function skillingRates(d, G, act, readings = PLAN) {
   };
 }
 
-/** One row of the loot table by weight: its item id, null for a row of nothing, 'scroll_t<k>' for Bard's k-th scroll row. */
+/**
+ * One row of the loot table by weight: its item id, null for a row of nothing, 'scroll_t<k>' for Bard's k-th scroll
+ * row, 'gold_jackpot' for the lighter gold row of a table that has two (Plunder's jackpot).
+ */
 function drawRow(act, uniform) {
   const loot = act.loot;
   if (!loot || !loot.length) return act.id;
@@ -56,6 +59,7 @@ function drawRow(act, uniform) {
     for (let i = 0; i < loot.length; i++) { at -= loot[i].weight; if (at < 0) { pick = i; break; } }
   }
   const id = loot[pick].itemId;
+  if (id === 'gold' && loot.some(r => r.itemId === 'gold' && r.weight > loot[pick].weight)) return 'gold_jackpot';
   return id === 'scroll_drop' ? 'scroll_t' + loot.slice(0, pick).filter(r => r.itemId === 'scroll_drop').length : id;
 }
 

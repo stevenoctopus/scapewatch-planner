@@ -44,6 +44,9 @@ export const PLAN = {
   'fortress.rarePick': 'any', // a Fortress band hit gives any item of the band, owned or not
   'fortress.rewards': { clones: 'scaled', commons: 1 }, // each clone takes its penalty off the host's share; one of a section's common
   'craft.save': 0,           // the chance a craft keeps its materials
+  'plunder.gold': { common: 'low', between: 0 }, // a gold roll pays the low end of its range, rounded down; tiers 1 to 9 pay as tier 0
+  'plunder.scrapCoins': 2,   // the scrap coins of one Plunder row
+  'bard.gold': 0,            // the gold of a Bard gold row
 };
 
 /** What is wrong with PLAN against the register's rules: a key that is no open rule there. */

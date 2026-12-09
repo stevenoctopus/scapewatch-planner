@@ -19,6 +19,7 @@ import { walkSpeed, walkSeconds, walkPixels, bagSlots } from './walk.js';
 import { respawnSeconds, almsRespawnCut, corruptionChance, spiritRegen, lootRoll } from './slay.js';
 import { raidWave, waveGap, slotGrowth } from './raid.js';
 import { fortressBattle, bagTrip, fortifyXp } from './fortress.js';
+import { plunderGold, withPurses, almsXp } from './gold.js';
 import { xpBonus } from './xp.js';
 import { registered } from '../rules/register.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
@@ -181,10 +182,18 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         sim.vitals.hp = Math.min(d.getEffectiveMaxHP(), sim.vitals.hp + G.PASSIVE_HP_REGEN);
         sim.vitals.spirit = Math.min(d.getEffectiveMaxSpirit(), sim.vitals.spirit + G.PASSIVE_SPIRIT_REGEN);
       }
-      for (const row of c.rows) {
+      for (const drawn of c.rows) {
+        const row = drawn === 'gold_jackpot' ? 'gold' : drawn; // the log knows one gold
         won.push(...account.took(book.roll(unit, { row })));
         if (row === null) continue;
         if (act.input) { keep(row); continue; }
+        // gold and scrap coins come as amounts (gold.js): Plunder's by its tier and row, Bard's as rule bard.gold is read
+        if (row === 'gold') {
+          const gold = act.skill === 'plunder' ? plunderGold(act.tier, drawn === 'gold' ? 'common' : 'jackpot', readings) : readings['bard.gold'];
+          if (gold > 0) pack('gold', withPurses(d, G, gold));
+          continue;
+        }
+        if (row === 'scrap_coins') { pack(row, readings['plunder.scrapCoins']); continue; }
         // a raw gathered may turn into its rare version; the log follows what it turned into
         const as = gatheredAs(G, row, uniform), gathered = { of: 'gathered', item: row };
         pack(as.item);
@@ -337,6 +346,19 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const won = [], xp = G.combatXpFlat(itemId, item) * quantity;
       gainXp(skill, xp, won);
       return { xp, entries: won };
+    },
+    /**
+     * Give `gold` to Alms (rule alms.donate): the gold is gone, Alms gains the XP the Alms panel shows for it, and no
+     * time passes. Returns { xp, entries }.
+     */
+    donate(gold) {
+      if (!(Number.isInteger(gold) && gold > 0)) throw new Error('sim: Alms takes a whole amount of gold');
+      const held = sim.items.get('gold') || 0;
+      if (gold > held) throw new Error('sim: ' + gold + ' gold asked, ' + held + ' held');
+      const out = { xp: almsXp(G, gold, bonusOf('alms')), entries: [] };
+      sim.items.set('gold', held - gold);
+      gainXp('alms', out.xp, out.entries);
+      return out;
     },
     /** Scrap a gem weapon for the gems of its upgrades (craft.js scrapping). Returns { gems, gold (paid) }. */
     scrap(itemId) {
