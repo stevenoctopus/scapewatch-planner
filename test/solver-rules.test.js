@@ -244,3 +244,31 @@ test('gold: item values grow 1.8x a tier, Alms pays 1 XP a gold', { skip }, () =
   assert.deepEqual([G.rawItemValue(0), G.rawItemValue(10), G.processedItemValue(10)], [3, 1071, 1607]);
   assert.equal(G.ALMS_XP_PER_GOLD, 1);
 });
+
+test('the Task Weights screen\'s own code gives the Lucky chance of an account', { skip: gameMissing() || false }, () => {
+  const { G, newWeights } = game();
+  const d = account({ luck: 1 });
+  d.unlocks.relics = {};
+  const w = newWeights(d);
+  // a fresh account: the base chance and Luck level 1 (the Atlas's "default chance is 0.51%")
+  assert.ok(Math.abs(w._calcLuckChance(0, 'fish') - (G.LUCK_BASE + G.LUCK_STEP_PER_LEVEL)) < 1e-12);
+  assert.equal(w._getLuckUnlockCount(), 0);
+  // the Luck lever counts for skilling rolls only; a slay roll has its own cap
+  w.weights = { skills: { luck: 3 } };
+  assert.ok(Math.abs(w._calcLuckChance(null, 'fish') - (G.LUCK_BASE + G.LUCK_STEP_PER_LEVEL + 3 * G.LUCK_STEP_PER_LEVER)) < 1e-12);
+  assert.ok(Math.abs(w._calcLuckChance(null, null, true) - (G.LUCK_BASE + G.LUCK_STEP_PER_LEVEL)) < 1e-12);
+  // what the account owns counts: the Luck pet is one unlock, a telescope adds on top of the cap
+  d.pets.luck = { normal: 1, shiny: 0 };
+  d.unlocks.relics.telescope_t0 = true;
+  assert.equal(w._getLuckUnlockCount(), 1);
+  assert.ok(Math.abs(w._calcLuckChance(0, 'fish') - (G.LUCK_BASE + G.LUCK_STEP_PER_LEVEL + G.LUCK_STEP_PER_UNLOCK + G.TELESCOPE_LUCK_BONUS_PER)) < 1e-12);
+  // each copy keeps its own lever settings
+  assert.equal(newWeights(d).weights, null);
+});
+
+test('the slay masters are the game\'s own table: tier, mob name prefix and Slay level', { skip: gameMissing() || false }, () => {
+  const { G, slayTiers } = game();
+  assert.deepEqual(slayTiers.map(t => [t.id, t.prefix, t.levelMin]), [['tier1', 'Feeble', 1], ['tier2', 'Dire', 30], ['tier3', 'Savage', 50], ['tier4', 'Fell', 70], ['tier6', 'Chaos', 75], ['tier5', 'Ancient', 90]]);
+  assert.equal(slayTiers.find(t => t.prefix === 'Chaos').levelMax, G.EXTENDED_MAX_LEVEL);
+  assert.ok(Object.isFrozen(slayTiers));
+});

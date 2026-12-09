@@ -30,6 +30,12 @@ const CLIENT_AT = /([A-Za-z_$][\w$]*)=\{connected:!1,initialized:!1/;
 // Where the Unlocks and Collections panel object starts, by its first keys. It holds the game's own list of what is
 // in each Collections section and its own count of how many of them an account owns.
 const PANEL_AT = /([A-Za-z_$][\w$]*)=\{_container:null,_built:!1,_perksWrap:null/;
+// Where the Task Weights screen's object starts, by its first keys. It holds the game's own working of what the
+// screen shows: the Lucky chance of a rolled task, the count of Luck unlocks, the almanacs' lever multiplier, the
+// Quests share.
+const WEIGHTS_AT = /([A-Za-z_$][\w$]*)=\{element:null,currentView:"total",currentSkillId:null/;
+// The slay masters' table of the queue panel: each tier's id, mob name prefix, Slay levels and master.
+const TIERS_AT = /_TIERS:(?=\[\{id:"tier1",prefix:)/;
 // How every shared module ends: it hands itself to the page (or to Node).
 const MODULE_TAIL = '(typeof window!="undefined"?window:typeof globalThis!="undefined"?globalThis:this)';
 const MODULE_HEAD = '(function(e){';
@@ -55,9 +61,9 @@ const PANEL_FORBIDDEN = /\b(globalThis|self|eval|Function|import|require|constru
 // Rules every part of the solver relies on; a Constants without them is not the rules module.
 const REQUIRED = ['MAX_LEVEL', 'XP_HARD_CAP', 'SUCCESS_BASE', 'MIN_ACTION_DURATION', 'PET_XP_DIVISOR', 'successRate', 'luckChance', 'actionDurationFinal', 'chestDToolOneIn'];
 
-/** The source text that starts at `text[open]` (a `{` or `(`) and runs to its matching close, skipping strings. */
+/** The source text that starts at `text[open]` (a `{`, `[` or `(`) and runs to its matching close, skipping strings. */
 function balanced(text, open) {
-  const up = text[open], down = up === '{' ? '}' : ')';
+  const up = text[open], down = up === '{' ? '}' : up === '[' ? ']' : ')';
   let quote = null, d = 0, i = open;
   for (; i < text.length; i++) {
     const c = text[i];
@@ -113,6 +119,24 @@ export function panelSource(text) {
   return balanced(text, at.index + at[1].length + 1);
 }
 
+// The working of the Task Weights screen the solver uses. The object also draws the screen (hundreds of methods,
+// with text patterns the simple reader above cannot step over), so only these methods are taken, each as written.
+const WEIGHTS_METHODS = ['_getLuckUnlockCount', '_calcLuckChance', '_isRelicEnabled', '_getOwnedTelescopeCount', '_getSkillLever',
+  '_getActivityLever', '_getNodeLever', '_leverMult', '_activityLeverMult', '_slayLeverMult', '_getQuestSextantBonus', '_hasViableQuestSteps'];
+
+/** An object literal holding the Task Weights screen's working methods (WEIGHTS_METHODS), cut from the bundle `text`. */
+export function weightsSource(text) {
+  const at = WEIGHTS_AT.exec(text);
+  if (!at) throw new Error('game rules: the Task Weights object was not found in the game script');
+  const parts = WEIGHTS_METHODS.map(name => {
+    const head = text.indexOf(name + ':function(', at.index);
+    if (head < 0) throw new Error('game rules: the Task Weights object has no ' + name);
+    const body = text.indexOf('{', head);
+    return text.slice(head, body) + balanced(text, body);
+  });
+  return '{weights:null,slayData:null,' + parts.join(',') + '}';
+}
+
 /** The shared modules of MODULES found in the bundle `text`: { name: source of its `(function(e){…})` }. */
 export function moduleSources(text) {
   const out = {};
@@ -143,9 +167,14 @@ export function moduleSources(text) {
  *  - newPanel(client): a copy of the game's Unlocks and Collections panel object reading that client copy. Only its
  *    listing and counting methods are of use here (_computeSectionStats, _getChestDrops, _getRaidRares, …); the ones
  *    that draw need a page and throw.
+ *  - newWeights(client): a copy of the game's Task Weights screen object reading that client copy. Set its `weights`
+ *    ({ skills: { skill: lever }, activities, nodes }) and call its working (_calcLuckChance, _getLuckUnlockCount,
+ *    _activityLeverMult, _getQuestSextantBonus, …); the methods that draw need a page and throw.
+ *  - slayTiers: the queue panel's table of slay masters, [{ id, prefix, levelMin, levelMax, master }] (null when the
+ *    script has none).
  * `data.raidTrees` is the game's raid-trees.json (the talent trees); without it talents count for nothing.
  */
-export function loadGame(text, data = {}) {
+export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel, newWeights }
   const G = loadGameRules(text);
   const { name } = constantsSource(text);
   const page = {}; // what the modules see as `window`
@@ -165,6 +194,23 @@ export function loadGame(text, data = {}) {
   const panel = panelSource(text);
   refuse(panel, 'the Collections panel object', PANEL_FORBIDDEN);
   const makePanel = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...MODULES, ...SHADOWED, 'process', 'return (' + panel + ')');
-  return { G, modules: page, newClient: () => make(G, page, ...shared), newPanel: client => makePanel(G, client, page, ...shared) };
+  // the slay masters' table, where the script has one
+  const tiersAt = TIERS_AT.exec(text);
+  let slayTiers = null;
+  if (tiersAt) {
+    const src = balanced(text, tiersAt.index + tiersAt[0].length);
+    refuse(src, 'the slay masters\' table', FORBIDDEN);
+    slayTiers = Object.freeze(new Function(name, 'return ' + src)(G).map(t => Object.freeze(t)));
+  }
+  // the Task Weights object is looked for when first asked for: a script without it still gives the rest
+  let makeWeights = null;
+  const weightsMaker = () => {
+    if (makeWeights) return makeWeights;
+    const weights = weightsSource(text);
+    refuse(weights, 'the Task Weights object', PANEL_FORBIDDEN);
+    return makeWeights = new Function(name, CLIENT_AT.exec(text)[1], 'window', ...MODULES, ...SHADOWED, 'process', 'return (' + weights + ')');
+  };
+  return { G, modules: page, newClient: () => make(G, page, ...shared), newPanel: client => makePanel(G, client, page, ...shared),
+    newWeights: client => weightsMaker()(G, client, page, ...shared), slayTiers };
 }
 
