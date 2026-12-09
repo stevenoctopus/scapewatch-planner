@@ -33,10 +33,12 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  * G: the game's Constants. d: a client copy owning nothing (entries/gameEntries.js emptyAccount). skills: skill ids.
  * xpTable: { level: XP }. activities: Map 'skill/activity' → activity (entries/world.js). entries: the log's entries
  * with needs. total: the size of the log. uniform(): numbers in [0, 1). readings: how open rules are read.
+ * held: an account under way instead of a fresh one, on a client copy that already shows it (accountFrom):
+ * { xp: { skill: XP }, owned: [entry ids], items: { id: count }, credits, barterCredits }.
  * Returns the simulation: { clock (seconds played), d, account, book, items (Map item id → held), credits,
  * tasksDone, act(), runTask() }.
  */
-export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier, startMs = 0, chests = null }) {
+export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier, startMs = 0, chests = null, held = null }) {
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
   const raidOf = new Map(raids.map(r => [r.id, r])), partySize = registered('raid.fullParty').value.size;
@@ -54,11 +56,16 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     const now = Object.values(account.skills).reduce((t, s) => t + s.level, 0);
     if (sim) sim.skillCredits.shared += (now - levelsHeld) * (G.TOTAL_CREDIT_PER_LEVEL_UP || 0);
     levelsHeld = now;
-  } });
+  }, xp: held && held.xp || {} });
   let levelsHeld = Object.values(account.skills).reduce((t, s) => t + s.level, 0);
   d.skills = account.skills;
   d.collectionsTotal = total;
   d.collectionsCount = 0;
+  // an account that is under way: the entries it owns are the book's from the start (the client copy came with them)
+  for (const id of held && held.owned || []) {
+    if (!byId.has(id)) throw new Error('sim: the account holds ' + id + ', which is no entry of the log');
+    book.owned.add(id); account.entries++; d.collectionsCount++;
+  }
   const rated = new Map(); // activity key → { version, rates }
   const ratesOf = (key, act) => {
     const kept = rated.get(key);
@@ -99,9 +106,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     if (xp > 0) { unpaid -= xp * G.VIGOR_XP_PER_PIXELS; gainXp('vigor', xp, won); }
     return seconds;
   };
-  /** The bank trips a full bag asks for at node `at`: there and back, as often as the bag is full. */
-  const bankTrips = (at, out) => {
-    const node = nodeOf.get(at), slots = bagSlots(d, G);
+  /** The bank trips a full bag asks for at node `at`: there and back, as often as the bag is full; `taken` slots hold nothing made. */
+  const bankTrips = (at, out, taken = 0) => {
+    const node = nodeOf.get(at), slots = bagSlots(d, G) - taken;
     while (mapped && node && node.type !== 'bank' && bag.slots >= slots) {
       out.seconds += travel(2 * node.nearestBankDistance, out.entries);
       out.trips++;
@@ -367,7 +374,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           const c = sim.act(task.activity, { lucky: task.lucky });
           out.seconds += c.seconds; out.cooldowns++; out.progress += c.progress; out.entries.push(...c.entries);
           if (c.died) { out.died = true; sim.die(act.skill); return out; } // out of HP on a failed Plunder attempt
-          if (out.progress < task.quantity) bankTrips(sim.place, out); // a full bag is banked while the task goes on
+          // a full bag is banked while the task goes on; at a stall some slots hold no bought item (bank.barterBag)
+          if (out.progress < task.quantity) bankTrips(sim.place, out, act.skill === 'barter' ? readings['bank.barterBag'] || 0 : 0);
         }
       } finally { carried = null; }
       sim.credits += G.REROLL_CREDIT_PER_TASK_COMPLETE;
@@ -987,5 +995,10 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       return out;
     },
   };
+  if (held) {
+    for (const [id, n] of Object.entries(held.items || {})) if (n > 0) sim.items.set(id, n);
+    if (held.credits !== undefined) sim.credits = held.credits;
+    if (held.barterCredits !== undefined) sim.barterCredits = held.barterCredits;
+  }
   return sim;
 }

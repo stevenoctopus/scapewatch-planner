@@ -3,7 +3,7 @@ import { newSim } from './play.js';
 import { newQueue } from './queue.js';
 import { stallItems } from './barter.js';
 import { viableSteps } from './quests.js';
-import { collectionLog, emptyAccount, fortressBandChance } from '../entries/index.js';
+import { collectionLog, emptyAccount, accountFrom, owns, fortressBandChance } from '../entries/index.js';
 import { seeded } from '../bound/sampled.js';
 
 /**
@@ -12,10 +12,24 @@ import { seeded } from '../bound/sampled.js';
  * Returns the simulation (play.js) with `queue` (queue.js), `weights` (the lever settings the queue rolls by, as the
  * game's Task Weights screen holds them: set weights.weights) and `log`. The game's shared modules roll with this
  * simulation's numbers from here on (one simulation at a time per loaded game).
+ * init: an account under way instead of a fresh one: the server's own login message, as the planner's export keeps
+ * it (gameInit). Taken from it: XP, the log entries owned (checked against the server's count), bank and bag,
+ * reroll and barter credits, the place, HP and spirit, the loadout worn, auto-eat, and all the client copy reads
+ * from the message itself (gear, potions, quests, scrolls, unlocks, daily tools). Not taken yet: the queue's rows
+ * and lever settings, skill credits, the Barter panel as rolled, bank diary progress (the server sends those apart).
  */
-export function gameSim(game, data, { seed = 1, total, startMs = 0 } = {}) {
+export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null } = {}) {
   const { G } = game, log = collectionLog(game, data, { total });
-  const d = emptyAccount(game, data), uniform = seeded(seed);
+  const d = init ? accountFrom(game, data, init) : emptyAccount(game, data), uniform = seeded(seed);
+  let held = null;
+  if (init) {
+    // the entries the account owns, read off the client copy; the server's own count has to agree
+    const owned = log.entries.filter(e => owns(d, e)).map(e => e.id);
+    if (owned.length !== init.collectionsCount) throw new Error('sim: the server counts ' + init.collectionsCount + ' log entries on this account, the list finds ' + owned.length);
+    const items = {};
+    for (const row of [...(init.bank || []), ...(init.inventory || [])]) if (row && row.qty > 0) items[row.itemId] = (items[row.itemId] || 0) + row.qty;
+    held = { xp: Object.fromEntries(Object.entries(init.skills).map(([id, s]) => [id, s.xp])), owned, items, credits: init.rerollCredits, barterCredits: init.barterRerollCredits };
+  }
   d.nodesData = data.nodes; d.skillsData = { skills: data.skills };
   if (data.paths) d.pathsData = data.paths;
   // a chance the game gives as a curve: the Fortress bands at their registered ramp (the Chaos Dungeon is not played yet)
@@ -30,7 +44,15 @@ export function gameSim(game, data, { seed = 1, total, startMs = 0 } = {}) {
   weights.weights = weights.weights || { skills: {}, activities: {}, nodes: {} };
   const sim = newSim({ G, d, skills: data.skills.map(s => s.id), xpTable: data.xpTable, activities: log.world.activities,
     entries: log.entries, total: log.total, uniform, curve, modules: game.modules, tooltips: game.newTooltips(d), world: log.world, encounters: data.encounters, mobTypes: data.mobTypes, raids: data.raids,
-    levers: weights.weights, startMs, chests: data.chests });
+    levers: weights.weights, startMs, chests: data.chests, held });
+  if (init) {
+    // where and how the account stands: at a node of the map (else its respawn bank), with the HP, the spirit, the loadout and the auto-eat settings it has
+    sim.place = data.nodes.some(n => n.id === init.currentNodeId) ? init.currentNodeId : init.respawnNodeId;
+    sim.seen.add(sim.place);
+    sim.loadout = init.equippedLoadout;
+    sim.vitals = { hp: init.currentHP, spirit: init.spiritPoints };
+    if (init.autoEatSettings) sim.autoEat = { ...init.autoEatSettings };
+  }
   game.rollWith(uniform); // the game's attack code rolls with this run's luck
   const itemOf = new Map(log.entries.map(e => [e.id, e.itemId]));
   const ownsItem = id => { for (const e of sim.book.owned) if (itemOf.get(e) === id) return true; return false; };

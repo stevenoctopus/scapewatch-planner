@@ -22,6 +22,13 @@ test('every skill starts at level 1 with no XP, and Life at its starting XP', ()
   assert.deepEqual(a.skills.life, { level: 3, xp: 30 });
 });
 
+test('an account can start from the XP it holds: each skill at that XP and the level it gives', () => {
+  const a = newAccount({ G, skills, xpTable, book: logbook([], { uniform: seq(0.999) }), xp: { mine: 35, luck: 400 } });
+  assert.deepEqual(a.skills.mine, { level: 3, xp: 35 });
+  assert.deepEqual(a.skills.luck, { level: 5, xp: 400 });
+  assert.deepEqual(a.skills.life, { level: 3, xp: 30 }); // not named: as a fresh account has it
+});
+
 test('XP adds up and the level is the XP table\'s, up to the skill\'s top level', () => {
   const a = make();
   assert.deepEqual(a.addXp('mine', 9), { levels: 0, entries: [] });

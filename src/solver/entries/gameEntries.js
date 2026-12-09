@@ -27,6 +27,24 @@ export function emptyAccount(game, data) {
   return d;
 }
 
+/**
+ * A client copy holding the game's data files and one account: `init` is the server's own message at login, as the
+ * planner's export keeps it (gameInit), applied by the game's own applyInit. The copy takes a copy of `init`, so
+ * play on it leaves the export as it was. An export is one account's state, good to start from and to observe; it
+ * proves no rule.
+ */
+export function accountFrom(game, data, init) {
+  const d = emptyAccount(game, data);
+  // what applyInit draws (the fog mask, the camera) is the screen's and has no place here
+  for (const drawn of ['_initFogMaskFull', '_initFogMaskCanvas', 'updateCamera']) d[drawn] = () => {};
+  d.applyInit(structuredClone(init));
+  d.itemsData = data.items; d.encounters = data.encounters; d.questsData = data.quests; d.raidsData = data.raids;
+  if (data.nodes) d.nodesData = data.nodes;
+  if (data.skills) d.skillsData = { skills: data.skills };
+  if (data.paths) d.pathsData = data.paths;
+  return d;
+}
+
 /** What the game lists in one section, as entries without ids yet. `game` carries the game's own descriptor. */
 function listSection(section, G, panel, d) {
   const out = [];
@@ -110,6 +128,19 @@ export function own(d, entry, sets = []) {
   } else {
     (d.collections[section] ||= {})[itemId] = true;
   }
+}
+
+/** Whether the account on the client copy `d` owns `entry`: read where own() writes, and where the server's own state has it. */
+export function owns(d, entry) {
+  const { section, group, itemId } = entry;
+  if (section === 'pets') return ((d.pets || {})[group === 'all_skills' ? 'allSkills' : group] || {})[itemId] > 0;
+  if (section === 'capes') {
+    if (group === 'all_skills') return !!(d.capes || {})[itemId === 'cape' ? 'maxCape' : 'trimmedMaxCape'];
+    return !!((d.capes || {})[group] || {})[itemId === 'cape' ? 'skillCape' : 'trimmedCape'];
+  }
+  if (section === 'lucky_tools') return !!((d.unlocks || {}).tools || {})[itemId];
+  if (section === 'quests') return ((d.quests || {}).completed || []).includes(itemId);
+  return !!((d.collections || {})[entry.mob ? group : section] || {})[itemId];
 }
 
 /**

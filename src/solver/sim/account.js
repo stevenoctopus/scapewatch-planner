@@ -13,7 +13,7 @@
  * when a gain raises that skill's level.
  * Returns { skills, entries, addXp(skill, amount), took(ids) }.
  */
-export function newAccount({ G, skills: ids, xpTable, book, own = () => {}, levelled = () => {} }) {
+export function newAccount({ G, skills: ids, xpTable, book, own = () => {}, levelled = () => {}, xp: held = {} }) {
   const top = Math.max(...Object.keys(xpTable).map(Number));
   const levelAt = (skill, xp, from) => {
     const max = Math.min(G.maxLevelFor(skill), top);
@@ -23,7 +23,7 @@ export function newAccount({ G, skills: ids, xpTable, book, own = () => {}, leve
   };
   const skills = {};
   for (const id of ids) {
-    const xp = id === 'life' ? G.LIFE_STARTING_XP : 0;
+    const xp = held[id] !== undefined ? held[id] : id === 'life' ? G.LIFE_STARTING_XP : 0;
     skills[id] = { level: levelAt(id, xp, 1), xp };
   }
   const read = skill => skills[skill];

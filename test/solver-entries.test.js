@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { gameEntries, collectionLog, buildWorld, needFaults, lootShare, gatesOf, unitFault, fortressBandChance } from '../src/solver/entries/index.js';
+import { own, owns, gameEntries, collectionLog, buildWorld, needFaults, lootShare, gatesOf, unitFault, fortressBandChance } from '../src/solver/entries/index.js';
 import { REGISTER, registered } from '../src/solver/rules/register.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -42,6 +42,25 @@ test('the entry list is the game\'s own listing, one id per entry, and the uncou
   assert.deepEqual(entries.map(e => e.id), ['chest_t0/coin_purse_t0', 'chest_t0/looters_sack_t0',
     'feeble/feeble_rat/feeble_gem', 'feeble/feeble_rat/copper_ore', 'feeble/feeble_bat/feeble_gem']);
   assert.equal(entries[2].game.oneInChance, 500, 'the game\'s own descriptor travels with the entry');
+});
+
+test('owns() reads an account for an entry the way own() writes it: log sections, mob drops, pets, capes, lucky tools, quests', () => {
+  const d = () => ({ itemsData: {}, unlocks: { tools: {} }, pets: {}, capes: {}, collections: {}, quests: { active: {}, completed: [] } });
+  const kinds = [
+    { section: 'chest_t0', itemId: 'coin_purse_t0' }, { section: 'feeble', group: 'feeble_rat', itemId: 'feeble_gem', mob: true },
+    { section: 'pets', group: 'mine', itemId: 'shiny' }, { section: 'pets', group: 'all_skills', itemId: 'normal' },
+    { section: 'capes', group: 'mine', itemId: 'cape' }, { section: 'capes', group: 'mine', itemId: 'trimmed' }, { section: 'capes', group: 'all_skills', itemId: 'trimmed' },
+    { section: 'lucky_tools', group: 'mine', itemId: 'pickaxe_lucky' }, { section: 'quests', itemId: 'lost_net' },
+  ];
+  for (const entry of kinds) {
+    const account = d();
+    assert.equal(owns(account, entry), false, JSON.stringify(entry));
+    own(account, entry);
+    for (const other of kinds) assert.equal(owns(account, other), other === entry, JSON.stringify(entry) + ' / ' + JSON.stringify(other));
+  }
+  // as the server sends them: a log entry holds the time it was stamped, a pet its count, an account that never had one has no row
+  const sent = { ...d(), collections: { chest_t0: { coin_purse_t0: 1796328709597 } }, pets: { mine: { normal: 0, shiny: 2 } } };
+  assert.deepEqual(kinds.map(e => owns(sent, e)), [true, false, true, false, false, false, false, false, false]);
 });
 
 test('a list the game\'s own counter does not agree with is refused, and so is a wrong server total', () => {

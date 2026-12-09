@@ -2,7 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gameSim } from '../src/solver/sim/game.js';
-import { game, logData, logMissing } from './solver/game.js';
+import { game, logData, logMissing, exportFile, exportData } from './solver/game.js';
+import { accountFrom } from '../src/solver/entries/index.js';
+import { walkSpeed } from '../src/solver/sim/walk.js';
 
 const skip = logMissing() || false;
 
@@ -267,4 +269,43 @@ test('the Fortress spots are no places for a task: no activity is offered there'
   const sim = gameSim(game(), logData(), { seed: 1 });
   for (const act of sim.log.world.activities.values()) for (const n of act.nodes) assert.ok(!n.startsWith('gauntlet_'), act.skill + '/' + act.id + ' at ' + n);
   for (const key of sim.queue.skillingOdds().keys()) assert.ok(!key.includes('@gauntlet_'), key);
+});
+
+test('an export\'s account on the game\'s client copy: its levels, what it owns, and the walking speed the game\'s own sums give it', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
+  const g = game(), data = logData(), init = exportData().gameInit;
+  const d = accountFrom(g, data, init);
+  assert.equal(d.skills.vigor.level, init.skills.vigor.level);
+  assert.equal(d.getTotalLevel(), Object.values(init.skills).reduce((t, s) => t + s.level, 0));
+  assert.equal(d.collectionsCount, init.collectionsCount);
+  assert.deepEqual(d.scrolls, init.scrolls);
+  assert.equal(d.itemsData, data.items); // the game's data stays on the copy
+  // speed = the game's movementSpeed at the effective Vigor level, raised by the move bonuses owned
+  const speed = walkSpeed(d, g.G, g.modules);
+  assert.ok(speed.base >= g.G.movementSpeed(init.skills.vigor.level));
+  assert.ok(speed.bonus >= 0 && speed.bonus < 1);
+  // the copy is the caller's own: the export is not changed by play on it
+  d.skills.vigor.level = 99;
+  assert.notEqual(init.skills.vigor.level, 99);
+});
+
+test('a simulation from an export\'s account: its levels, the log entries it owns by the game\'s own count, what it holds, where and how it stands', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
+  const init = exportData().gameInit;
+  const sim = gameSim(game(), logData(), { seed: 3, init });
+  for (const [skill, s] of Object.entries(init.skills)) assert.deepEqual([skill, sim.account.skills[skill].level, sim.account.skills[skill].xp], [skill, s.level, s.xp]);
+  // the entries found owned on the client copy are as many as the server counts
+  assert.equal(sim.book.owned.size, init.collectionsCount);
+  assert.equal(sim.d.collectionsCount, init.collectionsCount);
+  assert.equal(sim.book.left, sim.log.total - init.collectionsCount);
+  const gold = init.bank.find(b => b.itemId === 'gold');
+  assert.equal(sim.items.get('gold'), gold.qty);
+  assert.deepEqual([sim.credits, sim.barterCredits, sim.loadout], [init.rerollCredits, init.barterRerollCredits, init.equippedLoadout]);
+  assert.deepEqual(sim.vitals, { hp: init.currentHP, spirit: init.spiritPoints });
+  assert.deepEqual(sim.autoEat, init.autoEatSettings);
+  assert.equal(sim.place, sim.d.nodesData.some(n => n.id === init.currentNodeId) ? init.currentNodeId : init.respawnNodeId);
+  // play goes on from there: a task at the account's own levels
+  const before = sim.account.skills.fish.xp;
+  const r = sim.runTask({ kind: 'skilling', skill: 'fish', activity: 'fish/raw_shrimp', node: sim.log.world.activities.get('fish/raw_shrimp').nodes[0], quantity: 3 });
+  assert.ok(r.seconds > 0 && sim.account.skills.fish.xp > before);
+  // an account whose log the list does not count like the server is refused
+  assert.throws(() => gameSim(game(), logData(), { init: { ...init, collectionsCount: init.collectionsCount + 1 } }), /sim: the server counts \d+ log entries on this account, the list finds \d+/);
 });

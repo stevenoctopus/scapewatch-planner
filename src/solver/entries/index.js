@@ -3,7 +3,7 @@ import { gameEntries } from './gameEntries.js';
 import { buildWorld } from './world.js';
 import { withNeeds, needFaults } from './needs.js';
 
-export { gameEntries, sectionKeys, emptyAccount, own } from './gameEntries.js';
+export { gameEntries, sectionKeys, emptyAccount, accountFrom, own, owns } from './gameEntries.js';
 export { buildWorld, unitFault, gatesOf, activitiesOf, lootShare, CHAOS_BANDS } from './world.js';
 export { needOf, withNeeds, needFaults, fortressBandChance } from './needs.js';
 

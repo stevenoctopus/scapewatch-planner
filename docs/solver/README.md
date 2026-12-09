@@ -353,5 +353,26 @@ back on Skilling and the row added is the death's. Where a row enters that the q
 Auditor's Docket is not stated (`queue.rowGain`): the plan lets it enter like any new row. Which row, option, lane
 and bar to choose is the policy's work (step 6).
 
+A simulation can start from an account that is under way (`gameSim(game, data, { init })`): `init` is the
+server's own login message, as the planner's export keeps it (`gameInit`). The game's own `applyInit` puts it on
+the client copy (`accountFrom`), and the simulation takes the XP, the log entries owned (`owns`; their count has to
+equal the server's own, or the start is refused), bank and bag, credits, the place, HP and spirit, the loadout and
+the auto-eat settings from it. Not taken yet: the queue's rows and lever settings, skill credits, the Barter panel
+as rolled and bank diary progress, which the server sends apart.
+
+Recorded play is held against the simulator by `replay.js` and `node scripts/replay.mjs [export.json]`. An export
+is one account's play and proves no rule, but a rule read wrongly shows up as recorded play the simulator cannot
+have produced. The report gives: how long recorded actions took against the length the game's sums give; each
+walk between two tasks against the client's own route at the speeds the account can have had then (`fits`,
+`faster` for a teleport or a movement potion, `slower`); each pause in a task against the way to the nearest bank
+and back, with the actions and successes since the bag was last empty. With `--raid feeble --runs 400` it plays a
+dungeon many times from the export's account, to hold a recorded run against the spread (`--food`, `--ammo`,
+`--potion`, `--eat`, `--only-food` state what the run started with). On the export of 9 Dec 2026: 16,016 action
+lengths with a median 0.02 s off; 117 of 139 routed walks fit, 15 are faster (teleports and potions, one
+unexplained), 7 slower by 5 to 30 s; trips came after 28 processing actions, 28 gathered items and, at a Barter
+stall, 26 buys (rule bank.barterBag, which the simulator now follows). The recorded Feeble run of 8 Dec (wiped on
+wave 4 at 162.7 s) lies inside the simulator's spread on every count (400 runs: all wiped, 3 waves cleared at the
+median, 141 to 231 s).
+
 Not built yet: the Chaos Dungeon (its waves are made by the server; it waits for recorded runs).
 

@@ -94,6 +94,24 @@ test('a Barter task carries gold by the Barter level, runs on scrap coins once i
   assert.equal(sim.credits, 1);
 });
 
+test('at a stall two slots of the bag hold no bought item, as rule bank.barterBag is read: a trip to the bank after every bagful less two', () => {
+  const nodes = [{ id: 'home_bank', type: 'bank' }, { id: 'market', type: 'skill', nearestBankId: 'home_bank', nearestBankDistance: 100 }];
+  const mapped = readings => newSim({
+    G: { ...G, WITHDRAW_COINS_AMOUNT_PER_BARTER_LEVEL: 1e6, INVENTORY_SLOTS: 6, SATCHEL_SLOTS_PER: 4, VIGOR_XP_PER_PIXELS: 500, RESPAWN_NODE_ID: 'home_bank', MOVEMENT_POTION_LOOKUP: {} },
+    d: { ...client(), nodesData: nodes, pathsData: { bankPaths: {} }, activePotions: { movement: [] }, getPathDistance: (a, b) => (a === b ? 0 : 100) },
+    skills: ['barter', 'vigor', 'life', 'luck'], xpTable: { 1: 0, 2: 3000 }, entries: [], uniform: seq(0.5, 0.6), speed: () => ({ base: 10, bonus: 0 }), readings,
+    activities: new Map([['barter/fish_stall', { skill: 'barter', id: 'fish_stall', tier: 0, level: 1, kind: 'processing', xp: 9, nodes: ['market'], buys: [{ itemId: 'raw_shrimp', weight: 1 }] }]]),
+  });
+  assert.equal(PLAN['bank.barterBag'], 2);
+  const run = sim => { sim.items.set('gold', 1e6); return sim.runTask({ kind: 'skilling', activity: 'barter/fish_stall', node: 'market', quantity: 10 }); };
+  // a bag of 6 with 2 slots taken: a trip of 2 x 100 px after the 4th and the 8th buy; 10 s to the market, 10 actions of 10 s
+  const plan = run(mapped(PLAN));
+  assert.deepEqual([plan.trips, plan.seconds], [2, 10 + 100 + 2 * 20]);
+  // read with every slot free, the one trip comes after the 6th buy
+  const free = run(mapped({ ...PLAN, 'bank.barterBag': 0 }));
+  assert.deepEqual([free.trips, free.seconds], [1, 10 + 100 + 20]);
+});
+
 // --- the panel ---
 const world = {
   items: {

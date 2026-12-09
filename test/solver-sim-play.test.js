@@ -56,6 +56,25 @@ test('a success stores the item, pays the XP and stamps the first-action entry, 
   assert.equal(sim.d.collectionsCount, 1);
 });
 
+test('a simulation can start from an account as it stands: its XP, the entries it owns, what it holds, its credits', () => {
+  const d = client();
+  d.collections = { skilling_gather: { raw_crab: 1796328709597 } }; // the client copy came with the entry, as the server sent it
+  const sim = newSim({
+    G, d, skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map([['fish/raw_crab', crab]]), entries: [first], uniform: seq(0.1, 0.5),
+    held: { xp: { fish: 120, luck: 45 }, owned: ['skilling_gather/fish/raw_crab'], items: { raw_crab: 7, gold: 300 }, credits: 12, barterCredits: 4 },
+  });
+  assert.deepEqual([sim.account.skills.fish, sim.account.skills.luck], [{ level: 3, xp: 120 }, { level: 2, xp: 45 }]);
+  assert.equal(sim.d.skills, sim.account.skills);
+  assert.deepEqual([sim.book.owned.has('skilling_gather/fish/raw_crab'), sim.book.left, sim.account.entries, sim.d.collectionsCount], [true, 0, 1, 1]);
+  assert.deepEqual([sim.items.get('raw_crab'), sim.items.get('gold'), sim.credits, sim.barterCredits], [7, 300, 12, 4]);
+  // an entry held is not won again and pays no Luck XP; the action runs at the held level's rate (10 - 3 s)
+  const r = sim.act('fish/raw_crab');
+  assert.deepEqual([r.entries, sim.clock, sim.account.skills.luck.xp, sim.items.get('raw_crab')], [[], 7, 45, 8]);
+  assert.equal(sim.d.collections.skilling_gather.raw_crab, 1796328709597); // the client copy is left as it came
+  assert.throws(() => newSim({ G, d: client(), skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30 }, activities: new Map(), entries: [first], uniform: seq(0.5), held: { owned: ['no/such/entry'] } }),
+    /sim: the account holds no\/such\/entry, which is no entry of the log/);
+});
+
 test('the client copy reads this account\'s levels, so the next action is at the new level\'s rate', () => {
   const sim = make(seq(0.1, 0.5));
   sim.act('fish/raw_crab'); // 9 s at level 1; 20 XP

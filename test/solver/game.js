@@ -2,7 +2,7 @@
 // SW_GAME_DATA (default /mnt/project-files/data/game-data), where they are kept as the game serves them (gzipped).
 // The files are the game's and are not in this repository, so a test that needs them skips where they are missing:
 // gameMissing() gives the reason for t.skip, or null. Not a test file itself.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { loadGame } from '../../src/solver/rules/gameRules.js';
@@ -65,3 +65,18 @@ export function account(levels = {}) {
   d.pets = {}; d.capes = {};
   return d;
 }
+
+/**
+ * One account's export of the planner (observation only: it proves no rule), for replays and for starting from a
+ * real account: env SW_EXPORT, else the newest scapewatch-data-<date>[-<hhmm>].json in SW_EXPORT_DIR (default
+ * /mnt/project-files/data). null where there is none; the file is not in this repository.
+ */
+export function exportFile() {
+  if (process.env.SW_EXPORT) return existsSync(process.env.SW_EXPORT) ? process.env.SW_EXPORT : null;
+  const dir = process.env.SW_EXPORT_DIR || '/mnt/project-files/data';
+  const key = f => f.replace(/\.json$/, '').replace(/^(scapewatch-data-\d{4}-\d{2}-\d{2})$/, '$1-0000');
+  let files = [];
+  try { files = readdirSync(dir).filter(f => /^scapewatch-data-\d{4}-\d{2}-\d{2}(-\d{4})?\.json$/.test(f)).sort((a, b) => (key(a) < key(b) ? -1 : 1)); } catch (e) { /* no folder */ }
+  return files.length ? join(dir, files[files.length - 1]) : null;
+}
+export const exportData = () => JSON.parse(readFileSync(exportFile(), 'utf8'));
