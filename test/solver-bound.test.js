@@ -642,3 +642,18 @@ test('real game: the floor from an account under way counts what is left to do, 
   assert.ok(r.hours > 0 && r.hours < fresh.hours, r.hours + ' against ' + fresh.hours);
   assert.equal(r.entries.covered.length + r.entries.omitted.length, r.input.entries.length);
 });
+
+test('XP an account already has is no roll for a thing won at a chance per XP: only the XP still to come counts', () => {
+  // a pet at 1 in 100,000 XP of Mine: 100,000 XP on copper (10 XP an action, 2 s), with or without XP at hand
+  const pet = { id: 'pets/mine', need: { ways: [{ from: { of: 'xp', skill: 'mine' }, chance: 1e-5 }] } };
+  const fresh = lowerBound(base({ activities: [copper], entries: [pet] }));
+  near(fresh.hours, 10000 * 2 / 3600);
+  // 60,000 XP gained before, and no pet: it is still 100,000 XP away on average
+  const held = lowerBound(base({ activities: [copper], entries: [pet], gifts: { xp: { mine: 60000 }, heldXp: { mine: 60000 }, rerollCredits: 0 } }));
+  near(held.hours, fresh.hours);
+  // XP still to be given (a quest's, a lamp's) is XP to come: it rolls
+  const gift = lowerBound(base({ activities: [copper], entries: [pet], gifts: { xp: { mine: 60000 }, rerollCredits: 0 } }));
+  near(gift.hours, 4000 * 2 / 3600);
+  // and the XP at hand still counts toward a level
+  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e5)], gifts: { xp: { mine: 60000 }, heldXp: { mine: 60000 }, rerollCredits: 0 } })).hours, 4000 * 2 / 3600);
+});

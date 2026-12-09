@@ -409,7 +409,10 @@ with; the XP, reroll and Barter credits, lamps, chests, scrolls and waiting Luck
 ask and give nothing more; clears done count toward each Tablet (and toward no drop). Every rate stays the best
 the game ever allows, so early play hardly moves it: from the account of the 9 Dec export, four days in, the floor
 of what is left is 311.4 hours against 311.7 for a new account. That is the unlock ramp the floor does not see yet.
-A new account's own state gives the new account's floor (tested).
+A new account's own state gives the new account's floor (tested). A thing won at a
+chance for each XP gained (a pet, a lucky tool) is not helped by the XP the account already has: that XP was
+gained without it, so only XP still to come rolls for it (the need is raised by the XP at hand; until 2026-12-09
+the XP at hand counted as rolls, which made the plan of an account under way too short).
 
 Two corrections to the floor made here: what comes by the day (the Lucky Stamp, the thank-you credits) is counted
 by the game's clock, so a stretch of t days can hold t + 2 days' worth, and those two are now at hand from the

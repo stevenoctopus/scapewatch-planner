@@ -374,6 +374,9 @@ export function boundModel(input) {
   const rollHazard = (owner, w) => Math.max(...unit(w).map(res => hazards.get(res).get(owner)));
   for (const e of entries) {
     const ids = [], add = n => { needs.push(n); ids.push(n.id); };
+    // a thing won at a chance per XP gained: the XP the account already has was gained without it and rolls no more
+    // (it is at hand in the XP's row, so the need is raised by it); XP still to be given does roll
+    const gone = w => (wayUnit(w).of === 'xp' ? (gifts.heldXp || {})[wayUnit(w).skill] || 0 : 0);
     if (e.need.at) {
       for (const a of e.need.at) add({ id: e.id + (e.need.at.length > 1 ? '#' + a.skill : ''), terms: [[xp(a.skill), 1]], atLeast: a.xp !== undefined ? a.xp : xpForLevel(a.level) });
     } else {
@@ -387,12 +390,12 @@ export function boundModel(input) {
       else if (chain.length && chain.every(sameUnit)) {
         // links owned in turn, each from the same kind of roll: the rolls of every link add up
         const links = [e, ...chain], n = links.reduce((t, x) => t + 1 / wayChance(x.need.ways[0]), 0);
-        add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: n, ...(links.every(x => drawable(x.need.ways[0]) && x.need.ways[0].chance !== null && !x.need.ways[0].pool) ? { draw: rolls(links) } : {}) });
+        add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: n + gone(one), ...(links.every(x => drawable(x.need.ways[0]) && x.need.ways[0].chance !== null && !x.need.ways[0].pool) ? { draw: rolls(links) } : {}) });
       } else {
         const draw = ways.some(w => w.pool) ? { drop: true } // the pool's own row is the one drawn
           : !ways.every(drawable) ? null
           : one && one.chance !== null ? rolls([e]) : { terms: hazardTerms(e.id, ways), keys: [e.id] };
-        add({ id: e.id, terms: termsOf(ways), atLeast: 1, ...(draw ? { draw } : {}) });
+        add({ id: e.id, terms: termsOf(ways), atLeast: 1 + ways.reduce((t, w) => t + wayChance(w) * gone(w), 0), ...(draw ? { draw } : {}) });
       }
     }
     entryNeeds.set(e.id, ids);

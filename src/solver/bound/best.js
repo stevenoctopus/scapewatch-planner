@@ -281,5 +281,6 @@ export function gifts(game, data, { xpBonus = () => 0, held = null, future = tru
     else if (it.consumableType === 'combat_lamp') for (const s of combatLampSkills) xp[s] += n * it.xpFlat;
     else throw new Error('gifts: unknown lamp kind ' + it.consumableType);
   }
-  return { xp, lamps, chests, rerollCredits: (held ? held.credits || 0 : G.STARTING_REROLL_CREDITS) + quests.reduce((t, q) => t + (q.rewards.rerollCredits || 0), 0) };
+  // heldXp: the part of `xp` the account has gained already (it counts toward levels, and rolls nothing any more)
+  return { xp, heldXp: { ...((held && held.xp) || {}) }, lamps, chests, rerollCredits: (held ? held.credits || 0 : G.STARTING_REROLL_CREDITS) + quests.reduce((t, q) => t + (q.rewards.rerollCredits || 0), 0) };
 }
