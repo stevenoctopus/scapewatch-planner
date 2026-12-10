@@ -845,6 +845,17 @@ some 6,000 best-case Ancient runs, 45 hours, in every plan so far: not counted i
 clears that dungeon (or the Chaos Dungeon is known, whose rate is the highest). A real figure for scale: a
 quarter of the damage, ten minutes a run, would be about 4,400 hours.
 
+Gear as steps. With `gear` (on where `only` is not given) the builder's candidates include the smithed sets:
+of the two lowest tiers that have a piece of a higher tier than what the account wears in its slot, the pieces
+(`smithedSet`: the weapon of the kind held, shield, helmet, body, legs, gloves, belt) after the Mine and Smith
+levels of the tier, measured and taken as a whole, the last piece carrying the gain. First reading (estimate): for
+a new account with a Copper Dagger the tin set behind Mine 10 and Smith 10 is taken before the rest of the copper
+set: 3.7 hours for a fall of about 12,700 (its two levels count too). Gems, chest and drop gear are not
+candidates yet. And a candidate that could not be had is measured again only when the part of the reach it hangs
+on has changed (`hangs`: tasks for a telescope, the Fortress waves for a Banner, deposits for a Ledger, dungeons,
+waves and mobs for a quest reward): before, every level looked again at the two globes, whose gate is some two
+hundred rungs.
+
 Nothing still to come is handed out in a plan. The floor hands the account, at once and at their most, the
 Luck XP every new log entry pays (2.84M) and a first Barter panel; a plan did too, so a Luck level cost nothing
 as a step and the builder took Luck to 70 at hour 0. A plan (`future: false`) now leaves both out: Luck XP is

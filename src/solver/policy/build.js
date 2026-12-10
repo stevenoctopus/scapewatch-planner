@@ -109,7 +109,9 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
 /**
  * first: steps to begin with, as given. only: the entry ids to choose among (all otherwise). skills: the skills
  * whose rungs to choose among (all otherwise). worth: the hours an entry has to save, by milestones.js' reading, to
- * be a candidate. most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
+ * be a candidate. gear: the next smithed sets are candidates too (on where `only` is not given): of the two lowest
+ * tiers that have a piece better than what the account wears in its slot, the pieces, after the Mine and Smith
+ * levels of the tier, taken as a whole (the last piece carries the gain). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
  * hours of the plan of the account before it }), and ({ i, again: [step] }) the candidates looked at again because
@@ -118,12 +120,24 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
   const passed = step => typeof step !== 'string' && step.pool === undefined && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
+  // the smithed sets worth a look: of the two lowest tiers that have one, the pieces of a higher tier than what the
+  // account wears in their slots (smithedSet: the weapon of the kind it holds, shield, helmet, body, legs, gloves, belt)
+  const nextSets = () => {
+    const tierIn = {}, out = [];
+    for (const id of Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {})) if (data.items[id] && data.items[id].slot) tierIn[data.items[id].slot] = data.items[id].tier;
+    for (let tier = 0; tier < game.G.TIER_LEVELS.length && out.length < 2; tier++) {
+      const pieces = smithedSet(data, sim, tier).filter(id => !(tierIn[data.items[id].slot] >= tier));
+      if (pieces.length) out.push({ step: { craft: pieces[pieces.length - 1] }, set: tier, pieces, key: tier + ':' + pieces.join() });
+    }
+    return out;
+  };
+  const setGates = c => [...['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[c.set])), ...c.pieces.slice(0, -1).map(craft => ({ craft }))];
   // the next rung of a skill above the account's level, or null at the top
   const rung = skill => rungs(sim, skill, game.G.MAX_LEVEL)[0] || null;
   const mobDrop = new Set(sim.log.entries.filter(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll')).map(e => e.id));
@@ -132,10 +146,28 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   for (const e of sim.log.entries) { const w = (e.need.ways || []).find(x => x.pool); if (w) { poolOf.set(e.id, w.pool.id); (weights.get(w.pool.id) || weights.set(w.pool.id, []).get(w.pool.id)).push({ id: e.id, weight: w.pool.weight }); } }
   // what the account has reached, as far as it decides what can be had: the activities its levels open, the mobs
   // it beats, the dungeons it clears, the Fortress bands, Banners and Ledgers its runs get to
+  // (in parts, so that a candidate is looked at again only when the part it hangs on has changed)
   const reachOf = plan => {
     const r = plan.rates, f = r.fortress, runs = f ? f.odds.runs : [];
-    return JSON.stringify([[...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length, Object.keys(r.mobs), Object.keys(r.raids),
-      runs.length ? [Math.floor(Math.min(...runs.map(x => x.waves)) / 20), Math.floor(Math.max(...runs.map(x => x.waves)) / 20), Math.floor(Math.log2(1 + Math.max(...runs.map(x => x.deposits))) * 4)] : null]);
+    return { tasks: String([...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length), mobs: Object.keys(r.mobs).join(), raids: Object.keys(r.raids).join(),
+      waves: runs.length ? Math.floor(Math.min(...runs.map(x => x.waves)) / 20) + ',' + Math.floor(Math.max(...runs.map(x => x.waves)) / 20) : '',
+      deposits: runs.length ? String(Math.floor(Math.log2(1 + Math.max(...runs.map(x => x.deposits))) * 4)) : '' };
+  };
+  // the parts of the reach an entry hangs on: by what its ways count (a quest's steps: the dungeons, the Fortress
+  // waves and the mobs; anything else: every part)
+  const fortress = (data.raids || []).filter(r => r.endless && r.kind === 'skilling').map(r => r.id);
+  const hangs = step => {
+    const e = typeof step === 'string' && sim.log.entries.find(x => x.id === step), parts = new Set();
+    for (const w of (e && e.need.ways) || []) {
+      const of = w.from.of;
+      if (of === 'task') parts.add('tasks');
+      else if (of === 'quest') { parts.add('raids'); parts.add('waves'); parts.add('mobs'); } // (its levels are its gate's)
+      else if (of === 'deposits') parts.add('deposits');
+      else if (w.from.raid && fortress.includes(w.from.raid)) parts.add('waves');
+      else if (w.from.raid) parts.add('raids');
+      else return ['tasks', 'mobs', 'raids', 'waves', 'deposits'];
+    }
+    return parts.size ? [...parts] : ['tasks', 'mobs', 'raids', 'waves', 'deposits'];
   };
   const told = (i, step, note, plan) => { if (log) log({ i, step, ...note, ...(plan ? { plan: plan.hours } : {}) }); return step; };
   let table = null, age = 0, reach = null;
@@ -159,14 +191,21 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // a candidate that could not be had is looked at again once the account has reached something new (a mob's
     // drop only when all are measured anew: looking for its gate is the long part)
     const now = reachOf(plan);
-    if (reach !== null && now !== reach) {
-      const again = table.filter(c => c.rate === -Infinity && !(typeof c.step === 'string' && mobDrop.has(c.step)));
+    const moved = reach === null ? [] : Object.keys(now).filter(k => now[k] !== reach[k]);
+    if (moved.length) {
+      const again = table.filter(c => c.rate === -Infinity && !(typeof c.step === 'string' && mobDrop.has(c.step)) && hangs(c.step).some(k => moved.includes(k)));
       for (const c of again) c.rate = undefined;
       if (log && again.length) log({ i, again: again.map(c => c.step) });
     }
     reach = now;
     // the rungs as the account stands: one for each skill, above its level (a rung passed gives way to the next)
     table = table.filter(c => typeof c.step === 'string' || !passed(c.step));
+    // the smithed sets as the account stands: a set measured stays while its pieces are the same
+    if (gear) {
+      const sets = nextSets();
+      table = table.filter(c => c.set === undefined || sets.some(x => x.key === c.key));
+      for (const x of sets) if (!table.some(c => c.key === x.key)) table.push(x);
+    }
     for (const skill of asked || Object.keys(skills)) { const step = rung(skill); if (step && !table.some(c => c.step.skill === skill)) table.push({ step }); }
     // a candidate measured: the fall of the chain's hours with its steps taken next, and that fall for each hour of them.
     // (The plan after it is held to the mobs and dungeons of the plan before: what an account cannot do yet is at the
@@ -175,7 +214,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     const held = { mobs: Object.keys(plan.rates.mobs), raids: Object.keys(plan.rates.raids) };
     const measure = c => {
       if (c.members) return measurePool(c);
-      c.gates = typeof c.step === 'string' ? gates(c.step) : [];
+      c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : [];
       try {
         const left = [...c.gates, c.step], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
         const r = chainPlan(game, data, sim, next, { readings, reach: held });
