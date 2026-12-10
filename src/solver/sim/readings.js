@@ -6,7 +6,6 @@
 // (planFaults says so) and the simulator follows the settled rule instead.
 
 export const PLAN = {
-  'lucky.progress': 2,       // counts toward the task per Lucky cooldown (before double gathers)
   'lucky.xpOrder': 'add',    // Lucky adds +100% to the bonus sum ('mult': doubles the XP after bonuses)
   'xp.bonusCap': 0.75,       // the most XP bonus a skill can have (null: no cap)
   'activity.failLoot': false, // a failed action rolls no loot

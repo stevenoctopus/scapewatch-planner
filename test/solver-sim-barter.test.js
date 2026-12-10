@@ -46,11 +46,11 @@ test('an item with no published value has no known price: the plan plays it on s
   assert.throws(() => stall({ value: () => undefined, readings: { ...PLAN, 'barter.stall': { ...PLAN['barter.stall'], unpriced: null } } }), /price of shrimp is not known/);
 });
 
-test('a Lucky stall action is two that cannot fail: two items, each paid for', () => {
+test('a Lucky stall action is two that cannot fail: two items, each paid for, each at the Lucky XP of an action', () => {
   // items: 0.9 the second (12 gold), 0.2 the first (8 gold)
-  assert.deepEqual(stall({ lucky: true, uniform: seq(0.9, 0.2) }), { seconds: 10, failed: false, xp: 18, progress: PLAN['lucky.progress'], bought: ['shrimp', 'raw_shrimp'], spent: 20, scrap: 0 });
+  assert.deepEqual(stall({ lucky: true, uniform: seq(0.9, 0.2) }), { seconds: 10, failed: false, xp: 36, progress: 2, bought: ['shrimp', 'raw_shrimp'], spent: 20, scrap: 0 });
   // gold for the first only: the second runs on scrap coins
-  assert.deepEqual(stall({ lucky: true, gold: 14, uniform: seq(0.9, 0.2) }), { seconds: 10, failed: false, xp: 9 + 4.5, progress: PLAN['lucky.progress'], bought: ['shrimp'], spent: 12, scrap: 1 });
+  assert.deepEqual(stall({ lucky: true, gold: 14, uniform: seq(0.9, 0.2) }), { seconds: 10, failed: false, xp: 18 + 9, progress: 2, bought: ['shrimp'], spent: 12, scrap: 1 });
 });
 
 test('what a stall sells, as rule barter.stallItems is read: every raw and processed item of its skills up to one tier above it, all alike', () => {

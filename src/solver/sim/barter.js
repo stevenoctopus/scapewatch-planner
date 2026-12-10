@@ -46,8 +46,8 @@ export function stallAction({ G, buys, rates, level, gold, value, uniform, readi
     if (!priced && how.unpriced !== 'scrap') throw new Error('sim: the price of ' + item + ' is not known (rule barter.stall)');
     const cost = priced ? G.barterCost(worth, level) : 0, paid = priced && gold - out.spent - G.BARTER_MIN_GOLD_RESERVE >= cost;
     if (!priced) out.unpriced = (out.unpriced || 0) + 1;
-    out.xp += (failed ? rates.xp.fail : lucky ? rates.xp.lucky / 2 : rates.xp.success) / (paid ? 1 : rates.scrapDivisor);
-    if (failed) out.failed = true; else out.progress += lucky ? readings['lucky.progress'] / 2 : 1;
+    out.xp += (failed ? rates.xp.fail : lucky ? rates.xp.lucky : rates.xp.success) / (paid ? 1 : rates.scrapDivisor);
+    if (failed) out.failed = true; else out.progress += 1;
     if (!paid) { out.scrap++; continue; }
     if (!failed) out.bought.push(item);
     if (!failed || how.failSpends) out.spent += cost;

@@ -24,7 +24,8 @@
 // What holds the Lucky columns back is the Lucky slot. A finished task brings a new row of offers, each Lucky with
 // at most the best chance; rerolls bring more offers and cost credits, which tasks, quests and the thank-you reward
 // pay. So Lucky tasks <= f x tasks + what time and gifts add, with f = chance x offers per finished task. A Lucky
-// task lasts at most the largest task size, so one Lucky cooldown uses at least (1 - f) / largest size of a slot.
+// task lasts at most the largest task size and a Lucky cooldown is two of its actions (rule lucky.progress, measured),
+// so one Lucky cooldown uses at least 2 x (1 - f) / largest size of a slot.
 //
 // Level gates: an activity that needs level L can only be done once XP(L) is reached, and that XP can only come
 // from activities below L or from gifts. One row per skill and gate level says so. It holds for every route that
@@ -246,8 +247,9 @@ export function boundModel(input) {
     // `scrap`: the action runs on scraps (rule process.scraps): its XP divided, the task moved on, nothing made
     const make = (times, lucky, scrap = false) => {
       const items = (1 + b.double) * (lucky ? 1 : got), xpAction = (whole(a.xp * (1 + b.xpBonus)) * items + (lucky ? 0 : b.failXp || 0)) / (scrap ? b.scrapDivisor : 1);
-      const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp : 1));
-      if (lucky) m[luck] = (m[luck] || 0) + xpAction * rules.luckyXp, m['xp:any'] += xpAction * rules.luckyXp;
+      // (a Lucky cooldown is `times` actions, each at the Lucky XP: rule lucky.progress, measured)
+      const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp * times : 1));
+      if (lucky) m[luck] = (m[luck] || 0) + xpAction * rules.luckyXp * times, m['xp:any'] += xpAction * rules.luckyXp * times;
       if (!scrap) m[countable('action:' + a.skill + '/' + a.id)] = times;
       if (!scrap) m[countable('action:' + a.skill + '/t' + a.tier)] = times;
       for (const r of scrap ? [] : a.loot || []) if (r.resource || r.itemId) {
@@ -290,8 +292,9 @@ export function boundModel(input) {
       if (!(b.scrapDivisor > 0)) throw new Error('bound: no scrap divisor for ' + a.skill + '/' + a.id);
       columns.push(timed({ id: 'scrap:' + a.skill + '/' + a.id, hours, makes: make(1, false, true), task: byTask(1, false) }));
     }
-    // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
-    if (!blind) columns.push(timed({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) }));
+    // a Lucky cooldown: two actions that cannot fail, each at twice the XP and each counting toward its task, so
+    // it takes two actions' share of the task's slot
+    if (!blind) columns.push(timed({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: 2 * Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) }));
     // tasks rolled small (b.small: { size, walk }, a plan's quantity lever down): the actions of the columns above
     // end tasks of the size they have; with the lever down the same actions end more tasks. `small:` is one task
     // more: `room:` holds how many there can be (a task of S actions is S / small.size small ones; a Lucky task

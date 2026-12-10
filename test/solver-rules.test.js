@@ -340,7 +340,10 @@ test('Steven\'s rulings of 10 December: a wipe keeps the Delve XP of its damage;
   assert.equal(registered('barter.panelOdds').status, 'assumed');
   assert.match(registered('barter.panelOdds').source, /2026-12-10/);
   assert.equal(registered('plunder.gold').status, 'unknown');
-  // Lucky progress stays open, with what the Atlas says and what one account showed
-  assert.equal(registered('lucky.progress').status, 'unknown');
-  assert.match(registered('lucky.progress').source, /22 cooldowns/);
+  // Lucky progress is settled by what the Atlas says and what one account showed (Steven's choice: measured)
+  const lucky = registered('lucky.progress');
+  assert.equal(lucky.status, 'measured');
+  assert.match(lucky.rule, /two actions/);
+  assert.match(lucky.source, /22 cooldowns/);
+  assert.equal(lucky.plan, undefined);
 });

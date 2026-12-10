@@ -110,39 +110,45 @@ test('a plan has the Reducer and the Extender as the account wears them (rules.w
   near(col({ extender: 0.5 }, 'luckykill:slime').task.per, 1 / 10);
 });
 
-test('Lucky tasks: double XP, held to the share of offered tasks that can be Lucky', () => {
+test('Lucky tasks: two actions a cooldown, each at double XP (rule lucky.progress, measured), held to the share of offered tasks that can be Lucky', () => {
   // each offered task is Lucky 1 time in 10, a finished task brings 3 offers: 0.3 Lucky tasks per finished task.
-  // A normal action finishes at most 1/10 of a task; a Lucky task lasts at most 30 actions, so a Lucky action uses
-  // at least (1 - 0.3) / 30 of a slot. n normal and l Lucky actions: 0.03 n >= 0.7 l / 30, XP 10 n + 20 l = 1e6
+  // A normal action finishes at most 1/10 of a task; a Lucky task lasts at most 30 actions, two a cooldown, so a
+  // Lucky cooldown uses at least 2 x (1 - 0.3) / 30 of a slot and pays 2 x 20 XP.
+  // n normal and l Lucky cooldowns: 0.03 n >= 0.7 l / 15, XP 10 n + 40 l = 1e6
   const best = base().best; best.skilling.mine = { ...plain, lucky: 0.1 };
+  const m = boundModel(base({ activities: [copper], entries: [cape('mine', 1e6)], best })), lucky = m.columns.find(c => c.id === 'lucky:mine/copper');
+  near(lucky.makes['xp:mine'], 40);
+  near(lucky.uses['slot:lucky'], 2 * 0.7 / 30);
+  near(lucky.hours, m.columns.find(c => c.id === 'do:mine/copper').hours); // at the usual length of a cooldown
   const r = lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], best }));
-  const n = 1e6 / (10 + 20 * 0.03 * 30 / 0.7);
-  near(r.hours, (n + n * 0.03 * 30 / 0.7) * 2 / 3600);
+  const n = 1e6 / (10 + 40 * 0.03 * 15 / 0.7);
+  near(r.hours, (n + n * 0.03 * 15 / 0.7) * 2 / 3600);
   // rerolls: 1 credit per task and 5 a reroll make 3 x (1 + 1/5) offers per task
   const b = base({ activities: [copper], entries: [cape('mine', 1e6)], best }); b.rules.creditsPerTask.skilling = 1;
-  const n2 = 1e6 / (10 + 20 * 0.036 * 30 / 0.64);
-  near(lowerBound(b).hours, (n2 + n2 * 0.036 * 30 / 0.64) * 2 / 3600);
+  const n2 = 1e6 / (10 + 40 * 0.036 * 15 / 0.64);
+  near(lowerBound(b).hours, (n2 + n2 * 0.036 * 15 / 0.64) * 2 / 3600);
 });
 
 test('a daily Lucky Stamp gives Lucky tasks with time, even when no offer is ever Lucky', () => {
-  // one slot a day = 30 Lucky actions per 24 h: 1.25 an hour. XP an hour: 10 x (1800 - 1.25) + 20 x 1.25.
+  // one slot a day = 30 Lucky actions = 15 Lucky cooldowns per 24 h: 0.625 an hour, 40 XP each. XP an hour:
+  // 10 x (1800 - 0.625) + 40 x 0.625.
   // The day is the game's clock's: play that starts a minute before midnight has two stamps in its first two
-  // minutes, so in any stretch of t days there are at most t + 2. Those two are at hand from the start: 60 Lucky
-  // actions, 10 XP more each
+  // minutes, so in any stretch of t days there are at most t + 2. Those two are at hand from the start: 30 Lucky
+  // cooldowns, 30 XP more each than the action in their place
   const b = base({ activities: [copper], entries: [cape('mine', 1e6)] }); b.rules.slotsPerDay = 1;
-  near(lowerBound(b).hours, (1e6 - 600) / (10 * (1800 - 1.25) + 20 * 1.25));
+  near(lowerBound(b).hours, (1e6 - 900) / (10 * (1800 - 0.625) + 40 * 0.625));
 });
 
 test('a plan says itself what Lucky slots of the daily tools are at hand (rules.slotsAtHand: the tools ready today), in place of the floor\'s two days of them', () => {
   const b = at => { const x = base({ activities: [copper], entries: [cape('mine', 1e6)] }); x.rules.slotsPerDay = 1; x.rules.slotsAtHand = at; return x; };
-  // one stamp ready: 30 Lucky actions at hand, 10 XP more each; none ready: what comes by the day alone
-  near(lowerBound(b(1)).hours, (1e6 - 300) / (10 * (1800 - 1.25) + 20 * 1.25));
-  near(lowerBound(b(0)).hours, 1e6 / (10 * (1800 - 1.25) + 20 * 1.25));
+  // one stamp ready: 15 Lucky cooldowns at hand, 30 XP more each; none ready: what comes by the day alone
+  near(lowerBound(b(1)).hours, (1e6 - 450) / (10 * (1800 - 0.625) + 40 * 0.625));
+  near(lowerBound(b(0)).hours, 1e6 / (10 * (1800 - 0.625) + 40 * 0.625));
 });
 
 test('an account under way: Lucky tasks waiting in its queue are slots at hand, and the runs it has done count toward a Tablet but toward no drop', () => {
-  // two Lucky tasks at hand, of at most 30 actions each: 60 actions at 20 XP in place of 10
-  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], gifts: { xp: {}, rerollCredits: 0, luckySlots: 2 } })).hours, (1e6 - 600) / 10 * 2 / 3600);
+  // two Lucky tasks at hand, of at most 30 actions each: 30 cooldowns of two actions, at 40 XP in place of 10
+  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], gifts: { xp: {}, rerollCredits: 0, luckySlots: 2 } })).hours, (1e6 - 900) / 10 * 2 / 3600);
   // 60 of the Tablet's 100 runs are done: 40 to go, at 18 s; the 1 in 400 rare has no memory of them
   const way = more => [{ from: { of: 'run', raid: 'feeble' }, chance: 1, ...more }];
   const tablet = { id: 'raid_feeble/tablet', need: { ways: way({ count: 100 }) } }, rare = { id: 'raid_feeble/salve', need: { ways: way({ chance: 1 / 400 }) } };
@@ -161,10 +167,11 @@ test('an activity can have rates of its own: its time, the share of its actions 
   near(lowerBound(base({ activities: [copper], entries: [ore], best })).hours, 1 / (0.75 * 0.99) * 4 / 3600);
   // 100,000 XP of copper to reach iron (12,903.2 actions of 4 s), then iron at the skill's 2 s and 40 XP
   near(lowerBound(base({ activities: [copper, iron], entries: [cape('mine', 1e6)], best })).hours, (1e5 / 7.75 * 4 + 9e5 / 40 * 2) / 3600);
-  // a Lucky action never fails
+  // a Lucky action never fails: a normal action pays 5 XP and ends 0.5 / 10 of a task (0.015 of a slot); a Lucky
+  // cooldown pays 2 x 20 and takes 2 x 0.7 / 30 of a slot
   const lucky = base().best; lucky.skilling.mine = { ...plain, lucky: 0.1 }; lucky.activity = { 'mine/copper': { ...plain, lucky: 0.1, yield: 0.5, failXp: 0 } };
-  const n = 1e6 / (5 + 20 * 0.03 * 0.5 * 30 / 0.7);
-  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], best: lucky })).hours, (n + n * 0.03 * 0.5 * 30 / 0.7) * 2 / 3600);
+  const n = 1e6 / (5 + 40 * 0.03 * 0.5 * 15 / 0.7);
+  near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], best: lucky })).hours, (n + n * 0.03 * 0.5 * 15 / 0.7) * 2 / 3600);
 });
 
 test('a column says what of it comes by the finished task, so that one whole task can be told from its actions', () => {

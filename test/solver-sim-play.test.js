@@ -101,8 +101,9 @@ test('XP earned on a Lucky task is paid again as Luck XP', () => {
   const r = sim.act('fish/raw_crab', { lucky: true });
   assert.equal(r.progress, 2);
   assert.equal(sim.items.get('raw_crab'), 2);
-  assert.equal(sim.account.skills.fish.xp, 40);
-  assert.equal(sim.account.skills.luck.xp, 40);
+  // two actions a cooldown, each at twice the 20 XP of a catch (rule lucky.progress, measured)
+  assert.equal(sim.account.skills.fish.xp, 80);
+  assert.equal(sim.account.skills.luck.xp, 80);
 });
 
 test('processing uses what is held and stores what it makes; with nothing held it works on scraps', () => {

@@ -14,7 +14,8 @@ const rates = { seconds: 8, success: 0.7, double: 0.2, xp: { success: 20, fail: 
 
 test('every reading the simulator takes is the plan\'s side of a registered open rule', () => {
   assert.deepEqual(planFaults(REGISTER), []);
-  assert.deepEqual(planFaults([{ id: 'lucky.progress', status: 'published' }]).length, Object.keys(PLAN).length);
+  assert.deepEqual(planFaults([{ id: 'lucky.xpOrder', status: 'published' }]).length, Object.keys(PLAN).length);
+  assert.equal(PLAN['lucky.progress'], undefined); // settled (measured): no reading is taken of it
 });
 
 test('a failed action takes its time, pays the fail XP and gives nothing else', () => {
@@ -29,12 +30,10 @@ test('a success draws one row of the loot table; a double gather draws a second 
   assert.deepEqual(cooldown(crab, rates, { uniform: seq(0.1, 0.1, 0.5, 0.995) }), { seconds: 8, failed: false, rows: ['raw_crab', 'raw_lobster'], xp: 40, progress: 2 });
 });
 
-test('a Lucky cooldown never fails and resolves twice, each with its own double gather', () => {
-  // first: double 0.5 (no), row; second: double 0.1 (yes), two rows
+test('a Lucky cooldown never fails and resolves two actions, each with its own double gather, each item paying the Lucky XP and counting toward the task (rule lucky.progress, measured)', () => {
+  // first: double 0.5 (no), row; second: double 0.1 (yes), two rows: three items at the Lucky XP of an action (40)
   const c = cooldown(crab, rates, { lucky: true, uniform: seq(0.5, 0.5, 0.1, 0.5, 0.5) });
-  assert.deepEqual(c, { seconds: 8, failed: false, rows: ['raw_crab', 'raw_crab', 'raw_crab'], xp: 60, progress: 3 });
-  // read the other way (one count per action), the same cooldown moves the task half as far
-  assert.equal(cooldown(crab, rates, { lucky: true, uniform: seq(0.5, 0.5, 0.1, 0.5, 0.5), readings: { ...PLAN, 'lucky.progress': 1 } }).progress, 1.5);
+  assert.deepEqual(c, { seconds: 8, failed: false, rows: ['raw_crab', 'raw_crab', 'raw_crab'], xp: 120, progress: 3 });
 });
 
 test('a row of nothing gives no item, and a Bard scroll row is named by its tier', () => {
@@ -94,9 +93,9 @@ test('processing with no input left works on scraps: half the XP, nothing made, 
 
 test('processing on a Lucky task: two outputs from two inputs; with one input left the second action is not counted on', () => {
   const two = cooldown(cook, cooking, { lucky: true, stock: 5, uniform: seq(0.5) });
-  assert.deepEqual(two, { seconds: 8, failed: false, rows: ['crab', 'crab'], xp: 40, progress: 2, used: 2, scrap: 0 });
+  assert.deepEqual(two, { seconds: 8, failed: false, rows: ['crab', 'crab'], xp: 80, progress: 2, used: 2, scrap: 0 });
   const one = cooldown(cook, cooking, { lucky: true, stock: 1, uniform: seq(0.5) });
-  assert.deepEqual(one, { seconds: 8, failed: false, rows: ['crab'], xp: 20, progress: 1, used: 1, scrap: 0 });
+  assert.deepEqual(one, { seconds: 8, failed: false, rows: ['crab'], xp: 40, progress: 1, used: 1, scrap: 0 });
 });
 
 test('the real game: a processing activity knows its input, and its spare roll is the save', t => {

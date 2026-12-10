@@ -31,8 +31,8 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   // (an activity the plan can only play on scraps, a stall whose prices are not known: its scrap column, Lucky or not)
   const r = plan.rates.activity[task.activity], paid = column(plan, (task.lucky ? 'lucky:' : 'do:') + task.activity), col = paid || column(plan, 'scrap:' + task.activity);
   if (!r || !col) throw new Error('value: the plan has no activity ' + task.activity);
-  // cooldowns to the task's end: a Lucky cooldown cannot fail and counts lucky.progress; a double gather counts twice
-  const step = !paid ? r.yield * (1 + r.double) : task.lucky ? readings['lucky.progress'] * (1 + r.double) : r.yield * (1 + r.double);
+  // cooldowns to the task's end: a Lucky cooldown cannot fail and counts its two actions (lucky.progress); a double gather counts twice
+  const step = !paid ? r.yield * (1 + r.double) : task.lucky ? 2 * (1 + r.double) : r.yield * (1 + r.double);
   const cooldowns = task.quantity / step, work = cooldowns * r.seconds;
   // the share of the actions that have an input of their own (the rest run on scraps: XP at 1 / scrapDivisor, nothing made)
   const whole = r.input ? Math.min(1, (sim.items.get(r.input) || 0) / task.quantity) : 1, onXp = whole + (1 - whole) / (r.scrapDivisor || 1);

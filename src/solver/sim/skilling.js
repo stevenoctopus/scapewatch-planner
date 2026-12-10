@@ -9,8 +9,8 @@
 //   a normal action succeeds at the success chance; a failure pays the fail XP and nothing else (activity.failLoot);
 //   a success gives one item, drawn from the activity's loot table by weight (activity.loot), and on a gathering
 //   skill a second one at the double gather chance, which pays full XP and counts toward the task (double.loot);
-//   a Lucky task never fails and resolves two actions per cooldown at twice the XP in all (lucky.effect); how far
-//   that moves the task is lucky.progress;
+//   a Lucky task never fails and resolves two actions per cooldown, each at the Lucky XP of an action (twice a
+//   normal one's: lucky.effect) and each counting toward the task (lucky.progress, measured);
 //   a processing action (Cook, Smith, Craft, Imbue, Brew) turns one input into one output. The input is used
 //   whether the action succeeds or fails, unless the material save roll keeps it (process.failInput). With no
 //   input left the action works on scraps: half the XP and nothing made (process.scraps). On a Lucky task the
@@ -25,8 +25,8 @@ const GATHER = ['fish', 'mine', 'forage', 'invoke', 'farm', 'plunder', 'bard', '
 
 /**
  * The rates of activity `act` ({ skill, level, xp }, world.js) on the client copy `d`:
- * { seconds, success, double, save, scrapDivisor, xp: { success, fail, lucky } }. xp.lucky is the XP of one Lucky
- * cooldown's two actions together, before double gathers. save is the material save chance of an activity that
+ * { seconds, success, double, save, scrapDivisor, xp: { success, fail, lucky } }. xp.lucky is the XP of one action of a
+ * Lucky cooldown (it resolves two), before double gathers. save is the material save chance of an activity that
  * uses an input.
  */
 export function skillingRates(d, G, act, readings = PLAN) {
@@ -72,12 +72,12 @@ export function cooldown(act, rates, { lucky = false, stock = 0, uniform, readin
   if (act.input) return processing(act, rates, { lucky, stock, uniform, readings });
   const out = { seconds: rates.seconds, failed: false, rows: [], xp: 0, progress: 0 };
   if (!lucky && !(uniform() < rates.success)) return { ...out, failed: true, xp: rates.xp.fail };
-  const actions = lucky ? 2 : 1, each = lucky ? rates.xp.lucky / 2 : rates.xp.success;
+  const actions = lucky ? 2 : 1, each = lucky ? rates.xp.lucky : rates.xp.success;
   for (let a = 0; a < actions; a++) {
     const items = 1 + (rates.double > 0 && uniform() < rates.double ? 1 : 0);
     for (let i = 0; i < items; i++) out.rows.push(drawRow(act, uniform));
     out.xp += items * each;
-    out.progress += lucky ? items * readings['lucky.progress'] / 2 : items;
+    out.progress += items;
   }
   return out;
 }
@@ -98,8 +98,8 @@ function processing(act, rates, { lucky, stock, uniform, readings }) {
   const actions = stock > 0 ? Math.min(2, stock) : 2;
   for (let a = 0; a < actions; a++) {
     const real = stock > 0;
-    out.xp += rates.xp.lucky / 2 * (real ? 1 : 1 / rates.scrapDivisor);
-    out.progress += readings['lucky.progress'] / 2;
+    out.xp += rates.xp.lucky * (real ? 1 : 1 / rates.scrapDivisor);
+    out.progress += 1;
     if (!real) out.scrap++; else { out.rows.push(act.id); if (!kept()) out.used++; }
   }
   return out;

@@ -122,14 +122,14 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-10): **312.6 hours** for the 1,785 of 2,368 entries the model covers. It is
+The floor today (2026-12-10): **228.8 hours** for the 1,785 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
 from the first hour, and it leaves out every need whose sources are not all counted yet (crafting,
 Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
-The sampled floor for the same entries: **360.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
-draws from 327 to 424; all 400 solve since the solver builds its table again from the programme's own numbers
+The sampled floor for the same entries: **279.7 hours**, the mean of 400 draws (standard error 0.8 hours; single
+draws from 247 to 346; all 400 solve since the solver builds its table again from the programme's own numbers
 every 200 pivots and at the end of each phase, which throws away the round-off the pivots pile up). A draw on which the solver loses accuracy is counted at the best of what
 the row prices at hand prove for it (the mean form's, the last solved draw's, the hardest solved draw's: any row
 prices prove a floor), which can only lower the mean. Most of the gain is the dungeon rares: 16 rares at the same odds per run take the wait for
@@ -162,6 +162,7 @@ Steven's decision of 2026-12-09; no log entry needs it). A test keeps that list 
 | No XP amount rounded: the server carries a gain's fraction, read off its own XP messages (`xp.rounding`, measured; `node scripts/replay.mjs`) | 307.4 h, sampled 350.7 h ± 0.9 | 1,659 |
 | One loot roll a kill on a slay task, two under the Chaos master: the server's loot roll counters on one account show no second roll (`slay.taskLoot`, measured; it was counted as two and four) | 311.7 h, sampled 360.7 h ± 0.9 | 1,659 |
 | The Chaos Dungeon's drops, on ESTIMATES from what is published: five kills a wave, a wave every 3 s, each band at its top rate from its first wave (`chaos.specialCurve`, `chaos.waves`; they were left out) | 312.6 h, sampled 362.4 h ± 0.8 | 1,785 |
+| A Lucky cooldown is two actions, each at twice the XP, at the usual length of a cooldown (`lucky.progress`, measured: the Atlas, the client's task timer and one account's recorded Lucky tasks agree; Steven's choice of 2026-12-10). It was counted as twice the XP a cooldown over a task's full count of cooldowns, which is twice the time: nearly all of the floor's skilling is on Lucky tasks | 228.8 h, sampled 279.7 h ± 0.8 | 1,785 |
 
 ## Step 5: the simulator (`src/solver/sim/`)
 
@@ -455,7 +456,7 @@ estimate on an estimate: dry runs on waves that are themselves read from a descr
 A BAND IS THE ACCOUNT'S OWN ONCE NEARLY ALL ITS RUNS PLAY IN IT (95%, as a mob is beaten: `sole` in the model):
 its hits then come from the account's own runs alone, at their pace. A band it does not reach so is at the
 floor's figure, like a mob it does not beat: five kills a wave, a wave every 3 s, the band at its top rate
-(bound/game.js; the floor counts the Chaos Dungeon's drops this way too, 312.6 h). So a plan is short by what
+(bound/game.js; the floor counts the Chaos Dungeon's drops this way too). So a plan is short by what
 the higher bands will really cost until the account plays in them, and it grows on the day it does: the
 builder's measure holds a plan to the bands of the plan before (heldReach's `bands`), as it does with mobs. For
 scale (estimates, no log entry owned, so on the low side): all 50 in a tier 5 smithed set has bands t1 and t2 as
@@ -554,8 +555,33 @@ dungeon asks, and where training of up to a million damage does not do it, the l
 that tier's food where needed) in which it does. A rule of thumb, as the mob's gate is: jewellery, whetstones,
 gems and talents are not searched. For scale (an estimate): all skills 20 with an Iron Dagger, the Feeble Dungeon
 asks Strike 40, Heft 31, Life 35, Dodge 33, Defend 26: 107 h of fights, after which the plan is 285,000 h shorter
-(1,387,000 h before: its 400M Delve XP came from runs to the wipe, and now comes from clears). The Chaos Dungeon's
-bands have no gate yet.
+(1,387,000 h before: its 400M Delve XP came from runs to the wipe, and now comes from clears).
+
+A CHAOS DUNGEON BAND THAT IS NOT THE ACCOUNT'S OWN HAS A GATE TOO (strength.js bandFor; build.js gatesOf). A
+band is the account's own when 95% of the plan's ten dry runs clear the wave before it (plan.js chaosOf), and
+`bandFor` finds the least fight damage (or the lowest smithed set) at which that holds, with runs played to the
+wipe as the plan plays them, so that gate and plan roll the same dice. Where the dungeon is not open, the gate
+starts with the Feeble Tablet's own gate and the Tablet. The builder's candidates are the specials of the
+account's own bands and of the next band up, behind its gate: that is the builder's way into the Chaos Dungeon
+(a newly opened dungeon is held out of its measure, so nothing was ever taken for opening it).
+
+A LONG GATE IS PLANNED ONCE (chain.js chainPlan `memo`, `refused`). Many candidates stand behind the same gate
+(every entry of a dungeon behind the dungeon's gate), and each measure planned the gate's steps again. A `memo`
+map handed to chainPlan keeps what a chain is after each step under the steps so far, for one pick's measures.
+A steps function may also be told that a step it gave cannot be taken (`refused(i, step, error)`) and is asked
+again for the same place, so the builder does not cost each opening step twice on a resume.
+
+A LUCKY COOLDOWN IS TWO ACTIONS, EACH AT TWICE THE XP (rule `lucky.progress`, measured since 2026-12-10). The
+Atlas says a Lucky task resolves two actions a cooldown without a shorter timer and pays twice the XP an
+action; the client's task timer counts two a cooldown; one account's recorded Lucky tasks of 7 December 2026 (an
+observation) show a task of 44 ending after 22 cooldowns of the usual length, each with two results that paid
+twice a normal success. So a Lucky task ends after half the cooldowns of a normal one and pays twice its XP.
+Both halves of the solver had it wrong, in opposite directions. The simulator resolved two actions a cooldown
+but paid each half of the Lucky XP, so a Lucky task paid what a normal one pays (in half the time). The model
+of the floor and of the plans paid twice the XP a cooldown over the task's full count of cooldowns: the right
+XP a task, at twice the time. Now both count two actions a cooldown at the Lucky XP each (sim/skilling.js,
+sim/barter.js; model.js `lucky:` columns pay 2 x 2 x an action's XP and take two actions' share of a Lucky
+slot). The floor fell from 312.6 to 228.8 hours, since nearly all its skilling is on Lucky tasks.
 
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
