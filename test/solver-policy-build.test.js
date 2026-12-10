@@ -228,3 +228,18 @@ test('real game: a step to begin with that cannot be had as the account then is 
   assert.deepEqual(told.filter(x => x.skipped).map(x => x.skipped), [{ skill: 'fish', level: 1 }, 'raid_gauntlet/gauntlet_banner_t3']);
   assert.deepEqual(told.filter(x => x.step).map(x => [x.step, x.first]), [[dagger, true]]);
 });
+
+test('real game: the jewellery its mobs drop is a candidate (`drops`): an amulet, cape or ring of a mob the account beats that suits its loadout, put on when its step is taken', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'slay']) sim.account.addXp(k, data.xpTable[30] - sim.account.skills[k].xp);
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() });
+  const built = chainBuild(g, data, sim, { only: [], skills: [], drops: true, most: 1 });
+  assert.equal(built.steps.length, 1);
+  const step = built.steps[0], item = data.items[String(step.step).split('/').at(-1)];
+  assert.ok(typeof step.step === 'string' && item && ['neck', 'cape', 'ring1', 'ring2'].includes(item.slot), JSON.stringify(step.step));
+  assert.ok(item.stabAttack > 0 || item.meleeStrength > 0, JSON.stringify(item)); // (it suits a dagger)
+  assert.ok(step.gain > 0 && step.rate > 0 && step.gate === undefined, JSON.stringify([step.gain, step.rate]));
+  // with `only` and no word of drops, none is looked at
+  assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
+});

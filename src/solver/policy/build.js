@@ -28,6 +28,7 @@ import { planOf, currentRates } from './plan.js';
 import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, stepCost, poolDraw, craftsOf, chainCan } from './chain.js';
+import { suits } from '../sim/gear.js';
 import { PLAN } from '../sim/readings.js';
 
 // the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
@@ -112,7 +113,9 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * whose rungs to choose among (all otherwise). worth: the hours an entry has to save, by milestones.js' reading, to
  * be a candidate. gear: the next smithed sets are candidates too (on where `only` is not given): of the two lowest
  * tiers that have a piece better than what the account wears in its slot, the pieces as one step ({ craft: [items] }),
- * after the Mine and Smith levels of the tier. talents: the talent points at hand are
+ * after the Mine and Smith levels of the tier. drops: so is the jewellery of the mobs the account beats (an amulet,
+ * cape or ring that suits its loadout better than what it wears there: gear.js suits; on where `only` is not
+ * given). talents: the talent points at hand are
  * spent first, each on the open node of the kind that gains the most (on where `only` is not given). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
@@ -122,7 +125,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, talents = !only, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
@@ -140,6 +143,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     return out;
   };
   const setGates = c => ['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[c.set]));
+  // the jewellery worth a look: the amulets, capes and rings dropped by the mobs the account beats now (`beaten`)
+  // that suit its loadout better than what their slots wear (gear.js suits; chain.js puts such a drop on)
+  const JEWELS = ['neck', 'cape', 'ring1', 'ring2'];
+  const jewels = sim.log.entries.map(e => { const way = (e.need.ways || []).find(w => w.from.of === 'lootRoll'), item = e.id.split('/').at(-1);
+    return way && data.items[item] && JEWELS.includes(data.items[item].slot) ? { id: e.id, item, mob: way.from.encounter } : null; }).filter(Boolean);
+  const nextDrops = beaten => jewels.filter(j => beaten[j.mob] && !sim.book.owned.has(j.id) && suits(sim.d, game.G, sim.loadout, j.item)).map(j => ({ step: j.id, drop: j.item, key: 'drop:' + j.id }));
   // the next rung of a skill above the account's level, or null at the top
   const rung = skill => rungs(sim, skill, game.G.MAX_LEVEL)[0] || null;
   const mobDrop = new Set(sim.log.entries.filter(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll')).map(e => e.id));
@@ -248,6 +257,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       const sets = nextSets();
       table = table.filter(c => c.set === undefined || sets.some(x => x.key === c.key));
       for (const x of sets) if (!table.some(c => c.key === x.key)) table.push(x);
+    }
+    // the jewellery as the account stands: one measured stays while it still suits and its mob is still beaten
+    if (drops) {
+      const list = nextDrops(plan.rates.mobs);
+      table = table.filter(c => c.drop === undefined || list.some(x => x.key === c.key));
+      for (const x of list) if (!table.some(c => c.step === x.step)) table.push(x);
     }
     for (const skill of asked || Object.keys(skills)) { const step = rung(skill); if (step && !table.some(c => c.step.skill === skill)) table.push({ step }); }
     // a candidate measured: the fall of the chain's hours with its steps taken next, and that fall for each hour of them.

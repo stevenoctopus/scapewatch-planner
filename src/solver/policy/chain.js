@@ -18,7 +18,7 @@ import { boundModel } from '../bound/model.js';
 import { solveEconomy, worth } from '../bound/economy.js';
 import { withOwned } from '../entries/index.js';
 import { crafting } from '../sim/craft.js';
-import { wear } from '../sim/gear.js';
+import { wear, suits } from '../sim/gear.js';
 import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
 import { planInput, planRows, planWarm, grownCredits, tasksByKey, taskWorths, planDefaults, farHours } from './plan.js';
@@ -90,7 +90,12 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       if (kind(step) === 'entry' || kind(step) === 'pool') {
         const id = kind(step) === 'pool' ? step.got : step;
         sim.book.owned.add(id);
-        try { return withOwned(d, byId.get(id), G.SHARD_SETS, gained); } finally { sim.book.owned.delete(id); }
+        // (a mob's drop that is gear and suits the loadout better than what its slot wears is put on: gear.js suits)
+        const item = id.split('/').at(-1), worn = d.equipmentLoadouts, drop = (byId.get(id).need.ways || []).some(w => w.from.of === 'lootRoll');
+        try {
+          if (drop && suits(d, G, sim.loadout, item)) { d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, item, readings); }
+          return withOwned(d, byId.get(id), G.SHARD_SETS, gained);
+        } finally { sim.book.owned.delete(id); d.equipmentLoadouts = worn; }
       }
       if (kind(step) === 'talent') {
         const trees = d.raidTrees;

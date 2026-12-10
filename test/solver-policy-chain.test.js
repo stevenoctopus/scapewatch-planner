@@ -245,3 +245,19 @@ test('real game: whether a chain of steps can be had at all, quickly (chainCan):
   assert.equal(chainCan(g, data, sim, [{ skill: 'fish', level: 99 }]), true);
   assert.equal(JSON.stringify(sim.account.skills), before);
 });
+
+test('real game: a mob\'s drop that is gear and suits the loadout is put on once its step is behind the account (gear.js suits); one that does not suit is only owned', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'slay']) sim.account.addXp(k, data.xpTable[30] - sim.account.skills[k].xp);
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() });
+  const stab = 'feeble/feeble_spike_slime/stab_amulet_t1', range = 'feeble/feeble_boom_slime/range_amulet_t1';
+  const necks = step => { const seen = []; chainPlan(g, data, sim, i => { seen.push(sim.d.equipmentLoadouts[sim.loadout].neck); return i === 0 ? step : null; }, { rest: false }); return seen; };
+  // the Stab Amulet goes on behind its step (a dagger stabs); the Range Amulet adds nothing to a stab and stays off
+  assert.deepEqual(necks(stab), [undefined, 'stab_amulet_t1']);
+  assert.deepEqual(necks(range), [undefined, undefined]);
+  assert.equal(sim.d.equipmentLoadouts[sim.loadout].neck, undefined); // (the account is left as it was)
+  // and the rest is played with it on: fewer hours than after the other amulet, which is one entry more just the same
+  const a = chainPlan(g, data, sim, [stab]), b = chainPlan(g, data, sim, [range]);
+  assert.ok(a.rest < b.rest - 1, a.rest + ' against ' + b.rest);
+});

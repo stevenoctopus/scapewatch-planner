@@ -1,7 +1,7 @@
 // Wearing gear in the simulator (src/solver/sim/gear.js): what may go on a loadout and what a change displaces.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { wear, takeOff } from '../src/solver/sim/gear.js';
+import { wear, takeOff, suits } from '../src/solver/sim/gear.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -25,6 +25,26 @@ test('an item held goes on its slot of the loadout and says what it replaced', (
   assert.equal(takeOff(d, G, 'melee_1', 'head'), 'helmet');
   assert.equal(takeOff(d, G, 'melee_1', 'head'), null);
   assert.deepEqual(d.equipmentLoadouts.melee_1, { mainhand: 'dagger', offhand: 'shield' });
+});
+
+test('a piece of gear suits a loadout when it adds more to the accuracy and strength of the style its weapon fights in than what its slot wears now', () => {
+  const style = { EQUIPMENT_SLOTS: ['mainhand', 'neck', 'ring1', 'ammo', 'special'], LOADOUT_DEFS: G.LOADOUT_DEFS, canEquipOnLoadout: () => true,
+    COMBAT_STYLE_MAP: { stab: { accBonus: 'stabAttack', strBonus: 'meleeStrength' }, range: { accBonus: 'rangeAttack', strBonus: 'rangeStrength' } } };
+  const things = { dagger: { slot: 'mainhand', attackStyle: 'stab' }, sword: { slot: 'mainhand', attackStyle: 'stab', stabAttack: 50 },
+    stab1: { slot: 'neck', stabAttack: 10, meleeStrength: 5 }, stab2: { slot: 'neck', stabAttack: 20, meleeStrength: 10 }, bow1: { slot: 'neck', rangeAttack: 40, rangeStrength: 40 },
+    guard: { slot: 'ring1', stabDefense: 30 }, stone: { slot: 'ammo', stabAttack: 9 }, trick: { slot: 'special', stabAttack: 9 }, ore: {} };
+  const d = { itemsData: things, equipmentLoadouts: { melee_1: { mainhand: 'dagger' }, melee_2: {} } };
+  // an empty slot: whatever adds to the style; a slot that wears a piece: only one that adds more
+  assert.equal(suits(d, style, 'melee_1', 'stab1'), true);
+  d.equipmentLoadouts.melee_1.neck = 'stab2';
+  assert.deepEqual([suits(d, style, 'melee_1', 'stab1'), suits(d, style, 'melee_1', 'stab2')], [false, false]);
+  d.equipmentLoadouts.melee_1.neck = 'stab1';
+  assert.equal(suits(d, style, 'melee_1', 'stab2'), true);
+  // not what adds nothing to the style (another style's piece, a piece of defence alone), nor a weapon, ammunition
+  // or a special (those change how it fights: not a matter of more or less), nor what is no gear
+  assert.deepEqual(['bow1', 'guard', 'sword', 'stone', 'trick', 'ore'].map(id => suits(d, style, 'melee_1', id)), [false, false, false, false, false, false]);
+  // and nothing suits a loadout without a weapon: there is no style to add to
+  assert.equal(suits(d, style, 'melee_2', 'stab2'), false);
 });
 
 test('what cannot be worn is refused: not held, not gear, the wrong weapon family, an unknown loadout', () => {

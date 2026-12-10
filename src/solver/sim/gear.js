@@ -37,6 +37,22 @@ export function wear(d, G, held, loadout, itemId, readings = PLAN) {
   return { slot: item.slot, was, off };
 }
 
+/**
+ * Whether item `itemId` suits `loadout` better than what its slot wears now: it adds more to the accuracy and the
+ * strength of the style the loadout's weapon fights in (the game's COMBAT_STYLE_MAP: accBonus, strBonus). For gear
+ * that comes by luck (a mob's amulet, cape or ring) and is put on when it does. Never a weapon, ammunition or a
+ * special: those change how the account fights, which more or less of two numbers does not settle; nor a piece
+ * that adds defence alone. A rule of thumb, not the best choice of gear: the two numbers are added up as they are.
+ */
+export function suits(d, G, loadout, itemId) {
+  const item = d.itemsData[itemId], worn = (d.equipmentLoadouts || {})[loadout] || {};
+  if (!item || !G.EQUIPMENT_SLOTS.includes(item.slot) || ['mainhand', 'ammo', 'special'].includes(item.slot)) return false;
+  const weapon = worn.mainhand && d.itemsData[worn.mainhand], style = weapon && G.COMBAT_STYLE_MAP[weapon.attackStyle];
+  if (!style) return false;
+  const adds = it => (it ? (it[style.accBonus] || 0) + (it[style.strBonus] || 0) : 0);
+  return adds(item) > Math.max(0, adds(worn[item.slot] && d.itemsData[worn[item.slot]]));
+}
+
 /** Empty `slot` of `loadout`. Returns the item that was on it, or null. */
 export function takeOff(d, G, loadout, slot) {
   check(G, loadout);
