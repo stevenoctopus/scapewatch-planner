@@ -12,7 +12,7 @@
 // now, on request. Not done yet: dungeon runs, potions, the master, the daily tools.
 import { planOf, planner, hpAtHand, hpAsked } from './plan.js';
 import { taskValue, startOf } from './value.js';
-import { stepPlan } from './chain.js';
+import { stepPlan, craftsOf } from './chain.js';
 import { rerolling } from './reroll.js';
 import { levered } from './levers.js';
 import { PLAN } from '../sim/readings.js';
@@ -31,7 +31,7 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
   const wearing = sim => Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {});
   const held = (sim, s) => ((sim.d.raidTrees && sim.d.raidTrees[s.tree] && sim.d.raidTrees[s.tree].allocated) || []).includes(s.talent);
   const has = (sim, s) => (typeof s === 'string' ? sim.book.owned.has(s)
-    : s.craft !== undefined ? wearing(sim).includes(s.craft) || (sim.items.get(s.craft) || 0) > 0
+    : s.craft !== undefined ? craftsOf(s).every(item => wearing(sim).includes(item) || (sim.items.get(item) || 0) > 0)
       : s.talent !== undefined ? held(sim, s)
         : s.pool !== undefined ? !!s.got && sim.book.owned.has(s.got)
           : sim.account.skills[s.skill].level >= s.level);
@@ -101,7 +101,9 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
         if (s.talent !== undefined && R && R.validateAllocate(s.tree, s.talent, (sim.d.raidTrees[s.tree] || {}).allocated || [], sim.account.skills[s.tree] ? sim.account.skills[s.tree].level : 1).ok) sim.talent(s.tree, s.talent);
       }
       for (let s = playing(sim); s && s.craft !== undefined; s = playing(sim)) {
-        try { sim.craft(s.craft); sim.equip(sim.loadout, s.craft); } catch (e) { break; } // its materials or levels are not there yet
+        let made = 0; // (a set: each piece as soon as it can be made)
+        for (const item of craftsOf(s)) if (!wearing(sim).includes(item) && !((sim.items.get(item) || 0) > 0)) { try { sim.craft(item); sim.equip(sim.loadout, item); made++; } catch (e) { /* its materials or levels are not there yet */ } }
+        if (!made) break;
       }
       const step = stepOf(sim);
       if (step && step.x) {

@@ -172,17 +172,17 @@ test('real game: a step is measured with what it newly reaches left out: a mob t
   near(built.hours, open.hours);
 });
 
-test('real game: the next smithed sets are candidates: the pieces the account does not wear yet, after the Mine and Smith levels of the tier, taken as a whole', { skip }, () => {
+test('real game: the next smithed sets are candidates: the pieces the account does not wear yet as one step, after the Mine and Smith levels of the tier', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), dagger = { craft: 'copper_dagger' };
   const built = chainBuild(g, data, sim, { first: [dagger], only: [], skills: [], gear: true, most: 2 });
   // armed with the Copper Dagger, of the copper set (six pieces more) and the tin set (seven, behind Mine 10 and
   // Smith 10) the one that brings the chain down more for its hours: the tin set, whose levels count too
-  const steps = built.steps.slice(1), crafts = steps.filter(s => s.step.craft), last = crafts.at(-1), tier = data.items[last.step.craft].tier;
-  assert.equal(tier, 1, JSON.stringify(steps.map(s => s.step)));
-  assert.deepEqual(steps.slice(0, 2).map(s => s.step), [{ skill: 'mine', level: 10 }, { skill: 'smith', level: 10 }]);
-  assert.ok(crafts.length === 7 && crafts.every(s => data.items[s.step.craft].tier === tier) && new Set(crafts.map(s => data.items[s.step.craft].slot)).size === 7);
+  const steps = built.steps.slice(1), last = steps.at(-1), pieces = last.step.craft;
+  assert.ok(Array.isArray(pieces), JSON.stringify(steps.map(s => s.step)));
+  assert.deepEqual(steps.slice(0, -1).map(s => s.step), [{ skill: 'mine', level: 10 }, { skill: 'smith', level: 10 }]);
+  assert.ok(pieces.length === 7 && pieces.every(id => data.items[id].tier === 1) && new Set(pieces.map(id => data.items[id].slot)).size === 7);
   assert.deepEqual(steps.slice(0, -1).map(s => s.gate), Array(steps.length - 1).fill(last.step));
-  assert.ok(steps.at(-1) === last && last.gain > 0 && last.rate > 0, JSON.stringify(last));
+  assert.ok(last.gain > 0 && last.rate > 0, JSON.stringify(last));
   // with `only` and no word of gear, no set is looked at
   assert.deepEqual(chainBuild(g, data, sim, { first: [dagger], only: [], skills: [], most: 2 }).steps.map(s => s.step), [dagger]);
 });

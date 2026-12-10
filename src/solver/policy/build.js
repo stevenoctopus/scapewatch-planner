@@ -27,7 +27,7 @@
 import { planOf, currentRates } from './plan.js';
 import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
-import { chainPlan, poolDraw } from './chain.js';
+import { chainPlan, poolDraw, craftsOf } from './chain.js';
 import { PLAN } from '../sim/readings.js';
 
 // the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
@@ -110,8 +110,8 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * first: steps to begin with, as given. only: the entry ids to choose among (all otherwise). skills: the skills
  * whose rungs to choose among (all otherwise). worth: the hours an entry has to save, by milestones.js' reading, to
  * be a candidate. gear: the next smithed sets are candidates too (on where `only` is not given): of the two lowest
- * tiers that have a piece better than what the account wears in its slot, the pieces, after the Mine and Smith
- * levels of the tier, taken as a whole (the last piece carries the gain). talents: the talent points at hand are
+ * tiers that have a piece better than what the account wears in its slot, the pieces as one step ({ craft: [items] }),
+ * after the Mine and Smith levels of the tier. talents: the talent points at hand are
  * spent first, each on the open node of the kind that gains the most (on where `only` is not given). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
@@ -126,7 +126,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
-  const passed = step => typeof step !== 'string' && step.pool === undefined && step.talent === undefined && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
+  const passed = step => typeof step !== 'string' && step.pool === undefined && step.talent === undefined && (step.craft !== undefined ? craftsOf(step).every(item => Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(item)) : step.level <= skills[step.skill].level);
   // the smithed sets worth a look: of the two lowest tiers that have one, the pieces of a higher tier than what the
   // account wears in their slots (smithedSet: the weapon of the kind it holds, shield, helmet, body, legs, gloves, belt)
   const nextSets = () => {
@@ -134,11 +134,11 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     for (const id of Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {})) if (data.items[id] && data.items[id].slot) tierIn[data.items[id].slot] = data.items[id].tier;
     for (let tier = 0; tier < game.G.TIER_LEVELS.length && out.length < 2; tier++) {
       const pieces = smithedSet(data, sim, tier).filter(id => !(tierIn[data.items[id].slot] >= tier));
-      if (pieces.length) out.push({ step: { craft: pieces[pieces.length - 1] }, set: tier, pieces, key: tier + ':' + pieces.join() });
+      if (pieces.length) out.push({ step: { craft: pieces }, set: tier, pieces, key: tier + ':' + pieces.join() });
     }
     return out;
   };
-  const setGates = c => [...['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[c.set])), ...c.pieces.slice(0, -1).map(craft => ({ craft }))];
+  const setGates = c => ['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[c.set]));
   // the next rung of a skill above the account's level, or null at the top
   const rung = skill => rungs(sim, skill, game.G.MAX_LEVEL)[0] || null;
   const mobDrop = new Set(sim.log.entries.filter(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll')).map(e => e.id));

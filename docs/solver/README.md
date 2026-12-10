@@ -972,6 +972,11 @@ the chain of 150: dagger by hour 0.5, Vigor 10 by hour 12.6, the tin set by hour
 hour 78 (92 with the levers as set). A step alone still pays for the rows it waits for: Smith 10 on a new account
 is 25.6 h, of which some 14 h are tasks done only for the next row (their XP is kept along a chain). A skip
 (5 credits for a skilling task) is not a column of its own: it brings what a reroll of the Skilling lane brings.
+A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
+makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
+rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step
+pays its share of a task and of the rows it waits for, so the cost goes by the ore), less the walks to whole
+tasks counted once; the builder measures one step where it measured seven.
 
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a

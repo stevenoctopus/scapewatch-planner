@@ -170,3 +170,19 @@ test('real game: a step walks to whole tasks: the tasks of its answer are walked
   for (const skill of ['bard', 'discover']) Object.assign(sim.account.skills[skill], { level: 80, xp: data.xpTable[80] });
   assert.equal(stepPlan(g, data, sim, 'quest_unlocks/enchanted_instrument_q1').whole, 0);
 });
+
+test('real game: a set as one step: its pieces are made in one programme, for no more than the pieces one by one (each of those pays its own share of a task, and walks to whole tasks by itself), and all of them are worn after it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const pieces = ['copper_dagger', 'copper_helmet', 'copper_gloves'], worn = () => Object.values(sim.d.equipmentLoadouts[sim.loadout] || {});
+  const before = JSON.stringify(sim.d.equipmentLoadouts);
+  const set = stepCost(g, data, sim, { craft: pieces }), each = pieces.map(craft => stepCost(g, data, sim, { craft }).hours);
+  assert.ok(set.hours <= each.reduce((t, h) => t + h, 0) * (1 + 1e-6), set.hours + ' against ' + each);
+  assert.ok(set.hours > Math.max(...each) * 1.5, set.hours + ' against ' + each);
+  // along a chain the step after it is costed with every piece on, and the account is left as it was
+  let then = null;
+  const chain = chainPlan(g, data, sim, i => { if (i === 0) return { craft: pieces }; then = worn(); return null; }, { rest: false });
+  assert.ok(pieces.every(id => then.includes(id)), 'worn: ' + then);
+  near(chain.hours, set.hours);
+  assert.equal(JSON.stringify(sim.d.equipmentLoadouts), before);
+  assert.throws(() => stepCost(g, data, sim, { craft: ['copper_dagger', 'no_such_item'] }), /no recipe makes no_such_item/);
+});
