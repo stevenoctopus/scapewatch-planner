@@ -228,6 +228,7 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
  * cannot enter).
  */
 export function raidOdds(game, sim, raidId, { runs = 20, seed = 1, stock = null } = {}) {
+  if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
   let a = seed >>> 0;
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
   const was = game.rollWith(own), out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, xp: 0, used: {}, times: [], runs };

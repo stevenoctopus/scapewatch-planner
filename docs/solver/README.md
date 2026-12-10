@@ -844,6 +844,23 @@ no gold). Not in either, gold going out: Chaos and God processing (1M each), the
 farm stalls) has no known price, the client's own price function gives no number for it: the simulator plays it
 on scrap coins and counts it (`unpriced`; rule barter.stall), and throws under any other reading.
 
+Talent points. The Delve and Fortify trees give a point for every level of their skill (rule talent.points: the
+client's RaidTreeEffects module checks a node's level, the node before it and the points left, and the simulator
+asks that module: `sim.talents(tree)`, `sim.talent(tree, id)`, sim/talents.js). What the nodes held add is read
+by the game's own code wherever a rate is worked out, so nothing of their effects is restated. A chain takes
+`{ talent: node id, tree }` as a step of no hours. The builder (`talents`, on where `only` is not given) spends
+a point at hand before it looks at anything else, on the open node whose kind (tree, effect, amount) makes the
+chain fall the most; a kind is measured once and stands for ten steps. A level of Fortify or Delve is measured
+with the points it brings, spent by what is known of each kind: without them its XP is only owed sooner and it
+gains nothing. A Fortify level can be a step now (`planInput({ fortress })`: the Fortress is played for it).
+Readings (estimates): all 99 inner nodes of the Fortify tree take a new account's plan from 125,462 to 105,800
+hours; its first point alone takes off about 630. Not played yet: giving a node back for 3 reroll credits.
+
+Figures kept by the simulator. It keeps action rates, XP bonuses and fight sheets until a level, an entry or an
+item changes them through it. A plan that tries a step on the account changes the client copy from outside, so
+`sim.touch()` drops what is kept, and `raidOdds` and `fortressOdds` call it first. Before, the Fortify XP bonus
+of a Fortress run could be the one from before the step tried (the Fortify XP talent gained nothing).
+
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a
 clear at the account's own figures pays that for each clear, failed tries and all (`rates.raids[id].delve`). A

@@ -352,12 +352,13 @@ function goldOf(game, data, sim, rates, readings) {
  * can make the recipes of `crafts` (item ids) that its levels allow now. `quests`: with `only`, the quests (ids) that
  * stay in the model, with the levels and runs they ask (none otherwise): for an entry that is a quest's reward.
  * `next`: with `only`, an entry of a pool stands for the next new member of its pool, whichever luck gives.
+ * `fortress`: with `only`, the Fortress is played whatever the entries ask (chain.js: a Fortify level as a step).
  * `reach`: { mobs: [task ids], raids: [ids] }: only these are at the account's own figures; another mob it beats
  * or dungeon it clears stays at the floor's, as if not reached yet. For comparing two accounts of which one has
  * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
  * day it can, so its plan grows on that day by hours that were not counted before (build.js).
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false } = {}) {
   let rates = currentRates(game, data, sim, readings);
   if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
   const ledger = { ...XP_LEDGER };
@@ -386,9 +387,10 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     if (p.weights[e.id] === undefined) { p.weights[e.id] = w.pool.weight; if (sim.book.owned.has(e.id)) p.owned.push(e.id); }
   }
   // the Fortress: a run of the account's own party at its own figures (fortressOf), for what such runs reach; what
-  // they do not reach stays at the floor's figures. With `only` it is played only for an entry that asks for it.
+  // they do not reach stays at the floor's figures. With `only` it is played only for an entry that asks for it,
+  // or where `fortress` says so (a Fortify level as a step: its XP comes from nowhere else).
   const fort = input.endless.find(r => r.bands), touches = w => w.from.raid === (fort && fort.id) || (w.from.of === 'xp' && w.from.skill === 'fortify');
-  if (fort && (!only || input.entries.some(e => (e.need.ways || []).some(touches)))) {
+  if (fort && (!only || fortress || input.entries.some(e => (e.need.ways || []).some(touches)))) {
     const f = fortressOf(game, data, sim);
     if (f) {
       const least = [...new Set(sim.log.entries.flatMap(e => (e.need.ways || []).filter(w => w.from.raid === fort.id && w.feat && w.feat.deposits !== undefined).map(w => w.feat.deposits)))];

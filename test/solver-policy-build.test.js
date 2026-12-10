@@ -181,3 +181,35 @@ test('real game: the next smithed sets are candidates: the pieces the account do
   // with `only` and no word of gear, no set is looked at
   assert.deepEqual(chainBuild(g, data, sim, { first: [dagger], only: [], skills: [], most: 2 }).steps.map(s => s.step), [dagger]);
 });
+
+test('real game: talent points are spent as they come: each on the open node whose kind brings the chain down the most, at no hours', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const told = [];
+  // nothing else to choose among: a new account has one point in each tree
+  const b = chainBuild(g, data, sim, { only: [], skills: [], talents: true, most: 5, log: x => told.push(x) });
+  assert.equal(b.steps.length, 2);
+  assert.deepEqual(b.steps.map(s => s.step.tree).sort(), ['delve', 'fortify']);
+  for (const s of b.steps) {
+    assert.equal(s.hours, 0);
+    assert.ok(new RegExp('^' + s.step.tree + '_n\\d+$').test(s.step.talent) && typeof s.gain === 'number', JSON.stringify(s));
+  }
+  // the first taken is the one that gains the most; the chain is the plan with both held
+  assert.ok(b.steps[0].gain >= b.steps[1].gain && b.steps[0].gain > 0);
+  near(b.hours, chainPlan(g, data, sim, b.steps.map(s => s.step)).hours);
+  assert.ok(b.hours < planOf(g, data, sim, { inputs: true }).hours);
+  assert.deepEqual([sim.d.raidTrees.fortify.allocated, sim.d.raidTrees.delve.allocated], [[], []]);
+  assert.deepEqual(told.filter(x => x.step).map(x => x.step), b.steps.map(s => s.step));
+  // switched off (as it is where `only` is given), no point is spent
+  assert.equal(chainBuild(g, data, sim, { only: [], skills: [] }).steps.length, 0);
+});
+
+test('real game: a level of a tree\'s skill is measured with the talent points it brings: Fortify 10, then its nine points', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  // without the points a Fortify level gains nothing over its own hours: its XP is owed to the cape anyway
+  assert.equal(chainBuild(g, data, sim, { only: [], skills: ['fortify'], most: 1 }).steps.length, 0);
+  const b = chainBuild(g, data, sim, { only: [], skills: ['fortify'], talents: true, most: 12 });
+  assert.deepEqual(b.steps.map(s => (s.step.talent ? s.step.tree : s.step.skill + ' ' + s.step.level)), ['fortify', 'delve', 'fortify 10', ...Array(9).fill('fortify')].map((x, i) => (i < 2 ? b.steps[i].step.tree : x)));
+  const rung = b.steps[2];
+  assert.ok(rung.hours > 0 && rung.gain > rung.hours, JSON.stringify(rung));
+  assert.equal(new Set(b.steps.filter(s => s.step.talent).map(s => s.step.talent)).size, 11);
+});

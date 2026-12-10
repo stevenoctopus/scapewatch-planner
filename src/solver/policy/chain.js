@@ -19,6 +19,7 @@ import { solveEconomy } from '../bound/economy.js';
 import { withOwned } from '../entries/index.js';
 import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
+import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
 import { planInput } from './plan.js';
 
@@ -43,11 +44,12 @@ export function poolDraw(sim, id, { luck = 1 } = {}) {
   return left[left.length - 1].id;
 }
 
-const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : 'level');
-const nameOf = step => ({ entry: () => step, craft: () => step.craft, pool: () => 'pool ' + step.pool, level: () => step.skill + ' ' + step.level })[kindOf(step)]();
+const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : 'level');
+const nameOf = step => ({ entry: () => step, craft: () => step.craft, pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, level: () => step.skill + ' ' + step.level })[kindOf(step)]();
 
 /**
- * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id }, and { pool: id }: the
+ * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id }, { talent: node id,
+ * tree: 'delve' | 'fortify' } (a talent point spent: no hours), and { pool: id }: the
  * next new member of that pool, whichever luck gives (poolDraw with `luck`; the step is returned with `got`, the
  * member; a member cannot be chosen: asked for by name, as an entry, it costs the hits until luck has it, and the
  * members that come before it are not counted as won); or a function
@@ -76,6 +78,10 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
         const id = kind(step) === 'pool' ? step.got : step;
         sim.book.owned.add(id);
         try { return withOwned(d, byId.get(id), G.SHARD_SETS, gained); } finally { sim.book.owned.delete(id); }
+      }
+      if (kind(step) === 'talent') {
+        const trees = d.raidTrees;
+        try { allocateTalent(game.modules.RaidTreeEffects, d, skills[step.tree] ? skills[step.tree].level : 1, step.tree, step.talent); return gained(); } finally { d.raidTrees = trees; }
       }
       if (kind(step) === 'craft') {
         const worn = d.equipmentLoadouts;
@@ -118,6 +124,13 @@ export function stepCost(game, data, sim, step, { readings = PLAN, luck = 1 } = 
       step = got;
     }
     const k = kind(step);
+    // a talent point is spent at once: no hours, but the game's own check must let the node through as the account is
+    if (k === 'talent') {
+      const level = skills[step.tree] ? skills[step.tree].level : 1, held = (d.raidTrees && d.raidTrees[step.tree] && d.raidTrees[step.tree].allocated) || [];
+      const check = game.modules.RaidTreeEffects.validateAllocate(step.tree, step.talent, held, level);
+      if (!check.ok) throw new Error('chain: ' + label + ' cannot be allocated when its step comes (' + check.reason + ')');
+      return { hours: 0, xp: {} };
+    }
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
       if (step.level <= skills[step.skill].level) throw new Error('chain: ' + name(step) + ' is reached already');
@@ -131,7 +144,7 @@ export function stepCost(game, data, sim, step, { readings = PLAN, luck = 1 } = 
     // the step alone, as the account is now: only what it has reached, and no other need
     // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
     const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
-    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests, next: pooled });
+    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify' });
     const model = boundModel(input);
     const needs = k === 'entry' ? model.needs
       : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]

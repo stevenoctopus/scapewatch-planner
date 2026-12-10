@@ -27,6 +27,7 @@ import { xpBonus } from './xp.js';
 import { newDiary, diaryStep } from './diaries.js';
 import { discoverTools, newScroll, stepsPassed, stepByDiscover, chestRow, chestQuantity } from './scrolls.js';
 import { registered } from '../rules/register.js';
+import { talentState, allocateTalent } from './talents.js';
 import { own as ownOnClient } from '../entries/gameEntries.js';
 
 /**
@@ -475,6 +476,26 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (special.effect === 'slay_skip' && uniform() < special.params.skipChance) out.counts = 0;
       }
       return out;
+    },
+    /**
+     * Tell the simulator that the client copy or the account was changed from outside it (a plan that tries a
+     * level, an entry, an item or a talent on the account and puts things back): what it keeps of their figures
+     * (action rates, XP bonuses, fight sheets) is worked out again when next asked.
+     */
+    touch() {
+      version++;
+    },
+    /**
+     * The talent points of `tree` ('delve' or 'fortify'; talents.js): { have (one a level of the tree's skill),
+     * spent, open: [ids of the nodes that can be allocated now] }.
+     */
+    talents(tree) {
+      return talentState(modules.RaidTreeEffects, d, account.skills[tree] ? account.skills[tree].level : 1, tree);
+    },
+    /** Allocate node `id` of `tree`: it counts from the next action on. Throws where the game's own check refuses. */
+    talent(tree, id) {
+      allocateTalent(modules.RaidTreeEffects, d, account.skills[tree] ? account.skills[tree].level : 1, tree, id);
+      version++;
     },
     /**
      * Make `quantity` of a Smith, Craft or Imbue recipe's item (craft.js), with `skill` where two skills can make

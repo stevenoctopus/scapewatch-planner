@@ -107,3 +107,28 @@ test('real game: a pool as a step: the next new member, whichever luck gives, fo
   try { assert.equal(poolDraw(sim, 'chest_d1'), null); assert.throws(() => stepCost(g, data, sim, pool), /chain: pool chest_d1 has nothing left/); }
   finally { for (const id of members) sim.book.owned.delete(id); }
 });
+
+test('real game: a talent as a step: no hours, the node held for every step after it and for the rest, and the account left as it was', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const node = sim.talents('fortify').open[0], step = { talent: node, tree: 'fortify' };
+  const bare = chainPlan(g, data, sim, []), chain = chainPlan(g, data, sim, [step]);
+  assert.deepEqual(chain.steps, [{ step, hours: 0, xp: {} }]);
+  // the first ring of the Fortify tree is movement speed: every walk of the rest is quicker
+  assert.ok(chain.hours < bare.hours - 1, chain.hours + ' against ' + bare.hours);
+  assert.deepEqual(sim.d.raidTrees.fortify.allocated, []);
+  // the same plan as that of the account with the node allocated
+  sim.talent('fortify', node);
+  near(planOf(g, data, sim, { inputs: true }).hours, chain.hours);
+  // a second node needs a second point: a new account has one
+  assert.throws(() => chainPlan(g, data, sim, [{ talent: sim.d.raidTrees.fortify.allocated[0] === 'fortify_n1' ? 'fortify_n2' : 'fortify_n1', tree: 'fortify' }], { rest: false }), /no_points/);
+});
+
+test('real game: a Fortify level as a step costs the Fortress runs of the account\'s own party that pay its XP', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const c = stepCost(g, data, sim, { skill: 'fortify', level: 10 });
+  assert.ok(c.hours > 0.01 && c.hours < 10, String(c.hours));
+  assert.ok(c.xp.fortify >= data.xpTable[10] - 1e-6);
+  // and the level it gives is a talent point for the steps after it: two nodes of the Fortify tree can be held then
+  const open = sim.talents('fortify').open, chain = chainPlan(g, data, sim, [{ talent: open[0], tree: 'fortify' }, { skill: 'fortify', level: 10 }, { talent: open[1], tree: 'fortify' }], { rest: false });
+  assert.deepEqual(chain.steps.map(s => s.hours > 0), [false, true, false]);
+});

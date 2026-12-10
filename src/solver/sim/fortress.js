@@ -129,6 +129,7 @@ export function fortifyXp(G, actions, startAt, upto) {
  * role that is not open to the account).
  */
 export function fortressOdds(sim, { you, clones }, { runs = 5, seed = 1 } = {}) {
+  if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
   const luck = from => { let a = from >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; }; };
   const out = { runs: [], seconds: 0, xp: 0 };
   for (let i = 0; i < runs; i++) {

@@ -111,7 +111,8 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * whose rungs to choose among (all otherwise). worth: the hours an entry has to save, by milestones.js' reading, to
  * be a candidate. gear: the next smithed sets are candidates too (on where `only` is not given): of the two lowest
  * tiers that have a piece better than what the account wears in its slot, the pieces, after the Mine and Smith
- * levels of the tier, taken as a whole (the last piece carries the gain). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
+ * levels of the tier, taken as a whole (the last piece carries the gain). talents: the talent points at hand are
+ * spent first, each on the open node of the kind that gains the most (on where `only` is not given). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
  * hours of the plan of the account before it }), and ({ i, again: [step] }) the candidates looked at again because
@@ -120,12 +121,12 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, talents = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
-  const passed = step => typeof step !== 'string' && step.pool === undefined && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
+  const passed = step => typeof step !== 'string' && step.pool === undefined && step.talent === undefined && (step.craft !== undefined ? Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(step.craft) : step.level <= skills[step.skill].level);
   // the smithed sets worth a look: of the two lowest tiers that have one, the pieces of a higher tier than what the
   // account wears in their slots (smithedSet: the weapon of the kind it holds, shield, helmet, body, legs, gloves, belt)
   const nextSets = () => {
@@ -169,12 +170,45 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     }
     return parts.size ? [...parts] : ['tasks', 'mobs', 'raids', 'waves', 'deposits'];
   };
+  // Talent points (sim/talents.js): one a level of Delve and of Fortify, spent at no hours, so a point at hand is
+  // spent before anything else is looked at: on the open node whose kind (the tree, what it adds and how much)
+  // makes the chain fall the most. A kind is measured once, with the plan after it held to the reach of the plan
+  // before, and that stands for `stale` steps: the nodes of a kind add the same, and what one adds changes
+  // little from one step to the next. Nothing is weighed of what a node opens behind it: all the inner nodes
+  // are held by level 99 whatever the order, so the order only moves when each begins to count.
+  const R = game.modules && game.modules.RaidTreeEffects, kinds = new Map(), stale = 10;
+  const talentPick = i => {
+    const open = [];
+    for (const tree of ['fortify', 'delve']) for (const id of sim.talents(tree).open) { const n = R.getNode(id); open.push({ tree, id, key: [tree, n.effect, n.value, n.skill || ''].join(':') }); }
+    if (!open.length) return null;
+    const fresh = open.filter((c, k) => !(kinds.has(c.key) && i - kinds.get(c.key).at < stale) && open.findIndex(x => x.key === c.key) === k);
+    if (fresh.length) {
+      const plan = planOf(game, data, sim, { readings, inputs: true }), held = { mobs: Object.keys(plan.rates.mobs), raids: Object.keys(plan.rates.raids) };
+      for (const c of fresh) kinds.set(c.key, { at: i, gain: plan.hours - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held }).hours });
+    }
+    const best = open.reduce((a, c) => (kinds.get(c.key).gain > kinds.get(a.key).gain ? c : a));
+    return { step: { talent: best.id, tree: best.tree }, note: { gain: kinds.get(best.key).gain } };
+  };
+  // the points a level of a tree's skill would bring, spent as talentPick would by what is known of each kind (a
+  // kind not measured yet counts as gaining nothing): the steps that follow the level when its gain is measured
+  const talentRun = (tree, level) => {
+    const held = [...sim.d.raidTrees[tree].allocated], nodes = R.getTree(tree).nodes, out = [];
+    const gainOf = n => { const k = kinds.get([tree, n.effect, n.value, n.skill || ''].join(':')); return k ? k.gain : 0; };
+    while (held.length < R.pointsAvailable(level)) {
+      const open = nodes.filter(n => R.validateAllocate(tree, n.id, held, level).ok);
+      if (!open.length) break;
+      const best = open.reduce((a, n) => (gainOf(n) > gainOf(a) ? n : a));
+      held.push(best.id); out.push({ talent: best.id, tree });
+    }
+    return out;
+  };
   const told = (i, step, note, plan) => { if (log) log({ i, step, ...note, ...(plan ? { plan: plan.hours } : {}) }); return step; };
   let table = null, age = 0, reach = null;
   const pick = (i, done) => {
     if (i < first.length) { notes.push({}); return told(i, first[i], {}); }
     while (pending.length) { const next = pending.shift(); if (!passed(next.step)) { notes.push(next.note); return told(i, next.step, next.note); } }
     if (i >= most) return null;
+    if (talents) { const t = talentPick(i); if (t) { notes.push(t.note); return told(i, t.step, t.note); } }
     const plan = planOf(game, data, sim, { readings, inputs: true });
     if (!table || ++age >= refresh) {
       age = 0; table = [];
@@ -216,7 +250,9 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       if (c.members) return measurePool(c);
       c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : [];
       try {
-        const left = [...c.gates, c.step], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
+        // (a level of Delve or Fortify with the talent points it brings: without them its XP is only owed sooner)
+        const points = talents && c.step.skill && R.getTree(c.step.skill) ? talentRun(c.step.skill, c.step.level) : [];
+        const left = [...c.gates, c.step, ...points], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
         const r = chainPlan(game, data, sim, next, { readings, reach: held });
         c.gain = plan.hours - r.hours; c.hours = r.hours - r.rest;
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
