@@ -1108,6 +1108,23 @@ currentRates reads every activity (an activity not reached is rated at its level
 Luck and Alms levels for the perk tiers, so its answers are kept apart by those two levels), and in strengthFor
 for the combat bonus (its trials change levels only, which that bonus does not read). The numbers are the
 game's own. A step's plan at step 60 of a chain: 0.40 s to 0.16 s, the same hours.
+THE REDUCER AND THE EXTENDER AS WORN (model.js rules.worn; plan.js planInput). FAULT fixed 2026-12-10: the floor's
+rules have the best Reducer of the game (a kill counts twice toward its task, 60%) on the tasks it counts and the
+best Extender (a kill does not count, 60%) on a Lucky task's kills, and every plan had taken those over: a new
+account's slay tasks were 1.6 times too short in kills, with more walks a kill and more rows, credits and tasks
+than it has. A plan now reads both from the loadout the account fights with (game.modules.SpecialEffects
+.getEquippedSpecials; one slot holds either) and says so (rules.worn): every kill, a Lucky one too, counts
+(1 + reducer) x (1 - extender); a clear waits for the mob except a task's first; a Lucky kill takes its share of a
+slot by the kills such a task has. The floor is as it was. Reading: a new account's plan (grown) 152,350 h to
+159,495 h. Wearing one is not planned yet (they come from treasure chests; the special slot is no gear candidate).
+SMALL FIGHTS (model.js `small:mob:<id>`, `room:mob:<id>`, a mob's `small: { size, walk }`; plan.js smallLevers).
+As SMALL TASKS, for a mob's tasks: its quantity lever down from the Slay pool (a new account's ten credits: one
+pip, 30 kills not 40), the walk the same, the option 'mob:<id>@small' under a setting of its own. The task more
+costs its walk less the wait for the mob that a task's first kill does not have (never less than nothing).
+smallLevers takes the lever no further down than makes the tasks smaller (a mob's base stops at ten kills, at
+pip -3; pips beyond would cost credits for nothing), for activities too. Only in a plan of some entries alone.
+Reading: telescope_t3 at step 39 of the stored order, with the fault above mended: 134.9 h (its fights: 56.6
+tasks as they are and 43.6 more rolled small).
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

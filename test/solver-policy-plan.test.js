@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
@@ -771,6 +771,53 @@ test('real game: small tasks in a plan: an activity\'s tasks can be rolled with 
   assert.ok(small.hours < 0.7 * big.hours, small.hours + ' against ' + big.hours);
   assert.ok([...small.x].some(([col, n]) => col.startsWith('small:') && n > 1));
   assert.ok(![...big.x].some(([col]) => col.startsWith('small:')) && big.rates.activity[key].small === undefined);
+});
+
+test('the tasks an answer finishes, by skill: a fight\'s are Slay\'s, the small tasks of an activity or a mob count with them', () => {
+  const col = (id, per) => ({ id, task: { per } });
+  const columns = [col('do:mine/copper', 0.1), col('small:mine/copper', 1), col('lucky:fish/perch', 0.2), col('kill:slime', 0.05), col('luckykill:slime', 0.05), col('small:mob:slime', 1), { id: 'donate' }];
+  const x = new Map([['do:mine/copper', 100], ['small:mine/copper', 4], ['lucky:fish/perch', 10], ['kill:slime', 40], ['luckykill:slime', 20], ['small:mob:slime', 3], ['donate', 5]]);
+  assert.deepEqual(tasksBySkill(columns, x), { mine: 14, fish: 2, slay: 6 });
+});
+
+test('real game: a plan has the Reducer and the Extender as the account wears them on the loadout it fights with, not the best of each as the floor has', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const rules = () => planInput(g, data, sim).input.rules;
+  assert.deepEqual([rules().reducer, rules().extender, rules().worn], [0, 0, true]);
+  // a Reducer worn: its chance; an Extender in its place: its chance, and no Reducer
+  sim.items.set('reducer_t1', 1); sim.equip(sim.loadout, 'reducer_t1');
+  assert.deepEqual([rules().reducer, rules().extender], [data.items.reducer_t1.special.params.doubleChance, 0]);
+  sim.items.set('extender_t2', 1); sim.equip(sim.loadout, 'extender_t2');
+  assert.deepEqual([rules().reducer, rules().extender], [0, data.items.extender_t2.special.params.skipChance]);
+  // a slay task of the plan is then as many kills as the game makes it: the size over what a kill counts
+  const m = boundModel(planInput(g, data, sim).input), kill = m.columns.find(c => c.id.startsWith('kill:feeble_'));
+  const size = sim.queue.sizeRange('mob:' + kill.id.slice(5)), mid = (size.min + size.max) / 2;
+  near(kill.task.per, (1 + planInput(g, data, sim).rates.slay.corruption) * (1 - data.items.extender_t2.special.params.skipChance) / mid, 1e-9);
+});
+
+test('real game: small fights in a plan: a beaten mob\'s tasks can be rolled with its quantity lever down from the Slay pool, no further than makes them smaller', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 }), scope = 'task_completion_unlocks/telescope_t0';
+  const mob = 'feeble_acid_slime', key = 'mob:' + mob;
+  const mid = lever => { const r = sim.queue.sizeRange(key, lever); return (r.min + r.max) / 2; };
+  // a new account's ten Slay credits pay one pip down: tasks around 30 kills, not 40, walked to as before
+  assert.equal(smallLevers(g, sim)[key], -1);
+  const plain = planInput(g, data, sim, { only: [scope] }), own = plain.rates.mobs[mob];
+  assert.deepEqual(own.small, { size: mid(-1), walk: own.walk });
+  assert.ok(mid(-1) < mid());
+  // with credits enough: the pip from which the tasks get no smaller (a base of ten kills), not the lever's bottom
+  const rich = { shared: 0, own: Object.fromEntries(Object.keys(sim.skillCredits.own).map(skill => [skill, 5000])) };
+  const least = smallLevers(g, sim, rich)[key];
+  assert.ok(least > G.LEVER_MIN && mid(least) === mid(G.LEVER_MIN) && mid(least + 1) > mid(least), 'lever ' + least);
+  // the setting that rolls it small, and the task more in the programme
+  const given = planInput(g, data, sim, { only: [scope], credits: rich });
+  const setting = given.input.queue.within.find(w => w.id.endsWith(':' + mob + ':small'));
+  assert.ok(setting.offers[key + '@small'] > 0 && setting.offers[key] === undefined);
+  const more = boundModel(given.input).columns.find(c => c.id === 'small:' + key);
+  assert.ok(more && more.uses['queue:' + key + '@small'] > 1 && more.makes['task:slay'] === 1);
+  near(more.hours * 3600, given.rates.mobs[mob].walk - given.rates.slay.respawnSeconds, 1e-6); // (its walk, less the wait a task's first kill does not have)
+  // a plan of all that is left has none (as with the activities' small tasks), and `small` false none either
+  assert.equal(planInput(g, data, sim).rates.mobs[mob].small, undefined);
+  assert.equal(planInput(g, data, sim, { only: [scope], small: false }).rates.mobs[mob].small, undefined);
 });
 
 test('real game: a plan with the lever credits its own tasks earn (`grown`): each skill\'s own pool at the middle of what the plan\'s tasks of the skill add to it, which bends the queue further', { skip }, () => {

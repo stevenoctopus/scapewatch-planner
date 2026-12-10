@@ -447,7 +447,7 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null, 
   }
   // the nearest of the rows next (nearestShare): the routes, not the trips to the bank, are shorter by its share
   const share = shareOf();
-  const out = { activity: {}, mobs: {}, order: share, nodes: set, quantity: sizes, size: {}, small: {} };
+  const out = { activity: {}, mobs: {}, order: share, nodes: set, quantity: sizes, size: {}, small: {}, smallMobs: {} };
   for (const [key, a] of sim.log.world.activities) {
     if (!a.nodes || !a.nodes.length) continue;
     const lever = sizes && sizes.has(key) ? sizes.get(key) : undefined, trips = tripsOf(key, lever);
@@ -463,7 +463,12 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null, 
       out.small[key] = { size: middle(key, small[key]), walk: way / speed };
     }
   }
-  for (const [id, o] of Object.entries(fights)) if (o.node) out.mobs[id] = share * mean(o.node) / speed;
+  for (const [id, o] of Object.entries(fights)) {
+    if (!o.node) continue;
+    out.mobs[id] = share * mean(o.node) / speed;
+    // (a mob's task rolled small: fewer kills, the same walk)
+    if (small && small['mob:' + id] < 0) out.smallMobs[id] = { size: middle('mob:' + id, small['mob:' + id]), walk: out.mobs[id] };
+  }
   return out;
 }
 
@@ -685,6 +690,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
     rates.walkXp = pixelsPerSecond / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')); rates.walkXpPerHour = 0;
     rates.walkOrder = walks.order;
     for (const [key, x] of Object.entries(walks.small)) activity[key] = { ...activity[key], small: x };
+    for (const [id, x] of Object.entries(walks.smallMobs)) if (mobs[id]) mobs[id].small = x;
     if (walks.nodes) {
       rates.nodeLevers = walks.nodes; rates.quantityLevers = walks.quantity;
       // (a task of an activity whose quantity lever a plan moves is the middle of the sizes rolled there)
@@ -736,12 +742,22 @@ export function tasksByKey(columns, x) {
  */
 export function smallLevers(game, sim, credits = null, reserved = null) {
   const G = game.G, out = {}, own = (sim.skillCredits && sim.skillCredits.own) || {}, held = (sim.levers && sim.levers.activities) || {};
-  for (const [key, a] of sim.log.world.activities) {
-    if (own[a.skill] === undefined) continue;
-    const was = (held[a.skill] && held[a.skill][a.id] && held[a.skill][a.id].quantity) || 0, [low] = leverRange(G, 'quantity', { processing: a.kind === 'processing' });
-    const pool = own[a.skill] + ((credits && credits.own && credits.own[a.skill]) || 0) - ((reserved && reserved[a.skill]) || 0) + leverCost(G, 'quantity', was);
-    for (let q = low; q < was; q++) if (leverCost(G, 'quantity', q) <= pool + 1e-9) { out[key] = q; break; }
-  }
+  const middle = (key, q) => { const r = sim.queue.sizeRange(key, q); return (r.min + r.max) / 2; };
+  // the lowest position the pool pays, and from there up while the tasks are no bigger (a base cannot go below
+  // the game's least: pips beyond that would cost credits for nothing)
+  const lowest = (key, skill, id, low) => {
+    const was = (held[skill] && held[skill][id] && held[skill][id].quantity) || 0;
+    const pool = own[skill] + ((credits && credits.own && credits.own[skill]) || 0) - ((reserved && reserved[skill]) || 0) + leverCost(G, 'quantity', was);
+    for (let q = low; q < was; q++) {
+      if (leverCost(G, 'quantity', q) > pool + 1e-9) continue;
+      while (q + 1 < was && middle(key, q + 1) === middle(key, q)) q++;
+      if (middle(key, q) < middle(key, was)) out[key] = q;
+      break;
+    }
+  };
+  for (const [key, a] of sim.log.world.activities) if (own[a.skill] !== undefined) lowest(key, a.skill, a.id, leverRange(G, 'quantity', { processing: a.kind === 'processing' })[0]);
+  // a mob's tasks likewise, from the Slay pool
+  if (own.slay !== undefined && sim.queue.mobWeights) for (const tier of game.slayTiers || []) for (const m of sim.queue.mobWeights(tier.id)) lowest('mob:' + m.taskId, 'slay', m.taskId, leverRange(G, 'quantity')[0]);
   return out;
 }
 
@@ -780,7 +796,7 @@ export function nodeCredits(game, sim, credits = null) {
 export function tasksBySkill(columns, x) {
   const done = {};
   for (const c of columns) {
-    const n = x.get(c.id) || 0, m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap|small):([^/]+)\/|(lucky)?kill:)/.exec(c.id);
+    const n = x.get(c.id) || 0, m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap|small):([^/]+)\/|(lucky)?kill:|small:mob:)/.exec(c.id);
     if (m) { const skill = m[1] || 'slay'; done[skill] = (done[skill] || 0) + n * c.task.per; }
   }
   return done;
@@ -897,6 +913,13 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
       optionRollsPerDay: input.rules.optionRollsPerDay - daily.optionRolls + (sim.queue.toolsOwned().includes('writ') ? writ : 0) };
   }
   if (spent) input.gifts = { ...input.gifts, rerollCredits: 0, luckySlots: 0 };
+  // the Reducer and the Extender as the account wears them on the loadout it fights with (the floor has the best
+  // of each, whoever owns one; bound/model.js rules.worn)
+  {
+    const d = sim.d, worn = game.modules && game.modules.SpecialEffects ? game.modules.SpecialEffects.getEquippedSpecials(d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], d.itemsData || {}) : [];
+    const chance = (effect, param) => worn.reduce((t, { special }) => (special.effect === effect ? Math.max(t, special.params[param] || 0) : t), 0);
+    input.rules = { ...input.rules, reducer: chance('slay_double', 'doubleChance'), extender: chance('slay_skip', 'skipChance'), worn: true };
+  }
   // reroll credits by the finished task as the account earns them: no Potion of Discovery is planned (the floor counts its credit on every task)
   input.rules = { ...input.rules, creditsPerTask: { skilling: game.G.REROLL_CREDIT_PER_TASK_COMPLETE, slay: 0 } };
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an

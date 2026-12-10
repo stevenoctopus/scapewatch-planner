@@ -327,6 +327,10 @@ export function boundModel(input) {
   // The mob of a new task is already there, so only the kills after a task's first wait for a respawn. A task is at
   // least the smallest size, and with the Reducer a kill can count twice: at least minKills kills per task.
   const minKills = Math.ceil(slaySize.min / (rules.reducer > 0 ? 2 : 1));
+  // A plan (rules.worn): the Reducer and the Extender are what the account wears (one slot holds either), so every
+  // kill counts 1 + reducer or 1 - extender on average, a Lucky one too, and each task's first kill has no wait.
+  // The floor has the best Reducer on the tasks it counts and the best Extender on a Lucky task's kills.
+  const worn = !!rules.worn, counts = (1 + rules.reducer) * (worn ? 1 - rules.extender : 1);
   // Damage is dealt only while a mob stands in front of the player, at no more than the top damage rate (rule
   // combat.firstAttack: the wait for a respawn stores up no attack). So a kill adds the time its mob's HP takes at
   // that rate to the wait, and a point of damage, wherever it is dealt, takes its share of a second.
@@ -335,10 +339,10 @@ export function boundModel(input) {
     // an account's own odds against this mob, where given: the fight's mean time and the HP it costs (the re-kill of a corrupted mob too)
     const own = hp && best.mobs && best.mobs[m.taskId];
     const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0, lost = own ? { [hp]: own.taken * (1 + c) } : {};
-    const tasks = (1 + c) * (1 + rules.reducer) / slaySize.min;
+    const tasks = (1 + c) * counts / slaySize.min;
     // (the walk to the mob, own.walk seconds a task: a kill carries the share of the task it is)
     const walk = walkOf(own && own.walk, tasks);
-    const hours = (s.respawnSeconds * (1 - 1 / minKills) + fight + walk.seconds) / HOUR;
+    const hours = (s.respawnSeconds * (worn ? Math.max(0, 1 - tasks) : 1 - 1 / minKills) + fight + walk.seconds) / HOUR;
     const make = lucky => {
       const amount = whole(m.slayXp * (1 + (s.xpBonus || 0))) * (1 + rules.reKillXp * c) * (lucky ? rules.luckyXp : 1);
       const out = xpMakes('slay', m.level, amount);
@@ -362,8 +366,28 @@ export function boundModel(input) {
     };
     const part = walk.seconds > 0 ? { walk } : {};
     const keys = ['mob:' + m.taskId, 'kind:slay'];
-    columns.push(queued({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false), ...part }, keys, 'slay'));
-    columns.push(queued({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true), ...part }, keys, 'slay'));
+    const kill = queued({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false), ...part }, keys, 'slay');
+    columns.push(kill);
+    columns.push(queued({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (worn ? (1 + c) * counts : 1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true), ...part }, keys, 'slay'));
+    // rolled small (a plan: the mob's `small`: { size, walk }, its quantity lever down): the kills stay as they are,
+    // at the size they have; `small:mob:<id>` is one task more for the same kills, as many as `room:mob:<id>` holds
+    // (S / small.size - 1 for every task of S kills; a Lucky task stays as it is). Its time is its walk, less the
+    // wait for the mob that a task's first kill does not have (the kills' own time counts that wait by the task of
+    // S kills), and no less than nothing. With the queue it is an option of its own ('mob:<id>@small').
+    const key = keys[0];
+    if (own && own.small && own.small.size < slaySize.min && (!queue || queueKeys.has(key + '@small'))) {
+      const S0 = slaySize.min, S1 = own.small.size, room = declare('room:' + key, { closed: true, lazy: true });
+      const fewKills = Math.ceil(S1 / (rules.reducer > 0 ? 2 : 1)), each = tasks * (S0 / S1 - 1); // the tasks more for each kill
+      kill.makes[room] = each;
+      const w = walkOf(Math.max(0, ((own.small.walk || 0) * S0 - (own.walk || 0) * S1) / (S0 - S1)), 1);
+      const waits = worn ? s.respawnSeconds : s.respawnSeconds * (1 / fewKills - 1 / minKills) / each; // the waits a task more saves
+      const seconds = Math.max(0, w.seconds - waits), task = { per: 1, makes: byTask(false).makes };
+      const more = queued({ id: 'small:' + key, hours: seconds / HOUR, makes: { ...task.makes }, uses: { [room]: 1 }, task, ...(w.seconds > 0 ? { walk: w } : {}) }, keys.slice(1), 'slay');
+      more.makes[slot] = (more.makes[slot] || 0) + slotsPerHour * seconds / HOUR;
+      for (const [res, n] of Object.entries(w.makes)) more.makes[res] = (more.makes[res] || 0) + n;
+      if (queue) { more.uses['queue:' + key + '@small'] = S0 / (S0 - S1); if (queueKeys.has(key)) more.makes['queue:' + key] = S1 / (S0 - S1); }
+      columns.push(more);
+    }
   }
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
   // (a plan at an account's own rates: the mean time of a clear, failed tries and all, and the HP it eats)

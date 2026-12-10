@@ -88,6 +88,28 @@ test('one mob: kills are limited by the respawn, and the rarest drop or the Slay
   near(lowerBound(b).hours, Math.max(500 / 2.4, 10000 / 6) * 2 * 0.9 / 3600);
 });
 
+test('a plan has the Reducer and the Extender as the account wears them (rules.worn): every kill counts by them, a Lucky one too', () => {
+  const slime = { taskId: 'slime', level: 1, slayXp: 4 };
+  const relic = { id: 'relics/slayer', need: { ways: [{ from: { of: 'task', kinds: ['slay'] }, chance: 0.01 }] } };
+  const tasks = rules => { const x = base({ encounters: [slime], entries: [relic] }); Object.assign(x.best, { mobs: { slime: { seconds: 28, taken: 0 } }, hp: 0 }); Object.assign(x.rules, rules); x.best.taskSize.slay = { min: 10, max: 10 }; return x; };
+  // 100 slay tasks of 10: nothing worn, 10 kills a task, all but a task's first wait 2 s for the mob
+  near(lowerBound(tasks({ worn: true })).hours, 100 * (10 * 28 + 9 * 2) / 3600);
+  // a Reducer of 60% worn: a kill counts 1.6 on average, 6.25 kills a task
+  near(lowerBound(tasks({ worn: true, reducer: 0.6 })).hours, 100 * (6.25 * 28 + 5.25 * 2) / 3600);
+  // an Extender of 50% worn: half the kills do not count, 20 kills a task (the floor never has it on a plain kill)
+  near(lowerBound(tasks({ worn: true, extender: 0.5 })).hours, 100 * (20 * 28 + 19 * 2) / 3600);
+  near(lowerBound(tasks({ extender: 0.5 })).hours, 100 * (10 * 28 + 9 * 2) / 3600);
+  // a Lucky kill takes its share of a Lucky task's slot by the kills such a task has with what is worn
+  const col = (rules, id) => boundModel(tasks(rules)).columns.find(c => c.id === id);
+  near(col({ worn: true }, 'luckykill:slime').uses['slot:lucky'], 1 / 10);
+  near(col({ worn: true, reducer: 0.6 }, 'luckykill:slime').uses['slot:lucky'], 1.6 / 10);
+  near(col({ worn: true, extender: 0.5 }, 'luckykill:slime').uses['slot:lucky'], 0.5 / 10);
+  near(col({ worn: true, extender: 0.5 }, 'luckykill:slime').task.per, 0.5 / 10);
+  // (the floor: the best Extender on a Lucky task, whose slot then lasts for more kills, and none on the tasks counted)
+  near(col({ extender: 0.5 }, 'luckykill:slime').uses['slot:lucky'], 0.5 / 10);
+  near(col({ extender: 0.5 }, 'luckykill:slime').task.per, 1 / 10);
+});
+
 test('Lucky tasks: double XP, held to the share of offered tasks that can be Lucky', () => {
   // each offered task is Lucky 1 time in 10, a finished task brings 3 offers: 0.3 Lucky tasks per finished task.
   // A normal action finishes at most 1/10 of a task; a Lucky task lasts at most 30 actions, so a Lucky action uses
@@ -514,6 +536,43 @@ test('an activity\'s tasks can be rolled small (its figures\' `small`: { size, w
   const none = lowerBound(q([plainWay]));
   near(none.hours, 196 * 20 / 3600);
   assert.equal(none.model.columns.find(c => c.id === 'small:mine/copper'), undefined);
+});
+
+test('a mob\'s tasks can be rolled small too (its figures\' `small`: { size, walk }): the same kills end more tasks, each with its walk and without the wait for the mob a task\'s first kill has not', () => {
+  // slay tasks wanted for themselves: a relic that rolls on each (1 in 100)
+  const relic = { id: 'relics/slayer', need: { ways: [{ from: { of: 'task', kinds: ['slay'] }, chance: 0.01 }] } };
+  const slime = { taskId: 'slime', level: 1, slayXp: 4 };
+  const fights = (mob, queue) => { const x = base({ encounters: [slime], entries: [relic], ...(queue ? { queue, xpLedger: { slay: { closed: true } } } : {}) }); Object.assign(x.best, { mobs: { slime: mob }, hp: 0 }); return x; };
+  // tasks of 10 kills of 28 s, 2 s of respawn before every kill but a task's first, a walk of 50 s: 100 tasks
+  near(lowerBound(fights({ seconds: 28, taken: 0, walk: 50 })).hours, 100 * (10 * 28 + 9 * 2 + 50) / 3600);
+  // rolled small, 5 kills a task: 100 tasks are 500 kills, 4 waits a task and 100 walks
+  const r = lowerBound(fights({ seconds: 28, taken: 0, walk: 50, small: { size: 5, walk: 50 } }));
+  near(r.hours, 100 * (5 * 28 + 4 * 2 + 50) / 3600);
+  near(r.x.get('kill:slime'), 500);
+  near(r.x.get('small:mob:slime'), 50); // (the tasks beyond the 50 the kills end at the size of ten)
+  const more = r.model.columns.find(c => c.id === 'small:mob:slime');
+  near(more.hours, (50 - 2) / 3600); // (its walk, less the wait its first kill does not have)
+  assert.deepEqual([more.task.per, more.walk.seconds, more.makes['task:slay']], [1, 50, 1]);
+  // no walk known (no map): a task more is counted as no time, not as the wait saved
+  near(lowerBound(fights({ seconds: 28, taken: 0, small: { size: 5, walk: 0 } })).model.columns.find(c => c.id === 'small:mob:slime').hours, 0);
+  // where the kills are wanted, not the tasks, nothing is rolled small
+  const xp = fights({ seconds: 28, taken: 0, walk: 50, small: { size: 5, walk: 50 } }); xp.entries = [cape('slay', 400)];
+  const grind = lowerBound(xp);
+  near(grind.hours, 100 * 34.8 / 3600);
+  near(grind.x.get('small:mob:slime') || 0, 0);
+  // the queue: the small task is an option of its own ('mob:slime@small'). One row in two has the slime either
+  // way; perch (20 s a task) is always there. 100 slime tasks take 200 rows, 4 at hand: 96 perch tasks beside them
+  const perch = { skill: 'fish', id: 'perch', tier: 1, level: 1, xp: 10, kind: 'gathering', loot: null };
+  const q = (ways, small) => { const x = fights({ seconds: 28, taken: 0, walk: 50, ...(small ? { small } : {}) }, { rows: 4, ways }); x.activities = [perch]; x.best.skilling.fish = plain; x.xpLedger = { fish: { closed: true }, slay: { closed: true } }; return x; };
+  const plainWay = { id: 'slay', offers: { 'mob:slime': 0.5, 'fish/perch': 1 } }, smallWay = { id: 'small', offers: { 'mob:slime@small': 0.5, 'fish/perch': 1 } };
+  const both = lowerBound(q([plainWay, smallWay], { size: 5, walk: 50 }));
+  near(both.hours, (96 * 20 + 100 * (5 * 28 + 4 * 2 + 50)) / 3600);
+  near(both.x.get('small:mob:slime'), 50);
+  near(both.x.get('row:small'), 200);
+  // with no setting that rolls it small there is no small task
+  const none = lowerBound(q([plainWay], { size: 5, walk: 50 }));
+  near(none.hours, (96 * 20 + 100 * (10 * 28 + 9 * 2 + 50)) / 3600);
+  assert.equal(none.model.columns.find(c => c.id === 'small:mob:slime'), undefined);
 });
 
 test('a plan can count the walk to a task (an activity\'s or a mob\'s `walk`, seconds a task; the floor counts none): each cooldown carries its share, and the seconds walked pay Vigor XP', () => {
