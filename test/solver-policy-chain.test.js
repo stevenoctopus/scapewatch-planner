@@ -421,3 +421,30 @@ test('real game: a step given by a function that cannot be had is told to `refus
   assert.throws(() => chainPlan(g, data, sim, from([banner]), { rest: false }), /cannot be had/);
   assert.throws(() => chainPlan(g, data, sim, [banner], { rest: false, refused: () => {} }), /cannot be had/);
 });
+
+test('real game: chains that begin with the same steps plan them once (`memo`): what a step costs behind the same steps before it is kept, and taken from there', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), dagger = { craft: 'copper_dagger' }, fish = { skill: 'fish', level: 5 }, memo = new Map();
+  const plain = chainPlan(g, data, sim, [dagger, fish], { rest: false });
+  const first = chainPlan(g, data, sim, [dagger, fish], { rest: false, memo });
+  const same = (a, b) => { near(a.hours, b.hours, 1e-6); assert.deepEqual(a.steps.map(x => x.step), b.steps.map(x => x.step)); };
+  same(first, plain);
+  assert.equal(memo.size, 2);
+  // another chain behind the dagger: one more step kept; the same chain again: none
+  const other = chainPlan(g, data, sim, [dagger, { skill: 'mine', level: 5 }], { rest: false, memo });
+  near(other.steps[0].hours, plain.steps[0].hours);
+  assert.equal(memo.size, 3);
+  same(chainPlan(g, data, sim, [dagger, fish], { rest: false, memo }), plain);
+  assert.equal(memo.size, 3);
+  // (a step is kept by all the steps before it: the same step first is another)
+  chainPlan(g, data, sim, [fish], { rest: false, memo });
+  assert.equal(memo.size, 4);
+  // what is kept is what is taken: a kept step changed shows in the chain
+  for (const v of memo.values()) v.hours += 100;
+  near(chainPlan(g, data, sim, [dagger, fish], { rest: false, memo }).hours, plain.hours + 200);
+  // the rest is planned each time, behind kept steps as behind planned ones
+  near(chainPlan(g, data, sim, [dagger], { memo: new Map([...memo].map(([k, v]) => [k, { ...v, hours: v.hours - 100 }])) }).hours, chainPlan(g, data, sim, [dagger]).hours);
+  // chainCan keeps its own (levels taken as reached: another account behind them)
+  const probes = new Map();
+  assert.equal(chainCan(g, data, sim, [fish, dagger], { memo: probes }), true);
+  assert.equal(probes.size, 1);
+});

@@ -410,7 +410,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // (The plan after it is held to the mobs and dungeons of the plan before: what an account cannot do yet is at the
     // floor's figures, so the plan grows on the day it first beats a mob, by the food and the time of fights that
     // were not counted before; those hours are no loss of the step that brings the day.)
-    const held = heldReach(plan);
+    // (candidates behind the same gate plan it once: chain.js chainPlan's `memo`, for the account and `had` of this step)
+    const held = heldReach(plan), memo = new Map(), probes = new Map();
     const measure = c => {
       if (c.members) return measurePool(c);
       c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : c.whet !== undefined ? whetGates(c) : [];
@@ -420,8 +421,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         const left = [...c.gates, c.step, ...points], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
         // (behind a gate: first whether it can be had at all, the gate's levels taken as reached. The plans of a long
         // gate are the slow part, and a candidate looked at again mostly still cannot be had)
-        if (c.gates.length && !chainCan(game, data, sim, left.filter(s => !passed(s)), { readings, had })) throw new Error('not to be had behind its gate');
-        const r = chainPlan(game, data, sim, next, { readings, reach: held, had });
+        if (c.gates.length && !chainCan(game, data, sim, left.filter(s => !passed(s)), { readings, had, memo: probes })) throw new Error('not to be had behind its gate');
+        const r = chainPlan(game, data, sim, next, { readings, reach: held, had, memo });
         c.gain = plan.hours - r.hours; c.hours = r.hours - r.rest;
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
       } catch (e) { c.gain = 0; c.rate = -Infinity; } // not to be had as the account is
@@ -440,7 +441,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
           try {
             // (a band's special is measured worn: owned alone it changes nothing; one that is no gain worn would not be put on, and gains nothing)
             const left = [...c.gates, { pool: c.step.pool, got: m.id }, ...(c.band ? [{ wear: m.id.split('/').at(-1) }] : [])], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
-            const r = chainPlan(game, data, sim, next, { readings, luck, reach: held, had });
+            const r = chainPlan(game, data, sim, next, { readings, luck, reach: held, had, memo });
             m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
             if (c.band) m.gain = Math.max(0, m.gain);
           } catch (e) { m.gain = 0; m.hours = Infinity; }

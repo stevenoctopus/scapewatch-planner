@@ -62,7 +62,10 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
  * steps before (`done`, as returned), so it can choose by the account as it then is (build.js). `refused`
  * (i, step, error): a step of a function that cannot be had is told there and the function is asked again for the
- * same place (without it, and for a list, the chain throws).
+ * same place (without it, and for a list, the chain throws). `memo`: a Map the chain keeps each step's cost in,
+ * by all the steps before it, and takes it from where it is there: for chains planned from the same account with
+ * the same `had`, luck and readings that begin alike (a builder's candidates behind one gate); the rest is planned
+ * each time.
  * `had`: what the account has had as its own before the chain (plan.js planInput's `had`, hadReach). The chain
  * carries it on: what the plan of each step beat and cleared is had by the steps after it and by the rest, so a
  * mob or dungeon at the edge of the account's strength does not fall out of its plans by the chance of a dry run.
@@ -74,7 +77,7 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
  * still at the floor's figures, not the account's own (plan.js farHours). The account of `sim` is left as it was.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false, refused = null } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false, refused = null, memo = null } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
@@ -133,8 +136,10 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     }
   };
   // (`got`: what the account has had as its own so far, plan.js planInput's `had`: what was given and what the plans of the steps before beat and cleared)
-  const go = (i, got) => {
-    let step, taken, full;
+  // (`memo`: Map(the steps so far → what the last of them costs), for chains planned from the same account that
+  // begin alike: the same steps behind the same account cost the same)
+  const go = (i, got, key = '') => {
+    let step, taken, full, at;
     for (;;) {
       step = Array.isArray(steps) ? steps[i] : steps(i, out, got);
       if (step === undefined || step === null) {
@@ -151,13 +156,18 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       taken = kind(step) === 'pool' && !step.got ? { ...step, got: poolDraw(sim, step.pool, { luck }) } : step;
       // (`probe`: a level step is taken as reached, at no hours and without its plan: chainCan)
       // (`refused`: a step of a function that cannot be had is told, and the function is asked again for this place)
-      try { full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got }); break; }
-      catch (e) { if (!refused || Array.isArray(steps)) throw e; refused(i, step, e); }
+      at = key + '|' + JSON.stringify(taken);
+      if (memo && memo.has(at)) { full = memo.get(at); break; }
+      try {
+        full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got });
+        if (memo && !(probe && kind(taken) === 'level')) memo.set(at, { hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
+        break;
+      } catch (e) { if (!refused || Array.isArray(steps)) throw e; refused(i, step, e); }
     }
     const cost = { hours: full.hours, xp: full.xp, tasks: full.tasks, ...(full.took && Object.keys(full.took).length ? { took: full.took } : {}) }, r = full.rates;
     const next = r ? { mobs: { ...got.mobs, ...r.mobs }, raids: { ...got.raids, ...r.raids }, bands: [...new Set([...got.bands, ...(r.chaosSole || [])])] } : got;
     out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
-    behind(taken, cost.xp, () => go(i + 1, next), cost.tasks, cost.took);
+    behind(taken, cost.xp, () => go(i + 1, next, at), cost.tasks, cost.took);
   };
   go(0, had || { mobs: {}, raids: {}, bands: [] });
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
@@ -169,8 +179,8 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
  * False where chainPlan would throw at such a step; a level step that cannot be had is not seen here. For a
  * builder that looks again and again at candidates behind long gates of levels (build.js).
  */
-export function chainCan(game, data, sim, steps, { readings = PLAN, luck = 1, had = null } = {}) {
-  try { chainPlan(game, data, sim, steps, { readings, luck, had, rest: false, probe: true }); return true; } catch { return false; }
+export function chainCan(game, data, sim, steps, { readings = PLAN, luck = 1, had = null, memo = null } = {}) {
+  try { chainPlan(game, data, sim, steps, { readings, luck, had, rest: false, probe: true, memo }); return true; } catch { return false; }
 }
 
 /**
