@@ -288,7 +288,8 @@ export function nearestShare({ from, distance, rows, steps = 200000 }) {
 
 /**
  * Node levers set for the walks of some activities of one skill: `activities` ([{ tasks, nodes: [ids] }]: a task
- * of one is rolled at one of its places by the levers' weights), `route(id)` the walk to a place, `budget` the
+ * of one is rolled at one of its places by the levers' weights), `route(id, activity)` the walk of one of its
+ * tasks at a place (the way there, and its own trips to the bank from there), `budget` the
  * credits there are for it, `cost(id, position)` what a place's lever at a position has cost (a node lever is free
  * up to its bank's diary tier), `weight(position)` its weight in the roll, `min` and `max` the ends of a lever.
  * From all at 0 the next pip is, each time, the one that saves most route for a credit (a pip that costs nothing
@@ -298,7 +299,7 @@ export function nearestShare({ from, distance, rows, steps = 200000 }) {
 export function nodeFocus({ activities, route, budget, cost, weight, min, max }) {
   const at = new Map();
   for (const a of activities) for (const n of a.nodes) at.set(n, 0);
-  const walked = () => { let all = 0; for (const a of activities) { let w = 0, px = 0; for (const n of a.nodes) { const x = weight(at.get(n)); w += x; px += x * route(n); } all += a.tasks * px / w; } return all; };
+  const walked = () => { let all = 0; for (const a of activities) { let w = 0, px = 0; for (const n of a.nodes) { const x = weight(at.get(n)); w += x; px += x * route(n, a); } all += a.tasks * px / w; } return all; };
   let left = budget;
   for (;;) {
     const now = walked();
@@ -344,15 +345,30 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null }
   // for its node levers } }): each skill's set for the walks of its tasks (nodeFocus), from all at 0 with what the
   // levers hold now given back; the tasks are then rolled by them, where the account stands too
   let set = null, oddsOf = key => sim.queue.nodeOdds(key);
+  // (the nearest of the rows next: nearestShare of the places tasks are rolled at, kept by the game)
+  const shareOf = () => {
+    if (!order || !sim.queue.rowCount) return 1;
+    const seen = orders.get(game) || orders.set(game, new Map()).get(game), rows = sim.queue.rowCount(), k = rows + '|' + [...from].map(([n, p]) => n + ':' + p.toPrecision(6)).join();
+    let share = seen.get(k);
+    if (share === undefined) seen.set(k, share = nearestShare({ from, distance, rows }));
+    return share;
+  };
+  // (the trips to the bank within a task of an activity: one each time the bag fills before the end, each size as likely)
+  const tripsOf = key => {
+    const r = rates.activity[key], range = sim.queue.sizeRange(key), slots = [];
+    for (let q = range.min; q <= range.max; q++) slots.push(r.input ? q / (r.yield * (1 + r.double)) : q);
+    return slots.reduce((t, n) => t + Math.max(0, Math.ceil(n / rates.bag - 1e-9) - 1), 0) / slots.length;
+  };
   if (asked) {
     const G = game.G, [low, high] = leverRange(G, 'node'), floor = id => (sim.nodeFloor ? sim.nodeFloor(id) : 0), held = (sim.levers && sim.levers.nodes) || {}, bySkill = new Map();
     set = new Map();
-    for (const [key, a] of sim.log.world.activities) if (a.nodes && a.nodes.length && asked.tasks[key] > 0) (bySkill.get(a.skill) || bySkill.set(a.skill, []).get(a.skill)).push({ tasks: asked.tasks[key], nodes: a.nodes });
+    for (const [key, a] of sim.log.world.activities) if (a.nodes && a.nodes.length && asked.tasks[key] > 0) (bySkill.get(a.skill) || bySkill.set(a.skill, []).get(a.skill)).push({ tasks: asked.tasks[key], nodes: a.nodes, trips: tripsOf(key) });
+    const before = shareOf(), walk = (n, a) => before * mean(n) + a.trips * bankTrip(n); // (a task's walk at a place: the way there by the share as it is before the levers move, and its trips)
     for (const [skill, acts] of bySkill) {
       const cost = (id, n) => leverCost(G, 'node', n, floor(id));
       let budget = (asked.credits && asked.credits[skill]) || 0;
       for (const [id, n] of Object.entries(held[skill] || {})) budget += cost(id, n);
-      set.set(skill, nodeFocus({ activities: acts, route: mean, budget, cost, weight: n => G.effectiveWeight(n), min: low, max: high }));
+      set.set(skill, nodeFocus({ activities: acts, route: walk, budget, cost, weight: n => G.effectiveWeight(n), min: low, max: high }));
     }
     oddsOf = key => {
       const a = sim.log.world.activities.get(key), at = set.get(a.skill);
@@ -366,18 +382,11 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null }
     for (const [key, p] of byKey) for (const [n, pn] of oddsOf(key)) from.set(n, (from.get(n) || 0) + p * pn);
   }
   // the nearest of the rows next (nearestShare): the routes, not the trips to the bank, are shorter by its share
-  let share = 1;
-  if (order && sim.queue.rowCount) {
-    const seen = orders.get(game) || orders.set(game, new Map()).get(game), rows = sim.queue.rowCount(), k = rows + '|' + [...from].map(([n, p]) => n + ':' + p.toPrecision(6)).join();
-    share = seen.get(k);
-    if (share === undefined) seen.set(k, share = nearestShare({ from, distance, rows }));
-  }
+  const share = shareOf();
   const out = { activity: {}, mobs: {}, order: share, nodes: set };
   for (const [key, a] of sim.log.world.activities) {
     if (!a.nodes || !a.nodes.length) continue;
-    const r = rates.activity[key], range = sim.queue.sizeRange(key), slots = [];
-    for (let q = range.min; q <= range.max; q++) slots.push(r.input ? q / (r.yield * (1 + r.double)) : q);
-    const trips = slots.reduce((t, n) => t + Math.max(0, Math.ceil(n / rates.bag - 1e-9) - 1), 0) / slots.length;
+    const trips = tripsOf(key);
     let px = 0;
     for (const [n, pn] of oddsOf(key)) px += pn * (share * mean(n) + trips * bankTrip(n));
     out.activity[key] = px / speed;

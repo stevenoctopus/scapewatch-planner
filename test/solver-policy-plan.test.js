@@ -109,6 +109,9 @@ test('node levers set for the walks: from all at 0 the next pip is the one that 
   assert.deepEqual([...focus(two, 1e6)].sort(), [['a', 5], ['b', 5], ['c', -5]]);
   // and what the setting costs is never more than the credits
   for (const budget of [0, 5, 20, 100, 400]) assert.ok([...focus(two, budget).values()].reduce((t, n) => t + cost('', n), 0) <= budget);
+  // the walk to a place can be an activity's own (route(id, activity)): one that goes to the bank once a task from a, 500 away, is better rolled at b
+  const trips = [{ tasks: 10, nodes: ['a', 'b'], trips: 1 }], bank = { a: 500, b: 0 };
+  assert.deepEqual([...nodeFocus({ activities: trips, route: (n, x) => route[n] + x.trips * bank[n], budget: 1e6, cost, weight, min: -5, max: 5 })], [['a', -5], ['b', 5]]);
   // no pip is taken that saves nothing
   assert.ok(walked(two, focus(two, 100)) < walked(two, focus(two, 20)) && walked(two, focus(two, 20)) < walked(two, focus(two, 0)));
 });
