@@ -203,3 +203,22 @@ test('what a thing made or used is worth, in hours of the floor: a column in the
   for (const id of ['mine', 'smelt']) near(w(model.columns.find(c => c.id === id)), model.columns.find(c => c.id === id).hours);
   assert.throws(() => w({ makes: { gold: 1 } }), /economy: resource gold is not declared/);
 });
+
+test('rows that seldom hold anything up (a resource with `lazy`) are left out of a solve that carries the set of those found to, and brought in when an answer breaks them: the same answer from fewer rows', () => {
+  // 100 XP at 10 an hour with a pass each time, or at 5 an hour; a pass of kind a takes half an hour to get, of
+  // kind b a thousand are at hand: fast with bought passes, 15 hours, and only the passes of kind a hold it up
+  const model = { resources: { xp: { closed: true }, 'pass:a': { closed: true, lazy: true }, 'pass:b': { closed: true, lazy: true, free: 1000 } },
+    columns: [{ id: 'fast', hours: 1, makes: { xp: 10 }, uses: { 'pass:a': 1 } }, { id: 'slow', hours: 2, makes: { xp: 10 }, uses: { 'pass:b': 1 } }, { id: 'buy', hours: 0.5, makes: { 'pass:a': 1 } }],
+    needs: [{ id: 'n', terms: [['xp', 1]], atLeast: 100 }] };
+  const full = solveEconomy(model);
+  near(full.hours, 15);
+  assert.equal(full.rows, 3);
+  const active = new Set(), first = solveEconomy(model, { active });
+  near(first.hours, 15);
+  assert.deepEqual([...active], ['pass:a']); // (without its row the fast way would be free of passes: 10 hours)
+  assert.deepEqual([first.rows, first.solves], [2, 2]);
+  near(first.x.get('buy'), 10);
+  // the set carried on: one solve; and the prices of the smaller programme prove the floor of the whole one
+  assert.equal(solveEconomy(model, { active }).solves, 1);
+  near(solveEconomy(model, { prices: first.rowPrices }).hours, 15);
+});

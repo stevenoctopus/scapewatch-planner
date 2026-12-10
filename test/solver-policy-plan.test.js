@@ -2,7 +2,8 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, BEATEN } from '../src/solver/policy/plan.js';
+import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
@@ -597,4 +598,14 @@ test('real game: a plan hands out nothing that is still to come: no Luck XP of t
   // (the floor hands out both at once, at their most: there they can only shorten it)
   const xp = planInput(g, data, sim).input.gifts.xp;
   assert.deepEqual([xp.luck || 0, xp.barter || 0], [0, 0]);
+});
+
+test('real game: a plan with the queue is solved from the queue rows that hold it up, found once and carried from plan to plan: the same hours as the whole programme, from fewer rows', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), cape = 'capes/fish/trimmed';
+  const { input } = planInput(g, data, sim, { only: [cape] }), whole = lowerBound(input);
+  const plan = planOf(g, data, sim, { only: [cape] });
+  near(plan.hours, whole.hours, 1e-7);
+  assert.ok(plan.rows < whole.rows - 10, plan.rows + ' rows against ' + whole.rows);
+  assert.ok(planRows(g).size > 0 && [...planRows(g)].every(res => res.startsWith('queue:')), [...planRows(g)].join());
+  assert.equal(planOf(g, data, sim, { only: [cape] }).solves, 1); // (the rows found are there the next time)
 });

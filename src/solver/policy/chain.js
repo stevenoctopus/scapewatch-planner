@@ -21,7 +21,7 @@ import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
 import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
-import { planInput } from './plan.js';
+import { planInput, planRows } from './plan.js';
 
 /**
  * The member luck gives next of pool `id` to the account of `sim`: one of those it does not own, by weight (a hit
@@ -98,7 +98,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     if (step === undefined || step === null) {
       if (!wanted) return;
       const { input } = planInput(game, data, sim, { readings, inputs: true, reach });
-      rest = solveEconomy(boundModel(input)).hours;
+      rest = solveEconomy(boundModel(input), { active: planRows(game) }).hours;
       return;
     }
     // (a pool's step: the member luck gives the account as it now is)
@@ -167,7 +167,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = 
         : craftsOf(step).map(item => ({ id: 'craft:' + item, terms: [['crafted:' + item, 1]], atLeast: 1 }));
     let r;
     const economy = { resources: model.resources, columns: model.columns, needs };
-    try { r = solveEconomy(economy); }
+    try { r = solveEconomy(economy, { active: planRows(game) }); }
     catch (e) { throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes (' + e.message + ')'); }
     if (r.status !== 'optimal' || (r.omitted && r.omitted.length)) throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes');
     const columns = new Map(model.columns.map(c => [c.id, c])), xp = {};

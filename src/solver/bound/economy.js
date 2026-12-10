@@ -27,8 +27,12 @@ import { solveLP, checkBound } from '../lp/lp.js';
  *           rowPrices: Map(row key → the row's price) }.
  * With { prices } (an earlier result's rowPrices) nothing is solved: `hours` is what those prices prove for this
  * model, a valid floor for it that is never above the solved one (status 'priced').
+ * With { active } (a Set of resource ids, kept by the caller from solve to solve) the balance of a resource marked
+ * `lazy` (one that seldom holds anything up: most of a queue's keys) is left out unless the set has it; the rows an
+ * answer breaks are added to the set and it is solved again (`solves`: how often), until none is broken. The answer
+ * is that of the whole programme, from fewer rows; a row left out has no price (0, which is its price).
  */
-export function solveEconomy({ resources, columns, needs }, { prices } = {}) {
+export function solveEconomy({ resources, columns, needs }, { prices, active = null } = {}) {
   const known = res => { if (!resources[res]) throw new Error('economy: resource ' + res + ' is not declared'); return resources[res]; };
   const makers = new Map(), users = new Map();
   const push = (map, res, j, v) => { if (v) (map.get(res) || map.set(res, []).get(res)).push([j, v]); };
@@ -74,29 +78,45 @@ export function solveEconomy({ resources, columns, needs }, { prices } = {}) {
     rows.push({ a: [...a], op: '>=', b }); rowNeeds.push(id); rowKeys.push(key);
   }
   // balances: a closed resource cannot be used more than is made or given
+  const lazy = []; // (rows that may be left out: see `active`)
   for (const [res, list] of users) {
     if (!resources[res].closed) continue;
     const a = new Map();
     for (const [j, v] of makers.get(res) || []) a.set(j, (a.get(j) || 0) + v);
     for (const [j, v] of list) a.set(j, (a.get(j) || 0) - v);
-    rows.push({ a: [...a].filter(([, v]) => v !== 0), op: '>=', b: -free(res) }); rowNeeds.push(null); rowKeys.push('bal:' + res);
+    const row = { a: [...a].filter(([, v]) => v !== 0), op: '>=', b: -free(res) };
+    if (active && !prices && resources[res].lazy && !active.has(res)) { lazy.push({ res, row }); continue; }
+    rows.push(row); rowNeeds.push(null); rowKeys.push('bal:' + res);
   }
 
   const price = new Map(covered.map(id => [id, 0]));
   const x = new Map();
-  if (!rows.length) return { status: 'optimal', hours: 0, value: 0, x, covered, omitted, price, merged, rows: 0, columns: columns.length };
+  if (!rows.length && !lazy.length) return { status: 'optimal', hours: 0, value: 0, x, covered, omitted, price, merged, rows: 0, columns: columns.length };
   const problem = { cost: columns.map(c => c.hours), rows };
   if (prices) { // no solve: what these row prices prove for this programme (weak duality, checkBound)
     const proof = checkBound(problem, rowKeys.map(k => prices.get(k) || 0));
     rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], proof.y[i] * r.b); });
     return { status: 'priced', hours: Math.max(0, proof.bound), x, covered, omitted, price, merged, rows: rows.length, columns: columns.length };
   }
-  const lp = solveLP(problem);
-  if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
+  let lp, solves = 0;
+  for (;;) {
+    lp = solveLP(problem); solves++;
+    if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
+    // the rows left out that this answer breaks come in, and it is solved again; an answer that breaks none of
+    // them is the answer of the whole programme (it is allowed there, and no answer of the whole is cheaper)
+    const broken = lazy.filter(({ res, row }) => {
+      if (active.has(res)) return false;
+      let left = -row.b, size = Math.abs(row.b);
+      for (const [j, v] of row.a) { left += v * lp.x[j]; size += Math.abs(v * lp.x[j]); }
+      return left < -1e-7 * (1 + size);
+    });
+    if (!broken.length) break;
+    for (const { res, row } of broken) { active.add(res); rows.push(row); rowNeeds.push(null); rowKeys.push('bal:' + res); }
+  }
   columns.forEach((c, j) => { if (lp.x[j] > 0) x.set(c.id, lp.x[j]); });
   rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], lp.y[i] * r.b); });
   const rowPrices = new Map(rowKeys.map((k, i) => [k, lp.y[i]]));
-  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length };
+  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length, solves };
 }
 
 /**

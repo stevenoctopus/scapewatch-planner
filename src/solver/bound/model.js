@@ -164,7 +164,9 @@ export function boundModel(input) {
   const rowRes = queue && declare('row', { closed: true, free: queue.rows || 0, sources: ['the rows at hand', 'a new row for every task finished'] });
   const rerollRes = queue && declare('credit:reroll', { closed: true, free: (queue.credits && queue.credits.held) || 0, sources: ['credits held', 'finished tasks', 'the thank-you reward'] });
   if (queue) {
-    for (const key of queueKeys) declare('queue:' + key, { closed: true, sources: ['the options of the rows rolled', 'the options of rerolls'] });
+    // (the rows of single activities and mobs seldom hold anything up, and may be left out of a solve until an
+    // answer breaks them: economy.js `active`; a skill's row and the row of all tasks are always there)
+    for (const key of queueKeys) declare('queue:' + key, { closed: true, lazy: key.includes('/') || key.startsWith('mob:'), sources: ['the options of the rows rolled', 'the options of rerolls'] });
     const offers = (w, row) => Object.fromEntries([...queueKeys].map(key => ['queue:' + key, key === 'any' ? row : w.offers[key] || 0]).filter(([, n]) => n > 0));
     // a row in parts (queue.lanes: [{ id, parts: [part ids] }]): a row of the lane has one of each part, and a way
     // with `part` is a way to roll that part alone (the skilling options by their levers, the mob options by the
@@ -542,10 +544,11 @@ export function boundModel(input) {
  *   rules: [id] the registered rules the covered entries' needs name,
  *   holds: [{ need, hours, resource?, amount?, ids? }] the needs that hold the floor up, largest first (a need on
  *   one resource stands for all `ids` that need less of it), x: Map(column → amount), model }.
+ * `active`: economy.js solveEconomy's (the queue's keys are the rows that may be left out).
  */
-export function lowerBound(input) {
+export function lowerBound(input, { active = null } = {}) {
   const model = boundModel(input);
-  const r = solveEconomy(model);
+  const r = solveEconomy(model, { active });
   const left = new Map(r.omitted.map(o => [o.id, o.open]));
   const covered = [], omitted = [];
   for (const e of input.entries) {
@@ -556,5 +559,5 @@ export function lowerBound(input) {
   const holds = [...r.price].filter(([, h]) => h > 1e-9).map(([need, hours]) => ({ need, hours, ...(r.merged.get(need) || {}) })).sort((a, b) => b.hours - a.hours);
   const own = new Set(covered), rules = new Set();
   for (const e of input.entries) if (own.has(e.id)) for (const id of [...(e.need.rules || []), ...(e.need.ways || []).flatMap(w => w.rules || [])]) rules.add(id);
-  return { hours: r.hours, value: r.value, entries: { covered, omitted }, open, holds, rules: [...rules].sort(), x: r.x, model, rows: r.rows, columns: r.columns, rowPrices: r.rowPrices || new Map() };
+  return { hours: r.hours, value: r.value, entries: { covered, omitted }, open, holds, rules: [...rules].sort(), x: r.x, model, rows: r.rows, columns: r.columns, rowPrices: r.rowPrices || new Map(), solves: r.solves };
 }

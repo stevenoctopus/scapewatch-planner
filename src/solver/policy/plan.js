@@ -103,6 +103,15 @@ export function taskWalk({ from, to, distance, bankTrip, slots, bag }) {
  */
 export const planDefaults = { queue: true, levers: true };
 
+// the queue rows found to hold a plan up, kept by the game (economy.js solveEconomy's `active`)
+const rowsKept = new WeakMap();
+/**
+ * The queue's keys whose rows a plan of `game` is solved with: those that an answer broke before (few of some
+ * hundreds hold anything up, and the same ones from plan to plan). Every plan and step of a chain passes it to
+ * its solve, which adds to it; the answers are those of the whole programmes.
+ */
+export const planRows = game => rowsKept.get(game) || rowsKept.set(game, new Set()).get(game);
+
 /**
  * The chance that one option of a row is a thing, from the weights its roll goes by (sim/queue.js rollWeights:
  * { skills: [[skill, weight]], activities: Map skill → [{ key, level, weight }] }, and `mobs`: [{ taskId, level,
@@ -491,7 +500,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true } =
  */
 export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers } = {}) {
   const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue, levers });
-  const r = lowerBound(input);
+  const r = lowerBound(input, { active: planRows(game) });
   if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
 }
