@@ -264,3 +264,20 @@ test('real game: the specials of the Chaos Dungeon bands the account plays in ar
   // with `only` and no word of specials, none is looked at
   assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
 });
+
+test('real game: the next whetstones are candidates (`whetstones`): one of the two tiers above what the ammo slot holds, after the blueprints it asks for (each a dungeon\'s rare), the Alms level and the Mine and Smith levels of its tier', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[70] - sim.account.skills[k].xp);
+  sim.items.set('platinum_dagger', 1); sim.equip(sim.loadout, 'platinum_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const built = chainBuild(g, data, sim, { only: [], skills: [], whetstones: true, most: 1 });
+  // the Copper or the Tin Whetstone (blueprint 1, Alms 15: both had at level 70), behind the first blueprint: a rare of the Feeble Dungeon
+  const last = built.steps.at(-1);
+  assert.deepEqual(built.steps.map(s => s.step).slice(0, -1), ['raid_feeble/whetstone_blueprint_1']);
+  assert.deepEqual(built.steps[0].gate, last.step);
+  assert.ok(Array.isArray(last.step.craft) && /^(copper|tin)_whetstone$/.test(last.step.craft[0]) && last.step.craft.length === 1, JSON.stringify(last.step));
+  assert.ok(last.gain > 0 && last.rate > 0 && built.steps[0].hours > 0, JSON.stringify(last));
+  assert.equal(sim.d.equipmentLoadouts[sim.loadout].ammo, undefined); // (the account is left as it was)
+  // with `only` and no word of whetstones, none is looked at
+  assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
+});

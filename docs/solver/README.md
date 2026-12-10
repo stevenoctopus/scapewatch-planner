@@ -466,6 +466,13 @@ The Reducer and the Extender are specials too, so they are measured the same way
 estimate): all 50 in a tier 5 set with a dagger, a hit of band t1 costs 4.2 h and is worth 1,500 h on average;
 putting on a Tier 1 Bloodscent saves 400 h. Not chosen yet: the clones' loadouts, a second style.
 
+WHETSTONES AS STEPS (build.js option `whetstones`): a melee loadout's ammo slot takes a whetstone, which is not
+used up. The whetstones of the two lowest tiers above what the slot holds are candidates, each behind its gate:
+the blueprints its recipe asks for (rule recipe.whetstone: blueprint 1 is a rare of the Feeble Dungeon, and so
+on up the dungeons), the Alms level, the Mine and Smith levels of its tier. For scale (an estimate): all 70
+with a Platinum Dagger and nothing else, the first blueprint costs 12 h of Feeble runs and the Tin Whetstone
+behind it brings the plan down by 10,700 h.
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = the export's messageExamples: a later message that carries

@@ -115,7 +115,10 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * tiers that have a piece better than what the account wears in its slot, the pieces as one step ({ craft: [items] }),
  * after the Mine and Smith levels of the tier. drops: so is the jewellery of the mobs the account beats (an amulet,
  * cape or ring that suits its loadout better than what it wears there: gear.js suits; on where `only` is not
- * given). specials: so is what goes on the special slot, which no rule of thumb chooses: a special the account owns
+ * given). whetstones: so are the whetstones of the two lowest tiers above what the ammo slot of a melee loadout
+ * holds, each as a step ({ craft: [item] }) after its gate: the blueprints its recipe asks for that are not owned
+ * (rule recipe.whetstone: each a dungeon's rare, behind its own gate), the Alms level, and the Mine and Smith levels
+ * of its tier (on where `only` is not given). specials: so is what goes on the special slot, which no rule of thumb chooses: a special the account owns
  * and does not wear is a candidate to put on ({ wear }: no hours, so it is taken wherever the chain falls for it),
  * and each Chaos Dungeon band the account has as its own (plan.js: nearly all its runs play in it) is one for its
  * next special, with the members worth wearing measured worn (an array: only those pools; on where `only` is not
@@ -130,7 +133,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
@@ -165,6 +168,18 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     return out;
   };
   const setGates = c => ['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[c.set]));
+  // the whetstones worth a look (a melee weapon's, on the ammo slot): of the two lowest tiers above what the slot holds
+  const bpLevel = sim.log.world.whetstones || {};
+  const nextWhetstones = () => {
+    const worn = wornNow(), weapon = worn.mainhand && data.items[worn.mainhand], on = worn.ammo && bpLevel[worn.ammo] ? data.items[worn.ammo].tier : -1;
+    if (!weapon) return [];
+    return Object.keys(bpLevel).filter(id => data.items[id] && data.items[id].tier > on && (data.items[id].allowedStyles || []).includes(weapon.attackStyle))
+      .sort((a, b) => data.items[a].tier - data.items[b].tier).slice(0, 2).map(id => ({ step: { craft: [id] }, whet: id, key: 'whet:' + id }));
+  };
+  const whetGates = c => {
+    const bp = bpLevel[c.whet], prints = Array.from({ length: bp }, (_, i) => sim.log.entries.find(e => e.id.endsWith('/whetstone_blueprint_' + (i + 1)))).filter(e => e && !sim.book.owned.has(e.id));
+    return [...['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[data.items[c.whet].tier])), ...prints.flatMap(e => [...gates(e.id), e.id]), ...rungs(sim, 'alms', game.G.BLUEPRINT_ALMS_REQUIREMENTS[bp - 1])];
+  };
   // the jewellery worth a look: the amulets, capes and rings dropped by the mobs the account beats now (`beaten`)
   // that suit its loadout better than what their slots wear (gear.js suits; chain.js puts such a drop on)
   const JEWELS = ['neck', 'cape', 'ring1', 'ring2'];
@@ -286,6 +301,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       table = table.filter(c => c.drop === undefined || list.some(x => x.key === c.key));
       for (const x of list) if (!table.some(c => c.step === x.step)) table.push(x);
     }
+    // the whetstones as the account stands
+    if (whetstones) {
+      const list = nextWhetstones();
+      table = table.filter(c => c.whet === undefined || list.some(x => x.key === c.key));
+      for (const x of list) if (!table.some(c => c.key === x.key)) table.push(x);
+    }
     // the special slot as the account stands: what it owns and could put on, and the bands it plays in
     if (specials) {
       const wears = nextWears();
@@ -303,7 +324,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     const held = heldReach(plan);
     const measure = c => {
       if (c.members) return measurePool(c);
-      c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : [];
+      c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : c.whet !== undefined ? whetGates(c) : [];
       try {
         // (a level of Delve or Fortify with the talent points it brings: without them its XP is only owed sooner)
         const points = talents && c.step.skill && R.getTree(c.step.skill) ? talentRun(c.step.skill, c.step.level) : [];
