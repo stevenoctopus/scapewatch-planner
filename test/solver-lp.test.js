@@ -140,3 +140,62 @@ test('rows that ask for nothing and that no column can help are not what makes a
   // a row that asks for something no column makes is still impossible
   assert.equal(solveLP({ cost: [1, 0], rows: [{ a: [[0, 1]], op: '>=', b: 1 }, { a: [[1, -1]], op: '>=', b: 1e-3 }] }).status, 'infeasible');
 });
+
+test('a solve can begin from a basis given (`warm`, the `basis` of a solve before): the same answer, in fewer pivots; a basis that does not fit falls back to the solve from nothing', () => {
+  // the diet programme: its own basis is the answer at once
+  const diet = { cost: [2, 3], rows: [row([1, 2], '>=', 8), row([3, 1], '>=', 9)] };
+  const cold = solveLP(diet);
+  assert.ok(cold.pivots > 0 && cold.basis.length === 2);
+  const again = solveLP(diet, { warm: cold.basis });
+  near(again.value, 13); near(again.bound, 13); near(again.y[0], 7 / 5);
+  assert.equal(again.pivots, 0);
+  assert.equal(again.warmed, true);
+  // the needs a little larger: the same columns carry the answer (x + 2y >= 9, 3x + y >= 10: (2.2, 3.4), 14.6)
+  const more = { cost: [2, 3], rows: [row([1, 2], '>=', 9), row([3, 1], '>=', 10)] };
+  const moved = solveLP(more, { warm: cold.basis });
+  near(moved.value, 14.6); near(moved.x[0], 2.2); near(moved.x[1], 3.4);
+  assert.equal(moved.pivots, 0);
+  // the costs changed so that another corner is best: the solve goes on from the basis given (x alone: 9 x at cost 1)
+  const cheap = { cost: [1, 30], rows: [row([1, 2], '>=', 9), row([3, 1], '>=', 10)] };
+  const on = solveLP(cheap, { warm: cold.basis });
+  near(on.value, solveLP(cheap).value); near(on.value, 9);
+  assert.equal(on.warmed, true);
+  // a basis whose corner is not feasible for the new programme (x + 2y = 8 with 3x + y = 30 has y below 0): the
+  // solve mends it (what stands below nothing is first let be so, at a cost, and driven out) and goes on from there:
+  // the same answer as from nothing (x = 10: 20)
+  const far = { cost: [2, 3], rows: [row([1, 2], '>=', 8), row([3, 1], '>=', 30)] };
+  const mended = solveLP(far, { warm: cold.basis });
+  assert.equal(mended.warmed, true);
+  near(mended.value, 20); near(mended.bound, 20); near(mended.x[0], 10); near(mended.x[1], 0);
+  assert.ok(mended.basis.every(j => j >= 0 && j < 2 + 2 * 2), mended.basis.join());
+  // a programme nothing satisfies stays so from a basis given (x <= 1 against x >= 2)
+  assert.equal(solveLP({ cost: [1, 1], rows: [row([1, 0], '<=', 1), row([1, 0], '>=', 2)] }, { warm: cold.basis }).status, 'infeasible');
+  // an equality row and a row whose stand-in is in the basis given, far from the new corner (x + y = 10, x - y >= 4, x <= 8: (8, 2) at cost 2x + 3y = 22)
+  const eq = { cost: [2, 3], rows: [row([1, 1], '=', 10), row([1, -1], '>=', 4), row([1, 0], '<=', 8)] };
+  const coldEq = solveLP(eq);
+  near(coldEq.value, 22);
+  for (const basis of [[1, 0, 3], [0, 4, 1], [7, 1, 0], [1, 6, 0], [3, 4, 5]]) { const r = solveLP(eq, { warm: basis }); near(r.value, 22, 1e-6); near(r.bound, 22, 1e-6); assert.ok(r.basis.every(j => j < 2 + 2 * 3)); }
+  // a basis that is no basis (a column twice, the wrong length, a column that is not there): from nothing
+  for (const bad of [[0, 0], [0], [0, 99], [-1, 1]]) { const r = solveLP(diet, { warm: bad }); assert.equal(r.warmed, false); near(r.value, 13); }
+});
+
+test('random programmes changed a little: begun from the answer before, the solve gives the value of the solve from nothing', () => {
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  let warmed = 0, fewer = 0, all = 0;
+  for (let k = 0; k < 60; k++) {
+    const n = 4 + Math.floor(rnd() * 8), m = 3 + Math.floor(rnd() * 6);
+    const cost = Array.from({ length: n }, () => 1 + Math.floor(rnd() * 9));
+    const rows = Array.from({ length: m }, () => row(Array.from({ length: n }, () => (rnd() < 0.6 ? 1 + Math.floor(rnd() * 9) : 0)), '>=', 10 + Math.floor(rnd() * 90))).filter(r => r.a.length);
+    const base = solveLP({ cost, rows });
+    if (base.status !== 'optimal') continue;
+    // every number moved by up to 5%
+    const bent = { cost: cost.map(c => c * (0.95 + 0.1 * rnd())), rows: rows.map(r => ({ a: r.a.map(([j, v]) => [j, v * (0.95 + 0.1 * rnd())]), op: r.op, b: r.b * (0.95 + 0.1 * rnd()) })) };
+    const cold = solveLP(bent), warm = solveLP(bent, { warm: base.basis });
+    assert.equal(warm.status, cold.status);
+    near(warm.value, cold.value, 1e-6); near(warm.bound, cold.bound, 1e-6);
+    all++; if (warm.warmed) warmed++; if (warm.pivots < cold.pivots) fewer++;
+  }
+  // (such a basis is used whether its corner is still feasible or not, and from most the solve is shorter)
+  assert.ok(all >= 40 && warmed >= 0.95 * all && fewer >= 0.6 * all, [all, warmed, fewer].join());
+});

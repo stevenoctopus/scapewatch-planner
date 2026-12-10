@@ -21,7 +21,7 @@ import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
 import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
-import { planInput, planRows, grownCredits, tasksByKey, taskWorths, planDefaults } from './plan.js';
+import { planInput, planRows, planWarm, grownCredits, tasksByKey, taskWorths, planDefaults } from './plan.js';
 
 /**
  * The member luck gives next of pool `id` to the account of `sim`: one of those it does not own, by weight (a hit
@@ -106,7 +106,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     const step = Array.isArray(steps) ? steps[i] : steps(i, out);
     if (step === undefined || step === null) {
       if (!wanted) return;
-      const solved = (credits, nodes = null) => { const model = boundModel(planInput(game, data, sim, { readings, inputs: true, reach, credits, nodes }).input); return { model, r: solveEconomy(model, { active: planRows(game) }) }; };
+      const solved = (credits, nodes = null) => { const model = boundModel(planInput(game, data, sim, { readings, inputs: true, reach, credits, nodes }).input); return { model, r: solveEconomy(model, { active: planRows(game), warm: planWarm(game) }) }; };
       const first = solved(null);
       rest = first.r.hours;
       // (`grown`: again with the lever credits the rest's own tasks earn, at the middle of their growth: plan.js grownCredits)

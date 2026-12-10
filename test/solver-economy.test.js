@@ -222,3 +222,27 @@ test('rows that seldom hold anything up (a resource with `lazy`) are left out of
   assert.equal(solveEconomy(model, { active }).solves, 1);
   near(solveEconomy(model, { prices: first.rowPrices }).hours, 15);
 });
+
+test('a solve can begin from the answer of a solve before (`warm`, kept by the caller): by the names of its columns and rows, so a programme with other columns or rows begins from what the two share', () => {
+  const model = (rate, more = {}) => ({ resources: { xp: { closed: true }, 'pass:a': { closed: true }, ore: { closed: true }, ...more.resources },
+    columns: [{ id: 'fast', hours: 1, makes: { xp: rate }, uses: { 'pass:a': 1 } }, { id: 'slow', hours: 2, makes: { xp: 10 } }, { id: 'buy', hours: 0.5, makes: { 'pass:a': 1 } }, ...(more.columns || [])],
+    needs: [{ id: 'n', terms: [['xp', 1]], atLeast: 100 }, ...(more.needs || [])] });
+  const warm = {}, first = solveEconomy(model(10), { warm });
+  near(first.hours, 15);
+  assert.ok(first.pivots > 0 && first.warmed === false && warm.basis.length === first.rows);
+  // the same programme again: no pivot
+  const again = solveEconomy(model(10), { warm });
+  near(again.hours, 15);
+  assert.deepEqual([again.pivots, again.warmed], [0, true]);
+  // a rate changed (20 XP an hour: 5 hours and 5 passes, 7.5): the same columns carry it
+  const faster = solveEconomy(model(20), { warm });
+  near(faster.hours, 7.5);
+  assert.deepEqual([faster.pivots, faster.warmed], [0, true]);
+  // a column and a need more (ore, mined at 4 an hour, 8 wanted): begun from what is shared, the new row on its own stand-in; the same answer as from nothing
+  const more = { resources: {}, columns: [{ id: 'mine', hours: 1, makes: { ore: 4 } }], needs: [{ id: 'o', terms: [['ore', 1]], atLeast: 8 }] };
+  const grown = solveEconomy(model(20, more), { warm });
+  near(grown.hours, 9.5);
+  near(grown.hours, solveEconomy(model(20, more)).hours);
+  // and back to fewer rows and columns
+  near(solveEconomy(model(10), { warm }).hours, 15);
+});

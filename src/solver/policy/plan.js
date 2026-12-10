@@ -113,6 +113,15 @@ const rowsKept = new WeakMap();
  */
 export const planRows = game => rowsKept.get(game) || rowsKept.set(game, new Set()).get(game);
 
+// the answer of the last plan of all that is left, kept by the game (economy.js solveEconomy's `warm`)
+const warmKept = new WeakMap();
+/**
+ * Where a plan of all that is left to an account of `game` begins its solve: the answer of the last such plan
+ * (of this account or of one a step further), kept from solve to solve. Plans that differ by a step share most
+ * of their answer, so the next one is a few pivots from the last; the answers are those of solves from nothing.
+ */
+export const planWarm = game => warmKept.get(game) || warmKept.set(game, {}).get(game);
+
 /**
  * The chance that one option of a row is a thing, from the weights its roll goes by (sim/queue.js rollWeights:
  * { skills: [[skill, weight]], activities: Map skill → [{ key, level, weight }] }, and `mobs`: [{ taskId, level,
@@ -695,7 +704,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
 export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small } = {}) {
   const solve = (more, tasks = null) => {
     const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue, levers, credits: more, order, nodes: tasks, small });
-    const r = lowerBound(input, { active: planRows(game) });
+    const r = lowerBound(input, { active: planRows(game), warm: only ? null : planWarm(game) });
     if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
     return { ...r, rates, worth: worth(r.model, r.rowPrices) };
   };

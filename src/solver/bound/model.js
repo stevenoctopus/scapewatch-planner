@@ -573,9 +573,9 @@ export function boundModel(input) {
  *   one resource stands for all `ids` that need less of it), x: Map(column → amount), model }.
  * `active`: economy.js solveEconomy's (the queue's keys are the rows that may be left out).
  */
-export function lowerBound(input, { active = null } = {}) {
+export function lowerBound(input, { active = null, warm = null } = {}) {
   const model = boundModel(input);
-  const r = solveEconomy(model, { active });
+  const r = solveEconomy(model, { active, warm });
   const left = new Map(r.omitted.map(o => [o.id, o.open]));
   const covered = [], omitted = [];
   for (const e of input.entries) {

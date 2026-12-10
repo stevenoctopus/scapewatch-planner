@@ -30,9 +30,26 @@ const EVERY = 200;     // pivots between two rebuilds of the table
  * problem: { cost: number[], rows: [{ a: [[col, value], …], op: '>=' | '<=' | '=', b }], upper?: number[] }
  * Returns { status: 'optimal' | 'infeasible' | 'unbounded', x, value, y, bound, slack, rebuilt } where value = cost · x,
  * y holds one price per row, bound is checkBound's proven lower bound on the value of any feasible x, and rebuilt
- * is how often the table was built again. `every`: the pivots between two rebuilds.
+ * is how often the table was built again. `every`: the pivots between two rebuilds. `pivots`: how many were made.
+ * `basis`: the columns the answer stands on, one for each row: j < n a column of the programme, n + i the surplus
+ * or slack of row i, n + m + i the unit column of row i (the slack of a <= row, the stand-in of a >= or = row).
+ * `warm`: such a basis to begin from (of a solve of this programme or of one like it, in this programme's own
+ * numbering): where it is a basis here, the solve goes on from it (`warmed`), which is short when little has
+ * changed. A corner that is not feasible here is mended first (see `twins` below). Where it is no basis here, or
+ * the solve from it does not come through, the solve is from nothing as without it. The answer is proven the same
+ * way either way.
  */
-export function solveLP(problem, { every = EVERY } = {}) {
+export function solveLP(problem, { every = EVERY, warm = null } = {}) {
+  if (warm && warm.length === problem.rows.length && warm.length > 0) {
+    let from = null;
+    try { from = attempt(problem, every, warm); } catch (e) { from = null; }
+    if (from) return from;
+  }
+  return attempt(problem, every, null);
+}
+
+/** One solve: from the unit columns, or from the basis `warm` (null where that basis cannot be used or leads nowhere). */
+function attempt(problem, every, warm) {
   const n = problem.cost.length, m = problem.rows.length;
   // scale: rows and columns in turn by the geometric mean of their largest and smallest |coefficient|, a few times
   // over, so that the entries a pivot may land on are all of the order of 1 (the right-hand sides are not: an XP
@@ -50,7 +67,10 @@ export function solveLP(problem, { every = EVERY } = {}) {
   }
   // tableau columns: n structural, m surplus/slack (one per inequality row; unused for =), m unit columns (the
   // slack of a <= row, or the artificial of a >= or = row), then the right-hand side
-  const W = n + 2 * m + 1, RHS = W - 1;
+  // From a basis given there are m more, the `twins`: the twin of the basis's k-th column is that column with
+  // its sign turned, so a column that stands below nothing in the corner given has its twin standing as far above
+  // it. A twin has the cost of a stand-in in phase 1, which drives it to nothing, and never enters again.
+  const TWIN = n + 2 * m, W = TWIN + (warm ? m : 0) + 1, RHS = W - 1;
   const T = Array.from({ length: m }, () => new Float64Array(W));
   const sign = new Int8Array(m), basis = new Int32Array(m), artificial = new Uint8Array(m), nudge = new Float64Array(m);
   problem.rows.forEach((r, i) => {
@@ -67,17 +87,18 @@ export function solveLP(problem, { every = EVERY } = {}) {
     if (op === '>=') { T[i][n + i] = -1; artificial[i] = 1; }
     else if (op === '=') artificial[i] = 1;
   });
-  const blocked = j => j >= n + m && artificial[j - n - m]; // an artificial never re-enters
+  const blocked = j => j >= TWIN || (j >= n + m && artificial[j - n - m]); // an artificial never re-enters, nor a twin
   const asked = Float64Array.from(T, row => row[RHS]); // each row's own right-hand side, to judge what is left of it
 
   // the first table, kept: by rows as lists (to multiply by) and whole (to read a basis's columns from)
   const T0 = T.map(row => Float64Array.from(row));
-  const rows0 = T0.map(row => { const list = []; for (let j = 0; j < W; j++) if (row[j] !== 0) list.push([j, row[j]]); return list; });
+  const listed = () => T0.map(row => { const list = []; for (let j = 0; j < W; j++) if (row[j] !== 0) list.push([j, row[j]]); return list; });
+  let rows0 = listed();
   const feasTol = 1e-8 * (1 + asked.reduce((t, v) => Math.max(t, v), 0));
   let rebuilt = 0, step = Math.max(1, every), fails = 0;
   const good = Int32Array.from(basis); // the last basis that stood a rebuild (the first one is the unit columns)
-  /** Build the table again for the basis as it is: B⁻¹ × the first table. False when the basis is singular or its solution is not feasible. */
-  const rebuild = () => {
+  /** Build the table again for the basis as it is: B⁻¹ × the first table. False when the basis is singular. */
+  const table = () => {
     const M = Array.from({ length: m }, (_, i) => { const r = new Float64Array(2 * m); for (let k = 0; k < m; k++) r[k] = T0[i][basis[k]]; r[m + i] = 1; return r; });
     const at = new Int32Array(2 * m);
     for (let k = 0; k < m; k++) {
@@ -100,6 +121,11 @@ export function solveLP(problem, { every = EVERY } = {}) {
       for (let i = 0; i < m; i++) { const f = inv[m + i]; if (f !== 0) for (const [j, v] of rows0[i]) out[j] += f * v; }
     }
     for (let k = 0; k < m; k++) { const c = basis[k]; for (let i = 0; i < m; i++) T[i][c] = i === k ? 1 : 0; }
+    return true;
+  };
+  /** The table built again, and whether it stands: false when the basis is singular or its solution is not feasible. */
+  const rebuild = () => {
+    if (!table()) return false;
     for (let k = 0; k < m; k++) {
       if (!(T[k][RHS] >= -feasTol)) return false;
       if (T[k][RHS] < 0) T[k][RHS] = 0;
@@ -116,7 +142,9 @@ export function solveLP(problem, { every = EVERY } = {}) {
   // a pivot touches only the columns where its row is not zero (the others would have nothing taken off them):
   // the table of a programme in phases is mostly zeros, and the same numbers come out
   const filled = new Int32Array(W);
+  let pivots = 0;
   const pivot = (d, r, c) => {
+    pivots++;
     const row = T[r], p = row[c];
     let count = 0;
     for (let j = 0; j < W; j++) if (row[j] !== 0) { row[j] /= p; filled[count++] = j; }
@@ -212,16 +240,42 @@ export function solveLP(problem, { every = EVERY } = {}) {
     throw new Error('lp: the simplex did not finish');
   };
 
-  // phase 1: drive the artificials to zero
+  // a basis to begin from (`warm`): the table built for it. It has to be a basis of this programme (m different
+  // columns, none singular). A column that stands below nothing in its corner gives its place to its twin
+  // (the row with its sign turned), so the corner begun from is feasible in the programme with the twins.
   const c1 = new Float64Array(W);
   for (let i = 0; i < m; i++) if (artificial[i]) c1[n + m + i] = 1;
+  if (warm) {
+    const seen = new Uint8Array(TWIN);
+    for (const j of warm) { if (!(Number.isInteger(j) && j >= 0 && j < TWIN) || seen[j]) return null; seen[j] = 1; }
+    basis.set(warm);
+    if (!table()) return null;
+    let twins = 0;
+    for (let k = 0; k < m; k++) {
+      if (T[k][RHS] >= -feasTol) { if (T[k][RHS] < 0) T[k][RHS] = 0; continue; }
+      const row = T[k], c = basis[k], twin = TWIN + k;
+      for (let j = 0; j < W; j++) if (row[j] !== 0) row[j] = -row[j];
+      row[twin] = 1; basis[k] = twin; c1[twin] = 1; twins++;
+      for (let i = 0; i < m; i++) T0[i][twin] = -T0[i][c];
+    }
+    if (twins) rows0 = listed();
+    good.set(basis);
+  }
+  // phase 1: drive the artificials (and the twins) to zero
   let d = reduced(c1);
-  run(d, j => !blocked(j), c1);
+  let open = !warm;
+  if (warm) for (let i = 0; i < m && !open; i++) if (blocked(basis[i])) open = true;
+  if (open) run(d, j => !blocked(j), c1);
   let infeasibility = 0;
   // what is left of a row counts only beyond the row's own push: a row that asks for nothing and that no column can
   // help is left short by exactly its push, and many of those must not add up to an impossible programme
-  for (let i = 0; i < m; i++) if (blocked(basis[i])) { const k = basis[i] - n - m; infeasibility += Math.max(0, T[i][RHS] - nudge[k]) / Math.max(1, asked[k]); }
-  if (infeasibility > 1e-7) return { status: 'infeasible' };
+  for (let i = 0; i < m; i++) {
+    if (!blocked(basis[i])) continue;
+    if (basis[i] >= TWIN) { infeasibility += Math.max(0, T[i][RHS] - 1e-9); continue; }
+    const k = basis[i] - n - m; infeasibility += Math.max(0, T[i][RHS] - nudge[k]) / Math.max(1, asked[k]);
+  }
+  // (from a basis given, "nothing satisfies it" is left to the solve from nothing to say)
+  if (infeasibility > 1e-7) return warm ? null : { status: 'infeasible' };
   // an artificial still basic sits at zero: pivot it out where a real column can take its place
   let swapped = false;
   for (let i = 0; i < m; i++) {
@@ -231,11 +285,12 @@ export function solveLP(problem, { every = EVERY } = {}) {
     if (c >= 0) { pivot(d, i, c); swapped = true; }
   }
   if (swapped) refresh(c1, d, -1);
+  if (warm) for (let i = 0; i < m; i++) if (basis[i] >= TWIN) return null; // (a twin can always leave for its column: not reached)
   // phase 2: the real cost (scaled columns)
   const c2 = new Float64Array(W);
   for (let j = 0; j < n; j++) c2[j] = problem.cost[j] * colScale[j];
   d = reduced(c2);
-  if (run(d, j => !blocked(j), c2) === 'unbounded') return { status: 'unbounded' };
+  if (run(d, j => !blocked(j), c2) === 'unbounded') return warm ? null : { status: 'unbounded' };
 
   const x = new Float64Array(n);
   for (let i = 0; i < m; i++) if (basis[i] < n) x[basis[i]] = Math.max(0, T[i][RHS]) * colScale[basis[i]];
@@ -246,7 +301,7 @@ export function solveLP(problem, { every = EVERY } = {}) {
   for (let j = 0; j < n; j++) value += problem.cost[j] * x[j];
   const slack = problem.rows.map(r => r.a.reduce((s, [j, v]) => s + v * x[j], 0) - r.b);
   const proof = checkBound(problem, y);
-  return { status: 'optimal', x: Array.from(x), value, y: proof.y, bound: proof.bound, slack, rebuilt };
+  return { status: 'optimal', x: Array.from(x), value, y: proof.y, bound: proof.bound, slack, rebuilt, pivots, basis: Array.from(basis), warmed: !!warm };
 }
 
 /**

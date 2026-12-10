@@ -32,7 +32,7 @@ import { solveLP, checkBound } from '../lp/lp.js';
  * answer breaks are added to the set and it is solved again (`solves`: how often), until none is broken. The answer
  * is that of the whole programme, from fewer rows; a row left out has no price (0, which is its price).
  */
-export function solveEconomy({ resources, columns, needs }, { prices, active = null } = {}) {
+export function solveEconomy({ resources, columns, needs }, { prices, active = null, every, warm = null } = {}) {
   const known = res => { if (!resources[res]) throw new Error('economy: resource ' + res + ' is not declared'); return resources[res]; };
   const makers = new Map(), users = new Map();
   const push = (map, res, j, v) => { if (v) (map.get(res) || map.set(res, []).get(res)).push([j, v]); };
@@ -98,9 +98,28 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], proof.y[i] * r.b); });
     return { status: 'priced', hours: Math.max(0, proof.bound), x, covered, omitted, price, merged, rows: rows.length, columns: columns.length };
   }
-  let lp, solves = 0;
+  // `warm`: an object the caller keeps from solve to solve; its `basis` is the answer before by the names of its
+  // columns ('c:' + id) and rows ('s:' + key the surplus or slack, 'u:' + key the unit column). A solve begins
+  // from the names this programme has too, each row that none of them stands for on its own unit column (lp.js
+  // `warm`: where that is no feasible basis here, from nothing), and leaves its own answer's names there.
+  const named = () => {
+    if (!warm || !warm.basis) return null;
+    const n = columns.length, m = rows.length, col = new Map(columns.map((c, j) => [c.id, j])), rowAt = new Map(rowKeys.map((k, i) => [k, i]));
+    const out = [], stood = new Uint8Array(m);
+    for (const name of warm.basis) {
+      const kind = name[0], id = name.slice(2);
+      if (kind === 'c') { if (col.has(id)) out.push(col.get(id)); continue; }
+      const i = rowAt.get(id);
+      if (i !== undefined) { out.push(kind === 's' ? n + i : n + m + i); stood[i] = 1; }
+    }
+    for (let i = 0; i < m && out.length < m; i++) if (!stood[i]) out.push(n + m + i);
+    return out.length === m ? out : null;
+  };
+  const names = basis => { const n = columns.length, m = rows.length; return basis.map(j => (j < n ? 'c:' + columns[j].id : j < n + m ? 's:' + rowKeys[j - n] : 'u:' + rowKeys[j - n - m])); };
+  let lp, solves = 0, pivots = 0;
   for (;;) {
-    lp = solveLP(problem); solves++;
+    lp = solveLP(problem, { ...(every ? { every } : {}), warm: named() }); solves++; pivots += lp.pivots || 0;
+    if (warm && lp.status === 'optimal') warm.basis = names(lp.basis);
     if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
     // the rows left out that this answer breaks come in, and it is solved again; an answer that breaks none of
     // them is the answer of the whole programme (it is allowed there, and no answer of the whole is cheaper)
@@ -116,7 +135,7 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
   columns.forEach((c, j) => { if (lp.x[j] > 0) x.set(c.id, lp.x[j]); });
   rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], lp.y[i] * r.b); });
   const rowPrices = new Map(rowKeys.map((k, i) => [k, lp.y[i]]));
-  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length, solves };
+  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length, solves, pivots, warmed: !!lp.warmed };
 }
 
 /**

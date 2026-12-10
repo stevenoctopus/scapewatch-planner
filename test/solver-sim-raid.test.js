@@ -170,6 +170,32 @@ test('a dry run of a dungeon tells what a run would be and leaves the account as
   assert.deepEqual(d.activePotions.melee, []);
 });
 
+test('a dry run leaves nothing behind of the potions it used up: the run after it is fought with them again', () => {
+  // one charge: the first attack of a run has the potion, the others have not
+  const d = client(), blows = tens(200);
+  d.activePotions.melee.push({ potionId: 'skirmish_t0', attacksRemaining: 1 });
+  const sim = makeRaid({ d, blows });
+  const withPotion = () => { const from = (blows.potion || []).length; sim.raid('feeble', { dry: { uniform: seq(0.5) } }); return blows.potion.slice(from).filter(p => p > 0).length; };
+  assert.equal(withPotion(), 1);
+  assert.equal(withPotion(), 1); // (not none: what the first dry run worked out without the potion does not stand for the second)
+  assert.deepEqual(d.activePotions.melee, [{ potionId: 'skirmish_t0', attacksRemaining: 1 }]);
+});
+
+test('dry runs of an account that nothing changes in between ask the game for a fight\'s numbers once', () => {
+  let asked = 0;
+  const d = client({ getTalentCombat: () => { asked++; return {}; } });
+  const sim = makeRaid({ d, blows: tens(400) });
+  sim.raid('feeble', { dry: { uniform: seq(0.5) } });
+  const first = asked;
+  assert.ok(first > 0);
+  for (let i = 0; i < 5; i++) sim.raid('feeble', { dry: { uniform: seq(0.5) } });
+  assert.equal(asked, first); // the same mobs against the same account: nothing to work out again
+  // a level gained in between: worked out again
+  sim.account.skills.strike.level++; sim.touch();
+  sim.raid('feeble', { dry: { uniform: seq(0.5) } });
+  assert.equal(asked, 2 * first);
+});
+
 test('the rares roll once per completed run, the Tablet counts runs, the Glyph asks for the time', () => {
   const sim = makeRaid({ blows: tens(80), uniform: seq(0) });
   assert.deepEqual(sim.raid('feeble').entries.sort(), ['raid_feeble/milestone/glyph', 'raid_feeble/rare/salve']);

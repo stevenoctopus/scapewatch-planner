@@ -221,6 +221,22 @@ test('a dry Fortress run: what the run would be on the caller\'s luck, with noth
   assert.deepEqual(dry.fortress({ you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'] }).entries.sort(), ['banner', 'beacon', 'ledger']);
 });
 
+test('a Fortress run asks the game for a role\'s action times and chances once while the account stays as it is, and again after a level', () => {
+  const dry = makeFort({ uniform: seq(0.1) });
+  let asked = 0;
+  dry.d.actionDurationFor = () => { asked++; return 5; };
+  const party = { you: 'mine', clones: ['fish', 'fish', 'mine', 'mine'] };
+  const r = dry.fortress({ ...party, dry: { uniform: seq(0.9) } });
+  assert.deepEqual([r.seconds, r.waves, r.deposits], [21, 2, 4]); // (several bags by each member)
+  assert.equal(asked, 4); // two roles, each a gather and a process skill
+  // a run for real pays Fortify XP on the way, and a level gained there has the roles read again
+  asked = 0;
+  dry.account.skills.fortify.xp = 25; // (level 2 at 30: the first bag turned in)
+  const real = dry.fortress(party);
+  assert.deepEqual([dry.account.skills.fortify.level, real.waves], [2, 2]);
+  assert.equal(asked, 8);
+});
+
 test('the odds of a Fortress party: dry runs on a luck of their own, the account and its luck left as they were', () => {
   const sim = makeFort({ uniform: seq(0.1) });
   sim.d.successChanceFor = () => 0.5; // actions fail by the luck of each run

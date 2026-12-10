@@ -1079,6 +1079,27 @@ gain 84 h of 152,000 there, and the solve takes three times as long). Readings (
 first telescope 32.9 h to 28.5 h; telescope_t3 at step 39 of the stored order 162.4 h to 137.5 h (most of that
 step is turning rows that have no tier-3 task: 120 fights and some 300 other tasks as fill). Left out: small
 fights (the mobs' quantity levers, the Slay pool), small Lucky tasks; the follower does not move quantity levers.
+A SOLVE FROM THE ANSWER BEFORE (lp.js solveLP `warm`, `basis`; economy.js solveEconomy `warm`; plan.js
+planWarm). The builder solves thousands of plans that differ by one step, and each solve from nothing took 3 to
+5 s (800 rows, 2,700 pivots). A solve can begin from the basis of another: lp.js builds the table for it. Where
+its corner is not feasible in the new programme, each column that stands below nothing gives its place to its
+twin (the same column with its sign turned, standing as far above nothing), phase 1 drives the twins out with
+the stand-ins, and phase 2 goes on from there. Where the basis is no basis here, or the solve from it does not
+come through (no feasible corner found, unbounded, round-off), the solve is from nothing as before: "nothing
+satisfies it" and "unbounded" are only ever said by a solve from nothing. The answer is proven the same way
+either way (checkBound on the programme's own numbers), and its value is the programme's optimum; which of
+several equal corners carries it can differ. economy.js passes a basis by NAMES (a column's id, a row's key), so
+it serves a programme with other columns and rows: names that are gone are left out, rows nothing stands for
+get their unit columns. planWarm(game) keeps the last answer of a plan of all that is left; planOf and the
+chain's rest begin from it (a plan of some entries alone does not). Readings at step 106 of a chain: the same
+plan again 0 pivots; three levels more in one skill 0 to 14 pivots, 0.2 to 0.6 s against 3.4 to 4.6 s, the same
+hours; a new account's plan after another plan and back: the same hours to the fourth decimal.
+TRIAL RUNS KEEP WHAT THEY WORKED OUT (play.js raid `dry`, fortress roleNow). A trial dungeon run used to mark
+the account as changed when it ended, so each of the 20 trial runs behind a dungeon's odds worked out every
+fight sheet again; now it does so only when the run itself moved something the sheets hang on (a potion charge
+spent). That also mends a fault: after a trial run that used up a potion, sheets worked out without the potion
+could stand for the account put back, and the next run was fought without it. A Fortress run reads a role's
+action times and chances once and again only after a level, not for every bag.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

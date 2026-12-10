@@ -852,7 +852,10 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           for (const k of Object.keys(sim.vitals)) if (!(k in was.vitals)) delete sim.vitals[k];
           Object.assign(sim.vitals, was.vitals);
           if (was.potions) d.activePotions = was.potions;
-          source = was.source; version = was.version + 1; fought = was.fought;
+          source = was.source; fought = was.fought;
+          // what is worked out and kept (sheets, rates, bonuses) hangs on nothing the run had of its own unless the
+          // run moved the count (a potion charge spent): then nothing kept in it stands for the account put back
+          if (version !== was.version) version++;
           if (was.changed) changed.add(sim.loadout); else changed.delete(sim.loadout);
         }
       }
@@ -994,8 +997,17 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const centre = nodeOf.get(G.GAUNTLET_CENTER_NODE_ID), stretch = readings['fortress.walk'].stretch;
       const far = (a, b) => Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y) * stretch;
       const level = skill => account.skills[skill].level;
-      // a role as the account plays it now: its spots, its tier, its action times and chances
+      // a role as the account plays it now: its spots, its tier, its action times and chances (read again only
+      // when the account has changed within the run: a level gained)
+      const rolesKept = new Map();
       const roleNow = role => {
+        const kept = rolesKept.get(role);
+        if (kept && kept.version === version) return kept.now;
+        const now = roleRead(role);
+        rolesKept.set(role, { version, now });
+        return now;
+      };
+      const roleRead = role => {
         const r = G.GAUNTLET_ROLES[role], spot = nodeOf.get(r.gatherNodeId), bench = nodeOf.get(r.processNodeId);
         const open = (node, skill) => new Map(node.activities.filter(a => a.skill === skill && a.levelRequired <= level(skill)).map(a => [a.tier, a.levelRequired]));
         const gathers = open(spot, r.gatherSkill), makes = open(bench, r.processSkill);
