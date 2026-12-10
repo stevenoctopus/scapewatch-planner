@@ -735,10 +735,13 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   // dungeons: the odds of every tiered dungeon the account can enter; the ones it clears go into the plan at the mean
   // time of a clear (failed tries and all), the HP its food heals and the times of its clears; the others (and the
   // ones not entered yet, the Fortress and the Chaos Dungeon) stay at the floor's figures
-  const dungeons = raidsOf(game, data, sim), raids = {};
-  for (const [id, o] of Object.entries(dungeons)) if (o.cleared > 0) {
+  // A dungeon it enters and never clears: a try, a run to the wipe at its mean time, with the Delve XP of the damage
+  // dealt on the way (rule raid.wipeXp as the plan reads it: a wipe keeps it) and the HP eaten
+  const dungeons = raidsOf(game, data, sim), raids = {}, raidTries = {};
+  for (const [id, o] of Object.entries(dungeons)) {
     const eaten = Object.entries(o.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
-    raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times, delve: o.xp / o.cleared };
+    if (o.cleared > 0) raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times, delve: o.xp / o.cleared };
+    else if (o.xp > 0) raidTries[id] = { seconds: o.seconds, hp: eaten, delve: o.xp };
   }
   // Delve XP of a dungeon the account does not clear yet: the most a clear can pay, every mob's HP dealt by the host
   // at the dungeon's rate and the account's XP bonus, and the clear's XP (what is out of reach is counted at its best)
@@ -746,7 +749,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   if (sim.raidHp) for (const r of data.raids || []) if (!r.endless && r.bossWave) raidXp[r.id] = sim.raidHp(r.id) * (G.RAID_DELVE_XP_TIER_MULT[r.id] || 0) * (1 + bonus('delve')) + (G.RAID_DELVE_COMPLETION_XP[r.id] || 0);
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  const rates = { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids, raidXp,
+  const rates = { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids, raidTries, raidXp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     offTask: false, optimistic: ['combat', 'raids'] };
   // the Barter panel as the account has it today: none below the level that opens it, then the XP of a panel
@@ -997,7 +1000,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the edge falls out by chance after a step that has nothing to do with its fights, and a plan with no dungeon
   // of its own is back at the floor's figures, hundreds of thousands of hours shorter for nothing). An account only
   // grows along a chain and keeps what it wore, so what it could do it still can.
-  if (had) rates = { ...rates, mobs: { ...had.mobs, ...rates.mobs }, raids: { ...had.raids, ...rates.raids } };
+  if (had) { const raids = { ...had.raids, ...rates.raids }; rates = { ...rates, mobs: { ...had.mobs, ...rates.mobs }, raids, raidTries: Object.fromEntries(Object.entries(rates.raidTries).filter(([id]) => !raids[id])) }; }
   if (reach) { const held = (all, ids) => Object.fromEntries(Object.entries(all).map(([id, own]) => [id, ids.includes(id) ? own : { ...own, both: true }])); rates = { ...rates, mobs: held(rates.mobs, reach.mobs), raids: held(rates.raids, reach.raids) }; }
   // XP is earned on what the account does itself: where it beats a mob, or clears a dungeon, of its own (one held
   // out by `reach` does not count), what it does not beat or clear pays its rolls and runs and no XP or damage.
@@ -1007,7 +1010,11 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // that asks for it.
   const chaosRaid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling'), ofChaos = w => !!chaosRaid && !!w.from && w.from.raid === chaosRaid.id;
   const c = chaosRaid && (!only || sim.log.entries.some(e => only.includes(e.id) && (e.need.ways || []).some(ofChaos))) ? chaosOf(game, data, sim) : null;
-  rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) || (!!c && (!reach || reach.raids.includes(chaosRaid.id))) } };
+  // (a dungeon it enters and does not clear is a source of Delve XP too, by its tries: currentRates' raidTries; held
+  // to a reach, only the tries of a dungeon the reach names count, and the others change nothing: the floor's runs
+  // keep their XP beside them)
+  const tried = Object.keys(rates.raidTries).some(id => !reach || (reach.tries || []).includes(id));
+  rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) || tried || (!!c && (!reach || reach.raids.includes(chaosRaid.id))) } };
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
   for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };
@@ -1168,7 +1175,7 @@ export const hadReach = plan => {
   return { mobs: own(plan.rates.mobs), raids: own(plan.rates.raids), bands: plan.rates.chaosSole || [] };
 };
 
-export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])], bands: plan.rates.chaosSole || [] });
+export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])], bands: plan.rates.chaosSole || [], tries: Object.keys(plan.rates.raidTries || {}) });
 
 /**
  * A plan kept until it is stale: `solve(sim)` (for the real game: sim => planOf(game, data, sim)) runs again only

@@ -429,6 +429,14 @@ export function boundModel(input) {
       columns.push({ id: 'run:' + r.id + (figures && !own ? '@far' : ''), hours, makes, ...(own && own.hp ? { uses: { [hp]: own.hp } } : {}) });
     }
   }
+  // (a plan: a dungeon the account enters and does not clear, best.raidTries { raidId: { seconds, hp, delve } }: a
+  // try is a run to the wipe at its mean time, with the Delve XP of the damage dealt on the way and the HP eaten;
+  // it is no run of the dungeon and rolls nothing)
+  for (const [id, own] of Object.entries(best.raidTries || {})) {
+    const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
+    if (own.delve > 0) xpMakes('delve', 1, own.delve, makes);
+    columns.push({ id: 'try:' + id, hours, makes, ...(own.hp > 0 && hp ? { uses: { [hp]: own.hp } } : {}) });
+  }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
   const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be
   for (const r of input.endless || []) {

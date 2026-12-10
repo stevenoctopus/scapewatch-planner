@@ -504,9 +504,15 @@ with the Feeble dungeon, 383,000 h two steps later without it (so "Mine 30" was 
 and 994,000 h a step after that. Now a chain carries on what the plan of each step beat and cleared, with its
 figures, and the builder holds every plan and measure to it: an account only grows along a chain and keeps what
 it wore, so what it could do it still can, at the figures it had where today's runs do not give it. An estimate
-on the side of the account at its best luck (one clear in 20 makes a dungeon its own for good). Still open: a
-dungeon the account enters and does not clear pays Delve XP for its damage all the same (a wipe keeps it), which
-no plan counts yet; with it the first dungeon would be the account's own from the day it can enter.
+on the side of the account at its best luck (one clear in 20 makes a dungeon its own for good).
+
+A DUNGEON ENTERED AND NOT CLEARED IS A SOURCE OF DELVE XP (plan.js currentRates `raidTries`; model.js `try:<id>`;
+rule raid.wipeXp, open: the plan reads that a wipe keeps the XP of the damage dealt, as the simulator pays it and
+as one recorded wipe showed). A try is a run to the wipe at its mean time, with the Delve XP of the host's damage
+on the way and the HP eaten; it is no run of the dungeon and rolls nothing. So from the day an account can enter
+its first dungeon it has a source of Delve XP of its own, and its plan no longer has the Delve cape at the
+floor's figures (some 60 h of Ancient clears) until the day of its first clear. Held to a reach (the builder's
+measure), the tries of a dungeon the plan before could not enter change nothing.
 
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the

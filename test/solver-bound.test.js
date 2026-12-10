@@ -249,6 +249,21 @@ test('a plan counts only what the account earns itself (best.earned): a mob it d
   assert.equal(run({ earned: true, raids: { feeble: { seconds: 600, hp: 0, delve: 50 } } })['xp:delve'], 50);
 });
 
+test('a dungeon the account enters and does not clear (`best.raidTries`): a try is a run to the wipe, which pays the Delve XP of its damage at its own time and HP and is no run of the dungeon', () => {
+  const x = base({ raids: [{ id: 'feeble', waves: 7 }] });
+  Object.assign(x.best, { raidXp: { feeble: 900 }, hp: 30, raids: {}, earned: { kills: false, delve: true }, raidTries: { feeble: { seconds: 180, hp: 40, delve: 120 } } });
+  const model = boundModel(x), col = model.columns.find(c => c.id === 'try:feeble'), hp = Object.keys(col.uses)[0];
+  near(col.hours, 180 / 3600);
+  assert.deepEqual([col.makes['xp:delve'], col.makes['run:feeble'], col.uses[hp], Object.keys(col.uses).length], [120, undefined, 40, 1]);
+  assert.equal(model.columns.find(c => c.id === 'run:feeble').makes['xp:delve'], undefined);
+  // a try that eats nothing uses nothing; `both`: it is no source that holds the plan (the caller says what is earned)
+  x.best.raidTries.feeble = { seconds: 180, hp: 0, delve: 120 };
+  assert.equal(boundModel(x).columns.find(c => c.id === 'try:feeble').uses, undefined);
+  // and none without the option
+  delete x.best.raidTries;
+  assert.equal(boundModel(x).columns.some(c => c.id.startsWith('try:')), false);
+});
+
 test('a mob or a dungeon at the account\'s own figures can keep the floor\'s way beside its own (`both`): its rolls and runs are had the cheaper way, its XP is its own', () => {
   const slime = { taskId: 'slime', level: 1, slayXp: 4, hp: 10 };
   const drop = { id: 'mobs/slime/goo', need: { ways: [{ from: { of: 'lootRoll', encounter: 'slime' }, chance: 1, count: 50 }] } };

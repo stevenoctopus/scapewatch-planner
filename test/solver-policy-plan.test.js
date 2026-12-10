@@ -474,6 +474,33 @@ const levelled = (g, data, seed, level, weapon) => {
   return sim;
 };
 
+test('real game: a dungeon the account enters and never clears is a source of Delve XP all the same: a try, a run to the wipe, pays the XP of the damage dealt on the way at its own time and HP', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const before = planOf(g, data, sim, { inputs: true });
+  assert.deepEqual([before.rates.raidTries, before.rates.earned.delve, heldReach(before).tries], [{}, false, []]);
+  sim.account.addXp('slay', data.xpTable[10] - sim.account.skills.slay.xp); // (the Feeble dungeon can be entered)
+  const rates = currentRates(g, data, sim), odds = rates.raidOdds.feeble, own = rates.raidTries.feeble;
+  assert.deepEqual([odds.cleared, Object.keys(rates.raids), Object.keys(rates.raidTries)], [0, [], ['feeble']]);
+  assert.ok(odds.xp > 0);
+  near(own.seconds, odds.seconds); near(own.delve, odds.xp);
+  assert.ok(own.hp >= 0);
+  // its plan: Delve XP is earned by tries, and a run of a dungeon it does not clear pays none
+  const plan = planOf(g, data, sim, { inputs: true }), col = id => plan.model.columns.find(c => c.id === id);
+  assert.equal(plan.rates.earned.delve, true);
+  near(col('try:feeble').hours * 3600, own.seconds); near(col('try:feeble').makes['xp:delve'], own.delve);
+  assert.deepEqual([col('run:feeble').makes['xp:delve'], col('run:ancient').makes['xp:delve']], [undefined, undefined]);
+  assert.ok(plan.x.get('try:feeble') > 0 && plan.entries.covered.includes('capes/delve/trimmed'));
+  assert.deepEqual(heldReach(plan).tries, ['feeble']);
+  // held to the reach of the plan before it could enter (the builder's measure): the floor's figures keep their XP
+  const held = planOf(g, data, sim, { inputs: true, reach: heldReach(before) });
+  assert.equal(held.rates.earned.delve, false);
+  assert.ok(held.model.columns.find(c => c.id === 'run:ancient').makes['xp:delve'] > 0 && held.hours < plan.hours - 1, held.hours + ' against ' + plan.hours);
+  near(planOf(g, data, sim, { inputs: true, reach: heldReach(plan) }).hours, plan.hours);
+  // a dungeon it clears has no tries beside its clears (their XP is in the clears' figures, failed tries and all)
+  const strong = currentRates(g, data, levelled(g, data, 1, 70, 'platinum_dagger'));
+  assert.ok(strong.raids.feeble && !strong.raidTries.feeble);
+});
+
 test('real game: an account\'s own dungeon runs in its rates: a dungeon it enters and clears is in the plan at the time and HP of a clear; one it cannot enter or never clears keeps the floor\'s figures', { skip }, () => {
   const g = game(), data = logData(), tablet = 'raid_feeble/dungeon_tablet_t1', glyph = 'raid_feeble/dungeon_glyph_t1';
   // a new account enters no dungeon
@@ -666,7 +693,7 @@ test('real game: an account\'s own Chaos Dungeon runs in its plan: none before i
   // held to the reach of a plan that did not play it (the builder's measure): no Chaos run of its own
   // held to the reach of a plan before (the builder's measure): a band that plan did not have as its own is still had the cheaper way
   const reach = heldReach(plan), soleOf = r => planInput(g, data, sim, { reach: r }).input.endless.find(x => x.id === 'chaos').sole;
-  assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'], bands: sole });
+  assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'], bands: sole, tries: Object.keys(plan.rates.raidTries) });
   assert.deepEqual(plan.model.columns.find(x => x.id === 'run:chaos@140').makes['kill:chaos/' + sole.at(-1)], undefined);
   assert.deepEqual([soleOf(reach), soleOf({ ...reach, bands: ['t1'] }), soleOf({ mobs: reach.mobs, raids: reach.raids })], [sole, ['t1'], []]);
 });
