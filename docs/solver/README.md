@@ -595,11 +595,22 @@ no candidate gains, the builder reads the gates of the nearest such things (the 
 against, the lowest dungeon not cleared, the next Chaos band) and takes the one whose steps take the fewest
 hours, each step told with `reach`; then the candidates are looked at again, as after any step. It ends when
 nothing left has a gate that can be had, and says what is left (`stuck`: the columns still at the floor's
-figures). Not done: gates for the Fortress waves, and what to do where training, food and smithed sets do not
-make a dungeon clear: the boosts that do (Chef's Spices and Hot Sauces above all: at max level in a plain
-Starfallen set the Ancient Dungeon clears in none of 40 dry runs without them, in 3% with the seven spices, in
-95% with the seven sauces too; the Fell Dungeon 0%, 78% with two spices; estimates) are Fortress rares, taken
-today only by their measured gain.
+figures). Not done: gates for the Fortress waves.
+
+CHEF'S SPICES AND HOT SAUCES ARE PART OF A GATE (build.js gatesOf option `rares`, on by default). A Chef's
+Spice makes every bite heal a fifth more and a Hot Sauce brings the next bite a quarter second sooner; both are
+Fortress rares, one of each in every band's pool. At max level in a plain Starfallen set (40 dry runs each,
+estimates) the Fell Dungeon is cleared in 0% of runs without them, 78% with two spices, 100% with seven; the
+Ancient Dungeon in 0%, 3% with the seven spices, 95% with the seven sauces too. So where the account as it is
+does not clear a dungeon (or beat a mob) by training, the gate search also asks with the spices of the Fortress
+bands its runs reach owned, lowest band first, then with their sauces, finds the fewest that do it by halving,
+and weighs that answer with the others by its hours. Its steps are `{ pool, until }`: a hit of the band's pool
+for as long as the account does not own the member, each hit giving whichever member luck has next, which the
+account keeps (`walker` in build.js takes such a list as a chain does; the builder's waiting steps do the same).
+For scale (estimates, no queue): that account's gate to the Fell Dungeon is one spice of the first band, seven
+hits in 6 h, against 265 h for a Helm of the Depths; with the helm worn, the Ancient Dungeon asks the five
+spices of bands 1 to 5: 37 hits in 533 h, the four Hot Sauces won on the way kept. The strength search asks each
+set of levels once now (`leastDamage`), so a search at the top level is one trial and not sixty.
 
 A LONG GATE IS PLANNED ONCE (chain.js chainPlan `memo`, `refused`). Many candidates stand behind the same gate
 (every entry of a dungeon behind the dungeon's gate), and each measure planned the gate's steps again. A `memo`

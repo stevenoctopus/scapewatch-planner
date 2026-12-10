@@ -24,13 +24,14 @@
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
-import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel } from './plan.js';
+import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel, fortressOf } from './plan.js';
 import { strengthFor, clearFor, bandFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
 import { suits } from '../sim/gear.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
+import { fortressBandChance } from '../entries/index.js';
 
 // the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
 const marks = (sim, skill) => {
@@ -89,6 +90,23 @@ const smithedSet = (data, sim, tier) => {
 };
 
 const FOOD = ['fish', 'cook'];
+// a step that is behind the account of `sim` already: a rung its level has passed, an item of a gate it wears by
+// then, a pool hit asked until a member it owns ({ pool, until: entry id })
+const wornBy = sim => (sim.d.equipmentLoadouts || {})[sim.loadout] || {};
+const passedBy = sim => step => typeof step !== 'string' && step.talent === undefined && (step.pool !== undefined ? step.until !== undefined && sim.book.owned.has(step.until)
+  : step.wear !== undefined ? Object.values(wornBy(sim)).includes(step.wear)
+    : step.craft !== undefined ? craftsOf(step).every(item => Object.values(wornBy(sim)).includes(item)) : step.level <= sim.account.skills[step.skill].level);
+/**
+ * A list of steps as a chain takes them (chain.js chainPlan's function of steps): a step that is behind the
+ * account when its turn comes is left out, and { pool, until } is a hit of the pool for as long as the account
+ * does not own the member `until` (each hit gives the member luck has next, which the account keeps).
+ */
+const walker = (sim, steps) => {
+  const left = [...steps], passed = passedBy(sim);
+  return () => { while (left.length && passed(left[0])) left.shift(); return left.length && left[0].until !== undefined ? { pool: left[0].pool } : left.shift(); };
+};
+// the Fortress rares that make a bite heal more and come sooner (the game's unlock types)
+const BITE = ['spice', 'hotsauce'];
 const tiered = (data, raidId) => (data.raids || []).some(r => r.id === raidId && !r.endless && r.bossWave);
 const chaotic = (data, raidId) => (data.raids || []).some(r => r.id === raidId && r.endless && r.kind !== 'skilling');
 const clearsKept = new WeakMap(); // sim → { stamp of the account, found: Map(dungeon → gatesOf's search for it) }
@@ -116,9 +134,9 @@ const clearsKept = new WeakMap(); // sim → { stamp of the account, found: Map(
  * [] where nothing stands before the entry that this reads; a mob or dungeon no set makes beatable within `reach`
  * gives no gate either (the entry cannot be had then, and its cost says so).
  */
-export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null, foods = 2 } = {}) {
+export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null, foods = 2, rares = true, luck = 1 } = {}) {
   const skills = sim.account.skills, entry = sim.log.entries.find(e => e.id === id);
-  const before = new Map(), after = new Map(), crafts = [];
+  const before = new Map(), after = new Map(), crafts = [], hits = [];
   const ask = (map, skill, level) => { if (level > skills[skill].level && level > (map.get(skill) || 0)) map.set(skill, level); };
   // fn() with Fish and Cook at `level` or above: strength.js fights and runs on the food those levels reach
   const fed = (level, fn) => {
@@ -132,14 +150,33 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
     for (const a of sim.log.world.activities.values()) if (d.itemsData && d.itemsData[a.id] && d.itemsData[a.id].healHP > 0 && a.level > has) out.add(a.level);
     return [...out].sort((a, b) => a - b).slice(0, foods);
   };
+  // the Chef's Spices and Hot Sauces the account does not own, of the Fortress bands its runs clear waves of
+  // (plan.js fortressOf): [{ id, pool, kind }], the spices first, each kind from the lowest band up
+  const biteRares = () => {
+    const f = rares ? fortressOf(game, data, sim) : null, out = [];
+    if (!f) return out;
+    const min = game.G.GAUNTLET_LOOT_MIN_CONTRIB || 0, reached = band => f.odds.runs.some(r => r.clears.some(c => c.share > min && fortressBandChance(game.G, band, c.wave) > 0));
+    for (const e of sim.log.entries) {
+      const item = sim.d.itemsData && sim.d.itemsData[e.itemId], way = (e.need.ways || []).find(w => w.pool && w.from.of === 'wave');
+      if (item && BITE.includes(item.unlockType) && way && !sim.book.owned.has(e.id) && reached(way.from.band)) out.push({ id: e.id, item: e.itemId, pool: way.pool.id, kind: item.unlockType, band: way.from.band });
+    }
+    const bands = game.G.GAUNTLET_RARE_TIER_KEYS || [];
+    return out.sort((a, b) => BITE.indexOf(a.kind) - BITE.indexOf(b.kind) || bands.indexOf(a.band) - bands.indexOf(b.band));
+  };
+  // fn() with those rares owned (as the client keeps them: what a bite heals and how often are read from there)
+  const having = (list, fn) => {
+    const u = sim.d.unlocks, bucket = r => (r.kind === 'spice' ? 'spices' : 'hotsauces'), was = { spices: u.spices, hotsauces: u.hotsauces };
+    u.spices = { ...(u.spices || {}) }; u.hotsauces = { ...(u.hotsauces || {}) };
+    for (const r of list) u[bucket(r)][r.item] = true;
+    sim.touch();
+    try { return fn(); } finally { for (const k of Object.keys(was)) { if (was[k] === undefined) delete u[k]; else u[k] = was[k]; } sim.touch(); }
+  };
   // the steps of one answer of the search alone, and the hours a chain of them takes (a rung that the XP of the
   // steps before it has passed is left out); Infinity where they cannot be had
   const stepsOf = found => [...['mine', 'smith'].flatMap(skill => (found.set.length ? rungs(sim, skill, found.level) : [])), ...FOOD.flatMap(skill => (found.fed ? rungs(sim, skill, found.fed) : [])),
-    ...found.set.map(craft => ({ craft })), ...found.need.steps.flatMap(s => rungs(sim, s.skill, s.level))];
+    ...found.set.map(craft => ({ craft })), ...(found.rares || []).map(r => ({ pool: r.pool, until: r.id })), ...found.need.steps.flatMap(s => rungs(sim, s.skill, s.level))];
   const hoursOf = found => {
-    const steps = stepsOf(found);
-    let k = 0;
-    try { return chainPlan(game, data, sim, () => { while (k < steps.length && steps[k].skill && steps[k].level <= skills[steps[k].skill].level) k++; return k < steps.length ? steps[k++] : null; }, { readings, had, rest: false }).hours; } catch { return Infinity; }
+    try { return chainPlan(game, data, sim, walker(sim, stepsOf(found)), { readings, luck, had, rest: false }).hours; } catch { return Infinity; }
   };
   const cheapest = options => options.map(found => ({ found, hours: hoursOf(found) })).reduce((best, o) => (o.hours < best.hours ? o : best)).found;
   // what stands before a mob or a dungeon: find(wearing) is strength.js' answer in what the account wears (null) or
@@ -148,10 +185,23 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
   // where the answer is weighed (`weigh`: a dungeon, a band, whose search is kept), the same is asked on each of the
   // next foods, and of the answers the one whose steps take the fewest hours is the gate (chain.js; training,
   // fishing and cooking at the account's own rates). Where the account as it is does not do it, the lowest tier
-  // of set that does (on the food it can make, else on that tier's food) is one of the answers weighed.
+  // of set that does (on the food it can make, else on that tier's food) is one of the answers weighed, and so is
+  // the same asked with the fewest of the Chef's Spices of the Fortress bands its runs reach, lowest band first,
+  // and then of their Hot Sauces, that do it (`rares`): each a hit of its band's pool until luck gives it, the
+  // other members won on the way kept.
   const search = (find, sets = true, weigh = false) => {
     const plain = find(null), options = plain ? [{ need: plain, set: [], level: 0, fed: 0 }] : [];
     if (!plain || (weigh && plain.damage > 0)) for (const level of foodLevels()) { const need = fed(level, () => find(null)); if (need) options.push({ need, set: [], level: 0, fed: level }); }
+    if (!plain) {
+      // (the fewest by halving: more of them never make a dungeon harder)
+      const bites = biteRares();
+      let best = bites.length ? having(bites, () => find(null)) : null, lo = 0, hi = bites.length;
+      while (best && hi - lo > 1) {
+        const mid = (lo + hi) >> 1, need = having(bites.slice(0, mid), () => find(null));
+        if (need) { hi = mid; best = need; } else lo = mid;
+      }
+      if (best) options.push({ need: best, set: [], level: 0, fed: 0, rares: bites.slice(0, hi) });
+    }
     for (let tier = 0, found = false; !plain && sets && !found && tier < game.G.TIER_LEVELS.length; tier++) {
       const set = smithedSet(data, sim, tier), level = game.G.TIER_LEVELS[tier];
       if (!set.length) continue;
@@ -167,12 +217,13 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
     if (found.set.length && !crafts.length) { crafts.push(...found.set); for (const skill of ['mine', 'smith']) ask(before, skill, found.level); }
     const own = !found.set.length || crafts[0] === found.set[0];
     if (found.fed && own) for (const skill of FOOD) ask(before, skill, found.fed);
+    if (own) for (const r of found.rares || []) if (!hits.some(h => h.until === r.id)) hits.push({ pool: r.pool, until: r.id });
     for (const s of (found.need && own && found.need.steps) || []) ask(after, s.skill, s.level);
   };
   let rates = null;
   // (a dungeon has many entries: its search is kept while the levels, the gear and what the account owns stay)
   const keptSearch = (key, find) => {
-    const d = sim.d, stamp = JSON.stringify([reach, foods, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
+    const d = sim.d, stamp = JSON.stringify([reach, foods, rares, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
     let kept = clearsKept.get(sim);
     if (!kept || kept.stamp !== stamp) clearsKept.set(sim, kept = { stamp, found: new Map() });
     if (!kept.found.has(key)) kept.found.set(key, search(find, true, true));
@@ -204,7 +255,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
   };
   read(entry.need.ways);
   const levels = map => [...map].flatMap(([skill, level]) => rungs(sim, skill, level));
-  return [...levels(before), ...crafts.map(craft => ({ craft })), ...levels(after), ...entries];
+  return [...levels(before), ...crafts.map(craft => ({ craft })), ...hits, ...levels(after), ...entries];
 }
 
 /**
@@ -253,12 +304,11 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
   let had = null;
   const havingHad = got => ({ ...got, bands: [...new Set([...got.bands, ...(had ? had.bands : [])])] });
-  const gates = id => gatesOf(game, data, sim, id, { readings, had });
+  const gates = id => gatesOf(game, data, sim, id, { readings, had, luck });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
-  const wornNow = () => (sim.d.equipmentLoadouts || {})[sim.loadout] || {};
-  const passed = step => typeof step !== 'string' && step.pool === undefined && step.talent === undefined && (step.wear !== undefined ? Object.values(wornNow()).includes(step.wear)
-    : step.craft !== undefined ? craftsOf(step).every(item => Object.values(wornNow()).includes(item)) : step.level <= skills[step.skill].level);
+  const wornNow = () => wornBy(sim);
+  const passed = passedBy(sim);
   // the special slot. A special is worth a look where the weapon held can trigger it (the game's own match: its
   // styles and the weapon its text names) and the family is not worn already at that tier or a higher one. The
   // ones owned and not worn are candidates to put on; a band's pool is one for its next special.
@@ -418,9 +468,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       if (best && best.steps.length === 1 && !x.key.startsWith('kill:')) break;
       const steps = gates(x.entry).filter(step => !passed(step));
       if (!steps.length) continue;
-      const left = [...steps], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
       let hours;
-      try { hours = chainPlan(game, data, sim, next, { readings, luck, had, rest: false }).hours; } catch { continue; }
+      try { hours = chainPlan(game, data, sim, walker(sim, steps), { readings, luck, had, rest: false }).hours; } catch { continue; }
       if (!best || hours < best.hours) best = { entry: x.entry, steps, hours };
     }
     return best;
@@ -430,12 +479,25 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   // (a step to begin with is told once the chain has planned it: `opened` is the one the chain is planning)
   let opened = null;
   const refused = (i, step, e) => { if (!opened) throw e; opened = null; notes.pop(); if (log) log({ i, skipped: step, why: e.message }); };
+  // the next of the steps waiting (a gate's, then its candidate): one behind the account by now is left out, and a
+  // pool hit asked until a member ({ pool, until }) stays waiting until the account owns the member
+  const nextPending = (i, plan) => {
+    while (pending.length) {
+      const next = pending[0];
+      if (passed(next.step)) { pending.shift(); continue; }
+      const step = next.step.until !== undefined ? { pool: next.step.pool } : pending.shift().step;
+      notes.push(next.note);
+      return told(i, step, next.note, plan);
+    }
+    return null;
+  };
   const pick = (i, done, got) => {
     // the steps to begin with, in their order; one that cannot be had as the account then is, is left out and told
     // (the chain says so: chain.js chainPlan's `refused`)
     if (opened) { if (log) log({ i: i - 1, step: opened, first: true }); opened = null; }
     if (opening.length) { notes.push({}); return (opened = opening.shift()); }
-    while (pending.length) { const next = pending.shift(); if (!passed(next.step)) { notes.push(next.note); return told(i, next.step, next.note); } }
+    const waiting = nextPending(i);
+    if (waiting) return waiting;
     if (i >= most) return null;
     if (talents) { const t = talentPick(i, got); if (t) { notes.push(t.note); return told(i, t.step, t.note); } }
     const plan = planOf(game, data, sim, { readings, inputs: true, had: havingHad(got) });
@@ -518,7 +580,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       try {
         // (a level of Delve or Fortify with the talent points it brings: without them its XP is only owed sooner)
         const points = talents && c.step.skill && R.getTree(c.step.skill) ? talentRun(c.step.skill, c.step.level) : [];
-        const left = [...c.gates, c.step, ...points], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
+        const left = [...c.gates, c.step, ...points], next = walker(sim, left);
         // (behind a gate: first whether it can be had at all, the gate's levels taken as reached. The plans of a long
         // gate are the slow part, and a candidate looked at again mostly still cannot be had)
         if (c.gates.length && !chainCan(game, data, sim, left.filter(s => !passed(s)), { readings, had, memo: probes })) throw new Error('not to be had behind its gate');
@@ -540,7 +602,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         if (m.gain === undefined || m.id === next) {
           try {
             // (a band's special is measured worn: owned alone it changes nothing; one that is no gain worn would not be put on, and gains nothing)
-            const left = [...c.gates, { pool: c.step.pool, got: m.id }, ...(c.band ? [{ wear: m.id.split('/').at(-1) }] : [])], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
+            const next = walker(sim, [...c.gates, { pool: c.step.pool, got: m.id }, ...(c.band ? [{ wear: m.id.split('/').at(-1) }] : [])]);
             const r = chainPlan(game, data, sim, next, { readings, luck, reach: held, had, memo });
             m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
             if (c.band) m.gain = Math.max(0, m.gain);
@@ -562,9 +624,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         const reached = ending ? reachNext(plan) : null;
         if (!reached) { if (ending && log) log({ i, stuck: farOf(plan).all }); return null; }
         for (const step of reached.steps) pending.push({ step, note: { reach: reached.entry } });
-        const next = pending.shift();
-        notes.push(next.note);
-        return told(i, next.step, next.note, plan);
+        return nextPending(i, plan);
       }
       if (c.looked) {
         // (a pool stays a candidate while it has members worth looking at beyond the one luck gives now)
@@ -573,9 +633,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         // its gate first, a step each, then the candidate itself
         for (const step of c.gates) pending.push({ step, note: { gate: c.step } });
         pending.push({ step: c.step, note: { gain: c.gain, rate: c.rate } });
-        const next = pending.shift(); // (the first rung of a gate is above the account's level, the entry is not owned)
-        notes.push(next.note);
-        return told(i, next.step, next.note, plan);
+        return nextPending(i, plan);
       }
       measure(c);
       c.looked = true;

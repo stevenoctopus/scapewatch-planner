@@ -34,6 +34,9 @@ function leastDamage(game, data, sim, { wearing, most, within, splits, readings,
     // (a skill's XP bonus is the same in every trial: each reads it from the account as it is and puts the account back)
     const bonuses = new Map(), bonus = skill => { if (!bonuses.has(skill)) bonuses.set(skill, xpBonus(d, G, skill, readings)); return bonuses.get(skill); };
     // whether it holds once `damage` has been dealt, `split` of it trained on the accuracy skill
+    // (asked once for each set of levels: two amounts of damage that bring the same levels are the same account,
+    // and past the top level every amount is)
+    const asked = new Map();
     const trial = (damage, split) => {
       const gain = {}, was = {}, levels = {};
       for (const [train, share] of [['acc', split], ['str', 1 - split]]) {
@@ -47,7 +50,9 @@ function leastDamage(game, data, sim, { wearing, most, within, splits, readings,
           if (level > skills[skill].level) levels[skill] = level;
           skills[skill].xp += xp; skills[skill].level = level;
         }
-        return { ok: beats(), levels };
+        const key = JSON.stringify(Object.entries(levels).sort());
+        if (!asked.has(key)) asked.set(key, beats());
+        return { ok: asked.get(key), levels };
       } finally { for (const [skill, w] of Object.entries(was)) Object.assign(skills[skill], w); }
     };
     if (trial(0, 0.5).ok) return { damage: 0, split: null, levels: {} };

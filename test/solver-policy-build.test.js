@@ -7,6 +7,8 @@ import { strengthFor, clearFor, bandFor } from '../src/solver/policy/strength.js
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { planOf, planDefaults, heldReach, hadReach, farHours, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
+import { raidOdds } from '../src/solver/sim/fight.js';
+import { own } from '../src/solver/entries/gameEntries.js';
 import { game, logData, logMissing } from './solver/game.js';
 
 // The builder is tested on plans without the queue (plan.js planDefaults): what it does with candidates, gates and
@@ -437,6 +439,33 @@ test('real game: a whetstone behind the blueprint of a dungeon the account does 
   assert.ok(built.steps.slice(0, -1).every(s => JSON.stringify(s.gate) === JSON.stringify(last)));
   assert.ok(built.steps.at(-1).gain > 0 && built.steps[at].hours > 0, JSON.stringify(built.steps.at(-1)));
   assert.equal(skills.strike.level, 20); // (the account is left as it was)
+});
+
+test('real game: where no training or food clears a dungeon, the Chef\'s Spices and Hot Sauces of the Fortress bands the account\'s runs reach are weighed as its gate: the fewest that do it, as hits of their pools until each is had', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, tablet = 'raid_fell/dungeon_tablet_t4';
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - skills[k].xp);
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const before = JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks]);
+  const cleared = () => raidOdds(g, sim, 'fell', { runs: 20, stock: { whale: 5000 } }).cleared;
+  // every skill at its top, a plain Starfallen set, whale: the Fell Dungeon is not cleared, and there is nothing to
+  // train or cook. Without the Fortress rares (`rares` false) the gate is the one smithed piece above what is worn
+  assert.equal(cleared(), 0);
+  const helm = gatesOf(g, data, sim, tablet, { rares: false });
+  assert.deepEqual(helm, [{ craft: 'helm_of_the_depths' }]);
+  // a bite heals a fifth more for each Chef's Spice (and comes a quarter second sooner for each Hot Sauce): one
+  // spice does it here, and hits of the first band's pool until luck gives it take far fewer hours than the helm
+  const gate = gatesOf(g, data, sim, tablet);
+  assert.deepEqual(gate, [{ pool: 'fortress_t1', until: 'raid_gauntlet/chef_spice_t1' }]);
+  assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks]), before);
+  // as a chain takes it: a hit of the pool for as long as the spice is not owned, every member won on the way kept
+  const hits = chainPlan(g, data, sim, () => (sim.book.owned.has(gate[0].until) ? null : { pool: gate[0].pool }), { rest: false });
+  assert.ok(hits.steps.length >= 1 && hits.steps.at(-1).got === gate[0].until && new Set(hits.steps.map(s => s.got)).size === hits.steps.length, JSON.stringify(hits.steps.map(s => s.got)));
+  assert.ok(hits.hours < chainPlan(g, data, sim, helm, { rest: false }).hours / 2);
+  // with the spice owned the dungeon is cleared
+  const e = sim.log.entries.find(x => x.id === gate[0].until); own(sim.d, e, g.G.SHARD_SETS); sim.book.owned.add(e.id);
+  sim.touch();
+  assert.ok(cleared() > 0);
 });
 
 test('real game: the end of a route (`reach`): once no candidate gains, the builder takes the gate of something the plan still counts at the floor\'s figures (a mob not beaten, a dungeon not cleared, the next Chaos band), the one whose steps take the fewest hours', { skip }, () => {
