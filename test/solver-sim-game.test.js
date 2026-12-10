@@ -1,7 +1,7 @@
 // The simulator on the real game (src/solver/sim/game.js). Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gameSim } from '../src/solver/sim/game.js';
+import { gameSim, sinceOf } from '../src/solver/sim/game.js';
 import { game, logData, logMissing, exportFile, exportData } from './solver/game.js';
 import { accountFrom, collectionLog, owns } from '../src/solver/entries/index.js';
 import { walkSpeed } from '../src/solver/sim/walk.js';
@@ -290,7 +290,7 @@ test('an export\'s account on the game\'s client copy: its levels, what it owns,
 });
 
 test('a simulation from an export\'s account: its levels, the log entries it owns by the game\'s own count, what it holds, where and how it stands', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
-  const { gameInit: init, messageExamples: since } = exportData();
+  const exp = exportData(), init = exp.gameInit, since = sinceOf(exp);
   const sim = gameSim(game(), logData(), { seed: 3, init, since });
   for (const [skill, s] of Object.entries(init.skills)) assert.deepEqual([skill, sim.account.skills[skill].level, sim.account.skills[skill].xp], [skill, s.level, s.xp]);
   // the entries found owned on the client copy are as many as the server counts (at the login message, or since: `behind` is
@@ -331,8 +331,33 @@ test('an export taken some time after its login message: the entries the server\
   assert.deepEqual([old.book.owned.has('pets/' + skill + '/normal'), old.behind], [false, 0]);
 });
 
+test('every message since the login names its entry: a list of them (the export\'s logMessages) owns a quest, a mob\'s drop, a first of a skill, an Alms reward and the pet of all skills, as the game\'s client reads each', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
+  const g = game(), data = logData(), exp = exportData(), init = exp.gameInit, total = init.collectionsTotal;
+  const plain = gameSim(g, data, { init, since: sinceOf(exp) }), has = id => plain.book.owned.has(id);
+  const base = plain.book.owned.size + plain.behind, free = pick => plain.log.entries.find(e => !has(e.id) && pick(e));
+  const quest = free(e => e.section === 'quests'), drop = free(e => e.mob), first = free(e => e.section === 'skilling_gather');
+  const alms = free(e => e.section === 'alms_rewards'), pet = free(e => e.id === 'pets/all_skills/shiny');
+  for (const e of [quest, drop, first, alms, pet]) assert.ok(e);
+  // the server's messages as the game's client takes them: a quest by its id, a drop by the mob's task and the item, a
+  // skilling first by its section and the item, an Alms reward by its slot, a pet by its skill
+  const later = [
+    { kind: 'quest', questId: quest.itemId, count: base + 1, total },
+    { taskId: drop.group, encounterName: 'x', itemId: drop.itemId, count: base + 2, total },
+    { kind: 'skilling', taskId: first.section, itemId: first.itemId, sourceName: 'x', count: base + 3, total },
+    { kind: 'alms', taskId: alms.section, slotKey: alms.itemId, itemId: 'anything', qty: 1, count: base + 4, total },
+    { skillId: 'allSkills', isShiny: true, count: base + 5, total },
+  ];
+  const sim = gameSim(g, data, { init, since: [...sinceOf(exp), ...later] });
+  for (const e of [quest, drop, first, alms, pet]) assert.ok(sim.book.owned.has(e.id) && owns(sim.d, e), e.id);
+  // five more owned, and no more behind the server's count than before
+  assert.deepEqual([sim.book.owned.size, sim.behind], [plain.book.owned.size + 5, plain.behind]);
+  // a message that names nothing the log lists is one more the export does not name
+  const odd = gameSim(g, data, { init, since: [...sinceOf(exp), { taskId: 'no_such_mob', itemId: 'no_such_item', count: base + 1, total }] });
+  assert.deepEqual([odd.book.owned.size, odd.behind], [plain.book.owned.size, plain.behind + 1]);
+});
+
 test('a simulation from an export goes on with the account\'s queue: the task being done, the rows and picks, the lane, the master, and with the server\'s Task Weights message its levers, skill credits and finished tasks', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
-  const { gameInit: init, customState: custom, messageExamples: since } = exportData();
+  const exp = exportData(), { gameInit: init, customState: custom } = exp, since = sinceOf(exp);
   const sim = gameSim(game(), logData(), { seed: 3, init, custom, since });
   // the rows as the server sent them; the server's row count is the rule's (queue.rows)
   assert.equal(sim.queue.rowCount(), init.queueSlots);

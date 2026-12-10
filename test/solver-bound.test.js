@@ -2,7 +2,7 @@
 // paper, then the real game's first floor (skips where the game's files are missing).
 import test from 'node:test';
 import { heldOf } from '../src/solver/policy/held.js';
-import { gameSim } from '../src/solver/sim/game.js';
+import { gameSim, sinceOf } from '../src/solver/sim/game.js';
 import assert from 'node:assert/strict';
 import { boundModel, lowerBound } from '../src/solver/bound/model.js';
 import { solveEconomy } from '../src/solver/bound/economy.js';
@@ -1061,7 +1061,7 @@ test('real game: the floor from an account under way counts what is left to do, 
   assert.deepEqual([start.owned.length, start.credits, start.luckySlots, start.questsDone.length], [0, game().G.STARTING_REROLL_CREDITS, 0, 0]);
   near(gameLowerBound(game(), data, { held: start }).hours, fresh.hours, 1e-6);
   // the export's account: the entries it owns are done with, its XP and credits are at hand
-  const { gameInit: init, customState: custom, messageExamples: since } = exportData();
+  const exp = exportData(), { gameInit: init, customState: custom } = exp, since = sinceOf(exp);
   const sim = gameSim(game(), data, { seed: 1, init, custom, since }), held = heldOf(sim), r = gameLowerBound(game(), data, { held });
   assert.equal(r.input.entries.length, fresh.input.entries.length - sim.book.owned.size);
   assert.ok(r.input.gifts.xp.slay >= init.skills.slay.xp); // with the lamps it holds and those still to come

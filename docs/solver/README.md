@@ -475,9 +475,11 @@ behind it brings the plan down by 10,700 h.
 
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
-quest list inside that message up to date. `since` = the export's messageExamples: a later message that carries
-the log's count names the quest or pet it unlocked, which is owned too; `sim.behind` = entries of the server's
-latest count that nothing names.
+quest list inside that message up to date. `since` = `sinceOf(export)`: every later message that carried the
+log's count (the app's recorder keeps them all from the login on, as `logMessages`; an export from before
+2026-12-10 has only the last message of each kind). Each names the entry it unlocked the way the game's client
+reads it (a quest, a pet, an Alms reward by its slot, anything else by the mob's task or the section and the
+item), which is owned too; `sim.behind` = entries of the server's latest count that nothing names.
 
 ## Step 6: the policy (`src/solver/policy/`), in progress
 

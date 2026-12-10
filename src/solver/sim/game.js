@@ -22,12 +22,19 @@ import { chaosBandChance } from './chaos.js';
  * tools). custom: the server's Task Weights message for that account (the export's customState): its lever
  * settings, the skill credits left in the shared pool and in each skill's own, the finished tasks per skill.
  * Not taken yet: the Barter panel as rolled, bank diary progress (the server sends that apart).
- * since: the server's last message of each kind after that login message (the export's messageExamples). An export
- * taken hours after the login is behind the server: its stored message keeps the login's count, pets and drops. A
- * later message that carries the log's count names the entry it unlocked where it is a quest or a pet; those are
- * owned too. sim.behind: how many entries of the server's latest count the export does not name (they are not owned
+ * since: the server's messages after that login message, as a list (sinceOf(export): every message that carried the
+ * log's count) or the last one of each kind (an older export's messageExamples). An export taken hours after the
+ * login is behind the server: its stored message keeps the login's count, pets and drops. A later message that
+ * carries the log's count names the entry it unlocked, as the game's client reads it; those are owned too. sim.behind: how many entries of the server's latest count the export does not name (they are not owned
  * in the simulation: nothing says which they are).
  */
+/**
+ * What an export says the server sent after its login message, for gameSim's `since`: every message that carried the
+ * log's count (logMessages, kept by the planner's recorder from 2026-12-10 on), or for an older export the last
+ * message of each kind (messageExamples), which names the latest such entry only.
+ */
+export const sinceOf = exp => (exp.logMessages ? exp.logMessages.map(m => m.data) : Object.values(exp.messageExamples || {}));
+
 export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null, custom = null, since = null } = {}) {
   const { G } = game, log = collectionLog(game, data, { total });
   const d = init ? accountFrom(game, data, init) : emptyAccount(game, data), uniform = seeded(seed);
@@ -38,8 +45,17 @@ export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null,
     const owned = log.entries.filter(e => owns(d, e)).map(e => e.id);
     // what the server's later messages name: an entry the stored message already shows (the game's client keeps its
     // quest list up to date inside it) is not one of the login count; one it does not show is owned from here on
-    const later = Object.values(since || {}).filter(m => m && m.count > init.collectionsCount && m.total !== undefined);
-    const named = later.map(m => (m.questId ? 'quests/' + m.questId : m.skillId && m.isShiny !== undefined ? 'pets/' + m.skillId + '/' + (m.isShiny ? 'shiny' : 'normal') : null)).filter(id => id && byId.has(id));
+    const later = (Array.isArray(since) ? since : Object.values(since || {})).filter(m => m && m.count > init.collectionsCount && m.total !== undefined);
+    // each message names its entry the way the game's client takes it: a quest by its id, a pet by its skill, an Alms
+    // reward by its slot, and any other by the key the client files it under (a mob's task or the section) and the item
+    const filed = new Map(log.entries.filter(e => !['pets', 'capes', 'lucky_tools', 'quests'].includes(e.section)).map(e => [(e.mob ? e.group : e.section) + '/' + e.itemId, e.id]));
+    const nameOf = m => {
+      if (m.questId) return 'quests/' + m.questId;
+      if (m.skillId && m.isShiny !== undefined) return 'pets/' + (m.skillId === 'allSkills' ? 'all_skills' : m.skillId) + '/' + (m.isShiny ? 'shiny' : 'normal');
+      if (m.taskId) return filed.get(m.taskId + '/' + (m.kind === 'alms' ? m.slotKey : m.itemId)) || null;
+      return null;
+    };
+    const named = [...new Set(later.map(nameOf).filter(id => id && byId.has(id)))];
     const late = owned.filter(id => named.includes(id));
     if (owned.length - late.length !== init.collectionsCount) throw new Error('sim: the server counts ' + init.collectionsCount + ' log entries on this account, the list finds ' + (owned.length - late.length));
     for (const id of named) if (!owned.includes(id)) { own(d, byId.get(id), G.SHARD_SETS); owned.push(id); }
