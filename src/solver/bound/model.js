@@ -95,7 +95,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
  *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
  *          own?: { seconds, hits: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, alone? } (a plan: one run at an account's own figures) }],
- *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }] }],
+ *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }], gold? (its reward's: counted with input.gold only) }],
  *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, fight?: false, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
  *          reKillXp, chaosTaskRolls, reducer, extender, panel?: { skill, xp, cost, creditsPerTask, creditsPerSlayTask } }, xpLedger: { skill: { closed, sources?, missing? } } }
@@ -149,7 +149,10 @@ export function boundModel(input) {
   // costs: { 'skill/activity': { action, lucky, items: { item id: share } } } (a stall: the gold one action and one
   // Lucky cooldown take when paid for, and what a success buys), xp: Alms XP a gold given away, held, perHour }). Gold given
   // to Alms is XP at once (rule alms.donate). The floor says nothing of gold: Bard's amounts are published nowhere.
-  const gold = input.gold ? declare('gold', { closed: true, free: input.gold.held || 0, sources: ['the gold rows of the activities', 'gold held'] }) : null;
+  // (the gold of the quests still to do is at hand with them: a quest costs no time of its own in this model, and the
+  // levels and runs it asks are needs of the plan)
+  const gold = input.gold ? declare('gold', { closed: true, free: (input.gold.held || 0) + (input.quests || []).reduce((t, q) => t + (q.gold || 0), 0),
+    sources: ['the gold rows of the activities', 'gold held', 'the gold of the quests still to do'] }) : null;
   if (gold) columns.push({ id: 'donate', hours: 0, uses: { [gold]: 1 }, makes: xpMakes('alms', 1, input.gold.xp) });
   // ---- the Barter panel: tasks pay credits, a panel roll costs credits, and a panel used up pays its XP ----
   const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, free: gifts.panelCredits || 0, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
@@ -255,6 +258,7 @@ export function boundModel(input) {
       const out = xpMakes('slay', m.level, amount);
       if (lucky) out[luck] = amount, out['xp:any'] += amount;
       out[countable('lootRoll:' + m.taskId)] = (1 + rules.reKillRolls * c) * rules.chaosTaskRolls;
+      if (gold && input.gold.kills && input.gold.kills[m.taskId]) out[gold] = out['lootRoll:' + m.taskId] * input.gold.kills[m.taskId]; // (a plan: the gold row of its loot table)
       out['task:slay'] = tasks;
       if (fight && damage) out[damage] = m.hp;
       if (panel) out[credit] = tasks * panel.creditsPerSlayTask;

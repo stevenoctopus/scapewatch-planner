@@ -38,6 +38,14 @@ test('with too little gold for the item beside the one coin that stays, the acti
   assert.equal(stall({ gold: 13 }).spent, 12);
 });
 
+test('an item with no published value has no known price: the plan plays it on scrap coins and says so', () => {
+  // 0.6 of two items is the second, which has no value in the item data (the game's own barterCost gives no number for it)
+  const r = stall({ value: id => ({ raw_shrimp: 10 })[id] });
+  assert.deepEqual(r, { seconds: 10, failed: false, xp: 4.5, progress: 1, bought: [], spent: 0, scrap: 1, unpriced: 1 });
+  assert.equal(stall().unpriced, undefined); // a priced item says nothing
+  assert.throws(() => stall({ value: () => undefined, readings: { ...PLAN, 'barter.stall': { ...PLAN['barter.stall'], unpriced: null } } }), /price of shrimp is not known/);
+});
+
 test('a Lucky stall action is two that cannot fail: two items, each paid for', () => {
   // items: 0.9 the second (12 gold), 0.2 the first (8 gold)
   assert.deepEqual(stall({ lucky: true, uniform: seq(0.9, 0.2) }), { seconds: 10, failed: false, xp: 18, progress: PLAN['lucky.progress'], bought: ['shrimp', 'raw_shrimp'], spent: 20, scrap: 0 });

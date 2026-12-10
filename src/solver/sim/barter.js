@@ -26,7 +26,8 @@ export function stallItems(world, act) {
 /**
  * One cooldown at a stall. buys: [{ itemId, weight }]. rates: skillingRates(). level: the Barter level. gold: the
  * gold at hand. value(itemId): the item's value. A Lucky cooldown is two actions that cannot fail. An action whose
- * item costs more than the gold at hand less the reserve runs on scrap coins. A draw is taken for the success of
+ * item costs more than the gold at hand less the reserve runs on scrap coins, and so does one whose item has no
+ * published value (rule barter.stall, `unpriced`; counted in the result's `unpriced`). A draw is taken for the success of
  * an action that can fail, then for its item where the stall has more than one.
  * Returns { seconds, failed, xp, progress, bought: [item ids], spent (gold), scrap (actions on scrap coins) }.
  */
@@ -41,7 +42,10 @@ export function stallAction({ G, buys, rates, level, gold, value, uniform, readi
   };
   for (let a = 0; a < (lucky ? 2 : 1); a++) {
     const failed = !lucky && !(rates.success >= 1 || uniform() < rates.success);
-    const item = pick(), cost = G.barterCost(value(item), level), paid = gold - out.spent - G.BARTER_MIN_GOLD_RESERVE >= cost;
+    const item = pick(), worth = value(item), priced = typeof worth === 'number';
+    if (!priced && how.unpriced !== 'scrap') throw new Error('sim: the price of ' + item + ' is not known (rule barter.stall)');
+    const cost = priced ? G.barterCost(worth, level) : 0, paid = priced && gold - out.spent - G.BARTER_MIN_GOLD_RESERVE >= cost;
+    if (!priced) out.unpriced = (out.unpriced || 0) + 1;
     out.xp += (failed ? rates.xp.fail : lucky ? rates.xp.lucky / 2 : rates.xp.success) / (paid ? 1 : rates.scrapDivisor);
     if (failed) out.failed = true; else out.progress += lucky ? readings['lucky.progress'] / 2 : 1;
     if (!paid) { out.scrap++; continue; }

@@ -404,9 +404,24 @@ test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms 
   // the general stall, of which nobody knows what it sells, and the farm stall, whose unfinished potions have no
   // published value: on scrap coins only
   for (const id of ['general_stall', 'farm_stall']) assert.ok(!column('do:barter/' + id) && column('scrap:barter/' + id), id);
+  // the gold of the quests still to do is at hand with them (the quest data's reward items); a quest done gives no more
+  const questGold = q => (q.rewards.items || []).filter(r => r.itemId === 'gold').reduce((t, r) => t + r.quantity, 0);
+  const all = data.quests.reduce((t, q) => t + questGold(q), 0), first = data.quests.find(q => questGold(q) > 0);
+  assert.ok(all > 1e6);
+  near(plan.model.resources.gold.free, all);
+  sim.d.quests = { active: {}, completed: [first.id] };
+  near(planOf(g, data, sim, { inputs: true }).model.resources.gold.free, all - questGold(first));
+  sim.d.quests = { active: {}, completed: [] };
+  // a mob's loot roll pays the gold row of its loot table: its share of the weights times the middle of its range
+  const enc = data.encounters.find(e => plan.rates.mobs[e.taskId]), row = enc.lootTable.find(r => r.itemId === 'gold');
+  const share = row.weight / enc.lootTable.reduce((t, r) => t + r.weight, 0), kill = column('kill:' + enc.taskId);
+  near(kill.makes.gold, kill.makes['lootRoll:' + enc.taskId] * share * (row.quantity[0] + row.quantity[1]) / 2 + 1000 / 12 * kill.hours);
+  // a mob the account does not beat yet pays none: at the floor's kill time it would be the cheapest gold of all
+  const far = data.encounters.find(e => !plan.rates.mobs[e.taskId] && column('kill:' + e.taskId) && e.lootTable.some(r => r.itemId === 'gold'));
+  near(column('kill:' + far.taskId).makes.gold, 1000 / 12 * column('kill:' + far.taskId).hours);
   // gold held is at hand
   sim.items.set('gold', 5000);
-  try { assert.equal(planOf(g, data, sim).model.resources.gold.free, 5000); } finally { sim.items.delete('gold'); }
+  try { assert.equal(planOf(g, data, sim).model.resources.gold.free, all + 5000); } finally { sim.items.delete('gold'); }
 });
 
 test('real game: a plan hands out nothing that is still to come: no Luck XP of the entries not had yet, no Barter panel before a credit is spent', { skip }, () => {

@@ -195,7 +195,7 @@ test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its 
 test('a plan can count gold (input.gold; the floor does not): what a gold roll pays, Alms XP for gold given away, and a stall that takes gold or runs on scrap coins', () => {
   const rob = { skill: 'plunder', id: 'rob', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'gold', weight: 1 }] };
   const stall = { skill: 'barter', id: 'stall', tier: 0, level: 1, xp: 10, kind: 'processing', loot: null };
-  const plan = (entries, gold) => { const x = base({ activities: [rob, stall], entries, xpLedger: { plunder: { closed: true }, barter: { closed: true }, alms: { closed: !!gold } }, ...(gold ? { gold } : {}) });
+  const plan = (entries, gold, over = {}) => { const x = base({ activities: [rob, stall], entries, xpLedger: { plunder: { closed: true }, barter: { closed: true }, alms: { closed: !!gold } }, ...(gold ? { gold } : {}), ...over });
     x.best.skilling.plunder = plain; x.best.skilling.barter = { ...plain, scrapDivisor: 2 }; return x; };
   // an item rolled at the robbery pays 5 gold on average; a gold given to Alms is 1.5 XP: 3,000 XP are 2,000 gold, 400 actions of 2 s
   const gold = { makes: { 'plunder/rob': 5 }, xp: 1.5 };
@@ -205,6 +205,14 @@ test('a plan can count gold (input.gold; the floor does not): what a gold roll p
   assert.equal(r.model.resources.gold.closed, true);
   // gold held is at hand
   near(lowerBound(plan([cape('alms', 3000)], { ...gold, held: 500 })).hours, 300 * 2 / 3600);
+  // a quest the plan still does hands its gold over (the quest data's reward): 500 gold are 100 robberies less
+  near(lowerBound(plan([cape('alms', 3000)], gold, { quests: [{ id: 'errand', gold: 500 }, { id: 'walk' }] })).hours, 300 * 2 / 3600);
+  assert.equal(boundModel(plan([cape('alms', 3000)], undefined, { quests: [{ id: 'errand', gold: 500 }] })).resources.gold, undefined);
+  // a mob's loot roll pays its gold too (input.gold.kills: the mean of a roll): a kill of 2 s with one roll of 10 gold
+  // beats the robbery's 5 gold in 2 s, so 3,000 XP are 200 kills (the first of a task's 10 without the wait: 2 s x 0.9)
+  const mobs = plan([cape('alms', 3000)], { ...gold, kills: { slime: 10 } }, { encounters: [{ taskId: 'slime', level: 1, slayXp: 4 }] });
+  near(boundModel(mobs).columns.find(c => c.id === 'kill:slime').makes.gold, 10);
+  near(lowerBound(mobs).hours, 200 * 2 * 0.9 / 3600);
   // what comes by the clock (the thank-you reward), with every hour played whatever is played: 1,800 gold and 900
   // Alms XP an hour are 1 gold and 0.5 XP an action of 2 s, so an action is worth 6 x 1.5 + 0.5 XP
   near(lowerBound(plan([cape('alms', 3000)], { ...gold, perHour: { gold: 1800, xp: 900 } })).hours, 3000 / 9.5 * 2 / 3600);
@@ -596,8 +604,8 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   // every quest, with what its steps ask for that the model counts: levels, dungeons cleared, Fortress waves held
   assert.equal(input.quests.length, 200);
   assert.deepEqual(input.quests.find(q => q.id === 'mastery_delve_fortify'), { id: 'mastery_delve_fortify', levels: { delve: 80, fortify: 80 },
-    runs: ['feeble', 'dire', 'savage', 'fell'], reach: [20, 40, 60].map(wave => ({ raid: 'gauntlet', wave })) });
-  assert.deepEqual(input.quests.find(q => q.id === 'longha_trade_route'), { id: 'longha_trade_route', levels: { discover: 1, barter: 1 }, runs: [], reach: [] });
+    runs: ['feeble', 'dire', 'savage', 'fell'], reach: [20, 40, 60].map(wave => ({ raid: 'gauntlet', wave })), gold: 0 });
+  assert.deepEqual(input.quests.find(q => q.id === 'longha_trade_route'), { id: 'longha_trade_route', levels: { discover: 1, barter: 1 }, runs: [], reach: [], gold: 250 }); // (its reward's gold: a plan's to count)
   for (const wave of [20, 40, 60]) assert.ok(input.endless.find(r => r.id === 'gauntlet').reach.includes(wave), 'Fortress wave ' + wave + ' can be reached');
   assert.equal(input.xpForLevel(99), G.XP_AT_MAX_LEVEL);
   assert.equal(input.xpForLevel(120), G.XP_AT_EXTENDED_MAX_LEVEL);

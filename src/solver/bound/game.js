@@ -70,7 +70,8 @@ export function gameBoundInput(game, data, { total, log, held = null, best: rate
       if (!raid || !!raid.endless !== (s.wave !== undefined)) throw new Error('bound: quest ' + q.id + ' has a raid step the model cannot read');
     }
     return { id: q.id, levels: { ...(q.levelRequirements || {}) }, runs: [...new Set(steps.filter(s => s.wave === undefined).map(s => s.raidId))],
-      reach: steps.filter(s => s.wave !== undefined).map(s => ({ raid: s.raidId, wave: s.wave })) };
+      reach: steps.filter(s => s.wave !== undefined).map(s => ({ raid: s.raidId, wave: s.wave })),
+      gold: ((q.rewards && q.rewards.items) || []).filter(r => r.itemId === 'gold').reduce((t, r) => t + r.quantity, 0) }; // (a plan's: the floor counts no gold)
   });
   const heldWaves = r => quests.flatMap(q => q.reach).filter(x => x.raid === r.id).map(x => x.wave);
 

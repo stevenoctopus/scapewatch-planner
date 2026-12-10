@@ -829,9 +829,20 @@ range is not said. Read low (the low end, tiers 1 to 9 as tier 0) the plan of a 
 47,919; at 99: 57,507 and 49,709, against 47,248 without gold. At 99 the plan gives 330M gold to Alms and pays
 for about 106,000 fish stall actions. The thank-you reward (1,000 gold and 1,000 Alms XP every 12 hours, taken
 whenever it is ready, no XP bonus on it) comes with every hour played (`input.gold.perHour`; added after these
-readings were taken). Not in yet, all of them gold coming in, so the plan is on the long side: quest and chest
-gold, the gold of mobs and raids, the Barter panel's sales. Not in either, gold going out: Chaos and God processing (1M each), the Phantom
-and Syndicate Gauntlets (10M and 20M), what a death costs.
+readings were taken). The gold of the quests still to do (the gold among a quest's reward items: 15.0M over all
+200 quests) is at hand with them, since a quest costs no time of its own in the model and the levels and runs it
+asks are needs of the plan; a step of a chain counts the gold of the quests named for it only. For a new account
+that is about 650 hours less (125,462 against 126,112, read low). A mob's loot roll pays the gold row of its
+loot table (`input.gold.kills`: its share of the weights times the mean of its range with the Coin Purses'
+share), but only for a mob fought at the account's own odds: a mob not beaten yet is killed at the floor's time
+in a plan, and at that time its gold would be the cheapest of all (the plan of a new account fell by 9,500
+hours on 352M gold from 3.9M such kills), which no fight of the account's own bears out. The simulator now adds
+the Coin Purses' share to a mob's gold too (the perk row names mob drops; it did not before). Not in, gold
+coming in, so the plan is on the long side: a chest's few coins, the Barter panel's sales (the raid data names
+no gold). Not in either, gold going out: Chaos and God processing (1M each), the Phantom and Syndicate Gauntlets
+(10M and 20M), what a death costs. A stall item with no value in the item data (the unfinished potions of the
+farm stalls) has no known price, the client's own price function gives no number for it: the simulator plays it
+on scrap coins and counts it (`unpriced`; rule barter.stall), and throws under any other reading.
 
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a

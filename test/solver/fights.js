@@ -2,6 +2,7 @@
 
 export const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
 export const G = {
+  COIN_PURSE_GOLD_BONUS_PER: 0.01,
   XP_HARD_CAP: 1e9, LIFE_STARTING_XP: 0, LUCK_TASK_XP_MULT: 2, SHARD_SETS: [], STARTING_REROLL_CREDITS: 25, REROLL_CREDIT_PER_TASK_COMPLETE: 1,
   GOD_RESOURCE_CONVERSION: {}, CHAOS_RESOURCE_CONVERSION: {}, REROLL_COST: 5, SLAY_REROLL_COST: 10, DEATH_GOLD_PER_TOTAL_LEVEL: 10,
   maxLevelFor: () => 5, collectionUnlockLuckXp: () => 0, activityFailXP: xp => Math.floor(xp * 0.1),

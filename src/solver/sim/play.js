@@ -464,7 +464,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const rolls = (onTask ? taskLoot * (chaosTask ? corruption.chaosTaskRolls : 1) : 1) * (corrupted ? corruption.reKillRolls : 1);
       for (let i = 0; i < rolls; i++) {
         const loot = lootRoll(enc, d.itemsData || {}, { rares: onTask, once: id => book.owned.has(mobEntry.get(taskId + '/' + id)), uniform });
-        for (const [id, n] of loot.items) pack(id, n);
+        for (const [id, n] of loot.items) pack(id, id === 'gold' ? withPurses(d, G, n) : n); // (the Coin Purses' perk row names mob drops)
         if (onTask) out.entries.push(...account.took(book.roll({ of: 'lootRoll', encounter: taskId }, { drops: loot.drops })));
       }
       if (onTask && !corrupted) out.corrupts = uniform() < sim.corruption(chaosTask);

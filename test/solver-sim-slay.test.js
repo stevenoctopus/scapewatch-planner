@@ -71,6 +71,15 @@ test('loot: a common row by weight with its quantity, and on the slay task every
   assert.equal(sim.items.get('rod_t1'), 1);
 });
 
+test('the Coin Purses owned add their share to the gold a mob drops, rounded down (the perk row: "mob drops")', () => {
+  // row draw 0.1 → gold, quantity draw 0.99 → 3; with 50 purses at 1% each: floor(3 x 1.5) = 4
+  const d = client();
+  d.unlocks = { ...(d.unlocks || {}), coinPurses: Object.fromEntries(Array.from({ length: 50 }, (_, i) => ['purse' + i, true])) };
+  const sim = make({ d, blows: [10], uniform: seq(0.1, 0.99, 0.9, 0.9, 0.9, 0.9) });
+  sim.kill('slime');
+  assert.equal(sim.items.get('gold'), 4);
+});
+
 test('off the slay task a kill pays no Slay XP and rolls no rares; its Spirit XP and common loot stay', () => {
   const sim = make({ blows: [10], uniform: seq(0.1, 0.5, 0.0001) });
   const r = sim.kill('slime', { onTask: false });

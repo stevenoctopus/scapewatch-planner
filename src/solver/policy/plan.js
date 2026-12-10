@@ -305,7 +305,7 @@ export function planOf(game, data, sim, { readings = PLAN, only = null, inputs =
  * nobody knows is `unknown`; `xp`, the Alms XP of one gold given away at the account's XP bonus; `held`, the gold in the bank;
  * `perHour`, the gold and the Alms XP of the thank-you reward.
  */
-function goldOf(game, sim, rates, readings) {
+function goldOf(game, data, sim, rates, readings) {
   const G = game.G, d = sim.d, out = { makes: {}, costs: {}, xp: almsXp(G, 1, xpBonus(d, G, 'alms', readings)), held: sim.items.get('gold') || 0 };
   // the thank-you reward, taken whenever it is ready (the route's player is always there): its gold and its Alms
   // XP by the hour (no XP bonus on it: nothing says there is one)
@@ -325,6 +325,20 @@ function goldOf(game, sim, rates, readings) {
     if (!a.buys || a.buys.some(b => !(d.itemsData[b.itemId].value > 0))) { out.costs[key] = { unknown: true }; continue; }
     const price = a.buys.reduce((t, b) => t + G.barterCost(d.itemsData[b.itemId].value, level), 0) / a.buys.length, r = rates.activity[key];
     out.costs[key] = { action: how.failSpends ? price : price * (r.yield === undefined ? 1 : r.yield), lucky: 2 * price, items: Object.fromEntries(a.buys.map(b => [b.itemId, 1 / a.buys.length])) };
+  }
+  // a mob's loot roll: the gold row of its loot table, each amount of its range alike, with the Coin Purses' share.
+  // Only of a mob fought at the account's own odds: one not beaten yet is killed at the floor's time in a plan,
+  // and at that time its gold would be the cheapest of all, which no fight of the account's own bears out
+  out.kills = {};
+  for (const e of data.encounters) {
+    if (!rates.mobs[e.taskId]) continue;
+    const table = e.lootTable || [], total = table.reduce((t, r) => t + r.weight, 0);
+    let per = 0;
+    for (const r of table.filter(r => r.itemId === 'gold')) {
+      const [low, high] = Array.isArray(r.quantity) ? r.quantity : [r.quantity || 1, r.quantity || 1];
+      for (let q = low; q <= high; q++) per += r.weight / total * withPurses(d, G, q) / (high - low + 1);
+    }
+    if (per > 0) out.kills[e.taskId] = per;
   }
   return out;
 }
@@ -356,9 +370,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
   ledger.delve = { closed: true, sources: ['the account\'s own dungeon clears: the host\'s damage by the dungeon\'s rate, and the clear\'s XP', 'a dungeon not cleared yet: the most a clear can pay (the Chaos Dungeon pays none: its waves are not known)'] };
-  ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward (quest and chest gold and the panel\'s sales are not planned yet)'] };
+  ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward, the gold of the quests and of the mobs\' loot (a chest\'s few coins and the panel\'s sales are not planned)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
-  input.gold = goldOf(game, sim, rates, readings);
+  input.gold = goldOf(game, data, sim, rates, readings);
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
   if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = quests ? input.quests.filter(q => quests.includes(q.id)) : []; }
