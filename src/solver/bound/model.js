@@ -437,7 +437,11 @@ export function boundModel(input) {
       columns.push({ id: 'run:' + r.id + (own.as !== undefined ? '~' + own.as : ''), hours, makes, ...(own.hp > 0 && hp ? { uses: { [hp]: own.hp } } : {}) });
     }
     if (owns.some(own => own.alone)) continue;
-    const bands = r.bands || [], steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
+    // (`unit`: what a band's hits are counted in, 'wave' or 'kill'; `perWave`: the rolls of a band a wave holds,
+    // five kills in the Chaos Dungeon; `sole`: the bands an account's own runs are held to, which the floor's
+    // columns here do not make: a band is theirs once nearly every run of theirs plays in it)
+    const sole = new Set(r.sole || []), unitOf = b => (r.unit || 'wave') + ':' + r.id + '/' + b, per = r.perWave || 1;
+    const bands = (r.bands || []).filter(b => !sole.has(b)), steady = (r.bands || []).length ? Math.max(r.steadyFrom, ...r.reach) : 0;
     for (const b of bands) for (const later of [1, 2, 10, 100, 1000, 100000]) {
       if (r.chance(b, steady + later) !== r.chance(b, steady)) throw new Error('bound: the chance of ' + r.id + '/' + b + ' is not steady from wave ' + steady);
     }
@@ -448,16 +452,16 @@ export function boundModel(input) {
       const hours = (r.firstWaveSeconds + (waves - 1) * r.waveSeconds) / HOUR, makes = { [slot]: slotsPerHour * hours };
       for (const w of r.reach) if (w <= waves && !reached.has('reach:' + r.id + '/' + w)) makes[countable('reach:' + r.id + '/' + w)] = 1;
       for (; seen < waves; seen++) for (const b of bands) {
-        const c = r.chance(b, seen + 1), res = 'wave:' + r.id + '/' + b;
-        hits[b] += c;
+        const c = r.chance(b, seen + 1), res = unitOf(b);
+        hits[b] += per * c;
         topChance.set(res, Math.max(topChance.get(res) || 0, c, r.chance(b, steady)));
       }
-      for (const b of bands) if (hits[b] > 0) makes[countable('wave:' + r.id + '/' + b)] = hits[b];
+      for (const b of bands) if (hits[b] > 0) makes[countable(unitOf(b))] = hits[b];
       columns.push({ id: 'run:' + r.id + '@' + waves, hours, makes });
     }
     if (bands.length) {
       const hours = r.waveSeconds / HOUR, makes = { [slot]: slotsPerHour * hours };
-      for (const b of bands) makes[countable('wave:' + r.id + '/' + b)] = r.chance(b, steady);
+      for (const b of bands) makes[countable(unitOf(b))] = per * r.chance(b, steady);
       columns.push({ id: 'more:' + r.id, hours, makes });
     }
   }

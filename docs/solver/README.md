@@ -122,10 +122,10 @@ against.
 
     node scripts/bound.mjs    # the floor, what holds it up, which entries it covers, and what is left out and why
 
-The floor today (2026-12-09, build bb1d2538): **311.7 hours** for the 1,659 of 2,368 entries the model covers. It is
+The floor today (2026-12-10): **312.6 hours** for the 1,785 of 2,368 entries the model covers. It is
 far below any real finish time, and the method makes it so: it charges every action at a finished account's speed
-from the first hour, and it leaves out every need whose sources are not all counted yet (crafting, Chaos
-Dungeon specials, Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
+from the first hour, and it leaves out every need whose sources are not all counted yet (crafting,
+Fortress deposits, gold, the attack skills' XP, Delve, Luck), and it charges nothing for walking. Later steps raise it: the sampled bound (step 4),
 closing more of the ledger, and rates that depend on what is owned.
 
 The sampled floor for the same entries: **360.7 hours**, the mean of 400 draws (standard error 0.9 hours; single
@@ -161,6 +161,7 @@ Steven's decision of 2026-12-09; no log entry needs it). A test keeps that list 
 | Quest XP taken with each skill's best XP bonus on top of the Alms tiers: nothing published says bonuses stop short of it (`xp.bonusScope`; Steven says they do, to be read off one quest reward) | 306.8 h, sampled 350.1 h ± 0.8 | 1,659 |
 | No XP amount rounded: the server carries a gain's fraction, read off its own XP messages (`xp.rounding`, measured; `node scripts/replay.mjs`) | 307.4 h, sampled 350.7 h ± 0.9 | 1,659 |
 | One loot roll a kill on a slay task, two under the Chaos master: the server's loot roll counters on one account show no second roll (`slay.taskLoot`, measured; it was counted as two and four) | 311.7 h, sampled 360.7 h ± 0.9 | 1,659 |
+| The Chaos Dungeon's drops, on ESTIMATES from what is published: five kills a wave, a wave every 3 s, each band at its top rate from its first wave (`chaos.specialCurve`, `chaos.waves`; they were left out) | 312.6 h, sampled 362.4 h ± 0.8 | 1,785 |
 
 ## Step 5: the simulator (`src/solver/sim/`)
 
@@ -442,9 +443,18 @@ state of what they hang on. The plan gets a kind of run for each wave a run can 
 to the deepest one cleared) and one played to the wipe (columns `run:chaos~10`, ..., `run:chaos~wipe`): its mean
 time, of each band the hits its kills expect on the ramp, the share of runs that clear each Tablet's wave (and,
 under `reach:chaos/<wave><<ms>`, in a Glyph's time), its Delve XP and the HP its food heals. The plan mixes the
-kinds: short runs where the Delve XP of the early waves is the best it has, long ones for the higher bands. A
-band no run reaches is made by nothing (reported open). An estimate on an estimate: dry runs on waves that are
-themselves read from a description (rule chaos.waves).
+kinds: short runs where the Delve XP of the early waves is the best it has, long ones for the higher bands. An
+estimate on an estimate: dry runs on waves that are themselves read from a description (rule chaos.waves).
+
+A BAND IS THE ACCOUNT'S OWN ONCE NEARLY ALL ITS RUNS PLAY IN IT (95%, as a mob is beaten: `sole` in the model):
+its hits then come from the account's own runs alone, at their pace. A band it does not reach so is at the
+floor's figure, like a mob it does not beat: five kills a wave, a wave every 3 s, the band at its top rate
+(bound/game.js; the floor counts the Chaos Dungeon's drops this way too, 312.6 h). So a plan is short by what
+the higher bands will really cost until the account plays in them, and it grows on the day it does: the
+builder's measure holds a plan to the bands of the plan before (heldReach's `bands`), as it does with mobs. For
+scale (estimates, no log entry owned, so on the low side): all 50 in a tier 5 smithed set has bands t1 and t2 as
+its own (runs end at waves 32 to 49); all 99 in a tier 10 set has t1 to t4 (waves 74 to 77), and its 4,800 runs
+reset at wave 70 for the 18 specials of band t4 are 2,700 h of runs and some 6,000 h of food.
 
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the

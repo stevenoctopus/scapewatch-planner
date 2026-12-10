@@ -502,6 +502,28 @@ test('an endless raid at own figures of several kinds of run (reset at a wave, o
   assert.deepEqual(none.entries.omitted, [{ id: 'raid_fort/c', open: ['kill:fort/t3'] }]);
 });
 
+test('an endless raid whose bands roll by the kill: a wave is its kills, each a roll of every open band; a band the account\'s own runs are held to (`sole`) is had by them alone', () => {
+  const special = (id, band) => ({ id: 'raid_fort/' + id, need: { ways: [{ from: { of: 'kill', raid: 'fort', band }, chance: null, curve: 'x.curve', factor: 1 }] } });
+  // five kills a wave; band t1 at 1% a kill from the first wave, band t2 from the third
+  const raid = fort({ reach: [], bands: ['t1', 't2'], unit: 'kill', perWave: 5, chance: (band, wave) => (band === 't1' || wave >= 3 ? 0.01 : 0), steadyFrom: 3 });
+  const b = (entries, more = {}) => lowerBound(base({ endless: [{ ...raid, ...more }], entries }));
+  // the floor: nothing says a run has to end, so the steady rate, 0.05 hits a wave of 20 s
+  const floor = b([special('a', 't1')]);
+  near(floor.hours, 1 / 0.05 * 20 / 3600);
+  assert.deepEqual(floor.entries.omitted, []);
+  near(floor.model.columns.find(c => c.id === 'run:fort@3').makes['kill:fort/t2'], 0.05);
+  near(floor.model.columns.find(c => c.id === 'run:fort@3').makes['kill:fort/t1'], 0.15);
+  // an account's own runs: 400 s, half a hit of band t1 and a tenth of t2. Band t1 is its own (`sole`): two runs
+  const own = [{ as: 'wipe', seconds: 400, kills: { t1: 0.5, t2: 0.1 } }];
+  near(b([special('a', 't1')], { own, sole: ['t1'] }).hours, 2 * 400 / 3600);
+  // band t2 is not: it is still had the cheaper way, at the floor's rate
+  near(b([special('b', 't2')], { own, sole: ['t1'] }).hours, 1 / 0.05 * 20 / 3600);
+  // both: the two runs for t1 bring 0.2 hits of t2, the other 0.8 at the floor's rate (whose waves make no t1 here)
+  near(b([special('a', 't1'), special('b', 't2')], { own, sole: ['t1'] }).hours, (800 + 0.8 / 0.05 * 20) / 3600);
+  // not held to it: the cheaper way for both
+  near(b([special('a', 't1')], { own }).hours, 1 / 0.05 * 20 / 3600);
+});
+
 test('a pool that can give an owned member again (a plan\'s reading), all members alike: the hits it takes to own the k asked for are members x (1 + 1/2 + ... + 1/k), however many there are', () => {
   const member = i => ({ id: 'raid_fort/s' + i, need: { ways: [{ from: { of: 'wave', raid: 'fort', band: 't1' }, chance: null, curve: 'x.curve', factor: 1, pool: { id: 'fort_t1', weight: 1 } }] } });
   const all = Array.from({ length: 24 }, (_, i) => member(i));
@@ -908,8 +930,12 @@ test('real game: the model is built from the game\'s own figures', { skip }, () 
   assert.equal(input.best.raidWaveSeconds, 3);
   // the endless raids: the Chaos Dungeon's waves come at least 3 s apart; the Fortress runs on a clock
   const [chaos, fortress] = input.endless;
-  assert.deepEqual([chaos.id, chaos.firstWaveSeconds, chaos.waveSeconds, chaos.reach, chaos.bands], ['chaos', 0, 3, [20, 40, 60, 80, 100, 120, 140], undefined]);
-  assert.match(chaos.missing.kill, /chaos\.waves/);
+  assert.deepEqual([chaos.id, chaos.firstWaveSeconds, chaos.waveSeconds, chaos.reach], ['chaos', 0, 3, [20, 40, 60, 80, 100, 120, 140]]);
+  // its bands roll by the kill, five kills a wave (rules chaos.specialCurve, chaos.waves), each band at its top
+  // rate from its first wave on: an ESTIMATE the floor leans on (the curve is the Atlas's)
+  assert.deepEqual([chaos.bands, chaos.unit, chaos.perWave, chaos.steadyFrom, chaos.missing], [['t1', 't2', 't3', 't4', 't5', 'c', 'c7'], 'kill', 5, 121, undefined]);
+  near(chaos.chance('t2', 21), 64 * 0.00004762);
+  assert.deepEqual([chaos.chance('t2', 20), chaos.chance('c7', 120)], [0, 0]);
   assert.deepEqual([fortress.id, fortress.firstWaveSeconds, fortress.waveSeconds, fortress.reach], ['gauntlet', 120, 20, [20, 40, 60, 80, 100, 120, 140]]);
   assert.deepEqual(fortress.bands, ['t1', 't2', 't3', 't4', 't5', 'c', 'c7']);
   assert.equal(fortress.steadyFrom, 121); // the last band opens at wave 121; an open band is taken at its top rate
@@ -939,7 +965,12 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   for (const id of ['capes/mine/trimmed', 'capes/slay/trimmed', 'pets/fish/shiny', 'raid_ancient/dungeon_tablet_t5', 'raid_feeble/enchanted_salve_t1', 'feeble/feeble_acid_slime/feeble_gem', 'skilling_gather/fish/raw_shrimp',
     'task_completion_unlocks/expert_lucky_protractor']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['raid_gauntlet/gauntlet_banner_c7', 'raid_chaos/chaos_glyph_apex', 'raid_chaos/chaos_tablet_feeble', 'raid_gauntlet/beacon_haste_t1', 'raid_gauntlet/satchel_c7']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
-  for (const id of ['raid_gauntlet/gauntlet_ledger_t1', 'raid_chaos/dual_wield_t1']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
+  for (const id of ['raid_gauntlet/gauntlet_ledger_t1']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
+  // the Chaos Dungeon's drops: counted at five kills a wave, a wave every 3 s, each band at its top rate (an estimate: rule chaos.specialCurve)
+  for (const id of ['raid_chaos/dual_wield_t1', 'raid_chaos/dual_wield_c', 'raid_chaos/enchanted_salve_c', 'raid_chaos/chaos_blade']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
+  // the 11 Chaos tools of the last band: 11 hits at 5 kills x 64 x 0.00004762 a wave of 3 s, at least
+  const chaosHours = [...r.x].filter(([id]) => /^(run|more):chaos/.test(id)).reduce((t, [id, n]) => t + n * r.model.columns.find(c => c.id === id).hours, 0);
+  assert.ok(chaosHours >= 11 / (5 * 64 * 0.00004762) * 3 / 3600 - 1e-6, 'Chaos Dungeon hours ' + chaosHours);
   for (const id of ['capes/vigor/trimmed', 'capes/spirit/trimmed', 'capes/barter/trimmed', 'pets/barter/shiny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['capes/life/trimmed', 'capes/dodge/trimmed', 'capes/defend/trimmed', 'pets/life/shiny']) assert.ok(r.entries.covered.includes(id), id + ' is covered');
   for (const id of ['capes/strike/trimmed', 'capes/luck/trimmed']) assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
@@ -967,7 +998,8 @@ test('real game: the first floor, what it covers, and that it is not below a cru
   const asWritten = r.rules.filter(id => registered(id).status !== 'published' && !registered(id).bound);
   // (combat.firstAttack: damage takes fight time; events.ignored and pvp.ignored: Steven's decisions to leave them out)
   assert.deepEqual(asWritten, ['combat.firstAttack', 'events.ignored', 'fortress.rareCap', 'pvp.ignored']);
-  for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed', 'raid_chaos/chaos_blade']) {
+  for (const id of ['chaos.specialCurve', 'chaos.waves', 'chaos.specialPick']) assert.ok(r.rules.includes(id), id + ' is named');
+  for (const id of ['capes/smith/trimmed', 'capes/all_skills/trimmed']) {
     assert.ok(r.entries.omitted.some(o => o.id === id), id + ' is left out');
   }
   // cruder floor: the last 50M XP of each closed gathering skill (level 99 to the trimmed cape), every action Lucky

@@ -316,6 +316,17 @@ export function needFaults(entries, world) {
 }
 
 /**
+ * The chance that one kill in `wave` of the Chaos Dungeon hits `band` (rule chaos.specialCurve): 0 before the band
+ * opens, then the rate of a kill x the waves into the band, up to the cap. `best` is for the lower bound: the ramp
+ * is an estimate (taken to be the Fortress's), so there a band is at its top rate from its first wave.
+ */
+export function chaosBandChance(band, wave, { best = false } = {}) {
+  const { perKill, cap, start } = registered('chaos.specialCurve').value;
+  if (!(band in start)) throw new Error('chaos: no band ' + band);
+  return wave < start[band] ? 0 : perKill * (best ? cap : Math.min(wave - start[band] + 1, cap));
+}
+
+/**
  * The per-wave chance of one Fortress rare band at `wave` under the registered curve (0 before the band opens).
  * `best` is for the lower bound: the ramp was only read in the first band's first ten waves, and where a later
  * band's ramp counts from is open (rule fortress.rareBandStart), so there an unlocked band is taken at the top rate

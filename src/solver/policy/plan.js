@@ -28,7 +28,8 @@
 //     what those runs reach; the mobs it cannot beat or reach yet, the dungeons it cannot enter or never clears,
 //     what its Fortress runs do not reach and the Barter panel are still at the floor's best-ever figures
 //     (`optimistic` names them); the Chaos Dungeon is at the runs of its own party too (chaosOf: a kind of run
-//     for each wave it can be reset at), on waves that are an estimate (rule chaos.waves);
+//     for each wave it can be reset at), on waves that are an estimate (rule chaos.waves): a band nearly all its
+//     runs play in is had by them alone, a band it does not reach so is at the floor's figure;
 //   - Luck XP is counted from Lucky tasks alone, at the account's own Lucky chance (the trimmed Luck cape asks
 //     400M of it), without the combat XP a Lucky slay task mirrors;
 //   - a pool of drops is counted as the simulator plays it (the hits it takes to own the members asked for);
@@ -994,12 +995,10 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // Where it has none of its own, the floor's figures are all there is, and they keep their XP.
   const alone = all => Object.values(all).some(own => !own.both);
   // the Chaos Dungeon: the runs of the account's own party (chaosOf). With `only` it is played only for an entry
-  // that asks for it. `reach` (the builder's measure) holds it out unless the plan before played it (heldReach
-  // names it): the floor has no figure for a kill there, so the day an account enters would add its bands' whole
-  // cost to the plan.
+  // that asks for it.
   const chaosRaid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling'), ofChaos = w => !!chaosRaid && !!w.from && w.from.raid === chaosRaid.id;
-  const c = chaosRaid && (!only || sim.log.entries.some(e => only.includes(e.id) && (e.need.ways || []).some(ofChaos))) && (!reach || reach.raids.includes(chaosRaid.id)) ? chaosOf(game, data, sim) : null;
-  rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) || !!c } };
+  const c = chaosRaid && (!only || sim.log.entries.some(e => only.includes(e.id) && (e.need.ways || []).some(ofChaos))) ? chaosOf(game, data, sim) : null;
+  rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) || (!!c && (!reach || reach.raids.includes(chaosRaid.id))) } };
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
   for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };
@@ -1049,7 +1048,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the Fortress: a run of the account's own party at its own figures (fortressOf), for what such runs reach; what
   // they do not reach stays at the floor's figures. With `only` it is played only for an entry that asks for it,
   // or where `fortress` says so (a Fortify level as a step: its XP comes from nowhere else).
-  const fort = input.endless.find(r => r.bands), touches = w => w.from.raid === (fort && fort.id) || (w.from.of === 'xp' && w.from.skill === 'fortify');
+  const fort = input.endless.find(r => r.bands && r.unit !== 'kill'), touches = w => w.from.raid === (fort && fort.id) || (w.from.of === 'xp' && w.from.skill === 'fortify');
   if (fort && (!only || fortress || input.entries.some(e => (e.need.ways || []).some(touches)))) {
     const f = fortressOf(game, data, sim);
     if (f) {
@@ -1059,15 +1058,20 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
       input.xpLedger = { ...input.xpLedger, fortify: { closed: true, sources: ['the Fortress runs of the account\'s own party'] } };
     }
   }
-  // the Chaos Dungeon: a kind of run for each wave it can be reset at (chaosFigures), for the bands and waves such
-  // runs reach; a band they do not reach is made by nothing (the plan reports it open), a wave they do not reach
-  // stays at the floor's figure
+  // the Chaos Dungeon: a kind of run for each wave it can be reset at (chaosFigures). A band is the account's own
+  // (`sole`: had by its own runs alone, at their pace) where nearly all its runs (BEATEN, as a mob is beaten) clear
+  // the wave before the band opens; a band it does not reach so is had the cheaper way of its runs and the
+  // floor's, and a wave no run reaches stays at the floor's figure. `reach` (the builder's measure) holds the
+  // bands to the ones the plan before had as its own (heldReach): the day a band becomes the account's own, its
+  // whole cost at the account's pace comes into the plan, which is no loss of the step that got it there.
   const cd = c && input.endless.find(r => r.id === c.raid);
   if (cd) {
+    const starts = registered('chaos.specialCurve').value.start, played = c.runs.length;
+    cd.sole = Object.keys(starts).filter(b => c.runs.filter(r => r.clears.length >= starts[b] - 1).length >= BEATEN * played && (!reach || (reach.bands || []).includes(b)));
     const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
     const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
     cd.own = chaosFigures(c, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs });
-    rates.chaos = c;
+    rates.chaos = c; rates.chaosSole = cd.sole;
     // a Glyph of a wave: the share of runs that clear the wave in time, a feat of its own ('wave<ms'); with no
     // run in time the wave's own figure stays (with `only` the entry cannot be had now)
     const share = w => Math.max(...cd.own.map(o => o.reach[w.feat.wave + '<' + w.feat.underMs] || 0));
@@ -1123,9 +1127,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
 
 /**
  * What a plan played of its own, for holding a later plan to it (planInput's `reach`, the builder's measure): the
- * mobs it beats, the dungeons it clears and, where it played it, the Chaos Dungeon.
+ * mobs it beats, the dungeons it clears and, where it played it, the Chaos Dungeon with the bands it had as its own.
  */
-export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])] });
+export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])], bands: plan.rates.chaosSole || [] });
 
 /**
  * A plan kept until it is stale: `solve(sim)` (for the real game: sim => planOf(game, data, sim)) runs again only

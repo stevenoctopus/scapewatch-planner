@@ -45,4 +45,6 @@ test('what a wave is worth: a quarter more stats a corruption level, the Delve X
   assert.ok(near(chaosBandChance('t1', 1), p) && near(chaosBandChance('t2', 21), p) && near(chaosBandChance('t2', 30), 10 * p));
   assert.ok(near(chaosBandChance('t1', 64), 64 * p) && near(chaosBandChance('t1', 140), 64 * p));
   assert.ok(near(chaosBandChance('c', 101), p) && near(chaosBandChance('c7', 140), 20 * p));
+  // for the lower bound (`best`): a band at its top rate from its first wave on
+  assert.ok(near(chaosBandChance('t2', 21, { best: true }), 64 * p) && chaosBandChance('t2', 20, { best: true }) === 0);
 });

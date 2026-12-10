@@ -646,9 +646,13 @@ test('real game: an account\'s own Chaos Dungeon runs in its plan: none before i
   const ten = plan.model.columns.find(x => x.id === 'run:chaos~10');
   assert.ok(ten.hours < wipe.hours && ten.makes['kill:chaos/t1'] < wipe.makes['kill:chaos/t1'] && ten.makes['reach:chaos/20'] === undefined);
   assert.equal(plan.model.columns.some(x => x.id === 'run:chaos~' + (Math.floor(deep / 10) * 10 + 10)), false);
-  // a band no run reaches is still made by nothing (reported open); a wave no run reaches is at the floor's figure
+  // a band is the account's own (`sole`) where nearly all its runs clear the wave before the band opens: its hits
+  // come from its own runs alone. A band it does not reach so, and a wave no run reaches, are at the floor's figure
+  const own = plan.model.columns, far = own.find(x => x.id === 'run:chaos@140'), sole = ['t1', 't2', 't3', 't4', 't5', 'c', 'c7'].filter(b => c.runs.filter(r => r.clears.length >= { t1: 0, t2: 20, t3: 40, t4: 60, t5: 80, c: 100, c7: 120 }[b]).length >= BEATEN * n);
+  assert.ok(sole.includes('t1') && !sole.includes('c7'), String(sole));
   assert.equal(wipe.makes['kill:chaos/c7'], undefined);
-  assert.ok(plan.model.columns.some(x => x.id === 'run:chaos@140'));
+  assert.ok(far.makes['kill:chaos/c7'] > 0 && far.makes['reach:chaos/140'] === 1 && far.makes['kill:chaos/t1'] === undefined, JSON.stringify(far.makes));
+  assert.deepEqual(sim.log.entries.filter(e => e.id.startsWith('raid_chaos/') && !plan.entries.covered.includes(e.id)), []);
   // one entry alone: a special of band t1 and the Tablet of wave 20 can be had now by its own runs, a Chaos tool (band c7) and the Tablet of wave 140 cannot
   const one = planOf(g, data, sim, { only: ['raid_chaos/dual_wield_t1'] });
   assert.ok([...one.x].some(([id, v]) => id.startsWith('run:chaos~') && v > 0) && !one.model.columns.some(x => x.id.startsWith('run:chaos@')));
@@ -660,10 +664,11 @@ test('real game: an account\'s own Chaos Dungeon runs in its plan: none before i
   if (share > 0) near(wipe.makes['reach:chaos/' + glyph.wave + '<' + glyph.underMs], share);
   else assert.throws(() => planOf(g, data, sim, { only: ['raid_chaos/chaos_glyph_feeble'] }), /cannot be had/);
   // held to the reach of a plan that did not play it (the builder's measure): no Chaos run of its own
-  const reach = heldReach(plan);
-  assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'] });
-  assert.ok(planInput(g, data, sim, { reach }).input.endless.find(r => r.id === 'chaos').own.length > 1);
-  assert.equal(planInput(g, data, sim, { reach: { ...reach, raids: Object.keys(plan.rates.raids) } }).input.endless.find(r => r.id === 'chaos').own, undefined);
+  // held to the reach of a plan before (the builder's measure): a band that plan did not have as its own is still had the cheaper way
+  const reach = heldReach(plan), soleOf = r => planInput(g, data, sim, { reach: r }).input.endless.find(x => x.id === 'chaos').sole;
+  assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'], bands: sole });
+  assert.deepEqual(plan.model.columns.find(x => x.id === 'run:chaos@140').makes['kill:chaos/' + sole.at(-1)], undefined);
+  assert.deepEqual([soleOf(reach), soleOf({ ...reach, bands: ['t1'] }), soleOf({ mobs: reach.mobs, raids: reach.raids })], [sole, ['t1'], []]);
 });
 
 test('real game: an account\'s own Fortress runs in its plan: the party that pays the most Fortify XP a second, a run at its mean time with the rare rolls, waves, deposits and Fortify XP of its dry runs; the waves they do not reach keep the floor\'s figures, a band is had the cheaper way', { skip }, () => {

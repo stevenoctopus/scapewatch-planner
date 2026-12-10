@@ -40,9 +40,4 @@ export function chaosDelveRate(G, tiers, wave) {
   return wave > tiers.length * section ? G.RAID_DELVE_XP_CHAOS_APEX_MULT : G.RAID_DELVE_XP_TIER_MULT[tiers[Math.floor((wave - 1) / section)]];
 }
 
-/** The chance that one kill in `wave` hits `band` (rule chaos.specialCurve): 0 before the band opens. */
-export function chaosBandChance(band, wave) {
-  const { perKill, cap, start } = registered('chaos.specialCurve').value;
-  if (!(band in start)) throw new Error('chaos: no band ' + band);
-  return wave < start[band] ? 0 : perKill * Math.min(wave - start[band] + 1, cap);
-}
+export { chaosBandChance } from '../entries/index.js';

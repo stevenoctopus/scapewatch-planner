@@ -1,6 +1,6 @@
 // The lower bound on the real game: gathers the model's input (model.js) from the game's own code and data, the
 // wiki's activity tables and the rules register, and solves it. Nothing here is a rate typed by hand.
-import { collectionLog, fortressBandChance } from '../entries/index.js';
+import { collectionLog, fortressBandChance, chaosBandChance } from '../entries/index.js';
 import { registered } from '../rules/register.js';
 import { bestEver, gifts } from './best.js';
 import { lowerBound } from './model.js';
@@ -81,8 +81,12 @@ export function gameBoundInput(game, data, { total, log, held = null, best: rate
   const milestoneWaves = r => [...new Set([...r.dropTable.milestone.filter(m => m.targetWave !== undefined).map(m => m.targetWave), ...heldWaves(r)])].sort((a, b) => a - b);
   const endless = data.raids.filter(r => r.endless).map(r => {
     if (r.kind !== 'skilling') {
-      return { id: r.id, firstWaveSeconds: 0, waveSeconds: best.raidWaveSeconds, reach: milestoneWaves(r),
-        missing: { kill: 'the mobs of a ' + r.name + ' wave are made by the server and are not recorded yet (rule chaos.waves)' } };
+      // (its bands roll by the kill: five kills a wave, whatever the mobs are (rule chaos.waves), each band at its
+      // top rate from its first wave on (rule chaos.specialCurve as the bound reads it). Both are estimates from
+      // what is published, so the floor's Chaos Dungeon hours are a floor under those estimates.)
+      const curve = registered('chaos.specialCurve').value;
+      return { id: r.id, firstWaveSeconds: 0, waveSeconds: best.raidWaveSeconds, reach: milestoneWaves(r), bands: Object.keys(curve.start), unit: 'kill', perWave: curve.kills,
+        chance: (band, wave) => chaosBandChance(band, wave, { best: true }), steadyFrom: Math.max(...Object.values(curve.start)) };
     }
     const bands = G.GAUNTLET_RARE_TIER_KEYS;
     return { id: r.id, firstWaveSeconds: G.GAUNTLET_FIRST_WAVE_DELAY_SEC, waveSeconds: G.GAUNTLET_WAVE_INTERVAL_SEC, reach: milestoneWaves(r), bands,
