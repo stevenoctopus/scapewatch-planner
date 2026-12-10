@@ -25,11 +25,12 @@
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
 import { planOf, currentRates, heldReach, hadReach } from './plan.js';
-import { strengthFor, clearFor } from './strength.js';
+import { strengthFor, clearFor, bandFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
 import { suits } from '../sim/gear.js';
 import { PLAN } from '../sim/readings.js';
+import { registered } from '../rules/register.js';
 
 // the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
 const marks = (sim, skill) => {
@@ -89,6 +90,7 @@ const smithedSet = (data, sim, tier) => {
 
 const FOOD = ['fish', 'cook'];
 const tiered = (data, raidId) => (data.raids || []).some(r => r.id === raidId && !r.endless && r.bossWave);
+const chaotic = (data, raidId) => (data.raids || []).some(r => r.id === raidId && r.endless && r.kind !== 'skilling');
 const clearsKept = new WeakMap(); // sim → { stamp of the account, found: Map(dungeon → gatesOf's search for it) }
 
 /**
@@ -103,6 +105,9 @@ const clearsKept = new WeakMap(); // sim → { stamp of the account, found: Map(
  * A tiered dungeon's entry (a run of it) is read the same way where the account does not clear the dungeon
  * (strength.js clearFor: the damage whose levels give one clear in the plan's dry runs, with the Slay and Delve
  * levels the dungeon asks; the search is kept for the account as it stands, a dungeon has many entries).
+ * An entry of a Chaos Dungeon band that is not the account's own: the Tablet that opens the dungeon where it is
+ * not owned (an entry, the last step of the gate, behind what stands before the Tablet itself) and the strength
+ * for the wave before the band (strength.js bandFor, with Slay 20 and Delve 20).
  * [] where nothing stands before the entry that this reads; a mob or dungeon no set makes beatable within `reach`
  * gives no gate either (the entry cannot be had then, and its cost says so).
  */
@@ -133,28 +138,41 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
     for (const s of (found.need && (!found.set.length || crafts[0] === found.set[0]) && found.need.steps) || []) ask(after, s.skill, s.level);
   };
   let rates = null;
-  for (const w of entry.need.ways || []) {
-    if (w.from.of === 'quest') {
-      const quest = data.quests.find(q => q.id === w.from.quest);
-      for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) ask(after, skill, level);
-    } else if (w.from.of === 'lootRoll') {
-      rates = rates || currentRates(game, data, sim, readings);
-      if (rates.mobs[w.from.encounter] || (had && had.mobs[w.from.encounter])) continue; // (`had`: a mob the account once beat is its own still: plan.js planInput)
-      take(search(wearing => strengthFor(game, data, sim, w.from.encounter, { wearing, most: reach, readings }), !crafts.length));
-    } else if (w.from.of === 'run' && tiered(data, w.from.raid)) {
-      // a dungeon it does not clear (plan.js: one clear in the dry runs makes a dungeon the account's own)
-      rates = rates || currentRates(game, data, sim, readings);
-      if (rates.raids[w.from.raid] || (had && had.raids[w.from.raid])) continue;
-      // (a dungeon has many entries: its search is kept while the levels, the gear and what the account owns stay)
-      const d = sim.d, stamp = JSON.stringify([reach, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
-      let kept = clearsKept.get(sim);
-      if (!kept || kept.stamp !== stamp) clearsKept.set(sim, kept = { stamp, found: new Map() });
-      if (!kept.found.has(w.from.raid)) kept.found.set(w.from.raid, search(wearing => clearFor(game, data, sim, w.from.raid, { wearing, most: reach, readings })));
-      take(kept.found.get(w.from.raid));
+  // (a dungeon has many entries: its search is kept while the levels, the gear and what the account owns stay)
+  const keptSearch = (key, find) => {
+    const d = sim.d, stamp = JSON.stringify([reach, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
+    let kept = clearsKept.get(sim);
+    if (!kept || kept.stamp !== stamp) clearsKept.set(sim, kept = { stamp, found: new Map() });
+    if (!kept.found.has(key)) kept.found.set(key, search(find));
+    return kept.found.get(key);
+  };
+  const entries = [];
+  const read = ways => {
+    for (const w of ways || []) {
+      if (w.from.of === 'quest') {
+        const quest = data.quests.find(q => q.id === w.from.quest);
+        for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) ask(after, skill, level);
+      } else if (w.from.of === 'lootRoll') {
+        rates = rates || currentRates(game, data, sim, readings);
+        if (rates.mobs[w.from.encounter] || (had && had.mobs[w.from.encounter])) continue; // (`had`: a mob the account once beat is its own still: plan.js planInput)
+        take(search(wearing => strengthFor(game, data, sim, w.from.encounter, { wearing, most: reach, readings }), !crafts.length));
+      } else if (w.from.of === 'run' && tiered(data, w.from.raid)) {
+        // a dungeon it does not clear (plan.js: one clear in the dry runs makes a dungeon the account's own)
+        rates = rates || currentRates(game, data, sim, readings);
+        if (rates.raids[w.from.raid] || (had && had.raids[w.from.raid])) continue;
+        take(keptSearch(w.from.raid, wearing => clearFor(game, data, sim, w.from.raid, { wearing, most: reach, readings })));
+      } else if (w.from.of === 'kill' && w.from.band && chaotic(data, w.from.raid)) {
+        // a Chaos Dungeon band that is not its own (plan.js: nearly all dry runs clear the wave before it): the
+        // Tablet that opens the dungeon, behind what stands before the Tablet, and the strength for that wave
+        if (had && (had.bands || []).includes(w.from.band)) continue;
+        if (sim.chaosKey && !sim.book.owned.has(sim.chaosKey) && !entries.includes(sim.chaosKey)) { read(sim.log.entries.find(e => e.id === sim.chaosKey).need.ways); entries.push(sim.chaosKey); }
+        take(keptSearch(w.from.raid + '/' + w.from.band, wearing => bandFor(game, data, sim, w.from.band, { wearing, most: reach, readings })));
+      }
     }
-  }
+  };
+  read(entry.need.ways);
   const levels = map => [...map].flatMap(([skill, level]) => rungs(sim, skill, level));
-  return [...levels(before), ...crafts.map(craft => ({ craft })), ...levels(after)];
+  return [...levels(before), ...crafts.map(craft => ({ craft })), ...levels(after), ...entries];
 }
 
 /**
@@ -401,7 +419,9 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       const wears = nextWears();
       table = table.filter(c => c.wearing === undefined || wears.some(x => x.key === c.key));
       for (const x of wears) if (!table.some(c => c.key === x.key)) table.push(x);
-      const bands = (plan.rates.chaosSole || []).map(b => 'chaos_' + b).filter(pool => (specials === true || specials.includes(pool)) && (weights.get(pool) || []).some(m => !sim.book.owned.has(m.id) && worthWearing(m.id.split('/').at(-1))));
+      // (and the next band up, the first where the dungeon is not open yet: behind its gate, gatesOf)
+      const all = Object.keys(registered('chaos.specialCurve').value.start), own = plan.rates.chaosSole || [], up = all.find(b => !own.includes(b));
+      const bands = [...own, ...(up ? [up] : [])].map(b => 'chaos_' + b).filter(pool => (specials === true || specials.includes(pool)) && (weights.get(pool) || []).some(m => !sim.book.owned.has(m.id) && worthWearing(m.id.split('/').at(-1))));
       table = table.filter(c => c.band === undefined || bands.includes(c.band));
       for (const pool of bands) if (!table.some(c => c.step.pool === pool)) table.push({ step: { pool }, band: pool, members: weights.get(pool).filter(m => !sim.book.owned.has(m.id) && worthWearing(m.id.split('/').at(-1))).map(m => ({ id: m.id })) });
     }

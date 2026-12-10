@@ -3,9 +3,9 @@
 // are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { strengthFor, clearFor } from '../src/solver/policy/strength.js';
+import { strengthFor, clearFor, bandFor } from '../src/solver/policy/strength.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { fightsOf, raidsOf, BEATEN } from '../src/solver/policy/plan.js';
+import { fightsOf, raidsOf, chaosOf, BEATEN } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -72,4 +72,27 @@ test('real game: what it takes to clear a dungeon (clearFor): the least fight da
   assert.deepEqual(dire.steps.slice(-2), [{ skill: 'slay', level: 30 }, { skill: 'delve', level: 30 }]);
   assert.equal(skills.slay.level, 20);
   assert.throws(() => clearFor(g, data, sim, 'chaos'), /strength: no tiered dungeon chaos/);
+});
+
+test('real game: what it takes to have a Chaos Dungeon band as the account\'s own (bandFor): the damage after which nearly all dry runs clear the wave before the band opens, and Slay 20 and Delve 20', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  // a new account: the first band opens with the dungeon, which asks Slay 20 and Delve 20
+  assert.deepEqual(bandFor(g, data, sim, 't1'), { damage: 0, split: null, levels: {}, steps: [{ skill: 'slay', level: 20 }, { skill: 'delve', level: 20 }] });
+  assert.throws(() => bandFor(g, data, sim, 't9'), /strength: no Chaos Dungeon band t9/);
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[50] - skills[k].xp);
+  for (const id of ['titanium_dagger', 'titanium_shield', 'titanium_helmet', 'titanium_platebody', 'titanium_platelegs', 'titanium_gloves', 'titanium_belt']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  // all 50 in a Titanium set: band t2 (wave 21) is its own as it is, band t3 (wave 41) asks more
+  assert.deepEqual(bandFor(g, data, sim, 't2'), { damage: 0, split: null, levels: {}, steps: [] });
+  const before = JSON.stringify(skills), need = bandFor(g, data, sim, 't3', { most: 5e7 });
+  assert.ok(need.damage > 1000 && Object.keys(need.levels).length > 0, JSON.stringify(need));
+  assert.deepEqual(need.steps.map(s => [s.skill, s.level]).sort(), Object.entries(need.levels).sort());
+  assert.equal(JSON.stringify(skills), before); // the account is as it was
+  // at those levels the plan's own dry runs (plan.js chaosOf) nearly all clear wave 40
+  for (const [s, l] of Object.entries(need.levels)) sim.account.addXp(s, data.xpTable[l] - skills[s].xp);
+  sim.touch();
+  sim.book.owned.add(sim.chaosKey);
+  const runs = chaosOf(g, data, sim).runs;
+  assert.ok(runs.filter(r => r.clears.length >= 40).length >= BEATEN * runs.length, runs.map(r => r.clears.length).join());
+  assert.equal(bandFor(g, data, sim, 't3').damage, 0);
 });

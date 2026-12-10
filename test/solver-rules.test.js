@@ -325,3 +325,22 @@ test('the whetstones\' blueprint levels are the craft panel\'s own table', { ski
   assert.equal(whetstones.chaos_whetstone, undefined); // made without a blueprint
   assert.ok(Object.isFrozen(whetstones));
 });
+
+test('Steven\'s rulings of 10 December: a wipe keeps the Delve XP of its damage; the Barter panel\'s price ranges and XP are the Atlas\'s, its odds stay an assumption; Plunder gold of tiers 1 to 9 stays open', () => {
+  const wipe = registered('raid.wipeXp');
+  assert.equal(wipe.status, 'steven');
+  assert.match(wipe.rule, /kept|keeps/);
+  assert.match(wipe.rule, /no completion XP/);
+  assert.match(wipe.source, /Steven, 2026-12-10/);
+  assert.equal(wipe.resolve, undefined);
+  const panel = registered('barter.panel');
+  assert.equal(panel.status, 'published');
+  assert.match(panel.source, /scapewatchatlas\.com\/systems\/#barter/);
+  assert.match(panel.rule, /When the last charge is spent the panel pays .*floor\(level x \(10 \+ 10 x steps\)\)/);
+  assert.equal(registered('barter.panelOdds').status, 'assumed');
+  assert.match(registered('barter.panelOdds').source, /2026-12-10/);
+  assert.equal(registered('plunder.gold').status, 'unknown');
+  // Lucky progress stays open, with what the Atlas says and what one account showed
+  assert.equal(registered('lucky.progress').status, 'unknown');
+  assert.match(registered('lucky.progress').source, /22 cooldowns/);
+});

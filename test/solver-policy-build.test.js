@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainBuild, gatesOf, upgradesOf } from '../src/solver/policy/build.js';
-import { strengthFor, clearFor } from '../src/solver/policy/strength.js';
+import { strengthFor, clearFor, bandFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { planOf, planDefaults, heldReach, hadReach } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -399,4 +399,33 @@ test('real game: a whetstone behind the blueprint of a dungeon the account does 
   assert.ok(built.steps.slice(0, -1).every(s => JSON.stringify(s.gate) === JSON.stringify(last)));
   assert.ok(built.steps.at(-1).gain > 0 && built.steps[at].hours > 0, JSON.stringify(built.steps.at(-1)));
   assert.equal(skills.strike.level, 20); // (the account is left as it was)
+});
+
+test('real game: a Chaos Dungeon band that is not the account\'s own has a gate: the Tablet that opens the dungeon (behind its own gate), Slay 20 and Delve 20, and the strength for the wave before the band (strength.js bandFor); the next band up is a candidate for its specials', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, tablet = sim.chaosKey;
+  const inBand = band => sim.log.entries.find(e => (e.need.ways || []).some(w => w.from.of === 'kill' && w.from.band === band)).id;
+  // a new account with a Copper Dagger, the first band: what clears the Feeble Dungeon, Slay 20 and Delve 20, then the Tablet
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const fresh = gatesOf(g, data, sim, inBand('t1')), feeble = gatesOf(g, data, sim, tablet);
+  assert.equal(fresh.at(-1), tablet);
+  for (const s of feeble) assert.ok(fresh.slice(0, -1).some(x => JSON.stringify(x) === JSON.stringify(s) || (x.skill === s.skill && x.level >= s.level)), JSON.stringify(s));
+  for (const skill of ['slay', 'delve']) assert.ok(fresh.some(s => s.skill === skill && s.level === 20), skill);
+  // all 30 with an Aluminum Dagger: it clears the Feeble Dungeon now and then, so the Tablet alone stands before the first band
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[30] - skills[k].xp);
+  sim.items.set('aluminum_dagger', 1); sim.equip(sim.loadout, 'aluminum_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  assert.deepEqual(gatesOf(g, data, sim, inBand('t1')), [tablet]);
+  // a band further up: the levels of bandFor's damage before the Tablet
+  const need = bandFor(g, data, sim, 't2', { most: 1e6 }), second = gatesOf(g, data, sim, inBand('t2'));
+  assert.ok(need.steps.length > 0 && second.at(-1) === tablet && second.length > 1, JSON.stringify(second));
+  for (const s of need.steps) assert.ok(second.some(x => x.skill === s.skill && x.level === s.level), JSON.stringify(s));
+  // a band the account has had as its own: no gate; with the Tablet owned: none for the first band
+  assert.deepEqual(gatesOf(g, data, sim, inBand('t2'), { had: { mobs: {}, raids: {}, bands: ['t1', 't2'] } }), []);
+  // the builder: the first band's pool is a candidate though the dungeon is not open, behind the Tablet
+  const luck = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].find(n => poolDraw(sim, 'chaos_t1', { luck: n }) === 'raid_chaos/dual_wield_t1');
+  const built = chainBuild(g, data, sim, { only: [], skills: [], specials: ['chaos_t1'], most: 1, luck });
+  assert.deepEqual(built.steps.map(s => s.step), [tablet, { pool: 'chaos_t1' }]);
+  assert.deepEqual(built.steps[0].gate, { pool: 'chaos_t1' });
+  assert.ok(built.steps[0].hours > 0 && built.steps[1].gain > 0, JSON.stringify(built.steps[1]));
+  assert.ok(!sim.book.owned.has(tablet)); // (the account is left as it was)
 });

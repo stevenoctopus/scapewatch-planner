@@ -9,11 +9,12 @@
 // An ESTIMATE for the order search: the odds are sampled (seeded: the same account gives the same answer), damage
 // stands in for the time of the fights that deal it (the order's plan counts that time at the account's own
 // rates), a few splits are tried, and the XP is taken at today's XP bonus without a Lucky task's doubling.
-import { combatXp, fightSheet, raidOdds } from '../sim/fight.js';
+import { combatXp, fightSheet, raidOdds, raidRuns } from '../sim/fight.js';
 import { wear } from '../sim/gear.js';
 import { xpBonus } from '../sim/xp.js';
 import { PLAN } from '../sim/readings.js';
 import { keeping } from '../sim/kept.js';
+import { registered } from '../rules/register.js';
 import { fightOf, masterLevel, raidFood, BEATEN } from './plan.js';
 
 const SPLITS = [0.5, 0.25, 0.75, 0, 1];
@@ -85,6 +86,22 @@ export function strengthFor(game, data, sim, taskId, { wearing = null, most = 5e
   return best && { ...best, steps: [...Object.entries(best.levels).map(([skill, level]) => ({ skill, level })), ...gate] };
 }
 
+// What a dungeon asks: leastDamage for `beats`, the trials played as if the account had the Slay and Delve levels
+// the raid asks, which are steps where it is below them.
+function raidNeed(game, data, sim, raid, beats, { wearing, most, within, splits, readings }) {
+  const skills = sim.account.skills;
+  const asks = [['slay', raid.slayLevelRequired || 1], ['delve', raid.delveLevelRequired || 1]].filter(([skill, level]) => level > skills[skill].level);
+  const was = asks.map(([skill]) => ({ ...skills[skill] }));
+  let best;
+  try {
+    for (const [skill, level] of asks) Object.assign(skills[skill], { level, xp: data.xpTable[level] });
+    const mob = Object.values(data.mobTypes)[0];
+    best = leastDamage(game, data, sim, { wearing, most, within, splits, readings, beats,
+      style: () => fightSheet(sim.d, game.G, game.modules, mob, { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings }).skills });
+  } finally { asks.forEach(([skill], i) => Object.assign(skills[skill], was[i])); }
+  return best && { ...best, steps: [...Object.entries(best.levels).map(([skill, level]) => ({ skill, level })), ...asks.map(([skill, level]) => ({ skill, level }))] };
+}
+
 /**
  * What the account of `sim` needs to clear tiered dungeon `raidId` with what it wears (or wearing `wearing`): the
  * same reading as strengthFor, for the plan's own measure of a dungeon that is the account's (plan.js raidsOf: one
@@ -93,17 +110,23 @@ export function strengthFor(game, data, sim, taskId, { wearing = null, most = 5e
  * them). Null when no more than `most` damage does it. The account is left as it was.
  */
 export function clearFor(game, data, sim, raidId, { wearing = null, most = 5e6, within = 0.05, splits = SPLITS, readings = PLAN, runs = 20 } = {}) {
-  const skills = sim.account.skills, raid = (data.raids || []).find(r => r.id === raidId && !r.endless && r.bossWave);
+  const raid = (data.raids || []).find(r => r.id === raidId && !r.endless && r.bossWave);
   if (!raid) throw new Error('strength: no tiered dungeon ' + raidId);
-  const asks = [['slay', raid.slayLevelRequired || 1], ['delve', raid.delveLevelRequired || 1]].filter(([skill, level]) => level > skills[skill].level);
-  const was = asks.map(([skill]) => ({ ...skills[skill] })), food = raidFood(game, sim);
-  let best;
-  try {
-    for (const [skill, level] of asks) Object.assign(skills[skill], { level, xp: data.xpTable[level] });
-    const mob = Object.values(data.mobTypes)[0];
-    best = leastDamage(game, data, sim, { wearing, most, within, splits, readings,
-      style: () => fightSheet(sim.d, game.G, game.modules, mob, { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings }).skills,
-      beats: () => raidOdds(game, sim, raidId, { runs, stock: food ? { [food]: 1000 } : null }).cleared > 0 });
-  } finally { asks.forEach(([skill], i) => Object.assign(skills[skill], was[i])); }
-  return best && { ...best, steps: [...Object.entries(best.levels).map(([skill, level]) => ({ skill, level })), ...asks.map(([skill, level]) => ({ skill, level }))] };
+  const food = raidFood(game, sim);
+  return raidNeed(game, data, sim, raid, () => raidOdds(game, sim, raidId, { runs, stock: food ? { [food]: 1000 } : null }).cleared > 0, { wearing, most, within, splits, readings });
+}
+
+/**
+ * What the account of `sim` needs to have Chaos Dungeon band `band` ('t1' … 'c7') as its own, by the plan's own
+ * measure (plan.js planInput: nearly all, BEATEN, of its dry runs clear the wave before the band opens; the same
+ * runs as plan.js chaosOf, each to its wipe: stopped earlier, the runs after the first would roll otherwise). The first band opens with the dungeon: no damage. steps as
+ * clearFor's (Slay 20 and Delve 20); the Tablet that opens the dungeon is not read here. Null when no more than
+ * `most` damage does it. The account is left as it was.
+ */
+export function bandFor(game, data, sim, band, { wearing = null, most = 5e6, within = 0.05, splits = SPLITS, readings = PLAN, runs = 10 } = {}) {
+  const raid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling'), start = raid && registered('chaos.specialCurve').value.start[band];
+  if (!start) throw new Error('strength: no Chaos Dungeon band ' + band);
+  const food = raidFood(game, sim), before = start - 1;
+  const beats = () => before < 1 || raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }).filter(r => r.clears.length >= before).length >= BEATEN * runs;
+  return raidNeed(game, data, sim, raid, beats, { wearing, most, within, splits, readings });
 }

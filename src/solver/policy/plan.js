@@ -778,7 +778,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   // time of a clear (failed tries and all), the HP its food heals and the times of its clears; the others (and the
   // ones not entered yet, the Fortress and the Chaos Dungeon) stay at the floor's figures
   // A dungeon it enters and never clears: a try, a run to the wipe at its mean time, with the Delve XP of the damage
-  // dealt on the way (rule raid.wipeXp as the plan reads it: a wipe keeps it) and the HP eaten
+  // dealt on the way (rule raid.wipeXp: a wipe keeps it) and the HP eaten
   const dungeons = raidsOf(game, data, sim), raids = {}, raidTries = {};
   for (const [id, o] of Object.entries(dungeons)) {
     const eaten = Object.entries(o.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
