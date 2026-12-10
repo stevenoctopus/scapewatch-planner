@@ -1012,8 +1012,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const c = chaosRaid && (!only || sim.log.entries.some(e => only.includes(e.id) && (e.need.ways || []).some(ofChaos))) ? chaosOf(game, data, sim) : null;
   // (a dungeon it enters and does not clear is a source of Delve XP too, by its tries: currentRates' raidTries; held
   // to a reach, only the tries of a dungeon the reach names count, and the others change nothing: the floor's runs
-  // keep their XP beside them)
-  const tried = Object.keys(rates.raidTries).some(id => !reach || (reach.tries || []).includes(id));
+  // keep their XP beside them; a dungeon the reach had by its tries and the account now clears is a source still,
+  // by its clears)
+  const tried = [...Object.keys(rates.raidTries), ...Object.keys(rates.raids)].some(id => !reach || (reach.tries || []).includes(id));
   rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) || tried || (!!c && (!reach || reach.raids.includes(chaosRaid.id))) } };
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };

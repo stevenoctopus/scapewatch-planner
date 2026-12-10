@@ -497,8 +497,12 @@ test('real game: a dungeon the account enters and never clears is a source of De
   assert.ok(held.model.columns.find(c => c.id === 'run:ancient').makes['xp:delve'] > 0 && held.hours < plan.hours - 1, held.hours + ' against ' + plan.hours);
   near(planOf(g, data, sim, { inputs: true, reach: heldReach(plan) }).hours, plan.hours);
   // a dungeon it clears has no tries beside its clears (their XP is in the clears' figures, failed tries and all)
-  const strong = currentRates(g, data, levelled(g, data, 1, 70, 'platinum_dagger'));
+  const fighter = levelled(g, data, 1, 70, 'platinum_dagger'), strong = currentRates(g, data, fighter);
   assert.ok(strong.raids.feeble && !strong.raidTries.feeble);
+  // held to a reach that had its tries (the step before it first cleared the dungeon): Delve XP is still earned, now by
+  // its clears, and the floor's runs pay none; held to a reach that had neither, the floor's figures keep their XP
+  const mobs = Object.keys(strong.mobs), earned = reach => planInput(g, data, fighter, { inputs: true, reach }).rates.earned.delve;
+  assert.deepEqual([earned({ mobs, raids: [], tries: ['feeble'] }), earned({ mobs, raids: [], tries: [] }), earned({ mobs, raids: ['feeble'] })], [true, false, true]);
 });
 
 test('real game: an account\'s own dungeon runs in its rates: a dungeon it enters and clears is in the plan at the time and HP of a clear; one it cannot enter or never clears keeps the floor\'s figures', { skip }, () => {
