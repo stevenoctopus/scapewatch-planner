@@ -407,6 +407,19 @@ come from the simulation's source (`modules.rollNow`, gameRules.js). Not played 
 Pinning Bolt, Steady Aim, Arc, Soul Siphon, the targeting some specials name, and a special as a step of the route
 (they drop in the Chaos Dungeon, which the simulator cannot run yet: rule chaos.waves).
 
+THE CHAOS DUNGEON IS PLAYED ON ESTIMATED WAVES (sim/chaos.js, play.js `raid('chaos', { until, dry })`; rules
+chaos.waves, chaos.specialCurve, chaos.specialPick, chaos.death). The server makes the waves; chaos.js makes them
+as the published description reads (the register says what was taken and what is open): five mobs, one change a
+wave (replace, then corrupt in turn), twenty waves a tier, corruption without end past wave 100, a quarter more
+stats a corruption level. A run goes wave after wave until the party is wiped (which counts as a finished run) or
+the wave the host resets it at (`until`) is cleared. Every kill rolls each open band for a host who is standing
+(chaosBandChance: 0.00004762 a kill x waves into the band, 64 at most); a band hit gives one special of the
+band's tier, any of them, owned or not (needs.js pools `chaos_<band>`). A wave cleared rolls the run's Tablets and
+Glyphs with the run's time so far. The host's damage pays Delve XP at the tier's rate (the top rate past wave
+100) and no clear pays more. A member out of HP stays out for the rest of the run. The result has `clears`:
+[{ wave, seconds, kills }] for whoever prices a run. Not played: the commons of each cleared tier. NOT in any
+plan or floor yet: bound/game.js still marks Chaos kills `missing`, so its drops cost nothing there.
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = the export's messageExamples: a later message that carries

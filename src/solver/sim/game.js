@@ -5,6 +5,7 @@ import { stallItems } from './barter.js';
 import { viableSteps } from './quests.js';
 import { collectionLog, emptyAccount, accountFrom, own, owns, fortressBandChance } from '../entries/index.js';
 import { seeded } from '../bound/sampled.js';
+import { chaosBandChance } from './chaos.js';
 
 /**
  * game: loadGame()'s result. data: the game's data files and the wiki tables (entries/world.js), with `chests` the
@@ -56,9 +57,10 @@ export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null,
   }
   d.nodesData = data.nodes; d.skillsData = { skills: data.skills };
   if (data.paths) d.pathsData = data.paths;
-  // a chance the game gives as a curve: the Fortress bands at their registered ramp (the Chaos Dungeon is not played yet)
+  // a chance the game gives as a curve: the Fortress bands and the Chaos Dungeon's at their registered ramps
   const curve = (way, ctx) => {
     if (way.curve === 'fortress.rareCurve') return fortressBandChance(G, way.from.band, ctx.wave);
+    if (way.curve === 'chaos.specialCurve') return chaosBandChance(way.from.band, ctx.wave);
     throw new Error('sim: nothing rolls on ' + way.curve + ' yet');
   };
   // what each Barter stall sells, as rule barter.stallItems is read (none for the stalls it says nothing about)

@@ -18,6 +18,7 @@ import { drink, spend, spiritCharge } from './potions.js';
 import { walkSpeed, walkSeconds, walkPixels, bagSlots } from './walk.js';
 import { respawnSeconds, almsRespawnCut, corruptionChance, spiritRegen, lootRoll } from './slay.js';
 import { raidWave, waveGap, slotGrowth } from './raid.js';
+import { chaosWaves, chaosGrowth, chaosDelveRate } from './chaos.js';
 import { fortressBattle, bagTrip, fortifyXp } from './fortress.js';
 import { plunderGold, withPurses, almsXp } from './gold.js';
 import { stallAction, rollPanel, charmRow } from './barter.js';
@@ -50,6 +51,15 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   const mobEntry = new Map(entries.filter(e => e.mob).map(e => [e.group + '/' + e.itemId, e.id]));
   const taskLoot = registered('slay.taskLoot').value.rolls;
   const corruption = registered('slay.corruptionRolls').value, grown = registered('slay.corruptedStats').value.mult;
+  // the Chaos Dungeon (rule chaos.waves): the tiers its waves go through, each tier's pool (its mobs that slay tasks
+  // name), the slimes wave 1 stands on, its bands, and the Tablet that opens it (rule chaos.unlock)
+  const slayMobs = new Set(encounters.filter(e => e.isSlay).flatMap(e => (e.mobs || []).map(m => m.mobType)));
+  const poolOf = t => Object.keys(mobTypes).filter(id => id.startsWith(t + '_') && slayMobs.has(id) && !mobTypes[id].isBoss);
+  const chaosTiers = Object.keys(G.RAID_DELVE_XP_TIER_MULT || {}).filter(t => poolOf(t).length);
+  const chaosPools = Object.fromEntries(chaosTiers.map(t => [t, poolOf(t)]));
+  const chaosSlimes = (chaosPools[chaosTiers[0]] || []).filter(id => mobTypes[id].slayCategory === 'Slimes');
+  const chaosBands = Object.keys(registered('chaos.specialCurve').value.start);
+  const chaosKey = (entries.find(e => e.id.startsWith('raid_' + chaosTiers[0] + '/milestone/') && ((e.need && e.need.ways) || []).some(w => w.count !== undefined)) || {}).id;
   const book = logbook(entries, { uniform, curve, readings });
   let version = 0;
   const account = newAccount({ G, skills, xpTable, book, own(id) {
@@ -829,10 +839,12 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), died (how often the host ran out of HP), damage (the
      * host's), share (of the party's damage), attacks, bites, ammo, entries }.
      */
-    raid(raidId, { dry = null } = {}) {
+    raid(raidId, { dry = null, until = Infinity } = {}) {
       const raid = raidOf.get(raidId);
       if (!raid) throw new Error('sim: no raid ' + raidId);
-      if (raid.endless || !raid.bossWave) throw new Error('sim: the ' + raidId + ' raid is not built yet');
+      const chaos = !!raid.endless && raid.kind !== 'skilling';
+      if (!chaos && (raid.endless || !raid.bossWave)) throw new Error('sim: the ' + raidId + ' raid is not built yet');
+      if (chaos && !dry && chaosKey && !book.owned.has(chaosKey)) throw new Error('sim: ' + raidId + ' needs ' + chaosKey); // rule chaos.unlock
       for (const [skill, need] of [['slay', raid.slayLevelRequired], ['delve', raid.delveLevelRequired]])
         if (need > account.skills[skill].level) throw new Error('sim: ' + raidId + ' needs ' + skill + ' level ' + need);
       if (dry && !dry.playing) {
@@ -844,7 +856,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         const stocked = new Map(sim.items);
         if (dry.uniform) source = dry.uniform;
         try {
-          const out = sim.raid(raidId, { dry: { playing: true } });
+          const out = sim.raid(raidId, { dry: { playing: true }, until });
           out.used = {};
           for (const [id, n] of stocked) { const left = sim.items.get(id) || 0; if (left < n) out.used[id] = n - left; }
           return out;
@@ -867,11 +879,33 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       changed.delete(loadout); fought = loadout;
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.raid === false);
       const party = Array.from({ length: partySize }, () => ({ hp: sim.vitals.hp, spirit: sim.vitals.spirit, biteReady: sim.vitals.biteReady }));
-      const waves = [...raid.waves.map(ids => ['plain', ids]), ['corrupted', raid.corruptedWave], ['boss', raid.bossWave]];
-      const rate = G.RAID_DELVE_XP_TIER_MULT[raid.id], gap = waveGap(G, almsRespawnCut(d, G), clones);
+      const gap = waveGap(G, almsRespawnCut(d, G), clones);
+      // the waves: a tiered dungeon's are listed; the Chaos Dungeon's are made as rule chaos.waves is read, one after
+      // another until the party is wiped or the wave the host resets the run at (`until`) is cleared
+      const listed = chaos ? [] : [...raid.waves.map(ids => ['plain', ids]), ['corrupted', raid.corruptedWave], ['boss', raid.bossWave]];
+      const made = chaos && chaosWaves({ tiers: chaosTiers, pools: chaosPools, slimes: chaosSlimes, pick: n => Math.min(n - 1, Math.floor(uniform() * n)) });
+      const nextWave = () => {
+        if (chaos) {
+          if (out.waves >= until) return null;
+          const w = made();
+          return { ids: w.slots.map(x => x.mob), growth: w.slots.map(x => chaosGrowth(x.corruption)), rate: chaosDelveRate(G, chaosTiers, w.wave), wave: w.wave };
+        }
+        if (out.waves >= listed.length) return null;
+        const [kind, ids] = listed[out.waves];
+        return { ids, growth: slotGrowth(kind, ids.length, grown), rate: G.RAID_DELVE_XP_TIER_MULT[raid.id] };
+      };
+      if (chaos) out.clears = [];
       let total = 0;
-      for (const [kind, ids] of waves) {
-        const growth = slotGrowth(kind, ids.length, grown), slot = j => slotSheet(ids[j], growth[j], loadout), first = slot(0);
+      for (let wave = nextWave(); wave; wave = nextWave()) {
+        const { ids, growth, rate } = wave, slot = j => slotSheet(ids[j], growth[j], loadout), first = slot(0);
+        if (out.waves > 0) {
+          sim.clock += gap; out.run += gap;
+          // the dead come back between waves, with the HP rule raid.death is read to give; in the Chaos Dungeon a
+          // member out of HP stays out where chaos.death is read so
+          if (!(chaos && readings['chaos.death'] === 'out'))
+            for (const m of party) if (m.dead) { m.dead = false; m.hp = Math.max(1, Math.min(first.maxHp, death.revive === 'full' ? Infinity : death.revive)); }
+        }
+        let kills = 0; // (Chaos Dungeon) the kills the host was standing for
         for (const m of party) {
           m.interval = first.player.interval;
           m.first = out.waves === 0 && swapped ? m.interval * G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : undefined;
@@ -896,7 +930,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
             return damage;
           },
           food: eating(first, sim.clock),
-          onKill(i) { party[i].spirit = Math.min(first.maxSpirit, party[i].spirit + spiritRegen(d, G, first.maxSpirit)); },
+          onKill(i) {
+            party[i].spirit = Math.min(first.maxSpirit, party[i].spirit + spiritRegen(d, G, first.maxSpirit));
+            // every kill of the Chaos Dungeon rolls each band for a host who is standing (rule chaos.specialCurve)
+            if (!chaos || party[0].dead) return;
+            kills++;
+            if (!dry) for (const band of chaosBands) out.entries.push(...account.took(book.roll({ of: 'kill', raid: raid.id, band }, { wave: wave.wave })));
+          },
           spiritLow: d.activePotions ? m => spiritCharge(d, G, m, first.maxSpirit) : null,
         });
         sim.clock += w.seconds; out.run += w.seconds; out.attacks += w.attacks.party; out.bites += w.bites;
@@ -909,22 +949,22 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         }
         if (w.wiped) { out.wiped = true; break; }
         out.waves++;
-        if (out.waves < waves.length) {
-          sim.clock += gap; out.run += gap;
-          // the dead come back between waves, with the HP rule raid.death is read to give
-          for (const m of party) if (m.dead) { m.dead = false; m.hp = Math.max(1, Math.min(first.maxHp, death.revive === 'full' ? Infinity : death.revive)); }
+        if (chaos) {
+          // a wave reached earns its Tablet, and its Glyph when the run got there in time (read as the wave cleared)
+          out.clears.push({ wave: wave.wave, seconds: out.run, kills });
+          if (!dry) out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { wave: out.waves, ms: out.run * 1000 })));
         }
       }
       out.seconds += out.run;
       out.share = total > 0 ? out.damage / total : 0;
       const host = party[0];
       Object.assign(sim.vitals, { hp: host.hp, spirit: host.spirit, biteReady: host.biteReady });
-      if (!out.wiped) out.completed = true;
+      if (!out.wiped || chaos) out.completed = true; // a wipe is how a Chaos Dungeon run ends: it counts as finished
       out.died = host.died || 0;
       // (`xp`: the Delve XP the run pays, before any rounding: the host's damage by the dungeon's rate, and the clear's)
-      if (!out.wiped && !host.dead) out.xp += G.RAID_DELVE_COMPLETION_XP[raid.id] || 0;
+      if (!chaos && !out.wiped && !host.dead) out.xp += G.RAID_DELVE_COMPLETION_XP[raid.id] || 0;
       if (dry) return out; // nothing of a dry run is paid, rolled or kept
-      if (!out.wiped) {
+      if (!chaos && !out.wiped) {
         if (!host.dead) gainXp('delve', G.RAID_DELVE_COMPLETION_XP[raid.id] || 0, out.entries);
         out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { ms: out.run * 1000, share: out.share })));
         const commons = raid.dropTable && raid.dropTable.common || [];

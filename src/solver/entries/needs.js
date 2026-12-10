@@ -228,9 +228,10 @@ function raidWays(entry, world) {
     const kill = band => ({ of: 'kill', raid, band });
     if (items[id].slot === 'special') {
       const band = /_(t[1-5]|c)$/.exec(id)[1];
-      return [{ from: kill(band), chance: null, curve, factor: 1, rules }];
+      // a band hit gives one special of the band's tier: which one is open (rule chaos.specialPick)
+      return [{ from: kill(band), chance: null, curve, factor: 1, pool: { id: 'chaos_' + band, weight: 1 }, open: 'chaos.specialPick', rules: [...rules, 'chaos.specialPick'] }];
     }
-    if (items[id].ctool) return [{ from: kill('c7'), chance: null, curve, factor: 1, pool: { id: 'chaos_tools', weight: 1 }, rules }];
+    if (items[id].ctool) return [{ from: kill('c7'), chance: null, curve, factor: 1, pool: { id: 'chaos_tools', weight: 1 }, open: 'chaos.specialPick', rules: [...rules, 'chaos.specialPick'] }];
     if (G.CHAOS_COMPONENT_IDS.includes(id)) return [{ from: kill('c'), chance: null, curve, factor: div, share: 1 / G.CHAOS_COMPONENT_IDS.length, rules }];
     if (id === G.GOD_GEM_ID) return [{ from: kill('c7'), chance: null, curve, factor: div, rules }];
     if (G.GOD_COMPONENT_IDS.includes(id)) return [{ from: kill('c7'), chance: null, curve, factor: div, share: 1 / G.GOD_COMPONENT_IDS.length, rules }];

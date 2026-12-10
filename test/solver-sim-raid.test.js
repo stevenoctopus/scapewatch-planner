@@ -218,9 +218,11 @@ test('the rares roll once per completed run, the Tablet counts runs, the Glyph a
   assert.equal(sim.items.get('raw_shrimp'), 2);
 });
 
-test('a dungeon asks for its levels; the endless raids are not built yet', () => {
+test('a dungeon asks for its levels; the Fortress is not a raid() run', () => {
   assert.throws(() => makeRaid({ slay: 1 }).raid('feeble'), /feeble needs slay level 2/);
-  assert.throws(() => makeRaid().raid('chaos'), /not built yet/);
+  const withFortress = newSim({ G: GR, d: client(), skills: [...SKILLS, 'delve'], xpTable: { 1: 0, 2: 30 }, activities: new Map(), entries: [], uniform: seq(0.5), modules: scripted([]), encounters: [], mobTypes: {},
+    raids: [{ id: 'gauntlet', endless: true, kind: 'skilling', waves: [] }], tooltips: {} });
+  assert.throws(() => withFortress.raid('gauntlet'), /not built yet/);
   assert.throws(() => makeRaid().raid('nowhere'), /no raid nowhere/);
 });
 
@@ -369,4 +371,64 @@ test('on the real game: a boss\'s first swing is a crit whenever it hits', { ski
   g.rollWith(seq(0.9999, 0.5, 0));
   assert.equal(sheet.mob.strike(true, { crit: true }), 0);
   g.rollWith(null);
+});
+
+// --- a Chaos Dungeon run (play.js raid on the endless raid), its waves as rule chaos.waves is read ---
+const GC = { ...GR, RAID_DELVE_XP_TIER_MULT: { feeble: 0.5, dire: 0.75 }, RAID_DELVE_XP_CHAOS_APEX_MULT: 1.75 };
+const chaosMobs = (speed = 10) => ({ feeble_slime: { life: 5, attackStyle: 'crush', attackSpeed: speed, slayLevel: 1, slayCategory: 'Slimes' }, feeble_rat: { life: 8, attackStyle: 'crush', attackSpeed: speed, slayLevel: 1, slayCategory: 'Rats' },
+  dire_rat: { life: 30, attackStyle: 'crush', attackSpeed: speed, slayLevel: 1, slayCategory: 'Rats' }, feeble_boss: { life: 99, attackStyle: 'crush', attackSpeed: speed, isBoss: true } });
+const kill = band => ({ of: 'kill', raid: 'chaos', band }), reach = { of: 'run', raid: 'chaos' };
+const chaosEntries = [
+  { id: 'raid_feeble/milestone/tablet', need: { ways: [{ from: run, count: 2, chance: 1 }] } },
+  { id: 'raid_chaos/special/twin_t1', need: { ways: [{ from: kill('t1'), chance: null, curve: 'chaos.specialCurve', factor: 1, pool: { id: 'chaos_t1', weight: 1 } }] } },
+  { id: 'raid_chaos/milestone/tablet', need: { ways: [{ from: reach, feat: { wave: 2 }, chance: 1 }] } },
+  { id: 'raid_chaos/milestone/glyph', need: { ways: [{ from: reach, feat: { wave: 2, underMs: 30000 }, chance: 1 }] } },
+  { id: 'raid_chaos/milestone/glyph_fast', need: { ways: [{ from: reach, feat: { wave: 2, underMs: 20000 }, chance: 1 }] } },
+];
+const makeChaos = ({ uniform = seq(0.999), blows = [], mobBlows = [], speed = 10, owned = ['raid_feeble/milestone/tablet'] } = {}) => {
+  const mobTypes = chaosMobs(speed);
+  const sim = newSim({ G: GC, d: client(), skills: [...SKILLS, 'delve'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map(), entries: chaosEntries, uniform,
+    curve: (way, ctx) => (ctx.wave >= 2 ? 1 : 0), held: { owned },
+    modules: scripted(blows, mobBlows), encounters: Object.keys(mobTypes).filter(id => !mobTypes[id].isBoss).map(id => ({ taskId: id, isSlay: true, mobs: [{ mobType: id }] })), mobTypes,
+    raids: [dungeon, { id: 'chaos', endless: true, tier: 6, slayLevelRequired: 2, delveLevelRequired: 1, waves: [], dropTable: { milestone: [{ kind: 'wave', targetWave: 2 }], rare: [], common: [] } }],
+    tooltips: { _computeHealBonus: () => 0, _computeFoodHealMult: () => 1, _eatCooldownSeconds: () => 5, _computePotionEfficiency: () => 1 } });
+  sim.account.skills.slay.level = 2;
+  return sim;
+};
+
+test('a Chaos Dungeon run: wave after wave as the rule makes them until the wave it is told to stop at; each kill rolls the open bands, a wave reached earns its Tablet and in time its Glyph, the host\'s damage pays Delve XP at the tier\'s rate and no clear pays more', () => {
+  const sim = makeChaos({ blows: tens(60) });
+  const r = sim.raid('chaos', { until: 3 });
+  // every pick is the last one standing, 10 a blow, five members every 3 s, mobs too slow to strike
+  // wave 1: five slimes of 10 HP: 3 s. Then 14 s. Wave 2: a rat of 16 HP in the first slot: the fifth blow takes it to
+  // 6, the host ends it at 6 s. Then 14 s. Wave 3: two rats: 6 s.
+  assert.deepEqual([r.seconds, r.waves, r.wiped, r.completed], [3 + 14 + 6 + 14 + 6, 3, false, true]);
+  // the host: 10 in wave 1; 10 and the rat's last 6 in wave 2; 10 and 10 in wave 3: half of it as Delve XP
+  assert.equal(r.damage, 46);
+  assert.equal(sim.account.skills.delve.xp, 23);
+  // the special on the first kill of wave 2 (the test's curve: sure from wave 2 on); wave 2 was cleared 23 s in
+  assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet', 'raid_chaos/special/twin_t1']);
+  // what a planner asks of a run: when each wave fell, and the kills the host was alive for
+  assert.deepEqual(r.clears, [{ wave: 1, seconds: 3, kills: 5 }, { wave: 2, seconds: 23, kills: 5 }, { wave: 3, seconds: 43, kills: 5 }]);
+});
+
+test('a member out of HP in the Chaos Dungeon is out for the rest of the run and earns no specials; a wipe ends the run with what it earned', () => {
+  // every pick is the first standing: the first slime's blow of 100 takes the host out at 2 s
+  const sim = makeChaos({ uniform: seq(0), blows: tens(60), mobBlows: [100], speed: 2 });
+  const r = sim.raid('chaos', { until: 2 });
+  // wave 1: four members: four slimes at 3 s, the fifth at 6 s. Then 14 s. Wave 2 the same, without the host.
+  assert.deepEqual([r.seconds, r.waves, r.wiped, r.damage, r.died], [6 + 14 + 6, 2, false, 0, 1]);
+  assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet']); // no special: the host was down for every kill of wave 2
+  assert.deepEqual(r.clears.map(c => c.kills), [0, 0]);
+  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // back with full HP afterwards, as after any raid death
+  // a party that deals nothing is wiped in the first wave: the run is over, and counts as a finished run
+  const lost = makeChaos({ uniform: seq(0), mobBlows: Array(40).fill(100), speed: 2 }).raid('chaos');
+  assert.deepEqual([lost.wiped, lost.completed, lost.waves, lost.entries], [true, true, 0, []]);
+});
+
+test('the Chaos Dungeon asks for the first dungeon\'s Tablet; a dry run asks for nothing and leaves the account as it was', () => {
+  const sim = makeChaos({ blows: tens(60), owned: [] });
+  assert.throws(() => sim.raid('chaos', { until: 2 }), /sim: chaos needs raid_feeble\/milestone\/tablet/);
+  const dry = sim.raid('chaos', { until: 2, dry: { uniform: seq(0.999) } });
+  assert.deepEqual([dry.waves, dry.seconds, dry.xp, dry.entries, sim.clock, sim.account.skills.delve.xp], [2, 23, 13, [], 0, 0]);
 });
