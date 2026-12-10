@@ -433,8 +433,18 @@ the wave the host resets it at (`until`) is cleared. Every kill rolls each open 
 band's tier, any of them, owned or not (needs.js pools `chaos_<band>`). A wave cleared rolls the run's Tablets and
 Glyphs with the run's time so far. The host's damage pays Delve XP at the tier's rate (the top rate past wave
 100) and no clear pays more. A member out of HP stays out for the rest of the run. The result has `clears`:
-[{ wave, seconds, kills }] for whoever prices a run. Not played: the commons of each cleared tier. NOT in any
-plan or floor yet: bound/game.js still marks Chaos kills `missing`, so its drops cost nothing there.
+[{ wave, seconds, kills, xp, bites }] and, for a run that was wiped, `fell` (the same for the wave it fell in),
+for whoever prices a run. Not played: the commons of each cleared tier.
+
+THE CHAOS DUNGEON IN A PLAN (plan.js chaosOf, chaosFigures): an account that can enter (the raid's levels and
+the first dungeon's Tablet, sim.chaosKey) has ten dry runs played to the wipe (fight.js raidRuns), kept for each
+state of what they hang on. The plan gets a kind of run for each wave a run can be reset at (every tenth wave up
+to the deepest one cleared) and one played to the wipe (columns `run:chaos~10`, ..., `run:chaos~wipe`): its mean
+time, of each band the hits its kills expect on the ramp, the share of runs that clear each Tablet's wave (and,
+under `reach:chaos/<wave><<ms>`, in a Glyph's time), its Delve XP and the HP its food heals. The plan mixes the
+kinds: short runs where the Delve XP of the early waves is the best it has, long ones for the higher bands. A
+band no run reaches is made by nothing (reported open). An estimate on an estimate: dry runs on waves that are
+themselves read from a description (rule chaos.waves).
 
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the

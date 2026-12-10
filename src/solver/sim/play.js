@@ -59,7 +59,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   const chaosPools = Object.fromEntries(chaosTiers.map(t => [t, poolOf(t)]));
   const chaosSlimes = (chaosPools[chaosTiers[0]] || []).filter(id => mobTypes[id].slayCategory === 'Slimes');
   const chaosBands = Object.keys(registered('chaos.specialCurve').value.start);
-  const chaosKey = (entries.find(e => e.id.startsWith('raid_' + chaosTiers[0] + '/milestone/') && ((e.need && e.need.ways) || []).some(w => w.count !== undefined)) || {}).id;
+  const chaosKey = (entries.find(e => e.id.startsWith('raid_' + chaosTiers[0] + '/') && ((e.need && e.need.ways) || []).some(w => w.count !== undefined && w.from && w.from.of === 'run')) || {}).id;
   const book = logbook(entries, { uniform, curve, readings });
   let version = 0;
   const account = newAccount({ G, skills, xpTable, book, own(id) {
@@ -963,11 +963,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           out.xp += b.damage * rate * (1 + bonusOf('delve'));
           if (!dry) gainXp('delve', b.damage * rate * (1 + bonusOf('delve')), out.entries);
         }
-        if (w.wiped) { out.wiped = true; break; }
+        if (w.wiped) { out.wiped = true; if (chaos) out.fell = { wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites }; break; }
         out.waves++;
         if (chaos) {
           // a wave reached earns its Tablet, and its Glyph when the run got there in time (read as the wave cleared)
-          out.clears.push({ wave: wave.wave, seconds: out.run, kills });
+          out.clears.push({ wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites });
           if (!dry) out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { wave: out.waves, ms: out.run * 1000 })));
         }
       }
@@ -995,6 +995,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;
     },
+    /** The log entry that opens the Chaos Dungeon (rule chaos.unlock): the first dungeon's Tablet; undefined where the log has none. */
+    chaosKey,
     /**
      * The HP of every mob of a tiered dungeon, each grown as its wave grows it: the damage a party deals in a clear
      * (a blow counts what it takes off, and the dungeon's mobs do not heal).

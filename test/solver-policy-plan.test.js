@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN, farHours } from '../src/solver/policy/plan.js';
+import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, chaosOf, chaosFigures, heldReach, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN, farHours } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
@@ -595,6 +595,75 @@ test('what a Fortress run makes for the plan: the mean of its dry runs; a wave r
   // way of these runs and the floor's, so a band barely reached does not stand for the whole of it at that pace)
   near(own.hits.t2, 0.001 / 2);
   assert.deepEqual([own.seconds, own.reach, own.deposits, own.xp], [80, { 2: 1, 3: 0.5, 4: 0 }, { 20: 1, 40: 0.5, 60: 0 }, { fortify: 20 }]);
+});
+
+test('what Chaos Dungeon runs make for the plan: a kind of run for each wave it can be reset at and one played to the wipe; a kill rolls each open band; a wave reached, in time or not, by the share of runs', () => {
+  const chance = (band, wave) => (band === 'a' ? 0.01 * wave : wave >= 3 ? 0.1 : 0);
+  const clears = rows => rows.map(([seconds, kills, xp, bites], i) => ({ wave: i + 1, seconds, kills, xp, bites }));
+  const runs = [
+    { seconds: 200, xp: 1800, bites: 12, eaten: 1200, clears: clears([[10, 5, 100, 0], [30, 5, 300, 2], [70, 4, 700, 6], [150, 5, 1500, 10]]), fell: { wave: 5, seconds: 200, kills: 2, xp: 1800, bites: 12 } },
+    { seconds: 90, xp: 350, bites: 8, eaten: 400, clears: clears([[20, 5, 100, 0], [50, 5, 200, 4]]), fell: { wave: 3, seconds: 90, kills: 1, xp: 350, bites: 8 } },
+  ];
+  const own = chaosFigures({ runs }, { bands: ['a', 'b'], chance, reach: [2, 4, 6], timed: [{ wave: 2, underMs: 40000 }, { wave: 4, underMs: 100000 }], every: 2 });
+  assert.deepEqual(own.map(o => o.as), [2, 4, 'wipe']);
+  const [two, four, wipe] = own;
+  // reset once wave 2 is cleared: both runs get there; one of them inside the 40 s
+  near(two.seconds, 40); near(two.kills.a, 5 * 0.01 + 5 * 0.02); near(two.kills.b, 0); near(two.xp.delve, 250);
+  assert.deepEqual(two.reach, { 2: 1, 4: 0, 6: 0, '2<40000': 0.5, '4<100000': 0 });
+  near(two.hp, (1200 * 2 / 12 + 400 * 4 / 8) / 2); // the HP its food heals: the run's, by the bites so far
+  // reset at wave 4: one run gets there (in 150 s: too late for 100 s), the other is wiped in wave 3 and is over then, with the kill it made there
+  near(four.seconds, (150 + 90) / 2);
+  near(four.kills.a, ((0.05 + 0.1 + 4 * 0.03 + 5 * 0.04) + (0.05 + 0.1 + 1 * 0.03)) / 2); near(four.kills.b, ((4 + 5) * 0.1 + 0.1) / 2);
+  near(four.xp.delve, (1500 + 350) / 2); near(four.hp, (1000 + 400) / 2);
+  assert.deepEqual(four.reach, { 2: 1, 4: 0.5, 6: 0, '2<40000': 0.5, '4<100000': 0 });
+  // played to the wipe: the wave each run fell in counts with the kills made in it
+  near(wipe.seconds, 145); near(wipe.kills.a, ((0.47 + 2 * 0.05) + 0.18) / 2); near(wipe.kills.b, (1.1 + 0.1) / 2); near(wipe.xp.delve, (1800 + 350) / 2); near(wipe.hp, 800);
+  assert.deepEqual(wipe.reach, four.reach);
+});
+
+test('real game: an account\'s own Chaos Dungeon runs in its plan: none before it can enter; then its dry runs to the wipe, a kind of run for each wave to reset at with the kills of each band on the ramp, the waves reached and its Delve XP', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  assert.equal(chaosOf(g, data, sim), null); // level 1
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[50] - sim.account.skills[k].xp);
+  sim.items.set('titanium_dagger', 1); sim.equip(sim.loadout, 'titanium_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  assert.equal(chaosOf(g, data, sim), null); // the levels, but not the first dungeon's Tablet
+  assert.equal(planOf(g, data, sim, { only: ['skilling_gather/fish/raw_shrimp'] }).model.columns.some(c => c.id.startsWith('run:chaos')), false);
+  assert.equal(sim.chaosKey, 'raid_feeble/dungeon_tablet_t1'); // (the Tablet of a hundred Feeble clears)
+  sim.book.owned.add(sim.chaosKey);
+  const c = chaosOf(g, data, sim);
+  assert.ok(c.runs.length >= 6 && c.runs.every(r => r.wiped && r.clears.length >= 10 && r.fell.wave === r.clears.length + 1 && r.eaten > 0), JSON.stringify(c.runs.map(r => r.clears.length)));
+  assert.equal(chaosOf(g, data, sim), c); // kept while nothing it hangs on changes
+  const deep = Math.max(...c.runs.map(r => r.clears.length)), n = c.runs.length;
+  const plan = planOf(g, data, sim);
+  assert.equal(plan.rates.chaos, c);
+  // the run played out: its mean time, the hits its kills expect of band t1 (open from wave 1), its Delve XP, the HP its food heals
+  const wipe = plan.model.columns.find(x => x.id === 'run:chaos~wipe');
+  near(wipe.hours * 3600, c.runs.reduce((t, r) => t + r.seconds, 0) / n);
+  near(wipe.makes['xp:delve'], c.runs.reduce((t, r) => t + r.xp, 0) / n);
+  assert.ok(wipe.makes['kill:chaos/t1'] > 0 && wipe.makes['reach:chaos/20'] === 1 && Object.values(wipe.uses)[0] > 0, JSON.stringify([wipe.makes, wipe.uses]));
+  // one reset at wave 10: shorter, fewer hits; and none past the deepest wave
+  const ten = plan.model.columns.find(x => x.id === 'run:chaos~10');
+  assert.ok(ten.hours < wipe.hours && ten.makes['kill:chaos/t1'] < wipe.makes['kill:chaos/t1'] && ten.makes['reach:chaos/20'] === undefined);
+  assert.equal(plan.model.columns.some(x => x.id === 'run:chaos~' + (Math.floor(deep / 10) * 10 + 10)), false);
+  // a band no run reaches is still made by nothing (reported open); a wave no run reaches is at the floor's figure
+  assert.equal(wipe.makes['kill:chaos/c7'], undefined);
+  assert.ok(plan.model.columns.some(x => x.id === 'run:chaos@140'));
+  // one entry alone: a special of band t1 and the Tablet of wave 20 can be had now by its own runs, a Chaos tool (band c7) and the Tablet of wave 140 cannot
+  const one = planOf(g, data, sim, { only: ['raid_chaos/dual_wield_t1'] });
+  assert.ok([...one.x].some(([id, v]) => id.startsWith('run:chaos~') && v > 0) && !one.model.columns.some(x => x.id.startsWith('run:chaos@')));
+  assert.ok(planOf(g, data, sim, { only: ['raid_chaos/chaos_tablet_feeble'] }).hours > 0);
+  assert.throws(() => planOf(g, data, sim, { only: ['raid_chaos/enchanted_salve_c'] }), /cannot be had/);
+  assert.throws(() => planOf(g, data, sim, { only: ['raid_chaos/chaos_tablet_apex'] }), /cannot be had/);
+  // a Glyph: by the share of runs that clear its wave in time; with none in time it cannot be had now
+  const glyph = sim.log.entries.find(e => e.id === 'raid_chaos/chaos_glyph_feeble').need.ways[0].feat, share = c.runs.filter(r => r.clears[glyph.wave - 1] && r.clears[glyph.wave - 1].seconds * 1000 < glyph.underMs).length / n;
+  if (share > 0) near(wipe.makes['reach:chaos/' + glyph.wave + '<' + glyph.underMs], share);
+  else assert.throws(() => planOf(g, data, sim, { only: ['raid_chaos/chaos_glyph_feeble'] }), /cannot be had/);
+  // held to the reach of a plan that did not play it (the builder's measure): no Chaos run of its own
+  const reach = heldReach(plan);
+  assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'] });
+  assert.ok(planInput(g, data, sim, { reach }).input.endless.find(r => r.id === 'chaos').own.length > 1);
+  assert.equal(planInput(g, data, sim, { reach: { ...reach, raids: Object.keys(plan.rates.raids) } }).input.endless.find(r => r.id === 'chaos').own, undefined);
 });
 
 test('real game: an account\'s own Fortress runs in its plan: the party that pays the most Fortify XP a second, a run at its mean time with the rare rolls, waves, deposits and Fortify XP of its dry runs; the waves they do not reach keep the floor\'s figures, a band is had the cheaper way', { skip }, () => {

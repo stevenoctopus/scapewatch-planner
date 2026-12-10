@@ -288,6 +288,21 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
 }
 
 /**
+ * The dry runs behind raidOdds, one by one: `runs` runs of the raid (sim.raid's results, each with `used`) on luck
+ * of their own from `seed`, the account left as it was. `until`: the wave a Chaos Dungeon run is reset at.
+ */
+export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null, until = Infinity } = {}) {
+  if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
+  let a = seed >>> 0;
+  const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
+  const was = game.rollWith(own), out = [];
+  try {
+    for (let i = 0; i < runs; i++) out.push(sim.raid(raidId, { dry: { uniform: own, stock }, until }));
+  } finally { game.rollWith(was); }
+  return out;
+}
+
+/**
  * The odds of a dungeon run for the account of `sim` as it stands (its levels, gear, food, ammo and potions): an
  * ESTIMATE for whoever plans, by `runs` dry runs (play.js raid with `dry`: nothing of them is paid, used up or
  * kept) rolled from a source of this function's own (`seed`); the game's rolls and the simulation's luck go back
@@ -301,18 +316,12 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
  * cannot enter).
  */
 export function raidOdds(game, sim, raidId, { runs = 20, seed = 1, stock = null } = {}) {
-  if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
-  let a = seed >>> 0;
-  const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
-  const was = game.rollWith(own), out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, xp: 0, used: {}, times: [], runs };
-  try {
-    for (let i = 0; i < runs; i++) {
-      const r = sim.raid(raidId, { dry: { uniform: own, stock } });
-      for (const [id, n] of Object.entries(r.used)) out.used[id] = (out.used[id] || 0) + n / runs;
-      if (r.completed) out.times.push(r.seconds);
-      out.cleared += r.completed ? 1 : 0; out.wiped += r.wiped ? 1 : 0; out.seconds += r.seconds; out.died += r.died; out.bites += r.bites; out.share += r.share; out.xp += r.xp;
-    }
-  } finally { game.rollWith(was); }
+  const out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, xp: 0, used: {}, times: [], runs };
+  for (const r of raidRuns(game, sim, raidId, { runs, seed, stock })) {
+    for (const [id, n] of Object.entries(r.used)) out.used[id] = (out.used[id] || 0) + n / runs;
+    if (r.completed) out.times.push(r.seconds);
+    out.cleared += r.completed ? 1 : 0; out.wiped += r.wiped ? 1 : 0; out.seconds += r.seconds; out.died += r.died; out.bites += r.bites; out.share += r.share; out.xp += r.xp;
+  }
   for (const k of ['cleared', 'wiped', 'seconds', 'died', 'bites', 'share', 'xp']) out[k] /= runs;
   out.times.sort((x, y) => x - y);
   return out;

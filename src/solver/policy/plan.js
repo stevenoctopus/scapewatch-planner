@@ -26,8 +26,9 @@
 //     all, the HP its food heals, and for a Glyph the share of its clears that are fast enough; the ammo and the
 //     potion charges of a run are not priced); the Fortress is at the runs of its own party (fortressOf), for
 //     what those runs reach; the mobs it cannot beat or reach yet, the dungeons it cannot enter or never clears,
-//     what its Fortress runs do not reach, the Chaos Dungeon and the Barter panel are still at the floor's
-//     best-ever figures (`optimistic` names them);
+//     what its Fortress runs do not reach and the Barter panel are still at the floor's best-ever figures
+//     (`optimistic` names them); the Chaos Dungeon is at the runs of its own party too (chaosOf: a kind of run
+//     for each wave it can be reset at), on waves that are an estimate (rule chaos.waves);
 //   - Luck XP is counted from Lucky tasks alone, at the account's own Lucky chance (the trimmed Luck cape asks
 //     400M of it), without the combat XP a Lucky slay task mirrors;
 //   - a pool of drops is counted as the simulator plays it (the hits it takes to own the members asked for);
@@ -50,10 +51,11 @@ import { skillingRates } from '../sim/skilling.js';
 import { xpBonus } from '../sim/xp.js';
 import { respawnSeconds, corruptionChance } from '../sim/slay.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
-import { fightSheet, fightOdds, raidOdds, combatXp } from '../sim/fight.js';
+import { fightSheet, fightOdds, raidOdds, raidRuns, combatXp } from '../sim/fight.js';
 import { fortressOdds } from '../sim/fortress.js';
 import { keeping } from '../sim/kept.js';
 import { fortressBandChance } from '../entries/index.js';
+import { chaosBandChance } from '../sim/chaos.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
@@ -632,6 +634,70 @@ export function fortressFigures(game, f, { bands, reach, least }) {
     xp: { fortify: f.odds.xp } };
 }
 
+const chaosKept = new WeakMap(); // sim → Map(stamp → result)
+
+/**
+ * The Chaos Dungeon runs of the account of `sim` as it stands: { raid, runs: [each dry run played to the wipe:
+ * play.js raid's result with `clears`, `fell` and `eaten`, the HP its food healed] }, or null where it cannot
+ * enter (the raid's levels, the Tablet that opens it: sim.chaosKey). An ESTIMATE twice over: the runs are dry
+ * runs on luck of their own, and the waves are made as rule chaos.waves is read. The party is the host on the
+ * loadout it fights with and its clones on theirs (sim.clones), on a stock of the best food its levels reach, as
+ * raidsOf. Kept for each state of what the runs hang on: levels, every loadout, potions, the kinds of food and
+ * ammo held, and what the account owns.
+ */
+export function chaosOf(game, data, sim, { runs = 10 } = {}) {
+  const d = sim.d, raid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling');
+  const level = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
+  if (!raid || (raid.slayLevelRequired || 1) > level('slay') || (raid.delveLevelRequired || 1) > level('delve')) return null;
+  if (sim.chaosKey && !sim.book.owned.has(sim.chaosKey)) return null;
+  const heal = healOf(game, d);
+  let food = null;
+  for (const a of sim.log.world.activities.values()) {
+    const item = d.itemsData && d.itemsData[a.id];
+    if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
+  }
+  const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
+  const stamp = JSON.stringify([runs, sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), food, held, d.activePotions || null,
+    d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null]);
+  const kept = chaosKept.get(sim) || chaosKept.set(sim, new Map()).get(sim);
+  if (kept.has(stamp)) return kept.get(stamp);
+  const out = { raid: raid.id, food, runs: raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }) };
+  for (const r of out.runs) r.eaten = Object.entries(r.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
+  if (kept.size >= 2000) kept.delete(kept.keys().next().value);
+  kept.set(stamp, out);
+  return out;
+}
+
+/**
+ * What the Chaos Dungeon runs of chaosOf make for the model (bound/model.js: several kinds of `own` run): a kind
+ * for each wave a run can be reset at (every `every` waves up to the deepest one a run cleared; a run wiped before
+ * that wave is over when it is wiped) and one played to the wipe, `as` the wave or 'wipe'. Each: its mean seconds;
+ * `kills`: of each band the hits its kills expect, `chance(band, wave)` a kill the host stood for, the kills of the
+ * wave it fell in too; `reach`: the share of runs that cleared each wave of `reach`, and under 'wave<ms' the share
+ * that cleared a wave of `timed` in under its time; its mean Delve XP; `hp`: the HP its food healed, a run's by the
+ * bites taken so far.
+ */
+export function chaosFigures(c, { bands, chance, reach = [], timed = [], every = 10 }) {
+  const runs = c.runs, n = runs.length, deep = Math.max(0, ...runs.map(r => r.clears.length));
+  const kinds = [];
+  for (let w = every; w <= deep; w += every) kinds.push(w);
+  kinds.push('wipe');
+  const mean = of => runs.reduce((t, r) => t + of(r), 0) / n;
+  return kinds.map(as => {
+    // a run of this kind ends with the clear of wave `as`, or where it was wiped
+    const end = r => (as !== 'wipe' && r.clears.length >= as ? r.clears[as - 1] : null);
+    const at = r => end(r) || { seconds: r.seconds, xp: r.xp, bites: r.bites };
+    const waves = r => (end(r) ? r.clears.slice(0, as) : r.fell ? [...r.clears, r.fell] : r.clears);
+    const cleared = (r, w) => (end(r) ? Math.min(as, r.clears.length) : r.clears.length) >= w;
+    return { as, seconds: mean(r => at(r).seconds),
+      kills: Object.fromEntries(bands.map(b => [b, mean(r => waves(r).reduce((t, x) => t + x.kills * chance(b, x.wave), 0))])),
+      reach: { ...Object.fromEntries(reach.map(w => [w, mean(r => +cleared(r, w))])),
+        ...Object.fromEntries(timed.map(t => [t.wave + '<' + t.underMs, mean(r => +(cleared(r, t.wave) && r.clears[t.wave - 1].seconds * 1000 < t.underMs))])) },
+      xp: { delve: mean(r => at(r).xp) },
+      hp: mean(r => (r.bites > 0 ? (r.eaten || 0) * at(r).bites / r.bites : 0)) };
+  });
+}
+
 /**
  * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
  * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky, input, scrapDivisor } } for every activity and
@@ -927,7 +993,13 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // out by `reach` does not count), what it does not beat or clear pays its rolls and runs and no XP or damage.
   // Where it has none of its own, the floor's figures are all there is, and they keep their XP.
   const alone = all => Object.values(all).some(own => !own.both);
-  rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) } };
+  // the Chaos Dungeon: the runs of the account's own party (chaosOf). With `only` it is played only for an entry
+  // that asks for it. `reach` (the builder's measure) holds it out unless the plan before played it (heldReach
+  // names it): the floor has no figure for a kill there, so the day an account enters would add its bands' whole
+  // cost to the plan.
+  const chaosRaid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling'), ofChaos = w => !!chaosRaid && !!w.from && w.from.raid === chaosRaid.id;
+  const c = chaosRaid && (!only || sim.log.entries.some(e => only.includes(e.id) && (e.need.ways || []).some(ofChaos))) && (!reach || reach.raids.includes(chaosRaid.id)) ? chaosOf(game, data, sim) : null;
+  rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) || !!c } };
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
   for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };
@@ -937,7 +1009,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the loot rolls of a kill on its task as the simulator plays them: rule slay.taskLoot, doubled under the Chaos master
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
-  ledger.delve = { closed: true, sources: ['the account\'s own dungeon clears: the host\'s damage by the dungeon\'s rate, and the clear\'s XP', 'a dungeon not cleared yet: the most a clear can pay (the Chaos Dungeon pays none: its waves are not known)'] };
+  ledger.delve = { closed: true, sources: ['the account\'s own dungeon clears: the host\'s damage by the dungeon\'s rate, and the clear\'s XP', 'a dungeon not cleared yet: the most a clear can pay', 'the Chaos Dungeon runs of the account\'s own party, on waves that are an estimate (rule chaos.waves)'] };
   ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward, the gold of the quests and of the mobs\' loot (a chest\'s few coins and the panel\'s sales are not planned)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   input.gold = goldOf(game, data, sim, rates, readings);
@@ -987,11 +1059,29 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
       input.xpLedger = { ...input.xpLedger, fortify: { closed: true, sources: ['the Fortress runs of the account\'s own party'] } };
     }
   }
+  // the Chaos Dungeon: a kind of run for each wave it can be reset at (chaosFigures), for the bands and waves such
+  // runs reach; a band they do not reach is made by nothing (the plan reports it open), a wave they do not reach
+  // stays at the floor's figure
+  const cd = c && input.endless.find(r => r.id === c.raid);
+  if (cd) {
+    const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
+    const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
+    cd.own = chaosFigures(c, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs });
+    rates.chaos = c;
+    // a Glyph of a wave: the share of runs that clear the wave in time, a feat of its own ('wave<ms'); with no
+    // run in time the wave's own figure stays (with `only` the entry cannot be had now)
+    const share = w => Math.max(...cd.own.map(o => o.reach[w.feat.wave + '<' + w.feat.underMs] || 0));
+    input.entries = input.entries.flatMap(e => {
+      if (!e.need.ways || !e.need.ways.some(timedWave)) return [e];
+      const ways = e.need.ways.flatMap(w => !timedWave(w) ? [w] : share(w) > 0 ? [{ ...w, feat: { wave: w.feat.wave + '<' + w.feat.underMs } }] : only ? [] : [w]);
+      return ways.length ? [{ ...e, need: { ...e.need, ways } }] : [];
+    });
+  }
   if (only || now) {
     input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
     input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);
     // and nothing that is still at the floor's best-ever figures (`optimistic`): no dungeon it does not clear, no Fortress run, no Barter panel, no fight time at the top damage rate
-    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = input.endless.filter(r => r.own).map(r => ({ ...r, own: { ...r.own, alone: true } })); input.rules = { ...input.rules, panel: null };
+    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = input.endless.filter(r => r.own).map(r => ({ ...r, own: Array.isArray(r.own) ? r.own.map(o => ({ ...o, alone: true })) : { ...r.own, alone: true } })); input.rules = { ...input.rules, panel: null };
     // damage is what the kills of the mobs it beats deal (no hour of hitting at the top rate), and a point of it
     // pays what the simulator pays on a task that is not Lucky, to either skill of the style it fights with
     const style = Object.values(rates.fights).map(f => f.skills).find(Boolean);
@@ -1030,6 +1120,12 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   if (rowsOf) input.queue = rowsOf;
   return { rates, input };
 }
+
+/**
+ * What a plan played of its own, for holding a later plan to it (planInput's `reach`, the builder's measure): the
+ * mobs it beats, the dungeons it clears and, where it played it, the Chaos Dungeon.
+ */
+export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])] });
 
 /**
  * A plan kept until it is stale: `solve(sim)` (for the real game: sim => planOf(game, data, sim)) runs again only

@@ -24,7 +24,7 @@
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
-import { planOf, currentRates } from './plan.js';
+import { planOf, currentRates, heldReach } from './plan.js';
 import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, stepCost, poolDraw, craftsOf, chainCan } from './chain.js';
@@ -160,7 +160,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   // (in parts, so that a candidate is looked at again only when the part it hangs on has changed)
   const reachOf = plan => {
     const r = plan.rates, f = r.fortress, runs = f ? f.odds.runs : [];
-    return { tasks: String([...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length), mobs: Object.keys(r.mobs).join(), raids: Object.keys(r.raids).join(),
+    return { tasks: String([...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length), mobs: Object.keys(r.mobs).join(), raids: heldReach(plan).raids.join(),
       waves: runs.length ? Math.floor(Math.min(...runs.map(x => x.waves)) / 20) + ',' + Math.floor(Math.max(...runs.map(x => x.waves)) / 20) : '',
       deposits: runs.length ? String(Math.floor(Math.log2(1 + Math.max(...runs.map(x => x.deposits))) * 4)) : '' };
   };
@@ -193,7 +193,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     if (!open.length) return null;
     const fresh = open.filter((c, k) => !(kinds.has(c.key) && i - kinds.get(c.key).at < stale) && open.findIndex(x => x.key === c.key) === k);
     if (fresh.length) {
-      const plan = planOf(game, data, sim, { readings, inputs: true }), held = { mobs: Object.keys(plan.rates.mobs), raids: Object.keys(plan.rates.raids) };
+      const plan = planOf(game, data, sim, { readings, inputs: true }), held = heldReach(plan);
       for (const c of fresh) kinds.set(c.key, { at: i, gain: plan.hours - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held }).hours });
     }
     const best = open.reduce((a, c) => (kinds.get(c.key).gain > kinds.get(a.key).gain ? c : a));
@@ -269,7 +269,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // (The plan after it is held to the mobs and dungeons of the plan before: what an account cannot do yet is at the
     // floor's figures, so the plan grows on the day it first beats a mob, by the food and the time of fights that
     // were not counted before; those hours are no loss of the step that brings the day.)
-    const held = { mobs: Object.keys(plan.rates.mobs), raids: Object.keys(plan.rates.raids) };
+    const held = heldReach(plan);
     const measure = c => {
       if (c.members) return measurePool(c);
       c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : [];
