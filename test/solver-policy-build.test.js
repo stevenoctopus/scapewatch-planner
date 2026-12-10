@@ -5,9 +5,14 @@ import assert from 'node:assert/strict';
 import { chainBuild, gatesOf } from '../src/solver/policy/build.js';
 import { strengthFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
-import { planOf } from '../src/solver/policy/plan.js';
+import { planOf, planDefaults } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
+
+// The builder is tested on plans without the queue (plan.js planDefaults): what it does with candidates, gates and
+// gains is the same with it, and a plan with the queue takes three to four times as long to solve. The queue in a
+// plan and in a step of a chain is tested in solver-policy-plan and solver-policy-chain.
+planDefaults.queue = false;
 
 const skip = logMissing() || false;
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);

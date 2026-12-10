@@ -37,11 +37,11 @@ export function stepsFor(game, data, sim, options = {}) {
 }
 
 function chosen(game, data, sim, { top = 6, mobs = 1, stride = 5, only = null, readings = PLAN }, steps) {
-  const plan = planOf(game, data, sim, { readings, inputs: true }), list = milestones(game, data, sim, plan, { only, readings });
+  const plan = planOf(game, data, sim, { readings, inputs: true, queue: false }), list = milestones(game, data, sim, plan, { only, readings });
   const skills = sim.account.skills, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   // what can be won as the account is now: every need of the entry has a column that makes something toward it
   // in the model of the play it has reached (a first sieve; the cost of the entry alone says the rest)
-  const model = boundModel(planInput(game, data, sim, { readings, now: true, inputs: true }).input);
+  const model = boundModel(planInput(game, data, sim, { readings, now: true, inputs: true, queue: false }).input);
   const made = new Set(model.columns.flatMap(c => Object.keys(c.makes))), needOf = new Map(model.needs.map(n => [n.id, n]));
   const within = m => { const ids = model.entryNeeds.get(m.id) || []; return ids.length > 0 && ids.every(id => needOf.get(id).terms.some(([res, coef]) => coef > 0 && made.has(res))); };
   const now = byReturn(game, data, sim, list.filter(within).slice(0, 2 * top), { readings }).filter(m => m.cost < Infinity).slice(0, top);

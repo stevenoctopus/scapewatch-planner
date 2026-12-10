@@ -44,18 +44,19 @@ test('real game: the dagger, then the lantern: each step costs its own hours at 
   assert.ok(dagger.hours > 0.01 && dagger.hours < 1, 'dagger ' + dagger.hours);
   assert.ok(dagger.xp.mine > 0 && dagger.xp.smith > 0 && !dagger.xp.slay, JSON.stringify(dagger.xp));
   // the lantern alone, armed: its 500 kills on task and their food, and the walks to those tasks; Slay XP on the way
-  assert.ok(light.hours > 15 && light.hours < 45, 'lantern ' + light.hours);
+  // (and the tasks done while the rows offer no Rage Slime: a task done is an option of its row)
+  assert.ok(light.hours > 15 && light.hours < 120, 'lantern ' + light.hours);
   assert.ok(light.xp.slay > 0 && light.xp.fish > 0, JSON.stringify(light.xp));
   // the damage of those kills pays XP though the step asks for none: to Life, and to one attack and one defence
   // skill, whichever the toggles are on (Heft and Defend, or Strike and Dodge), not to both of a pair
   const pair = (a, b) => (light.xp[a] > 0) !== (light.xp[b] > 0);
   assert.ok((light.xp.heft || light.xp.strike) > 5000 && light.xp.life > 0 && pair('heft', 'strike') && pair('defend', 'dodge'), JSON.stringify(light.xp));
   near(chain.hours, dagger.hours + light.hours + chain.rest);
-  // the two steps cost about what the two phases of one programme do (which may share work between them)
-  near(dagger.hours + light.hours, whole.phases[0].hours + whole.phases[1].hours, 0.05);
-  // the levels that XP gives count in the rest, which one programme does not know of: the chain is under it (the
-  // Fish and Cook levels of the food eaten take the account's Fortress runs deeper, and most of the rest is the Fortress)
-  assert.ok(chain.hours < whole.hours && chain.hours > 0.8 * whole.hours, chain.hours + ' against ' + whole.hours);
+  // the two steps cost no less than the two phases of one programme do: the programme plays any task at any time,
+  // a step of the chain only what its rows offer (and whole tasks)
+  assert.ok(dagger.hours + light.hours > 0.95 * (whole.phases[0].hours + whole.phases[1].hours), dagger.hours + light.hours + ' against ' + (whole.phases[0].hours + whole.phases[1].hours));
+  // and the chain as a whole is of the programme's size (its rest counts the queue too, and the levels the steps' XP gives)
+  assert.ok(chain.hours > 0.8 * whole.hours && chain.hours < 1.5 * whole.hours, chain.hours + ' against ' + whole.hours);
   // and the lantern is behind the rest: the rest is under the plan of an account that has only made the dagger
   assert.ok(chain.rest < chainPlan(g, data, sim, [order[0]]).rest - 500);
   // the account is as it was
@@ -65,7 +66,8 @@ test('real game: the dagger, then the lantern: each step costs its own hours at 
 test('real game: a level as a step: its XP is what the step costs, and a step the account cannot take throws', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
   const chain = chainPlan(g, data, sim, [{ skill: 'fish', level: 10 }]);
-  assert.ok(chain.steps[0].hours > 0.5 && chain.steps[0].hours < 6, 'fish 10 ' + chain.steps[0].hours);
+  // (a row has a fishing task among its options about one time in eight: most of the step is other tasks)
+  assert.ok(chain.steps[0].hours > 0.5 && chain.steps[0].hours < 40, 'fish 10 ' + chain.steps[0].hours);
   assert.ok(chain.steps[0].xp.fish >= data.xpTable[10] - 1e-6);
   assert.throws(() => chainPlan(g, data, sim, [{ skill: 'fish', level: 10 }, { skill: 'fish', level: 5 }]), /chain: fish 5 is reached already/);
 });
@@ -151,22 +153,20 @@ test('real game: a step\'s own plan: the answer of its step alone with its price
   assert.deepEqual([t.hours, t.xp, t.model], [0, {}, null]);
 });
 
-test('real game: a step walks to whole tasks: the dagger\'s ten ore are a part of one task of ore, and the whole walk to it is in the step', { skip }, () => {
+test('real game: a step walks to whole tasks: the tasks of its answer are walked to for the next whole number of them', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
   const p = stepPlan(g, data, sim, { craft: 'copper_dagger' });
-  // the tasks of the answer, by activity
-  const tasks = {};
-  for (const c of p.model.columns) if (c.walk && p.x.get(c.id) > 1e-9) { const key = c.id.slice(c.id.indexOf(':') + 1); tasks[key] = (tasks[key] || 0) + p.x.get(c.id) * c.task.per; }
-  assert.ok(tasks['mine/copper_ore'] > 0 && tasks['mine/copper_ore'] < 1 && tasks['smith/copper_bar'] > 0 && tasks['smith/copper_bar'] < 1, JSON.stringify(tasks));
-  // each is walked to once, whole: the step is the answer's hours and the rest of those walks
-  const walk = key => (p.rates.activity[key] || p.rates.mobs[key]).walk;
-  const walks = Object.keys(tasks).reduce((t, key) => t + Math.ceil(tasks[key] - 1e-9) * walk(key), 0), rest = Object.entries(tasks).reduce((t, [key, n]) => t + (Math.ceil(n - 1e-9) - n) * walk(key), 0);
-  near(p.whole, rest / 3600);
-  assert.ok(p.hours > walks / 3600 && p.hours < walks / 3600 + 0.2, p.hours + ' against walks of ' + walks / 3600);
+  // the tasks of the answer and the seconds it walks for them: ore, bars, and whatever else the rows that offer them ask
+  let tasks = 0, walked = 0, mine = 0;
+  for (const c of p.model.columns) if (c.walk && p.x.get(c.id) > 1e-9) { tasks += p.x.get(c.id) * c.task.per; walked += p.x.get(c.id) * c.walk.seconds; if (/mine\/copper_ore/.test(c.id)) mine += p.x.get(c.id) * c.task.per; }
+  assert.ok(mine > 0 && mine < 1 && tasks > mine, mine + ' of ' + tasks);
+  // the step is the answer's hours and the rest of the walk to the next whole task, at the mean walk of its tasks
+  near(p.whole, (Math.ceil(tasks) - tasks) * walked / tasks / 3600);
+  assert.ok(p.whole > 0 && p.hours > p.whole && p.hours < 5, p.hours + ' with ' + p.whole);
   assert.deepEqual(stepCost(g, data, sim, { craft: 'copper_dagger' }).hours, p.hours);
   // and the seconds walked pay their Vigor XP
-  assert.ok(p.xp.vigor >= walks * p.rates.walkXp * (1 - 1e-9), p.xp.vigor + ' Vigor XP against ' + walks * p.rates.walkXp);
-  // a step of many tasks walks to the next whole one: under one more walk of each activity it plays
-  const far = stepPlan(g, data, sim, { skill: 'fish', level: 10 });
-  assert.ok(far.whole >= 0 && far.whole < 3 * far.rates.activity['fish/raw_shrimp'].walk / 3600, 'whole walks ' + far.whole);
+  assert.ok(p.xp.vigor >= (walked + p.whole * 3600) * p.rates.walkXp * (1 - 1e-6), p.xp.vigor + ' Vigor XP');
+  // a step with nothing left to do walks nowhere
+  for (const skill of ['bard', 'discover']) Object.assign(sim.account.skills[skill], { level: 80, xp: data.xpTable[80] });
+  assert.equal(stepPlan(g, data, sim, 'quest_unlocks/enchanted_instrument_q1').whole, 0);
 });

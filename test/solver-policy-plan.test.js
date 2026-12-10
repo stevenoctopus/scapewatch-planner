@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, BEATEN } from '../src/solver/policy/plan.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
@@ -121,6 +121,56 @@ test('real game: Lucky slots in a plan are the account\'s own: the daily tools i
   assert.deepEqual([slots({}).perDay, slots({}).atHand, slots({ spent: true }).atHand], [2, 2, 0]);
 });
 
+test('the chance that an option of a row is a thing: a skill by its weight, an activity by its weight among those reached, one not reached yet as on the day it is reached; and that a row has it', () => {
+  const w = { skills: [['fish', 10], ['cook', 30]], activities: new Map([['fish', [{ key: 'fish/shrimp', level: 1, weight: 10 }, { key: 'fish/perch', level: 10, weight: 10 }, { key: 'fish/crab', level: 20, weight: 20 }]], ['cook', [{ key: 'cook/shrimp', level: 1, weight: 10 }]]]) };
+  const p = optionShares(w, skill => ({ fish: 12, cook: 1 })[skill]);
+  near(p.get('skill:fish'), 0.25); near(p.get('skill:cook'), 0.75);
+  // Fish 12: shrimp and perch are rolled, each half of the skill's rolls; the crab, at 20, will be half of them on its day
+  near(p.get('fish/shrimp'), 0.125); near(p.get('fish/perch'), 0.125); near(p.get('fish/crab'), 0.25 * 20 / 40);
+  near(p.get('cook/shrimp'), 0.75);
+  // mobs of a master the same way (a list of { taskId, level, weight })
+  const m = optionShares({ mobs: [{ taskId: 'slime', level: 1, weight: 10 }, { taskId: 'rat', level: 5, weight: 30 }] }, () => 1);
+  near(m.get('mob:slime'), 1); near(m.get('mob:rat'), 0.75);
+  // a row with two such options has it unless both miss; a fourth option that comes one time in five is one more try then
+  near(rowChance(0.25, 2), 1 - 0.75 * 0.75);
+  near(rowChance(0.25, 1), 0.25);
+  near(rowChance(0.25, 2, 0.2), 1 - 0.75 * 0.75 * (1 - 0.2 * 0.25));
+  assert.equal(rowChance(0, 2, 0.2), 0);
+});
+
+test('real game: the queue in a plan: a new account has its five rows, its reroll credits, and a row has a given skill among its options about one time in eight', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const { input } = planInput(g, data, sim), q = input.queue;
+  assert.deepEqual([q.rows, q.credits.held, q.credits.perTask.skilling, q.credits.perTask.slay], [sim.queue.rowCount(), sim.credits, G.REROLL_CREDIT_PER_TASK_COMPLETE, 0]);
+  near(q.credits.perHour, G.THANKS_REWARD_REROLL_CREDITS / (G.THANKS_REWARD_COOLDOWN_MS / 3600000));
+  // a way for each lane and master; on the Skilling lane a row has two skilling options and one mob of the master
+  const skills = q.ways.find(w => w.id === 'skills@' + sim.queue.master), slay = q.ways.find(w => w.id === 'slay@' + sim.queue.master);
+  const rollable = data.skills.filter(s => s.rollable).length;
+  near(skills.offers['skill:fish'], 1 - (1 - 1 / rollable) ** 2);
+  near(slay.offers['skill:fish'], 1 / rollable);
+  near(skills.offers['fish/raw_shrimp'], skills.offers['skill:fish']); // the only fish of a new account
+  const odds = sim.queue.slayOdds(sim.queue.master), [mob, chance] = [...odds][0];
+  near(skills.offers['mob:' + mob], chance);
+  near(slay.offers['mob:' + mob], 1 - (1 - chance) ** 2);
+  // a mob of another master is not among that master's rows
+  const other = q.ways.find(w => w.id.startsWith('skills@') && w !== skills);
+  assert.ok(other && !(other.offers['mob:' + mob] > 0));
+  // a reroll: two new options of the lane's kind, for the lane's price
+  const again = q.rerolls.find(r => r.id === 'skills');
+  assert.equal(again.cost, G.REROLL_COST);
+  near(again.offers['skill:fish'], 1 - (1 - 1 / rollable) ** 2);
+  assert.equal(q.rerolls.find(r => r.id === 'slay@' + sim.queue.master).cost, G.SLAY_REROLL_COST);
+  // a step of a chain: no row and no credit at hand anew; `queue` false: no queue in the plan
+  const step = planInput(g, data, sim, { now: true, only: [], spent: true }).input.queue;
+  assert.deepEqual([step.rows, step.credits.held], [0, 0]);
+  assert.ok(step.ways.every(w => w.id.endsWith('@' + sim.queue.master)), 'only the master the account can use now');
+  assert.equal(planInput(g, data, sim, { queue: false }).input.queue, undefined);
+  // the plan is longer with the queue than without
+  const cape = 'capes/fish/trimmed';
+  const held = planOf(g, data, sim, { only: [cape] }), free = planOf(g, data, sim, { only: [cape], queue: false });
+  assert.ok(held.hours > free.hours * 1.5, held.hours + ' against ' + free.hours);
+});
+
 test('the planner solves the plan again only when an activity is newly reached or a number of tasks has been done since', () => {
   const activities = new Map([['fish/raw_shrimp', { skill: 'fish', level: 1 }], ['fish/raw_perch', { skill: 'fish', level: 10 }]]);
   const sim = { account: { skills: { fish: { level: 1 } } }, log: { world: { activities } }, tasksDone: { fish: 0, slay: 0 } };
@@ -230,8 +280,9 @@ test('real game: the plan of one entry alone is what it takes to get it now at t
   const cooked = [...plan.x].filter(([id]) => /^(do|lucky):cook\//.test(id)).reduce((t, [, n]) => t + n, 0);
   assert.ok(cooked > 100, cooked);
   const fight = kills * kill.hours;
-  assert.ok(plan.hours > fight * 1.2 && plan.hours < fight * 5, plan.hours + ' hours, ' + fight + ' of them fights');
-  assert.ok(plan.hours > 5 && plan.hours < 40, plan.hours);
+  // (with the walks to its tasks and the tasks done while the rows offer no Rage Slime)
+  assert.ok(plan.hours > fight * 1.2 && plan.hours < fight * 8, plan.hours + ' hours, ' + fight + ' of them fights');
+  assert.ok(plan.hours > 5 && plan.hours < 80, plan.hours);
   // nothing of it uses what the account has not reached: no fish above its level, no mob it does not beat
   for (const [id, n] of plan.x) if (n > 1e-9 && /^(do|lucky):(fish|cook)\//.test(id)) assert.ok(/shrimp/.test(id), id);
   // what is still at the floor's best-ever figures is left out: a Fortress banner cannot be had this way yet
@@ -466,7 +517,7 @@ test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms 
   near(column('do:barter/fish_stall').uses.gold, price);
   near(column('lucky:barter/fish_stall').uses.gold, 2 * price);
   assert.ok(column('do:barter/fish_stall').makes['item:' + stall.buys[0].itemId] > 0);
-  assert.equal(column('scrap:barter/fish_stall').uses, undefined);
+  assert.equal(column('scrap:barter/fish_stall').uses.gold, undefined);
   // the general stall, of which nobody knows what it sells, and the farm stall, whose unfinished potions have no
   // published value: on scrap coins only
   for (const id of ['general_stall', 'farm_stall']) assert.ok(!column('do:barter/' + id) && column('scrap:barter/' + id), id);

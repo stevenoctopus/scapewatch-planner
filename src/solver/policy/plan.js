@@ -95,6 +95,66 @@ export function taskWalk({ from, to, distance, bankTrip, slots, bag }) {
   return px;
 }
 
+/**
+ * What a plan counts where its caller does not say: `queue`, whether a task done has to be an option of its row
+ * (queueOf). A plan with the queue takes three to four times as long to solve; a test or a comparison that is not
+ * about the queue can turn it off here for all the plans made after.
+ */
+export const planDefaults = { queue: true };
+
+/**
+ * The chance that one option of a row is a thing, from the weights its roll goes by (sim/queue.js rollWeights:
+ * { skills: [[skill, weight]], activities: Map skill → [{ key, level, weight }] }, and `mobs`: [{ taskId, level,
+ * weight }] of one master) and the account's levels (`level(skill)`): Map of 'skill:<id>' → the skill's share of
+ * the rolls, 'skill/activity' → the activity's (the skill's share by the activity's among the activities at the
+ * skill's level), 'mob:<id>' → the mob's among the master's mobs at the Slay level. One not reached yet is taken as
+ * on the day it is reached: among those at its own level.
+ */
+export function optionShares({ skills = [], activities = new Map(), mobs = [] }, level) {
+  const out = new Map(), total = skills.reduce((t, [, w]) => t + w, 0);
+  const among = (list, x, at) => { const top = Math.max(x.level, at); return x.weight / list.reduce((t, y) => t + (y.level <= top ? y.weight : 0), 0); };
+  for (const [skill, w] of skills) {
+    const acts = activities.get(skill) || [];
+    out.set('skill:' + skill, w / total);
+    for (const a of acts) out.set(a.key, w / total * among(acts, a, level(skill)));
+  }
+  for (const m of mobs) out.set('mob:' + m.taskId, among(mobs, m, level('slay')));
+  return out;
+}
+
+/** The chance that a row with `n` options of a thing's kind has the thing (each option is it at chance `p`), with one more such option at chance `extra`. */
+export const rowChance = (p, n, extra = 0) => 1 - (1 - p) ** n * (1 - extra * p);
+
+/**
+ * The queue of the account of `sim` for a plan (bound/model.js input.queue), for the activities and mobs of
+ * `input`: the rows and reroll credits at hand (none with `spent`: a step of a chain would have them anew at every
+ * step), the credits a finished task and an hour bring, and what a new row offers, for each lane and each slay
+ * master (with `now`: the masters the account can use today): on the Skilling lane two skilling options and one
+ * mob of the master, on the Slay lane one and two, one more of the lane's kind at the Fourth Option's chance; a
+ * reroll is two new options of the lane's kind for the lane's price. Levers as they are set now. Left out: the
+ * Quests share of a roll, the death's row, a row of four options at a reroll.
+ */
+function queueOf(game, sim, input, { spent, now }) {
+  const G = game.G, q = sim.queue;
+  if (!q.rollWeights) return null;
+  const level = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
+  const p = optionShares(q.rollWeights(), level), fourth = q.extraOption || 0;
+  const keys = [...input.activities.map(a => a.skill + '/' + a.id), ...new Set(input.activities.map(a => 'skill:' + a.skill))];
+  const inPlan = new Set(input.encounters.map(m => 'mob:' + m.taskId));
+  const skilling = (n, extra) => Object.fromEntries(keys.map(key => [key, rowChance(p.get(key) || 0, n, extra)]));
+  const none = Object.fromEntries([...inPlan].map(key => [key, 0])); // (every mob of the plan is a key, offered or not)
+  const ways = [], rerolls = [{ id: 'skills', cost: G.REROLL_COST, offers: { ...skilling(2, 0), ...none } }];
+  for (const tier of game.slayTiers || []) {
+    if (now && level('slay') < tier.levelMin) continue;
+    const m = optionShares({ mobs: q.mobWeights(tier.id) }, level);
+    const mobs = (n, extra) => Object.fromEntries([...m].filter(([key]) => inPlan.has(key)).map(([key, share]) => [key, rowChance(share, n, extra)]));
+    ways.push({ id: 'skills@' + tier.id, offers: { ...skilling(2, fourth), ...mobs(1, 0) } }, { id: 'slay@' + tier.id, offers: { ...skilling(1, 0), ...mobs(2, fourth) } });
+    rerolls.push({ id: 'slay@' + tier.id, cost: G.SLAY_REROLL_COST, offers: mobs(2, 0) });
+  }
+  return { rows: spent ? 0 : q.rowCount(), ways, rerolls,
+    credits: { held: spent ? 0 : sim.credits || 0, perTask: { ...input.rules.creditsPerTask }, perHour: G.THANKS_REWARD_REROLL_CREDITS / (G.THANKS_REWARD_COOLDOWN_MS / 3600000) } };
+}
+
 // the routes of a game's map, kept by the game (they hang on its paths alone)
 const routes = new WeakMap();
 /**
@@ -355,8 +415,8 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true } =
  * plan does not have at the account's own rates yet); it throws when they cannot be had
  * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true } = {}) {
-  const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk });
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue } = {}) {
+  const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue });
   const r = lowerBound(input);
   if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
@@ -419,14 +479,15 @@ function goldOf(game, data, sim, rates, readings) {
  * can make the recipes of `crafts` (item ids) that its levels allow now. `quests`: with `only`, the quests (ids) that
  * stay in the model, with the levels and runs they ask (none otherwise): for an entry that is a quest's reward.
  * `next`: with `only`, an entry of a pool stands for the next new member of its pool, whichever luck gives.
- * `walk` false: no walk to a task is counted. `spent`: the Lucky slots that are there only once are not handed out.
+ * `walk` false: no walk to a task is counted. `spent`: what is there only once (Lucky slots, the rows and reroll
+ * credits at hand) is not handed out. `queue` false: the plan plays any task at any time (no queue: queueOf).
  * `fortress`: with `only`, the Fortress is played whatever the entries ask (chain.js: a Fortify level as a step).
  * `reach`: { mobs: [task ids], raids: [ids] }: only these are at the account's own figures; another mob it beats
  * or dungeon it clears stays at the floor's, as if not reached yet. For comparing two accounts of which one has
  * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
  * day it can, so its plan grows on that day by hours that were not counted before (build.js).
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue } = {}) {
   let rates = currentRates(game, data, sim, readings, { walk });
   if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
   const ledger = { ...XP_LEDGER };
@@ -454,6 +515,8 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
       optionRollsPerDay: input.rules.optionRollsPerDay - daily.optionRolls + (sim.queue.toolsOwned().includes('writ') ? writ : 0) };
   }
   if (spent) input.gifts = { ...input.gifts, rerollCredits: 0, luckySlots: 0 };
+  // reroll credits by the finished task as the account earns them: no Potion of Discovery is planned (the floor counts its credit on every task)
+  input.rules = { ...input.rules, creditsPerTask: { skilling: game.G.REROLL_CREDIT_PER_TASK_COMPLETE, slay: 0 } };
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
   if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = quests ? input.quests.filter(q => quests.includes(q.id)) : []; }
@@ -510,6 +573,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     const ways = e.need.ways.flatMap(w => !timed(w) ? [w] : fast(w) > 0 ? [{ ...w, chance: w.chance * fast(w) }] : only ? [] : [w]);
     return ways.length ? [{ ...e, need: { ...e.need, ways } }] : [];
   });
+  // the queue: a task done is an option of its row (queueOf), for the activities and mobs this plan plays
+  const rowsOf = queue ? queueOf(game, sim, input, { spent, now: !!(only || now) }) : null;
+  if (rowsOf) input.queue = rowsOf;
   return { rates, input };
 }
 

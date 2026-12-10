@@ -69,6 +69,17 @@ test('the place of a task: the nodes of an activity by their lever weight, of an
   assert.throws(() => q.nodeOdds('fish/whale'), /no activity fish\/whale/);
 });
 
+test('the weights a roll goes by, for whoever works out its odds: every rollable skill, every activity of it and every mob of a master, reached or not', () => {
+  const w = { skills: { fish: 5 }, activities: { fish: { crab: { weight: -5 } }, slay: { feeble_rat: { weight: 2 } } } };
+  const q = make({ state: { weights: w } }), f = n => 10 * Math.pow(1.25, n);
+  const r = q.rollWeights();
+  assert.deepEqual(r.skills, [['cook', f(0)], ['fish', f(5)]]);
+  assert.deepEqual(r.activities.get('fish').map(x => [x.key, x.level, x.weight]), [['fish/shrimp', 1, f(0)], ['fish/crab', 20, f(-5)]]);
+  // the Feeble master's mobs, the rat (Slay 5) too though the account is at Slay 1; the Chaos master: every mob, a lever pip counted twice
+  assert.deepEqual(q.mobWeights('tier1').map(x => [x.taskId, x.level, x.weight]), [['feeble_slime', 1, f(0)], ['feeble_rat', 5, f(2)]]);
+  assert.deepEqual(q.mobWeights('tier6').map(x => [x.taskId, x.weight]), [['feeble_slime', f(0)], ['feeble_rat', f(4)], ['dire_wolf', f(0)], ['chaos_imp', f(0)]]);
+});
+
 test('task size: the kind\'s base, more per 100 total levels, shifted by the quantity lever, uniform over half to one and a half', () => {
   const w = { activities: { fish: { shrimp: { weight: 0, quantity: 2 } } } };
   const q = make({ state: { totalLevel: 250, weights: w } });

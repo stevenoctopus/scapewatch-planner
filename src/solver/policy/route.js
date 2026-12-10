@@ -49,7 +49,7 @@ export function routePolicy(game, data, { every = 1, table = 25, only = null, re
     return plan;
   };
   const solve = order ? follow : sim => {
-    const plan = planOf(game, data, sim, { readings });
+    const plan = planOf(game, data, sim, { readings, queue: false }); // (as the order's phases: no queue in this plan yet)
     if (!list || done(sim) - at >= table || gear(sim) !== worn) { list = milestones(game, data, sim, plan, { only, readings }); at = done(sim); worn = gear(sim); }
     const open = list.filter(m => !sim.book.owned.has(m.id));
     plan.bonus = milestoneBonus(plan, open);

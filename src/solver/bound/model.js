@@ -151,6 +151,35 @@ export function boundModel(input) {
     sources: ['offers of finished tasks', 'rerolls paid by task, quest and thank-you credits', 'the daily Lucky Stamp and Bounty Seal'] });
   const luck = xp('luck');
 
+  // ---- the queue (a plan: input.queue = { rows: the rows at hand, ways: [{ id, offers: { key: share } }] the ways a
+  // new row can be rolled (lane, master, lever setting), each with the chance that a row of it has an option of the
+  // key, rerolls: [{ id, cost, offers }] what a reroll's new options are, credits: { held, perTask: { skilling, slay },
+  // perHour } }; the floor says nothing of it). A task done is an option of its row and uses the row up; a finished
+  // task brings one new row. Counted as amounts, not row by row: of all the tasks of a key (an activity
+  // 'skill/activity', a mob 'mob:<id>', a skill 'skill:<id>', a kind 'kind:skilling' | 'kind:slay', and 'any')
+  // no more can be done than rows offered one. A key no way names is not held back. That is on the side of too
+  // few hours: it lets a row serve one key's tasks and another's by their shares, as if no row had both.
+  const queue = input.queue || null, queueKeys = new Set(['any']);
+  if (queue) for (const w of [...(queue.ways || []), ...(queue.rerolls || [])]) for (const key of Object.keys(w.offers)) queueKeys.add(key);
+  const rowRes = queue && declare('row', { closed: true, free: queue.rows || 0, sources: ['the rows at hand', 'a new row for every task finished'] });
+  const rerollRes = queue && declare('credit:reroll', { closed: true, free: (queue.credits && queue.credits.held) || 0, sources: ['credits held', 'finished tasks', 'the thank-you reward'] });
+  if (queue) {
+    for (const key of queueKeys) declare('queue:' + key, { closed: true, sources: ['the options of the rows rolled', 'the options of rerolls'] });
+    const offers = (w, row) => Object.fromEntries([...queueKeys].map(key => ['queue:' + key, key === 'any' ? row : w.offers[key] || 0]).filter(([, n]) => n > 0));
+    for (const w of queue.ways || []) columns.push({ id: 'row:' + w.id, hours: 0, uses: { [rowRes]: 1 }, makes: offers(w, 1) });
+    for (const w of queue.rerolls || []) columns.push({ id: 'reroll:' + w.id, hours: 0, uses: { [rerollRes]: w.cost }, makes: offers(w, 0) });
+  }
+  // what `tasks` tasks of these keys take of the queue and bring to it, written into a column's makes and uses
+  const queued = (col, keys, kind) => {
+    if (!queue) return col;
+    const per = col.task.per, credit = (queue.credits && queue.credits.perTask && queue.credits.perTask[kind]) || 0;
+    col.makes[rowRes] = per; col.task.makes[rowRes] = 1;
+    if (credit) { col.makes[rerollRes] = per * credit; col.task.makes[rerollRes] = credit; }
+    col.uses = { ...(col.uses || {}) };
+    for (const key of [...keys, 'any']) if (queueKeys.has(key)) col.uses['queue:' + key] = per;
+    return col;
+  };
+
   // ---- gold (a plan: input.gold = { makes: { 'skill/activity': gold an item rolled there pays on average },
   // costs: { 'skill/activity': { action, lucky, items: { item id: share } } } (a stall: the gold one action and one
   // Lucky cooldown take when paid for, and what a success buys), xp: Alms XP a gold given away, held, perHour }). Gold given
@@ -232,7 +261,8 @@ export function boundModel(input) {
     };
     const blind = stall && stall.unknown; // (a stall whose wares are not known: on scrap coins only)
     // (a column's time with the walk of its tasks)
-    const timed = (col, w = walked(col.task.per)) => (w.seconds > 0 ? { ...col, hours: col.hours + w.seconds / HOUR, walk: w } : col);
+    const keys = [a.skill + '/' + a.id, 'skill:' + a.skill, 'kind:skilling'];
+    const timed = (col, w = walked(col.task.per)) => queued(w.seconds > 0 ? { ...col, hours: col.hours + w.seconds / HOUR, walk: w } : col, keys, 'skilling');
     if (!blind) columns.push(timed({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) }));
     // without an input at hand the action runs on scraps (a plan that counts inputs; a Lucky task on scraps is left out)
     if (best.inputs && a.input || stall) {
@@ -291,8 +321,9 @@ export function boundModel(input) {
       return { per: tasks, makes };
     };
     const part = walk.seconds > 0 ? { walk } : {};
-    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false), ...part });
-    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true), ...part });
+    const keys = ['mob:' + m.taskId, 'kind:slay'];
+    columns.push(queued({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false), ...part }, keys, 'slay'));
+    columns.push(queued({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true), ...part }, keys, 'slay'));
   }
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
   // (a plan at an account's own rates: the mean time of a clear, failed tries and all, and the HP it eats)
@@ -368,6 +399,8 @@ export function boundModel(input) {
       columns.push({ id: 'train:' + t.id, hours: 0, uses: { [damage]: 1 }, makes });
     }
   }
+  // ---- reroll credits that come by the clock (a plan: the thank-you reward) ----
+  if (queue && queue.credits && queue.credits.perHour) for (const c of columns) if (c.hours > 0) c.makes[rerollRes] = (c.makes[rerollRes] || 0) + c.hours * queue.credits.perHour;
   // ---- walking: every hour of play can be walked at top speed as well, and walking pays Vigor XP ----
   if (best.walkXpPerHour) for (const c of columns) if (c.hours > 0) xpMakes('vigor', 1, c.hours * best.walkXpPerHour, c.makes);
   // ---- fights off a slay task: they pay the mob's Spirit XP too, and nothing proves a least time for such a kill.

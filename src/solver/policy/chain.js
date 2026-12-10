@@ -121,7 +121,7 @@ export function stepCost(game, data, sim, step, opts = {}) {
  * stepCost's answer in full, for whoever plays the step: { hours, xp, model (the step's programme: bound/model.js),
  * rates (plan.js currentRates), x (Map column id → amount), worth({ makes, uses }) (the hours of the step that so
  * much, made or used now, is worth at the answer's prices), whole (the hours in `hours` beyond the answer's: the
- * rest of the walks to the tasks the answer plays a part of) }; model, rates, x and worth are null for a talent.
+ * rest of the walk to the next whole number of tasks) }; model, rates, x and worth are null for a talent.
  */
 export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = {}) {
   const d = sim.d, skills = sim.account.skills, world = sim.log.world;
@@ -176,13 +176,12 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = 
       if (left > 0) for (const skill of Object.keys(skills)) { const made = train.makes['xp:' + skill]; if (made) xp[skill] = (xp[skill] || 0) + left * made; }
     }
     // whole tasks: the answer plays parts of tasks (ten ore of a task of sixty) and its columns carry that part of
-    // the walk; play walks to a task whole, so each activity and mob of the answer is walked to for the next whole
-    // number of tasks, and those seconds pay their Vigor XP (the rest of such a task's actions is work done early,
-    // not counted here)
-    const parts = new Map();
-    for (const [id, n] of r.x) { const c = columns.get(id); if (c.walk && c.task && n > 1e-9) { const key = id.slice(id.indexOf(':') + 1); parts.set(key, (parts.get(key) || 0) + n * c.task.per); } }
-    let whole = 0;
-    for (const [key, n] of parts) whole += (Math.ceil(n - 1e-9) - n) * ((rates.activity[key] || rates.mobs[key]).walk || 0);
+    // the walk; play walks to a task whole. So the tasks of the answer, all its activities and mobs together, are
+    // walked to for the next whole number of tasks, the rest at the mean walk of the answer's tasks, and those
+    // seconds pay their Vigor XP (the rest of such a task's actions is work done early, not counted here)
+    let tasks = 0, walked = 0;
+    for (const [id, n] of r.x) { const c = columns.get(id); if (c.walk && c.task && n > 1e-9) { tasks += n * c.task.per; walked += n * c.walk.seconds; } }
+    const whole = tasks > 1e-6 ? (Math.ceil(tasks - 1e-9) - tasks) * walked / tasks : 0; // (the solver's tie-breaking pushes are no task)
     if (whole > 0 && rates.walkXp) xp.vigor = (xp.vigor || 0) + whole * rates.walkXp;
     for (const skill of Object.keys(xp)) if (!(xp[skill] > 1e-6)) delete xp[skill]; // the solver's tie-breaking pushes are no XP
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)

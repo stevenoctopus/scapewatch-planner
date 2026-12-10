@@ -244,6 +244,24 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       for (const t of tasks) odds.set(t.key + '@' + t.node, (odds.get(t.key + '@' + t.node) || 0) + share / tasks.length);
       return odds;
     },
+    /**
+     * The weights a skilling roll goes by, levers and almanacs in: { skills: [[skill, weight]] for every rollable
+     * skill with activities, activities: Map skill → [{ key, level, weight }] for every activity of it }, whatever
+     * the account's levels (the roll itself takes only the activities at the skill's level: stages()).
+     */
+    rollWeights() {
+      const w = weights(), skills = rollable.filter(skill => (bySkill.get(skill) || []).length);
+      return { skills: skills.map(skill => [skill, G.effectiveWeight((w.skills && w.skills[skill]) || 0)]),
+        activities: new Map(skills.map(skill => [skill, bySkill.get(skill).map(x => ({ key: x.key, level: x.a.level, weight: G.effectiveWeight((leverOf(skill, x.a.id).weight || 0) * almanacMult(skill)) }))])) };
+    },
+    /** The weights a slay roll of `master` goes by: [{ taskId, level (the Slay level the mob asks), weight }] for every mob of the master, whatever the account's level. */
+    mobWeights(master) {
+      const tier = slayTiers.find(t => t.id === master);
+      if (!tier) throw new Error('queue: no slay master ' + master);
+      const chaos = tier.prefix === 'Chaos', prefix = tier.prefix.toLowerCase() + '_';
+      return encounters.filter(e => e.isSlay && (chaos || e.taskId.startsWith(prefix)))
+        .map(e => ({ taskId: e.taskId, level: e.slayRequired || 1, weight: G.effectiveWeight((leverOf('slay', e.taskId).weight || 0) * (chaos ? G.CHAOS_LEVER_MULT : 1)) }));
+    },
     /** Where a task of activity `key` is rolled: Map node → probability, by the node levers (an activity not reached yet too). */
     nodeOdds(key) {
       const a = activities.get(key);
@@ -282,6 +300,8 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       row.picked = 0;
       return row;
     },
+    /** The chance that a new row has one more option of its lane's kind (the Fourth Option, where it is owned). */
+    get extraOption() { return owns('fourth_option') ? G.FOURTH_OPTION_CHANCE : 0; },
     /** The daily tools the account owns, of 'stamp', 'seal' and 'writ'. */
     toolsOwned() { return Object.keys(TOOLS).filter(tool => owns(TOOLS[tool].item)); },
     /** The daily tools ready now: owned and not used today. */

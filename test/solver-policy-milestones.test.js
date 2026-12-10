@@ -106,7 +106,7 @@ test('real game: milestones by what they return: the hours each saves for every 
   const list = byReturn(g, data, sim, milestones(g, data, sim, plan, { only: ids }));
   assert.deepEqual(list.map(m => m.id), [ids[2], ids[1], ids[0]]);
   // the lantern: its kills, their food and the fish for it; the telescope: 100 finished tasks of the first tier; the banner: not as the account is now
-  assert.ok(list[0].cost > 5 && list[0].cost < 40 && list[1].cost > 5 && list[1].cost < 60, JSON.stringify(list.map(m => m.cost)));
+  assert.ok(list[0].cost > 5 && list[0].cost < 80 && list[1].cost > 5 && list[1].cost < 80, JSON.stringify(list.map(m => m.cost)));
   near(list[0].ratio, list[0].saved / list[0].cost);
   assert.deepEqual([list[2].cost, list[2].ratio], [Infinity, 0]);
 });

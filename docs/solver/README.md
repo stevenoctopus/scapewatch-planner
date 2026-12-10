@@ -922,9 +922,31 @@ once: no tool ready today, no offer bought with the reroll credits held, no Luck
 Readings (new account, the first steps of the chain of 150, estimates): dagger by hour 0.8, Vigor 10 by hour
 6.0, the tin set by hour 41, the Rage Slime lantern by hour 52.5.
 
-WHAT IS STILL LOW: THE QUEUE. A plan plays any activity at any time. In the game a task done is one of the
-options of its row, and a finished task brings one new row: a skill at even levers is in about a tenth of the
-rows. That limit, and the levers that bend it, are not in a plan yet.
+THE QUEUE IN A PLAN (model.js `input.queue`, plan.js queueOf, optionShares, rowChance; an estimate on the side of
+too few hours). A plan used to play any activity at any time. In the game a task done is one of the options of
+its row, and a finished task brings one new row. The model counts that in amounts, not row by row: a resource
+`row` (the rows at hand; every task finished makes one), columns `row:<lane>@<master>` that roll a row (no time)
+and make, for every key, the chance that such a row has an option of the key (`queue:<key>`), and every task
+column uses a task's worth of each of its keys: its activity ('skill/activity') or mob ('mob:<id>'), its skill
+('skill:<id>') and 'any'. So of all the tasks of an activity, of a skill, of a mob, and of all tasks, no more are
+done than rows offered one. Rerolls: a resource `credit:reroll` (held; one for every skilling task finished; the
+thank-you reward's by the hour) and columns `reroll:<lane>` that pay the lane's price for two new options of the
+lane's kind. The chances are the game's own roll (queue.js rollWeights, mobWeights): a skill by its lever weight
+among the rollable skills, an activity by its weight among those at the skill's level, a mob among its master's;
+a row of the Skilling lane has two skilling options and one mob, of the Slay lane one and two, one more of the
+lane's kind at the Fourth Option's chance where it is owned. An activity or mob not reached yet is taken as on
+the day it is reached (among those at its own level); with `now` only the masters the account can use. Levers
+as they are set NOW: no lever setting is planned yet, which is the next step (a skill is in one row in eight at
+even levers, and the top activity of a skill at 99 is one of eleven). What makes it low: a row is shared between
+keys by their shares, as if no row had two wanted options (pairs of skills are not cut), a reroll adds its whole
+chance, the Quests share of a roll and the death's row are left out. `queue: false` gives the plan without it;
+with `spent` (a step of a chain) no row and no credit is at hand. Credits by the task are the account's own (no
+Potion of Discovery is planned). Readings (new account, estimates): the plan at today's rates 190,021 h without
+the queue, 213,000 h with it (555,000 tasks where it did 340,000: kills and Plunder fill the rows); the first
+steps of the chain of 150: dagger by hour 3.2, Vigor 10 by hour 23, the Rage Slime lantern by hour 120. Played
+(one seed each), the dagger came at hour 5 to 11 and Vigor 10 at hour 19 to 29: the chain's first hours are now
+of the size of play. A set crafted piece by piece costs 4 h a piece here (each piece waits for its own rows and
+no stock is carried): a set as one step is the next thing to mend.
 
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a

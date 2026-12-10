@@ -71,7 +71,9 @@ export function orderPlan(game, data, sim, order, { readings = PLAN, cache = nul
   const made = (key, build) => { if (!cache) return build(); if (!cache.has(key)) cache.set(key, build()); return cache.get(key); };
   const stateOf = steps => JSON.stringify([steps.filter(s => kind(s) !== 'craft').map(s => JSON.stringify(s)).sort(), steps.filter(s => kind(s) === 'craft').map(s => s.craft), crafts]);
   // what is left and what is at hand: the plan's own model for the account as it is
-  const modelOf = options => { const { rates, input } = planInput(game, data, sim, { readings, inputs, ...options }); return { model: boundModel(input), rates }; };
+  // (the phase programme has no queue: its plans play any task at any time, plan.js `queue` false; the route as a
+  // chain, chain.js, is what counts the queue)
+  const modelOf = options => { const { rates, input } = planInput(game, data, sim, { readings, inputs, queue: false, ...options }); return { model: boundModel(input), rates }; };
   const whole = made('base|' + JSON.stringify(crafts), () => modelOf({ crafts })), base = whole.model;
   if (!order.length) {
     const r = solveEconomy(base);

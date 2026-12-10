@@ -495,6 +495,47 @@ test('a plan can count the walk to a task (an activity\'s or a mob\'s `walk`, se
   near(col(v.model, 'do:mine/copper').walk.makes['xp:vigor'], 6);
 });
 
+test('a plan can count the queue (input.queue; the floor does not): a task done is an option of its row, a finished task brings one new row, and reroll credits buy more options', () => {
+  const perch = { skill: 'fish', id: 'perch', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: null };
+  const q = (queue, entries = [cape('mine', 1e4)]) => { const x = base({ activities: [copper, perch], entries, xpLedger: { mine: { closed: true }, fish: { closed: true }, slay: { closed: true } }, queue }); x.best.skilling.fish = plain; return x; };
+  // 10,000 Mine XP are 100 tasks of copper (10 actions of 2 s each). A row has copper among its options one time in
+  // four, and a row comes with every task finished: 400 rows, of which 4 are at hand, so 396 tasks are done in all,
+  // 296 of them of something else (here perch)
+  const way = { id: 'skills', offers: { 'mine/copper': 0.25, 'fish/perch': 1 } };
+  const r = lowerBound(q({ rows: 4, ways: [way] }));
+  near(r.hours, 396 * 20 / 3600);
+  near(r.x.get('row:skills'), 400);
+  near(r.x.get('do:fish/perch'), 2960);
+  // a second way to roll a row (levers set for copper: one row in two has it, none has perch). The perch tasks
+  // that bring the rows still need rows of the first way: 192 of those and 104 of the second, 292 tasks in all
+  const two = lowerBound(q({ rows: 4, ways: [way, { id: 'skills@mine', offers: { 'mine/copper': 0.5, 'fish/perch': 0 } }] }));
+  near(two.hours, 292 * 20 / 3600);
+  near(two.x.get('row:skills@mine'), 104);
+  // a key the ways say nothing of is not held back; a set of activities can have a share of its own (its skill)
+  near(lowerBound(q({ rows: 4, ways: [{ id: 'skills', offers: { 'fish/perch': 1 } }] })).hours, 100 * 20 / 3600);
+  near(lowerBound(q({ rows: 4, ways: [{ id: 'skills', offers: { 'mine/copper': 1, 'skill:mine': 0.25, 'fish/perch': 1 } }] })).hours, 396 * 20 / 3600);
+  // with no row at hand and none to come nothing can be done
+  assert.throws(() => lowerBound(q({ rows: 0, ways: [] })), /infeasible|no way|cannot|unbounded/i);
+  // reroll credits: 50 held are 10 rerolls of 5, each with copper among its new options 4 times in 10: 4 tasks'
+  // worth, so 96 are left to the rows: 384 rows, 380 tasks
+  const rerolls = [{ id: 'skills', cost: 5, offers: { 'mine/copper': 0.4, 'fish/perch': 1 } }];
+  near(lowerBound(q({ rows: 4, ways: [way], rerolls, credits: { held: 50 } })).hours, 380 * 20 / 3600);
+  // a credit for every skilling task finished: T tasks give 0.25 (4 + T) + 0.4 (50 + T) / 5 offers of copper
+  const t = (100 - 1 - 4) / 0.33;
+  near(lowerBound(q({ rows: 4, ways: [way], rerolls, credits: { held: 50, perTask: { skilling: 1 } } })).hours, t * 20 / 3600);
+  // and credits by the hour (the thank-you reward): 180 an hour are 1 a task of 20 s
+  near(lowerBound(q({ rows: 4, ways: [way], rerolls, credits: { held: 50, perHour: 180 } })).hours, t * 20 / 3600);
+  // a slay task is an option of its row too: 400 Slay XP are 100 kills, 10 tasks of a mob one row in five offers
+  const slime = { taskId: 'slime', level: 1, slayXp: 4 };
+  const hunt = q({ rows: 5, ways: [{ id: 'skills', offers: { 'mob:slime': 0.2, 'fish/perch': 1 } }] }, [cape('slay', 400)]); hunt.encounters = [slime];
+  const h = lowerBound(hunt);
+  near(h.x.get('row:skills'), 50);
+  near((h.x.get('do:fish/perch') || 0) + (h.x.get('do:mine/copper') || 0), 350); // (the other 35 tasks, of whatever is offered)
+  // what a column makes and uses of the queue comes by the finished task
+  const col = h.model.columns.find(c => c.id === 'kill:slime');
+  assert.deepEqual([col.task.makes.row, col.uses['queue:mob:slime'], col.uses['queue:any']], [1, 0.1, 0.1]);
+});
+
 test('a plan can leave out the fights off a slay task (best.offTask false): Spirit XP then comes by the kills of a task alone', () => {
   const slime = { taskId: 'slime', level: 1, slayXp: 4, spiritXp: 3 };
   const x = base({ encounters: [slime], xpLedger: { mine: { closed: true }, slay: { closed: true }, spirit: { closed: true } } });
