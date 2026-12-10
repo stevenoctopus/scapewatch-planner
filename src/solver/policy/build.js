@@ -42,14 +42,22 @@ const rungs = (sim, skill, level) => {
   return level > now ? [...marks(sim, skill).filter(l => l > now && l < level), level].map(l => ({ skill, level: l })) : [];
 };
 
+/** Weapon `base` with the gems of dungeon tiers 1 to `gems` set in it (its id), or null where the game has none. */
+const gemmedOf = (sim, base, gems) => {
+  const gem = sim.log.world.G.GEM_IDS_BY_TIER[gems - 1], id = gem && gem.replace(/_gem$/, '') + '_' + base;
+  return id && sim.log.world.recipes[id] ? id : null;
+};
+
 /**
- * The plain smithed set of `tier` for the loadout the account fights with: the weapon of the kind it holds (a
- * dagger where it holds none), shield, helmet, body, legs, gloves and belt, each made of bars alone (no gem
- * upgrade). [item id, …], without what it already wears.
+ * The smithed set of `tier` for the loadout the account fights with: the weapon of the kind it holds (a dagger
+ * where it holds none), shield, helmet, body, legs, gloves and belt, each made of bars alone; the weapon with the
+ * gems of the weapon worn, where that has some (they are moved over: the worn one is scrapped for them).
+ * [item id, …], without what it already wears.
  */
 const smithedSet = (data, sim, tier) => {
   const recipes = sim.log.world.recipes, worn = Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {});
   const held = worn.find(id => data.items[id] && data.items[id].slot === 'mainhand'), kind = held ? held.split('_').at(-1) : 'dagger';
+  const gems = held ? data.items[held].gemTier || 0 : 0;
   const out = [], slots = new Set();
   for (const [id, it] of Object.entries(data.items)) {
     const r = recipes[id];
@@ -57,7 +65,8 @@ const smithedSet = (data, sim, tier) => {
     if (r.materials.some(m => data.items[m.itemId] && data.items[m.itemId].slot)) continue; // an upgrade of another item
     if (it.slot === 'mainhand' && id.split('_').at(-1) !== kind) continue;
     slots.add(it.slot);
-    if (!worn.includes(id)) out.push(id);
+    const piece = (it.slot === 'mainhand' && gems && gemmedOf(sim, id, gems)) || id;
+    if (!worn.includes(piece)) out.push(piece);
   }
   return out;
 };
@@ -118,7 +127,9 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * given). whetstones: so are the whetstones of the two lowest tiers above what the ammo slot of a melee loadout
  * holds, each as a step ({ craft: [item] }) after its gate: the blueprints its recipe asks for that are not owned
  * (rule recipe.whetstone: each a dungeon's rare, behind its own gate), the Alms level, and the Mine and Smith levels
- * of its tier (on where `only` is not given). specials: so is what goes on the special slot, which no rule of thumb chooses: a special the account owns
+ * of its tier (on where `only` is not given). gems: so is the next gem of the weapon worn ({ craft: [the weapon with
+ * one dungeon tier's gem more] }), once a mob the account beats drops that gem; a set made later has its weapon in
+ * the gems of the one worn (on where `only` is not given). specials: so is what goes on the special slot, which no rule of thumb chooses: a special the account owns
  * and does not wear is a candidate to put on ({ wear }: no hours, so it is taken wherever the chain falls for it),
  * and each Chaos Dungeon band the account has as its own (plan.js: nearly all its runs play in it) is one for its
  * next special, with the members worth wearing measured worn (an array: only those pools; on where `only` is not
@@ -133,7 +144,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
@@ -179,6 +190,16 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   const whetGates = c => {
     const bp = bpLevel[c.whet], prints = Array.from({ length: bp }, (_, i) => sim.log.entries.find(e => e.id.endsWith('/whetstone_blueprint_' + (i + 1)))).filter(e => e && !sim.book.owned.has(e.id));
     return [...['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[data.items[c.whet].tier])), ...prints.flatMap(e => [...gates(e.id), e.id]), ...rungs(sim, 'alms', game.G.BLUEPRINT_ALMS_REQUIREMENTS[bp - 1])];
+  };
+  // the next gem of the weapon worn (the game's recipes: a dungeon tier's gem set in the weapon that holds the gems of
+  // the tiers below), once a mob the account beats drops that gem
+  const gemMobs = {};
+  for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from.of === 'lootRoll' && game.G.GEM_IDS_BY_TIER.includes(e.itemId)) (gemMobs[e.itemId] ||= []).push(w.from.encounter);
+  const nextGems = beaten => {
+    const weapon = wornNow().mainhand, item = weapon && data.items[weapon], has = item ? item.gemTier || 0 : 0;
+    const gem = item && game.G.GEM_IDS_BY_TIER[has], base = gem && (has ? weapon.slice(game.G.GEM_IDS_BY_TIER[has - 1].replace(/_gem$/, '').length + 1) : weapon);
+    const next = gem && gemmedOf(sim, base, has + 1);
+    return next && (gemMobs[gem] || []).some(mob => beaten[mob]) ? [{ step: { craft: [next] }, gem: next, key: 'gem:' + next }] : [];
   };
   // the jewellery worth a look: the amulets, capes and rings dropped by the mobs the account beats now (`beaten`)
   // that suit its loadout better than what their slots wear (gear.js suits; chain.js puts such a drop on)
@@ -305,6 +326,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     if (whetstones) {
       const list = nextWhetstones();
       table = table.filter(c => c.whet === undefined || list.some(x => x.key === c.key));
+      for (const x of list) if (!table.some(c => c.key === x.key)) table.push(x);
+    }
+    // the weapon's next gem as the account stands
+    if (gems) {
+      const list = nextGems(plan.rates.mobs);
+      table = table.filter(c => c.gem === undefined || list.some(x => x.key === c.key));
       for (const x of list) if (!table.some(c => c.key === x.key)) table.push(x);
     }
     // the special slot as the account stands: what it owns and could put on, and the bands it plays in

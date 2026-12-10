@@ -479,6 +479,22 @@ on up the dungeons), the Alms level, the Mine and Smith levels of its tier. For 
 with a Platinum Dagger and nothing else, the first blueprint costs 12 h of Feeble runs and the Tin Whetstone
 behind it brings the plan down by 10,700 h.
 
+GEM WEAPONS AS STEPS, AND A CHAIN'S BANK (build.js option `gems`; plan.js planInput `crafts`; chain.js `took`).
+A weapon takes the gem of each dungeon tier in turn (the game's recipes: the Feeble one is the weapon and a Feeble
+gem, the Dire one is the Feeble weapon, a Feeble gem and a Dire gem, and so on), and gems are rare drops of mobs
+(one in 500 a loot roll for a Feeble gem, to one in 2,500 for an Ancient one). A plan asked for a recipe now also
+has the recipes of its materials (the base weapon), lets every loot roll of a mob the account beats leave the
+items its recipes ask for at their chance (model.js `drops`: an expected count, like every roll of a plan), counts
+the gear worn as held, and can scrap a gem weapon at hand for all its gems at its gold (rule gem.scrap; model.js
+`scraps`). A chain carries the bank from step to step: a mob's drop won as an entry is one of that item in the
+bank, and what a step's answer takes from the bank (whole things) is gone for the steps after it, so a gem is
+neither paid twice nor used twice. The next gem of the weapon worn is a candidate once a mob the account beats
+drops it, and a smithed set made later has its weapon in the gems of the one worn (the worn one is scrapped for
+them). For scale (estimates): all 30 with a Copper Dagger, the Feeble gem costs 3.4 h and brings the plan down by
+38,800 h; all 70 with a Platinum Dagger, the four gems to Fell cost 1.6, 11, 50 and 282 h and bring it down by
+3,200, 3,800, 7,900 and 5,700 h. Not carried yet: gold (a step sees the gold at hand anew), and what a step makes
+beyond its need.
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = `sinceOf(export)`: every later message that carried the

@@ -285,3 +285,46 @@ test('real game: gear worn as a step of its own (a special won in the Chaos Dung
   // worn once: a second time is no step
   assert.throws(() => chainPlan(g, data, sim, [dual, { wear: 'dual_wield_t1' }, { wear: 'dual_wield_t1' }], { rest: false }), /chain: wear dual_wield_t1: worn already/);
 });
+
+test('real game: a gem weapon as a step: the gem comes from the loot rolls of the mobs the account beats, the weapon worn is taken for it; a drop won is in the bank and what a step takes from the bank is gone for the steps after it; a gem weapon worn is scrapped for the next', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'slay']) sim.account.addXp(k, data.xpTable[30] - sim.account.skills[k].xp);
+  for (const k of ['mine', 'smith']) sim.account.addXp(k, data.xpTable[10] - sim.account.skills[k].xp);
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger'); sim.items.set('gold', 1000);
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() });
+  const fought = plan => { const cols = new Map(plan.model.columns.map(c => [c.id, c])); let n = 0; for (const [id, x] of plan.x) if (!id.startsWith('scrapgem:')) n += x * ((cols.get(id).makes || {})['item:feeble_gem'] || 0); return n; };
+  // one gem at one in 500 a loot roll: the kills that leave one on average; the dagger worn is the base, so none need be made
+  const first = stepPlan(g, data, sim, { craft: ['feeble_copper_dagger'] });
+  near(fought(first), 1, 1e-4);
+  near(first.x.get('craft:feeble_copper_dagger'), 1, 1e-6);
+  // (the tasks its queue rolls meanwhile make a few bars, a small part of a dagger: the rest of it is the one worn)
+  assert.ok(!(first.x.get('craft:copper_dagger') > 0.1) && first.hours > 0.5, first.x.get('craft:copper_dagger') + ' daggers made, ' + first.hours + ' h');
+  assert.deepEqual(first.took, { copper_dagger: 1 });
+  // a mob the account does not beat gives it no gem: no Dire gem can be had yet
+  assert.throws(() => stepPlan(g, data, sim, { craft: ['dire_copper_dagger'] }), /cannot be had as the account is/);
+  // with a gem in the bank the step is the craft alone
+  sim.items.set('feeble_gem', 1);
+  const held = stepPlan(g, data, sim, { craft: ['feeble_copper_dagger'] });
+  assert.ok(held.hours < 0.01 && fought(held) < 1e-6);
+  assert.deepEqual(held.took, { copper_dagger: 1, feeble_gem: 1 });
+  sim.items.delete('feeble_gem');
+  // in a chain: the gem of a mob's entry is in the bank behind its step, the craft takes it, and the next gem weapon
+  // (on a tin dagger) has the gem back from the one worn for its 100 gold: no gem is fought for twice
+  const gem = 'feeble/feeble_acid_slime/feeble_gem', steps = [gem, { craft: ['feeble_copper_dagger'] }, { craft: ['feeble_tin_dagger'] }], bank = [], worn = [];
+  let third;
+  const chain = chainPlan(g, data, sim, i => {
+    bank.push(sim.items.get('feeble_gem') || 0); worn.push(sim.d.equipmentLoadouts[sim.loadout].mainhand);
+    if (i === 2) third = stepPlan(g, data, sim, steps[2]);
+    return steps[i] || null;
+  }, { rest: false });
+  assert.deepEqual(bank, [0, 1, 0, 0]);
+  assert.deepEqual(worn, ['copper_dagger', 'copper_dagger', 'feeble_copper_dagger', 'feeble_tin_dagger']);
+  assert.ok(chain.steps[0].hours > 0.5 && chain.steps[1].hours < 0.01, chain.steps.map(s => s.hours).join());
+  assert.deepEqual(chain.steps[1].took, { copper_dagger: 1, feeble_gem: 1 });
+  // (but for the few kills of the slay tasks its queue rolls meanwhile)
+  assert.ok(third.x.get('scrapgem:feeble_copper_dagger') > 0.9 && fought(third) < 0.1, third.x.get('scrapgem:feeble_copper_dagger') + ' scrapped, ' + fought(third) + ' fought for');
+  assert.ok(chain.steps[2].hours < chain.steps[0].hours / 5, chain.steps[2].hours + ' h');
+  near(third.x.get('craft:tin_dagger'), 1, 1e-6); // the base of the new one is made with it
+  assert.equal(sim.items.get('feeble_gem'), undefined); // (the account is left as it was)
+  assert.equal(sim.items.get('copper_dagger'), 1);
+});

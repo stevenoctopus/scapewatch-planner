@@ -281,3 +281,22 @@ test('real game: the next whetstones are candidates (`whetstones`): one of the t
   // with `only` and no word of whetstones, none is looked at
   assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
 });
+
+test('real game: the next gem of the weapon worn is a candidate (`gems`) once a mob the account beats drops it, and a set made after it has its weapon in the same gems', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[30] - sim.account.skills[k].xp);
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  // the Feeble gem on the Copper Dagger: one step, the kills that leave a gem
+  const gem = { craft: ['feeble_copper_dagger'] };
+  const built = chainBuild(g, data, sim, { only: [], skills: [], gems: true, most: 2 });
+  assert.deepEqual(built.steps.map(s => s.step), [gem]); // (the Dire gem is no candidate: the account beats no Dire mob)
+  assert.ok(built.steps[0].gain > 0 && built.steps[0].rate > 0 && built.steps[0].hours > 0.5, JSON.stringify(built.steps[0]));
+  assert.equal(sim.d.equipmentLoadouts[sim.loadout].mainhand, 'copper_dagger'); // (the account is left as it was)
+  // with it worn, the sets made next carry the gem over: their weapon is the Feeble one of its tier
+  const sets = chainBuild(g, data, sim, { first: [gem], only: [], skills: [], gear: true, most: 4 }).steps.slice(1).filter(s => Array.isArray(s.step.craft));
+  const weapons = sets.flatMap(s => s.step.craft.filter(id => data.items[id].slot === 'mainhand'));
+  assert.ok(weapons.length > 0 && weapons.every(id => /^feeble_\w+_dagger$/.test(id) && data.items[id].gemTier === 1), JSON.stringify(sets.map(s => s.step)));
+  // with `only` and no word of gems, none is looked at
+  assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
+});

@@ -61,7 +61,7 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
  * steps before (`done`, as returned), so it can choose by the account as it then is (build.js).
  * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays }, tasks: { skill: tasks its answer
- * finishes } }], rest (the hours of the plan
+ * finishes }, took?: { item: what its answer took from the bank } }], rest (the hours of the plan
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. `grown`: the rest
  * with the lever credits its own tasks earn (plan.js grownCredits; `restToday` is then the rest with the pools of
  * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
@@ -75,8 +75,12 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   const out = [];
   let rest = 0, today, far;
   // the step behind the account while `fn` runs, with the XP its answer paid (all put back afterwards)
-  const behind = (step, xp, fn, tasks = {}) => {
+  const behind = (step, xp, fn, tasks = {}, took = {}) => {
     const was = Object.fromEntries(Object.keys(xp).map(skill => [skill, { ...skills[skill] }]));
+    // the bank: what the step's answer took from it is gone, and a mob's drop won is in it (one of the item)
+    const bank = new Map();
+    const move = (item, n) => { if (!bank.has(item)) bank.set(item, sim.items.get(item)); const now = Math.max(0, (sim.items.get(item) || 0) + n); if (now > 0) sim.items.set(item, now); else sim.items.delete(item); };
+    for (const [item, n] of Object.entries(took)) move(item, -n);
     const pools = sim.skillCredits, held = pools ? { shared: pools.shared, own: { ...pools.own } } : null;
     const gained = () => {
       let levels = 0;
@@ -94,6 +98,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
         sim.book.owned.add(id);
         // (a mob's drop that is gear and suits the loadout better than what its slot wears is put on: gear.js suits)
         const item = id.split('/').at(-1), worn = d.equipmentLoadouts, drop = (byId.get(id).need.ways || []).some(w => w.from.of === 'lootRoll');
+        if (drop && world.items[item]) move(item, 1);
         try {
           if (drop && suits(d, G, sim.loadout, item)) { d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, item, readings); }
           return withOwned(d, byId.get(id), G.SHARD_SETS, gained);
@@ -108,7 +113,11 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
         try { d.equipmentLoadouts = structuredClone(worn); for (const item of kind(step) === 'wear' ? [step.wear] : craftsOf(step)) wear(d, G, () => 1, sim.loadout, item, readings); return gained(); } finally { d.equipmentLoadouts = worn; }
       }
       return gained();
-    } finally { for (const [skill, s] of Object.entries(was)) Object.assign(skills[skill], s); if (pools) { pools.shared = held.shared; pools.own = held.own; } }
+    } finally {
+      for (const [skill, s] of Object.entries(was)) Object.assign(skills[skill], s);
+      if (pools) { pools.shared = held.shared; pools.own = held.own; }
+      for (const [item, n] of bank) if (n === undefined) sim.items.delete(item); else sim.items.set(item, n);
+    }
   };
   const go = i => {
     const step = Array.isArray(steps) ? steps[i] : steps(i, out);
@@ -127,7 +136,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     // (`probe`: a level step is taken as reached, at no hours and without its plan: chainCan)
     const cost = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepCost(game, data, sim, taken, { readings });
     out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
-    behind(taken, cost.xp, () => go(i + 1), cost.tasks);
+    behind(taken, cost.xp, () => go(i + 1), cost.tasks, cost.took);
   };
   go(0);
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
@@ -148,8 +157,8 @@ export function chainCan(game, data, sim, steps, { readings = PLAN, luck = 1 } =
  * what it has reached), xp: { skill: XP the answer pays } }. Throws where the step cannot be had as the account is.
  */
 export function stepCost(game, data, sim, step, opts = {}) {
-  const { hours, xp, tasks } = stepPlan(game, data, sim, step, opts);
-  return { hours, xp, tasks };
+  const { hours, xp, tasks, took } = stepPlan(game, data, sim, step, opts);
+  return { hours, xp, tasks, ...(took && Object.keys(took).length ? { took } : {}) };
 }
 
 /**
@@ -244,8 +253,16 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     const whole = tasks > 1e-6 ? (Math.ceil(tasks - 1e-9) - tasks) * walked / tasks : 0; // (the solver's tie-breaking pushes are no task)
     if (whole > 0 && rates.walkXp) xp.vigor = (xp.vigor || 0) + whole * rates.walkXp;
     for (const skill of Object.keys(xp)) if (!(xp[skill] > 1e-6)) delete xp[skill]; // the solver's tie-breaking pushes are no XP
+    // what the answer takes from the bank: of each thing at hand, what its columns use beyond what they make
+    const took = {};
+    for (const [res, { free }] of Object.entries(model.resources)) {
+      if (!(free > 0) || !res.startsWith('item:')) continue;
+      let net = 0;
+      for (const [id, n] of r.x) { const c = columns.get(id); net += n * (((c.uses || {})[res] || 0) - ((c.makes || {})[res] || 0)); }
+      if (net > 1e-6) took[res.slice(5)] = Math.min(free, Math.ceil(net - 1e-6)); // (whole things: a part of one taken is the thing gone)
+    }
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)
     if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);
-    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, tasks: done, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
+    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, tasks: done, took, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
   }
 }

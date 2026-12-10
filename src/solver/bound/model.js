@@ -92,7 +92,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
 /**
  * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
- *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
+ *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], drops?: { mob: { item: chance a loot roll } }, scraps?: [{ id, gold, gems: { item: n } }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
  *          own?: { seconds, hits: { band: n }, kills?: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, hp?, as?, alone? } (a plan: one run at an account's own figures), or several such, each `as` a name }],
  *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }], gold? (its reward's: counted with input.gold only) }],
@@ -313,12 +313,13 @@ export function boundModel(input) {
     }
   }
 
-  // ---- recipes a plan asks for (input.crafts: [{ id, skill, xp, uses: [{ itemId, qty }] }]): no time (rule
+  // ---- recipes a plan asks for (input.crafts: [{ id, skill, xp, made?, uses: [{ itemId, qty }] }]): no time (rule
   // craft.instant), the materials, one item made and the recipe's XP ----
   for (const c of input.crafts || []) {
     const uses = {};
     for (const u of c.uses) uses[itemRes(u.itemId)] = (uses[itemRes(u.itemId)] || 0) + u.qty;
-    columns.push({ id: 'craft:' + c.id, hours: 0, uses, makes: { ...xpMakes(c.skill, 1, c.xp), [countable('crafted:' + c.id)]: 1 } });
+    // (the item made is a thing at hand too, `made` of them where a recipe makes a batch: another recipe may ask for it)
+    columns.push({ id: 'craft:' + c.id, hours: 0, uses, makes: { ...xpMakes(c.skill, 1, c.xp), [countable('crafted:' + c.id)]: 1, ...(best.inputs ? { [itemRes(c.id)]: c.made || 1 } : {}) } });
   }
 
   // ---- slay: one clear = the kill, the corrupted re-kill when it happens, and the respawn ----
@@ -399,6 +400,21 @@ export function boundModel(input) {
     }
     }
   }
+  // ---- what a plan's kills leave as items (input.drops: { mob: { item: chance a loot roll } }: the rare drops its
+  // recipes ask for, a gem) and a gem weapon at hand scrapped for its gems (input.scraps: [{ id, gold, gems: { item:
+  // n } }]: no time, the weapon and the gold) ----
+  if (best.inputs) {
+    for (const [mob, drops] of Object.entries(input.drops || {})) for (const c of columns) {
+      const rolls = c.makes && c.makes['lootRoll:' + mob];
+      if (rolls > 0) for (const [item, chance] of Object.entries(drops)) c.makes[itemRes(item)] = (c.makes[itemRes(item)] || 0) + rolls * chance;
+    }
+    for (const sc of input.scraps || []) {
+      const makes = {};
+      for (const [item, n] of Object.entries(sc.gems)) makes[itemRes(item)] = n;
+      columns.push({ id: 'scrapgem:' + sc.id, hours: 0, uses: { [itemRes(sc.id)]: 1, ...(gold && sc.gold > 0 ? { [gold]: sc.gold } : {}) }, makes });
+    }
+  }
+
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
   // (a plan at an account's own rates: the mean time of a clear, failed tries and all, and the HP it eats)
   for (const r of input.raids || []) {

@@ -343,6 +343,32 @@ test('a plan can count what processing takes and makes, and an item made by a re
   assert.equal(held.resources['gathered:copper_ore'].free || 0, 0);
 });
 
+test('a plan\'s kills give the items its recipes ask for (drops), and a gem weapon at hand can be scrapped for its gems at its gold', () => {
+  const ore = { skill: 'mine', id: 'copper_ore', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'copper_ore', weight: 1 }] };
+  const bar = { skill: 'smith', id: 'copper_bar', tier: 0, level: 1, xp: 8, kind: 'processing', input: 'copper_ore', loot: null };
+  const dagger = { id: 'copper_dagger', skill: 'smith', xp: 20, uses: [{ itemId: 'copper_bar', qty: 10 }] };
+  const gemmed = { id: 'feeble_copper_dagger', skill: 'smith', xp: 0, uses: [{ itemId: 'copper_dagger', qty: 1 }, { itemId: 'feeble_gem', qty: 1 }] };
+  const plan = over => { const x = base({ activities: [ore, bar], encounters: [{ taskId: 'slime', level: 1, slayXp: 4 }], crafts: [dagger, gemmed], drops: { slime: { feeble_gem: 0.01 } },
+    xpLedger: { mine: { closed: true }, smith: { closed: true }, slay: { closed: true }, alms: { closed: true } }, ...over }); x.best.skilling.smith = { ...plain, scrapDivisor: 2 }; x.best.inputs = true; return x; };
+  const want = model => solveEconomy({ ...model, needs: [...model.needs, { id: 'gemmed', terms: [['crafted:feeble_copper_dagger', 1]], atLeast: 1 }] });
+  // a kill's loot roll gives a hundredth of a gem: the gem weapon is a dagger (20 actions of 2 s) and 100 kills
+  const model = boundModel(plan()), kill = model.columns.find(c => c.id === 'kill:slime');
+  near(kill.makes['item:feeble_gem'], 0.01 * kill.makes['lootRoll:slime']);
+  near(model.columns.find(c => c.id === 'luckykill:slime').makes['item:feeble_gem'], 0.01);
+  near(want(model).hours, (20 * 2) / 3600 + 100 * kill.hours);
+  // the floor says nothing of drops as items
+  const floor = plan(); delete floor.best.inputs;
+  assert.equal(boundModel(floor).columns.find(c => c.id === 'kill:slime').makes['item:feeble_gem'], undefined);
+  // an old gem weapon held gives its gem back for 100 gold: with the gold at hand only the new dagger is left to make
+  const gold = { makes: {}, xp: 1, held: 100 }, scraps = [{ id: 'feeble_stone_dagger', gold: 100, gems: { feeble_gem: 1 } }];
+  const old = boundModel(plan({ gold, scraps, stock: { feeble_stone_dagger: 1 } })), scrap = old.columns.find(c => c.id === 'scrapgem:feeble_stone_dagger');
+  assert.deepEqual([scrap.hours, scrap.uses, scrap.makes], [0, { 'item:feeble_stone_dagger': 1, gold: 100 }, { 'item:feeble_gem': 1 }]);
+  near(want(old).hours, (20 * 2) / 3600);
+  // without the gold, or without the weapon, the gem is fought for
+  near(want(boundModel(plan({ gold: { ...gold, held: 0 }, scraps, stock: { feeble_stone_dagger: 1 } }))).hours, want(model).hours);
+  near(want(boundModel(plan({ gold, scraps }))).hours, want(model).hours);
+});
+
 test('a plan that counts inputs: a failed action uses its input too, a material save keeps it, and without an input the action runs on scraps', () => {
   const ore = { skill: 'mine', id: 'copper_ore', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'copper_ore', weight: 1 }] };
   const bar = { skill: 'smith', id: 'copper_bar', tier: 0, level: 1, xp: 8, kind: 'processing', input: 'copper_ore', loot: null };

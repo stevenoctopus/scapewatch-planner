@@ -60,7 +60,7 @@ import { chaosBandChance } from '../sim/chaos.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
-import { crafting } from '../sim/craft.js';
+import { crafting, scrapping } from '../sim/craft.js';
 import { plunderGold, withPurses, almsXp } from '../sim/gold.js';
 import { leverCost, leverRange } from '../sim/levers.js';
 
@@ -1104,11 +1104,30 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   if (inputs) {
     input.best = { ...input.best, inputs: true };
     input.stock = Object.fromEntries(sim.items);
-    input.crafts = crafts.flatMap(id => {
+    // (the gear worn is at hand: a chain wears what its steps made without banking it, and a recipe may ask for it)
+    const world = sim.log.world;
+    for (const id of Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {})) if (typeof id === 'string' && world.items[id] && !(input.stock[id] > 0)) input.stock[id] = 1;
+    // a recipe asked for brings the recipes of its own materials (a gem weapon's base weapon), as far as the levels allow
+    const recipes = new Map();
+    const add = id => {
+      if (recipes.has(id)) return;
       let made;
-      try { made = crafting(sim.log.world, sim.d, () => Infinity, id, { readings }); } catch (e) { return []; }
-      return [{ id, skill: made.skill, xp: made.xp, uses: made.uses.map(u => ({ itemId: u.itemId, qty: u.qty })) }];
-    });
+      try { made = crafting(world, sim.d, () => Infinity, id, { readings }); } catch (e) { return; }
+      recipes.set(id, { id, skill: made.skill, xp: made.xp, made: made.made, uses: made.uses.map(u => ({ itemId: u.itemId, qty: u.qty })) });
+      for (const u of made.uses) if (world.recipes[u.itemId]) add(u.itemId);
+    };
+    crafts.forEach(add);
+    input.crafts = [...recipes.values()];
+    if (input.crafts.length) {
+      // what the recipes ask for that a mob drops (a gem): each loot roll of that mob leaves it at its chance
+      const asked = new Set(input.crafts.flatMap(c => c.uses.map(u => u.itemId)));
+      input.drops = {};
+      for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from && w.from.of === 'lootRoll' && asked.has(e.itemId)) (input.drops[w.from.encounter] ||= {})[e.itemId] = w.chance;
+      // a gem weapon at hand gives its gems back when scrapped, for its gold (rule gem.scrap)
+      input.scraps = Object.keys(input.stock).filter(id => input.stock[id] > 0 && world.items[id] && world.items[id].gemTier).flatMap(id => {
+        try { const back = scrapping(world, () => Infinity, id); return [{ id, gold: back.gold, gems: back.gems }]; } catch (e) { return []; }
+      });
+    }
   }
   // a Glyph asks a clear under a time: in a dungeon the account clears, the share of its clears that are that fast
   // (none of them: the floor's figure stays, one clear, and with `only` the entry cannot be had now)
