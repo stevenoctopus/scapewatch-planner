@@ -92,7 +92,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
 
 /**
  * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
- *          chests: [{ tier, rolls, xp?: { skill, amount } }], kept?: { chest tier: item (a plan: a finished scroll kept as the unopened chest) }, encounters: [{ taskId,
+ *          chests: [{ tier, rolls, xp?: { skill, amount } }], kept?: { chest tier: item (a plan: a finished scroll kept as the unopened chest) }, steps?: { of: { tier: steps of a scroll }, walk?: seconds, by?: { 'skill/activity': chance } } (a plan: a rolled scroll is finished by its steps), encounters: [{ taskId,
  *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], drops?: { mob: { item: chance a loot roll } }, scraps?: [{ id, gold, gems: { item: n } }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
  *          own?: { seconds, hits: { band: n }, kills?: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, hp?, as?, alone? } (a plan: one run at an account's own figures), or several such, each `as` a name }],
@@ -226,6 +226,15 @@ export function boundModel(input) {
   // processing and by recipes. What is held is no gathering done: `gathered:` stays the count the log asks.
   const itemRes = id => (best.inputs ? declare('item:' + id, { closed: true, free: (input.stock || {})[id] || 0 }) : countable('gathered:' + id));
 
+  // ---- the steps of a scroll (input.steps: { of: { tier: steps of a scroll }, walk?: seconds of a walk that does
+  // one, by?: { 'skill/activity': the chance a successful action does one } }, a plan; the floor is told nothing:
+  // there a rolled scroll is a chest, its steps take no time). With steps a scroll row makes a rolled scroll
+  // (`rolled:tN`), and `finish:tN` makes the finished one of it and its steps. A step is counted by the highest
+  // scroll tier it can be of (`step:tK`, good for any tier below as well): rules scroll.step, scroll.discover ----
+  const steps = input.steps || null, topStep = steps ? Math.max(0, ...(input.chests || []).map(c => c.tier)) : 0;
+  const rolled = res => (steps && /^scroll:t\d+$/.test(res) ? 'rolled:t' + res.slice(8) : res);
+  const stepRes = tier => declare('step:t' + Math.min(tier, topStep), { closed: true, sources: ['a walk to the step\'s spot', 'the rolls of Discover actions'] });
+
   // ---- skilling ----
   for (const a of activities) {
     // the skill's best-ever figures, or the activity's own where they are given (a plan at an account's own rates:
@@ -250,12 +259,16 @@ export function boundModel(input) {
       // (a Lucky cooldown is `times` actions, each at the Lucky XP: rule lucky.progress, measured)
       const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp * times : 1));
       if (lucky) m[luck] = (m[luck] || 0) + xpAction * rules.luckyXp * times, m['xp:any'] += xpAction * rules.luckyXp * times;
-      if (!scrap) m[countable('action:' + a.skill + '/' + a.id)] = times;
-      if (!scrap) m[countable('action:' + a.skill + '/t' + a.tier)] = times;
+      // (what an action rolls of itself, it rolls when it succeeds: rules activity.loot, plunder.gauntlets, almanac.roll)
+      if (!scrap) m[countable('action:' + a.skill + '/' + a.id)] = times * (lucky ? 1 : got);
+      if (!scrap) m[countable('action:' + a.skill + '/t' + a.tier)] = times * (lucky ? 1 : got);
       for (const r of scrap ? [] : a.loot || []) if (r.resource || r.itemId) {
-        const k = countable(r.resource || 'gathered:' + r.itemId), n = times * items * r.weight / weight; m[k] = (m[k] || 0) + n;
+        const k = countable(r.resource ? rolled(r.resource) : 'gathered:' + r.itemId), n = times * items * r.weight / weight; m[k] = (m[k] || 0) + n;
         if (best.inputs && r.itemId) { const thing = itemRes(r.itemId); m[thing] = (m[thing] || 0) + n; }
       }
+      // (a cooldown that worked rolls once for a step of a scroll, a Lucky one once too: rule scroll.discoverRoll as planned)
+      const stepBy = steps && steps.by && steps.by[a.skill + '/' + a.id];
+      if (stepBy && !scrap) m[stepRes(a.tier + 1)] = (lucky ? 1 : times * got) * stepBy;
       const tasks = times * items / size.min;
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
       m[slot] = slotsPerHour * (hours + walked(tasks).seconds / HOUR) + (lucky ? 0 : f('skilling') * tasks);
@@ -509,8 +522,14 @@ export function boundModel(input) {
     makes[roll] = c.rolls;
     columns.push({ id: 'open:t' + c.tier, hours: 0, uses: { [scroll]: 1 }, makes });
     // (a plan whose recipes ask for the chest itself, input.kept: { tier: item }: it is kept and not opened)
+    if (steps) columns.push({ id: 'finish:t' + c.tier, hours: 0, uses: { [countable('rolled:t' + c.tier)]: 1, ...(steps.of[c.tier] > 0 ? { [stepRes(c.tier)]: steps.of[c.tier] } : {}) }, makes: { [scroll]: 1 } });
     const kept = best.inputs && (input.kept || {})[c.tier];
     if (kept) columns.push({ id: 'keep:' + kept, hours: 0, uses: { [scroll]: 1 }, makes: { [itemRes(kept)]: 1 } });
+  }
+  if (steps) {
+    // a step good for a tier is good for the tier below; a walk of its own does a step of any tier
+    for (let k = topStep; k > 0; k--) columns.push({ id: 'steps:t' + k, hours: 0, uses: { [stepRes(k)]: 1 }, makes: { [stepRes(k - 1)]: 1 } });
+    if (steps.walk > 0) columns.push({ id: 'step', hours: steps.walk / HOUR, makes: { [stepRes(topStep)]: 1, [slot]: slotsPerHour * steps.walk / HOUR, ...walkOf(steps.walk, 1).makes } });
   }
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
   // ---- fights: an hour of nothing but hitting, on a slay task or off it, and what a point of damage pays ----

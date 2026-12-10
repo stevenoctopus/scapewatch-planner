@@ -1116,3 +1116,32 @@ test('real game: the first crafts and finishes the log asks for are in a plan th
   sim.book.owned.delete(dagger);
   assert.ok(!planOf(g, data, sim).model.columns.some(c => c.id === 'craft:copper_dagger'));
 });
+
+test('real game: a plan counts the steps of the scrolls it finishes: a walk of its own to a skill node, or the rolls of the account\'s Discover actions at its level', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), G = g.G;
+  const { rates, input } = planInput(g, data, sim);
+  // a scroll of tier T has ceil((T + 1) / 2) steps (rule scroll.step)
+  assert.deepEqual([input.steps.of[0], input.steps.of[5], input.steps.of[10]], [1, 3, 6]);
+  // each Discover action that works does one at scrollStepChance(level): 2% at level 1 (rule scroll.discover)
+  near(input.steps.by['discover/rocks'], 0.02);
+  assert.ok(Object.keys(input.steps.by).every(key => key.startsWith('discover/')) && Object.keys(input.steps.by).length === [...sim.log.world.activities.values()].filter(a => a.skill === 'discover').length);
+  // a step walked for its own sake: the mean route from where the account's tasks leave it to a skill node, every
+  // one as likely (rule scroll.targets as planned), at its speed
+  const spots = sim.d.nodesData.filter(n => n.type === 'skill'), from = new Map();
+  for (const [k, p] of sim.queue.skillingOdds()) { const n = k.slice(k.indexOf('@') + 1); from.set(n, (from.get(n) || 0) + p); }
+  let px = 0;
+  for (const s of spots) for (const [n, p] of from) px += p * sim.d.getPathDistance(n, s.id) / spots.length;
+  near(input.steps.walk, px / rates.walk.pixelsPerSecond, 1e-9);
+  assert.ok(input.steps.walk > 60 && input.steps.walk < 3600, input.steps.walk);
+  // the model has them: a tier 10 chest is 6 steps of its scroll, and the walk is a column of that time
+  const model = boundModel(input), col = id => model.columns.find(c => c.id === id);
+  assert.deepEqual(col('finish:t10').uses, { 'rolled:t10': 1, 'step:t10': 6 });
+  near(col('step').hours, input.steps.walk / 3600);
+  near(col('do:discover/rocks').makes['step:t1'] / col('do:discover/rocks').makes['action:discover/rocks'], 0.02);
+  // a higher Discover level does them more often
+  sim.account.skills.discover.level = 99;
+  near(planInput(g, data, sim).input.steps.by['discover/rocks'], G.scrollStepChance(99));
+  near(G.scrollStepChance(99), 0.1);
+  // a plan that counts no walking counts no steps
+  assert.equal(planInput(g, data, sim, { walk: false }).input.steps, undefined);
+});

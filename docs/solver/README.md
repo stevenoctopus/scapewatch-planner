@@ -552,6 +552,20 @@ of this hangs on the Chaos Dungeon is counted at the floor's figures until the a
 (the end of a route takes those gates). A plan with them solves in 0.9 s against 0.6 s after a warm start, 18 s
 cold (estimates).
 
+A SCROLL'S STEPS TAKE TIME (plan.js planInput `input.steps`, walksOf's `step`, rates.walkStep; model.js `steps`,
+columns `finish:tN`, `step`, `steps:tK`). A plan used to count a rolled scroll as a finished one, as the floor does
+(there the steps take no time: rule scroll.targets is unknown). Now, in a plan that counts walking, a Bard scroll
+row makes a rolled scroll, and it is finished by its steps, ceil((T + 1) / 2) of them (rule scroll.step, 6 at tier
+10). A step is done by a walk of its own, the mean route from where the account's tasks leave it to a skill node,
+every one as likely (scroll.targets as planned; 986 s at a new account's speed), or by a Discover action that
+works, at scrollStepChance of the account's Discover level now (2% at level 1, 10% at 99: rule scroll.discover),
+for scrolls up to a tier above the activity. Not counted: a step passed on the way to a task (the plan is too
+long by those) and the scrolls a tier can hold at once (scroll.overLimit: the tool finishes them as they come).
+With it, WHAT AN ACTION ROLLS OF ITSELF IS ROLLED BY THE ACTIONS THAT SUCCEED (model.js `action:` units, times the
+activity's own share of successes): Thief's Gauntlets, almanacs, the jars' and Barding Notes' log entries were
+counted by every action, failed ones too. The floor is as it was (every action succeeds there). An armed new
+account's plan grows by about 2,500 h for both, with 13,500 steps of which 5,100 are walked (estimates).
+
 POTIONS ARE DRUNK WHERE A CLEAR HANGS ON THEM (plan.js drinkAlways option `needed`, withoutRaidPotions; chain.js
 step { drink, needed: true }; build.js gatesOf option `potions`, on by default). The game has one switch for
 potions in dungeons, and the tool that starts the runs can flip it before each. So a potion drunk "as needed" is

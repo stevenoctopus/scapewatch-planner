@@ -475,6 +475,11 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null, 
     // (a mob's task rolled small: fewer kills, the same walk)
     if (small && small['mob:' + id] < 0) out.smallMobs[id] = { size: middle('mob:' + id, small['mob:' + id]), walk: out.mobs[id] };
   }
+  // a step of a scroll walked for its own sake: the route from where the account's tasks leave it to the step's
+  // spot, a skill node of the map, every one as likely (rule scroll.targets as planned). A step passed on the way
+  // to a task is not counted: the plan is too long by those
+  const spots = d.nodesData.filter(n => n.type === 'skill');
+  out.step = spots.length ? spots.reduce((t, n) => t + mean(n.id), 0) / spots.length / speed : 0;
   return out;
 }
 
@@ -830,7 +835,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
     for (const [key, seconds] of Object.entries(walks.activity)) activity[key].walk = seconds;
     for (const id of Object.keys(mobs)) if (walks.mobs[id] !== undefined) mobs[id].walk = walks.mobs[id];
     rates.walkXp = pixelsPerSecond / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')); rates.walkXpPerHour = 0;
-    rates.walkOrder = walks.order;
+    rates.walkOrder = walks.order; rates.walkStep = walks.step;
     for (const [key, x] of Object.entries(walks.small)) activity[key] = { ...activity[key], small: x };
     for (const [id, x] of Object.entries(walks.smallMobs)) if (mobs[id]) mobs[id].small = x;
     if (walks.nodes) {
@@ -1094,6 +1099,15 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward, the gold of the quests and of the mobs\' loot (a chest\'s few coins and the panel\'s sales are not planned)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   input.gold = goldOf(game, data, sim, rates, readings);
+  // the steps of a scroll (a plan that counts walking; model.js input.steps): a scroll of tier T has scrollSteps(T)
+  // (rule scroll.step), each done by a walk of its own (walksOf's `step`) or by a Discover action that works, at
+  // scrollStepChance of the account's Discover level now, for scrolls up to a tier above the activity (rule
+  // scroll.discover). How many scrolls a tier holds (scroll.overLimit) is not counted: the tool finishes them as they come
+  if (rates.walkStep !== undefined) {
+    const chance = game.G.scrollStepChance(sim.account.skills.discover ? sim.account.skills.discover.level : 1);
+    input.steps = { of: Object.fromEntries(input.chests.map(c => [c.tier, game.G.scrollSteps(c.tier)])), walk: rates.walkStep,
+      by: Object.fromEntries(input.activities.filter(a => a.skill === 'discover').map(a => [a.skill + '/' + a.id, chance])) };
+  }
   // Lucky slots as the account has them (the floor hands every account both tools and two days of them): a slot a
   // day for the Lucky Stamp and for the Bounty Seal it owns, the ones ready today at hand; a written task is never
   // Lucky (queue.writ as the plan reads it), so the writ is no offer; the thank-you reward's credits are offers by

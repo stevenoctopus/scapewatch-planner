@@ -165,6 +165,11 @@ test('an activity can have rates of its own: its time, the share of its actions 
   // the first-action entry of the ore: 99 of 100 successes gather it, so 1 / (0.75 x 0.99) actions on average
   const ore = { id: 'first/copper_ore', need: { ways: [{ from: { of: 'gathered', item: 'copper_ore' }, chance: 1 }] } };
   near(lowerBound(base({ activities: [copper], entries: [ore], best })).hours, 1 / (0.75 * 0.99) * 4 / 3600);
+  // a thing rolled by the action itself (a rare of the skill, 1 in 100) is rolled by the actions that succeed
+  // (rules plunder.gauntlets, almanac.roll: "each successful action"): 100 / 0.75 actions on average
+  const rare = { id: 'rare/pick', need: { ways: [{ from: { of: 'action', skill: 'mine', activity: 'copper' }, chance: 0.01 }] } };
+  near(lowerBound(base({ activities: [copper], entries: [rare], best })).hours, 100 / 0.75 * 4 / 3600);
+  near(lowerBound(base({ activities: [copper], entries: [{ ...rare, need: { ways: [{ from: { of: 'action', skill: 'mine', tier: 0 }, chance: 0.01 }] } }], best })).hours, 100 / 0.75 * 4 / 3600);
   // 100,000 XP of copper to reach iron (12,903.2 actions of 4 s), then iron at the skill's 2 s and 40 XP
   near(lowerBound(base({ activities: [copper, iron], entries: [cape('mine', 1e6)], best })).hours, (1e5 / 7.75 * 4 + 9e5 / 40 * 2) / 3600);
   // a Lucky action never fails: a normal action pays 5 XP and ends 0.5 / 10 of a task (0.015 of a slot); a Lucky
@@ -661,6 +666,29 @@ test('treasure scrolls come from the activity that rolls them, and a chest is th
   // a tier whose chests the model was not told about stays open
   const t1 = { id: 'chest_t1/coin_purse_t1', need: { ways: [{ from: { of: 'chestRoll', tier: 1 }, chance: 0.01 }] } };
   assert.deepEqual(lowerBound(b({ entries: [t1] })).entries.omitted, [{ id: 'chest_t1/coin_purse_t1', open: ['chestRoll:t1'] }]);
+});
+
+test('a plan counts the steps of a scroll (input.steps): a rolled scroll is finished by its steps, each done by a walk of its own or by the rolls of the actions that can do one, for scrolls no more than a tier above the activity', () => {
+  const song = tier => ({ skill: 'mine', id: 'song', tier: 0, level: 1, xp: 1, kind: 'gathering', loot: [{ resource: 'scroll:t' + tier, weight: 1 }, { itemId: 'gold', weight: 99 }] });
+  const first = { id: 'skilling_gather/discover/treasure_chest_t0', need: { ways: [{ from: { of: 'scroll', tier: 0 }, chance: 1 }] } };
+  const purse = tier => ({ id: 'chest_t' + tier + '/coin_purse', need: { ways: [{ from: { of: 'chestRoll', tier }, chance: 0.01 }] } });
+  const b = over => base({ activities: [song(0)], chests: [{ tier: 0, rolls: 2 }], ...over });
+  // the log's first chest: 100 actions for the scroll, then its 3 steps, each a walk of 600 s
+  near(lowerBound(b({ entries: [first], steps: { of: { 0: 3 }, walk: 600 } })).hours, (100 * 2 + 3 * 600) / 3600);
+  // 50 chests for the purse: 150 steps
+  near(lowerBound(b({ entries: [first, purse(0)], steps: { of: { 0: 3 }, walk: 600 } })).hours, (5000 * 2 + 150 * 600) / 3600);
+  // an activity whose actions do a step 1 time in 10 (steps.by): 10 actions of 2 s a step, less than the walk
+  const dig = { skill: 'mine', id: 'dig', tier: 0, level: 1, xp: 1, kind: 'gathering', loot: null };
+  const by = { 'mine/dig': 0.1 };
+  near(lowerBound(b({ activities: [song(0), dig], entries: [first, purse(0)], steps: { of: { 0: 3 }, walk: 600, by } })).hours, (5000 * 2 + 150 * 10 * 2) / 3600);
+  // with no walk told (no map), the steps are those actions' alone
+  near(lowerBound(b({ activities: [song(0), dig], entries: [first], steps: { of: { 0: 3 }, by } })).hours, (100 * 2 + 3 * 10 * 2) / 3600);
+  // a scroll one tier above the activity is within its reach, one two tiers above is not: its steps are walked
+  const at = tier => b({ activities: [song(tier), dig], chests: [{ tier, rolls: 2 }], entries: [purse(tier)], steps: { of: { [tier]: 3 }, walk: 600, by } });
+  near(lowerBound(at(1)).hours, (5000 * 2 + 150 * 10 * 2) / 3600);
+  near(lowerBound(at(2)).hours, (5000 * 2 + 150 * 600) / 3600);
+  // nothing told of steps (the floor): a rolled scroll is a chest, as before
+  near(lowerBound(b({ entries: [first, purse(0)] })).hours, 5000 * 2 / 3600);
 });
 
 test('walking pays Vigor XP in every hour of play, whatever else the hour holds', () => {
