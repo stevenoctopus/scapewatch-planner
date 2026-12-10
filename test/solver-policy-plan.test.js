@@ -1054,3 +1054,28 @@ test('real game: a plan with the lever credits its own tasks earn (`grown`): eac
   assert.ok(Math.min(...given) > 0.4 && given.length === plain.length && given.every((share, i) => share > plain[i]), given + ' against ' + plain);
   assert.deepEqual(sim.skillCredits.own.plunder, G.STARTING_INDIVIDUAL_SKILL_CREDITS);
 });
+
+test('real game: potions drunk as needed (`needed`): a dungeon the account clears without them is played and priced without, one it clears only with them is played and priced with them, and the fights of slay tasks take none', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, potion = 'fortress_potion_t10';
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - skills[k].xp);
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  // every skill at its top in a plain Starfallen set: the Savage Dungeon is cleared, the Fell Dungeon is not
+  const plain = currentRates(g, data, sim), mob = Object.keys(plain.mobs)[0];
+  assert.ok(plain.raids.savage && !plain.raids.fell && plain.raidTries.fell);
+  drinkAlways(g, sim, potion, { needed: true });
+  assert.deepEqual([sim.drinks, sim.drinksNeeded, sim.d.combatPotionUse], [{ defensive: potion }, true, { combat: false, raid: true }]);
+  const rates = currentRates(g, data, sim);
+  // the Savage Dungeon and the slay fights: as without the potion, none used
+  assert.deepEqual([rates.raids.savage.potions, rates.raids.savage.seconds, rates.mobs[mob].potions, rates.mobs[mob].seconds], [undefined, plain.raids.savage.seconds, undefined, plain.mobs[mob].seconds]);
+  // the Fell Dungeon: cleared with the Fortress Potion, and a clear uses what the mobs' attacks on the party spent of it
+  assert.ok(rates.raids.fell && !rates.raidTries.fell && rates.raids.fell.potions[potion] > 0, JSON.stringify(rates.raids.fell));
+  // none in the Chaos Dungeon: its runs are as without
+  sim.book.owned.add(sim.chaosKey);
+  assert.ok(chaosOf(g, data, sim).runs.every(r => !r.spent || !(r.spent.defensive > 0)), JSON.stringify(chaosOf(g, data, sim).runs.map(r => r.spent)));
+  sim.book.owned.delete(sim.chaosKey);
+  // drunk in every dungeon after all (the game's own switch): the Savage Dungeon's runs take it too
+  drinkAlways(g, sim, potion, { raidsOnly: true });
+  assert.equal(sim.drinksNeeded, undefined);
+  assert.ok(currentRates(g, data, sim).raids.savage.potions[potion] > 0);
+});

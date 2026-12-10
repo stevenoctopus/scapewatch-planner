@@ -15,7 +15,7 @@ import { xpBonus } from '../sim/xp.js';
 import { PLAN } from '../sim/readings.js';
 import { keeping } from '../sim/kept.js';
 import { registered } from '../rules/register.js';
-import { fightOf, masterLevel, raidFood, fortressOf, BEATEN } from './plan.js';
+import { fightOf, masterLevel, raidFood, fortressOf, withoutRaidPotions, BEATEN } from './plan.js';
 
 const SPLITS = [0.5, 0.25, 0.75, 0, 1];
 
@@ -132,7 +132,9 @@ export function bandFor(game, data, sim, band, { wearing = null, most = 5e6, wit
   const raid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling'), start = raid && registered('chaos.specialCurve').value.start[band];
   if (!start) throw new Error('strength: no Chaos Dungeon band ' + band);
   const food = raidFood(game, sim), before = start - 1;
-  const beats = () => before < 1 || raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }).filter(r => r.clears.length >= before).length >= BEATEN * runs;
+  // (potions drunk as needed are for the tiered dungeons: plan.js chaosOf plays without them)
+  const play = () => raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }).filter(r => r.clears.length >= before).length >= BEATEN * runs;
+  const beats = () => before < 1 || (sim.drinksNeeded ? withoutRaidPotions(sim, play) : play());
   return raidNeed(game, data, sim, raid, beats, { wearing, most, within, splits, readings });
 }
 

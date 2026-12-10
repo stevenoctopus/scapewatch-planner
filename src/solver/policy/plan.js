@@ -530,15 +530,27 @@ export function fightsOf(game, data, sim, readings = PLAN) {
  * plan's setting, not a potion drunk): the potion is in effect in its queue without end, so the dry fights and
  * runs are played with it, and a plan that counts what things take prices every attack it lasts (currentRates'
  * `potions`) and makes the potion at the Brew panel. One potion a queue: the style's and the defensive one.
+ * raidsOnly: the game's own switch, potions in dungeons alone. needed (sim.drinksNeeded): in dungeons alone, and
+ * only in a tiered dungeon the account does not clear without them (raidsOf plays each dungeon without first: the
+ * tool flips the game's switch before a run); none in the Chaos Dungeon.
  */
-export function drinkAlways(game, sim, potionId, { raidsOnly = false } = {}) {
+export function drinkAlways(game, sim, potionId, { raidsOnly = false, needed = false } = {}) {
   const p = potionOf(game.G, potionId);
   if (!p || p.field !== 'attacksRemaining') throw new Error('plan: ' + potionId + ' is no combat potion');
   sim.drinks = { ...(sim.drinks || {}), [p.queue]: potionId };
   sim.d.activePotions = { ...(sim.d.activePotions || {}), [p.queue]: [{ potionId, attacksRemaining: 1e12 }] };
   // (the game's own switch, for every combat potion at once: in the fights of slay tasks too, or in raids alone)
-  sim.d.combatPotionUse = { combat: !raidsOnly, raid: true };
+  sim.d.combatPotionUse = { combat: !(raidsOnly || needed), raid: true };
+  if (needed) sim.drinksNeeded = true; else delete sim.drinksNeeded;
   if (sim.touch) sim.touch();
+}
+
+/** fn() with the potions of the account of `sim` left out of its dungeon runs (the game's switch off), put back after. */
+export function withoutRaidPotions(sim, fn) {
+  const d = sim.d, use = d.combatPotionUse;
+  d.combatPotionUse = { ...(use || {}), raid: false };
+  if (sim.touch) sim.touch();
+  try { return fn(); } finally { if (use === undefined) delete d.combatPotionUse; else d.combatPotionUse = use; if (sim.touch) sim.touch(); }
 }
 
 /**
@@ -590,14 +602,16 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
   const d = sim.d, level = skill => sim.account.skills[skill] ? sim.account.skills[skill].level : 1;
   const food = raidFood(game, sim);
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
-  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null],
+  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null, !!sim.drinksNeeded],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null]);
   const kept = raidsKept.get(sim);
   if (kept && kept.stamp === stamp && kept.runs === runs) return kept.odds;
-  const odds = {};
+  const odds = {}, play = id => raidOdds(game, sim, id, { runs, stock: food ? { [food]: 1000 } : null });
   for (const r of data.raids || []) {
     if (r.endless || !r.bossWave || (r.slayLevelRequired || 1) > level('slay') || (r.delveLevelRequired || 1) > level('delve')) continue;
-    odds[r.id] = raidOdds(game, sim, r.id, { runs, stock: food ? { [food]: 1000 } : null });
+    // (potions as needed, drinkAlways' `needed`: without them first, and with them where no run without clears)
+    const dry = sim.drinksNeeded ? withoutRaidPotions(sim, () => play(r.id)) : null;
+    odds[r.id] = dry && dry.cleared > 0 ? dry : play(r.id);
   }
   raidsKept.set(sim, { stamp, runs, odds });
   return odds;
@@ -693,11 +707,13 @@ export function chaosOf(game, data, sim, { runs = 10 } = {}) {
   if (sim.chaosKey && !sim.book.owned.has(sim.chaosKey)) return null;
   const heal = healOf(game, d), food = raidFood(game, sim);
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
-  const stamp = JSON.stringify([runs, sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null],
+  const stamp = JSON.stringify([runs, sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null, !!sim.drinksNeeded],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null]);
   const kept = chaosKept.get(sim) || chaosKept.set(sim, new Map()).get(sim);
   if (kept.has(stamp)) return kept.get(stamp);
-  const out = { raid: raid.id, food, runs: raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }) };
+  // (potions as needed, drinkAlways' `needed`, are for the tiered dungeons: none here)
+  const play = () => raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null });
+  const out = { raid: raid.id, food, runs: sim.drinksNeeded ? withoutRaidPotions(sim, play) : play() };
   for (const r of out.runs) r.eaten = Object.entries(r.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
   if (kept.size >= 2000) kept.delete(kept.keys().next().value);
   kept.set(stamp, out);

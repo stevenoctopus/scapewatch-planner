@@ -526,9 +526,23 @@ Brew XP), a recipe of the plan like any other. `raidsOnly` is the game's own swi
 As a step of a chain, drinking costs the first potion made. For scale (an estimate): all 70 with a Platinum
 Dagger, a plan of 226,000 h grows to 296,000 h drinking Battle Potions (T7) in every fight (2.5 million potions)
 and to 249,000 h drinking them in dungeons alone (1.7 million): at some 50 s of work a potion, a potion for all
-runs of a dungeon costs more than it saves. Not done yet: the plan's own choice by the dungeon (a run with and a
-run without, so that potions are drunk only where a clear hangs on them), spirit potions, potions as candidates
-of the builder.
+runs of a dungeon costs more than it saves. Not done yet: spirit potions.
+
+POTIONS ARE DRUNK WHERE A CLEAR HANGS ON THEM (plan.js drinkAlways option `needed`, withoutRaidPotions; chain.js
+step { drink, needed: true }; build.js gatesOf option `potions`, on by default). The game has one switch for
+potions in dungeons, and the tool that starts the runs can flip it before each. So a potion drunk "as needed" is
+drunk in dungeons alone, and only in a tiered dungeon the account does not clear without it: the plan's dry runs
+play each dungeon without potions first and with them only where none of those runs clears (none in the Chaos
+Dungeon, none in slay fights). The dungeons it clears anyway cost no potions, and the day training, a spice or
+gear makes the dungeon its own without them, the potions stop by themselves. Estimates (40 dry runs, the top
+potions the Brew level finishes): all skills 30 in an Iron set, the Feeble Dungeon is cleared in 50% of runs
+without, 68% with the defensive potion, 80% with the melee one too; all 50 in Titanium, the Dire Dungeon in 0%,
+8% and 20%; every skill at its top in a plain Starfallen set, the Fell Dungeon in 0%, 90% and 98% (the Ancient
+Dungeon in none either way). So where the account as it is does not clear a dungeon, its gate also weighs the
+defensive potion drunk as needed, and with the style's potion too where that alone does not do it, against food,
+gear and spices by the hours of the steps. What is weighed is the first potion made: the potions of every later
+run are priced in the plan, not in the choice of the gate, so a potion wins a gate easily and the spice or the
+training that ends the drinking comes later as a candidate of its own.
 
 CHAOS AND GOD GEAR ARE STEPS (model.js `leaves`, gold as a material; plan.js planInput `leaves`, asksChaos;
 build.js upgradesOf, option `chaos`). A Chaos piece is a recipe like any other: the piece worn (a weapon with all

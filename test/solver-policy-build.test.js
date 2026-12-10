@@ -451,11 +451,11 @@ test('real game: where no training or food clears a dungeon, the Chef\'s Spices 
   // every skill at its top, a plain Starfallen set, whale: the Fell Dungeon is not cleared, and there is nothing to
   // train or cook. Without the Fortress rares (`rares` false) the gate is the one smithed piece above what is worn
   assert.equal(cleared(), 0);
-  const helm = gatesOf(g, data, sim, tablet, { rares: false });
+  const helm = gatesOf(g, data, sim, tablet, { rares: false, potions: false });
   assert.deepEqual(helm, [{ craft: 'helm_of_the_depths' }]);
   // a bite heals a fifth more for each Chef's Spice (and comes a quarter second sooner for each Hot Sauce): one
   // spice does it here, and hits of the first band's pool until luck gives it take far fewer hours than the helm
-  const gate = gatesOf(g, data, sim, tablet);
+  const gate = gatesOf(g, data, sim, tablet, { potions: false });
   assert.deepEqual(gate, [{ pool: 'fortress_t1', until: 'raid_gauntlet/chef_spice_t1' }]);
   assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks]), before);
   // as a chain takes it: a hit of the pool for as long as the spice is not owned, every member won on the way kept
@@ -558,4 +558,29 @@ test('real game: the nearest of what a plan still counts at the floor\'s figures
   // each has a gate of levels (gatesOf), and the mobs not beaten are named as before
   assert.ok(gatesOf(g, data, sim, fort[0].entry).length > 0);
   assert.ok(far.near.some(x => x.key.startsWith('kill:')));
+});
+
+test('real game: where no training or food clears a dungeon, a potion drunk as needed is weighed as its gate: the defensive potion the Brew level finishes, drunk only where no run without it clears', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, tablet = 'raid_fell/dungeon_tablet_t4';
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - skills[k].xp);
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const state = () => JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks, sim.drinks || null, sim.d.activePotions || null, sim.d.combatPotionUse || null, sim.drinksNeeded || null]), before = state();
+  // every skill at its top, a plain Starfallen set: the Fell Dungeon is not cleared. The Fortress Potion (the
+  // defensive potion of Brew 99) clears it, and making the first one takes far less than the spice's hits
+  const gate = gatesOf(g, data, sim, tablet);
+  assert.deepEqual(gate, [{ drink: 'fortress_potion_t10', needed: true }]);
+  assert.equal(state(), before);
+  const spice = gatesOf(g, data, sim, tablet, { potions: false });
+  const hours = steps => chainPlan(g, data, sim, steps, { rest: false }).hours;
+  assert.ok(hours(gate) < hours(() => (sim.book.owned.has(spice[0].until) ? null : { pool: spice[0].pool })));
+  // behind the step the Tablet can be had: the dungeon is the account's own, on the potion
+  const chain = chainPlan(g, data, sim, [...gate, tablet], { rest: false });
+  assert.equal(chain.steps.length, 2);
+  assert.throws(() => chainPlan(g, data, sim, [tablet], { rest: false }), /cannot be had/);
+  assert.equal(state(), before);
+  // an account that drinks it so already asks nothing more
+  const drunk = [];
+  chainPlan(g, data, sim, i => { if (i === 1) drunk.push(gatesOf(g, data, sim, tablet)); return [gate[0]][i]; }, { rest: false });
+  assert.deepEqual(drunk, [[]]);
 });

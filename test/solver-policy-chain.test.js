@@ -396,6 +396,13 @@ test('real game: a combat potion to drink in fights from now on is a step (`drin
   assert.deepEqual(use, [null, { combat: false, raid: true }, { combat: true, raid: true }]);
   assert.equal(JSON.stringify(sim.d.combatPotionUse), was);
   assert.throws(() => chainPlan(g, data, sim, [scoped, scoped], { rest: false }), /drunk already/);
+  // as needed (`needed`: only in the dungeons it does not clear without, plan.js drinkAlways): a step of its own
+  // after the same potion in raids alone, set for what comes after it and put back
+  const needed = { drink: 'skirmish_potion_t0', needed: true }, marks = [];
+  chainPlan(g, data, sim, i => { marks.push([sim.drinksNeeded, i ? { ...sim.d.combatPotionUse } : null]); return [scoped, needed][i]; }, { rest: false });
+  assert.deepEqual(marks, [[undefined, null], [undefined, { combat: false, raid: true }], [true, { combat: false, raid: true }]]);
+  assert.deepEqual([sim.drinksNeeded, JSON.stringify(sim.d.combatPotionUse)], [undefined, was]);
+  assert.throws(() => chainPlan(g, data, sim, [needed, needed], { rest: false }), /drunk already/);
 });
 
 test('real game: a recipe whose materials come by the way: a Chaos bar is a Chaos ore (one in 2,500 Starfallen ores gathered leaves one), 1,000 Starfallen bars and a million gold', { skip }, () => {

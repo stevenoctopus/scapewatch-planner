@@ -48,7 +48,7 @@ export function poolDraw(sim, id, { luck = 1 } = {}) {
 const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : step.wear !== undefined ? 'wear' : step.drink !== undefined ? 'drink' : 'level');
 /** The items of a craft step: one item or, for a set made as one step, several. */
 export const craftsOf = step => [].concat(step.craft);
-const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' + '), pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, wear: () => 'wear ' + step.wear, drink: () => 'drink ' + step.drink + (step.raidsOnly ? ' in raids' : ''), level: () => step.skill + ' ' + step.level })[kindOf(step)]();
+const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' + '), pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, wear: () => 'wear ' + step.wear, drink: () => 'drink ' + step.drink + (step.needed ? ' as needed' : step.raidsOnly ? ' in raids' : ''), level: () => step.skill + ' ' + step.level })[kindOf(step)]();
 
 /**
  * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id } (or { craft: [item ids] }:
@@ -120,9 +120,9 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       }
       if (kind(step) === 'drink') {
         // (the potion is in effect in its queue from here on, and the plans price its charges: plan.js drinkAlways)
-        const drinks = sim.drinks, potions = d.activePotions, use = d.combatPotionUse;
-        try { drinkAlways(game, sim, step.drink, { raidsOnly: !!step.raidsOnly }); return gained(); }
-        finally { if (drinks === undefined) delete sim.drinks; else sim.drinks = drinks; d.activePotions = potions; if (use === undefined) delete d.combatPotionUse; else d.combatPotionUse = use; if (sim.touch) sim.touch(); }
+        const drinks = sim.drinks, potions = d.activePotions, use = d.combatPotionUse, needed = sim.drinksNeeded;
+        try { drinkAlways(game, sim, step.drink, { raidsOnly: !!step.raidsOnly, needed: !!step.needed }); return gained(); }
+        finally { if (drinks === undefined) delete sim.drinks; else sim.drinks = drinks; d.activePotions = potions; if (use === undefined) delete d.combatPotionUse; else d.combatPotionUse = use; if (needed === undefined) delete sim.drinksNeeded; else sim.drinksNeeded = needed; if (sim.touch) sim.touch(); }
       }
       if (kind(step) === 'craft' || kind(step) === 'wear') {
         const worn = d.equipmentLoadouts;
@@ -238,7 +238,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     } else if (k === 'drink') {
       const p = potionOf(game.G, step.drink);
       if (!p || p.field !== 'attacksRemaining') throw new Error('chain: ' + label + ': no combat potion');
-      if ((sim.drinks || {})[p.queue] === step.drink && !!step.raidsOnly === !!(d.combatPotionUse && d.combatPotionUse.combat === false)) throw new Error('chain: ' + label + ': drunk already');
+      if ((sim.drinks || {})[p.queue] === step.drink && !!step.needed === !!sim.drinksNeeded && !!(step.raidsOnly || step.needed) === !!(d.combatPotionUse && d.combatPotionUse.combat === false)) throw new Error('chain: ' + label + ': drunk already');
       try { finishing(world, d, () => Infinity, step.drink); } catch (e) { throw new Error('chain: ' + e.message.replace(/^finish: /, '') + ' when its step comes'); }
     } else if (k === 'craft') {
       for (const item of craftsOf(step)) {

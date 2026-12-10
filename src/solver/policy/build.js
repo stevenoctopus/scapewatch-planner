@@ -24,11 +24,13 @@
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
-import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel, fortressOf } from './plan.js';
+import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel, fortressOf, drinkAlways } from './plan.js';
 import { strengthFor, clearFor, bandFor, fortressFor, fortressTarget, fortressDoes } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
 import { suits } from '../sim/gear.js';
+import { fightSheet } from '../sim/fight.js';
+import { finishing } from '../sim/craft.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { fortressBandChance } from '../entries/index.js';
@@ -91,9 +93,10 @@ const smithedSet = (data, sim, tier) => {
 
 const FOOD = ['fish', 'cook'];
 // a step that is behind the account of `sim` already: a rung its level has passed, an item of a gate it wears by
-// then, a pool hit asked until a member it owns ({ pool, until: entry id })
+// then, a pool hit asked until a member it owns ({ pool, until: entry id }), a potion it drinks
 const wornBy = sim => (sim.d.equipmentLoadouts || {})[sim.loadout] || {};
 const passedBy = sim => step => typeof step !== 'string' && step.talent === undefined && (step.pool !== undefined ? step.until !== undefined && sim.book.owned.has(step.until)
+  : step.drink !== undefined ? Object.values(sim.drinks || {}).includes(step.drink)
   : step.wear !== undefined ? Object.values(wornBy(sim)).includes(step.wear)
     : step.craft !== undefined ? craftsOf(step).every(item => Object.values(wornBy(sim)).includes(item)) : step.level <= sim.account.skills[step.skill].level);
 /**
@@ -135,9 +138,9 @@ const clearsKept = new WeakMap(); // sim → { stamp of the account, found: Map(
  * [] where nothing stands before the entry that this reads; a mob or dungeon no set makes beatable within `reach`
  * gives no gate either (the entry cannot be had then, and its cost says so).
  */
-export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null, foods = 2, rares = true, luck = 1 } = {}) {
+export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null, foods = 2, rares = true, potions = true, luck = 1 } = {}) {
   const skills = sim.account.skills, entry = sim.log.entries.find(e => e.id === id);
-  const before = new Map(), after = new Map(), crafts = [], hits = [];
+  const before = new Map(), after = new Map(), crafts = [], hits = [], sips = [];
   const ask = (map, skill, level) => { if (level > skills[skill].level && level > (map.get(skill) || 0)) map.set(skill, level); };
   // fn() with Fish and Cook at `level` or above: strength.js fights and runs on the food those levels reach
   const fed = (level, fn) => {
@@ -172,10 +175,33 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
     sim.touch();
     try { return fn(); } finally { for (const k of Object.keys(was)) { if (was[k] === undefined) delete u[k]; else u[k] = was[k]; } sim.touch(); }
   };
+  // the potions to try on a dungeon no training clears: the defensive one alone, then with the potion of the style
+  // fought with, each the highest tier the Brew level finishes now; none where the account drinks already
+  const sipsOf = () => {
+    if (!potions || Object.keys(sim.drinks || {}).length) return [];
+    const G = game.G, d = sim.d, mob = Object.values(data.mobTypes)[0];
+    const style = fightSheet(d, G, game.modules, mob, { loadout: sim.loadout, held: item => sim.items.get(item) || 0, readings }).potionStyle;
+    const top = queue => Object.entries(G.COMBAT_POTION_BOOSTS).filter(([, b]) => b.style === queue).sort((a, b) => b[1].tier - a[1].tier).map(([item]) => item)
+      .find(item => { try { finishing(sim.log.world, d, () => Infinity, item); return true; } catch { return false; } });
+    const shell = top('defensive'), blade = style ? top(style) : null;
+    return [shell ? [shell] : null, shell && blade ? [shell, blade] : null].filter(Boolean);
+  };
+  // fn() with those potions drunk as needed (plan.js drinkAlways' `needed`: in dungeons alone)
+  const drinking = (list, fn) => {
+    const d = sim.d, was = { drinks: sim.drinks, potions: d.activePotions, use: d.combatPotionUse, needed: sim.drinksNeeded };
+    try { for (const item of list) drinkAlways(game, sim, item, { needed: true }); return fn(); }
+    finally {
+      if (was.drinks === undefined) delete sim.drinks; else sim.drinks = was.drinks;
+      d.activePotions = was.potions;
+      if (was.use === undefined) delete d.combatPotionUse; else d.combatPotionUse = was.use;
+      if (was.needed === undefined) delete sim.drinksNeeded; else sim.drinksNeeded = was.needed;
+      sim.touch();
+    }
+  };
   // the steps of one answer of the search alone, and the hours a chain of them takes (a rung that the XP of the
   // steps before it has passed is left out); Infinity where they cannot be had
   const stepsOf = found => [...['mine', 'smith'].flatMap(skill => (found.set.length ? rungs(sim, skill, found.level) : [])), ...FOOD.flatMap(skill => (found.fed ? rungs(sim, skill, found.fed) : [])),
-    ...found.set.map(craft => ({ craft })), ...(found.rares || []).map(r => ({ pool: r.pool, until: r.id })), ...found.need.steps.flatMap(s => rungs(sim, s.skill, s.level))];
+    ...found.set.map(craft => ({ craft })), ...(found.rares || []).map(r => ({ pool: r.pool, until: r.id })), ...(found.drinks || []).map(drink => ({ drink, needed: true })), ...found.need.steps.flatMap(s => rungs(sim, s.skill, s.level))];
   const hoursOf = found => {
     try { return chainPlan(game, data, sim, walker(sim, stepsOf(found)), { readings, luck, had, rest: false }).hours; } catch { return Infinity; }
   };
@@ -190,7 +216,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
   // the same asked with the fewest of the Chef's Spices of the Fortress bands its runs reach, lowest band first,
   // and then of their Hot Sauces, that do it (`rares`): each a hit of its band's pool until luck gives it, the
   // other members won on the way kept.
-  const search = (find, sets = true, weigh = false) => {
+  const search = (find, sets = true, weigh = false, sip = false) => {
     const plain = find(null), options = plain ? [{ need: plain, set: [], level: 0, fed: 0 }] : [];
     if (!plain || (weigh && plain.damage > 0)) for (const level of foodLevels()) { const need = fed(level, () => find(null)); if (need) options.push({ need, set: [], level: 0, fed: level }); }
     if (!plain) {
@@ -202,6 +228,11 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
         if (need) { hi = mid; best = need; } else lo = mid;
       }
       if (best) options.push({ need: best, set: [], level: 0, fed: 0, rares: bites.slice(0, hi) });
+      // (a dungeon, `sip`: the fewest potions that do it, drunk as needed)
+      for (const drinks of sip ? sipsOf() : []) {
+        const need = drinking(drinks, () => find(null));
+        if (need) { options.push({ need, set: [], level: 0, fed: 0, drinks }); break; }
+      }
     }
     for (let tier = 0, found = false; !plain && sets && !found && tier < game.G.TIER_LEVELS.length; tier++) {
       const set = smithedSet(data, sim, tier), level = game.G.TIER_LEVELS[tier];
@@ -219,18 +250,19 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
     const own = !found.set.length || crafts[0] === found.set[0];
     if (found.fed && own) for (const skill of FOOD) ask(before, skill, found.fed);
     if (own) for (const r of found.rares || []) if (!hits.some(h => h.until === r.id)) hits.push({ pool: r.pool, until: r.id });
+    if (own) for (const item of found.drinks || []) if (!sips.includes(item)) sips.push(item);
     for (const s of (found.need && own && found.need.steps) || []) ask(after, s.skill, s.level);
   };
   let rates = null;
   // (a dungeon has many entries: its search is kept while the levels, the gear and what the account owns stay)
   const keptAs = (key, make) => {
-    const d = sim.d, stamp = JSON.stringify([reach, foods, rares, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
+    const d = sim.d, stamp = JSON.stringify([reach, foods, rares, potions, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null, sim.drinks || null, !!sim.drinksNeeded]);
     let kept = clearsKept.get(sim);
     if (!kept || kept.stamp !== stamp) clearsKept.set(sim, kept = { stamp, found: new Map() });
     if (!kept.found.has(key)) kept.found.set(key, make());
     return kept.found.get(key);
   };
-  const keptSearch = (key, find) => keptAs(key, () => search(find, true, true));
+  const keptSearch = (key, find, sip = false) => keptAs(key, () => search(find, true, true, sip));
   const entries = [];
   const read = ways => {
     for (const w of ways || []) {
@@ -245,7 +277,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
         // a dungeon it does not clear (plan.js: one clear in the dry runs makes a dungeon the account's own)
         rates = rates || currentRates(game, data, sim, readings);
         if (rates.raids[w.from.raid] || (had && had.raids[w.from.raid])) continue;
-        take(keptSearch(w.from.raid, wearing => clearFor(game, data, sim, w.from.raid, { wearing, most: reach, readings })));
+        take(keptSearch(w.from.raid, wearing => clearFor(game, data, sim, w.from.raid, { wearing, most: reach, readings }), true));
       } else if (w.from.of === 'kill' && w.from.band && chaotic(data, w.from.raid)) {
         // a Chaos Dungeon band that is not its own (plan.js: nearly all dry runs clear the wave before it): the
         // Tablet that opens the dungeon, behind what stands before the Tablet, and the strength for that wave
@@ -263,7 +295,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
   };
   read(entry.need.ways);
   const levels = map => [...map].flatMap(([skill, level]) => rungs(sim, skill, level));
-  return [...levels(before), ...crafts.map(craft => ({ craft })), ...hits, ...levels(after), ...entries];
+  return [...levels(before), ...crafts.map(craft => ({ craft })), ...hits, ...sips.map(drink => ({ drink, needed: true })), ...levels(after), ...entries];
 }
 
 /**
