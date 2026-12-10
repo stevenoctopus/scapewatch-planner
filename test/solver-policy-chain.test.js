@@ -2,7 +2,7 @@
 // before it give, the XP it pays carried on, the plan of the rest last. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
+import { chainPlan, stepCost, stepPlan, poolDraw } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { planOf } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -131,4 +131,20 @@ test('real game: a Fortify level as a step costs the Fortress runs of the accoun
   // and the level it gives is a talent point for the steps after it: two nodes of the Fortify tree can be held then
   const open = sim.talents('fortify').open, chain = chainPlan(g, data, sim, [{ talent: open[0], tree: 'fortify' }, { skill: 'fortify', level: 10 }, { talent: open[1], tree: 'fortify' }], { rest: false });
   assert.deepEqual(chain.steps.map(s => s.hours > 0), [false, true, false]);
+});
+
+test('real game: a step\'s own plan: the answer of its step alone with its prices, for whoever plays the step', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const p = stepPlan(g, data, sim, lantern), c = stepCost(g, data, sim, lantern);
+  near(p.hours, c.hours);
+  assert.deepEqual(p.xp, c.xp);
+  // the answer is kills of the Rage Slime on its task; a loot roll of it is worth hours of the step, one of another mob none
+  assert.ok(p.x.get('kill:feeble_rage_slime') > 0 || p.x.get('luckykill:feeble_rage_slime') > 0);
+  assert.ok(p.worth({ makes: { 'lootRoll:feeble_rage_slime': 1 } }) > 0);
+  const other = [...p.model.columns].find(col => /^kill:/.test(col.id) && col.id !== 'kill:feeble_rage_slime');
+  assert.equal(p.worth({ makes: { ['lootRoll:' + other.id.slice(5)]: 1 } }), 0);
+  assert.ok(p.rates.mobs.feeble_rage_slime && p.model.columns.length > 0);
+  // a talent's plan is nothing to play
+  const t = stepPlan(g, data, sim, { talent: sim.talents('fortify').open[0], tree: 'fortify' });
+  assert.deepEqual([t.hours, t.xp, t.model], [0, {}, null]);
 });

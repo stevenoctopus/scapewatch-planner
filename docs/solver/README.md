@@ -861,6 +861,30 @@ item changes them through it. A plan that tries a step on the account changes th
 `sim.touch()` drops what is kept, and `raidOdds` and `fortressOdds` call it first. Before, the Fortify XP bonus
 of a Fortress run could be the one from before the step tried (the Fortify XP talent gained nothing).
 
+Playing a chain (policy/follow.js `chainPolicy`). The first step the account does not have is the one played;
+`stepPlan` (chain.js) gives its answer; a task in the rows is worth the part of that answer it carries out (its
+cooldowns up to what the answer still has of its activity or mob, Lucky or not) for the time it takes with its
+walk; where no row has such a task the pick is by the prices of the plan of the rest. Talents are spent, the
+chain's items made and worn, gold given to Alms and the Fortress run where the step's answer has them. A step's
+own prices are not used: its programme asks for little, most rows hold nothing up, and their prices are whatever
+the solver left (a shrimp came out worth as much as the dagger's ore).
+
+WHAT THE FIRST RUNS SHOWED (new account, 30 hours of play; estimates against one seed each). The chain says the
+dagger at hour 0.03, Vigor 10 at hour 0.8, the tin set at 7.6 and the Rage Slime lantern at hour 12. Played, the
+dagger came at hour 5 to 11 and Vigor 10 at hour 19 to 29, with or without rerolls and levers. Three causes,
+none of them a fault of the simulator:
+- NO WALKING IS COUNTED IN A PLAN (plan.js: a column's hours are its actions' seconds). A new account walks at
+  10 px a second and the rows send it 5,000 to 18,000 px to a task: 65% of the first hours are walking (12 tasks:
+  8 to 34 minutes of walk each). Every plan and chain total so far is the time of actions, fights and runs alone.
+- A PLAN CHOOSES ITS TASKS FREELY; the queue offers three a row. The step's activity is often not there, and
+  what is done in its place is work for later.
+- A STEP'S ANSWER LEANS ON LUCKY TASKS IT DOES NOT HAVE: the floor's allowance of Lucky slots (two days of the
+  daily tools, an offer for every reroll credit held) is at hand anew in every step of a chain, so a short step
+  is costed as all Lucky (Vigor 10: 272 Lucky cooldowns, 0.76 hours).
+So a chain is an ORDER, and its hours are a low reading of the first hundreds of hours. Next: walking and bank
+trips in the columns of a plan at the account's own speed, the queue's offers at its own levers, Lucky slots
+spent once along a chain; then the follower's rerolls and levers by the step's answer.
+
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a
 clear at the account's own figures pays that for each clear, failed tries and all (`rates.raids[id].delve`). A

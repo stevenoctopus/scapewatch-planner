@@ -15,7 +15,7 @@
 // The damage of a step's kills pays XP whether the step asks for it or not: what the step's answer leaves unpaid
 // is paid to the skill the account's XP toggle is on (sim.train), as the simulator would.
 import { boundModel } from '../bound/model.js';
-import { solveEconomy } from '../bound/economy.js';
+import { solveEconomy, worth } from '../bound/economy.js';
 import { withOwned } from '../entries/index.js';
 import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
@@ -112,7 +112,17 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
  * One step alone for the account of `sim` as it is: { hours (the least that win it at its own rates, with only
  * what it has reached), xp: { skill: XP the answer pays } }. Throws where the step cannot be had as the account is.
  */
-export function stepCost(game, data, sim, step, { readings = PLAN, luck = 1 } = {}) {
+export function stepCost(game, data, sim, step, opts = {}) {
+  const { hours, xp } = stepPlan(game, data, sim, step, opts);
+  return { hours, xp };
+}
+
+/**
+ * stepCost's answer in full, for whoever plays the step: { hours, xp, model (the step's programme: bound/model.js),
+ * rates (plan.js currentRates), x (Map column id → amount), worth({ makes, uses }) (the hours of the step that so
+ * much, made or used now, is worth at the answer's prices) }; model, rates, x and worth are null for a talent.
+ */
+export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = {}) {
   const d = sim.d, skills = sim.account.skills, world = sim.log.world;
   const kind = kindOf, name = nameOf;
   {
@@ -129,7 +139,7 @@ export function stepCost(game, data, sim, step, { readings = PLAN, luck = 1 } = 
       const level = skills[step.tree] ? skills[step.tree].level : 1, held = (d.raidTrees && d.raidTrees[step.tree] && d.raidTrees[step.tree].allocated) || [];
       const check = game.modules.RaidTreeEffects.validateAllocate(step.tree, step.talent, held, level);
       if (!check.ok) throw new Error('chain: ' + label + ' cannot be allocated when its step comes (' + check.reason + ')');
-      return { hours: 0, xp: {} };
+      return { hours: 0, xp: {}, model: null, rates: null, x: null, worth: null };
     }
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
@@ -144,13 +154,14 @@ export function stepCost(game, data, sim, step, { readings = PLAN, luck = 1 } = 
     // the step alone, as the account is now: only what it has reached, and no other need
     // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
     const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
-    const { input } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify' });
+    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify' });
     const model = boundModel(input);
     const needs = k === 'entry' ? model.needs
       : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]
         : [{ id: 'craft:' + step.craft, terms: [['crafted:' + step.craft, 1]], atLeast: 1 }];
     let r;
-    try { r = solveEconomy({ resources: model.resources, columns: model.columns, needs }); }
+    const economy = { resources: model.resources, columns: model.columns, needs };
+    try { r = solveEconomy(economy); }
     catch (e) { throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes (' + e.message + ')'); }
     if (r.status !== 'optimal' || (r.omitted && r.omitted.length)) throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes');
     const columns = new Map(model.columns.map(c => [c.id, c])), xp = {};
@@ -166,6 +177,6 @@ export function stepCost(game, data, sim, step, { readings = PLAN, luck = 1 } = 
     for (const skill of Object.keys(xp)) if (!(xp[skill] > 1e-6)) delete xp[skill]; // the solver's tie-breaking pushes are no XP
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)
     if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);
-    return { hours: r.hours, xp };
+    return { hours: r.hours, xp, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
   }
 }

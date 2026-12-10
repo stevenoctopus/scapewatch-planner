@@ -66,6 +66,14 @@ test('a bonus with a cap counts only up to it: what the task makes beyond what i
   near(taskValue(capped, account(), fishing()).bonus, 0.5);
 });
 
+test('an activity the plan can only play on scraps (a stall whose prices nobody knows) is valued by its scrap column: its divided XP, nothing bought', () => {
+  const p = plan();
+  p.rates.activity['barter/stall'] = { seconds: 5, yield: 1, double: 0, input: null, scrapDivisor: 2 };
+  p.model.columns.push({ id: 'scrap:barter/stall', hours: 5 / 3600, makes: { 'xp:fish': 5, 'task:skilling': 0.05 }, task: { per: 0.05, makes: { 'task:skilling': 1 } } });
+  const v = taskValue(p, account(), fishing({ activity: 'barter/stall', lucky: true })); // Lucky or not: 10 scrap actions
+  near(v.hours, 10 * 5 * 1e-3 + 0.1);
+});
+
 test('an activity the plan does not know is an error', () => {
   assert.throws(() => taskValue(plan(), account(), fishing({ activity: 'fish/raw_whale' })), /value: the plan has no activity fish\/raw_whale/);
 });
