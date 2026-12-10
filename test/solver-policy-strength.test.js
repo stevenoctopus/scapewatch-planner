@@ -3,9 +3,9 @@
 // are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { strengthFor, clearFor, bandFor } from '../src/solver/policy/strength.js';
+import { strengthFor, clearFor, bandFor, fortressFor } from '../src/solver/policy/strength.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { fightsOf, raidsOf, chaosOf, BEATEN } from '../src/solver/policy/plan.js';
+import { fightsOf, raidsOf, chaosOf, fortressOf, BEATEN } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -95,4 +95,29 @@ test('real game: what it takes to have a Chaos Dungeon band as the account\'s ow
   const runs = chaosOf(g, data, sim).runs;
   assert.ok(runs.filter(r => r.clears.length >= 40).length >= BEATEN * runs.length, runs.map(r => r.clears.length).join());
   assert.equal(bandFor(g, data, sim, 't3').damage, 0);
+});
+
+test('real game: what it takes for the Fortress runs to reach a wave, a sum of deposits or a band (fortressFor): the least common level of the roles\' skills and Vigor at which a run of the plan\'s own party does', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[30] - skills[k].xp);
+  sim.touch();
+  const deepest = () => Math.max(...fortressOf(g, data, sim).odds.runs.map(r => r.waves));
+  // all 30: its runs end past wave 20 and before wave 41
+  const now = deepest();
+  assert.ok(now >= 20 && now < 41, now + ' waves');
+  assert.deepEqual(fortressFor(g, data, sim, { wave: 20 }), { level: 0, steps: [] });
+  const before = JSON.stringify(skills), need = fortressFor(g, data, sim, { wave: 41 });
+  assert.ok(need.level > 30 && need.level < 99, need.level + '');
+  // the steps: that level in the two skills of each of the five roles and in Vigor, which walks the bags
+  assert.deepEqual(need.steps.map(s => s.skill).sort(), ['brew', 'cook', 'craft', 'farm', 'fish', 'forage', 'imbue', 'invoke', 'mine', 'smith', 'vigor']);
+  assert.ok(need.steps.every(s => s.level === need.level));
+  assert.equal(JSON.stringify(skills), before); // the account is as it was
+  // the band that opens at wave 41 asks no less, and a wave no level reaches without what deepens runs: nothing
+  assert.ok(fortressFor(g, data, sim, { band: 't3' }).level >= need.level);
+  assert.equal(fortressFor(g, data, sim, { wave: 141 }), null);
+  assert.throws(() => fortressFor(g, data, sim, { band: 't9' }), /strength: no Fortress band t9/);
+  // at that level a run does reach wave 41, and a level lower none does
+  const at = level => { const was = JSON.parse(before); try { for (const s of need.steps) Object.assign(skills[s.skill], { level, xp: data.xpTable[level] }); sim.touch(); return deepest(); } finally { for (const s of Object.keys(was)) Object.assign(skills[s], was[s]); sim.touch(); } };
+  assert.ok(at(need.level) >= 41);
+  assert.ok(at(need.level - 1) < 41);
 });

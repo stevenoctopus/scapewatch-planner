@@ -2,8 +2,8 @@
 // plan for every hour it takes comes next. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainBuild, gatesOf, upgradesOf } from '../src/solver/policy/build.js';
-import { strengthFor, clearFor, bandFor } from '../src/solver/policy/strength.js';
+import { chainBuild, gatesOf, upgradesOf, farOf } from '../src/solver/policy/build.js';
+import { strengthFor, clearFor, bandFor, fortressFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { planOf, planDefaults, heldReach, hadReach, farHours, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -523,4 +523,39 @@ test('real game: a Chaos Dungeon band that is not the account\'s own has a gate:
   assert.deepEqual(built.steps[0].gate, { pool: 'chaos_t1' });
   assert.ok(built.steps[0].hours > 0 && built.steps[1].gain > 0, JSON.stringify(built.steps[1]));
   assert.ok(!sim.book.owned.has(tablet)); // (the account is left as it was)
+});
+
+test('real game: a Banner, a Ledger and a band of rares that the account\'s Fortress runs do not reach have a gate: the level of the roles\' skills and Vigor at which a run does (strength.js fortressFor), as rungs', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[30] - skills[k].xp);
+  sim.touch();
+  const before = JSON.stringify([skills, [...sim.book.owned], sim.d.unlocks]);
+  const tops = steps => Object.fromEntries(steps.map(s => [s.skill, s.level])); // (rungs rise: the last of a skill is its level)
+  const all = level => Object.fromEntries(['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew', 'vigor'].map(skill => [skill, level]));
+  // all 30: the Banner of wave 20 is within its runs, the Banner of wave 40 is not
+  assert.deepEqual(gatesOf(g, data, sim, 'raid_gauntlet/gauntlet_banner_t1'), []);
+  const banner = gatesOf(g, data, sim, 'raid_gauntlet/gauntlet_banner_t2'), wave = fortressFor(g, data, sim, { wave: 40 });
+  assert.ok(wave.level > 30 && banner.every(s => s.skill && s.level > 30), JSON.stringify(banner));
+  assert.deepEqual(tops(banner), all(wave.level));
+  // a Ledger by the deposits it asks of the host, a rare by the wave its band opens at
+  assert.deepEqual(tops(gatesOf(g, data, sim, 'raid_gauntlet/gauntlet_ledger_t2')), all(fortressFor(g, data, sim, { deposits: 2850 }).level));
+  assert.deepEqual(tops(gatesOf(g, data, sim, 'raid_gauntlet/satchel_t3')), all(fortressFor(g, data, sim, { band: 't3' }).level));
+  assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.unlocks]), before);
+});
+
+test('real game: the nearest of what a plan still counts at the floor\'s figures (farOf) names the Fortress too: the lowest Banner, the lowest Ledger and a rare of the lowest band that no run of the account reaches', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[30] - skills[k].xp);
+  sim.touch();
+  // all 30: its Fortress runs end at wave 21 or 22 with under 300 deposits of the host's
+  const plan = planOf(g, data, sim, { inputs: true }), far = farOf(g, data, sim, plan);
+  assert.ok(far.all.some(id => id.startsWith('run:gauntlet@') || id === 'more:gauntlet'), JSON.stringify(far.all));
+  const fort = far.near.filter(x => x.key.startsWith('fortress:'));
+  assert.deepEqual(fort.slice(0, 2), [{ key: 'fortress:wave 40', entry: 'raid_gauntlet/gauntlet_banner_t2' }, { key: 'fortress:deposits 800', entry: 'raid_gauntlet/gauntlet_ledger_t1' }]);
+  assert.equal(fort.length, 3);
+  const band = /^fortress:band (t[23])$/.exec(fort[2].key), rare = sim.log.entries.find(e => e.id === fort[2].entry);
+  assert.ok(band && rare.need.ways.some(w => w.pool && w.from.raid === 'gauntlet' && w.from.band === band[1]), JSON.stringify(fort[2]));
+  // each has a gate of levels (gatesOf), and the mobs not beaten are named as before
+  assert.ok(gatesOf(g, data, sim, fort[0].entry).length > 0);
+  assert.ok(far.near.some(x => x.key.startsWith('kill:')));
 });

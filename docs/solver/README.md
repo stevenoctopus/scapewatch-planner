@@ -592,10 +592,26 @@ the account first beats a mob), so no candidate is ever taken for reaching somet
 all skills 50 in a Titanium set, the plan is 318,000 h, of which 506 h are at the floor's figures: every drop of
 the Savage, Fell, Ancient and Chaos mobs, the runs of four dungeons, the deep Fortress waves. With `reach`, once
 no candidate gains, the builder reads the gates of the nearest such things (the two mobs it wins the most lives
-against, the lowest dungeon not cleared, the next Chaos band) and takes the one whose steps take the fewest
+against, the lowest dungeon not cleared, the next Chaos band, the lowest Banner, Ledger and band of rares its
+Fortress runs do not reach) and takes the one whose steps take the fewest
 hours, each step told with `reach`; then the candidates are looked at again, as after any step. It ends when
 nothing left has a gate that can be had, and says what is left (`stuck`: the columns still at the floor's
-figures). Not done: gates for the Fortress waves.
+figures).
+
+THE FORTRESS HAS GATES TOO (strength.js `fortressFor`, build.js `gatesOf` and `farOf`). A Banner asks a run to see
+its wave out, a Ledger asks the host's deposits of one run, a rare asks a cleared wave of its band. What training
+adds to a run is the tier and the pace of the five roles (the gathering and the processing skill of each) and
+Vigor, which walks the bags: the gate is the least common level of those eleven skills at which one of the dry
+runs of the plan's own party does it, found by halving, as rungs. Estimates, all skills at one level, nothing
+owned: level 30 ends at wave 21 or 22, level 50 at 39 to 41, level 70 at 55 or 56, level 99 at 85 or 86 with
+17,500 to 19,500 deposits of the host's. So levels alone reach the Banners of waves 20 to 80 and the Ledgers up to
+17,000. Past that a run is deepened by what the account owns: with the Beacons and Satchels of the five bands it
+reaches at level 99 it ends at wave 95 or 96; with every Fortress entry at 109 or 110; with every pet, cape,
+talent and unlock of the game at wave 142 with 184,800 deposits (the top Banner asks wave 140, the top Ledger
+85,000). So everything of the Fortress is within the simulator's reach, and the deepest of it comes last: it has
+no gate of levels, the end of a route says so (`stuck`), and the time of a run that sees wave N is the clock's
+either way. Not done: the rares of the two deepest bands are still counted at the floor's chance a wave where
+the account's runs do not reach them.
 
 CHEF'S SPICES AND HOT SAUCES ARE PART OF A GATE (build.js gatesOf option `rares`, on by default). A Chef's
 Spice makes every bite heal a fifth more and a Hot Sauce brings the next bite a quarter second sooner; both are

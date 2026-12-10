@@ -15,7 +15,7 @@ import { xpBonus } from '../sim/xp.js';
 import { PLAN } from '../sim/readings.js';
 import { keeping } from '../sim/kept.js';
 import { registered } from '../rules/register.js';
-import { fightOf, masterLevel, raidFood, BEATEN } from './plan.js';
+import { fightOf, masterLevel, raidFood, fortressOf, BEATEN } from './plan.js';
 
 const SPLITS = [0.5, 0.25, 0.75, 0, 1];
 
@@ -134,4 +134,44 @@ export function bandFor(game, data, sim, band, { wearing = null, most = 5e6, wit
   const food = raidFood(game, sim), before = start - 1;
   const beats = () => before < 1 || raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }).filter(r => r.clears.length >= before).length >= BEATEN * runs;
   return raidNeed(game, data, sim, raid, beats, { wearing, most, within, splits, readings });
+}
+
+/** The skills whose levels deepen a Fortress run: the gathering and the processing skill of each role, and Vigor. */
+export const fortressSkills = (game, sim) => [...new Set([...Object.values(game.G.GAUNTLET_ROLES || {}).flatMap(r => [r.gatherSkill, r.processSkill]), 'vigor'])].filter(s => sim.account.skills[s]);
+
+/** What a way of a Fortress entry asks of a run: { wave } (a Banner), { deposits } (a Ledger), { band } (a rare of that band), or null. */
+export const fortressTarget = way => (way.from.of === 'wave' && way.from.band ? { band: way.from.band }
+  : way.from.of === 'run' && way.feat && way.feat.wave !== undefined ? { wave: way.feat.wave }
+  : way.from.of === 'run' && way.feat && way.feat.deposits !== undefined ? { deposits: way.feat.deposits } : null);
+
+/** Whether a Fortress run (sim/fortress.js fortressOdds' runs) does what `target` asks: (run) => boolean. */
+export function fortressDoes(game, target) {
+  const G = game.G, min = G.GAUNTLET_LOOT_MIN_CONTRIB || 0, start = target.band !== undefined ? (G.GAUNTLET_RARE_TIER_START || {})[target.band] : null;
+  if (target.band !== undefined && !start) throw new Error('strength: no Fortress band ' + target.band);
+  return r => (target.wave !== undefined ? r.waves >= target.wave : target.deposits !== undefined ? r.deposits >= target.deposits : r.clears.some(c => c.wave >= start && c.share > min));
+}
+
+/**
+ * What the account of `sim` needs for its Fortress runs to reach `target`: { wave } (a run sees that wave out: a
+ * Banner), { deposits } (the host brings in that much in a run: a Ledger) or { band } (a run clears a wave of that
+ * band of rares with the host over the game's least share of the deposits). The plan's own measure: one of the
+ * `runs` dry runs of its own party (plan.js fortressOf) does. What deepens a run by training is the tier and the
+ * pace of the five roles (the gathering and the processing skill of each) and Vigor, which walks the bags: the
+ * answer is the least common level of those eleven skills, { level, steps: [{ skill, level }] for the ones below
+ * it } (level 0 and no steps where a run reaches it as the account is), or null where their top levels do not
+ * reach it (what the account owns deepens runs further: Fortress rares, pets, capes, talents). An ESTIMATE as
+ * fortressOf's runs are; one common level is tried, not every mix of levels. The account is left as it was.
+ */
+export function fortressFor(game, data, sim, target, { runs = 20 } = {}) {
+  const G = game.G, skills = sim.account.skills, does = fortressDoes(game, target);
+  const reached = () => { const f = fortressOf(game, data, sim, { runs }); return !!f && f.odds.runs.some(does); };
+  if (reached()) return { level: 0, steps: [] };
+  const train = fortressSkills(game, sim);
+  const was = train.map(s => ({ ...skills[s] })), top = Math.max(...train.map(s => G.maxLevelFor(s)));
+  const stepsAt = level => train.map((skill, i) => ({ skill, level: Math.min(level, G.maxLevelFor(skill)), from: was[i].level })).filter(s => s.level > s.from).map(({ skill, level }) => ({ skill, level }));
+  const at = level => { for (const s of stepsAt(level)) Object.assign(skills[s.skill], { level: s.level, xp: data.xpTable[s.level] }); if (sim.touch) sim.touch(); try { return reached(); } finally { train.forEach((s, i) => Object.assign(skills[s], was[i])); if (sim.touch) sim.touch(); } };
+  let lo = Math.min(...was.map(w => w.level)), hi = top;
+  if (hi <= lo || !at(hi)) return null;
+  while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if (at(mid)) hi = mid; else lo = mid; }
+  return { level: hi, steps: stepsAt(hi) };
 }
