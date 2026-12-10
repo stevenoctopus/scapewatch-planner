@@ -583,6 +583,24 @@ default of 0.75 and 0.25 was the best or near it of eleven settings tried, but a
 without waste never bites a food larger than its missing HP), Chef's Spices and Hot Sauces as steps of a gate
 (they are Fortress rares, measured as any entry is).
 
+THE END OF A ROUTE: REACH EVERYTHING (build.js chainBuild option `reach`). A plan counts what the account has
+not reached at the floor's figures: the kills of mobs it does not beat, the runs of dungeons it does not clear,
+the Chaos bands above its own, the Fortress waves its runs do not get to (`plan.js` `farHours` lists those
+columns and their hours). Those hours are too few by an unknown factor, so a total that still holds them is not
+the account's own doing. And the builder's measure holds out what a step newly reaches (a plan grows on the day
+the account first beats a mob), so no candidate is ever taken for reaching something. For scale (an estimate):
+all skills 50 in a Titanium set, the plan is 318,000 h, of which 506 h are at the floor's figures: every drop of
+the Savage, Fell, Ancient and Chaos mobs, the runs of four dungeons, the deep Fortress waves. With `reach`, once
+no candidate gains, the builder reads the gates of the nearest such things (the two mobs it wins the most lives
+against, the lowest dungeon not cleared, the next Chaos band) and takes the one whose steps take the fewest
+hours, each step told with `reach`; then the candidates are looked at again, as after any step. It ends when
+nothing left has a gate that can be had, and says what is left (`stuck`: the columns still at the floor's
+figures). Not done: gates for the Fortress waves, and what to do where training, food and smithed sets do not
+make a dungeon clear: the boosts that do (Chef's Spices and Hot Sauces above all: at max level in a plain
+Starfallen set the Ancient Dungeon clears in none of 40 dry runs without them, in 3% with the seven spices, in
+95% with the seven sauces too; the Fell Dungeon 0%, 78% with two spices; estimates) are Fortress rares, taken
+today only by their measured gain.
+
 A LONG GATE IS PLANNED ONCE (chain.js chainPlan `memo`, `refused`). Many candidates stand behind the same gate
 (every entry of a dungeon behind the dungeon's gate), and each measure planned the gate's steps again. A `memo`
 map handed to chainPlan keeps what a chain is after each step under the steps so far, for one pick's measures.

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chainBuild, gatesOf, upgradesOf } from '../src/solver/policy/build.js';
 import { strengthFor, clearFor, bandFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
-import { planOf, planDefaults, heldReach, hadReach } from '../src/solver/policy/plan.js';
+import { planOf, planDefaults, heldReach, hadReach, farHours, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -437,6 +437,34 @@ test('real game: a whetstone behind the blueprint of a dungeon the account does 
   assert.ok(built.steps.slice(0, -1).every(s => JSON.stringify(s.gate) === JSON.stringify(last)));
   assert.ok(built.steps.at(-1).gain > 0 && built.steps[at].hours > 0, JSON.stringify(built.steps.at(-1)));
   assert.equal(skills.strike.level, 20); // (the account is left as it was)
+});
+
+test('real game: the end of a route (`reach`): once no candidate gains, the builder takes the gate of something the plan still counts at the floor\'s figures (a mob not beaten, a dungeon not cleared, the next Chaos band), the one whose steps take the fewest hours', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const before = JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]);
+  // the plan of this account counts kills of mobs it does not beat and runs of dungeons it does not clear
+  const plan = planOf(g, data, sim, { inputs: true }), far = farHours(plan.model.columns, plan.x, plan.rates);
+  assert.ok(far.hours > 0 && Object.keys(far.by).some(id => id.startsWith('kill:')) && Object.keys(far.by).some(id => id.startsWith('run:')), JSON.stringify(Object.keys(far.by)));
+  // no candidates at all (`only` and `skills` empty): without `reach` the chain is empty
+  assert.equal(chainBuild(g, data, sim, { only: [], skills: [] }).steps.length, 0);
+  // with it: one gate, whole (`most` 1 ends the chain after it), each step told with what it reaches
+  const told = [], built = chainBuild(g, data, sim, { only: [], skills: [], reach: true, most: 1, log: x => told.push(x) });
+  assert.ok(built.steps.length > 0 && built.steps.every(s => s.reach === built.steps[0].reach && s.step.skill), JSON.stringify(built.steps));
+  const entry = sim.log.entries.find(e => e.id === built.steps[0].reach), way = entry.need.ways.find(w => w.from.of === 'lootRoll' || w.from.of === 'run');
+  const own = rates => (way.from.of === 'lootRoll' ? rates.mobs[way.from.encounter] : rates.raids[way.from.raid]);
+  assert.ok(!own(plan.rates), JSON.stringify(way.from));
+  // the steps are that entry's gate as gatesOf reads it (a rung passed on the way is left out), and with them
+  // behind the account the mob is beaten (the dungeon cleared)
+  const gate = gatesOf(g, data, sim, entry.id);
+  assert.ok(built.steps.every(s => gate.some(x => x.skill === s.step.skill && x.level === s.step.level)), JSON.stringify([built.steps.map(s => s.step), gate]));
+  assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
+  for (const s of built.steps) sim.account.addXp(s.step.skill, Math.max(0, data.xpTable[s.step.level] - skills[s.step.skill].xp));
+  for (const s of built.steps) for (const [skill, xp] of Object.entries(s.xp)) if (skill !== s.step.skill) sim.account.addXp(skill, xp);
+  sim.touch();
+  assert.ok(own(currentRates(g, data, sim)), 'not its own after the gate');
 });
 
 test('real game: a Chaos Dungeon band that is not the account\'s own has a gate: the Tablet that opens the dungeon (behind its own gate), Slay 20 and Delve 20, and the strength for the wave before the band (strength.js bandFor); the next band up is a candidate for its specials', { skip }, () => {

@@ -24,7 +24,7 @@
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
-import { planOf, currentRates, heldReach, hadReach } from './plan.js';
+import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel } from './plan.js';
 import { strengthFor, clearFor, bandFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
@@ -230,7 +230,15 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
  * band that gives the God gem is the account's own (on where `only` is not given); what a recipe asks for beyond
  * the account's reach (a Chaos Dungeon component of a band not its own, the trimmed cape) leaves the piece not to
  * be had. talents: the talent points at hand are
- * spent first, each on the open node of the kind that gains the most (on where `only` is not given). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
+ * spent first, each on the open node of the kind that gains the most (on where `only` is not given). reach: the
+ * end of a route. A plan counts what the account has not reached at the floor's figures (plan.js farHours: the
+ * kills of mobs it does not beat, the runs of dungeons it does not clear, the Chaos bands above its own), and the
+ * measure of a candidate holds what a step newly reaches out, so nothing is ever taken for reaching it. With
+ * `reach`, once no candidate gains, the builder looks at what the plan still counts so (the two mobs nearest to
+ * beaten, the lowest dungeon not cleared, the next Chaos band), reads the gate of each (gatesOf) and takes the one
+ * whose steps take the fewest hours, each step told with `reach` (an entry behind it); the candidates are then
+ * looked at again as after any step. The chain ends when nothing of it has a gate that can be had: told to the
+ * log as { i, stuck: [the columns still at the floor's figures] } (the Fortress waves have no gate yet). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
  * hours of the plan of the account before it }), and ({ i, again: [step] }) the candidates looked at again because
@@ -239,7 +247,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, reach: ending = false, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   // what the account has had as its own up to the step being chosen (plan.js planInput's `had`): what the chain's
   // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
@@ -377,6 +385,46 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     return out;
   };
   const told = (i, step, note, plan) => { if (log) log({ i, step, ...note, ...(plan ? { plan: plan.hours } : {}) }); return step; };
+  // The end of a route (`reach`): what the plan still counts at the floor's figures, as { key, entry: an entry
+  // behind it } of the few nearest: the mobs not beaten that the account wins the most lives against (then by their
+  // master's level), the lowest dungeon not cleared, the next Chaos band.
+  const tieredIds = (data.raids || []).filter(r => !r.endless && r.bossWave).map(r => r.id), chaosIds = (data.raids || []).filter(r => r.endless && r.kind !== 'skilling').map(r => r.id);
+  const behindOf = test => { const e = sim.log.entries.find(x => (x.need.ways || []).some(test)); return e ? e.id : null; };
+  const farOf = plan => {
+    const by = farHours(plan.model.columns, plan.x, plan.rates).by, mobs = new Set(), raids = new Set();
+    let deep = false;
+    for (const id of Object.keys(by)) {
+      const kill = /^(?:lucky)?kill:([^@]+)/.exec(id), run = /^(?:run|more):([^@]+)/.exec(id);
+      if (kill && !plan.rates.mobs[kill[1]] && !(had && had.mobs[kill[1]])) mobs.add(kill[1]);
+      else if (run && tieredIds.includes(run[1]) && !plan.rates.raids[run[1]] && !(had && had.raids[run[1]])) raids.add(run[1]);
+      else if (run && chaosIds.includes(run[1])) deep = true;
+    }
+    const fights = plan.rates.fights || {}, level = id => { const e = data.encounters.find(x => x.taskId === id); return e ? Math.max(e.slayRequired || 1, masterLevel(game, e)) : Infinity; };
+    const near = [...mobs].sort((a, b) => ((fights[b] ? fights[b].killed : -1) - (fights[a] ? fights[a].killed : -1)) || level(a) - level(b)).slice(0, 2);
+    const out = near.map(mob => ({ key: 'kill:' + mob, entry: behindOf(w => w.from.of === 'lootRoll' && w.from.encounter === mob) }));
+    const raid = tieredIds.find(id => raids.has(id));
+    if (raid) out.push({ key: 'run:' + raid, entry: behindOf(w => w.from.of === 'run' && w.from.raid === raid) });
+    const own = [...(plan.rates.chaosSole || []), ...((had && had.bands) || [])], up = deep && Object.keys(registered('chaos.specialCurve').value.start).find(b => !own.includes(b));
+    if (up) out.push({ key: 'band:' + up, entry: behindOf(w => w.from.of === 'kill' && w.from.band === up && chaosIds.includes(w.from.raid)) });
+    return { all: Object.keys(by), near: out.filter(x => x.entry) };
+  };
+  // the gate to take next at the end of a route: of the nearest things not reached, the gate whose steps take the
+  // fewest hours ({ entry, steps }), or null where none has a gate that can be had. (A mob's gate of one rung, the
+  // Slay level of a mob the account would beat, is taken without a look at the dungeon and the band: their
+  // searches are the long part, and are made anew after every level.)
+  const reachNext = plan => {
+    let best = null;
+    for (const x of farOf(plan).near) {
+      if (best && best.steps.length === 1 && !x.key.startsWith('kill:')) break;
+      const steps = gates(x.entry).filter(step => !passed(step));
+      if (!steps.length) continue;
+      const left = [...steps], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
+      let hours;
+      try { hours = chainPlan(game, data, sim, next, { readings, luck, had, rest: false }).hours; } catch { continue; }
+      if (!best || hours < best.hours) best = { entry: x.entry, steps, hours };
+    }
+    return best;
+  };
   let table = null, age = 0, reach = null;
   const opening = [...first];
   // (a step to begin with is told once the chain has planned it: `opened` is the one the chain is planning)
@@ -509,7 +557,15 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       // the best by what is known of each; measured afresh, it is taken if it is still the best
       table.sort((a, b) => b.rate - a.rate);
       const c = table[0];
-      if (!c || !(c.gain > 0) || c.rate < least) return null;
+      if (!c || !(c.gain > 0) || c.rate < least) {
+        // the end of the route: the cheapest gate of what the plan still counts at the floor's figures
+        const reached = ending ? reachNext(plan) : null;
+        if (!reached) { if (ending && log) log({ i, stuck: farOf(plan).all }); return null; }
+        for (const step of reached.steps) pending.push({ step, note: { reach: reached.entry } });
+        const next = pending.shift();
+        notes.push(next.note);
+        return told(i, next.step, next.note, plan);
+      }
       if (c.looked) {
         // (a pool stays a candidate while it has members worth looking at beyond the one luck gives now)
         if (c.members) { const got = poolDraw(sim, c.step.pool, { luck }); c.members = c.members.filter(m => m.id !== got); c.looked = false; }
