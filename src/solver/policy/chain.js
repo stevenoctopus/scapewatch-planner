@@ -120,7 +120,8 @@ export function stepCost(game, data, sim, step, opts = {}) {
 /**
  * stepCost's answer in full, for whoever plays the step: { hours, xp, model (the step's programme: bound/model.js),
  * rates (plan.js currentRates), x (Map column id → amount), worth({ makes, uses }) (the hours of the step that so
- * much, made or used now, is worth at the answer's prices) }; model, rates, x and worth are null for a talent.
+ * much, made or used now, is worth at the answer's prices), whole (the hours in `hours` beyond the answer's: the
+ * rest of the walks to the tasks the answer plays a part of) }; model, rates, x and worth are null for a talent.
  */
 export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = {}) {
   const d = sim.d, skills = sim.account.skills, world = sim.log.world;
@@ -139,7 +140,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = 
       const level = skills[step.tree] ? skills[step.tree].level : 1, held = (d.raidTrees && d.raidTrees[step.tree] && d.raidTrees[step.tree].allocated) || [];
       const check = game.modules.RaidTreeEffects.validateAllocate(step.tree, step.talent, held, level);
       if (!check.ok) throw new Error('chain: ' + label + ' cannot be allocated when its step comes (' + check.reason + ')');
-      return { hours: 0, xp: {}, model: null, rates: null, x: null, worth: null };
+      return { hours: 0, whole: 0, xp: {}, model: null, rates: null, x: null, worth: null };
     }
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
@@ -154,7 +155,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = 
     // the step alone, as the account is now: only what it has reached, and no other need
     // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
     const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
-    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify' });
+    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? [step.craft] : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify', spent: true });
     const model = boundModel(input);
     const needs = k === 'entry' ? model.needs
       : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]
@@ -174,9 +175,18 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = 
       for (const [id, n] of r.x) { const c = columns.get(id); left += n * (((c.makes || {})[damage] || 0) - ((c.uses || {})[damage] || 0)); }
       if (left > 0) for (const skill of Object.keys(skills)) { const made = train.makes['xp:' + skill]; if (made) xp[skill] = (xp[skill] || 0) + left * made; }
     }
+    // whole tasks: the answer plays parts of tasks (ten ore of a task of sixty) and its columns carry that part of
+    // the walk; play walks to a task whole, so each activity and mob of the answer is walked to for the next whole
+    // number of tasks, and those seconds pay their Vigor XP (the rest of such a task's actions is work done early,
+    // not counted here)
+    const parts = new Map();
+    for (const [id, n] of r.x) { const c = columns.get(id); if (c.walk && c.task && n > 1e-9) { const key = id.slice(id.indexOf(':') + 1); parts.set(key, (parts.get(key) || 0) + n * c.task.per); } }
+    let whole = 0;
+    for (const [key, n] of parts) whole += (Math.ceil(n - 1e-9) - n) * ((rates.activity[key] || rates.mobs[key]).walk || 0);
+    if (whole > 0 && rates.walkXp) xp.vigor = (xp.vigor || 0) + whole * rates.walkXp;
     for (const skill of Object.keys(xp)) if (!(xp[skill] > 1e-6)) delete xp[skill]; // the solver's tie-breaking pushes are no XP
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)
     if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);
-    return { hours: r.hours, xp, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
+    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
   }
 }

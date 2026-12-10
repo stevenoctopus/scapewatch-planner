@@ -419,13 +419,14 @@ function goldOf(game, data, sim, rates, readings) {
  * can make the recipes of `crafts` (item ids) that its levels allow now. `quests`: with `only`, the quests (ids) that
  * stay in the model, with the levels and runs they ask (none otherwise): for an entry that is a quest's reward.
  * `next`: with `only`, an entry of a pool stands for the next new member of its pool, whichever luck gives.
+ * `walk` false: no walk to a task is counted. `spent`: the Lucky slots that are there only once are not handed out.
  * `fortress`: with `only`, the Fortress is played whatever the entries ask (chain.js: a Fortify level as a step).
  * `reach`: { mobs: [task ids], raids: [ids] }: only these are at the account's own figures; another mob it beats
  * or dungeon it clears stays at the floor's, as if not reached yet. For comparing two accounts of which one has
  * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
  * day it can, so its plan grows on that day by hours that were not counted before (build.js).
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false } = {}) {
   let rates = currentRates(game, data, sim, readings, { walk });
   if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
   const ledger = { ...XP_LEDGER };
@@ -441,6 +442,18 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward, the gold of the quests and of the mobs\' loot (a chest\'s few coins and the panel\'s sales are not planned)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   input.gold = goldOf(game, data, sim, rates, readings);
+  // Lucky slots as the account has them (the floor hands every account both tools and two days of them): a slot a
+  // day for the Lucky Stamp and for the Bounty Seal it owns, the ones ready today at hand; a written task is never
+  // Lucky (queue.writ as the plan reads it), so the writ is no offer; the thank-you reward's credits are offers by
+  // the day. `spent`: what is there only once (the tools ready today, the reroll credits held, the Lucky tasks
+  // waiting in the queue) is not handed out: a step of a chain, which would have it anew at every step.
+  if (sim.queue.toolsOwned) {
+    const slots = tools => tools.filter(t => t === 'stamp' || t === 'seal').length, daily = registered('queue.dailyTools').value;
+    const writ = readings['queue.writ'] && readings['queue.writ'].lucky ? daily.optionRolls : 0;
+    input.rules = { ...input.rules, slotsPerDay: slots(sim.queue.toolsOwned()), slotsAtHand: spent ? 0 : slots(sim.queue.toolsReady()),
+      optionRollsPerDay: input.rules.optionRollsPerDay - daily.optionRolls + (sim.queue.toolsOwned().includes('writ') ? writ : 0) };
+  }
+  if (spent) input.gifts = { ...input.gifts, rerollCredits: 0, luckySlots: 0 };
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
   // entry needs are not followed here), only the activities it has reached and the mobs it can be sent to and beats
   if (only) { input.entries = input.entries.filter(e => only.includes(e.id)); input.quests = quests ? input.quests.filter(q => quests.includes(q.id)) : []; }

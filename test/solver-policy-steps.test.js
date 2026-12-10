@@ -45,6 +45,7 @@ test('real game: the steps of an unarmed new account begin with the weapon it ca
   assert.deepEqual(r.steps.slice(1).slice().sort(), [lantern, scope].sort());
   // and what comes after it is costed with the weapon worn: the lantern's kills at a dagger's pace, not at bare hands'
   const first = r.now.find(m => m.id === lantern);
-  assert.ok(first.cost > 5 && first.cost < 30, first.cost + ' h for the lantern');
+  // (with the walks to its tasks, and no Lucky task from a daily tool the account does not own)
+  assert.ok(first.cost > 10 && first.cost < 50, first.cost + ' h for the lantern');
   assert.equal(JSON.stringify(sim.d.equipmentLoadouts[sim.loadout] || {}), '{}');
 });

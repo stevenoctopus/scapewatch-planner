@@ -144,7 +144,29 @@ test('real game: a step\'s own plan: the answer of its step alone with its price
   const other = [...p.model.columns].find(col => /^kill:/.test(col.id) && col.id !== 'kill:feeble_rage_slime');
   assert.equal(p.worth({ makes: { ['lootRoll:' + other.id.slice(5)]: 1 } }), 0);
   assert.ok(p.rates.mobs.feeble_rage_slime && p.model.columns.length > 0);
+  // what is at hand only once (reroll credits, the tools ready today) is not at hand anew in every step
+  assert.equal(p.model.resources['slot:lucky'].free, 0);
   // a talent's plan is nothing to play
   const t = stepPlan(g, data, sim, { talent: sim.talents('fortify').open[0], tree: 'fortify' });
   assert.deepEqual([t.hours, t.xp, t.model], [0, {}, null]);
+});
+
+test('real game: a step walks to whole tasks: the dagger\'s ten ore are a part of one task of ore, and the whole walk to it is in the step', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const p = stepPlan(g, data, sim, { craft: 'copper_dagger' });
+  // the tasks of the answer, by activity
+  const tasks = {};
+  for (const c of p.model.columns) if (c.walk && p.x.get(c.id) > 1e-9) { const key = c.id.slice(c.id.indexOf(':') + 1); tasks[key] = (tasks[key] || 0) + p.x.get(c.id) * c.task.per; }
+  assert.ok(tasks['mine/copper_ore'] > 0 && tasks['mine/copper_ore'] < 1 && tasks['smith/copper_bar'] > 0 && tasks['smith/copper_bar'] < 1, JSON.stringify(tasks));
+  // each is walked to once, whole: the step is the answer's hours and the rest of those walks
+  const walk = key => (p.rates.activity[key] || p.rates.mobs[key]).walk;
+  const walks = Object.keys(tasks).reduce((t, key) => t + Math.ceil(tasks[key] - 1e-9) * walk(key), 0), rest = Object.entries(tasks).reduce((t, [key, n]) => t + (Math.ceil(n - 1e-9) - n) * walk(key), 0);
+  near(p.whole, rest / 3600);
+  assert.ok(p.hours > walks / 3600 && p.hours < walks / 3600 + 0.2, p.hours + ' against walks of ' + walks / 3600);
+  assert.deepEqual(stepCost(g, data, sim, { craft: 'copper_dagger' }).hours, p.hours);
+  // and the seconds walked pay their Vigor XP
+  assert.ok(p.xp.vigor >= walks * p.rates.walkXp * (1 - 1e-9), p.xp.vigor + ' Vigor XP against ' + walks * p.rates.walkXp);
+  // a step of many tasks walks to the next whole one: under one more walk of each activity it plays
+  const far = stepPlan(g, data, sim, { skill: 'fish', level: 10 });
+  assert.ok(far.whole >= 0 && far.whole < 3 * far.rates.activity['fish/raw_shrimp'].walk / 3600, 'whole walks ' + far.whole);
 });

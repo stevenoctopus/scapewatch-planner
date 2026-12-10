@@ -901,8 +901,25 @@ walk and trips put in. Readings (new account, one plan at today's rates for all 
 of actions become 193,290 h, of which 71,285 h are walked; a task of copper ore is walked for 1,391 s and
 one of cooking shrimp for 977 s, against some 860 s of actions for 60 ore. The first 30 steps of the chain of 150 read
 132.7 h where they read 49.1 h (Vigor 10 by hour 4, the tin set by hour 29, the Rage Slime lantern by hour 39).
-What is still low in a step: it walks a share of a task where play walks to the whole task (the dagger's ten
-ore are a sixth of a task: 0.16 h), and the two causes above.
+A step of a chain walks to WHOLE tasks (chain.js stepPlan, `whole`): its answer plays parts of tasks, and for
+each activity and mob of the answer the rest of the walk to the next whole number of tasks is added, with its
+Vigor XP (the dagger: 0.70 h, the walks to one task of ore and one of bars). The rest of such a task's actions
+is not counted (work done early), and no stock is carried along a chain: a set crafted piece by piece walks
+anew for every piece, which is on the long side by a few hours a set.
+
+LUCKY SLOTS AS THE ACCOUNT HAS THEM (plan.js planInput). The floor hands every account the Lucky Stamp and the
+Bounty Seal and two days of them at hand (the most the game allows). A plan had kept that: a new account, which
+owns neither, got two Lucky tasks a day and four at hand, and a chain got those four anew at every step (Vigor
+10 as 272 Lucky cooldowns). Now a plan counts a slot a day for each of the two tools the account owns
+(queue.toolsOwned), the ones ready today at hand (queue.toolsReady; model.js rules.slotsAtHand), the writ as no
+offer (queue.writ as the plan reads it), and with `spent` (every step of a chain) nothing that is there only
+once: no tool ready today, no offer bought with the reroll credits held, no Lucky task waiting in the queue.
+Readings (new account, the first steps of the chain of 150, estimates): dagger by hour 0.8, Vigor 10 by hour
+6.0, the tin set by hour 41, the Rage Slime lantern by hour 52.5.
+
+WHAT IS STILL LOW: THE QUEUE. A plan plays any activity at any time. In the game a task done is one of the
+options of its row, and a finished task brings one new row: a skill at even levers is in about a tenth of the
+rows. That limit, and the levers that bend it, are not in a plan yet.
 
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a

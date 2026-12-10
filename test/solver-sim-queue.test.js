@@ -166,6 +166,17 @@ test('a row offers the tools the account owns and has not used today; none witho
   assert.deepEqual(tooled({ state: { owned: new Set(['bounty_seal']) } }).q.tools(row()), ['seal']);
 });
 
+test('the tools ready now: the ones owned and not used today', () => {
+  const { q, clock, row } = tooled();
+  assert.deepEqual(q.toolsReady(), ['stamp', 'seal', 'writ']);
+  q.stamp(row());
+  assert.deepEqual(q.toolsReady(), ['seal', 'writ']);
+  clock.ms = 6 * DAY;
+  assert.deepEqual(q.toolsReady(), ['stamp', 'seal', 'writ']);
+  assert.deepEqual(make().toolsReady(), []);
+  assert.deepEqual(tooled({ state: { owned: new Set(['bounty_seal']) } }).q.toolsOwned(), ['seal']);
+});
+
 test('the Lucky Stamp makes the picked task Lucky, once a day: a new one at 00:00 UTC', () => {
   const { q, clock, row } = tooled();
   const a = row(), b = row();

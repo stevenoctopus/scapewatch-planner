@@ -99,6 +99,28 @@ test('real game: the walk to a task in an account\'s rates: minutes a task for a
   assert.ok(bare.rates.walkXpPerHour > 0);
 });
 
+test('real game: Lucky slots in a plan are the account\'s own: the daily tools it owns, the ones ready today at hand; a step of a chain is handed nothing that is there only once', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const slots = opts => { const { input } = planInput(g, data, sim, opts); return { perDay: input.rules.slotsPerDay, atHand: input.rules.slotsAtHand, rolls: input.rules.optionRollsPerDay, free: boundModel(input).resources['slot:lucky'].free }; };
+  // a new account owns no daily tool: no slot comes by the day, and what is at hand is the offers its 200 reroll credits can buy
+  const fresh = slots({}), G = g.G, chance = sim.weights._calcLuckChance(null, 'fish', false);
+  assert.deepEqual([fresh.perDay, fresh.atHand], [0, 0]);
+  assert.ok(fresh.free > 0 && fresh.free < 2, 'slots at hand ' + fresh.free);
+  // the reroll credits of the thank-you reward are offers by the day; a written task is never Lucky (queue.writ as the plan reads it)
+  near(fresh.rolls, 2 * G.THANKS_REWARD_REROLL_CREDITS / Math.min(G.REROLL_COST, G.SLAY_REROLL_COST) * (G.QUEUE_OPTIONS_PER_SLOT + G.FOURTH_OPTION_CHANCE));
+  assert.ok(chance > 0);
+  // a step of a chain: the credits and the tools ready today were at hand once, not anew for each step
+  assert.equal(slots({ now: true, only: [], spent: true }).free, 0);
+  // with the Lucky Stamp owned: one slot a day, and today's at hand; with the Bounty Seal too, two
+  const tool = item => sim.log.entries.find(e => e.id.endsWith('/' + item)).id;
+  sim.book.owned.add(tool('lucky_stamp'));
+  const stamped = slots({});
+  assert.deepEqual([stamped.perDay, stamped.atHand], [1, 1]);
+  near(stamped.free, fresh.free + 1);
+  sim.book.owned.add(tool('bounty_seal'));
+  assert.deepEqual([slots({}).perDay, slots({}).atHand, slots({ spent: true }).atHand], [2, 2, 0]);
+});
+
 test('the planner solves the plan again only when an activity is newly reached or a number of tasks has been done since', () => {
   const activities = new Map([['fish/raw_shrimp', { skill: 'fish', level: 1 }], ['fish/raw_perch', { skill: 'fish', level: 10 }]]);
   const sim = { account: { skills: { fish: { level: 1 } } }, log: { world: { activities } }, tasksDone: { fish: 0, slay: 0 } };
@@ -411,7 +433,10 @@ test('real game: what a kill pays the fighting skills at the account\'s own rate
   const r = orderPlan(g, data, sim, [[{ skill: 'heft', level: 5 }]]);
   const damage = [...r.x].reduce((t, [id, n]) => { const m = /^(?:lucky)?kill:(.+)@p0$/.exec(id); return t + (m ? n * model.columns.find(c => c.id === 'kill:' + m[1]).makes.damage : 0); }, 0);
   near(damage * heft.heft, data.xpTable[5] - sim.account.skills.heft.xp, 1e-6);
-  assert.ok(r.phases[0].hours > 0.5 && r.phases[0].hours < 10, r.phases[0].hours);
+  // (the time of those kills with the walks to their tasks; what else the first phase holds is work of the rest,
+  // which costs the same in either phase)
+  const fights = [...r.x].reduce((t, [id, n]) => { const m = /^((?:lucky)?kill:.+)@p0$/.exec(id); return t + (m ? n * model.columns.find(c => c.id === m[1]).hours : 0); }, 0);
+  assert.ok(fights > 0.5 && fights < 15, fights);
   // the plan of everything counts the fighting skills' XP too now (their capes), where the floor leaves them open
   const plan = planOf(g, data, sim);
   assert.ok(plan.entries.covered.includes('capes/heft/cape') && plan.entries.covered.includes('capes/surge/cape'), 'the capes of the fighting skills are in the plan');

@@ -282,6 +282,10 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       row.picked = 0;
       return row;
     },
+    /** The daily tools the account owns, of 'stamp', 'seal' and 'writ'. */
+    toolsOwned() { return Object.keys(TOOLS).filter(tool => owns(TOOLS[tool].item)); },
+    /** The daily tools ready now: owned and not used today. */
+    toolsReady() { return Object.keys(TOOLS).filter(ready); },
     /** The daily tools the row's picked task can take now, of 'stamp', 'seal' and 'writ'. */
     tools(row) {
       const task = row.options[row.picked];

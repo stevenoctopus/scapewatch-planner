@@ -111,6 +111,13 @@ test('a daily Lucky Stamp gives Lucky tasks with time, even when no offer is eve
   near(lowerBound(b).hours, (1e6 - 600) / (10 * (1800 - 1.25) + 20 * 1.25));
 });
 
+test('a plan says itself what Lucky slots of the daily tools are at hand (rules.slotsAtHand: the tools ready today), in place of the floor\'s two days of them', () => {
+  const b = at => { const x = base({ activities: [copper], entries: [cape('mine', 1e6)] }); x.rules.slotsPerDay = 1; x.rules.slotsAtHand = at; return x; };
+  // one stamp ready: 30 Lucky actions at hand, 10 XP more each; none ready: what comes by the day alone
+  near(lowerBound(b(1)).hours, (1e6 - 300) / (10 * (1800 - 1.25) + 20 * 1.25));
+  near(lowerBound(b(0)).hours, 1e6 / (10 * (1800 - 1.25) + 20 * 1.25));
+});
+
 test('an account under way: Lucky tasks waiting in its queue are slots at hand, and the runs it has done count toward a Tablet but toward no drop', () => {
   // two Lucky tasks at hand, of at most 30 actions each: 60 actions at 20 XP in place of 10
   near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e6)], gifts: { xp: {}, rerollCredits: 0, luckySlots: 2 } })).hours, (1e6 - 600) / 10 * 2 / 3600);

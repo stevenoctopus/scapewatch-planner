@@ -146,7 +146,8 @@ export function boundModel(input) {
   const slotsPerHour = (rules.slotsPerDay + chance * rules.optionRollsPerDay) / 24;
   // What comes by the day is counted by the game's own clock: play that starts just before a day turns has two
   // days' worth in its first minutes, so a stretch of t days holds at most t + 2 days' worth. Those two are at hand.
-  const slot = declare('slot:lucky', { closed: true, free: chance * rules.optionsPerRow * (gifts.rerollCredits || 0) / rules.rerollCost + 2 * 24 * slotsPerHour + (gifts.luckySlots || 0),
+  // (A plan says itself what of the daily tools is at hand, rules.slotsAtHand: the tools ready today.)
+  const slot = declare('slot:lucky', { closed: true, free: chance * rules.optionsPerRow * (gifts.rerollCredits || 0) / rules.rerollCost + (rules.slotsAtHand !== undefined ? rules.slotsAtHand : 2 * 24 * slotsPerHour) + (gifts.luckySlots || 0),
     sources: ['offers of finished tasks', 'rerolls paid by task, quest and thank-you credits', 'the daily Lucky Stamp and Bounty Seal'] });
   const luck = xp('luck');
 
