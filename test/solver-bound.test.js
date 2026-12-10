@@ -477,6 +477,42 @@ test('an endless raid at an account\'s own figures: a run as it goes for that ac
   assert.deepEqual(held.entries.omitted.map(o => o.id), ['raid_fort/b', 'raid_fort/banner40']);
 });
 
+test('an endless raid at own figures of several kinds of run (reset at a wave, or played out): each run brings its kills of a band and eats its HP, and the plan takes the mix that is quickest', () => {
+  const cooked = { skill: 'cook', id: 'shrimp', tier: 0, level: 1, xp: 10, kind: 'processing', input: null, loot: null };
+  const special = (id, band) => ({ id: 'raid_fort/' + id, need: { ways: [{ from: { of: 'kill', raid: 'fort', band }, chance: null, curve: 'x.curve', factor: 1 }] } });
+  // a short run (reset at wave 20: 100 s, half a hit of band t1) and a run played out (400 s, one hit of t1, a quarter of t2, wave 40 in half the runs)
+  const short = { as: '20', seconds: 100, kills: { t1: 0.5, t2: 0 }, reach: { 20: 1, 40: 0 }, xp: { delve: 30 } };
+  const long = { as: 'wipe', seconds: 400, kills: { t1: 1, t2: 0.25 }, reach: { 20: 1, 40: 0.5 }, xp: { delve: 200 }, hp: 60 };
+  const raid = fort({ own: [short, long], missing: { kill: 'the mobs of a wave are not known' } });
+  const input = (entries, over = {}) => { const x = base({ activities: [cooked], endless: [raid], entries, xpLedger: { cook: { closed: true }, delve: { closed: true } }, ...over }); x.best.skilling.cook = plain; Object.assign(x.best, { hp: 1e6, food: { 'cook/shrimp': { heal: 5 } } }); return x; };
+  const b = (entries, over) => lowerBound(input(entries, over));
+  near(b([special('a', 't1')]).hours, 2 * 100 / 3600);            // two short runs, not one played out
+  const deep = b([special('a', 't1'), special('b', 't2')]);
+  near(deep.hours, 4 * 400 / 3600);                               // band t2 comes from the long runs alone, and they bring t1 on the way
+  near(deep.x.get('run:fort~wipe'), 4);
+  assert.deepEqual(deep.entries.omitted, []);
+  near(b([feat('banner40', { wave: 40 })]).hours, 2 * 400 / 3600); // wave 40: half of the runs played out
+  // the HP a run eats is food to make: 4 long runs eat 240 HP, 40 at hand, a cooked shrimp heals 5: 40 of them at 2 s
+  const fed = input([special('b', 't2')]); fed.best.hp = 40;
+  near(lowerBound(fed).hours, (4 * 400 + 40 * 2) / 3600);
+  // its Delve XP is the runs': 1,000 XP are five runs played out (2,000 s), which is quicker than 34 short ones
+  near(b([cape('delve', 1000)]).hours, 1000 / 200 * 400 / 3600);
+  // a band no run of its own reaches stays open, with the reason
+  const none = lowerBound(input([special('c', 't3')]));
+  assert.deepEqual(none.entries.omitted, [{ id: 'raid_fort/c', open: ['kill:fort/t3'] }]);
+});
+
+test('a pool that can give an owned member again (a plan\'s reading), all members alike: the hits it takes to own the k asked for are members x (1 + 1/2 + ... + 1/k), however many there are', () => {
+  const member = i => ({ id: 'raid_fort/s' + i, need: { ways: [{ from: { of: 'wave', raid: 'fort', band: 't1' }, chance: null, curve: 'x.curve', factor: 1, pool: { id: 'fort_t1', weight: 1 } }] } });
+  const all = Array.from({ length: 24 }, (_, i) => member(i));
+  const raid = fort({ reach: [], bands: ['t1'], chance: () => 0.01, steadyFrom: 1 });
+  const hits = (entries, owned = []) => boundModel(base({ endless: [raid], entries, pools: { fort_t1: { weights: Object.fromEntries(all.map(e => [e.id, 1])), owned, any: true } } })).needs.find(n => n.id === 'pool:fort_t1').atLeast;
+  const H = k => Array.from({ length: k }, (_, i) => 1 / (i + 1)).reduce((a, x) => a + x, 0);
+  near(hits(all), 24 * H(24));
+  near(hits(all.slice(4), all.slice(0, 4).map(e => e.id)), 24 * H(20)); // four owned: twenty to go among twenty-four
+  near(hits(all.slice(0, 3)), 24 * H(3));
+});
+
 test('an endless raid: rares that roll each wave at a chance that rises with depth', () => {
   // the band rolls at 1% x waves in, up to 3%: a run of 1, 2, 3 waves expects 0.01, 0.03, 0.06 hits, and every wave
   // after the third 0.03 more for 20 s. Two items, and a hit gives one that is not owned yet: 2 expected hits.

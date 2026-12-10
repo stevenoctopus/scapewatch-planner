@@ -94,7 +94,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
  *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
- *          own?: { seconds, hits: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, alone? } (a plan: one run at an account's own figures) }],
+ *          own?: { seconds, hits: { band: n }, kills?: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, hp?, as?, alone? } (a plan: one run at an account's own figures), or several such, each `as` a name }],
  *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }], gold? (its reward's: counted with input.gold only) }],
  *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, fight?: false, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
@@ -422,17 +422,21 @@ export function boundModel(input) {
     // figures below, or, with `own.alone`, cannot be had. A band is had the cheaper way of the two, its own runs
     // or the floor's: a band asks many hits, a run that barely reaches it rolls few, and a plan must not grow
     // on the day an account reaches a band.)
-    const own = r.own, reached = new Set();
-    if (own) {
+    // (`own` can be several kinds of run, each `as` a name of its own: a Chaos Dungeon run reset at one wave or
+    // another, or played out; the plan takes the mix. `kills`: the hits it expects of a band that rolls by the kill;
+    // `hp`: the HP its food heals.)
+    const owns = [].concat(r.own || []), reached = new Set();
+    for (const own of owns) {
       const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
       const put = (res, n) => { if (n > 0) { makes[countable(res)] = n; reached.add(res); } };
       for (const [b, n] of Object.entries(own.hits || {})) put('wave:' + r.id + '/' + b, n);
+      for (const [b, n] of Object.entries(own.kills || {})) put('kill:' + r.id + '/' + b, n);
       for (const [w, n] of Object.entries(own.reach || {})) put('reach:' + r.id + '/' + w, n);
       for (const [least, n] of Object.entries(own.deposits || {})) put('deposits:' + r.id + '/' + least, n);
       for (const [skill, amount] of Object.entries(own.xp || {})) xpMakes(skill, 1, amount, makes);
-      columns.push({ id: 'run:' + r.id, hours, makes });
-      if (own.alone) continue;
+      columns.push({ id: 'run:' + r.id + (own.as !== undefined ? '~' + own.as : ''), hours, makes, ...(own.hp > 0 && hp ? { uses: { [hp]: own.hp } } : {}) });
     }
+    if (owns.some(own => own.alone)) continue;
     const bands = r.bands || [], steady = bands.length ? Math.max(r.steadyFrom, ...r.reach) : 0;
     for (const b of bands) for (const later of [1, 2, 10, 100, 1000, 100000]) {
       if (r.chance(b, steady + later) !== r.chance(b, steady)) throw new Error('bound: the chance of ' + r.id + '/' + b + ' is not steady from wave ' + steady);
@@ -578,6 +582,8 @@ export function boundModel(input) {
     const sum = ids => ids.reduce((t, m) => t + w[m], 0), total = sum(Object.keys(w));
     if (rule.next) return rule.any ? total / sum(left) : 1;
     if (!rule.any && (asked.length === left.length || asked.length > 16)) return left.length; // all that are left (or nearly: no more than that)
+    // (a hit on any member, the members asked for all of one weight: each new one of the k comes at k, k - 1, ... times that weight's share)
+    if (rule.any && asked.every(m => w[m] === w[asked[0]])) return asked.reduce((t, _, i) => t + total / (w[asked[0]] * (i + 1)), 0);
     if (asked.length > 20) throw new Error('bound: pool ' + id + ' has too many members to count the hits of');
     // the last of the members asked for: by inclusion and exclusion over the first of each subset of them
     let hits = 0;

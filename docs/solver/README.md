@@ -415,17 +415,19 @@ max HP and heals the others standing), `aim` (the enemy its special always strik
 defence) and a strike's `taunt` (every mob's next attack is on that member, told to `struck` as `taunted`). One
 observation to hold the estimate against (Steven, 2026-12-10, the hiscores): the deepest Chaos Dungeon run of any
 player is wave 115, by a player with Sight 92, Draw 99, Dodge 82, Defend 89; at those levels in Chaos gear five
-bows with a Chaos Piercing Shot clear 110 waves on the median run here and 114 on the best of 30, at a quarter
-more stats a corruption level. That player's Craft 85 and Smith 71 make no Chaos gear, though: in the gear those
-levels make the quarter gives 98 to 101 waves, which is why the growth is fitted (below).
+bows with a Chaos Piercing Shot clear 110 waves on the median run here and 114 on the best of 30, with no log
+entry owned. That player's Craft 85 and Smith 71 make no Chaos gear, though; the comparison that holds is below.
 
 THE CHAOS DUNGEON IS PLAYED ON ESTIMATED WAVES (sim/chaos.js, play.js `raid('chaos', { until, dry })`; rules
 chaos.waves, chaos.specialCurve, chaos.specialPick, chaos.death). The server makes the waves; chaos.js makes them
 as the published description reads (the register says what was taken and what is open): five mobs, one change a
-wave (replace, then corrupt in turn), twenty waves a tier, corruption without end past wave 100, an eighth more
-stats a corruption level. That eighth is FITTED to the game's hiscores (read 2026-12-10: the hundred best runs end
-at waves 103 to 115, the best solo run at 115 in 1,862 s by an account whose levels are known); a quarter, the
-step of a tiered dungeon's corrupted wave, stops that account near wave 100. A run goes wave after wave until the party is wiped (which counts as a finished run) or
+wave (replace, then corrupt in turn), twenty waves a tier, corruption without end past wave 100, a quarter more
+stats a corruption level (the step of a tiered dungeon's corrupted wave). Held against the game's hiscores (read
+2026-12-10: the hundred best runs end at waves 103 to 115, the best solo run at 115 in 1,862 s by an account whose
+levels are known): that account, in the gear its levels make, with spirit potions and the log entries it can own,
+clears 113 to 115 waves on the median run here and 116 to 117 at best. A REPLAY MUST OWN WHAT THE ACCOUNT OWNS:
+with no log entry owned the same levels and gear stop near wave 100 (the log's unlocks are worth some fifteen
+waves), which first looked like waves that were too hard. A run goes wave after wave until the party is wiped (which counts as a finished run) or
 the wave the host resets it at (`until`) is cleared. Every kill rolls each open band for a host who is standing
 (chaosBandChance: 0.00004762 a kill x waves into the band, 64 at most); a band hit gives one special of the
 band's tier, any of them, owned or not (needs.js pools `chaos_<band>`). A wave cleared rolls the run's Tablets and

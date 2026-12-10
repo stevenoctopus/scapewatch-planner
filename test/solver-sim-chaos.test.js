@@ -34,8 +34,8 @@ test('the waves: five slimes, then one change a wave: mobs replaced, then corrup
   at(1).slots[0].mob = 'x'; assert.equal(at(2).slots[1].mob, 'f_slime');
 });
 
-test('what a wave is worth: an eighth more stats a corruption level (the fitted figure), the Delve XP rate of its tier (the top rate past wave 100), the band chance by waves into the band', () => {
-  assert.deepEqual([chaosGrowth(0), chaosGrowth(1), chaosGrowth(2), chaosGrowth(11)], [0, 1.125, 1.25, 2.375]);
+test('what a wave is worth: a quarter more stats a corruption level, the Delve XP rate of its tier (the top rate past wave 100), the band chance by waves into the band', () => {
+  assert.deepEqual([chaosGrowth(0), chaosGrowth(1), chaosGrowth(2), chaosGrowth(11)], [0, 1.25, 1.5, 3.75]);
   const G = { RAID_DELVE_XP_TIER_MULT: { feeble: 0.5, dire: 0.75, savage: 1, fell: 1.25, ancient: 1.5 }, RAID_DELVE_XP_CHAOS_APEX_MULT: 1.75 };
   const all = ['feeble', 'dire', 'savage', 'fell', 'ancient'];
   assert.deepEqual([1, 20, 21, 100, 101, 140].map(w => chaosDelveRate(G, all, w)), [0.5, 0.5, 0.75, 1.5, 1.75, 1.75]);
