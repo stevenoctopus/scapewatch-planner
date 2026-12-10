@@ -21,7 +21,7 @@ import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
 import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
-import { planInput, planRows, grownCredits } from './plan.js';
+import { planInput, planRows, grownCredits, tasksByKey, planDefaults } from './plan.js';
 
 /**
  * The member luck gives next of pool `id` to the account of `sim`: one of those it does not own, by weight (a hit
@@ -106,11 +106,11 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     const step = Array.isArray(steps) ? steps[i] : steps(i, out);
     if (step === undefined || step === null) {
       if (!wanted) return;
-      const solved = credits => { const model = boundModel(planInput(game, data, sim, { readings, inputs: true, reach, credits }).input); return { model, r: solveEconomy(model, { active: planRows(game) }) }; };
+      const solved = (credits, nodes = null) => { const model = boundModel(planInput(game, data, sim, { readings, inputs: true, reach, credits, nodes }).input); return { model, r: solveEconomy(model, { active: planRows(game) }) }; };
       const first = solved(null);
       rest = first.r.hours;
       // (`grown`: again with the lever credits the rest's own tasks earn, at the middle of their growth: plan.js grownCredits)
-      if (grown) { today = rest; rest = solved(grownCredits(game, first.model.columns, first.r.x)).r.hours; }
+      if (grown) { today = rest; rest = solved(grownCredits(game, first.model.columns, first.r.x), planDefaults.nodes ? tasksByKey(first.model.columns, first.r.x) : null).r.hours; }
       return;
     }
     // (a pool's step: the member luck gives the account as it now is)

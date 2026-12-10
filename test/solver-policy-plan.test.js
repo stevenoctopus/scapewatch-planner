@@ -2,12 +2,13 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, nodeCredits, BEATEN } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
 import { gameSim } from '../src/solver/sim/game.js';
+import { leverCost } from '../src/solver/sim/levers.js';
 import { gameLowerBound } from '../src/solver/bound/game.js';
 import { skillingRates } from '../src/solver/sim/skilling.js';
 import { game, logData, logMissing } from './solver/game.js';
@@ -84,6 +85,32 @@ test('the nearest of the rows next: the share of the mean route between two task
   // the same numbers for the same places (no luck from call to call), and one place alone is no walk at all
   assert.equal(nearestShare({ from, distance, rows: 2 }), nearestShare({ from, distance, rows: 2 }));
   assert.equal(nearestShare({ from: new Map([['a', 1]]), distance, rows: 3 }), 1);
+});
+
+test('node levers set for the walks: from all at 0 the next pip is the one that saves most route for a credit, a near place up or a far one down, within the credits there are', () => {
+  const weight = n => 10 * 1.25 ** n, cost = (id, n) => 5 * (2 ** Math.abs(n) - 1), route = { a: 100, b: 300, c: 900, d: 50 };
+  const walked = (acts, at) => acts.reduce((t, x) => t + x.tasks * x.nodes.reduce((s, n) => s + weight(at.get(n)) * route[n], 0) / x.nodes.reduce((s, n) => s + weight(at.get(n)), 0), 0);
+  const focus = (activities, budget, price = cost) => nodeFocus({ activities, route: n => route[n], budget, cost: price, weight, min: -5, max: 5 });
+  const one = [{ tasks: 10, nodes: ['a', 'b'] }];
+  // no credits: nothing moves
+  assert.deepEqual([...focus(one, 0)], [['a', 0], ['b', 0]]);
+  // five credits pay one pip: the near place is then 1.25 of 2.25 of the rolls (10 x (100 x 5/9 + 300 x 4/9))
+  const pip = focus(one, 5);
+  assert.equal([...pip.values()].reduce((t, n) => t + cost('', n), 0), 5);
+  near(walked(one, pip), 10 * (100 * 1.25 + 300) / 2.25, 1e-9);
+  // credits enough: the near place at the top, the far one at the bottom
+  assert.deepEqual([...focus(one, 1e6)], [['a', 5], ['b', -5]]);
+  // an activity at one place alone has nothing to gain: its lever stays
+  assert.deepEqual([...focus([{ tasks: 10, nodes: ['d'] }], 1e6)], [['d', 0]]);
+  // pips that cost nothing (a node lever is free up to its bank's diary tier) are taken without credits
+  assert.deepEqual([...focus(one, 0, (id, n) => Math.max(0, cost(id, n) - cost(id, 2)))], [['a', 2], ['b', -2]]);
+  // a place two activities share goes by the one with more tasks: b is far for the first, near for the second
+  const two = [{ tasks: 1, nodes: ['a', 'b'] }, { tasks: 100, nodes: ['b', 'c'] }];
+  assert.deepEqual([...focus(two, 1e6)].sort(), [['a', 5], ['b', 5], ['c', -5]]);
+  // and what the setting costs is never more than the credits
+  for (const budget of [0, 5, 20, 100, 400]) assert.ok([...focus(two, budget).values()].reduce((t, n) => t + cost('', n), 0) <= budget);
+  // no pip is taken that saves nothing
+  assert.ok(walked(two, focus(two, 100)) < walked(two, focus(two, 20)) && walked(two, focus(two, 20)) < walked(two, focus(two, 0)));
 });
 
 test('real game: the walk to a task in an account\'s rates: minutes a task for a new account, by its own speed, and the plan counts it', { skip }, () => {
@@ -645,10 +672,39 @@ test('real game: a plan with the queue is solved from the queue rows that hold i
   assert.equal(planOf(g, data, sim, { only: [cape] }).solves, 1); // (the rows found are there the next time)
 });
 
+test('real game: node levers in an account\'s walks: with the tasks of a plan and the credits its activity levers leave, a skill\'s tasks are rolled nearer and its walks are shorter', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const [key, a] = [...sim.log.world.activities].find(([, x]) => x.level === 1 && x.nodes && x.nodes.length >= 4);
+  const base = currentRates(g, data, sim), tasks = { [key]: 100 };
+  assert.equal(base.nodeLevers, undefined);
+  // a new account's own pool is its ten credits, all of which its activity levers can use: none for the places
+  const all = [...sim.log.world.activities.values()].filter(x => x.skill === a.skill).length;
+  assert.equal(nodeCredits(g, sim)[a.skill], 0);
+  near(nodeCredits(g, sim, { own: { [a.skill]: 5000 } })[a.skill], sim.skillCredits.own[a.skill] + 5000 - all * leverCost(G, 'weight', G.LEVER_MAX));
+  // with no credits (and no diary tier) no lever moves and the walks are as they were
+  const none = currentRates(g, data, sim, undefined, { nodes: { tasks, credits: {} } });
+  assert.ok([...none.nodeLevers.get(a.skill).values()].every(n => n === 0));
+  near(none.activity[key].walk, base.activity[key].walk, 1e-9);
+  // with 35 credits: pips worth no more than that, and a shorter walk
+  const cost = at => [...at.values()].reduce((t, n) => t + leverCost(G, 'node', n), 0);
+  const some = currentRates(g, data, sim, undefined, { nodes: { tasks, credits: { [a.skill]: 35 } } });
+  assert.ok(cost(some.nodeLevers.get(a.skill)) > 0 && cost(some.nodeLevers.get(a.skill)) <= 35);
+  assert.ok(some.activity[key].walk < base.activity[key].walk);
+  // with credits enough every place of the activity is at an end, and the walk is shorter still
+  const rich = currentRates(g, data, sim, undefined, { nodes: { tasks, credits: { [a.skill]: 1e6 } } }), at = rich.nodeLevers.get(a.skill);
+  assert.deepEqual(a.nodes.map(n => Math.abs(at.get(n))), a.nodes.map(() => G.LEVER_MAX));
+  assert.ok(a.nodes.some(n => at.get(n) === G.LEVER_MAX) && a.nodes.some(n => at.get(n) === G.LEVER_MIN));
+  assert.ok(rich.activity[key].walk < some.activity[key].walk && rich.activity[key].walk < 0.9 * base.activity[key].walk, rich.activity[key].walk + ' against ' + base.activity[key].walk);
+  // the levers of the account itself are not touched
+  near(currentRates(g, data, sim).activity[key].walk, base.activity[key].walk, 1e-12);
+});
+
 test('real game: a plan with the lever credits its own tasks earn (`grown`): each skill\'s own pool at the middle of what the plan\'s tasks of the skill add to it, which bends the queue further', { skip }, () => {
   const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
   const today = planOf(g, data, sim), grown = planOf(g, data, sim, { grown: true });
   near(grown.today, today.hours, 1e-7);
+  // (the second solve has the node levers the left-over credits pay: Plunder's thousands of tasks leave plenty)
+  assert.ok(today.rates.nodeLevers === undefined && [...grown.rates.nodeLevers.get('plunder').values()].some(n => n !== 0));
   assert.ok(grown.hours < 0.97 * today.hours, grown.hours + ' against ' + today.hours);
   // the pools the second solve went by: today's and half a credit for every task of the first answer
   const plunder = tasksBySkill(today.model.columns, today.x).plunder;

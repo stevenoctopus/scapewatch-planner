@@ -299,6 +299,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
     autoEat: { hpThreshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION }, eaten: 0,
     credits: G.STARTING_REROLL_CREDITS, // reroll credits
     barterCredits: G.STARTING_BARTER_REROLL_CREDITS || 0, // barter reroll credits (the Barter panel's)
+    /** The free pips of the node lever of `node`: the diary tier of its bank. */
+    nodeFloor: node => tierAt(node),
     levers, // the lever settings the queue rolls by: { skills: { skill: position }, activities: { skill: { id: { weight, quantity } } }, nodes: { skill: { node: position } } }
     // skill credits (rule lever.credits): the shared pool is its start and one credit a level of the total level, the levels an account starts with too
     skillCredits: { shared: (G.STARTING_TOTAL_SKILL_CREDITS || 0) + levelsHeld * (G.TOTAL_CREDIT_PER_LEVEL_UP || 0), own: Object.fromEntries(skills.map(s => [s, G.STARTING_INDIVIDUAL_SKILL_CREDITS || 0])) },

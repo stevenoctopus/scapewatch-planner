@@ -1034,6 +1034,21 @@ places are those of the tasks the game rolls, not of the tasks the plan chooses 
 activity walks less still; one that keeps a row for a far task walks more); one share stands for every place;
 the two lanes are taken as one set of rows; a better rule than the nearest (a round through several rows) would
 walk less.
+NODE LEVERS IN A PLAN (plan.js nodeFocus, nodeCredits, tasksByKey, walksOf `nodes`, rates.nodeLevers;
+planDefaults.nodes; sim.nodeFloor). A node lever says where a skill's tasks are rolled: a place's weight is
+10 x 1.25 a pip like every lever's, so one place of six at the top and five at the bottom has 65% of the rolls,
+not all of them. A plan solved with the credits its own tasks earn (`grown`) sets them in its second solve: for
+each skill, from all at 0 (what the levers hold is given back), the next pip is the one that saves most route for
+a credit over the tasks of the first answer, a place up or down (a pip that costs nothing first: a node lever is
+free up to its bank's diary tier), while a pip saves anything and can be paid. The credits for it are what the
+skill's weight levers cannot use (nodeCredits: the own pool less every weight lever of the skill at an end), so
+any node setting can be paid beside any weight setting a roll is given. The tasks are then rolled by the new
+levers, where the account stands too, and the share of the nearest row is measured on those places. Reading
+(new account, inputs counted, estimates): 173,089 h to 165,634 h; Plunder, Smith, Craft, Imbue, Brew, Discover
+and Vigor have every lever at an end, the others 6 to 23 of 22 to 42. A rule of thumb, not the best setting
+proven; on the side of too many hours where a node pip is worth more than the last weight pips, on the side of
+too few with the mean pool (as `grown`). The first solve (today's pools) has no node levers: a new account's
+ten credits all go to weights. The follower does not set node levers in play yet.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step
