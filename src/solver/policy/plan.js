@@ -805,6 +805,27 @@ export function nodeCredits(game, sim, credits = null) {
   return out;
 }
 
+/**
+ * What of an answer is still at the floor's figures, not the account's own: { hours, by: { column id: hours } },
+ * from the columns of its model, its amounts `x` and the rates it was made from. The kills of mobs the account
+ * does not beat (their loot rolls at the floor's time; `@far` beside its own where a reach holds them), the runs
+ * of dungeons it does not clear, the Fortress waves its own runs do not reach, an hour of hitting at the top
+ * damage rate. A total is the account's own doing but for these hours, which are too few by an unknown factor.
+ */
+export function farHours(columns, x, rates) {
+  const tiered = new Set([...Object.keys(rates.raidXp || {}), ...Object.keys(rates.raids || {})]), by = {};
+  for (const c of columns) {
+    const n = x.get(c.id) || 0;
+    if (!(n > 1e-9) || !(c.hours > 0)) continue;
+    const kill = /^(?:lucky)?kill:([^@]+)(@far)?$/.exec(c.id), run = /^run:([^@]+)(?:@(.+))?$/.exec(c.id);
+    const far = kill ? !!kill[2] || !(rates.mobs || {})[kill[1]]
+      : run ? (tiered.has(run[1]) ? !!run[2] || !(rates.raids || {})[run[1]] : run[2] !== undefined)
+        : /^more:/.test(c.id) || c.id === 'fight';
+    if (far) by[c.id] = n * c.hours;
+  }
+  return { hours: Object.values(by).reduce((t, h) => t + h, 0), by };
+}
+
 /** The tasks an answer finishes, by skill (a fight's: Slay): { skill: tasks }, from the columns of its model and its amounts `x`. */
 export function tasksBySkill(columns, x) {
   const done = {};

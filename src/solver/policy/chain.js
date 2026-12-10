@@ -21,7 +21,7 @@ import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
 import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
-import { planInput, planRows, planWarm, grownCredits, tasksByKey, taskWorths, planDefaults } from './plan.js';
+import { planInput, planRows, planWarm, grownCredits, tasksByKey, taskWorths, planDefaults, farHours } from './plan.js';
 
 /**
  * The member luck gives next of pool `id` to the account of `sim`: one of those it does not own, by weight (a hit
@@ -62,7 +62,8 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * finishes } }], rest (the hours of the plan
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. `grown`: the rest
  * with the lever credits its own tasks earn (plan.js grownCredits; `restToday` is then the rest with the pools of
- * its first day all the way: the two ends between which the rest lies). The account of `sim` is left as it was.
+ * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
+ * still at the floor's figures, not the account's own (plan.js farHours). The account of `sim` is left as it was.
  */
 export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, grown = false } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
@@ -70,7 +71,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
   const kind = kindOf;
   const out = [];
-  let rest = 0, today;
+  let rest = 0, today, far;
   // the step behind the account while `fn` runs, with the XP its answer paid (all put back afterwards)
   const behind = (step, xp, fn, tasks = {}) => {
     const was = Object.fromEntries(Object.keys(xp).map(skill => [skill, { ...skills[skill] }]));
@@ -106,7 +107,8 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     const step = Array.isArray(steps) ? steps[i] : steps(i, out);
     if (step === undefined || step === null) {
       if (!wanted) return;
-      const solved = (credits, nodes = null) => { const model = boundModel(planInput(game, data, sim, { readings, inputs: true, reach, credits, nodes }).input); return { model, r: solveEconomy(model, { active: planRows(game), warm: planWarm(game) }) }; };
+      const solved = (credits, nodes = null) => { const { rates, input } = planInput(game, data, sim, { readings, inputs: true, reach, credits, nodes }), model = boundModel(input), r = solveEconomy(model, { active: planRows(game), warm: planWarm(game) });
+        far = farHours(model.columns, r.x, rates).hours; return { model, r }; };
       const first = solved(null);
       rest = first.r.hours;
       // (`grown`: again with the lever credits the rest's own tasks earn, at the middle of their growth: plan.js grownCredits)
@@ -120,7 +122,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     behind(taken, cost.xp, () => go(i + 1), cost.tasks);
   };
   go(0);
-  return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(today !== undefined ? { restToday: today } : {}) };
+  return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
 }
 
 /**

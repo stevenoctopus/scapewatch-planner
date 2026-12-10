@@ -1150,6 +1150,10 @@ clears the Feeble, Dire and Savage dungeons and is wiped in the Fell one; the Fo
 A new account as it is: 163,309 h to some 9.1 million hours (its three slimes at four minutes a kill): the
 figure of an account that never arms itself, which a chain's first steps bring down by millions. Every chain
 and route total from before this is far too low, and their orders barely trained combat.
+WHAT IS STILL AT THE FLOOR'S FIGURES is told with every answer: plan.js farHours(columns, x, rates) = { hours, by }
+(the rolls of mobs not beaten, the runs of dungeons not cleared, the Fortress waves its runs do not reach), and a
+chain's `restFar` is that of its rest. A total is to be reported with it: those hours are too few by a factor
+nobody knows until the account reaches them.
 The damage of a plan of everything was the floor's as well (an hour of hitting at the top damage rate, and
 every share of a point of damage doubled as on a Lucky task). For an account that beats a mob it is now what its
 kills deal, each share as the simulator pays it on a task that is not Lucky (half a point of XP to the chosen

@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN, farHours } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
@@ -508,6 +508,15 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   assert.equal(plan.model.columns.some(c => c.id === 'fight'), false);
   near(plan.model.columns.find(c => c.id === 'train:strike').makes['xp:strike'], g.G.COMBAT_XP_CHOSEN_MULTIPLIER * (1 + plan.rates.xpBonus('strike')));
   assert.deepEqual(plan.model.columns.filter(c => /^train:/.test(c.id)).map(c => c.id.slice(6)).sort(), [...new Set(Object.values(g.G.COMBAT_STYLE_MAP).flatMap(m => [m.accSkill, m.strSkill]))].sort());
+  // what of the answer is still at the floor's figures, by column: the rolls of mobs it does not beat, the runs of
+  // dungeons it does not clear, the Fortress waves its runs do not reach; nothing it does itself
+  const far = farHours(plan.model.columns, plan.x, plan.rates), ancient = plan.model.columns.find(c => c.id === 'run:ancient');
+  assert.ok(plan.x.get('run:ancient') > 1);
+  near(far.by['run:ancient'], plan.x.get('run:ancient') * ancient.hours);
+  assert.deepEqual(Object.keys(far.by).filter(id => plan.rates.mobs[id.split(':')[1]] || id === 'run:feeble' || /^(do|lucky|scrap):/.test(id)), []);
+  assert.ok(Object.keys(far.by).some(id => /^kill:/.test(id)));
+  near(far.hours, Object.values(far.by).reduce((t, h) => t + h, 0));
+  assert.ok(far.hours > 0 && far.hours < 0.5 * plan.hours, far.hours + ' of ' + plan.hours);
   // an account that clears no dungeon has no source of Delve XP of its own: its plan keeps the most a clear can pay
   const newcomer = gameSim(g, data, { seed: 1 }), none = planOf(g, data, newcomer);
   assert.deepEqual(none.rates.raids, {});

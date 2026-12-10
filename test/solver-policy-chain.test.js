@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainPlan, stepCost, stepPlan, poolDraw } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { planOf } from '../src/solver/policy/plan.js';
+import { planOf, farHours } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -37,6 +37,10 @@ test('real game: a rest held to a reach: only the mobs and dungeons named are at
   assert.deepEqual([bare.model.columns.some(c => c.id === 'fight'), one.model.columns.some(c => c.id === 'fight')], [true, false]);
   assert.ok(one.hours < full.hours - 1, one.hours + ' against ' + full.hours);
   assert.deepEqual(Object.keys(planOf(g, data, sim, { inputs: true }).rates.mobs), beaten); // and the account's rates are left as they were
+  // a chain says what of its rest is still at the floor's figures (plan.js farHours)
+  const far = farHours(full.model.columns, full.x, full.rates).hours;
+  assert.ok(far > 0);
+  near(chainPlan(g, data, sim, []).restFar, far);
   // a chain's rest takes the same reach
   near(chainPlan(g, data, sim, [], { reach: { mobs: beaten.slice(0, 1), raids: [] } }).hours, one.hours);
 });
