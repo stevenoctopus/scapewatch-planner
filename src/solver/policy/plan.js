@@ -791,9 +791,9 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
  * plan does not have at the account's own rates yet); it throws when they cannot be had
  * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small } = {}) {
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, had = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small } = {}) {
   const solve = (more, tasks = null) => {
-    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue, levers, credits: more, order, nodes: tasks, small });
+    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, had, walk, queue, levers, credits: more, order, nodes: tasks, small });
     const r = lowerBound(input, { active: planRows(game), warm: only ? null : planWarm(game) });
     if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
     return { ...r, rates, worth: worth(r.model, r.rowPrices) };
@@ -982,13 +982,22 @@ function goldOf(game, data, sim, rates, readings) {
  * rolls and runs. For comparing two accounts of which one has reached more: what an account cannot do yet is at
  * the floor's time, far better than its own will be on the day it can, so its plan grows on that day by hours
  * that were not counted before (build.js); the XP it earns there on its own is the gain that shows.
+ * `had`: { mobs: { task id: figures }, raids: { id: figures }, bands: [ids] } (hadReach of a plan of the same account
+ * earlier on): what it beat or cleared then is its own still, at those figures where today's dry runs do not give
+ * it; a band stays its own while a run of today plays in it. An ESTIMATE on the side of the account at its best.
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order, nodes = null, small = planDefaults.small } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, had = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order, nodes = null, small = planDefaults.small } = {}) {
   // (`nodes`: { tasks: { 'skill/activity': tasks }, worth? }, of a plan solved before: the node and quantity levers are set for the walks of those tasks, with the credits the weight levers leave)
   // (`small`: tasks can be rolled small, each activity's with its quantity lever as far down as its skill's own pool pays beside what the node and quantity levers of `nodes` are given)
   // (only in a plan of some entries alone, `only`: a step that wants tasks. In the plan of all that is left tasks come with the grind, small ones gain a two-thousandth, and the solve takes three times as long)
   const reserved = nodes && queue && levers ? nodeCredits(game, sim, credits) : null, down = small && queue && levers && walk && only ? smallLevers(game, sim, credits, reserved) : null;
   let rates = currentRates(game, data, sim, readings, { walk, order, nodes: reserved ? { ...nodes, credits: reserved } : null, small: down });
+  // `had`: what the account once beat or cleared stays its own, at the figures it had then where its dry runs do
+  // not give it today (a mob is beaten by 19 of 20 dry fights, a dungeon cleared by one run of 20: an account at
+  // the edge falls out by chance after a step that has nothing to do with its fights, and a plan with no dungeon
+  // of its own is back at the floor's figures, hundreds of thousands of hours shorter for nothing). An account only
+  // grows along a chain and keeps what it wore, so what it could do it still can.
+  if (had) rates = { ...rates, mobs: { ...had.mobs, ...rates.mobs }, raids: { ...had.raids, ...rates.raids } };
   if (reach) { const held = (all, ids) => Object.fromEntries(Object.entries(all).map(([id, own]) => [id, ids.includes(id) ? own : { ...own, both: true }])); rates = { ...rates, mobs: held(rates.mobs, reach.mobs), raids: held(rates.raids, reach.raids) }; }
   // XP is earned on what the account does itself: where it beats a mob, or clears a dungeon, of its own (one held
   // out by `reach` does not count), what it does not beat or clear pays its rolls and runs and no XP or damage.
@@ -1067,7 +1076,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const cd = c && input.endless.find(r => r.id === c.raid);
   if (cd) {
     const starts = registered('chaos.specialCurve').value.start, played = c.runs.length;
-    cd.sole = Object.keys(starts).filter(b => c.runs.filter(r => r.clears.length >= starts[b] - 1).length >= BEATEN * played && (!reach || (reach.bands || []).includes(b)));
+    // (a band it once had as its own, `had`, stays so while any run of today still plays in it)
+    const plays = b => c.runs.filter(r => r.clears.length >= starts[b] - 1).length, once = (had && had.bands) || [];
+    cd.sole = Object.keys(starts).filter(b => (plays(b) >= BEATEN * played || (plays(b) > 0 && once.includes(b))) && (!reach || (reach.bands || []).includes(b)));
     const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
     const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
     cd.own = chaosFigures(c, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs });
@@ -1148,6 +1159,15 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
  * What a plan played of its own, for holding a later plan to it (planInput's `reach`, the builder's measure): the
  * mobs it beats, the dungeons it clears and, where it played it, the Chaos Dungeon with the bands it had as its own.
  */
+/**
+ * What a plan had as the account's own, with its figures, for a later plan of the same account further on
+ * (planInput's `had`): the mobs it beat, the dungeons it cleared, the Chaos Dungeon bands that were its own.
+ */
+export const hadReach = plan => {
+  const own = all => Object.fromEntries(Object.entries(all).map(([id, { both, ...figures }]) => [id, figures]));
+  return { mobs: own(plan.rates.mobs), raids: own(plan.rates.raids), bands: plan.rates.chaosSole || [] };
+};
+
 export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])], bands: plan.rates.chaosSole || [] });
 
 /**

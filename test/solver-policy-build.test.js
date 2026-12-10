@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chainBuild, gatesOf } from '../src/solver/policy/build.js';
 import { strengthFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
-import { planOf, planDefaults } from '../src/solver/policy/plan.js';
+import { planOf, planDefaults, heldReach, hadReach } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -299,4 +299,30 @@ test('real game: the next gem of the weapon worn is a candidate (`gems`) once a 
   assert.ok(weapons.length > 0 && weapons.every(id => /^feeble_\w+_dagger$/.test(id) && data.items[id].gemTier === 1), JSON.stringify(sets.map(s => s.step)));
   // with `only` and no word of gems, none is looked at
   assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
+});
+
+test('real game: a build holds every plan to what the account has had: mobs it beat before a step and does not beat after it stay its own in the plans and measures that follow', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'slay']) sim.account.addXp(k, data.xpTable[60] - sim.account.skills[k].xp);
+  sim.items.set('starfallen_dagger', 1); sim.equip(sim.loadout, 'starfallen_dagger'); sim.items.set('copper_dagger', 1);
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  // the Copper Dagger put on in place of the Starfallen one: the account beats fewer mobs in it
+  const first = [{ skill: 'fish', level: 2 }, { wear: 'copper_dagger' }], told = [];
+  const built = chainBuild(g, data, sim, { first, only: [], skills: ['fish'], most: 3, log: x => told.push(x) });
+  assert.equal(built.steps.length, 3);
+  const beaten = Object.keys(planOf(g, data, sim, { inputs: true }).rates.mobs);
+  let seen = null;
+  chainPlan(g, data, sim, (i, done, got) => {
+    if (i === 2) {
+      const plain = planOf(g, data, sim, { inputs: true }), plan = planOf(g, data, sim, { inputs: true, had: got });
+      seen = { plain: plain.hours, plan: plan.hours, lost: beaten.filter(id => !plain.rates.mobs[id]), mobs: Object.keys(plan.rates.mobs).sort(),
+        after: chainPlan(g, data, sim, [built.steps[2].step], { reach: heldReach(plan), had: hadReach(plan) }).hours };
+    }
+    return first[i];
+  }, { rest: false });
+  assert.ok(seen.lost.length > 0, 'the weaker dagger loses no mob');
+  assert.deepEqual(seen.mobs, [...beaten].sort());
+  assert.ok(Math.abs(seen.plan - seen.plain) > 1, seen.plan + ' against ' + seen.plain);
+  near(told.find(x => x.i === 2 && x.step).plan, seen.plan);
+  near(built.steps[2].gain, seen.plan - seen.after);
 });

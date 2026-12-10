@@ -60,6 +60,10 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * members that come before it are not counted as won); or a function
  * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
  * steps before (`done`, as returned), so it can choose by the account as it then is (build.js).
+ * `had`: what the account has had as its own before the chain (plan.js planInput's `had`, hadReach). The chain
+ * carries it on: what the plan of each step beat and cleared is had by the steps after it and by the rest, so a
+ * mob or dungeon at the edge of the account's strength does not fall out of its plans by the chance of a dry run.
+ * A function is told it as its third argument.
  * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays }, tasks: { skill: tasks its answer
  * finishes }, took?: { item: what its answer took from the bank } }], rest (the hours of the plan
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. `grown`: the rest
@@ -67,7 +71,7 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
  * still at the floor's figures, not the account's own (plan.js farHours). The account of `sim` is left as it was.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, grown = false, probe = false } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
@@ -119,11 +123,12 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       for (const [item, n] of bank) if (n === undefined) sim.items.delete(item); else sim.items.set(item, n);
     }
   };
-  const go = i => {
-    const step = Array.isArray(steps) ? steps[i] : steps(i, out);
+  // (`got`: what the account has had as its own so far, plan.js planInput's `had`: what was given and what the plans of the steps before beat and cleared)
+  const go = (i, got) => {
+    const step = Array.isArray(steps) ? steps[i] : steps(i, out, got);
     if (step === undefined || step === null) {
       if (!wanted) return;
-      const solved = (credits, nodes = null) => { const { rates, input } = planInput(game, data, sim, { readings, inputs: true, reach, credits, nodes }), model = boundModel(input), r = solveEconomy(model, { active: planRows(game), warm: planWarm(game) });
+      const solved = (credits, nodes = null) => { const { rates, input } = planInput(game, data, sim, { readings, inputs: true, reach, had: got, credits, nodes }), model = boundModel(input), r = solveEconomy(model, { active: planRows(game), warm: planWarm(game) });
         far = farHours(model.columns, r.x, rates).hours; return { model, r }; };
       const first = solved(null);
       rest = first.r.hours;
@@ -134,11 +139,13 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     // (a pool's step: the member luck gives the account as it now is)
     const taken = kind(step) === 'pool' && !step.got ? { ...step, got: poolDraw(sim, step.pool, { luck }) } : step;
     // (`probe`: a level step is taken as reached, at no hours and without its plan: chainCan)
-    const cost = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepCost(game, data, sim, taken, { readings });
+    const full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got });
+    const cost = { hours: full.hours, xp: full.xp, tasks: full.tasks, ...(full.took && Object.keys(full.took).length ? { took: full.took } : {}) }, r = full.rates;
+    const next = r ? { mobs: { ...got.mobs, ...r.mobs }, raids: { ...got.raids, ...r.raids }, bands: [...new Set([...got.bands, ...(r.chaosSole || [])])] } : got;
     out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
-    behind(taken, cost.xp, () => go(i + 1), cost.tasks, cost.took);
+    behind(taken, cost.xp, () => go(i + 1, next), cost.tasks, cost.took);
   };
-  go(0);
+  go(0, had || { mobs: {}, raids: {}, bands: [] });
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
 }
 
@@ -148,8 +155,8 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
  * False where chainPlan would throw at such a step; a level step that cannot be had is not seen here. For a
  * builder that looks again and again at candidates behind long gates of levels (build.js).
  */
-export function chainCan(game, data, sim, steps, { readings = PLAN, luck = 1 } = {}) {
-  try { chainPlan(game, data, sim, steps, { readings, luck, rest: false, probe: true }); return true; } catch { return false; }
+export function chainCan(game, data, sim, steps, { readings = PLAN, luck = 1, had = null } = {}) {
+  try { chainPlan(game, data, sim, steps, { readings, luck, had, rest: false, probe: true }); return true; } catch { return false; }
 }
 
 /**
@@ -171,7 +178,7 @@ export function stepCost(game, data, sim, step, opts = {}) {
  * reroll credit is worth later (the plan of the rest's price), counted as time of every reroll, so that the step
  * rerolls only where that pays; `hours` then holds those hours too.
  */
-export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spent = true, credit = 0 } = {}) {
+export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spent = true, credit = 0, had = null } = {}) {
   const d = sim.d, skills = sim.account.skills, world = sim.log.world;
   const kind = kindOf, name = nameOf;
   {
@@ -216,7 +223,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     // the step alone, as the account is now: only what it has reached, and no other need
     // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
     const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
-    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? craftsOf(step) : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify', spent });
+    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? craftsOf(step) : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify', spent, had });
     const model = boundModel(input);
     // (a reroll credit at its price: the hours it is worth later are added to a reroll's time)
     if (credit > 0) for (const c of model.columns) if (c.id.startsWith('reroll:')) c.hours += ((c.uses || {})['credit:reroll'] || 0) * credit;

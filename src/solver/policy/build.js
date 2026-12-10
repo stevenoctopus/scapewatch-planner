@@ -24,7 +24,7 @@
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
-import { planOf, currentRates, heldReach } from './plan.js';
+import { planOf, currentRates, heldReach, hadReach } from './plan.js';
 import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, stepCost, poolDraw, craftsOf, chainCan } from './chain.js';
@@ -85,7 +85,7 @@ const FOOD = ['fish', 'cook'];
  * [] where nothing stands before the entry that this reads; a mob no set makes beatable within `reach` gives no
  * gate either (the entry cannot be had then, and its cost says so).
  */
-export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = {}) {
+export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null } = {}) {
   const skills = sim.account.skills, entry = sim.log.entries.find(e => e.id === id);
   const before = new Map(), after = new Map(), crafts = [];
   const ask = (map, skill, level) => { if (level > skills[skill].level && level > (map.get(skill) || 0)) map.set(skill, level); };
@@ -96,7 +96,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
       for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) ask(after, skill, level);
     } else if (w.from.of === 'lootRoll') {
       beaten = beaten || currentRates(game, data, sim, readings).mobs;
-      if (beaten[w.from.encounter]) continue;
+      if (beaten[w.from.encounter] || (had && had.mobs[w.from.encounter])) continue; // (`had`: a mob the account once beat is its own still: plan.js planInput)
       let need = strengthFor(game, data, sim, w.from.encounter, { most: reach, readings });
       for (let tier = 0; !need && !crafts.length && tier < game.G.TIER_LEVELS.length; tier++) {
         const set = smithedSet(data, sim, tier), level = game.G.TIER_LEVELS[tier];
@@ -146,7 +146,11 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  */
 export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
-  const gates = id => gatesOf(game, data, sim, id, { readings });
+  // what the account has had as its own up to the step being chosen (plan.js planInput's `had`): what the chain's
+  // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
+  let had = null;
+  const havingHad = got => ({ ...got, bands: [...new Set([...got.bands, ...(had ? had.bands : [])])] });
+  const gates = id => gatesOf(game, data, sim, id, { readings, had });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
   const wornNow = () => (sim.d.equipmentLoadouts || {})[sim.loadout] || {};
@@ -245,14 +249,15 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   // little from one step to the next. Nothing is weighed of what a node opens behind it: all the inner nodes
   // are held by level 99 whatever the order, so the order only moves when each begins to count.
   const R = game.modules && game.modules.RaidTreeEffects, kinds = new Map(), stale = 10;
-  const talentPick = i => {
+  const talentPick = (i, got) => {
     const open = [];
     for (const tree of ['fortify', 'delve']) for (const id of sim.talents(tree).open) { const n = R.getNode(id); open.push({ tree, id, key: [tree, n.effect, n.value, n.skill || ''].join(':') }); }
     if (!open.length) return null;
     const fresh = open.filter((c, k) => !(kinds.has(c.key) && i - kinds.get(c.key).at < stale) && open.findIndex(x => x.key === c.key) === k);
     if (fresh.length) {
-      const plan = planOf(game, data, sim, { readings, inputs: true }), held = heldReach(plan);
-      for (const c of fresh) kinds.set(c.key, { at: i, gain: plan.hours - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held }).hours });
+      const plan = planOf(game, data, sim, { readings, inputs: true, had: havingHad(got) }), held = heldReach(plan);
+      had = hadReach(plan);
+      for (const c of fresh) kinds.set(c.key, { at: i, gain: plan.hours - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held, had }).hours });
     }
     const best = open.reduce((a, c) => (kinds.get(c.key).gain > kinds.get(a.key).gain ? c : a));
     return { step: { talent: best.id, tree: best.tree }, note: { gain: kinds.get(best.key).gain } };
@@ -273,19 +278,20 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   const told = (i, step, note, plan) => { if (log) log({ i, step, ...note, ...(plan ? { plan: plan.hours } : {}) }); return step; };
   let table = null, age = 0, reach = null;
   const opening = [...first];
-  const pick = (i, done) => {
+  const pick = (i, done, got) => {
     // the steps to begin with, in their order; one that cannot be had as the account then is, is left out and told
     while (opening.length) {
       const step = opening.shift();
-      try { stepCost(game, data, sim, step, { readings }); } catch (e) { if (log) log({ i, skipped: step, why: e.message }); continue; }
+      try { stepCost(game, data, sim, step, { readings, had: got }); } catch (e) { if (log) log({ i, skipped: step, why: e.message }); continue; }
       notes.push({});
       if (log) log({ i, step, first: true });
       return step;
     }
     while (pending.length) { const next = pending.shift(); if (!passed(next.step)) { notes.push(next.note); return told(i, next.step, next.note); } }
     if (i >= most) return null;
-    if (talents) { const t = talentPick(i); if (t) { notes.push(t.note); return told(i, t.step, t.note); } }
-    const plan = planOf(game, data, sim, { readings, inputs: true });
+    if (talents) { const t = talentPick(i, got); if (t) { notes.push(t.note); return told(i, t.step, t.note); } }
+    const plan = planOf(game, data, sim, { readings, inputs: true, had: havingHad(got) });
+    had = hadReach(plan);
     if (!table || ++age >= refresh) {
       age = 0; table = [];
       // (a member of a pool is no candidate: its pool is, for the next new member, with the members worth looking at)
@@ -358,8 +364,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         const left = [...c.gates, c.step, ...points], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
         // (behind a gate: first whether it can be had at all, the gate's levels taken as reached. The plans of a long
         // gate are the slow part, and a candidate looked at again mostly still cannot be had)
-        if (c.gates.length && !chainCan(game, data, sim, left.filter(s => !passed(s)), { readings })) throw new Error('not to be had behind its gate');
-        const r = chainPlan(game, data, sim, next, { readings, reach: held });
+        if (c.gates.length && !chainCan(game, data, sim, left.filter(s => !passed(s)), { readings, had })) throw new Error('not to be had behind its gate');
+        const r = chainPlan(game, data, sim, next, { readings, reach: held, had });
         c.gain = plan.hours - r.hours; c.hours = r.hours - r.rest;
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
       } catch (e) { c.gain = 0; c.rate = -Infinity; } // not to be had as the account is
@@ -378,7 +384,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
           try {
             // (a band's special is measured worn: owned alone it changes nothing; one that is no gain worn would not be put on, and gains nothing)
             const left = [...c.gates, { pool: c.step.pool, got: m.id }, ...(c.band ? [{ wear: m.id.split('/').at(-1) }] : [])], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
-            const r = chainPlan(game, data, sim, next, { readings, luck, reach: held });
+            const r = chainPlan(game, data, sim, next, { readings, luck, reach: held, had });
             m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
             if (c.band) m.gain = Math.max(0, m.gain);
           } catch (e) { m.gain = 0; m.hours = Infinity; }

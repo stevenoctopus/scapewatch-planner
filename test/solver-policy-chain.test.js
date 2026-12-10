@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainPlan, chainCan, stepCost, stepPlan, poolDraw } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { planOf, farHours } from '../src/solver/policy/plan.js';
+import { planOf, farHours, heldReach, hadReach } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -43,6 +43,48 @@ test('real game: a rest held to a reach: only the mobs and dungeons named are at
   near(chainPlan(g, data, sim, []).restFar, far);
   // a chain's rest takes the same reach
   near(chainPlan(g, data, sim, [], { reach: { mobs: beaten.slice(0, 1), raids: [] } }).hours, one.hours);
+});
+
+test('real game: what an account once beat or cleared stays its own (`had`): a mob or dungeon its dry runs do not give it now is in the plan at the figures it had, one they give now at today\'s; a chain carries it on from step to step', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  sim.account.addXp('slay', data.xpTable[10] - sim.account.skills.slay.xp); // (the Feeble dungeon can be entered)
+  const full = planOf(g, data, sim, { inputs: true }), beaten = Object.keys(full.rates.mobs), lost = Object.keys(full.rates.fights).find(id => !full.rates.mobs[id]);
+  assert.ok(beaten.length > 0 && lost, beaten.join());
+  assert.deepEqual([Object.keys(full.rates.raids), full.rates.earned.delve], [[], false]);
+  assert.deepEqual(hadReach(full), { mobs: full.rates.mobs, raids: {}, bands: [] });
+  const had = { mobs: { [lost]: { seconds: 100, taken: 5 }, [beaten[0]]: { seconds: 1, taken: 0 } }, raids: { feeble: { seconds: 300, hp: 20, times: [300], delve: 500 } }, bands: [] };
+  const plan = planOf(g, data, sim, { inputs: true, had });
+  assert.deepEqual(plan.rates.mobs[lost], had.mobs[lost]);
+  assert.deepEqual(plan.rates.mobs[beaten[0]], full.rates.mobs[beaten[0]]); // (what it beats now: at today's figures)
+  assert.deepEqual([plan.rates.raids, plan.rates.earned.delve], [had.raids, true]);
+  // its kills pay Slay XP and its clears Delve XP as the account's own do; a dungeon it never cleared pays none then
+  const makes = (p, id) => p.model.columns.find(c => c.id === id).makes;
+  assert.ok(makes(plan, 'kill:' + lost)['xp:slay'] > 0 && makes(plan, 'run:feeble')['xp:delve'] === 500 && !makes(plan, 'run:dire')['xp:delve'], JSON.stringify(makes(plan, 'run:dire')));
+  assert.ok(makes(full, 'run:dire')['xp:delve'] > 0);
+  assert.deepEqual(hadReach(plan), { mobs: plan.rates.mobs, raids: had.raids, bands: [] });
+  assert.deepEqual(Object.keys(planOf(g, data, sim, { inputs: true }).rates.mobs), beaten); // (the account's rates are left as they were)
+  // held to a reach as well (the builder's measure): one had that the reach does not name keeps the floor's way beside its own
+  const one = planOf(g, data, sim, { inputs: true, had, reach: { mobs: beaten, raids: [] } });
+  assert.deepEqual([!!one.rates.mobs[lost].both, !!one.rates.raids.feeble.both, one.rates.earned.delve], [true, true, false]);
+  near(planOf(g, data, sim, { inputs: true, had, reach: heldReach(plan) }).hours, plan.hours);
+  // a chain: its rest, and a step only a dungeon of the account's own pays
+  near(chainPlan(g, data, sim, [], { had }).hours, plan.hours);
+  const delve = { skill: 'delve', level: 2 };
+  assert.throws(() => stepCost(g, data, sim, delve), /cannot be had/);
+  assert.ok(stepCost(g, data, sim, delve, { had }).hours > 0);
+  // and it carries on what each step's plan had: whoever chooses the steps is told (the third argument)
+  const seen = [];
+  chainPlan(g, data, sim, (i, done, got) => { seen.push(got); return [delve, { skill: 'fish', level: 2 }][i]; }, { had, rest: false });
+  assert.equal(seen.length, 3);
+  assert.deepEqual(seen[0], had);
+  for (const got of seen.slice(1)) {
+    assert.deepEqual([Object.keys(got.mobs).sort(), got.raids, got.mobs[lost]], [[...beaten, lost].sort(), had.raids, had.mobs[lost]]);
+    assert.equal(got.mobs[beaten[0]].seconds, full.rates.mobs[beaten[0]].seconds);
+  }
+  // with nothing had before: what the steps' plans beat
+  const fresh = [];
+  chainPlan(g, data, sim, (i, done, got) => { fresh.push(got); return [{ skill: 'fish', level: 2 }][i]; }, { rest: false });
+  assert.deepEqual([fresh[0], Object.keys(fresh[1].mobs), fresh[1].raids], [{ mobs: {}, raids: {}, bands: [] }, beaten, {}]);
 });
 
 test('real game: the dagger, then the lantern: each step costs its own hours at the rates before it, and the XP it pays is carried on', { skip }, () => {

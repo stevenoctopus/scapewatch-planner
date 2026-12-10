@@ -495,6 +495,19 @@ them). For scale (estimates): all 30 with a Copper Dagger, the Feeble gem costs 
 3,200, 3,800, 7,900 and 5,700 h. Not carried yet: gold (a step sees the gold at hand anew), and what a step makes
 beyond its need.
 
+WHAT AN ACCOUNT ONCE BEAT OR CLEARED STAYS ITS OWN (plan.js planInput `had`, hadReach; chain.js; build.js).
+A mob is the account's own when it wins 19 of 20 dry fights, a dungeon when one of 20 dry runs clears it, and the
+dry runs are played afresh whenever a level or the gear changes. An account at the edge of a mob or a dungeon
+therefore fell out of it by chance after a step that has nothing to do with its fights, and a plan with no
+dungeon of its own is back at the floor's figures for all Delve XP: a stored chain showed its plan at 1,118,000 h
+with the Feeble dungeon, 383,000 h two steps later without it (so "Mine 30" was taken for a gain of 720,000 h),
+and 994,000 h a step after that. Now a chain carries on what the plan of each step beat and cleared, with its
+figures, and the builder holds every plan and measure to it: an account only grows along a chain and keeps what
+it wore, so what it could do it still can, at the figures it had where today's runs do not give it. An estimate
+on the side of the account at its best luck (one clear in 20 makes a dungeon its own for good). Still open: a
+dungeon the account enters and does not clear pays Delve XP for its damage all the same (a wipe keeps it), which
+no plan counts yet; with it the first dungeon would be the account's own from the day it can enter.
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = `sinceOf(export)`: every later message that carried the
