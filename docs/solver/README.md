@@ -992,6 +992,13 @@ seeds: 25 to 39 h with neither, 15 to 23 h with the levers, 5 to 13 h with rerol
 chain of 150, two seeds: Vigor 10 at hour 7 to 14 (19 to 29 before), the tin set at hour 64 to 85 (the chain says
 65.5), the Rage Slime lantern at hour 45 to 119 (78): the chain's hours are of the size of play now. One seed
 moves a step by tens of hours, so nothing finer is read from these.
+LEVER CREDITS ALONG A CHAIN (chain.js: a step's `tasks`, the tasks its answer finishes by skill): the account
+moved on by a step has, beside its XP and levels, one credit more in the shared pool for every level gained and
+one in a skill's own pool for every task of it finished (a fight's: the Slay pool), so the steps after it and
+the rest bend the queue with the pools they would have. A plan by itself still has today's pools all the way.
+Reading (estimate): the stored order of 260 steps 46,718 h without, 38,365 h with (its shiny telescopes 400 to
+450 h each where they were 1,900 to 3,400 h); the order is not the same in both, some of its steps cannot be had
+in their old place.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

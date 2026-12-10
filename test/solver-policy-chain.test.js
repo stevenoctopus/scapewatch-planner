@@ -114,7 +114,7 @@ test('real game: a talent as a step: no hours, the node held for every step afte
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
   const node = sim.talents('fortify').open[0], step = { talent: node, tree: 'fortify' };
   const bare = chainPlan(g, data, sim, []), chain = chainPlan(g, data, sim, [step]);
-  assert.deepEqual(chain.steps, [{ step, hours: 0, xp: {} }]);
+  assert.deepEqual(chain.steps, [{ step, hours: 0, xp: {}, tasks: {} }]);
   // the first ring of the Fortify tree is movement speed: every walk of the rest is quicker
   assert.ok(chain.hours < bare.hours - 1, chain.hours + ' against ' + bare.hours);
   assert.deepEqual(sim.d.raidTrees.fortify.allocated, []);
@@ -196,4 +196,18 @@ test('real game: a step for whoever plays it now (`spent` false) counts the rows
   // at an hour of play a credit no reroll is worth its credits; at a few seconds a credit they still are
   assert.ok(rerolls(stepPlan(g, data, sim, step, { spent: false, credit: 1 })) < 1e-6);
   assert.ok(rerolls(stepPlan(g, data, sim, step, { spent: false, credit: 20 / 3600 })) > 10);
+});
+
+test('real game: the lever credits a step brings are carried on: one to the shared pool for every level gained, one to a skill\'s own pool for every task of it finished; the account is left as it was', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const before = structuredClone(sim.skillCredits), total = () => Object.values(sim.account.skills).reduce((t, s) => t + s.level, 0), levels = total();
+  let then = null, gained = 0;
+  const chain = chainPlan(g, data, sim, i => { if (i === 0) return { skill: 'fish', level: 10 }; then = structuredClone(sim.skillCredits); gained = total() - levels; return null; }, { rest: false });
+  const step = chain.steps[0];
+  assert.ok(step.tasks.fish > 1, JSON.stringify(step.tasks));
+  assert.ok(gained >= 9);
+  near(then.shared, before.shared + gained * G.TOTAL_CREDIT_PER_LEVEL_UP);
+  near(then.own.fish, before.own.fish + step.tasks.fish * G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE);
+  for (const [skill, n] of Object.entries(step.tasks)) near(then.own[skill], before.own[skill] + n * G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE);
+  assert.deepEqual(sim.skillCredits, before);
 });

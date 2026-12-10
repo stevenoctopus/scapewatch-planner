@@ -4,7 +4,7 @@
 // Each step is costed alone: the least hours that win it for the account as it then is, at its own rates with only
 // what it has reached (plan.js planInput's `now`, what processing takes counted). Then the account moves on: the
 // step is behind it (the entry owned, the level reached, the item worn), and the XP the step's answer pays is
-// added, with the levels that XP gives. The next step is costed there. Last comes the plan of all the rest.
+// added, with the levels that XP gives and the lever credits those levels and the answer's tasks bring. The next step is costed there. Last comes the plan of all the rest.
 //
 // An ESTIMATE like order.js, rougher in one way and finer in another. Rougher: one programme may share work
 // between its phases (food made in one for the next, a level's XP paid by a later milestone's kills), a chain may
@@ -58,7 +58,8 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * members that come before it are not counted as won); or a function
  * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
  * steps before (`done`, as returned), so it can choose by the account as it then is (build.js).
- * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays } }], rest (the hours of the plan
+ * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays }, tasks: { skill: tasks its answer
+ * finishes } }], rest (the hours of the plan
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. The account of
  * `sim` is left as it was.
  */
@@ -70,10 +71,17 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   const out = [];
   let rest = 0;
   // the step behind the account while `fn` runs, with the XP its answer paid (all put back afterwards)
-  const behind = (step, xp, fn) => {
+  const behind = (step, xp, fn, tasks = {}) => {
     const was = Object.fromEntries(Object.keys(xp).map(skill => [skill, { ...skills[skill] }]));
+    const pools = sim.skillCredits, held = pools ? { shared: pools.shared, own: { ...pools.own } } : null;
     const gained = () => {
-      for (const [skill, amount] of Object.entries(xp)) { const s = skills[skill]; s.xp = Math.min(G.XP_HARD_CAP, s.xp + amount); s.level = levelAt(skill, s.xp, s.level); }
+      let levels = 0;
+      for (const [skill, amount] of Object.entries(xp)) { const s = skills[skill], from = s.level; s.xp = Math.min(G.XP_HARD_CAP, s.xp + amount); s.level = levelAt(skill, s.xp, s.level); levels += s.level - from; }
+      // the lever credits the step brings (sim/levers.js): the shared pool's by the level, a skill's own by its finished tasks
+      if (pools) {
+        pools.shared += levels * (G.TOTAL_CREDIT_PER_LEVEL_UP || 0);
+        for (const [skill, n] of Object.entries(tasks)) if (skill in pools.own) pools.own[skill] += n * (G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0);
+      }
       return fn();
     };
     try {
@@ -91,7 +99,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
         try { d.equipmentLoadouts = structuredClone(worn); for (const item of craftsOf(step)) wear(d, G, () => 1, sim.loadout, item, readings); return gained(); } finally { d.equipmentLoadouts = worn; }
       }
       return gained();
-    } finally { for (const [skill, s] of Object.entries(was)) Object.assign(skills[skill], s); }
+    } finally { for (const [skill, s] of Object.entries(was)) Object.assign(skills[skill], s); if (pools) { pools.shared = held.shared; pools.own = held.own; } }
   };
   const go = i => {
     const step = Array.isArray(steps) ? steps[i] : steps(i, out);
@@ -105,7 +113,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     const taken = kind(step) === 'pool' && !step.got ? { ...step, got: poolDraw(sim, step.pool, { luck }) } : step;
     const cost = stepCost(game, data, sim, taken, { readings });
     out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
-    behind(taken, cost.xp, () => go(i + 1));
+    behind(taken, cost.xp, () => go(i + 1), cost.tasks);
   };
   go(0);
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest };
@@ -116,8 +124,8 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
  * what it has reached), xp: { skill: XP the answer pays } }. Throws where the step cannot be had as the account is.
  */
 export function stepCost(game, data, sim, step, opts = {}) {
-  const { hours, xp } = stepPlan(game, data, sim, step, opts);
-  return { hours, xp };
+  const { hours, xp, tasks } = stepPlan(game, data, sim, step, opts);
+  return { hours, xp, tasks };
 }
 
 /**
@@ -147,7 +155,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
       const level = skills[step.tree] ? skills[step.tree].level : 1, held = (d.raidTrees && d.raidTrees[step.tree] && d.raidTrees[step.tree].allocated) || [];
       const check = game.modules.RaidTreeEffects.validateAllocate(step.tree, step.talent, held, level);
       if (!check.ok) throw new Error('chain: ' + label + ' cannot be allocated when its step comes (' + check.reason + ')');
-      return { hours: 0, whole: 0, xp: {}, model: null, rates: null, x: null, worth: null };
+      return { hours: 0, whole: 0, xp: {}, tasks: {}, model: null, rates: null, x: null, worth: null };
     }
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
@@ -191,12 +199,18 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     // walked to for the next whole number of tasks, the rest at the mean walk of the answer's tasks, and those
     // seconds pay their Vigor XP (the rest of such a task's actions is work done early, not counted here)
     let tasks = 0, walked = 0;
-    for (const [id, n] of r.x) { const c = columns.get(id); if (c.walk && c.task && n > 1e-9) { tasks += n * c.task.per; walked += n * c.walk.seconds; } }
+    const done = {}; // the tasks of the answer by skill (a fight's: Slay), for the lever credits they bring
+    for (const [id, n] of r.x) {
+      const c = columns.get(id);
+      if (c.walk && c.task && n > 1e-9) { tasks += n * c.task.per; walked += n * c.walk.seconds; }
+      const m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap):([^/]+)\/|(lucky)?kill:)/.exec(id);
+      if (m) { const skill = m[1] || 'slay'; done[skill] = (done[skill] || 0) + n * c.task.per; }
+    }
     const whole = tasks > 1e-6 ? (Math.ceil(tasks - 1e-9) - tasks) * walked / tasks : 0; // (the solver's tie-breaking pushes are no task)
     if (whole > 0 && rates.walkXp) xp.vigor = (xp.vigor || 0) + whole * rates.walkXp;
     for (const skill of Object.keys(xp)) if (!(xp[skill] > 1e-6)) delete xp[skill]; // the solver's tie-breaking pushes are no XP
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)
     if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);
-    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
+    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, tasks: done, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
   }
 }
