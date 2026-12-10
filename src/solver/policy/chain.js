@@ -125,8 +125,12 @@ export function stepCost(game, data, sim, step, opts = {}) {
  * rates (plan.js currentRates), x (Map column id → amount), worth({ makes, uses }) (the hours of the step that so
  * much, made or used now, is worth at the answer's prices), whole (the hours in `hours` beyond the answer's: the
  * rest of the walk to the next whole number of tasks) }; model, rates, x and worth are null for a talent.
+ * `spent` false (whoever plays the step now): with the rows, the reroll credits and the Lucky slots the account has
+ * at hand, which a step of a chain is not given (it would have them anew at every step). `credit`: the hours a
+ * reroll credit is worth later (the plan of the rest's price), counted as time of every reroll, so that the step
+ * rerolls only where that pays; `hours` then holds those hours too.
  */
-export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = {}) {
+export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spent = true, credit = 0 } = {}) {
   const d = sim.d, skills = sim.account.skills, world = sim.log.world;
   const kind = kindOf, name = nameOf;
   {
@@ -160,8 +164,10 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1 } = 
     // the step alone, as the account is now: only what it has reached, and no other need
     // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
     const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
-    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? craftsOf(step) : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify', spent: true });
+    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? craftsOf(step) : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify', spent });
     const model = boundModel(input);
+    // (a reroll credit at its price: the hours it is worth later are added to a reroll's time)
+    if (credit > 0) for (const c of model.columns) if (c.id.startsWith('reroll:')) c.hours += ((c.uses || {})['credit:reroll'] || 0) * credit;
     const needs = k === 'entry' ? model.needs
       : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]
         : craftsOf(step).map(item => ({ id: 'craft:' + item, terms: [['crafted:' + item, 1]], atLeast: 1 }));

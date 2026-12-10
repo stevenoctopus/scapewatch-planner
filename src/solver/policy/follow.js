@@ -10,19 +10,25 @@
 //
 // An ESTIMATE of good play, judged by the simulator. Rerolls (reroll.js) and levers (levers.js) go by the plan for
 // now, on request. Not done yet: dungeon runs, potions, the master, the daily tools.
-import { planOf, planner, hpAtHand, hpAsked } from './plan.js';
+import { planOf, planner, hpAtHand, hpAsked, leverFocus } from './plan.js';
 import { taskValue, startOf } from './value.js';
 import { stepPlan, craftsOf } from './chain.js';
 import { rerolling } from './reroll.js';
 import { levered } from './levers.js';
+import { leverCost, leverRange } from '../sim/levers.js';
 import { PLAN } from '../sim/readings.js';
 
 /**
  * steps: a chain's steps in order (chain.js: an entry id, { skill, level }, { craft }, { talent, tree }, and
  * { pool, got } for a pool's member as the chain had it). every: the step's plan is solved again after this many
  * tasks (and when the step or the gear changes). rest: the same for the plan of the rest. reroll: the seconds of
- * play a reroll has to gain for each credit it costs (reroll.js; none without it). levers: whether the levers are
- * set by the plan for now (levers.js).
+ * play a reroll has to gain for each credit it costs (reroll.js; none without it), or 'answer': a row is rerolled
+ * where the rows hold nothing of the step's answer and the answer itself rerolls (it counts the credits at hand,
+ * each at what the plan of the rest says a credit is worth later).
+ * levers: whether the levers are set by the plan's prices (levers.js), or 'answer': set as the step's answer rolls
+ * its rows (plan.js queueOf): the skill levers for the skill most of its rows are rolled for, each skill's weight
+ * levers for the activity of the answer with the most tasks, the Slay pool's for its mob, and the lane the answer
+ * rolls more rows on.
  * Returns the policy ({ choose(sim) }) with `left(sim)` (the steps not had yet), `plans(sim)` (the plan tasks are
  * valued by now), `runs` (Fortress runs made), `given` (gold given to Alms), `rerolls` and `moves` (of levers).
  */
@@ -39,10 +45,12 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
   // the step being played: the first not had that takes play (a talent takes none: it waits for its point)
   const playing = sim => left(sim).find(s => s.talent === undefined) || null;
   const name = s => (s === null ? '' : JSON.stringify(s));
+  // what a reroll credit is worth later: its price in the plan of the rest (hours a credit)
+  const creditOf = sim => { const r = restOf(sim); return r && r.worth ? Math.max(0, r.worth({ makes: { 'credit:reroll': 1 } })) : 0; };
   const stepOf = planner(sim => {
     const s = playing(sim);
     if (!s) return null;
-    try { return { ...stepPlan(game, data, sim, s, { readings }), step: s }; } catch (e) { return null; } // not to be had as the account is: the rest's plan decides
+    try { return { ...stepPlan(game, data, sim, s, { readings, spent: false, credit: reroll === 'answer' ? creditOf(sim) : 0 }), step: s }; } catch (e) { return null; } // not to be had as the account is: the rest's plan decides
   }, { every, stamp: sim => name(playing(sim)) + JSON.stringify(wearing(sim)) });
   const restOf = planner(sim => planOf(game, data, sim, { readings, inputs: true }), { every: rest, stamp: sim => JSON.stringify(wearing(sim)) });
   // The pick by a plan's prices (the plan of the rest), and the pick by a step's answer. A step's plan asks for
@@ -73,28 +81,73 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
   };
   // the plan a task is valued by now: the step's, or the plan of the rest where the step has none to play
   const plans = sim => { const step = stepOf(sim); return withHp(step && step.model ? step : restOf(sim), sim); };
+  // The levers by a step's answer (`levers` 'answer'). The answer rolls its rows by lever settings (plan.js
+  // queueOf: `row:<lane>:<skill>`, the skill levers set for the skill; `row:<lane>`, as they are) and plays tasks
+  // of activities and mobs: the skill levers are set for the skill most of its rows are rolled for (left alone
+  // where most are rolled as they are), each skill's weight levers for the activity of the answer with the most
+  // tasks among those the account can be given, and the Slay pool's for the mob of the master with the most.
+  // The levers that come down are moved first: their credits pay for the ones that go up.
+  const own = { rerolls: 0, moves: 0 }, G = game.G;
+  const setTo = (sim, lever, skill, at, to) => {
+    const moves = [...to].filter(([id, n]) => n !== at.get(id)).map(([id, n]) => ({ id, n, cost: leverCost(G, lever, n) - leverCost(G, lever, at.get(id)) })).sort((a, b) => a.cost - b.cost);
+    for (const m of moves) { try { sim.setLever(lever === 'skill' ? { lever, skill: m.id, to: m.n } : { lever, skill, id: m.id, to: m.n }); own.moves++; } catch (e) { /* the pool is short: the lever stays */ } }
+  };
+  const tune = (sim, plan) => {
+    const q = sim.queue, roll = q.rollWeights(), pools = sim.skillCredits, level = skill => sim.account.skills[skill].level;
+    const rows = new Map(), tasks = new Map();
+    for (const [id, n] of plan.x) { const m = /^row:(?:skills|slay)(?::(.+))?$/.exec(id); if (m && n > 1e-9) rows.set(m[1] || '', (rows.get(m[1] || '') || 0) + n); }
+    for (const c of plan.model.columns) { const n = plan.x.get(c.id) || 0, m = c.task && n > 1e-9 && /^(?:do|lucky|scrap|kill|luckykill):(.+)$/.exec(c.id); if (m) tasks.set(m[1], (tasks.get(m[1]) || 0) + n * c.task.per); }
+    const most = list => list.reduce((a, b) => (!a || b[1] > a[1] ? b : a), null);
+    const skill = most([...rows]);
+    if (skill && skill[0] && roll.positions[skill[0]] !== undefined) {
+      const at = new Map(roll.skills.map(([id]) => [id, roll.positions[id] || 0])), [lo, hi] = leverRange(G, 'skill');
+      setTo(sim, 'skill', null, at, leverFocus({ positions: at, target: skill[0], budget: pools.shared, cost: n => leverCost(G, 'skill', n), weight: n => G.effectiveWeight(n), min: lo, max: hi }));
+    }
+    const [lo, hi] = leverRange(G, 'weight');
+    const within = (pool, list, idOf, keyOf) => {
+      const target = most(list.map(y => [y, tasks.get(keyOf(y)) || 0]).filter(([, n]) => n > 0));
+      if (!target || list.length < 2) return;
+      const at = new Map(list.map(y => [idOf(y), y.position]));
+      setTo(sim, 'weight', pool, at, leverFocus({ positions: at, target: idOf(target[0]), budget: pools.own[pool] || 0, cost: n => leverCost(G, 'weight', n), weight: n => G.effectiveWeight(n * target[0].mult), min: lo, max: hi }));
+    };
+    for (const [s, acts] of roll.activities) within(s, acts.filter(a => a.level <= level(s)), a => a.key.slice(s.length + 1), a => a.key);
+    within('slay', q.mobWeights(q.master).filter(m => m.level <= level('slay')), m => m.taskId, m => m.taskId);
+  };
   const picks = {
     choose(sim) {
       const step = stepOf(sim), plan = step && step.model ? withHp(step, sim) : null, other = withHp(restOf(sim), sim);
       // the lane: fights while the step's answer has kills the account lives through, skills otherwise
       const r = (plan || other).rates, beaten = Object.values(r.mobs || {}), most = Math.max(0, ...beaten.map(m => m.taken));
       const kills = plan ? [...plan.x].some(([id, n]) => /^(lucky)?kill:/.test(id) && n > 1e-9) : true;
-      const lane = kills && beaten.length && hpAsked(r.slaySize.max * most) <= r.hp + 1e-9 ? 'slay' : 'skills';
+      const rolled = id => (plan && plan.x.get(id)) || 0, slayRows = levers !== 'answer' || !plan || rolled('lane:slay') > rolled('lane:skills');
+      const lane = kills && slayRows && beaten.length && hpAsked(r.slaySize.max * most) <= r.hp + 1e-9 ? 'slay' : 'skills';
       if (sim.queue.lane !== lane) sim.queue.setLane(lane);
+      if (plan && levers === 'answer') tune(sim, plan);
       const style = Object.values(r.fights || {}).map(f => f.skills).find(Boolean), x = (plan || other).x;
       if (style && x) { const paid = side => x.get('train:' + style[side]) || 0; if (paid('acc') > 0 || paid('str') > 0) sim.train = paid('acc') > paid('str') ? 'acc' : 'str'; }
-      const pick = (plan && best(plan, sim, asked(plan))) || best(other, sim);
-      if (!pick) return;
-      sim.queue.pick(pick.row, pick.option);
-      if (pick.row > 0) sim.queue.move(pick.row, 0);
+      let pick = (plan && best(plan, sim, asked(plan))) || best(other, sim);
+      if (pick) { sim.queue.pick(pick.row, pick.option); if (pick.row > 0) sim.queue.move(pick.row, 0); }
+      // rerolls by the step's answer: the rows hold nothing of it and it rerolls: the top row's other options are
+      // rolled again, on the lane the answer rerolls more on, as often as the answer does and the credits allow
+      if (plan && reroll === 'answer' && sim.queue.rows.length) {
+        const q = sim.queue, planned = { skills: 0, slay: 0 };
+        for (const [id, n] of plan.x) if (id.startsWith('reroll:')) planned[id.startsWith('reroll:slay') ? 'slay' : 'skills'] += n;
+        const on = planned.slay > planned.skills ? 'slay' : 'skills';
+        for (let n = 0; n < Math.ceil(planned[on] - 1e-6) && !best(plan, sim, asked(plan)) && q.credits >= q.rerollCost(on); n++) {
+          q.reroll(q.rows[0], on, q.master);
+          own.rerolls++;
+          pick = best(plan, sim, asked(plan));
+          if (pick) { q.pick(pick.row, pick.option); if (pick.row > 0) q.move(pick.row, 0); }
+        }
+      }
     },
   };
-  const rolls = reroll ? rerolling(picks, { planOf: plans, price: reroll, readings }) : null;
-  const tuned = levers ? levered(rolls || picks, { planOf: plans, readings }) : null;
+  const rolls = reroll && reroll !== 'answer' ? rerolling(picks, { planOf: plans, price: reroll, readings }) : null;
+  const tuned = levers && levers !== 'answer' ? levered(rolls || picks, { planOf: plans, readings }) : null;
   const policy = {
     runs: 0, given: 0, left, plans,
-    get rerolls() { return rolls ? rolls.rerolls : 0; },
-    get moves() { return tuned ? tuned.moves : 0; },
+    get rerolls() { return (rolls ? rolls.rerolls : 0) + own.rerolls; },
+    get moves() { return (tuned ? tuned.moves : 0) + own.moves; },
     choose(sim) {
       // beside the queue: the talents whose points are there, and the chain's item once it can be made
       for (const s of left(sim)) {

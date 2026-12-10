@@ -26,3 +26,22 @@ test('real game: a chain is played step by step: a talent is spent the moment th
   const base = play(plain, firstOfLane(), { tasks: 400, until: s => s.account.skills.fish.level >= 4 && s.account.skills.mine.level >= 3 });
   assert.ok(out.seconds < base.seconds, out.seconds + ' against ' + base.seconds);
 });
+
+test('real game: levers and rerolls by the step\'s answer: the skill levers are set for the skill the step\'s rows are rolled for, within the shared pool, and a row that holds nothing of the answer is rerolled where the answer rerolls', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 3 });
+  const policy = chainPolicy(g, data, [{ skill: 'fish', level: 8 }], { levers: 'answer', reroll: 'answer' });
+  const pool = sim.skillCredits.shared, credits = sim.credits;
+  const out = play(sim, policy, { tasks: 1 });
+  const set = sim.levers.skills;
+  assert.ok(set.fish >= 2, JSON.stringify(set));
+  assert.ok(Object.entries(set).every(([skill, n]) => skill === 'fish' || n <= 0), JSON.stringify(set));
+  assert.ok(policy.moves > 0 && sim.skillCredits.shared >= 0 && sim.skillCredits.shared < pool);
+  // the first task is a fishing task: the rows had one, or rerolls for the credits at hand brought one
+  assert.ok(out.steps[0].task.activity.startsWith('fish/') || policy.rerolls > 0, JSON.stringify(out.steps[0].task));
+  assert.equal(sim.credits <= credits + 1, true);
+  // the level comes sooner than with the levers left alone and no reroll (one seed; three seeds read 5 to 13 h
+  // against 25 to 39 h for Fish 12)
+  const run = opts => { const s = gameSim(g, data, { seed: 3 }), p = chainPolicy(g, data, [{ skill: 'fish', level: 8 }], opts); return play(s, p, { tasks: 200, until: x => p.left(x).length === 0 }).seconds; };
+  const bent = run({ levers: 'answer', reroll: 'answer' }), plain = run({});
+  assert.ok(bent < 0.8 * plain, bent + ' against ' + plain);
+});

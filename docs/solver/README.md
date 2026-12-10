@@ -979,6 +979,19 @@ of a solve unless the caller's set has it; the rows an answer breaks join the se
 none is broken: the answer of the whole programme (it is allowed there, and none is cheaper), from fewer rows.
 The set is kept by the game and grows from plan to plan: a new account's plan 5.1 s whole, 2.2 s so (the first
 one 5 solves, 14 s).
+THE FOLLOWER BY THE STEP'S ANSWER (follow.js chainPolicy options `levers: 'answer'`, `reroll: 'answer'`; an
+estimate of good play, judged by the simulator). The step being played is planned for the account as it stands
+(chain.js stepPlan `spent: false`: the rows, reroll credits and Lucky slots at hand), and its answer says how the
+queue is bent: the skill levers are set for the skill most of its rows are rolled for (leverFocus; left alone
+where most are rolled as they are), each skill's weight levers for the activity of the answer with the most
+tasks, the Slay pool's for its mob, the lane is the one it rolls more rows on, and where the rows hold nothing of
+the answer and the answer rerolls, the top row is rerolled, as often as the answer does and the credits allow.
+A credit is counted at what the plan of the rest says it is worth later (stepPlan `credit`: hours added to every
+reroll; 20 s a credit on a new account). Readings (new account, simulated, estimates): Fish 12 alone, three
+seeds: 25 to 39 h with neither, 15 to 23 h with the levers, 5 to 13 h with rerolls too. The first 16 steps of the
+chain of 150, two seeds: Vigor 10 at hour 7 to 14 (19 to 29 before), the tin set at hour 64 to 85 (the chain says
+65.5), the Rage Slime lantern at hour 45 to 119 (78): the chain's hours are of the size of play now. One seed
+moves a step by tens of hours, so nothing finer is read from these.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

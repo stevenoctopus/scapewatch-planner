@@ -186,3 +186,14 @@ test('real game: a set as one step: its pieces are made in one programme, for no
   assert.equal(JSON.stringify(sim.d.equipmentLoadouts), before);
   assert.throws(() => stepCost(g, data, sim, { craft: ['copper_dagger', 'no_such_item'] }), /no recipe makes no_such_item/);
 });
+
+test('real game: a step for whoever plays it now (`spent` false) counts the rows and reroll credits at hand, and a credit can be given a price: what it is worth later', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), step = { skill: 'fish', level: 12 };
+  const rerolls = p => [...p.x].reduce((t, [id, n]) => t + (id.startsWith('reroll:') ? n : 0), 0);
+  const chain = stepPlan(g, data, sim, step), now = stepPlan(g, data, sim, step, { spent: false });
+  assert.ok(now.hours < 0.8 * chain.hours, now.hours + ' against ' + chain.hours);
+  assert.ok(rerolls(now) > 10 && rerolls(now) > rerolls(chain) + 10, rerolls(now) + ' against ' + rerolls(chain));
+  // at an hour of play a credit no reroll is worth its credits; at a few seconds a credit they still are
+  assert.ok(rerolls(stepPlan(g, data, sim, step, { spent: false, credit: 1 })) < 1e-6);
+  assert.ok(rerolls(stepPlan(g, data, sim, step, { spent: false, credit: 20 / 3600 })) > 10);
+});
