@@ -806,9 +806,9 @@ their own before those hours mean anything.
 
 Luck XP is closed in the plan (`ledger.luck`): Lucky tasks are its source (the combat mirror is left out). The
 400M of the Luck cape are about 2,100 hours of Lucky tasks at the best activities and add 57 hours to the plan
-of a new account. Still free or left out in a plan: Delve XP (the dungeon
-runs pay none in the model), the 383 first crafts and 61 first finishes of the full plan, the Chaos Dungeon's
-kills and the Ledgers beyond the runs' reach: 625 of 2,368 entries.
+of a new account. Still left out in a plan: the 383 first crafts and 61 first finishes of the full plan, the Chaos
+Dungeon's kills, the Ledgers beyond the runs' reach and four Barter almanacs (their stalls' prices are not
+known): 582 to 593 of 2,368 entries.
 
 Gold in the plan (`goldOf` in plan.js, `input.gold` in the model; the floor says nothing of gold, because Bard's
 amounts are published nowhere and so have no top). An item rolled at a Plunder activity pays its gold rows by
@@ -832,6 +832,18 @@ whenever it is ready, no XP bonus on it) comes with every hour played (`input.go
 readings were taken). Not in yet, all of them gold coming in, so the plan is on the long side: quest and chest
 gold, the gold of mobs and raids, the Barter panel's sales. Not in either, gold going out: Chaos and God processing (1M each), the Phantom
 and Syndicate Gauntlets (10M and 20M), what a death costs.
+
+Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
+dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a
+clear at the account's own figures pays that for each clear, failed tries and all (`rates.raids[id].delve`). A
+dungeon the account does not clear yet is in the plan at the floor's time and pays the most a clear can:
+every mob's HP (`sim.raidHp`) dealt by the host (`rates.raidXp`), as everything out of reach is counted at its
+best. Delve XP is closed. Readings (estimates): a clear pays at most 1,970 XP in the Feeble Dungeon and 60,356 in
+the Ancient one; an account of every skill at 50 clears the Feeble Dungeon for 510 XP, one at 99 the Dire one
+too for 1,402, and none of the three above in a Copper Dagger and no armour. So the 400M of the Delve cape are
+some 6,000 best-case Ancient runs, 45 hours, in every plan so far: not counted in earnest until the account
+clears that dungeon (or the Chaos Dungeon is known, whose rate is the highest). A real figure for scale: a
+quarter of the damage, ten minutes a run, would be about 4,400 hours.
 
 Nothing still to come is handed out in a plan. The floor hands the account, at once and at their most, the
 Luck XP every new log entry pays (2.84M) and a first Barter panel; a plan did too, so a Luck level cost nothing

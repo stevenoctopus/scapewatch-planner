@@ -224,6 +224,14 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   const plan = planOf(g, data, strong), run = plan.model.columns.find(c => c.id === 'run:feeble');
   near(run.hours * 3600, own.seconds);
   near(run.uses.hp, own.hp);
+  // Delve XP has a price: a clear pays what the dry runs pay (the host's damage by the dungeon's rate, and the
+  // clear's XP), failed tries and all; a dungeon not cleared yet pays the most a clear can, all its mobs' HP dealt
+  // by the host, as everything out of reach is counted at its best
+  near(own.delve, odds.xp / odds.cleared);
+  near(run.makes['xp:delve'], own.delve);
+  assert.equal(plan.model.resources['xp:delve'].closed, true);
+  assert.ok(plan.entries.covered.includes('capes/delve/trimmed'));
+  near(plan.model.columns.find(c => c.id === 'run:ancient').makes['xp:delve'], strong.raidHp('ancient') * g.G.RAID_DELVE_XP_TIER_MULT.ancient + g.G.RAID_DELVE_COMPLETION_XP.ancient);
   // the odds are kept while nothing they hang on changes: levels, gear, the kinds of food and ammo held
   assert.equal(currentRates(g, data, strong).raidOdds.feeble, odds);
   // the Tablet alone: its 100 clears and the food they eat beyond the HP at hand

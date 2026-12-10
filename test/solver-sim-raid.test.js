@@ -289,6 +289,8 @@ test('on the real game: the odds of a dungeon for an account as it stands, by dr
   const before = JSON.stringify([strong.clock, strong.vitals, [...strong.items], strong.account.skills.delve.xp, strong.deaths]);
   const odds = raidOdds(g, strong, 'feeble', { runs: 10 });
   assert.equal(odds.cleared, 1);
+  // the Delve XP a run would pay, on average: half the host's damage, and 100 for the clear
+  assert.ok(odds.xp > 100 && odds.xp < 100 + strong.raidHp('feeble') / 2, String(odds.xp));
   // the time of each run that cleared, shortest first (for a Glyph, which asks a clear under a time)
   assert.equal(odds.times.length, 10);
   assert.ok(odds.times.every((t, i) => i === 0 || t >= odds.times[i - 1]) && Math.abs(odds.times.reduce((a, t) => a + t, 0) / 10 - odds.seconds) < 1e-6, JSON.stringify(odds.times));
@@ -306,6 +308,12 @@ test('on the real game: the odds of a dungeon for an account as it stands, by dr
   assert.equal(next, twin.raid('feeble').run);
   const weak = raidOdds(g, levelled(g, data, 1, 10, 'copper_dagger'), 'feeble', { runs: 10 });
   assert.deepEqual([weak.cleared, weak.wiped, weak.times], [0, 1, []]);
+  // one dry run (last here: it draws on the game's own luck): its Delve XP is half the host's damage and 100 for
+  // the clear; and the HP of all the dungeon's mobs, grown as its waves grow them, is what the party deals, no more
+  const one = strong.raid('feeble', { dry: { uniform: () => 0.37 } });
+  assert.ok(one.completed && Math.abs(one.xp - (100 + one.damage / 2)) < 1e-6, JSON.stringify([one.xp, one.damage]));
+  const dealt = one.damage / one.share;
+  assert.ok(dealt <= strong.raidHp('feeble') + 1e-6 && dealt > 0.9 * strong.raidHp('feeble'), dealt + ' of ' + strong.raidHp('feeble'));
 });
 
 test('on the real game: a boss\'s first swing is a crit whenever it hits', { skip }, () => {

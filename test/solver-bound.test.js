@@ -185,6 +185,11 @@ test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its 
   near(r.x.get('do:cook/shrimp'), 150);
   // no odds of its own: the six waits between seven waves, and no HP
   near(lowerBound(own({ raids: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).hours, 10 * 18 / 3600);
+  // Delve XP: a clear at the account's own figures pays what its runs pay; one at the floor's figures the most a
+  // clear can pay (best.raidXp), where a plan gives that
+  const xpOf = over => boundModel(own({ hp: 50, food: { 'cook/shrimp': { heal: 5 } }, raidXp: { feeble: 900 }, ...over })).columns.find(c => c.id === 'run:feeble').makes['xp:delve'];
+  assert.deepEqual([xpOf({ raids: { feeble: { seconds: 600, hp: 80, delve: 50 } } }), xpOf({ raids: {} })], [50, 900]);
+  assert.equal(boundModel(own({ raids: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).columns.find(c => c.id === 'run:feeble').makes['xp:delve'], undefined);
 });
 
 test('a plan can count gold (input.gold; the floor does not): what a gold roll pays, Alms XP for gold given away, and a stall that takes gold or runs on scrap coins', () => {

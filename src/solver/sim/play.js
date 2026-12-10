@@ -833,7 +833,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           if (was.changed) changed.add(sim.loadout); else changed.delete(sim.loadout);
         }
       }
-      const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, attacks: 0, bites: 0, ammo: 0, entries: [] };
+      const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, xp: 0, attacks: 0, bites: 0, ammo: 0, entries: [] };
       const death = readings['raid.death'];
       const loadout = sim.loadout, clones = partySize - 1;
       const swapped = readings['gear.swap'] && (changed.has(loadout) || fought !== loadout);
@@ -876,6 +876,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           total += b.damage;
           if (b.by !== 0 || !(b.damage > 0)) continue;
           out.damage += b.damage;
+          out.xp += b.damage * rate * (1 + bonusOf('delve'));
           if (!dry) gainXp('delve', b.damage * rate * (1 + bonusOf('delve')), out.entries);
         }
         if (w.wiped) { out.wiped = true; break; }
@@ -892,6 +893,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       Object.assign(sim.vitals, { hp: host.hp, spirit: host.spirit, biteReady: host.biteReady });
       if (!out.wiped) out.completed = true;
       out.died = host.died || 0;
+      // (`xp`: the Delve XP the run pays, before any rounding: the host's damage by the dungeon's rate, and the clear's)
+      if (!out.wiped && !host.dead) out.xp += G.RAID_DELVE_COMPLETION_XP[raid.id] || 0;
       if (dry) return out; // nothing of a dry run is paid, rolled or kept
       if (!out.wiped) {
         if (!host.dead) gainXp('delve', G.RAID_DELVE_COMPLETION_XP[raid.id] || 0, out.entries);
@@ -907,6 +910,20 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       else if (host.dead) sim.vitals.hp = 1;
       questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;
+    },
+    /**
+     * The HP of every mob of a tiered dungeon, each grown as its wave grows it: the damage a party deals in a clear
+     * (a blow counts what it takes off, and the dungeon's mobs do not heal).
+     */
+    raidHp(raidId) {
+      const raid = raidOf.get(raidId);
+      if (!raid || raid.endless || !raid.bossWave) throw new Error('sim: no tiered dungeon ' + raidId);
+      let hp = 0;
+      for (const [kind, ids] of [...raid.waves.map(ids => ['plain', ids]), ['corrupted', raid.corruptedWave], ['boss', raid.bossWave]]) {
+        const growth = slotGrowth(kind, ids.length, grown);
+        ids.forEach((id, j) => { hp += slotSheet(id, growth[j], sim.loadout).mob.hp; });
+      }
+      return hp;
     },
     /** The Fortress roles open to the account as it is: { role: the tier it would be played at } (see fortress()). */
     fortressRoles() {

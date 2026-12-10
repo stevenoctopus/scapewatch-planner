@@ -266,11 +266,15 @@ export function currentRates(game, data, sim, readings = PLAN) {
   const dungeons = raidsOf(game, data, sim), raids = {};
   for (const [id, o] of Object.entries(dungeons)) if (o.cleared > 0) {
     const eaten = Object.entries(o.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
-    raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times };
+    raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times, delve: o.xp / o.cleared };
   }
+  // Delve XP of a dungeon the account does not clear yet: the most a clear can pay, every mob's HP dealt by the host
+  // at the dungeon's rate and the account's XP bonus, and the clear's XP (what is out of reach is counted at its best)
+  const raidXp = {};
+  if (sim.raidHp) for (const r of data.raids || []) if (!r.endless && r.bossWave) raidXp[r.id] = sim.raidHp(r.id) * (G.RAID_DELVE_XP_TIER_MULT[r.id] || 0) * (1 + bonus('delve')) + (G.RAID_DELVE_COMPLETION_XP[r.id] || 0);
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  return { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids,
+  return { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids, raidXp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     offTask: false, optimistic: ['combat', 'raids', 'panel'] };
 }
@@ -351,6 +355,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the loot rolls of a kill on its task as the simulator plays them: rule slay.taskLoot, doubled under the Chaos master
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
+  ledger.delve = { closed: true, sources: ['the account\'s own dungeon clears: the host\'s damage by the dungeon\'s rate, and the clear\'s XP', 'a dungeon not cleared yet: the most a clear can pay (the Chaos Dungeon pays none: its waves are not known)'] };
   ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward (quest and chest gold and the panel\'s sales are not planned yet)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   input.gold = goldOf(game, sim, rates, readings);

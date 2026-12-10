@@ -276,7 +276,11 @@ export function boundModel(input) {
   // (a plan at an account's own rates: the mean time of a clear, failed tries and all, and the HP it eats)
   for (const r of input.raids || []) {
     const own = best.raids && best.raids[r.id], hours = (own ? own.seconds : (r.waves - 1) * best.raidWaveSeconds) / HOUR;
-    columns.push({ id: 'run:' + r.id, hours, makes: { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, ...(own && own.hp ? { uses: { [hp]: own.hp } } : {}) });
+    // (Delve XP, in a plan: what the account's own clears pay, `own.delve`, or for a dungeon it does not clear yet the
+    // most a clear can pay, best.raidXp; the floor says nothing of it)
+    const makes = { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, delve = own ? own.delve : best.raidXp && best.raidXp[r.id];
+    if (delve > 0) xpMakes('delve', 1, delve, makes);
+    columns.push({ id: 'run:' + r.id, hours, makes, ...(own && own.hp ? { uses: { [hp]: own.hp } } : {}) });
   }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
   const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be
