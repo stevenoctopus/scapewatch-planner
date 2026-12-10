@@ -958,11 +958,10 @@ options `row:<lane>` (skill levers as set) and `row:<lane>:<skill>` (skill lever
 for one thing: what the levers hold now is given back, and from all at 0 the next pip is each time the one that
 adds most to the thing's share of the roll for a credit, its own up or another's down, while the pool can pay
 (shared pool for the skill levers: 25 x (2^|p| - 1) a lever; Quests and Luck stay as they are). A rule of thumb,
-not the best setting proven; every setting it names can be paid. Within a skill, and among a master's mobs, each
-activity and mob has in EVERY way the share its weight lever and the others' can give it from the skill's own
-pool (5 x (2^|p| - 1); the Slay pool for mobs): each at its best at once, which no single setting gives; a
-skill's activities together are held to the skill's share and a row to one task. That is on the side of too few
-hours, and small while the own pools are small (10 credits and one a finished task). The pools are today's: they
+not the best setting proven; every setting it names can be paid. Within a skill, and among a master's mobs, the
+weight levers (5 x (2^|p| - 1) from the skill's own pool; the Slay pool for mobs) are settings too: see ACTIVITY
+AND MOB LEVERS AS SETTINGS below (the first form gave each activity its best share at once, which no single
+setting gives). The pools are today's: they
 grow by the level and the finished task, so a long total is too high by what later credits bend. The quantity
 and node levers are not planned. Readings (new account, shared pool 239, estimates): Fish set for: lever +3
 and three others at -1, a skill's chance of being in a Skilling-lane row from 12.9% to about 23%; the plan at
@@ -999,6 +998,26 @@ the rest bend the queue with the pools they would have. A plan by itself still h
 Reading (estimate): the stored order of 260 steps 46,718 h without, 38,365 h with (its shiny telescopes 400 to
 450 h each where they were 1,900 to 3,400 h); the order is not the same in both, some of its steps cannot be had
 in their old place.
+ACTIVITY AND MOB LEVERS AS SETTINGS (plan.js queueOf `within`, model.js `queue.within`; this takes the place of
+"each activity at its best at once" above). A way of the skilling options offers, for each skill, the chance that
+the row has the skill ('skill:<id>') and the options of the skill it brings on average ('opt:<id>'); a mob way
+offers its master's mob options ('opt:mob:<master>'). Each such option is rolled within its skill or master by a
+column `within:<skill>` (the weight levers as set) or `within:<skill>:<activity>` (set for the activity:
+leverFocus in the skill's own pool), `within:mob@<master>[:<mob>]` from the Slay pool, which uses one option and
+makes each activity's or mob's share. So one option goes by one setting, and a skill's activities share its
+options. Counted on average (as if no row had the same activity twice): on the side of too few hours.
+Readings (new account, estimates): 212,901 h with all levers as set, 200,080 h with them planned at today's
+pools.
+THE CREDITS A GRIND EARNS (plan.js planOf `grown`, grownCredits, planInput `credits`; chain.js chainPlan `grown`
+with `restToday`). A plan has today's pools all the way, yet a skill's own pool grows by one a finished task: a
+grind of thousands of tasks has its levers at the ends for most of its length. `grown` solves the plan again
+with each own pool at today's and half a credit for every task of the skill in the first answer (the middle of
+its growth where the tasks come evenly). What more credits bend falls off, so the middle gives a little more than
+each day's pools would: the two plans are the two ends between which the truth lies. Reading (new account,
+estimates): 200,080 h with today's pools, 190,021 h grown, which is the plan with no queue at all: the log
+asks 400M XP of every skill, so the work is spread over the skills much as the rolls are, and once a skill's
+own pool lets one activity be most of its rolls the queue holds almost nothing up. The queue costs the early
+game, while the pools are small.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

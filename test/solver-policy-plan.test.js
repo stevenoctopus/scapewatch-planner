@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, BEATEN } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
@@ -170,14 +170,19 @@ test('real game: the queue in a plan: a new account has its five rows, its rerol
   const rollable = data.skills.filter(s => s.rollable).length;
   near(skills.offers['skill:fish'], 1 - (1 - 1 / rollable) ** 2);
   near(slay.offers['skill:fish'], 1 / rollable);
-  near(skills.offers['fish/raw_shrimp'], skills.offers['skill:fish']); // the only fish of a new account
+  // the options of a skill a row brings on average, each rolled within the skill: the only fish of a new account
+  const inner = id => q.within.find(w => w.id === id);
+  near(skills.offers['opt:fish'], 2 / rollable);
+  near(slay.offers['opt:fish'], 1 / rollable);
+  assert.deepEqual([inner('fish').of, inner('fish').offers['fish/raw_shrimp']], ['opt:fish', 1]);
+  // the mob options of the master, each rolled among the master's mobs the account may fight
   const odds = sim.queue.slayOdds(master), [mob, chance] = [...odds][0];
-  near(way('skills@' + master).offers['mob:' + mob], chance);
-  near(way('slay@' + master).offers['mob:' + mob], 1 - (1 - chance) ** 2);
-  assert.ok(!Object.keys(skills.offers).some(key => key.startsWith('mob:')), 'the skilling options name no mob');
-  // a mob of another master is not among that master's rows
-  const other = q.ways.find(w => w.part === 'mob:skills' && w.id !== 'skills@' + master);
-  assert.ok(other && !(other.offers['mob:' + mob] > 0));
+  assert.deepEqual([way('skills@' + master).offers['opt:mob:' + master], way('slay@' + master).offers['opt:mob:' + master]], [1, 2]);
+  near(inner('mob@' + master).offers['mob:' + mob], chance);
+  assert.ok(!Object.keys(skills.offers).some(key => key.includes('mob')), 'the skilling options name no mob');
+  // a mob of another master is not among that master's options
+  const other = q.ways.find(w => w.part === 'mob:skills' && w.id !== 'skills@' + master), otherId = other.id.slice('skills@'.length);
+  assert.ok(other && !(other.offers['opt:mob:' + master] > 0) && !(inner('mob@' + otherId).offers['mob:' + mob] > 0));
   // a reroll: two new options of the lane's kind, for the lane's price
   const again = q.rerolls.find(r => r.id === 'skills');
   assert.equal(again.cost, G.REROLL_COST);
@@ -215,8 +220,14 @@ test('real game: the levers in a plan: the skilling options of a row can be roll
   const master = sim.queue.master, mobs = sim.queue.mobWeights(master).filter(m => m.level <= sim.account.skills.slay.level), mob = mobs[0].taskId;
   const pips = leverFocus({ positions: new Map(mobs.map(m => [m.taskId, 0])), target: mob, budget: sim.skillCredits.own.slay, cost: n => G.individualCreditCostToPosition(Math.abs(n)), weight: n => G.effectiveWeight(n), min: G.LEVER_MIN, max: G.LEVER_MAX });
   const best = G.effectiveWeight(pips.get(mob)) / [...pips.values()].reduce((t, n) => t + G.effectiveWeight(n), 0);
-  near(way('skills@' + master).offers['mob:' + mob], best);
-  if (mobs.length > 1) assert.ok(best > way('skills@' + master, asSet).offers['mob:' + mob]);
+  const inner = (id, of = q) => of.within.find(w => w.id === id);
+  near(inner('mob@' + master + ':' + mob).offers['mob:' + mob], best);
+  assert.ok(mobs.length > 1 && best > inner('mob@' + master).offers['mob:' + mob] && inner('mob@' + master + ':' + mob, asSet) === undefined);
+  // an activity likewise within its skill: the second fish, as on the day it is reached, with the Fish pool's 10
+  // credits: a pip up and a pip down of the other, 12.5 of 20.5
+  const second = sim.queue.rollWeights().activities.get('fish').filter(a => a.level > 1).sort((a, b) => a.level - b.level)[0];
+  near(inner('fish:' + second.key.slice(5)).offers[second.key], 12.5 / 20.5);
+  near(inner('fish').offers[second.key], 0.5);
   // the levers shorten a plan the queue holds back
   const cape = 'capes/fish/trimmed';
   const bent = planOf(g, data, sim, { only: [cape] }), held = planOf(g, data, sim, { only: [cape], levers: false });
@@ -608,4 +619,20 @@ test('real game: a plan with the queue is solved from the queue rows that hold i
   assert.ok(plan.rows < whole.rows - 10, plan.rows + ' rows against ' + whole.rows);
   assert.ok(planRows(g).size > 0 && [...planRows(g)].every(res => res.startsWith('queue:')), [...planRows(g)].join());
   assert.equal(planOf(g, data, sim, { only: [cape] }).solves, 1); // (the rows found are there the next time)
+});
+
+test('real game: a plan with the lever credits its own tasks earn (`grown`): each skill\'s own pool at the middle of what the plan\'s tasks of the skill add to it, which bends the queue further', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const today = planOf(g, data, sim), grown = planOf(g, data, sim, { grown: true });
+  near(grown.today, today.hours, 1e-7);
+  assert.ok(grown.hours < 0.97 * today.hours, grown.hours + ' against ' + today.hours);
+  // the pools the second solve went by: today's and half a credit for every task of the first answer
+  const plunder = tasksBySkill(today.model.columns, today.x).plunder;
+  assert.ok(plunder > 10000, String(plunder));
+  near(grown.credits.own.plunder, plunder * G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE / 2, 1e-6);
+  // and they are the caller's to give: the same queue from planInput with those credits
+  const top = w => Math.max(...Object.values(w.offers)), focus = input => input.queue.within.filter(w => w.id.startsWith('plunder:')).map(top);
+  const given = focus(planInput(g, data, sim, { credits: grown.credits }).input), plain = focus(planInput(g, data, sim).input);
+  assert.ok(Math.min(...given) > 0.4 && given.length === plain.length && given.every((share, i) => share > plain[i]), given + ' against ' + plain);
+  assert.deepEqual(sim.skillCredits.own.plunder, G.STARTING_INDIVIDUAL_SKILL_CREDITS);
 });

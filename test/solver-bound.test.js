@@ -527,6 +527,15 @@ test('a plan can count the queue (input.queue; the floor does not): a task done 
   near(one.hours, 292 * 20 / 3600);
   near(one.x.get('row:skills@mine'), 104);
   assert.throws(() => lowerBound(q({ rows: 4, lanes, ways: [{ ...way, part: 'none' }] })), /part/);
+  // options within a part (within: [{ id, of, offers }]): a way can offer a kind of option (here 'opt:mine', the
+  // options that are a mining task: one a row), and each such option is rolled one way or another: copper one
+  // time in four as the levers are, or three in four with them set for copper. 100 + F tasks bring 104 + F rows,
+  // three in four with copper: F is 96 / 3 = 29.33 with every option rolled for copper
+  const inner = lowerBound(q({ rows: 4, lanes: [{ id: 'skills', parts: ['skilling', 'other'] }], ways: [{ id: 'mine', part: 'skilling', offers: { 'opt:mine': 1 } }, { id: 'perch', part: 'other', offers: { 'fish/perch': 1 } }],
+    within: [{ id: 'mine', of: 'opt:mine', offers: { 'mine/copper': 0.25 } }, { id: 'mine:copper', of: 'opt:mine', offers: { 'mine/copper': 0.75 } }] }));
+  near(inner.hours, (100 + 88 / 3) * 20 / 3600);
+  near(inner.x.get('within:mine:copper'), 104 + 88 / 3);
+  assert.throws(() => lowerBound(q({ rows: 4, ways: [way], within: [{ id: 'x', of: 'opt:none', offers: { 'mine/copper': 1 } }] })), /opt:none/);
   // with no row at hand and none to come nothing can be done
   assert.throws(() => lowerBound(q({ rows: 0, ways: [] })), /infeasible|no way|cannot|unbounded/i);
   // reroll credits: 50 held are 10 rerolls of 5, each with copper among its new options 4 times in 10: 4 tasks'

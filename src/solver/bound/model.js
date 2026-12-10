@@ -154,19 +154,19 @@ export function boundModel(input) {
   // ---- the queue (a plan: input.queue = { rows: the rows at hand, ways: [{ id, offers: { key: share }, part? }] the
   // ways a new row (or, with `part`, one part of a row of the `lanes`) can be rolled (lane, master, lever setting),
   // each with the chance that a row of it has an option of the key, rerolls: [{ id, cost, offers }] what a reroll's new options are, credits: { held, perTask: { skilling, slay },
-  // perHour } }; the floor says nothing of it). A task done is an option of its row and uses the row up; a finished
+  // perHour }, lanes, within (see below) }; the floor says nothing of it). A task done is an option of its row and uses the row up; a finished
   // task brings one new row. Counted as amounts, not row by row: of all the tasks of a key (an activity
   // 'skill/activity', a mob 'mob:<id>', a skill 'skill:<id>', a kind 'kind:skilling' | 'kind:slay', and 'any')
   // no more can be done than rows offered one. A key no way names is not held back. That is on the side of too
   // few hours: it lets a row serve one key's tasks and another's by their shares, as if no row had both.
   const queue = input.queue || null, queueKeys = new Set(['any']);
-  if (queue) for (const w of [...(queue.ways || []), ...(queue.rerolls || [])]) for (const key of Object.keys(w.offers)) queueKeys.add(key);
+  if (queue) for (const w of [...(queue.ways || []), ...(queue.rerolls || []), ...(queue.within || [])]) for (const key of Object.keys(w.offers)) queueKeys.add(key);
   const rowRes = queue && declare('row', { closed: true, free: queue.rows || 0, sources: ['the rows at hand', 'a new row for every task finished'] });
   const rerollRes = queue && declare('credit:reroll', { closed: true, free: (queue.credits && queue.credits.held) || 0, sources: ['credits held', 'finished tasks', 'the thank-you reward'] });
   if (queue) {
     // (the rows of single activities and mobs seldom hold anything up, and may be left out of a solve until an
     // answer breaks them: economy.js `active`; a skill's row and the row of all tasks are always there)
-    for (const key of queueKeys) declare('queue:' + key, { closed: true, lazy: key.includes('/') || key.startsWith('mob:'), sources: ['the options of the rows rolled', 'the options of rerolls'] });
+    for (const key of queueKeys) declare('queue:' + key, { closed: true, lazy: !key.startsWith('opt:') && (key.includes('/') || key.startsWith('mob:')), sources: ['the options of the rows rolled', 'the options of rerolls'] });
     const offers = (w, row) => Object.fromEntries([...queueKeys].map(key => ['queue:' + key, key === 'any' ? row : w.offers[key] || 0]).filter(([, n]) => n > 0));
     // a row in parts (queue.lanes: [{ id, parts: [part ids] }]): a row of the lane has one of each part, and a way
     // with `part` is a way to roll that part alone (the skilling options by their levers, the mob options by the
@@ -181,6 +181,13 @@ export function boundModel(input) {
       columns.push({ id: 'row:' + w.id, hours: 0, uses: { [w.part !== undefined ? partRes.get(w.part) : rowRes]: 1 }, makes: offers(w, w.part !== undefined ? 0 : 1) });
     }
     for (const w of queue.rerolls || []) columns.push({ id: 'reroll:' + w.id, hours: 0, uses: { [rerollRes]: w.cost }, makes: offers(w, 0) });
+    // options within a part (queue.within: [{ id, of, offers }]): a way or a reroll can offer a kind of option as
+    // a key of its own (`of`: say the options that are a task of one skill), and each such option is rolled one
+    // of these ways (the skill's activity levers as they are, or set for one activity), with the chances `offers`
+    for (const w of queue.within || []) {
+      if (!queueKeys.has(w.of)) throw new Error('boundModel: no way of the queue offers ' + w.of + ', which ' + w.id + ' is rolled within');
+      columns.push({ id: 'within:' + w.id, hours: 0, uses: { ['queue:' + w.of]: 1 }, makes: offers(w, 0) });
+    }
   }
   // what `tasks` tasks of these keys take of the queue and bring to it, written into a column's makes and uses
   const queued = (col, keys, kind) => {

@@ -211,3 +211,11 @@ test('real game: the lever credits a step brings are carried on: one to the shar
   for (const [skill, n] of Object.entries(step.tasks)) near(then.own[skill], before.own[skill] + n * G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE);
   assert.deepEqual(sim.skillCredits, before);
 });
+
+test('real game: the rest of a chain with the lever credits its own tasks earn (`grown`): fewer hours than with the pools of its first day all the way, which it gives too', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const bare = chainPlan(g, data, sim, []), grown = chainPlan(g, data, sim, [], { grown: true });
+  near(grown.restToday, bare.rest, 1e-7);
+  assert.ok(grown.rest < 0.97 * bare.rest && grown.hours === grown.rest, grown.rest + ' against ' + bare.rest);
+  assert.equal(bare.restToday, undefined);
+});

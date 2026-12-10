@@ -176,41 +176,57 @@ export function leverFocus({ positions, target, budget, cost, weight, min, max }
  * rolled a way of its own (lanes): its skilling options (two on the Skilling lane, one on the Slay lane) and its
  * mobs (one and two) of a slay master (with `now`: the masters the account can use today), one more option of
  * the lane's kind at the Fourth Option's chance; a reroll is two new options of the lane's kind for the lane's price.
+ * A way of the skilling options offers, for each skill, the chance that the row has a task of the skill (key
+ * 'skill:<id>', which holds the skill's tasks) and the options of the skill it brings on average ('opt:<id>');
+ * a way of the mobs offers its master's mob options ('opt:mob:<master>'). Each such option is then rolled within
+ * its skill or master (within): by the activity or mob weights, which give each activity or mob its share.
  *
  * Levers (`levers`; without: all as they are set now): the levers can be moved before every roll, and lowering one
  * gives its credits back, so each row can be rolled under a setting of its own. The skilling options have a way
  * with the skill levers as set and one for each skill of the plan with the skill levers set for it (leverFocus,
- * within the shared pool's credits and what the skill levers hold now; Quests and Luck stay). Within a skill, and
- * among a master's mobs, each activity and each mob has in every way the share its weight lever and the others'
- * can give it from the skill's own pool (the Slay pool for mobs): each at its best at once, which no one setting
- * gives, but a skill's activities together are held to the skill's share (key 'skill:<id>') and a row's mobs to
- * one task a row; on the side of too few hours. The pools are today's: they grow by the level and the finished task.
- * Left out: the Quests share of a roll, the death's row, a row of four options at a reroll, the quantity levers.
+ * within the shared pool's credits and what the skill levers hold now; Quests and Luck stay). The options of a
+ * skill are rolled with its activity weight levers as set, or set for one activity of the plan (leverFocus within
+ * the skill's own pool and what those levers hold now), and a master's mob options likewise from the Slay pool.
+ * The pools are today's, and `credits` ({ shared, own: { skill } }) more where the caller says so: they grow by the
+ * level and the finished task. An activity or mob not reached yet is rolled as on the day it is reached: among
+ * those at its own level.
+ * On the side of too few hours: the options are counted on average, as if no row had the same activity twice or
+ * two wanted ones (the row of all tasks and the skills' rows hold that back in part). Left out: the Quests share
+ * of a roll, the death's row, a row of four options at a reroll, the quantity and node levers.
  */
-function queueOf(game, sim, input, { spent, now, levers = true }) {
+function queueOf(game, sim, input, { spent, now, levers = true, credits = null }) {
   const G = game.G, q = sim.queue;
   if (!q.rollWeights) return null;
   const level = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
-  const roll = q.rollWeights(), fourth = q.extraOption || 0, pools = levers && sim.skillCredits && roll.positions ? sim.skillCredits : null;
-  const [low, high] = leverRange(G, 'weight'), weightOf = n => G.effectiveWeight(n);
-  // the share of its roll that `x` of `list` has (among those at the level `at`, or at its own where that is
-  // higher: as on the day it is reached), and the best its levers can give it with `credits` more
-  const within = (list, id, x, at, credits) => {
-    const top = Math.max(x.level, at), among = list.filter(y => y.level <= top), set = x.weight / among.reduce((t, y) => t + y.weight, 0);
-    if (!pools || among.length < 2) return set;
-    const to = leverFocus({ positions: new Map(among.map(y => [id(y), y.position])), target: id(x), budget: credits || 0, cost: n => leverCost(G, 'weight', n), weight: n => G.effectiveWeight(n * x.mult), min: low, max: high });
-    const pips = y => G.effectiveWeight(to.get(id(y)) * y.mult);
-    return Math.max(set, pips(x) / among.reduce((t, y) => t + pips(y), 0));
+  const roll = q.rollWeights(), fourth = q.extraOption || 0, more = credits || {}, had = levers && sim.skillCredits && roll.positions ? sim.skillCredits : null;
+  const pools = had && { shared: had.shared + (more.shared || 0), own: Object.fromEntries(Object.keys(had.own).map(skill => [skill, had.own[skill] + ((more.own || {})[skill] || 0)])) };
+  const [low, high] = leverRange(G, 'weight'), weightOf = n => G.effectiveWeight(n), within = [];
+  // The ways the options of one roll (`list`: a skill's activities or a master's mobs, each { level, weight,
+  // position, mult }) are rolled within it, for the members of the plan (`wanted`): as the levers are, and set
+  // for each wanted member with the `credits` of its pool. `of`: the key of the options; `at`: the account's level.
+  const rolledWithin = (id, of, list, idOf, keyOf, at, credits, wanted) => {
+    const among = x => { const top = Math.max(x.level, at); return list.filter(y => y.level <= top); };
+    const set = {};
+    for (const x of wanted) set[keyOf(x)] = x.weight / among(x).reduce((t, y) => t + y.weight, 0);
+    within.push({ id, of, offers: set });
+    if (!pools) return;
+    for (const x of wanted) {
+      const group = among(x);
+      if (group.length < 2) continue;
+      const positions = new Map(group.map(y => [idOf(y), y.position]));
+      const to = leverFocus({ positions, target: idOf(x), budget: credits || 0, cost: n => leverCost(G, 'weight', n), weight: n => G.effectiveWeight(n * x.mult), min: low, max: high });
+      if (![...to].some(([member, n]) => n !== positions.get(member))) continue;
+      const pips = y => G.effectiveWeight(to.get(idOf(y)) * y.mult), total = group.reduce((t, y) => t + pips(y), 0), offers = {};
+      for (const y of group) if (wanted.includes(y)) offers[keyOf(y)] = pips(y) / total;
+      within.push({ id: id + ':' + idOf(x), of, offers });
+    }
   };
-  const inner = new Map(); // 'skill/activity' → its share of its skill's rolls
-  for (const [skill, acts] of roll.activities) for (const a of acts) inner.set(a.key, within(acts, y => y.key, a, level(skill), pools && pools.own[skill]));
-  const skillsOf = [...new Set(input.activities.map(a => a.skill))].filter(skill => roll.activities.has(skill)), keys = input.activities.map(a => a.skill + '/' + a.id).filter(key => inner.has(key));
-  const inPlan = new Set(input.encounters.map(m => 'mob:' + m.taskId));
+  const inPlan = new Set(input.activities.map(a => a.skill + '/' + a.id)), skillsOf = [...new Set(input.activities.map(a => a.skill))].filter(skill => roll.activities.has(skill));
+  for (const skill of skillsOf) { const acts = roll.activities.get(skill); rolledWithin(skill, 'opt:' + skill, acts, y => y.key.slice(skill.length + 1), y => y.key, level(skill), pools && pools.own[skill], acts.filter(y => inPlan.has(y.key))); }
   // what `n` skilling options (one more at chance `extra`) offer, rolled by the skill weights `weights` ([[skill, weight]])
   const skilling = (weights, n, extra) => {
     const total = weights.reduce((t, [, w]) => t + w, 0), share = new Map(weights.map(([skill, w]) => [skill, w / total])), out = {};
-    for (const skill of skillsOf) out['skill:' + skill] = rowChance(share.get(skill) || 0, n, extra);
-    for (const key of keys) out[key] = rowChance((share.get(key.slice(0, key.indexOf('/'))) || 0) * inner.get(key), n, extra);
+    for (const skill of skillsOf) { out['skill:' + skill] = rowChance(share.get(skill) || 0, n, extra); out['opt:' + skill] = (n + extra) * (share.get(skill) || 0); }
     return out;
   };
   const settings = [{ id: '', weights: roll.skills }]; // the settings of the skill levers: as they are, and for each skill of the plan
@@ -221,7 +237,7 @@ function queueOf(game, sim, input, { spent, now, levers = true }) {
       if ([...to].some(([id, n]) => n !== positions.get(id))) settings.push({ id: ':' + skill, weights: [...to].map(([id, n]) => [id, weightOf(n)]) });
     }
   }
-  const none = Object.fromEntries([...inPlan].map(key => [key, 0])); // (every mob of the plan is a key, offered or not)
+  const mobsOf = new Set(input.encounters.map(m => m.taskId)), none = Object.fromEntries([...mobsOf].map(id => ['mob:' + id, 0])); // (every mob of the plan is a key, offered or not)
   const lanes = [{ id: 'skills', parts: ['skilling:skills', 'mob:skills'] }, { id: 'slay', parts: ['skilling:slay', 'mob:slay'] }], ways = [], rerolls = [];
   for (const s of settings) {
     ways.push({ id: 'skills' + s.id, part: 'skilling:skills', offers: skilling(s.weights, 2, fourth) }, { id: 'slay' + s.id, part: 'skilling:slay', offers: skilling(s.weights, 1, 0) });
@@ -229,12 +245,12 @@ function queueOf(game, sim, input, { spent, now, levers = true }) {
   }
   for (const tier of game.slayTiers || []) {
     if (now && level('slay') < tier.levelMin) continue;
-    const list = q.mobWeights(tier.id), m = new Map(list.filter(x => inPlan.has('mob:' + x.taskId)).map(x => ['mob:' + x.taskId, within(list, y => y.taskId, x, level('slay'), pools && pools.own.slay)]));
-    const mobs = (n, extra) => Object.fromEntries([...m].map(([key, share]) => [key, rowChance(share, n, extra)]));
-    ways.push({ id: 'skills@' + tier.id, part: 'mob:skills', offers: mobs(1, 0) }, { id: 'slay@' + tier.id, part: 'mob:slay', offers: mobs(2, fourth) });
-    rerolls.push({ id: 'slay@' + tier.id, cost: G.SLAY_REROLL_COST, offers: mobs(2, 0) });
+    const list = q.mobWeights(tier.id), of = 'opt:mob:' + tier.id;
+    rolledWithin('mob@' + tier.id, of, list, y => y.taskId, y => 'mob:' + y.taskId, level('slay'), pools && pools.own.slay, list.filter(y => mobsOf.has(y.taskId)));
+    ways.push({ id: 'skills@' + tier.id, part: 'mob:skills', offers: { [of]: 1 } }, { id: 'slay@' + tier.id, part: 'mob:slay', offers: { [of]: 2 + fourth } });
+    rerolls.push({ id: 'slay@' + tier.id, cost: G.SLAY_REROLL_COST, offers: { [of]: 2 } });
   }
-  return { rows: spent ? 0 : q.rowCount(), lanes, ways, rerolls,
+  return { rows: spent ? 0 : q.rowCount(), lanes, ways, rerolls, within,
     credits: { held: spent ? 0 : sim.credits || 0, perTask: { ...input.rules.creditsPerTask }, perHour: G.THANKS_REWARD_REROLL_CREDITS / (G.THANKS_REWARD_COOLDOWN_MS / 3600000) } };
 }
 
@@ -490,7 +506,9 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true } =
 }
 
 /**
- * The plan of what is left to the account of `sim`, at its own rates. Returns lowerBound()'s result (hours, entries
+ * The plan of what is left to the account of `sim`, at its own rates. `grown`: solved a second time with the lever
+ * credits its own tasks earn (grownCredits; the result has `today`, the hours with today's pools, and `credits`).
+ * (The rest as before:) the plan of what is left to the account of `sim`, at its own rates. Returns lowerBound()'s result (hours, entries
  * covered and left out, x, model) with `rates` and `worth({ makes, uses })`: what things made and used are worth in
  * hours of this plan. `only`: the entry ids to plan for and no others: the hours are then what it takes to get
  * those entries now, at today's rates and levels: by the activities reached, the mobs beaten and the dungeons
@@ -498,11 +516,41 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true } =
  * plan does not have at the account's own rates yet); it throws when they cannot be had
  * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers } = {}) {
-  const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue, levers });
-  const r = lowerBound(input, { active: planRows(game) });
-  if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
-  return { ...r, rates, worth: worth(r.model, r.rowPrices) };
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null } = {}) {
+  const solve = more => {
+    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue, levers, credits: more });
+    const r = lowerBound(input, { active: planRows(game) });
+    if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
+    return { ...r, rates, worth: worth(r.model, r.rowPrices) };
+  };
+  const first = solve(credits);
+  if (!grown || !queue || !levers) return first;
+  const more = grownCredits(game, first.model.columns, first.x, credits);
+  return { ...solve(more), today: first.hours, credits: more };
+}
+
+/** The tasks an answer finishes, by skill (a fight's: Slay): { skill: tasks }, from the columns of its model and its amounts `x`. */
+export function tasksBySkill(columns, x) {
+  const done = {};
+  for (const c of columns) {
+    const n = x.get(c.id) || 0, m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap):([^/]+)\/|(lucky)?kill:)/.exec(c.id);
+    if (m) { const skill = m[1] || 'slay'; done[skill] = (done[skill] || 0) + n * c.task.per; }
+  }
+  return done;
+}
+
+/**
+ * The lever credits a plan's own tasks earn, at the middle of their growth: half a finished task's credit for
+ * every task of a skill in the answer, on top of `credits`. A skill's own pool grows by the finished task, so over
+ * a long grind it is, on average, today's and half of what the grind adds (where the tasks come evenly); the
+ * shared pool grows by the level, which is a chain's to count. What more credits bend falls off, so the mean pool
+ * gives a little more than the pools of each day would: on the side of too few hours, where today's pools all
+ * the way are on the side of too many.
+ */
+export function grownCredits(game, columns, x, credits = null) {
+  const per = (game.G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0) / 2, own = { ...((credits && credits.own) || {}) };
+  for (const [skill, n] of Object.entries(tasksBySkill(columns, x))) own[skill] = (own[skill] || 0) + n * per;
+  return { shared: (credits && credits.shared) || 0, own };
 }
 
 /**
@@ -570,7 +618,7 @@ function goldOf(game, data, sim, rates, readings) {
  * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
  * day it can, so its plan grows on that day by hours that were not counted before (build.js).
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null } = {}) {
   let rates = currentRates(game, data, sim, readings, { walk });
   if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
   const ledger = { ...XP_LEDGER };
@@ -657,7 +705,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     return ways.length ? [{ ...e, need: { ...e.need, ways } }] : [];
   });
   // the queue: a task done is an option of its row (queueOf), for the activities and mobs this plan plays
-  const rowsOf = queue ? queueOf(game, sim, input, { spent, now: !!(only || now), levers }) : null;
+  const rowsOf = queue ? queueOf(game, sim, input, { spent, now: !!(only || now), levers, credits }) : null;
   if (rowsOf) input.queue = rowsOf;
   return { rates, input };
 }
