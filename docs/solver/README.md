@@ -1059,9 +1059,26 @@ the activities with tasks are set together with the skill's node levers, from th
 pip by pip (pipFocus: the generic rule nodeFocus is now a case of): the pip that saves most of what the skill's
 tasks walk for a credit. A task that is worth more than its walk by the first answer's prices (taskWorths: what
 a task brings beyond its actions, less the queue's options it takes) is not made bigger, and no task is made
-smaller: a lever below 0 (many small tasks, for an entry that counts tasks) is not planned yet. Reading (new
+smaller here (SMALL TASKS, below, is the lever down, for a step that wants tasks). Reading (new
 account, inputs counted, estimates): 163,444 h to 152,345 h; 83 of 152 quantity levers at the top. Left out:
 the mobs' quantity levers (the Slay pool), smaller tasks for the telescopes' steps.
+SMALL TASKS (model.js `small:<key>`, `room:<key>`, an activity's `small: { size, walk }`; plan.js smallLevers,
+queueOf's `:small` settings, planDefaults.small). Many things come by the finished task, whatever its size: a
+telescope's roll, a row, a lever credit. With the quantity lever down the same actions end more tasks (a
+gathering task of 10 actions at the bottom, not 60). In the model the actions' columns stay as they are, at the
+size they have; `small:<key>` is one task more for the same actions: `room:<key>` holds how many there can be
+(S / small.size - 1 for every task of S actions; a Lucky task stays as it is), its time is what the small
+tasks' walks take beyond the walks already in the actions' time ((W1 x S0 - W0 x S1) / (S0 - S1) seconds), and
+it makes what a finished task makes. A mix of the two sizes is exact. In the queue a small task is an option of
+its own ('skill/activity@small'), rolled under a setting that has the activity's quantity lever down and its
+weight levers set from the credits that leaves (within '<skill>:<activity>:small'): the task more takes the
+small options of all the small tasks it stands for and gives back the options the actions took. smallLevers:
+the lowest position a skill's own pool pays (a new account's ten credits: one pip). Only in a plan of some
+entries alone (a step of a chain): in the plan of all that is left the tasks come with the grind (small tasks
+gain 84 h of 152,000 there, and the solve takes three times as long). Readings (estimates): a new account's
+first telescope 32.9 h to 28.5 h; telescope_t3 at step 39 of the stored order 162.4 h to 137.5 h (most of that
+step is turning rows that have no tier-3 task: 120 fights and some 300 other tasks as fill). Left out: small
+fights (the mobs' quantity levers, the Slay pool), small Lucky tasks; the follower does not move quantity levers.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

@@ -685,7 +685,8 @@ test('real game: a plan with the queue is solved from the queue rows that hold i
   const plan = planOf(g, data, sim, { only: [cape] });
   near(plan.hours, whole.hours, 1e-7);
   assert.ok(plan.rows < whole.rows - 10, plan.rows + ' rows against ' + whole.rows);
-  assert.ok(planRows(g).size > 0 && [...planRows(g)].every(res => res.startsWith('queue:')), [...planRows(g)].join());
+  // (the rows left out to begin with are the queue's single activities and mobs, and the room for small tasks)
+  assert.ok(planRows(g).size > 0 && [...planRows(g)].every(res => res.startsWith('queue:') || res.startsWith('room:')), [...planRows(g)].join());
   assert.equal(planOf(g, data, sim, { only: [cape] }).solves, 1); // (the rows found are there the next time)
 });
 
@@ -725,6 +726,32 @@ test('real game: node levers in an account\'s walks: with the tasks of a plan an
   assert.equal(dear.quantityLevers.get(key) || 0, 0);
   // the levers of the account itself are not touched
   near(currentRates(g, data, sim).activity[key].walk, base.activity[key].walk, 1e-12);
+});
+
+test('real game: small tasks in a plan: an activity\'s tasks can be rolled with its quantity lever as far down as its skill\'s own pool pays, under a setting of its own, and a plan that wants tasks takes them', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 }), scope = 'task_completion_unlocks/telescope_t0';
+  const [key, a] = [...sim.log.world.activities].find(([, x]) => x.level === 1 && x.kind === 'gathering' && x.nodes && x.nodes.length);
+  const mid = lever => { const r = sim.queue.sizeRange(key, lever); return (r.min + r.max) / 2; };
+  // a new account's ten credits pay one pip down (5 credits; two are 15): tasks around 50 actions, not 60
+  const plain = planInput(g, data, sim, { only: [scope] });
+  assert.equal(plain.rates.activity[key].small.size, mid(-1));
+  assert.ok(plain.rates.activity[key].small.walk > 0 && plain.rates.activity[key].small.walk <= plain.rates.activity[key].walk);
+  // with credits enough the lever is at the bottom: a task is a sixth of the actions, and no walk longer than the task's as it is
+  const rich = { shared: 0, own: Object.fromEntries(Object.keys(sim.skillCredits.own).map(skill => [skill, 5000])) };
+  const given = planInput(g, data, sim, { only: [scope], credits: rich });
+  assert.equal(given.rates.activity[key].small.size, mid(G.LEVER_MIN));
+  assert.ok(mid(G.LEVER_MIN) < mid() / 5);
+  // the setting that rolls it small: its option is the small task, at no more than the share the weight levers alone would give it
+  const within = id => given.input.queue.within.find(w => w.id === id), id = a.skill + ':' + key.slice(a.skill.length + 1);
+  // (where the activity is the only one of its skill reached there is no setting of the weight levers for it: then as they are)
+  assert.ok(within(id + ':small').offers[key + '@small'] > 0 && within(id + ':small').offers[key + '@small'] <= (within(id) || within(a.skill)).offers[key] + 1e-12);
+  assert.equal(within(id + ':small').offers[key], undefined);
+  // a telescope is tasks: with small tasks its plan is much shorter, and without them (`small` false) as it was
+  const hours = more => planOf(g, data, sim, { only: [scope], credits: rich, ...more });
+  const small = hours(), big = hours({ small: false });
+  assert.ok(small.hours < 0.7 * big.hours, small.hours + ' against ' + big.hours);
+  assert.ok([...small.x].some(([col, n]) => col.startsWith('small:') && n > 1));
+  assert.ok(![...big.x].some(([col]) => col.startsWith('small:')) && big.rates.activity[key].small === undefined);
 });
 
 test('real game: a plan with the lever credits its own tasks earn (`grown`): each skill\'s own pool at the middle of what the plan\'s tasks of the skill add to it, which bends the queue further', { skip }, () => {

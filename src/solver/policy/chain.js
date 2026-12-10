@@ -207,7 +207,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     for (const [id, n] of r.x) {
       const c = columns.get(id);
       if (c.walk && c.task && n > 1e-9) { tasks += n * c.task.per; walked += n * c.walk.seconds; }
-      const m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap):([^/]+)\/|(lucky)?kill:)/.exec(id);
+      const m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap|small):([^/]+)\/|(lucky)?kill:)/.exec(id);
       if (m) { const skill = m[1] || 'slay'; done[skill] = (done[skill] || 0) + n * c.task.per; }
     }
     const whole = tasks > 1e-6 ? (Math.ceil(tasks - 1e-9) - tasks) * walked / tasks : 0; // (the solver's tie-breaking pushes are no task)

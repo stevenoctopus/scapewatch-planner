@@ -481,6 +481,41 @@ test('an activity can have a task size of its own (its figures\' `size`, the qua
   near(col('do:mine/iron').task.per, 1 / 10);
 });
 
+test('an activity\'s tasks can be rolled small (its figures\' `small`: { size, walk }, the quantity lever down): the same actions end more tasks, each with its own walk; with the queue a small task is an option rolled for it', () => {
+  const relic = { id: 'relics/novice', need: { ways: [{ from: { of: 'task', kinds: ['skilling'], tier: 0 }, chance: 0.01 }] } };
+  const figures = small => { const best = base().best; best.activity = { 'mine/copper': { ...plain, ...small } }; return best; };
+  // 100 tasks of copper: of 10 actions of 2 s as the kind has them, of 5 where they can be rolled small
+  near(lowerBound(base({ activities: [copper], entries: [relic] })).hours, 100 * 10 * 2 / 3600);
+  const r = lowerBound(base({ activities: [copper], entries: [relic], best: figures({ small: { size: 5, walk: 0 } }) }));
+  near(r.hours, 100 * 5 * 2 / 3600);
+  near(r.x.get('do:mine/copper'), 500);
+  near(r.x.get('small:mine/copper'), 50); // (the tasks beyond the 50 the actions end at the kind's size)
+  // with walks: 30 s to a task of 10, 20 s to one of 5 (fewer trips to the bank): 100 small tasks are 500 actions and 100 walks of 20 s
+  const walks = lowerBound(base({ activities: [copper], entries: [relic], best: figures({ walk: 30, small: { size: 5, walk: 20 } }) }));
+  near(walks.hours, (500 * 2 + 100 * 20) / 3600);
+  const more = walks.model.columns.find(c => c.id === 'small:mine/copper');
+  near(more.hours, 10 / 3600); // (50 tasks at 30 s are in the actions' own time: the 50 more make up the rest of the 2,000 s)
+  assert.deepEqual([more.task.per, more.walk.seconds], [1, 10]);
+  // where the actions are wanted, not the tasks, nothing is rolled small: 1,000 actions with a walk of 30 s every ten
+  const xp = lowerBound(base({ activities: [copper], entries: [cape('mine', 1e4)], best: figures({ walk: 30, small: { size: 5, walk: 20 } }) }));
+  near(xp.hours, 1000 * 5 / 3600);
+  near(xp.x.get('small:mine/copper') || 0, 0);
+  // the queue: a small task is an option of its own ('mine/copper@small'), rolled under a setting that has the
+  // lever down. One row in two has copper either way; perch (20 s a task) is always there. 100 copper tasks take
+  // 200 rows, 4 at hand: 96 perch tasks, and the copper tasks small are 10 s each
+  const perch = { skill: 'fish', id: 'perch', tier: 1, level: 1, xp: 10, kind: 'gathering', loot: null };
+  const q = (ways, small = { size: 5, walk: 0 }) => { const x = base({ activities: [copper, perch], entries: [relic], best: figures({ small }), xpLedger: { mine: { closed: true }, fish: { closed: true }, slay: { closed: true } }, queue: { rows: 4, ways } }); x.best.skilling.fish = plain; return x; };
+  const plainWay = { id: 'skills', offers: { 'mine/copper': 0.5, 'fish/perch': 1 } }, smallWay = { id: 'small', offers: { 'mine/copper@small': 0.5, 'fish/perch': 1 } };
+  const both = lowerBound(q([plainWay, smallWay]));
+  near(both.hours, (96 * 20 + 100 * 10) / 3600);
+  near(both.x.get('row:small'), 200);
+  near(both.x.get('small:mine/copper'), 50);
+  // with no setting that rolls it small there is no small task
+  const none = lowerBound(q([plainWay]));
+  near(none.hours, 196 * 20 / 3600);
+  assert.equal(none.model.columns.find(c => c.id === 'small:mine/copper'), undefined);
+});
+
 test('a plan can count the walk to a task (an activity\'s or a mob\'s `walk`, seconds a task; the floor counts none): each cooldown carries its share, and the seconds walked pay Vigor XP', () => {
   // tasks of 10: a task of copper is 10 actions of 2 s and a walk of 30 s, so a cooldown is 5 s
   const best = base().best; best.activity = { 'mine/copper': { ...plain, walk: 30 } };

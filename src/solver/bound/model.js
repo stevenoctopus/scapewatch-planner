@@ -282,6 +282,7 @@ export function boundModel(input) {
     const blind = stall && stall.unknown; // (a stall whose wares are not known: on scrap coins only)
     // (a column's time with the walk of its tasks)
     const keys = [a.skill + '/' + a.id, 'skill:' + a.skill, 'kind:skilling'];
+    const first = columns.length; // (this activity's columns begin here)
     const timed = (col, w = walked(col.task.per)) => queued(w.seconds > 0 ? { ...col, hours: col.hours + w.seconds / HOUR, walk: w } : col, keys, 'skilling');
     if (!blind) columns.push(timed({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) }));
     // without an input at hand the action runs on scraps (a plan that counts inputs; a Lucky task on scraps is left out)
@@ -291,6 +292,25 @@ export function boundModel(input) {
     }
     // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
     if (!blind) columns.push(timed({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) }));
+    // tasks rolled small (b.small: { size, walk }, a plan's quantity lever down): the actions of the columns above
+    // end tasks of the size they have; with the lever down the same actions end more tasks. `small:` is one task
+    // more: `room:` holds how many there can be (a task of S actions is S / small.size small ones; a Lucky task
+    // stays as it is), its time is what the small tasks' walks take beyond the walks already in the actions' time,
+    // and it brings what a finished task brings. With the queue a small task is an option of its own
+    // ('skill/activity@small'), rolled under a setting that has the lever down: the task more takes the small
+    // options of all the small tasks it stands for and gives back the options the actions took for them; with
+    // the queue and no such setting there is none.
+    const key = keys[0];
+    if (b.small && b.small.size < size.min && (!queue || queueKeys.has(key + '@small'))) {
+      const S0 = size.min, S1 = b.small.size, room = declare('room:' + key, { closed: true, lazy: true });
+      for (const c of columns.slice(first)) if (!c.id.startsWith('lucky:')) c.makes[room] = c.task.per * (S0 / S1 - 1);
+      const w = walkOf(Math.max(0, ((b.small.walk || 0) * S0 - (b.walk || 0) * S1) / (S0 - S1)), 1), task = { per: 1, makes: byTask(1, false).makes };
+      const more = queued({ id: 'small:' + key, hours: w.seconds / HOUR, makes: { ...task.makes }, uses: { [room]: 1 }, task, ...(w.seconds > 0 ? { walk: w } : {}) }, keys.slice(1), 'skilling');
+      more.makes[slot] = (more.makes[slot] || 0) + slotsPerHour * w.seconds / HOUR;
+      for (const [res, n] of Object.entries(w.makes)) more.makes[res] = (more.makes[res] || 0) + n;
+      if (queue) { more.uses['queue:' + key + '@small'] = S0 / (S0 - S1); if (queueKeys.has(key)) more.makes['queue:' + key] = S1 / (S0 - S1); }
+      columns.push(more);
+    }
   }
 
   // ---- recipes a plan asks for (input.crafts: [{ id, skill, xp, uses: [{ itemId, qty }] }]): no time (rule
