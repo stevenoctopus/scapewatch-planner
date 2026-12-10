@@ -410,3 +410,14 @@ test('real game: a recipe whose materials come by the way: a Chaos bar is a Chao
   assert.ok(ores > 2400 && ores < 2600 && plan.hours > 5, ores + ' ores, ' + plan.hours + ' h');
   assert.ok(plan.xp.smith > 0 && plan.xp.mine > 0);
 });
+
+test('real game: a step given by a function that cannot be had is told to `refused` and the next is asked in its place; without `refused`, and in a list, it throws', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), dagger = { craft: 'copper_dagger' }, banner = 'raid_gauntlet/gauntlet_banner_t3';
+  const from = list => { const left = [...list]; return () => left.shift(); }, told = [];
+  const chain = chainPlan(g, data, sim, from([{ skill: 'fish', level: 1 }, dagger, banner]), { rest: false, refused: (i, step, e) => told.push([i, step, e.message]) });
+  assert.deepEqual(chain.steps.map(s => s.step), [dagger]);
+  assert.deepEqual(told.map(x => [x[0], x[1]]), [[0, { skill: 'fish', level: 1 }], [1, banner]]);
+  assert.match(told[0][2], /reached already/);
+  assert.throws(() => chainPlan(g, data, sim, from([banner]), { rest: false }), /cannot be had/);
+  assert.throws(() => chainPlan(g, data, sim, [banner], { rest: false, refused: () => {} }), /cannot be had/);
+});

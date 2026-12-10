@@ -27,7 +27,7 @@
 import { planOf, currentRates, heldReach, hadReach } from './plan.js';
 import { strengthFor, clearFor } from './strength.js';
 import { milestones } from './milestones.js';
-import { chainPlan, stepCost, poolDraw, craftsOf, chainCan } from './chain.js';
+import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
 import { suits } from '../sim/gear.js';
 import { PLAN } from '../sim/readings.js';
 
@@ -329,15 +329,14 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   const told = (i, step, note, plan) => { if (log) log({ i, step, ...note, ...(plan ? { plan: plan.hours } : {}) }); return step; };
   let table = null, age = 0, reach = null;
   const opening = [...first];
+  // (a step to begin with is told once the chain has planned it: `opened` is the one the chain is planning)
+  let opened = null;
+  const refused = (i, step, e) => { if (!opened) throw e; opened = null; notes.pop(); if (log) log({ i, skipped: step, why: e.message }); };
   const pick = (i, done, got) => {
     // the steps to begin with, in their order; one that cannot be had as the account then is, is left out and told
-    while (opening.length) {
-      const step = opening.shift();
-      try { stepCost(game, data, sim, step, { readings, had: got }); } catch (e) { if (log) log({ i, skipped: step, why: e.message }); continue; }
-      notes.push({});
-      if (log) log({ i, step, first: true });
-      return step;
-    }
+    // (the chain says so: chain.js chainPlan's `refused`)
+    if (opened) { if (log) log({ i: i - 1, step: opened, first: true }); opened = null; }
+    if (opening.length) { notes.push({}); return (opened = opening.shift()); }
     while (pending.length) { const next = pending.shift(); if (!passed(next.step)) { notes.push(next.note); return told(i, next.step, next.note); } }
     if (i >= most) return null;
     if (talents) { const t = talentPick(i, got); if (t) { notes.push(t.note); return told(i, t.step, t.note); } }
@@ -473,7 +472,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       c.looked = true;
     }
   };
-  const chain = chainPlan(game, data, sim, pick, { readings, luck });
+  const chain = chainPlan(game, data, sim, pick, { readings, luck, refused });
   chain.steps = chain.steps.map((s, i) => ({ ...s, ...notes[i] }));
   return chain;
 }

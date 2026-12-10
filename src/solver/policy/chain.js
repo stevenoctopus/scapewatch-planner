@@ -60,7 +60,9 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * member; a member cannot be chosen: asked for by name, as an entry, it costs the hits until luck has it, and the
  * members that come before it are not counted as won); or a function
  * (i, done) → the step to take as number i, or null to end the chain: it is asked with the account moved on by the
- * steps before (`done`, as returned), so it can choose by the account as it then is (build.js).
+ * steps before (`done`, as returned), so it can choose by the account as it then is (build.js). `refused`
+ * (i, step, error): a step of a function that cannot be had is told there and the function is asked again for the
+ * same place (without it, and for a list, the chain throws).
  * `had`: what the account has had as its own before the chain (plan.js planInput's `had`, hadReach). The chain
  * carries it on: what the plan of each step beat and cleared is had by the steps after it and by the rest, so a
  * mob or dungeon at the edge of the account's strength does not fall out of its plans by the chance of a dry run.
@@ -72,7 +74,7 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
  * still at the floor's figures, not the account's own (plan.js farHours). The account of `sim` is left as it was.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false, refused = null } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
@@ -132,21 +134,26 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   };
   // (`got`: what the account has had as its own so far, plan.js planInput's `had`: what was given and what the plans of the steps before beat and cleared)
   const go = (i, got) => {
-    const step = Array.isArray(steps) ? steps[i] : steps(i, out, got);
-    if (step === undefined || step === null) {
-      if (!wanted) return;
-      const solved = (credits, nodes = null) => { const { rates, input } = planInput(game, data, sim, { readings, inputs: true, reach, had: got, credits, nodes }), model = boundModel(input), r = solveEconomy(model, { active: planRows(game), warm: planWarm(game) });
-        far = farHours(model.columns, r.x, rates).hours; return { model, r }; };
-      const first = solved(null);
-      rest = first.r.hours;
-      // (`grown`: again with the lever credits the rest's own tasks earn, at the middle of their growth: plan.js grownCredits)
-      if (grown) { today = rest; rest = solved(grownCredits(game, first.model.columns, first.r.x), planDefaults.nodes ? { tasks: tasksByKey(first.model.columns, first.r.x), worth: taskWorths(first.model.columns, worth(first.model, first.r.rowPrices)) } : null).r.hours; }
-      return;
+    let step, taken, full;
+    for (;;) {
+      step = Array.isArray(steps) ? steps[i] : steps(i, out, got);
+      if (step === undefined || step === null) {
+        if (!wanted) return;
+        const solved = (credits, nodes = null) => { const { rates, input } = planInput(game, data, sim, { readings, inputs: true, reach, had: got, credits, nodes }), model = boundModel(input), r = solveEconomy(model, { active: planRows(game), warm: planWarm(game) });
+          far = farHours(model.columns, r.x, rates).hours; return { model, r }; };
+        const first = solved(null);
+        rest = first.r.hours;
+        // (`grown`: again with the lever credits the rest's own tasks earn, at the middle of their growth: plan.js grownCredits)
+        if (grown) { today = rest; rest = solved(grownCredits(game, first.model.columns, first.r.x), planDefaults.nodes ? { tasks: tasksByKey(first.model.columns, first.r.x), worth: taskWorths(first.model.columns, worth(first.model, first.r.rowPrices)) } : null).r.hours; }
+        return;
+      }
+      // (a pool's step: the member luck gives the account as it now is)
+      taken = kind(step) === 'pool' && !step.got ? { ...step, got: poolDraw(sim, step.pool, { luck }) } : step;
+      // (`probe`: a level step is taken as reached, at no hours and without its plan: chainCan)
+      // (`refused`: a step of a function that cannot be had is told, and the function is asked again for this place)
+      try { full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got }); break; }
+      catch (e) { if (!refused || Array.isArray(steps)) throw e; refused(i, step, e); }
     }
-    // (a pool's step: the member luck gives the account as it now is)
-    const taken = kind(step) === 'pool' && !step.got ? { ...step, got: poolDraw(sim, step.pool, { luck }) } : step;
-    // (`probe`: a level step is taken as reached, at no hours and without its plan: chainCan)
-    const full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got });
     const cost = { hours: full.hours, xp: full.xp, tasks: full.tasks, ...(full.took && Object.keys(full.took).length ? { took: full.took } : {}) }, r = full.rates;
     const next = r ? { mobs: { ...got.mobs, ...r.mobs }, raids: { ...got.raids, ...r.raids }, bands: [...new Set([...got.bands, ...(r.chaosSole || [])])] } : got;
     out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
