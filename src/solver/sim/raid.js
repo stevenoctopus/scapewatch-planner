@@ -15,6 +15,10 @@
 //   each swing of a boss's attack picks a member of its own, another one while there is one (raid.boss);
 //   spirit as in a slay fight: an attack spends its share before it is resolved, a damaging hit taken spends one
 //     (combat.spirit); a member who is out of HP is out of the wave (it comes back between waves: raid.death).
+// What gear adds, played as its published text says (an estimate, rule combat.specials): a member's resurrect (the
+// Nomad and Strider Wraps: once a run a killing blow leaves it at a share of its max HP and heals every other
+// member standing by a share of theirs); a special's own target ("always strike the lowest-health enemy"); a taunt
+// (every enemy's next attack is on the member).
 
 import { PLAN } from './readings.js';
 
@@ -40,23 +44,29 @@ export function slotGrowth(kind, size, step) {
 
 /**
  * One wave, from the moment its mobs appear until they or the party are all out of HP.
- * party: [{ hp, spirit, interval, first?, biteReady?, dead?, died? (times it ran out of HP) }], changed in place (first: seconds to the member's
- *   first attack where that is not one interval; biteReady: the run's clock from which it may eat again).
+ * party: [{ hp, spirit, interval, first?, biteReady?, dead?, died? (times it ran out of HP), maxHp? (its own, else
+ *   `maxHp`), rise?: { hpPct, allyHealPct } (its resurrect), risen? (used in this run) }], changed in place (first:
+ *   seconds to the member's first attack where that is not one interval; biteReady: the run's clock from which it
+ *   may eat again).
  * mobs: [{ hp, interval, swings? }] (swings: how often one attack of the mob swings, 1 unless told).
  * strike(i, j, spirit, target): the final damage of one attack of member i on mob j (spirit: the member has some
  *   left). target: { hp, maxHp } of the mob; the strike may write on it `splash` (damage every other mob standing
  *   takes; such blows are marked `splash`), `heal` (HP the member gets back, up to `maxHp` of the party) and `next`
  *   (the share of an interval to the member's next attack).
- * struck(j, i, spirit, k): the final damage of swing k of an attack of mob j on member i.
+ *   A strike may also write `taunt`: every mob standing attacks this member with its next attack.
+ * struck(j, i, spirit, k, how): the final damage of swing k of an attack of mob j on member i (how.taunted: the
+ *   attack was drawn by the member's taunt).
  * pick(n): which of n still standing is attacked, 0 to n - 1.
+ * aim(i, [{ mob, hp, maxHp }]): the mob member i attacks among those standing, or null for `pick`.
  * food: auto-eat, or nothing: { cooldown, wants(member), take(member) → HP given (0: nothing fit) }.
  * clock: the run's clock when the wave appears. onKill(i, j): member i took mob j's last HP.
  * spiritLow(member): called after every event that spent a member's spirit, once it is resolved.
  * Returns { seconds, cleared, wiped, blows: [{ by, mob, damage (the HP it counted for), at, kill? }],
- * attacks: { party, mobs }, bites, taken }.
+ * attacks: { party, mobs }, bites, taken, risen (resurrects used) }.
  */
-export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN, food = null, clock = 0, onKill = null, spiritLow = null, maxHp = Infinity }) {
-  const out = { seconds: 0, cleared: false, wiped: false, blows: [], attacks: { party: 0, mobs: 0 }, bites: 0, taken: 0 };
+export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN, food = null, clock = 0, onKill = null, spiritLow = null, maxHp = Infinity, aim = null }) {
+  const out = { seconds: 0, cleared: false, wiped: false, blows: [], attacks: { party: 0, mobs: 0 }, bites: 0, taken: 0, risen: 0 };
+  const most = m => (m.maxHp !== undefined ? m.maxHp : maxHp);
   const overkill = readings['combat.overkill'];
   const foes = mobs.map(m => ({ hp: m.hp, max: m.hp, interval: m.interval, swings: m.swings || 1, next: m.interval }));
   const next = party.map(m => (m.dead ? Infinity : m.first !== undefined ? m.first : m.interval));
@@ -76,13 +86,23 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
       // each swing of the attack picks a member the attack has not swung at yet, while there is one (raid.boss)
       for (let k = 0; k < foe.swings; k++) {
         const alive = standing(party), fresh = alive.filter(i => !hit.has(i)), from = fresh.length ? fresh : alive;
-        const i = from[pick(from.length)], m = party[i];
+        // a taunt draws the whole attack on its member, while it stands
+        const drawn = foe.drawn !== undefined && !party[foe.drawn].dead;
+        const i = drawn ? foe.drawn : from[pick(from.length)], m = party[i];
         hit.add(i);
-        const damage = struck(who, i, m.spirit > 0, k);
+        const damage = struck(who, i, m.spirit > 0, k, { taunted: drawn });
+        if (k === foe.swings - 1) delete foe.drawn;
         if (!(damage > 0)) continue;
         m.spirit = Math.max(0, m.spirit - G.SPIRIT_DRAIN_PER_HIT_TAKEN);
         out.taken += damage;
         m.hp = Math.max(0, m.hp - damage);
+        if (m.hp <= 0 && m.rise && !m.risen) {
+          // its resurrect: the killing blow leaves it at a share of its max HP and heals the others standing
+          m.risen = true; out.risen++;
+          m.hp = Math.max(1, Math.floor(m.rise.hpPct * most(m)));
+          for (const o of party) if (o !== m && !o.dead) o.hp = Math.min(most(o), o.hp + Math.floor((m.rise.allyHealPct || 0) * most(o)));
+          party.forEach((o, x) => { if (!o.dead) bite[x] = biteWhen(o, at); });
+        }
         if (m.hp <= 0) {
           m.dead = true; m.died = (m.died || 0) + 1; next[i] = Infinity; bite[i] = Infinity;
           if (!standing(party).length) { out.wiped = true; return out; }
@@ -98,7 +118,9 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
       if (food.take(m) > 0) { out.bites++; m.biteReady = clock + at + food.cooldown; bite[who] = biteWhen(m, at); } else bite[who] = Infinity; // nothing fit to eat until more HP is lost
       continue;
     }
-    const m = party[who], alive = standing(foes), j = alive[pick(alive.length)], foe = foes[j];
+    const m = party[who], alive = standing(foes);
+    const aimed = aim ? aim(who, alive.map(k => ({ mob: k, hp: foes[k].hp, maxHp: foes[k].max }))) : null;
+    const j = aimed !== null && aimed !== undefined ? aimed : alive[pick(alive.length)], foe = foes[j];
     out.attacks.party++;
     m.spirit = Math.max(0, m.spirit - G.SPIRIT_DRAIN_PER_ATTACK);
     const target = { hp: foe.hp, maxHp: foe.max }, damage = strike(who, j, m.spirit > 0, target);
@@ -113,7 +135,8 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
     land(j, damage);
     // what a special adds to the strike: damage to every other mob standing, HP back to the member
     if (target.splash > 0) for (const k of alive) if (k !== j) land(k, target.splash, true);
-    if (target.heal > 0) { m.hp = Math.min(maxHp, m.hp + target.heal); bite[who] = biteWhen(m, at); }
+    if (target.heal > 0) { m.hp = Math.min(most(m), m.hp + target.heal); bite[who] = biteWhen(m, at); }
+    if (target.taunt) for (const f of foes) if (f.hp > 0) f.drawn = who;
     if (spiritLow) spiritLow(m);
     if (!standing(foes).length) { out.cleared = true; return out; }
   }

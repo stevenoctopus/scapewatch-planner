@@ -35,8 +35,9 @@ import { pickFood } from './food.js';
  * food: auto-eat, or nothing: { clock (the simulation's clock when the mob appears), cooldown (seconds between
  * bites), wants(state) (HP is at or below the eating threshold), take(state) (eat one food: the HP it gave, 0 when
  * nothing fits) }; state.biteReady is the clock time from which the next bite may be taken.
+ * player.rise: { hpPct } of a resurrect worn: once in the fight a killing blow leaves that share of maxHp.
  * Returns { seconds, hits (the damage each player attack counted for), taken, attacks: { player, mob }, bites,
- * killed, died }.
+ * killed, died, risen? }.
  */
 export function mobLife({ G, player, mob, state, readings = PLAN, food = null, spiritLow = null }) {
   const out = { seconds: 0, hits: [], taken: 0, attacks: { player: 0, mob: 0 }, bites: 0, killed: false, died: false };
@@ -54,6 +55,8 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
         state.spirit = Math.max(0, state.spirit - G.SPIRIT_DRAIN_PER_HIT_TAKEN);
         out.taken += damage;
         state.hp = Math.max(0, state.hp - damage);
+        // a resurrect (the Nomad and Strider Wraps): the first killing blow of the fight leaves a share of max HP
+        if (state.hp <= 0 && player.rise && !out.risen && player.maxHp > 0) { out.risen = true; state.hp = Math.max(1, Math.floor(player.rise.hpPct * player.maxHp)); }
         if (state.hp <= 0) { out.died = true; return out; }
         if (spiritLow) spiritLow(state);
         nextBite = biteWhen(out.seconds);
@@ -152,9 +155,10 @@ export function combatXp(G, damage, { skills, train, bonus, lucky = false, readi
  * loadout: the equipment loadout fought with. held(itemId): how many of an item the account has (for ammo).
  * corrupted: the stat multiplier of a corrupted mob (rule slay.corruptedStats), or nothing. potionUse: the potion
  * switch that counts, 'combat' or 'raid'.
- * Returns { player: { interval, strike(spirit, target), maxHp }, mob: { interval, hp, swings, strike(spirit, { crit }) }, skills: { acc, str },
+ * Returns { player: { interval, strike(spirit, target), maxHp, rise }, mob: { interval, hp, swings, strike(spirit, { crit, taunted }) }, skills: { acc, str },
  * potionStyle (the potion queue of the style fought with), ammo
- * (the ammo item an attack uses, or null), maxHp, maxSpirit }. `spirit` is whether the player has spirit left.
+ * (the ammo item an attack uses, or null), maxHp, maxSpirit, rise (the resurrect worn: { hpPct, allyHealPct }, or
+ * null), aim (the target its special always strikes, as the special names it, or null) }. `spirit` is whether the player has spirit left.
  * The sheet holds the account as it is when it is built: build a new one after a level or an unlock is gained.
  */
 export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrupted = 0, potionUse = 'combat', readings = PLAN } = {}) {
@@ -203,24 +207,33 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     ...SpecialEffects.defenderPassives(worn, d.itemsData),
   };
   const defender = spirit => ({ ...defence, spirit });
+  // (an attack drawn by a Taunt meets that much more dodge and defence: levels and gear alike, as this reads it)
+  const taunted = (spirit, by) => { const x = defender(spirit), up = v => Math.floor((v || 0) * (1 + by));
+    return { ...x, dodge: { ...x.dodge, level: up(x.dodge.level), equipBonus: up(x.dodge.equipBonus) }, defend: { ...x.defend, level: up(x.defend.level) } }; };
   // The special worn (rule combat.specials: the server runs them; here each is played as its published text and
   // numbers say, an estimate). The game decides which one counts for the weapon and style (getTriggered).
   const triggered = trigger => (SpecialEffects.getTriggered
     ? SpecialEffects.getTriggered(worn || {}, d.itemsData, { trigger, weaponStyle: style, weaponId: (worn && worn.mainhand) || '' }).map(x => x.special).filter(x => x && x.params) : []);
-  const onAttack = triggered('onAttack'), onHit = triggered('onHit'), onDefend = triggered('onDefend');
+  const onAttack = triggered('onAttack'), onHit = triggered('onHit'), onDefend = triggered('onDefend'), onCrit = triggered('onCrit');
   const one = (list, ...effects) => list.find(x => effects.includes(x.effect));
   const again = one(onHit, 'extra_strike', 'double_shot'), ambush = one(onHit, 'full_hp_strike'), execute = one(onHit, 'execute'), pierce = one(onHit, 'pct_hp_damage'), cleave = one(onHit, 'cleave');
   const force = one(onAttack, 'force_hit'), scent = one(onAttack, 'missing_hp_crit'), momentum = one(onAttack, 'momentum'), bulwark = one(onDefend, 'damage_reduction');
+  const taunt = one(onCrit, 'taunt');
+  // the enemy a special always strikes ("always strike the lowest-health enemy"), and the resurrect worn
+  const aim = [...onAttack, ...onHit, ...onCrit].map(x => x.params.targeting).find(Boolean) || null;
+  const risen = SpecialEffects.getPassive ? SpecialEffects.getPassive(worn || {}, d.itemsData, 'resurrect') : null;
+  const rise = risen && risen.params && risen.params.hpPct > 0 ? { hpPct: risen.params.hpPct, allyHealPct: risen.params.allyHealPct || 0 } : null;
   if (bulwark) defence.postReduction = Math.max(defence.postReduction || 0, bulwark.params.reduction || 0); // after the normal reduction: the game's own postReduction
   const roll = modules.rollNow || Math.random, landed = blow => (blow.outcome ? blow.outcome !== 'miss' : blow.finalDamage > 0);
-  let attacks = 0;
+  const kept = { attacks: 0 }; // what a member keeps from attack to attack (a party's member brings its own: target.memo)
   const maxHp = d.getEffectiveMaxHP();
   // One attack of the player. target: { hp, maxHp } of the mob struck, where the caller knows it; what the attack does
   // besides its damage is written on it: heal (HP the attacker gets back), splash (damage every OTHER enemy takes),
   // next (the share of an interval to the attacker's next attack).
   const strike = (spirit, target) => {
     const a = attacker(spirit);
-    if (force && ++attacks % force.params.every === 0) a._forceHit = true; // Sure Strike: the game's own switch
+    const memo = (target && target.memo) || kept;
+    if (force && (memo.attacks = (memo.attacks || 0) + 1) % force.params.every === 0) a._forceHit = true; // Sure Strike: the game's own switch
     if (scent && target && target.maxHp > 0) { // Bloodscent: by the share of its HP the target has lost
       const lost = Math.max(0, 1 - target.hp / target.maxHp);
       a.crit = { ...a.crit, chanceBonus: a.crit.chanceBonus + (scent.params.critChancePerMissing || 0) * lost, damageMultBonus: a.crit.damageMultBonus + (scent.params.critDmgPerMissing || 0) * lost };
@@ -246,6 +259,10 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
         target.splash = Math.floor((cleave.params.splash || 0) * damage);
         if (cleave.params.primaryToo) damage += target.splash;
       }
+      if (taunt && first.crit) { // Taunt: a crit strikes every other enemy for a share and draws their next attacks
+        target.splash = Math.floor((taunt.params.aoe || 0) * damage);
+        target.taunt = true;
+      }
       // Execute: a hit that leaves the enemy under the share of its HP finishes it
       if (execute && target.hp - damage < execute.params.hpThreshold * target.maxHp) damage = Math.max(damage, target.hp);
     }
@@ -255,17 +272,17 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
   return {
     player: {
       interval: CombatMath.computeAttack(attacker(true), mobDefence).attackInterval * (1 - (talents.attackSpeedPct || 0) / 100),
-      strike, maxHp,
+      strike, maxHp, rise,
     },
     mob: {
       interval: CombatMath.computeAttack(mobAttack).attackInterval,
       hp: grown(mob.life) * G.LIFE_HP_MULT,
       // crit: the swing is a crit whenever it hits (a boss's first swing)
-      strike: (spirit, { crit = false } = {}) => CombatMath.resolveAttack(crit ? sureCrit : mobAttack, defender(spirit)).finalDamage,
+      strike: (spirit, { crit = false, taunted: drawn = false } = {}) => CombatMath.resolveAttack(crit ? sureCrit : mobAttack, drawn && taunt ? taunted(spirit, taunt.params.dodgeDefend || 0) : defender(spirit)).finalDamage,
       swings: mob.bossSwings || 1,
     },
     skills: { acc: map.accSkill, str: map.strSkill }, potionStyle: map.potionStyle,
-    ammo: usesAmmo ? ammoItem : null,
+    ammo: usesAmmo ? ammoItem : null, rise, aim,
     maxHp: d.getEffectiveMaxHP(), maxSpirit: d.getEffectiveMaxSpirit(),
   };
 }

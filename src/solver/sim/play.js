@@ -427,7 +427,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.combat === false);
       const player = {
         interval: sheet.player.interval, first: sheet.player.interval * (swapped ? G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : 1),
-        maxHp: sheet.player.maxHp,
+        maxHp: sheet.player.maxHp, rise: sheet.player.rise,
         strike(spirit, target) {
           const at = now(), damage = at.player.strike(spirit, target);
           // an attack of a style that uses ammo takes one, unless the saver keeps it (rule ammo.use)
@@ -839,7 +839,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), died (how often the host ran out of HP), damage (the
      * host's), share (of the party's damage), attacks, bites, ammo, entries }.
      */
-    raid(raidId, { dry = null, until = Infinity } = {}) {
+    raid(raidId, { dry = null, until = Infinity, clones: asked = null } = {}) {
       const raid = raidOf.get(raidId);
       if (!raid) throw new Error('sim: no raid ' + raidId);
       const chaos = !!raid.endless && raid.kind !== 'skilling';
@@ -856,7 +856,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         const stocked = new Map(sim.items);
         if (dry.uniform) source = dry.uniform;
         try {
-          const out = sim.raid(raidId, { dry: { playing: true }, until });
+          const out = sim.raid(raidId, { dry: { playing: true }, until, clones: asked });
           out.used = {};
           for (const [id, n] of stocked) { const left = sim.items.get(id) || 0; if (left < n) out.used[id] = n - left; }
           return out;
@@ -872,9 +872,15 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           if (was.changed) changed.add(sim.loadout); else changed.delete(sim.loadout);
         }
       }
-      const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, xp: 0, attacks: 0, bites: 0, ammo: 0, entries: [] };
+      const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, xp: 0, attacks: 0, bites: 0, ammo: 0, risen: 0, entries: [] };
       const death = readings['raid.death'];
       const loadout = sim.loadout, clones = partySize - 1;
+      // the host gives each clone a loadout of its own (the lobby's choice, the client's raid_set_clone_loadout):
+      // the ones asked for, else the ones set on the account (sim.clones), else the host's
+      const set = asked || sim.clones || Array(clones).fill(loadout);
+      if (set.length !== clones) throw new Error('sim: a party is the host and ' + (clones === 4 ? 'four' : clones) + ' clones');
+      for (const id of set) if (id !== loadout && G.LOADOUT_DEFS && !G.LOADOUT_DEFS[id]) throw new Error('sim: no loadout ' + id);
+      const worn = [loadout, ...set];
       const swapped = readings['gear.swap'] && (changed.has(loadout) || fought !== loadout);
       changed.delete(loadout); fought = loadout;
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.raid === false);
@@ -897,7 +903,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       if (chaos) out.clears = [];
       let total = 0;
       for (let wave = nextWave(); wave; wave = nextWave()) {
-        const { ids, growth, rate } = wave, slot = j => slotSheet(ids[j], growth[j], loadout), first = slot(0);
+        const { ids, growth, rate } = wave, slot = (j, i = 0) => slotSheet(ids[j], growth[j], worn[i]), first = slot(0);
         if (out.waves > 0) {
           sim.clock += gap; out.run += gap;
           // the dead come back between waves, with the HP rule raid.death is read to give; in the Chaos Dungeon a
@@ -906,17 +912,27 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
             for (const m of party) if (m.dead) { m.dead = false; m.hp = Math.max(1, Math.min(first.maxHp, death.revive === 'full' ? Infinity : death.revive)); }
         }
         let kills = 0; // (Chaos Dungeon) the kills the host was standing for
-        for (const m of party) {
-          m.interval = first.player.interval;
+        party.forEach((m, i) => {
+          const own = slot(0, i);
+          m.interval = own.player.interval; m.rise = own.rise || undefined; m.memo ||= {};
           m.first = out.waves === 0 && swapped ? m.interval * G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : undefined;
-        }
+        });
+        // the enemy a member's special always strikes: the one with the least HP, or the least of a defence
+        const aims = worn.map((id, i) => slot(0, i).aim);
+        const defenceOf = (k, key) => (mobTypes[ids[k]][key] || 0) * (growth[k] || 1);
+        const least = (list, of) => list.reduce((a, b) => (of(b) < of(a) ? b : a)).mob;
         const w = raidWave({
           G, party, readings, clock: sim.clock,
           mobs: ids.map((id, j) => ({ hp: slot(j).mob.hp, interval: slot(j).mob.interval, swings: slot(j).mob.swings })),
           pick: n => Math.min(n - 1, Math.floor(uniform() * n)),
           maxHp: first.maxHp,
+          aim: aims.some(Boolean) ? (i, list) => {
+            const how = aims[i], by = how && /^lowest_(\w+)_def$/.exec(how);
+            return how === 'lowest_hp' ? least(list, x => x.hp) : by ? least(list, x => defenceOf(x.mob, by[1] + 'Defense')) : null;
+          } : null,
           strike(i, j, spirit, target) {
-            const at = slot(j), damage = at.player.strike(spirit, target);
+            target.memo = party[i].memo;
+            const at = slot(j, i), damage = at.player.strike(spirit, target);
             if (at.ammo && sim.items.get(at.ammo) > 0) { // the host's ammo, whoever shoots
               const save = ammoSaver(d, G, d.itemsData[at.ammo].ammoType, perAmmoItem);
               if (!(save > 0 && uniform() < save)) { sim.items.set(at.ammo, sim.items.get(at.ammo) - 1); out.ammo++; }
@@ -924,8 +940,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
             if (potionsOn && spend(d, at.potionStyle)) version++;
             return damage;
           },
-          struck(j, i, spirit, k) {
-            const at = slot(j), damage = at.mob.strike(spirit, { crit: k === 0 && at.mob.swings > 1 });
+          struck(j, i, spirit, k, how) {
+            const at = slot(j, i), damage = at.mob.strike(spirit, { crit: k === 0 && at.mob.swings > 1, taunted: !!(how && how.taunted) });
             if (potionsOn && spend(d, 'defensive')) version++;
             return damage;
           },
@@ -939,7 +955,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           },
           spiritLow: d.activePotions ? m => spiritCharge(d, G, m, first.maxSpirit) : null,
         });
-        sim.clock += w.seconds; out.run += w.seconds; out.attacks += w.attacks.party; out.bites += w.bites;
+        sim.clock += w.seconds; out.run += w.seconds; out.attacks += w.attacks.party; out.bites += w.bites; out.risen += w.risen;
         for (const b of w.blows) {
           total += b.damage;
           if (b.by !== 0 || !(b.damage > 0)) continue;

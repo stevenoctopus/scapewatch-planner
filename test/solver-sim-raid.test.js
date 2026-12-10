@@ -80,6 +80,36 @@ test('a member\'s strike is told its target\'s HP and may heal the member, splas
   assert.deepEqual([r.seconds, r.cleared, kills, party[0].hp], [6, true, [1, 0, 2], 20]); // healed 4 a strike, up to the 20 it can hold
 });
 
+test('a member with a resurrect survives one killing blow a run: it is left with its share of its max HP and every other member standing is healed', () => {
+  // (the Nomad and Strider Wraps, as their text says)
+  const party = [member({ hp: 5, maxHp: 20, rise: { hpPct: 0.5, allyHealPct: 0.25 } }), member({ hp: 8, maxHp: 22 }), member({ hp: 0, dead: true, maxHp: 20 })];
+  const r = raidWave({ G, party, mobs: [{ hp: 100, interval: 3 }], pick: first, strike: () => 1, struck: () => 9 });
+  // 3 s: the blow would kill member 0: it stands at 10 of 20 and member 1 gets 5 of its 22 (the member out of HP gets
+  // nothing); 6 s: 1 HP; 9 s: the second killing blow is the end of it; 12 s, 15 s: member 1 from 13 to 4 to 0
+  assert.deepEqual([party[0].risen, party[0].died, party[0].dead, party[2].hp], [true, 1, true, 0]);
+  assert.deepEqual([r.wiped, r.seconds, r.risen], [true, 15, 1]);
+  // a member that rose in an earlier wave of the run does not rise again
+  const again = [member({ hp: 5, maxHp: 20, rise: { hpPct: 1, allyHealPct: 0.5 }, risen: true })];
+  assert.equal(raidWave({ G, party: again, mobs: [{ hp: 100, interval: 3 }], pick: first, strike: () => 1, struck: () => 9 }).seconds, 3);
+  // the heal fills no member over its max HP
+  const full = [member({ hp: 5, maxHp: 20, rise: { hpPct: 1, allyHealPct: 0.5 } }), member({ hp: 18, maxHp: 20 })];
+  raidWave({ G, party: full, mobs: [{ hp: 2, interval: 2 }], pick: first, strike: () => 1, struck: () => 9 });
+  assert.deepEqual(full.map(m => m.hp), [20, 20]);
+});
+
+test('a member that aims picks its own target among the mobs standing; a strike that taunts draws every mob\'s next attack on its member', () => {
+  const struck = [], hits = [];
+  const party = [member({ interval: 2 }), member({ interval: 100 })], mobs = [{ hp: 9, interval: 3 }, { hp: 4, interval: 3 }, { hp: 6, interval: 5 }];
+  const r = raidWave({ G, party, mobs, pick: n => n - 1, struck: (j, i, spirit, k, how) => { struck.push([j, i, !!(how && how.taunted)]); return 0; },
+    aim: (i, list) => (i === 0 ? list.reduce((a, b) => (b.hp < a.hp ? b : a)).mob : null), // member 0: the mob with the least HP
+    strike: (i, j, spirit, target) => { hits.push([i, j]); if (hits.length === 1) target.taunt = true; return 2; } });
+  // member 0 at 2, 4, 6, ...: mob 1 (4 HP) twice, then mob 2 (6) three times, then mob 0 (9) five times: 20 s
+  assert.deepEqual(hits.map(h => h[1]), [1, 1, 2, 2, 2, 0, 0, 0, 0, 0]);
+  assert.equal(r.seconds, 20);
+  // taunted at 2 s: the next attack of every mob then standing is on member 0 and told so; after it they pick again (the last standing)
+  assert.deepEqual(struck.slice(0, 6), [[0, 0, true], [1, 0, true], [2, 0, true], [0, 1, false], [0, 1, false], [2, 1, false]]);
+});
+
 test('spirit is spent before an attack is resolved; a kill is told to the caller', () => {
   const party = [member({ spirit: 3 })], mobs = [{ hp: 9, interval: 100 }];
   const with_ = [], kills = [];
@@ -131,9 +161,11 @@ const logEntries = [
   { id: 'raid_feeble/milestone/glyph', need: { ways: [{ from: run, feat: { underMs: 50000 }, chance: 1 }] } },
   { id: 'raid_feeble/milestone/tablet', need: { ways: [{ from: run, count: 2, chance: 1 }] } },
 ];
-const makeRaid = ({ uniform = seq(0.999), blows = [], mobBlows = [], d = client(), slay = 2 } = {}) => {
+const makeRaid = ({ uniform = seq(0.999), blows = [], mobBlows = [], d = client(), slay = 2, passive = null } = {}) => {
+  const modules = scripted(blows, mobBlows);
+  if (passive) modules.SpecialEffects.getPassive = passive;
   const sim = newSim({ G: GR, d, skills: [...SKILLS, 'delve'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map(), entries: logEntries, uniform,
-    modules: scripted(blows, mobBlows), encounters: [], mobTypes: { slime, warden }, raids: [dungeon, { id: 'chaos', endless: true, waves: [] }],
+    modules, encounters: [], mobTypes: { slime, warden }, raids: [dungeon, { id: 'chaos', endless: true, waves: [] }],
     tooltips: { _computeHealBonus: () => 0, _computeFoodHealMult: () => 1, _eatCooldownSeconds: () => 5, _computePotionEfficiency: () => 1 } });
   sim.account.skills.slay.level = slay;
   return sim;
@@ -262,6 +294,28 @@ test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP
   assert.equal(sim.items.get('copper_ore'), undefined);
   assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // HP as after any death (death.hp)
   assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000 - 10 * 15]); // a raid death never costs reroll credits
+});
+
+test('each clone fights on the loadout the host gives it: only the clone with the bow takes arrows', () => {
+  const stats = { melee_1: { attackStyle: 'crush', attackSpeed: 3 }, range_1: { attackStyle: 'range', attackSpeed: 3 } };
+  const d = client({ equipmentLoadouts: { range_1: { ammo: 'arrow' } }, computeLoadoutStats: loadout => stats[loadout] });
+  const sim = makeRaid({ d, blows: tens(40) });
+  sim.items.set('arrow', 100);
+  const r = sim.raid('feeble', { clones: ['range_1', 'melee_1', 'melee_1', 'melee_1'] });
+  // the 2 + 6 + 8 attacks of the run as with one loadout; the second member's are 1 + 1 + 2 of them
+  assert.deepEqual([r.completed, r.attacks, r.ammo, sim.items.get('arrow')], [true, 16, 4, 96]);
+  // the clones a host has set stay for its next runs; a party is the host and four clones on loadouts the game has
+  sim.clones = ['range_1', 'range_1', 'melee_1', 'melee_1'];
+  assert.equal(sim.raid('feeble', { dry: {} }).ammo, 1 + 2 + 4);
+  assert.throws(() => sim.raid('feeble', { clones: ['range_1'] }), /four clones/);
+  assert.throws(() => sim.raid('feeble', { clones: ['range_1', 'melee_1', 'melee_1', 'bare_9'] }), /no loadout bare_9/);
+});
+
+test('a resurrect worn serves each member once a run: a party that would be wiped in five killing blows takes ten', () => {
+  const sim = makeRaid({ blows: [4, 4, 4, 4, 4], mobBlows: Array(20).fill(40), passive: (worn, items, effect) => (effect === 'resurrect' ? { itemId: 'belt', params: { hpPct: 1, allyHealPct: 0.5 } } : null) });
+  sim.items.set('gold', 1000);
+  const r = sim.raid('feeble');
+  assert.deepEqual([r.completed, r.wiped, r.seconds, r.risen], [false, true, 100, 5]);
 });
 
 test('a member out of HP comes back for the next wave; a host who died gets no common, pays a death\'s gold once and keeps the HP the run left', () => {

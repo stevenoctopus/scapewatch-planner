@@ -16,9 +16,9 @@ const encounter = { taskId: 'slime', slayRequired: 1, mobs: [{ mobType: 'slime' 
 const rare = itemId => ({ id: 'mobs/slime/' + itemId, section: 'mobs', group: 'slime', itemId, mob: true,
   need: { ways: [{ from: { of: 'lootRoll', encounter: 'slime' }, chance: 0.01, drop: itemId }] } });
 const crab = { skill: 'fish', id: 'raw_crab', tier: 0, level: 1, kind: 'gathering', xp: 20 };
-const make = ({ uniform = seq(0.999), blows = [], mobBlows = [], d = client(), entries = [rare('feeble_gem'), rare('rod_t1')] } = {}) => newSim({
+const make = ({ uniform = seq(0.999), blows = [], mobBlows = [], d = client(), entries = [rare('feeble_gem'), rare('rod_t1')], passive = null } = {}) => newSim({
   G, d, skills: SKILLS, xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 }, activities: new Map([['fish/raw_crab', crab]]), entries, uniform,
-  modules: scripted(blows, mobBlows), encounters: [encounter], mobTypes: { slime },
+  modules: (m => { if (passive) m.SpecialEffects.getPassive = passive; return m; })(scripted(blows, mobBlows)), encounters: [encounter], mobTypes: { slime },
   tooltips: { _computeHealBonus: () => 1, _computeFoodHealMult: () => 1.5, _eatCooldownSeconds: () => 5, _computePotionEfficiency: () => 1 },
 });
 
@@ -160,6 +160,13 @@ test('the Reducer makes a kill count twice at its chance', () => {
   const sim = make({ d, blows: [10, 10], uniform: seq(0.9, 0.9, 0.9, 0.9, 0.9, 0.2, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9) });
   const r = sim.runTask({ kind: 'slay', taskId: 'slime', quantity: 3 });
   assert.equal(r.kills, 2);
+});
+
+test('a resurrect worn (the Nomad and Strider Wraps) saves the player from one killing blow of a fight', () => {
+  const fight = passive => make({ blows: Array(12).fill(1), mobBlows: [15, 5], passive }).kill('slime');
+  assert.deepEqual([fight(null).died, fight(null).killed], [true, false]);
+  const r = fight((worn, items, effect) => (effect === 'resurrect' ? { itemId: 'belt', params: { hpPct: 0.5, allyHealPct: 0.25 } } : null));
+  assert.deepEqual([r.died, r.killed], [false, true]);
 });
 
 test('death: the task is cancelled at a skip\'s price in reroll credits and 10 gold per total level, or what is left of each', () => {

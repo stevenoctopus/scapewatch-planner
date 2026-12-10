@@ -320,11 +320,11 @@ test('real game: a Chaos Dual Wield on a dagger deals what its text says of a st
 
 // A sheet of the hand-made account wearing `special`; the game's resolveAttack answers from `blows` and what it was
 // asked is kept (a: the attacker, def: the defender), the special's own rolls come from `rolls`.
-const wearing = (special, blows, rolls = []) => {
+const wearing = (special, blows, rolls = [], more = {}) => {
   const left = [...blows], us = [...rolls], asked = [];
   const modules = { rollNow: () => us.shift(),
     CombatMath: { computeAttack: a => ({ attackInterval: a.weaponSpeed }), resolveAttack: (a, def) => { asked.push({ a, def }); return left.shift(); } },
-    SpecialEffects: { attackerPassives: () => ({}), defenderPassives: () => ({}),
+    SpecialEffects: { ...more, attackerPassives: () => ({}), defenderPassives: () => ({}),
       getTriggered: (slots, items, ctx) => Object.values(slots).filter(id => items[id] && items[id].special && items[id].special.trigger === ctx.trigger).map(id => ({ itemId: id, special: items[id].special })) } };
   const sheet = fightSheet(copy({ equipmentLoadouts: { melee_1: { mainhand: 'club', special: 'worn' } }, itemsData: { worn: { special } } }), rules, modules, slime, { loadout: 'melee_1' });
   return { sheet, asked, blows: () => blows.length - left.length, rolls: () => rolls.length - us.length };
@@ -395,6 +395,38 @@ test('Bulwark as its text says: what a mob deals is cut by its share after the n
   const { sheet, asked } = wearing({ trigger: 'onDefend', effect: 'damage_reduction', params: { reduction: 0.25 } }, [hit(5)]);
   sheet.mob.strike(true);
   assert.equal(asked[0].def.postReduction, 0.25);
+});
+
+test('Taunt as its text says: a crit strikes every other enemy for its share and draws their next attacks, which meet half again the dodge and defence', () => {
+  const { sheet, asked } = wearing({ trigger: 'onCrit', effect: 'taunt', params: { aoe: 0.25, dodgeDefend: 0.5 } }, [hit(9), hit(9, { outcome: 'crit', crit: true }), hit(3), hit(3)]);
+  const a = { hp: 50, maxHp: 50 }, b = { hp: 50, maxHp: 50 };
+  assert.deepEqual([sheet.player.strike(true, a), a.taunt, a.splash], [9, undefined, undefined]);
+  assert.deepEqual([sheet.player.strike(true, b), b.taunt, b.splash], [9, true, 2]);
+  sheet.mob.strike(true); sheet.mob.strike(true, { taunted: true });
+  const def = x => [x.def.dodge.level, x.def.dodge.equipBonus, x.def.defend.level];
+  assert.deepEqual(def(asked[3]), def(asked[2]).map(v => Math.floor(v * 1.5)));
+  assert.ok(asked[2].def.dodge.level > 1);
+});
+
+test('a sheet tells the resurrect worn and the target its special always strikes; Sure Strike counts each member\'s own attacks', () => {
+  const special = { trigger: 'onAttack', effect: 'force_hit', params: { every: 2, targeting: 'lowest_hp' } };
+  const { sheet, asked } = wearing(special, Array(6).fill(hit(5)), [], { getPassive: (worn, items, effect) => (effect === 'resurrect' ? { itemId: 'belt', params: { hpPct: 0.5, allyHealPct: 0.25 } } : null) });
+  assert.deepEqual(sheet.rise, { hpPct: 0.5, allyHealPct: 0.25 });
+  assert.equal(sheet.aim, 'lowest_hp');
+  const one = { memo: {} }, two = { memo: {} };
+  sheet.player.strike(true, one); sheet.player.strike(true, two); sheet.player.strike(true, one); sheet.player.strike(true, two);
+  assert.deepEqual(asked.map(x => !!x.a._forceHit), [false, false, true, true]);
+  const plain = wearing({ trigger: 'onAttack', effect: 'momentum', params: {} }, []).sheet;
+  assert.deepEqual([plain.rise, plain.aim], [null, null]);
+});
+
+test('mobLife(): a player with a resurrect survives one killing blow of the fight at its share of max HP', () => {
+  const g = { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 };
+  const fight = rise => { const state = { hp: 10, spirit: 5 }; return [mobLife({ G: g, player: { interval: 100, maxHp: 30, rise, strike: () => 0 }, mob: { interval: 2, hp: 50, strike: () => 8 }, state }), state]; };
+  // 8 a blow from 10 HP: out at 4 s; with the resurrect it stands at 15 after the second blow and is out at 8 s
+  const [bare] = fight(null), [risen, state] = fight({ hpPct: 0.5, allyHealPct: 0.25 });
+  assert.deepEqual([bare.seconds, bare.killed], [4, false]);
+  assert.deepEqual([risen.seconds, risen.killed, risen.risen, state.hp], [8, false, true, 0]);
 });
 
 test('mobLife() tells a strike the mob\'s HP and takes what the strike gives back: HP healed, up to the player\'s max HP', () => {
