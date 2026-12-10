@@ -450,10 +450,10 @@ test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms 
   assert.ok(plan.entries.covered.includes('capes/alms/trimmed'));
   assert.ok(plan.x.get('donate') > 1e6);
   near(column('donate').makes['xp:alms'], G.ALMS_XP_PER_GOLD);
-  // an item rolled at the Highwaymen: the common row at the low end of its published range, the jackpot row at its amount
+  // an item rolled at the Highwaymen: the common row at the middle of its published range, rounded down, the jackpot row at its amount
   const rob = sim.log.world.activities.get('plunder/highwaymen'), total = rob.loot.reduce((t, r) => t + r.weight, 0), rows = rob.loot.filter(r => r.itemId === 'gold').map(r => r.weight).sort((a, b) => b - a);
   assert.equal(rows.length, 2);
-  const per = (rows[0] * 2 + rows[1] * 250) / total, r = plan.rates.activity['plunder/highwaymen'];
+  const per = (rows[0] * 7 + rows[1] * 250) / total, r = plan.rates.activity['plunder/highwaymen'];
   // and with every hour played, the thank-you reward's gold and Alms XP: 1,000 of each every 12 hours
   // (by each column's own time: a Lucky cooldown is two actions and carries twice the walk)
   const tip = 1000 / 12 * column('do:plunder/highwaymen').hours;

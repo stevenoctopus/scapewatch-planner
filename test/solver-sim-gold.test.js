@@ -32,9 +32,15 @@ test('what a Plunder gold row pays: the published amounts of the first and the l
   assert.equal(rule.status, 'unknown');
   // patch notes: Highwaymen 5 to 25 and 500, Syndicate Bosses 155 to 425 and 8,000, then all of it halved
   assert.deepEqual(rule.value, { 0: { common: [2.5, 12.5], jackpot: 250 }, 10: { common: [77.5, 212.5], jackpot: 4000 } });
-  // the plan: the low end of the range, rounded down; a tier between pays as the first tier
-  assert.deepEqual([0, 5, 10].map(t => plunderGold(t, 'common', PLAN)), [2, 2, 77]);
-  assert.deepEqual([0, 5, 10].map(t => plunderGold(t, 'jackpot', PLAN)), [250, 250, 4000]);
+  // the plan (estimates, Steven 2026-12-10): the middle of the range (a roll spread evenly over it), rounded down;
+  // the tiers between by the two ends spread evenly over the tiers: tier 5 is 40 to 112.5, and its jackpot 2,125
+  assert.deepEqual([0, 1, 5, 9, 10].map(t => plunderGold(t, 'common', PLAN)), [7, 21, 76, 131, 145]);
+  assert.deepEqual([0, 1, 5, 10].map(t => plunderGold(t, 'jackpot', PLAN)), [250, 625, 2125, 4000]);
+  assert.deepEqual([5].map(t => plunderGold(t, 'common', { 'plunder.gold': { common: 'low', between: 'linear' } })), [40]);
+  assert.deepEqual([5].map(t => plunderGold(t, 'common', { 'plunder.gold': { common: 'high', between: 'linear' } })), [113]);
+  // the low side: the low end of the range, rounded down
+  assert.deepEqual([0, 5, 10].map(t => plunderGold(t, 'common', { 'plunder.gold': { common: 'low', between: 0 } })), [2, 2, 77]);
+  assert.deepEqual([0, 5, 10].map(t => plunderGold(t, 'jackpot', { 'plunder.gold': { common: 'low', between: 0 } })), [250, 250, 4000]);
   // the other side, for the bound: the high end rounded up, a tier between as the last tier
   const best = { 'plunder.gold': { common: 'high', between: 10 } };
   assert.deepEqual([0, 5, 10].map(t => plunderGold(t, 'common', best)), [13, 213, 213]);
@@ -44,14 +50,14 @@ test('what a Plunder gold row pays: the published amounts of the first and the l
 test('a Plunder action that draws a gold row adds its gold; the lighter gold row is the jackpot; scrap coins are not kept', () => {
   const sim = make(seq(0, 0.1, 0, 0.895, 0, 0.95, 0, 0.6), { entries: [firstGold] }); // each action: its success draw, then its row
   const a = sim.act('plunder/rob10');           // 0.1 of 101: the common gold row
-  assert.equal(sim.items.get('gold'), 77);
+  assert.equal(sim.items.get('gold'), 145);
   assert.deepEqual(a.entries, ['skilling_gather/plunder/gold']); // the first gold stamps the log
   sim.act('plunder/rob10');                      // 0.895 x 101 = 90.4: the jackpot row
-  assert.equal(sim.items.get('gold'), 77 + 4000);
+  assert.equal(sim.items.get('gold'), 145 + 4000);
   sim.act('plunder/rob10');                      // 0.95: scrap coins, which are not kept
   assert.equal(sim.items.has('scrap_coins'), false);
   sim.act('plunder/rob10');                      // 0.6: a shrimp
-  assert.deepEqual([sim.items.get('gold'), sim.items.get('raw_shrimp'), sim.items.has('gold_jackpot')], [4077, 1, false]);
+  assert.deepEqual([sim.items.get('gold'), sim.items.get('raw_shrimp'), sim.items.has('gold_jackpot')], [4145, 1, false]);
 });
 
 test('each Coin Purse owned adds a hundredth to the gold, rounded down', () => {
@@ -60,7 +66,7 @@ test('each Coin Purse owned adds a hundredth to the gold, rounded down', () => {
   assert.equal(coinPurses(d), 3);
   const sim = make(seq(0.1), { d });
   sim.act('plunder/rob10');
-  assert.equal(sim.items.get('gold'), Math.floor(77 * 1.03)); // 79
+  assert.equal(sim.items.get('gold'), Math.floor(145 * 1.03)); // 149
 });
 
 test('Bard gold pays what the plan reads, which is nothing while its amount is unpublished', () => {

@@ -42,7 +42,7 @@ export const PLAN = {
   'fortress.rarePick': 'any', // a Fortress band hit gives any item of the band, owned or not
   'fortress.rewards': { clones: 'scaled', commons: 1 }, // each clone takes its penalty off the host's share; one of a section's common
   'craft.save': 0,           // the chance a craft keeps its materials
-  'plunder.gold': { common: 'low', between: 0 }, // a gold roll pays the low end of its range, rounded down; tiers 1 to 9 pay as tier 0
+  'plunder.gold': { common: 'middle', between: 'linear' }, // ESTIMATES (Steven 2026-12-10, to be recorded later): a gold roll is spread evenly over its range (its middle, rounded down); tiers 1 to 9 by the two ends and the jackpot spread evenly over the tiers
   'barter.stall': { failSpends: true, carried: 'scrap', unpriced: 'scrap' }, // a failed stall action spends its gold; a task that has spent the gold it carries goes on with scrap coins; so does an action whose item has no published value
   'barter.stallItems': 'even', // a stall sells the raws and processed items of its skills up to one tier above it, all alike
   'queue.writ': { lucky: false, discovered: 'stood at' }, // a written task is never Lucky; a place is discovered once the account has stood at it

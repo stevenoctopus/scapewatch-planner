@@ -283,7 +283,7 @@ export const REGISTER = [
 
   // --- Gold and Barter ---
   { id: 'plunder.gold', status: 'unknown', value: { 0: { common: [2.5, 12.5], jackpot: 250 }, 10: { common: [77.5, 212.5], jackpot: 4000 } },
-    bound: 'every common roll pays the high end of its range, rounded up, and tiers 1 to 9 pay as tier 10', plan: 'every common roll pays the low end of its range, rounded down, and tiers 1 to 9 pay as tier 0',
+    bound: 'every common roll pays the high end of its range, rounded up, and tiers 1 to 9 pay as tier 10', plan: 'estimates (Steven 2026-12-10, to be recorded and updated): every common roll pays the middle of its range, rounded down (a roll spread evenly over the range); tiers 1 to 9 pay by the two ends of the range and the jackpot spread evenly over the tiers between the first and the last; the jackpot row keeps its published chance. The low side reads the low end and tiers 1 to 9 as tier 0',
     rule: 'What a Plunder gold row pays. Published for the first and the last tier only: Highwaymen 5 to 25 with a jackpot of 500, Syndicate Bosses 155 to 425 with a jackpot of 8,000, and after that "payouts halved across all 11 tiers". Open: what tiers 1 to 9 pay, how a roll is spread over its range, and how the halves round. Both readings take it that a higher tier never pays less.',
     source: 'The client\'s patch notes (v0.7.7 and the later halving); the wiki\'s Plunder pages give the two gold rows (weights 50 and 1 of 101) without amounts; the server\'s activity data sent to the client has no amounts either. The planner\'s recorder keeps the gold of each roll on one account (an observation).',
     resolve: 'Record a few hundred gold rolls of each tier as the account reaches it; ask the developer for the table.' },

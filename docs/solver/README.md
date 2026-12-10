@@ -254,7 +254,11 @@ First reading: a fresh account's party is wiped at wave 6 to 10, depending on th
 Gold is in (`gold.js`): a Plunder gold row pays by its tier and by which of the table's two gold rows it is, each
 Coin Purse adds 1%, scrap coins are virtual and not kept, and `sim.donate(gold)` gives gold to Alms for the XP the game's
 Alms panel shows, floor(gold x (1 + the Alms XP bonus)), at no time. The game publishes Plunder's amounts for the
-first and the last tier only (rule `plunder.gold`), so the simulator takes the low end of the range and pays
+first and the last tier only (rule `plunder.gold`), so the simulator takes the middle of the range, rounded down
+(the mean of a roll spread evenly over it, an ASSUMPTION since 2026-12-10: 7 gold at tier 0, 145 at tier 10; before
+that the low end, 2 and 77) and pays tiers 1 to 9 by the two ends of the range and the jackpot spread evenly over
+the tiers between (tier 5: 40 to 112.5, 76 a roll, jackpot 2,125): estimates Steven set on 2026-12-10, to be
+recorded in play and updated. The jackpot row keeps its published chance. The low side reads the low end with
 tiers 1 to 9 as tier 0, and the bound's side is the high end with tiers 1 to 9 as tier 10. Bard's gold amount is
 not published and counts as nothing (`bard.gold`).
 
@@ -826,7 +830,8 @@ Readings (estimates; a plan of every skill at a level, no boosts). The Plunder a
 and 10 only (patch notes; the wiki and the Atlas have none: "server-side"), and how a roll is spread over its
 range is not said. Read low (the low end, tiers 1 to 9 as tier 0) the plan of a new account is 125,642 hours
 (15,296 of them Plunder), read high (the high end, tiers 1 to 9 as tier 10) 116,510 (5,962); at 50: 58,365 and
-47,919; at 99: 57,507 and 49,709, against 47,248 without gold. At 99 the plan gives 330M gold to Alms and pays
+47,919; at 99: 57,507 and 49,709, against 47,248 without gold. (Since 2026-12-10 the plan reads the middle of
+the range; these readings are from before, and the low and high readings stay the brackets.) At 99 the plan gives 330M gold to Alms and pays
 for about 106,000 fish stall actions. The thank-you reward (1,000 gold and 1,000 Alms XP every 12 hours, taken
 whenever it is ready, no XP bonus on it) comes with every hour played (`input.gold.perHour`; added after these
 readings were taken). The gold of the quests still to do (the gold among a quest's reward items: 15.0M over all

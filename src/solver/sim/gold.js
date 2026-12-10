@@ -11,13 +11,20 @@ import { registered } from '../rules/register.js';
 
 /**
  * The gold of one Plunder gold row of an activity of `tier`. kind: 'common' or 'jackpot'. readings['plunder.gold']:
- * { common: 'low' | 'high' (the end of the published range a roll is taken at, rounded down or up), between: the
- * published tier (0 or 10) whose amounts a tier between the two pays }.
+ * { common: 'low' | 'middle' | 'high' (where in the published range a roll is taken: its low end rounded down, its
+ * middle rounded down, which is the mean of a roll spread evenly over the range, or its high end rounded up),
+ * between: the published tier (0 or 10) whose amounts a tier between the two pays, or 'linear': the two ends of the
+ * range and the jackpot spread evenly over the tiers from the first published tier to the last }.
  */
 export function plunderGold(tier, kind, readings = PLAN) {
   const published = registered('plunder.gold').value, how = readings['plunder.gold'];
-  const row = published[tier] || published[how.between];
+  const tiers = Object.keys(published).map(Number).sort((a, b) => a - b), first = tiers[0], last = tiers[tiers.length - 1];
+  const part = (tier - first) / (last - first), mix = (a, b) => a + (b - a) * part;
+  const row = published[tier] || (how.between === 'linear'
+    ? { common: [0, 1].map(i => mix(published[first].common[i], published[last].common[i])), jackpot: Math.floor(mix(published[first].jackpot, published[last].jackpot)) }
+    : published[how.between]);
   if (kind === 'jackpot') return row.jackpot;
+  if (how.common === 'middle') return Math.floor((row.common[0] + row.common[1]) / 2);
   return how.common === 'high' ? Math.ceil(row.common[1]) : Math.floor(row.common[0]);
 }
 
