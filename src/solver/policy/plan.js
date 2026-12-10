@@ -98,10 +98,11 @@ export function taskWalk({ from, to, distance, bankTrip, slots, bag }) {
 
 /**
  * What a plan counts where its caller does not say: `queue`, whether a task done has to be an option of its row
- * (queueOf), and `levers`, whether the levers can be set anew for every row (false: all as they are set now). A plan with the queue takes three to four times as long to solve; a test or a comparison that is not
+ * (queueOf), `levers`, whether the levers can be set anew for every row (false: all as they are set now), and
+ * `order`, whether the nearest of the rows is taken next (nearestShare; false: the tasks in the order they come). A plan with the queue takes three to four times as long to solve; a test or a comparison that is not
  * about the queue can turn it off here for all the plans made after.
  */
-export const planDefaults = { queue: true, levers: true };
+export const planDefaults = { queue: true, levers: true, order: true };
 
 // the queue rows found to hold a plan up, kept by the game (economy.js solveEconomy's `active`)
 const rowsKept = new WeakMap();
@@ -254,8 +255,39 @@ function queueOf(game, sim, input, { spent, now, levers = true, credits = null }
     credits: { held: spent ? 0 : sim.credits || 0, perTask: { ...input.rules.creditsPerTask }, perHour: G.THANKS_REWARD_REROLL_CREDITS / (G.THANKS_REWARD_COOLDOWN_MS / 3600000) } };
 }
 
-// the routes of a game's map, kept by the game (they hang on its paths alone)
-const routes = new WeakMap();
+/**
+ * The nearest of the rows next: the share of the mean route between two tasks that is walked a task when the
+ * account, with `rows` tasks waiting (one of each row), always takes the nearest to where it stands, and a new one
+ * comes for the one taken. from: Map place → the chance that a task is there (each new task by it, whatever went
+ * before); distance(a, b): the route. Every task that comes is done sooner or later, so the tasks done are those
+ * that come; only their order is chosen. Measured by playing that rule for `steps` tasks (after a tenth as many
+ * to settle) with numbers that are the same from call to call: an ESTIMATE of that rule's mean, good to about a
+ * part in a hundred, and the rule itself a simple one (a better order may walk less). 1 with one row or one place.
+ */
+export function nearestShare({ from, distance, rows, steps = 200000 }) {
+  const places = [...from].filter(([, p]) => p > 0), n = places.length, k = Math.max(1, Math.floor(rows));
+  if (n < 2 || k < 2) return 1;
+  const total = places.reduce((t, [, p]) => t + p, 0), cum = new Float64Array(n), D = new Float64Array(n * n);
+  let run = 0, mean = 0;
+  places.forEach(([, p], i) => { cum[i] = run += p / total; });
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const px = i === j ? 0 : distance(places[i][0], places[j][0]); D[i * n + j] = px; mean += places[i][1] * places[j][1] * px / (total * total); }
+  if (!(mean > 0)) return 1;
+  let seed = 0x9e3779b9; // (a fixed walk of numbers: Mulberry32)
+  const uniform = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const draw = () => { const u = uniform(); let lo = 0, hi = n - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] > u) hi = mid; else lo = mid + 1; } return lo; };
+  const waiting = Int32Array.from({ length: k }, draw), settle = Math.ceil(steps / 10);
+  let at = draw(), walked = 0;
+  for (let i = 0; i < steps + settle; i++) {
+    let next = 0;
+    for (let j = 1; j < k; j++) if (D[at * n + waiting[j]] < D[at * n + waiting[next]]) next = j;
+    if (i >= settle) walked += D[at * n + waiting[next]];
+    at = waiting[next]; waiting[next] = draw();
+  }
+  return walked / steps / mean;
+}
+
+// the routes of a game's map, kept by the game (they hang on its paths alone), and the shares of nearestShare by the rows and the places
+const routes = new WeakMap(), orders = new WeakMap();
 /**
  * The walk of every task of the account of `sim`, in seconds a task: { activity: { 'skill/activity': seconds },
  * mobs: { taskId: seconds } }, or null where the simulator has no map. The account is taken to stand where a
@@ -264,7 +296,7 @@ const routes = new WeakMap();
  * levers; it is walked at the account's speed now, with no potion and no teleport; the bag is banked each time it
  * fills before the end (by the item, or by the cooldown where an input is carried), for each size as likely.
  */
-function walksOf(game, sim, rates, fights) {
+function walksOf(game, sim, rates, fights, { order = true } = {}) {
   const d = sim.d;
   if (!d.nodesData || !d.pathsData || !sim.queue.nodeOdds) return null;
   const kept = routes.get(game) || routes.set(game, new Map()).get(game);
@@ -274,17 +306,24 @@ function walksOf(game, sim, rates, fights) {
   for (const [k, p] of sim.queue.skillingOdds()) { const n = k.slice(k.indexOf('@') + 1); from.set(n, (from.get(n) || 0) + p); }
   const speed = rates.walk.pixelsPerSecond, toHere = new Map(); // node → the mean route to it
   const mean = n => { let px = toHere.get(n); if (px === undefined) toHere.set(n, px = taskWalk({ from, to: new Map([[n, 1]]), distance, bankTrip, slots: [0], bag: 1 })); return px; };
-  const out = { activity: {}, mobs: {} };
+  // the nearest of the rows next (nearestShare): the routes, not the trips to the bank, are shorter by its share
+  let share = 1;
+  if (order && sim.queue.rowCount) {
+    const seen = orders.get(game) || orders.set(game, new Map()).get(game), rows = sim.queue.rowCount(), k = rows + '|' + [...from].map(([n, p]) => n + ':' + p.toPrecision(6)).join();
+    share = seen.get(k);
+    if (share === undefined) seen.set(k, share = nearestShare({ from, distance, rows }));
+  }
+  const out = { activity: {}, mobs: {}, order: share };
   for (const [key, a] of sim.log.world.activities) {
     if (!a.nodes || !a.nodes.length) continue;
     const r = rates.activity[key], range = sim.queue.sizeRange(key), slots = [];
     for (let q = range.min; q <= range.max; q++) slots.push(r.input ? q / (r.yield * (1 + r.double)) : q);
     const trips = slots.reduce((t, n) => t + Math.max(0, Math.ceil(n / rates.bag - 1e-9) - 1), 0) / slots.length;
     let px = 0;
-    for (const [n, pn] of sim.queue.nodeOdds(key)) px += pn * (mean(n) + trips * bankTrip(n));
+    for (const [n, pn] of sim.queue.nodeOdds(key)) px += pn * (share * mean(n) + trips * bankTrip(n));
     out.activity[key] = px / speed;
   }
-  for (const [id, o] of Object.entries(fights)) if (o.node) out.mobs[id] = mean(o.node) / speed;
+  for (const [id, o] of Object.entries(fights)) if (o.node) out.mobs[id] = share * mean(o.node) / speed;
   return out;
 }
 
@@ -455,7 +494,7 @@ export function fortressFigures(game, f, { bands, reach, least }) {
  * a mob it beats have `walk`, the seconds a task of it is walked for (walksOf), and `walkXp` is the Vigor XP of a
  * second walked, unless `walk` is false or the simulator has no map.
  */
-export function currentRates(game, data, sim, readings = PLAN, { walk = true } = {}) {
+export function currentRates(game, data, sim, readings = PLAN, { walk = true, order = planDefaults.order } = {}) {
   const { G, modules } = game, d = sim.d, best = bestOf(game, data);
   const activity = {}, skilling = {};
   for (const [key, a] of sim.log.world.activities) {
@@ -496,11 +535,12 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true } =
     offTask: false, optimistic: ['combat', 'raids', 'panel'] };
   // the walk to each task and its bank trips (walksOf), and the Vigor XP of a second walked, in place of the XP
   // by the hour for the share of the time walked so far
-  const walks = walk ? walksOf(game, sim, rates, fights) : null;
+  const walks = walk ? walksOf(game, sim, rates, fights, { order }) : null;
   if (walks) {
     for (const [key, seconds] of Object.entries(walks.activity)) activity[key].walk = seconds;
     for (const id of Object.keys(mobs)) if (walks.mobs[id] !== undefined) mobs[id].walk = walks.mobs[id];
     rates.walkXp = pixelsPerSecond / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')); rates.walkXpPerHour = 0;
+    rates.walkOrder = walks.order;
   }
   return rates;
 }
@@ -516,9 +556,9 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true } =
  * plan does not have at the account's own rates yet); it throws when they cannot be had
  * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null } = {}) {
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order } = {}) {
   const solve = more => {
-    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue, levers, credits: more });
+    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk, queue, levers, credits: more, order });
     const r = lowerBound(input, { active: planRows(game) });
     if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
     return { ...r, rates, worth: worth(r.model, r.rowPrices) };
@@ -618,8 +658,8 @@ function goldOf(game, data, sim, rates, readings) {
  * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
  * day it can, so its plan grows on that day by hours that were not counted before (build.js).
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null } = {}) {
-  let rates = currentRates(game, data, sim, readings, { walk });
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order } = {}) {
+  let rates = currentRates(game, data, sim, readings, { walk, order });
   if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };

@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, BEATEN } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
@@ -71,6 +71,21 @@ test('the walk of a task: the mean route from where the account stands to where 
   near(taskWalk({ from, to: new Map([['pond', 1]]), distance, bankTrip: n => ({ pond: 500 })[n], slots: [28, 29, 56, 57], bag: 28 }), 600 + (0 + 1 + 1 + 2) / 4 * 500);
 });
 
+test('the nearest of the rows next: the share of the mean route between two tasks that is walked when, of the tasks waiting, the nearest is always taken', () => {
+  // two places 100 apart, a task at either as likely: in the order they come a task is 50 away on average. With
+  // k waiting, the account moves only when all k are at the other place. Then it stands with k - 1 or k of them
+  // (the new one comes there or not), and each task taken there is replaced there half the time: two tasks on
+  // average for each one the place loses, so 2k tasks from one move to the next: 100 / 2k a task, 1 / k of the mean
+  const from = new Map([['a', 0.5], ['b', 0.5]]), distance = (x, y) => (x === y ? 0 : 100);
+  near(nearestShare({ from, distance, rows: 1 }), 1, 0.01);
+  near(nearestShare({ from, distance, rows: 2 }), 1 / 2, 0.01);
+  near(nearestShare({ from, distance, rows: 3 }), 1 / 3, 0.01);
+  near(nearestShare({ from, distance, rows: 5 }), 1 / 5, 0.01);
+  // the same numbers for the same places (no luck from call to call), and one place alone is no walk at all
+  assert.equal(nearestShare({ from, distance, rows: 2 }), nearestShare({ from, distance, rows: 2 }));
+  assert.equal(nearestShare({ from: new Map([['a', 1]]), distance, rows: 3 }), 1);
+});
+
 test('real game: the walk to a task in an account\'s rates: minutes a task for a new account, by its own speed, and the plan counts it', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), rates = currentRates(g, data, sim);
   const d = sim.d, key = 'fish/raw_shrimp', pps = rates.walk.pixelsPerSecond;
@@ -79,11 +94,20 @@ test('real game: the walk to a task in an account\'s rates: minutes a task for a
   const to = sim.queue.nodeOdds(key), range = sim.queue.sizeRange(key), slots = Array.from({ length: range.max - range.min + 1 }, (_, i) => range.min + i);
   const node = id => d.nodesData.find(n => n.id === id);
   const px = taskWalk({ from, to, distance: (a, b) => d.getPathDistance(a, b), bankTrip: n => (node(n).type === 'bank' ? 0 : 2 * node(n).nearestBankDistance), slots, bag: rates.bag });
-  near(rates.activity[key].walk, px / pps);
-  assert.ok(rates.activity[key].walk > 300 && rates.activity[key].walk < 3600, 'walk of a shrimp task ' + rates.activity[key].walk);
+  // (in the order the rows come: `order` false; the route there and the trips to the bank)
+  const plain = currentRates(g, data, sim, undefined, { order: false });
+  near(plain.activity[key].walk, px / pps);
+  assert.equal(plain.walkOrder, 1);
+  assert.ok(plain.activity[key].walk > 300 && plain.activity[key].walk < 3600, 'walk of a shrimp task ' + plain.activity[key].walk);
+  // the nearest of the rows next: the routes are shorter by the share measured on the map for the account's rows
+  // (five: a little under six tenths), the trips to the bank are not
+  const trips = px - taskWalk({ from, to, distance: (a, b) => d.getPathDistance(a, b), bankTrip: () => 0, slots, bag: rates.bag });
+  assert.ok(rates.walkOrder > 0.5 && rates.walkOrder < 0.65, String(rates.walkOrder));
+  near(rates.walkOrder, nearestShare({ from, distance: (a, b) => d.getPathDistance(a, b), rows: sim.queue.rowCount() }));
+  near(rates.activity[key].walk, ((px - trips) * rates.walkOrder + trips) / pps);
   // a mob it beats: the mean route to the mob's place
   const mob = Object.keys(rates.mobs)[0];
-  near(rates.mobs[mob].walk, [...from].reduce((t, [f, p]) => t + p * (f === rates.fights[mob].node ? 0 : d.getPathDistance(f, rates.fights[mob].node)), 0) / pps);
+  near(rates.mobs[mob].walk, rates.walkOrder * [...from].reduce((t, [f, p]) => t + p * (f === rates.fights[mob].node ? 0 : d.getPathDistance(f, rates.fights[mob].node)), 0) / pps);
   // the seconds walked pay Vigor XP; nothing is paid by the hour beside it
   near(rates.walkXp, pps / g.G.VIGOR_XP_PER_PIXELS * (1 + rates.xpBonus('vigor')));
   assert.equal(rates.walkXpPerHour, 0);

@@ -1018,6 +1018,22 @@ estimates): 200,080 h with today's pools, 190,021 h grown, which is the plan wit
 asks 400M XP of every skill, so the work is spread over the skills much as the rolls are, and once a skill's
 own pool lets one activity be most of its rolls the queue holds almost nothing up. The queue costs the early
 game, while the pools are small.
+THE NEAREST OF THE ROWS NEXT (plan.js nearestShare, walksOf `order`, rates.walkOrder; planDefaults.order,
+option `order` of currentRates / planInput / planOf). A task's walk was the mean route from where a rolled task
+ends to where the next one is: the tasks done in the order they come. Play has several rows waiting and takes
+the nearest (the top row is next, and rows can be dragged: sim/queue.js). nearestShare walks a long fixed run of tasks (200,000, the same numbers every time): k tasks wait,
+each at a place by the odds the queue rolls skilling tasks at; the nearest to where the account stands is walked
+to and done, and one new task is rolled in its place. The result is the route walked a task as a share of the
+mean route between two rolled places; every task rolled is done in the end, so the places done are the places
+rolled. For two places the share is exactly 1/k (the hand test). On the real map (372 places, mean route
+9,910 px): 0.81 with 2 rows, 0.71 with 3, 0.59 with 5, 0.55 with 6, 0.49 with 8, 0.44 with 11. walksOf
+multiplies the route of every activity's and mob's task by the share for the account's rows (sim.queue
+.rowCount()); the trips to the bank within a task are not shorter. Reading (new account, inputs counted,
+estimate): 201,100 h to 181,442 h. It is an ESTIMATE of one simple rule of play, not a bound either way: the
+places are those of the tasks the game rolls, not of the tasks the plan chooses to do (a plan that grinds one
+activity walks less still; one that keeps a row for a far task walks more); one share stands for every place;
+the two lanes are taken as one set of rows; a better rule than the nearest (a round through several rows) would
+walk less.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step
