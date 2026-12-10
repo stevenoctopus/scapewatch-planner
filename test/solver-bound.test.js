@@ -467,6 +467,20 @@ test('walking pays Vigor XP in every hour of play, whatever else the hour holds'
   near(lowerBound(b({ activities: [jacks, burpees], entries: [cape('vigor', 1e6)] })).hours, (x + y) * 2 / 3600);
 });
 
+test('an activity can have a task size of its own (its figures\' `size`, the quantity lever of a plan): its tasks, and the walks to them, go by it', () => {
+  // tasks of 10 by the kind; copper's own are 30: a walk of 30 s is then 1 s a cooldown, and a cooldown a thirtieth of a task
+  const best = base().best; best.activity = { 'mine/copper': { ...plain, walk: 30, size: { min: 30, max: 30 } } };
+  const r = lowerBound(base({ activities: [copper, iron], entries: [cape('mine', 1e4)], best }));
+  const col = id => r.model.columns.find(c => c.id === id);
+  near(col('do:mine/copper').hours, 3 / 3600);
+  near(col('do:mine/copper').task.per, 1 / 30);
+  near(col('do:mine/copper').walk.seconds, 1);
+  // (a Lucky cooldown is two actions)
+  near(col('lucky:mine/copper').task.per, 2 / 30);
+  // another activity of the kind keeps the kind's size
+  near(col('do:mine/iron').task.per, 1 / 10);
+});
+
 test('a plan can count the walk to a task (an activity\'s or a mob\'s `walk`, seconds a task; the floor counts none): each cooldown carries its share, and the seconds walked pay Vigor XP', () => {
   // tasks of 10: a task of copper is 10 actions of 2 s and a walk of 30 s, so a cooldown is 5 s
   const best = base().best; best.activity = { 'mine/copper': { ...plain, walk: 30 } };

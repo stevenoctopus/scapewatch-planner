@@ -1050,6 +1050,18 @@ and Vigor have every lever at an end, the others 6 to 23 of 22 to 42. A rule of 
 proven; on the side of too many hours where a node pip is worth more than the last weight pips, on the side of
 too few with the mean pool (as `grown`). The first solve (today's pools) has no node levers: a new account's
 ten credits all go to weights. The follower does not set node levers in play yet.
+QUANTITY LEVERS IN A PLAN (plan.js pipFocus, taskWorths, walksOf, rates.quantityLevers, an activity's `size` in
+its figures; model.js: `size` of an activity's own in place of its kind's). The quantity lever of an activity
+adds 10 actions a pip to the base its tasks are rolled around (60 gathering, 40 processing; half to one and a
+half of it): at the top a gathering task is 110 actions on average, not 60, so the same work is 45% fewer walks
+to a task (and more trips to the bank within one). In the second solve of a `grown` plan the quantity levers of
+the activities with tasks are set together with the skill's node levers, from the same credits (nodeCredits),
+pip by pip (pipFocus: the generic rule nodeFocus is now a case of): the pip that saves most of what the skill's
+tasks walk for a credit. A task that is worth more than its walk by the first answer's prices (taskWorths: what
+a task brings beyond its actions, less the queue's options it takes) is not made bigger, and no task is made
+smaller: a lever below 0 (many small tasks, for an entry that counts tasks) is not planned yet. Reading (new
+account, inputs counted, estimates): 163,444 h to 152,345 h; 83 of 152 quantity levers at the top. Left out:
+the mobs' quantity levers (the Slay pool), smaller tasks for the telescopes' steps.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

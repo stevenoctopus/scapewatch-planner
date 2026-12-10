@@ -233,7 +233,7 @@ export function boundModel(input) {
     const b = (best.activity && best.activity[a.skill + '/' + a.id]) || best.skilling[a.skill];
     if (!b) throw new Error('bound: no best-ever figures for ' + a.skill);
     if (!(a.xp > 0)) throw new Error('bound: no XP per action for ' + a.skill + '/' + a.id);
-    const size = best.taskSize[a.kind];
+    const size = b.size || best.taskSize[a.kind]; // (an activity's own task size: a plan's quantity lever)
     if (!size) throw new Error('bound: no task size for kind ' + a.kind + ' (' + a.skill + '/' + a.id + ')');
     const hours = b.seconds / HOUR, got = b.yield === undefined ? 1 : b.yield;
     // the walk to a task and its bank trips (b.walk, seconds a task; a plan at an account's own rates, the floor
