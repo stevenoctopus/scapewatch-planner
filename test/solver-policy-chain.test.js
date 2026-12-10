@@ -34,6 +34,7 @@ test('real game: a rest held to a reach: only the mobs and dungeons named are at
   // held to nothing: the account earns no XP of its own by that reading, and the floor's way keeps its XP
   const bare = planOf(g, data, sim, { inputs: true, reach: { mobs: [], raids: [] } });
   assert.ok(Object.keys(bare.model.columns.find(c => c.id === 'kill:' + beaten[0] + '@far').makes).some(k => /^xp:slay$/.test(k)));
+  assert.deepEqual([bare.model.columns.some(c => c.id === 'fight'), one.model.columns.some(c => c.id === 'fight')], [true, false]);
   assert.ok(one.hours < full.hours - 1, one.hours + ' against ' + full.hours);
   assert.deepEqual(Object.keys(planOf(g, data, sim, { inputs: true }).rates.mobs), beaten); // and the account's rates are left as they were
   // a chain's rest takes the same reach

@@ -34,10 +34,11 @@
 //   - the XP of the processing skills, Bard and Discover is counted from their actions alone (the floor leaves
 //     those skills open because crafting and finishing pay XP too; here they are closed so that their work has a
 //     price), and the XP of the six attack skills from the damage of fights alone (the floor leaves them open
-//     because gems pay it too). In the plan of everything that damage is still the floor's (an hour of hitting
-//     at the top rate, every share doubled as on a Lucky task); where the play is held to what the account has
-//     now (`only`, `now`) it is the HP of the mobs it kills, paid at its own XP bonuses to either skill of the
-//     style it fights with.
+//     because gems pay it too): the HP of the mobs it kills, paid at its own XP bonuses as on a task that is not
+//     Lucky; to either skill of the style it fights with where the play is held to what the account has now
+//     (`only`, `now`), to any attack skill in the plan of everything (it is taken to fight as well in another
+//     style). Only an account that beats no mob keeps the floor's damage (an hour of hitting at the top rate,
+//     every share doubled as on a Lucky task).
 // Its row prices say what a thing made is worth in hours of this plan (economy.js worth): work that the plan needs
 // is worth its own time, work below what the account could do is worth less.
 import { bestEver } from '../bound/best.js';
@@ -975,6 +976,13 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     const style = Object.values(rates.fights).map(f => f.skills).find(Boolean);
     const trains = style ? ['acc', 'str'].map(train => ({ id: style[train], xp: combatXp(game.G, 1, { skills: style, train, bonus: rates.xpBonus, readings }) })) : [];
     input.best = { ...input.best, damage: trains.length ? { fight: false, trains } : null };
+  } else if (rates.earned.kills) {
+    // the plan of everything, of an account that beats a mob: its damage is what its kills deal too (no hour of
+    // hitting at the top rate), each share as the simulator pays it on a task that is not Lucky. It is taken to
+    // fight as well in another style as in the one it wears: every attack skill can be paid (an approximation)
+    const trains = Object.values(game.G.COMBAT_STYLE_MAP).flatMap(m => { const skills = { acc: m.accSkill, str: m.strSkill };
+      return ['acc', 'str'].map(train => ({ id: skills[train], xp: combatXp(game.G, 1, { skills, train, bonus: rates.xpBonus, readings }) })); });
+    input.best = { ...input.best, damage: { ...input.best.damage, fight: false, trains: [...new Map(trains.map(t => [t.id, t])).values()] } };
   }
   // inputs: every processing action takes its input (or runs on scraps), what is held is at hand, and the recipes
   // of `crafts` (item ids) the account's levels allow now can be made of what is at hand (sim/craft.js crafting)

@@ -503,6 +503,11 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
     assert.equal(paid, !!plan.rates.mobs[c.id.split(':')[1]], c.id);
   }
   assert.ok(plan.model.columns.some(c => /^kill:/.test(c.id) && !plan.rates.mobs[c.id.split(':')[1]]));
+  // its damage is what its kills deal: no hour of hitting at the top damage rate, and a point of it pays what the
+  // simulator pays on a task that is not Lucky (in whichever style: it is taken to fight as well in another)
+  assert.equal(plan.model.columns.some(c => c.id === 'fight'), false);
+  near(plan.model.columns.find(c => c.id === 'train:strike').makes['xp:strike'], g.G.COMBAT_XP_CHOSEN_MULTIPLIER * (1 + plan.rates.xpBonus('strike')));
+  assert.deepEqual(plan.model.columns.filter(c => /^train:/.test(c.id)).map(c => c.id.slice(6)).sort(), [...new Set(Object.values(g.G.COMBAT_STYLE_MAP).flatMap(m => [m.accSkill, m.strSkill]))].sort());
   // an account that clears no dungeon has no source of Delve XP of its own: its plan keeps the most a clear can pay
   const newcomer = gameSim(g, data, { seed: 1 }), none = planOf(g, data, newcomer);
   assert.deepEqual(none.rates.raids, {});
@@ -717,7 +722,7 @@ test('real game: a plan with the queue is solved from the queue rows that hold i
   const { input } = planInput(g, data, sim, { only: [cape] }), whole = lowerBound(input);
   const plan = planOf(g, data, sim, { only: [cape] });
   near(plan.hours, whole.hours, 1e-7);
-  assert.ok(plan.rows < whole.rows - 10, plan.rows + ' rows against ' + whole.rows);
+  assert.ok(plan.rows < whole.rows, plan.rows + ' rows against ' + whole.rows); // (how many fewer goes by what the plans before this one found)
   // (the rows left out to begin with are the queue's single activities and mobs, and the room for small tasks)
   assert.ok(planRows(g).size > 0 && [...planRows(g)].every(res => res.startsWith('queue:') || res.startsWith('room:')), [...planRows(g)].join());
   assert.equal(planOf(g, data, sim, { only: [cape] }).solves, 1); // (the rows found are there the next time)

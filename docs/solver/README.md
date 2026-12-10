@@ -1150,6 +1150,13 @@ clears the Feeble, Dire and Savage dungeons and is wiped in the Fell one; the Fo
 A new account as it is: 163,309 h to some 9.1 million hours (its three slimes at four minutes a kill): the
 figure of an account that never arms itself, which a chain's first steps bring down by millions. Every chain
 and route total from before this is far too low, and their orders barely trained combat.
+The damage of a plan of everything was the floor's as well (an hour of hitting at the top damage rate, and
+every share of a point of damage doubled as on a Lucky task). For an account that beats a mob it is now what its
+kills deal, each share as the simulator pays it on a task that is not Lucky (half a point of XP to the chosen
+skill, a fifth each to Life and to Dodge or Defend, by the account's own XP bonus). It is taken to fight as well
+in another style as in the one it wears, so that every attack skill can be paid: an approximation, since a bow
+or a staff, their ammunition and their gear are not planned. The level 99 account above: 53,723 h to 53,775 h
+(its fights then serve the 100M XP of each attack skill as much as the Slay cape).
 SMALL FIGHTS (model.js `small:mob:<id>`, `room:mob:<id>`, a mob's `small: { size, walk }`; plan.js smallLevers).
 As SMALL TASKS, for a mob's tasks: its quantity lever down from the Slay pool (a new account's ten credits: one
 pip, 30 kills not 40), the walk the same, the option 'mob:<id>@small' under a setting of its own. The task more
