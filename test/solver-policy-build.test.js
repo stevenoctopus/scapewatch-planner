@@ -106,7 +106,8 @@ test('real game: a mob too strong for any training in what the account wears: it
   sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
   const drop = sim.log.entries.find(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll' && w.from.encounter === 'dire_mushroom')).id;
   assert.equal(strengthFor(g, data, sim, 'dire_mushroom', { most: 1e6 }), null);
-  const steps = gatesOf(g, data, sim, drop), crafts = steps.filter(s => s.craft).map(s => s.craft), tier = data.items[crafts[0]].tier, level = g.G.TIER_LEVELS[tier];
+  // (`foods` 0: no food above what the account can make is read on its own; see the test of the gate's food below)
+  const steps = gatesOf(g, data, sim, drop, { foods: 0 }), crafts = steps.filter(s => s.craft).map(s => s.craft), tier = data.items[crafts[0]].tier, level = g.G.TIER_LEVELS[tier];
   // one tier's dagger, shield, helmet, body, legs, gloves and belt, after the Mine and Smith levels of that tier
   assert.deepEqual(crafts.map(id => data.items[id].slot).sort(), ['belt', 'body', 'hands', 'head', 'legs', 'mainhand', 'offhand']);
   assert.ok(crafts.every(id => data.items[id].tier === tier) && crafts.some(id => id.endsWith('_dagger')), crafts.join(' '));
@@ -361,12 +362,13 @@ test('real game: an entry of a dungeon the account does not clear has a gate: th
   sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
   // all 20 with an Iron Dagger: training alone does it, so the gate is the rungs up to the levels of that damage
-  const need = clearFor(g, data, sim, 'feeble', { most: 1e6 }), steps = gatesOf(g, data, sim, print);
+  // (on the food the account can make, `foods` 0: the gate's choice of food has a test of its own below)
+  const need = clearFor(g, data, sim, 'feeble', { most: 1e6 }), steps = gatesOf(g, data, sim, print, { foods: 0 });
   assert.ok(need.steps.length > 0 && steps.every(s => s.skill && !s.craft), JSON.stringify(steps));
   for (const s of need.steps) assert.ok(steps.some(x => x.skill === s.skill && x.level === s.level), JSON.stringify(s));
   // asked again of the same account, the search is not made again (the same steps)
   const t = Date.now();
-  assert.deepEqual(gatesOf(g, data, sim, 'raid_feeble/dungeon_tablet_t1'), steps);
+  assert.deepEqual(gatesOf(g, data, sim, 'raid_feeble/dungeon_tablet_t1', { foods: 0 }), steps);
   assert.ok(Date.now() - t < 500, (Date.now() - t) + ' ms');
   // a dungeon the account has once cleared (`had`) has no gate, nor one it clears now
   assert.deepEqual(gatesOf(g, data, sim, print, { had: { mobs: {}, raids: { feeble: { seconds: 300 } }, bands: [] } }), []);
@@ -376,10 +378,44 @@ test('real game: an entry of a dungeon the account does not clear has a gate: th
   // a new account with a Copper Dagger: Slay 10 is part of the gate, as rungs
   const fresh = gameSim(g, data, { seed: 1 });
   fresh.items.set('copper_dagger', 1); fresh.equip(fresh.loadout, 'copper_dagger');
-  const gate = gatesOf(g, data, fresh, print);
+  const gate = gatesOf(g, data, fresh, print, { foods: 0 });
   assert.ok(gate.some(s => s.skill === 'slay' && s.level === 10), JSON.stringify(gate));
   const crafts = gate.filter(s => s.craft).map(s => s.craft);
   if (crafts.length) { const level = g.G.TIER_LEVELS[data.items[crafts[0]].tier], first = gate.findIndex(s => s.craft); for (const skill of ['mine', 'smith']) if (level > 1) assert.ok(gate.findIndex(s => s.skill === skill && s.level === level) < first); }
+});
+
+test('real game: a dungeon\'s gate chooses its food: of the gate on the food the account can make and the gates on the next foods above it (Fish and Cook first), the one whose steps take the fewest hours', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, print = 'raid_feeble/whetstone_blueprint_1';
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const before = JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]);
+  // on crab (Fish and Cook 20) the Feeble Dungeon asks Strike 40; `foods` 0 reads no other food
+  const plain = gatesOf(g, data, sim, print, { foods: 0 }), gate = gatesOf(g, data, sim, print);
+  assert.ok(plain.some(s => s.skill === 'strike' && s.level === 40) && !plain.some(s => s.skill === 'fish' || s.skill === 'cook'), JSON.stringify(plain));
+  // on lobster (30) it asks far less training, and the fishing and cooking are less than the training saved:
+  // Fish 30 and Cook 30 come first, then the lower rungs
+  const at = skill => gate.findIndex(s => s.skill === skill), top = skill => Math.max(...gate.filter(s => s.skill === skill).map(s => s.level));
+  assert.equal(top('fish'), 30); assert.equal(top('cook'), 30);
+  assert.ok(top('strike') < 40, JSON.stringify(gate));
+  assert.ok(at('fish') < at('strike') && at('cook') < at('strike'), JSON.stringify(gate));
+  // by the chain's own hours (a rung the XP of the steps before has passed is left out, as the builder does)
+  const hours = steps => { let k = 0; return chainPlan(g, data, sim, () => { while (k < steps.length && steps[k].level <= skills[steps[k].skill].level) k++; return k < steps.length ? steps[k++] : null; }, { rest: false }).hours; };
+  const [fed, bare] = [hours(gate), hours(plain)];
+  assert.ok(fed < bare - 5, fed + ' against ' + bare);
+  // squid (Fish and Cook 40) asks less training still and more hours in all: not the gate
+  assert.ok(!gate.some(s => (s.skill === 'fish' || s.skill === 'cook') && s.level > 30), JSON.stringify(gate));
+  assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
+  // a mob no training beats on the food the account can make: the next foods are weighed against the lowest set
+  // that does it. A new account with a Copper Dagger against the Dire Mushroom: Fish and Cook 20 and no set
+  const fresh = gameSim(g, data, { seed: 1 });
+  fresh.items.set('copper_dagger', 1); fresh.equip(fresh.loadout, 'copper_dagger');
+  const drop = fresh.log.entries.find(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll' && w.from.encounter === 'dire_mushroom')).id;
+  const set = gatesOf(g, data, fresh, drop, { foods: 0 }), eaten = gatesOf(g, data, fresh, drop);
+  assert.ok(set.some(s => s.craft) && !eaten.some(s => s.craft), JSON.stringify(eaten));
+  assert.ok(eaten.some(s => s.skill === 'cook' && s.level === 20) && eaten.some(s => s.skill === 'fish' && s.level === 20), JSON.stringify(eaten));
+  const cost = steps => { let k = 0; return chainPlan(g, data, fresh, () => { while (k < steps.length && steps[k].skill && steps[k].level <= fresh.account.skills[steps[k].skill].level) k++; return k < steps.length ? steps[k++] : null; }, { rest: false }).hours; };
+  assert.ok(cost(eaten) < cost(set) - 5, cost(eaten) + ' against ' + cost(set));
 });
 
 test('real game: a whetstone behind the blueprint of a dungeon the account does not clear is taken with the dungeon\'s gate: the training that clears it, the blueprint, the whetstone', { skip }, () => {
@@ -387,15 +423,17 @@ test('real game: a whetstone behind the blueprint of a dungeon the account does 
   for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
   sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
-  const need = clearFor(g, data, sim, 'feeble', { most: 1e6 });
+  const gate = gatesOf(g, data, sim, 'raid_feeble/whetstone_blueprint_1');
   const built = chainBuild(g, data, sim, { only: [], skills: [], whetstones: true, most: 1 }), steps = built.steps.map(s => s.step);
   const last = steps.at(-1), at = steps.indexOf('raid_feeble/whetstone_blueprint_1');
   assert.ok(Array.isArray(last.craft) && /^(copper|tin)_whetstone$/.test(last.craft[0]), JSON.stringify(last));
   assert.equal(at, steps.length - 2);
-  // before the blueprint: rungs alone, up to the levels that clear the Feeble Dungeon, each told as part of the whetstone's gate
+  // before the blueprint: rungs alone, the dungeon's gate as gatesOf reads it (the food it chooses first, then the
+  // levels that clear the Feeble Dungeon on that food), each told as part of the whetstone's gate
   // (a rung the fights of the steps before it have passed is left out: training Strike pays Dodge too)
-  assert.ok(at > 0 && steps.slice(0, at).every(s => s.level > 20 && s.level <= need.levels[s.skill]), JSON.stringify(steps));
-  assert.ok(need.steps.some(s => steps.slice(0, at).some(x => x.skill === s.skill && x.level === s.level)), JSON.stringify(steps));
+  assert.ok(at > 0 && steps.slice(0, at).every(s => s.level > 20 && gate.some(x => x.skill === s.skill && x.level === s.level)), JSON.stringify(steps));
+  assert.ok(gate.filter(s => s.skill === 'fish' || s.skill === 'cook').every(s => steps.slice(0, at).some(x => x.skill === s.skill && x.level === s.level)), JSON.stringify(steps));
+  assert.ok(steps.slice(0, at).some(s => s.skill === 'strike'), JSON.stringify(steps));
   assert.ok(built.steps.slice(0, -1).every(s => JSON.stringify(s.gate) === JSON.stringify(last)));
   assert.ok(built.steps.at(-1).gain > 0 && built.steps[at].hours > 0, JSON.stringify(built.steps.at(-1)));
   assert.equal(skills.strike.level, 20); // (the account is left as it was)

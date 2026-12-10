@@ -97,53 +97,85 @@ const clearsKept = new WeakMap(); // sim → { stamp of the account, found: Map(
  * The steps that have to come before entry `id` for the account of `sim` as it is: the levels its quest asks, and
  * for a mob's drop the strength to beat the mob (strength.js: the levels of the least fight damage that does it,
  * and the Slay level the mob and its master ask), each skill's levels as rungs. Where no training of up to `reach`
- * damage beats the mob in what the account wears, gear comes first: the lowest tier of plain smithed set
+ * damage beats the mob in what the account wears on the food it can make, two things can come first, and the gate
+ * is the one whose steps take the fewest hours (a chain of them at the account's own rates): better food (the
+ * same strength asked with Fish and Cook at the level of each of the next `foods` foods above what the account
+ * makes; 0: none read), or gear: the lowest tier of plain smithed set
  * (smithedSet) in which such training does, as { craft } steps after the Mine and Smith levels of that tier, and
  * then the strength in that set; where the set alone does not do it, with the food of that tier (Fish and Cook at
  * the tier's level, before the set). (The lowest tier is a rule of thumb: a higher one asks less training and more
  * smithing. The chain's own hours say whether the whole is worth taking, not whether another tier was better.)
  * A tiered dungeon's entry (a run of it) is read the same way where the account does not clear the dungeon
  * (strength.js clearFor: the damage whose levels give one clear in the plan's dry runs, with the Slay and Delve
- * levels the dungeon asks; the search is kept for the account as it stands, a dungeon has many entries).
+ * levels the dungeon asks; the search is kept for the account as it stands, a dungeon has many entries), and its
+ * food is weighed also where training alone does it: a bite is the only healing in a run and bites are five
+ * seconds apart, so what a bite heals decides more runs than a few levels do.
  * An entry of a Chaos Dungeon band that is not the account's own: the Tablet that opens the dungeon where it is
  * not owned (an entry, the last step of the gate, behind what stands before the Tablet itself) and the strength
  * for the wave before the band (strength.js bandFor, with Slay 20 and Delve 20).
  * [] where nothing stands before the entry that this reads; a mob or dungeon no set makes beatable within `reach`
  * gives no gate either (the entry cannot be had then, and its cost says so).
  */
-export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null } = {}) {
+export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null, foods = 2 } = {}) {
   const skills = sim.account.skills, entry = sim.log.entries.find(e => e.id === id);
   const before = new Map(), after = new Map(), crafts = [];
   const ask = (map, skill, level) => { if (level > skills[skill].level && level > (map.get(skill) || 0)) map.set(skill, level); };
+  // fn() with Fish and Cook at `level` or above: strength.js fights and runs on the food those levels reach
+  const fed = (level, fn) => {
+    const was = FOOD.map(skill => ({ ...skills[skill] }));
+    for (const skill of FOOD) { skills[skill].level = Math.max(skills[skill].level, level); skills[skill].xp = Math.max(skills[skill].xp, data.xpTable[level]); }
+    try { return fn(); } finally { FOOD.forEach((skill, i) => Object.assign(skills[skill], was[i])); }
+  };
+  // the levels at which the next foods above what the account's Fish and Cook reach open: `foods` of them
+  const foodLevels = () => {
+    const d = sim.d, has = Math.min(...FOOD.map(skill => skills[skill].level)), out = new Set();
+    for (const a of sim.log.world.activities.values()) if (d.itemsData && d.itemsData[a.id] && d.itemsData[a.id].healHP > 0 && a.level > has) out.add(a.level);
+    return [...out].sort((a, b) => a - b).slice(0, foods);
+  };
+  // the steps of one answer of the search alone, and the hours a chain of them takes (a rung that the XP of the
+  // steps before it has passed is left out); Infinity where they cannot be had
+  const stepsOf = found => [...['mine', 'smith'].flatMap(skill => (found.set.length ? rungs(sim, skill, found.level) : [])), ...FOOD.flatMap(skill => (found.fed ? rungs(sim, skill, found.fed) : [])),
+    ...found.set.map(craft => ({ craft })), ...found.need.steps.flatMap(s => rungs(sim, s.skill, s.level))];
+  const hoursOf = found => {
+    const steps = stepsOf(found);
+    let k = 0;
+    try { return chainPlan(game, data, sim, () => { while (k < steps.length && steps[k].skill && steps[k].level <= skills[steps[k].skill].level) k++; return k < steps.length ? steps[k++] : null; }, { readings, had, rest: false }).hours; } catch { return Infinity; }
+  };
+  const cheapest = options => options.map(found => ({ found, hours: hoursOf(found) })).reduce((best, o) => (o.hours < best.hours ? o : best)).found;
   // what stands before a mob or a dungeon: find(wearing) is strength.js' answer in what the account wears (null) or
-  // in a set. { need, set: the pieces to make first, level: their tier's, food: with that tier's food }
-  const search = (find, sets = true) => {
-    let need = find(null);
-    for (let tier = 0; !need && sets && tier < game.G.TIER_LEVELS.length; tier++) {
+  // in a set. { need, set: the pieces to make first, level: their tier's, fed: the Fish and Cook level to reach first
+  // (0: on the food the account can make) }. The food is a choice: where the account as it is does not do it, or
+  // where the answer is weighed (`weigh`: a dungeon, a band, whose search is kept), the same is asked on each of the
+  // next foods, and of the answers the one whose steps take the fewest hours is the gate (chain.js; training,
+  // fishing and cooking at the account's own rates). Where the account as it is does not do it, the lowest tier
+  // of set that does (on the food it can make, else on that tier's food) is one of the answers weighed.
+  const search = (find, sets = true, weigh = false) => {
+    const plain = find(null), options = plain ? [{ need: plain, set: [], level: 0, fed: 0 }] : [];
+    if (!plain || (weigh && plain.damage > 0)) for (const level of foodLevels()) { const need = fed(level, () => find(null)); if (need) options.push({ need, set: [], level: 0, fed: level }); }
+    for (let tier = 0, found = false; !plain && sets && !found && tier < game.G.TIER_LEVELS.length; tier++) {
       const set = smithedSet(data, sim, tier), level = game.G.TIER_LEVELS[tier];
       if (!set.length) continue;
-      need = find(set);
-      if (need) return { need, set, level, food: false };
-      // not on the food the account can make: with the food of that tier (strength.js fights on what Fish and Cook reach)
-      const was = FOOD.map(skill => ({ ...skills[skill] }));
-      for (const skill of FOOD) { skills[skill].level = Math.max(skills[skill].level, level); skills[skill].xp = Math.max(skills[skill].xp, data.xpTable[level]); }
-      try { need = find(set); } finally { FOOD.forEach((skill, i) => Object.assign(skills[skill], was[i])); }
-      if (need) return { need, set, level, food: true };
+      for (const at of [0, level]) {
+        const need = found ? null : at ? fed(at, () => find(set)) : find(set);
+        if (need) { options.push({ need, set, level, fed: at }); found = true; }
+      }
     }
-    return { need, set: [], level: 0, food: false };
+    return options.length > 1 ? cheapest(options) : options[0] || { need: null, set: [], level: 0, fed: 0 };
   };
   const take = found => {
     // (one set for the entry: a second mob or dungeon that asks for gear is read in what the account wears)
-    if (found.set.length && !crafts.length) { crafts.push(...found.set); for (const skill of ['mine', 'smith', ...(found.food ? FOOD : [])]) ask(before, skill, found.level); }
-    for (const s of (found.need && (!found.set.length || crafts[0] === found.set[0]) && found.need.steps) || []) ask(after, s.skill, s.level);
+    if (found.set.length && !crafts.length) { crafts.push(...found.set); for (const skill of ['mine', 'smith']) ask(before, skill, found.level); }
+    const own = !found.set.length || crafts[0] === found.set[0];
+    if (found.fed && own) for (const skill of FOOD) ask(before, skill, found.fed);
+    for (const s of (found.need && own && found.need.steps) || []) ask(after, s.skill, s.level);
   };
   let rates = null;
   // (a dungeon has many entries: its search is kept while the levels, the gear and what the account owns stay)
   const keptSearch = (key, find) => {
-    const d = sim.d, stamp = JSON.stringify([reach, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
+    const d = sim.d, stamp = JSON.stringify([reach, foods, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
     let kept = clearsKept.get(sim);
     if (!kept || kept.stamp !== stamp) clearsKept.set(sim, kept = { stamp, found: new Map() });
-    if (!kept.found.has(key)) kept.found.set(key, search(find));
+    if (!kept.found.has(key)) kept.found.set(key, search(find, true, true));
     return kept.found.get(key);
   };
   const entries = [];

@@ -565,6 +565,24 @@ starts with the Feeble Tablet's own gate and the Tablet. The builder's candidate
 account's own bands and of the next band up, behind its gate: that is the builder's way into the Chaos Dungeon
 (a newly opened dungeon is held out of its measure, so nothing was ever taken for opening it).
 
+A GATE CHOOSES ITS FOOD (build.js gatesOf, option `foods`, 2 by default). Bites are the only healing in a
+dungeon run and they are five seconds apart for each member, so what one bite heals is the healing rate. Dry
+runs of the Feeble Dungeon with all skills 30 and an Iron Dagger (200 runs each, estimates): 12% cleared on
+lobster (the food of Cook 30), 40% on squid (40), 86% on manta (60), 93% on whale (99). So the food is a choice
+of a gate, beside training and gear. A dungeon's or a band's gate asks the same strength with Fish and Cook at
+the level of each of the next two foods above what the account makes, and takes the answer whose steps take the
+fewest hours, by a chain of them at the account's own rates (`chainPlan`, `rest: false`). A mob's gate does so
+where training on the food the account makes does not beat the mob, and weighs the lowest set that does against
+the food answers. For scale (estimates, plans without the queue): all skills 20 with an Iron Dagger, the Feeble
+Dungeon on crab asks Strike 40 (112 h of steps), on lobster Fish 30, Cook 30 and Strike 25 (84 h), on squid
+130 h (its fishing and cooking cost more than the training they save); a new account with a Copper Dagger
+against the Dire Mushroom: Fish and Cook 20 and no set (194 h) in place of a Tin set (241 h). What is weighed
+is the hours of the gate's own steps, not what their XP is worth later. Not chosen yet: what food to bring and
+the auto-eat settings (dry runs take the best food the levels reach at the account's settings; the game's
+default of 0.75 and 0.25 was the best or near it of eleven settings tried, but an account set to eat only
+without waste never bites a food larger than its missing HP), Chef's Spices and Hot Sauces as steps of a gate
+(they are Fortress rares, measured as any entry is).
+
 A LONG GATE IS PLANNED ONCE (chain.js chainPlan `memo`, `refused`). Many candidates stand behind the same gate
 (every entry of a dungeon behind the dungeon's gate), and each measure planned the gate's steps again. A `memo`
 map handed to chainPlan keeps what a chain is after each step under the steps so far, for one pick's measures.
