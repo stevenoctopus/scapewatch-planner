@@ -200,6 +200,9 @@ test('a plan can count gold (input.gold; the floor does not): what a gold roll p
   assert.equal(r.model.resources.gold.closed, true);
   // gold held is at hand
   near(lowerBound(plan([cape('alms', 3000)], { ...gold, held: 500 })).hours, 300 * 2 / 3600);
+  // what comes by the clock (the thank-you reward), with every hour played whatever is played: 1,800 gold and 900
+  // Alms XP an hour are 1 gold and 0.5 XP an action of 2 s, so an action is worth 6 x 1.5 + 0.5 XP
+  near(lowerBound(plan([cape('alms', 3000)], { ...gold, perHour: { gold: 1800, xp: 900 } })).hours, 3000 / 9.5 * 2 / 3600);
   // without it (the floor) nothing is said of gold: no column gives it away, no resource counts it
   const floor = boundModel(plan([cape('alms', 3000)]));
   assert.ok(!floor.columns.some(c => c.id === 'donate') && floor.resources.gold === undefined);

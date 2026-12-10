@@ -147,7 +147,7 @@ export function boundModel(input) {
 
   // ---- gold (a plan: input.gold = { makes: { 'skill/activity': gold an item rolled there pays on average },
   // costs: { 'skill/activity': { action, lucky, items: { item id: share } } } (a stall: the gold one action and one
-  // Lucky cooldown take when paid for, and what a success buys), xp: Alms XP a gold given away, held }). Gold given
+  // Lucky cooldown take when paid for, and what a success buys), xp: Alms XP a gold given away, held, perHour }). Gold given
   // to Alms is XP at once (rule alms.donate). The floor says nothing of gold: Bard's amounts are published nowhere.
   const gold = input.gold ? declare('gold', { closed: true, free: input.gold.held || 0, sources: ['the gold rows of the activities', 'gold held'] }) : null;
   if (gold) columns.push({ id: 'donate', hours: 0, uses: { [gold]: 1 }, makes: xpMakes('alms', 1, input.gold.xp) });
@@ -454,6 +454,14 @@ export function boundModel(input) {
   for (const [id, p] of pools) {
     const draw = p.ways.every(drawable) ? { draw: { terms: hazardTerms('pool:' + id, p.ways), keys: Array.from({ length: p.members.size }, (_, i) => 'pool:' + id + '#' + (i + 1)) } } : {};
     needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: poolHits(id, p), ...draw });
+  }
+  // what comes by the clock in a plan that counts gold (input.gold.perHour: { gold, xp: Alms XP }): with every
+  // hour played, whatever is played
+  const clock = gold && input.gold.perHour;
+  if (clock) for (const c of columns) if (c.hours > 0) {
+    c.makes = { ...c.makes };
+    if (clock.gold) c.makes[gold] = (c.makes[gold] || 0) + clock.gold * c.hours;
+    if (clock.xp) for (const [k, v] of Object.entries(xpMakes('alms', 1, clock.xp * c.hours))) c.makes[k] = (c.makes[k] || 0) + v;
   }
   return { resources, columns, needs, entryNeeds };
 }

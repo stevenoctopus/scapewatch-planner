@@ -381,8 +381,11 @@ test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms 
   const rob = sim.log.world.activities.get('plunder/highwaymen'), total = rob.loot.reduce((t, r) => t + r.weight, 0), rows = rob.loot.filter(r => r.itemId === 'gold').map(r => r.weight).sort((a, b) => b - a);
   assert.equal(rows.length, 2);
   const per = (rows[0] * 2 + rows[1] * 250) / total, r = plan.rates.activity['plunder/highwaymen'];
-  near(column('do:plunder/highwaymen').makes.gold, per * (1 + r.double) * r.yield);
-  near(column('lucky:plunder/highwaymen').makes.gold, per * (1 + r.double) * 2);
+  // and with every hour played, the thank-you reward's gold and Alms XP: 1,000 of each every 12 hours
+  const tip = 1000 / 12 * column('do:plunder/highwaymen').hours;
+  near(column('do:plunder/highwaymen').makes.gold, per * (1 + r.double) * r.yield + tip);
+  near(column('lucky:plunder/highwaymen').makes.gold, per * (1 + r.double) * 2 + tip);
+  near(column('do:plunder/highwaymen').makes['xp:alms'], tip);
   // the fish stall: an action paid for takes the price of what it sells, on average, failed or not; on scrap coins it takes none
   const stall = sim.log.world.activities.get('barter/fish_stall'), price = stall.buys.reduce((t, b) => t + G.barterCost(sim.d.itemsData[b.itemId].value, 1), 0) / stall.buys.length;
   assert.ok(price >= 1);

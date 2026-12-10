@@ -827,9 +827,10 @@ and 10 only (patch notes; the wiki and the Atlas have none: "server-side"), and 
 range is not said. Read low (the low end, tiers 1 to 9 as tier 0) the plan of a new account is 125,642 hours
 (15,296 of them Plunder), read high (the high end, tiers 1 to 9 as tier 10) 116,510 (5,962); at 50: 58,365 and
 47,919; at 99: 57,507 and 49,709, against 47,248 without gold. At 99 the plan gives 330M gold to Alms and pays
-for about 106,000 fish stall actions. Not in yet, all of them gold coming in, so the plan is on the long side:
-the thank-you reward (1,000 gold and 1,000 Alms XP every 12 hours), quest and chest gold, the gold of mobs and
-raids, the Barter panel's sales. Not in either, gold going out: Chaos and God processing (1M each), the Phantom
+for about 106,000 fish stall actions. The thank-you reward (1,000 gold and 1,000 Alms XP every 12 hours, taken
+whenever it is ready, no XP bonus on it) comes with every hour played (`input.gold.perHour`; added after these
+readings were taken). Not in yet, all of them gold coming in, so the plan is on the long side: quest and chest
+gold, the gold of mobs and raids, the Barter panel's sales. Not in either, gold going out: Chaos and God processing (1M each), the Phantom
 and Syndicate Gauntlets (10M and 20M), what a death costs.
 
 Nothing still to come is handed out in a plan. The floor hands the account, at once and at their most, the

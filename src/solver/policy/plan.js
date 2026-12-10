@@ -298,10 +298,15 @@ export function planOf(game, data, sim, { readings = PLAN, only = null, inputs =
  * each with the Coin Purses' share; `costs`, what one action at a stall takes when it is paid for: the price at
  * the account's Barter level of what the stall sells, each ware alike (rule barter.stallItems), failed or not as
  * barter.stall is read, two for a Lucky cooldown, and what a success buys; a stall whose wares or their prices
- * nobody knows is `unknown`; `xp`, the Alms XP of one gold given away at the account's XP bonus; `held`, the gold in the bank.
+ * nobody knows is `unknown`; `xp`, the Alms XP of one gold given away at the account's XP bonus; `held`, the gold in the bank;
+ * `perHour`, the gold and the Alms XP of the thank-you reward.
  */
 function goldOf(game, sim, rates, readings) {
   const G = game.G, d = sim.d, out = { makes: {}, costs: {}, xp: almsXp(G, 1, xpBonus(d, G, 'alms', readings)), held: sim.items.get('gold') || 0 };
+  // the thank-you reward, taken whenever it is ready (the route's player is always there): its gold and its Alms
+  // XP by the hour (no XP bonus on it: nothing says there is one)
+  const thanks = G.THANKS_REWARD_COOLDOWN_MS / 3600000;
+  out.perHour = { gold: G.THANKS_REWARD_GOLD / thanks, xp: G.THANKS_REWARD_ALMS_XP / thanks };
   const level = sim.account.skills.barter.level, how = readings['barter.stall'];
   for (const [key, a] of sim.log.world.activities) {
     const loot = a.loot || [], total = loot.reduce((t, r) => t + r.weight, 0), rows = loot.filter(r => r.itemId === 'gold'), top = Math.max(0, ...rows.map(r => r.weight));
@@ -346,7 +351,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the loot rolls of a kill on its task as the simulator plays them: rule slay.taskLoot, doubled under the Chaos master
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
-  ledger.alms = { closed: true, sources: ['gold given to Alms (the thank-you reward, quest and chest gold and the panel\'s sales are not planned yet)'] };
+  ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward (quest and chest gold and the panel\'s sales are not planned yet)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   input.gold = goldOf(game, sim, rates, readings);
   // the entries asked for alone, as the account is now: no other entry, no quest's levels and runs (the quests an
