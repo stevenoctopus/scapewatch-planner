@@ -434,6 +434,25 @@ test('a chain of relics takes the tasks of each link in turn; tasks are counted 
   near(lowerBound(base({ activities: [copper], entries: [novice, adept] })).hours, 600 * 10 * 2 / 3600);
 });
 
+test('a plan\'s recipes can ask for what gathering or a raid\'s kills leave by the way (`leaves`), and for gold', () => {
+  const ore = { skill: 'mine', id: 'star_ore', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'star_ore', weight: 1 }] };
+  // a Chaos bar: a Chaos ore (one in four hundred Star ores gathered leaves one), 2 Star ores and 300 gold
+  const bar = { id: 'chaos_bar', skill: 'smith', xp: 50, uses: [{ itemId: 'chaos_ore', qty: 1 }, { itemId: 'star_ore', qty: 2 }, { itemId: 'gold', qty: 300 }] };
+  const plan = over => { const x = base({ activities: [ore], crafts: [bar], leaves: { 'gathered:star_ore': { chaos_ore: 1 / 400 } }, gold: { makes: {}, xp: 1, held: 300 },
+    xpLedger: { mine: { closed: true }, smith: { closed: true }, alms: { closed: true } }, ...over }); x.best.inputs = true; return x; };
+  const want = model => solveEconomy({ ...model, needs: [...model.needs, { id: 'bar', terms: [['crafted:chaos_bar', 1]], atLeast: 1 }] });
+  const model = boundModel(plan()), mine = model.columns.find(c => c.id === 'do:mine/star_ore'), made = model.columns.find(c => c.id === 'craft:chaos_bar');
+  near(mine.makes['item:chaos_ore'], mine.makes['gathered:star_ore'] / 400);
+  assert.deepEqual(made.uses, { 'item:chaos_ore': 1, 'item:star_ore': 2, gold: 300 });
+  // 400 ores for the Chaos ore (the two the bar takes are among them), with the gold at hand
+  near(want(model).hours, 400 * 2 / 3600);
+  // without the gold the bar cannot be made
+  assert.throws(() => want(boundModel(plan({ gold: { makes: {}, xp: 1, held: 299 } }))), /infeasible/);
+  // the floor says nothing of it
+  const floor = plan(); delete floor.best.inputs;
+  assert.equal(boundModel(floor).columns.find(c => c.id === 'do:mine/star_ore').makes['item:chaos_ore'], undefined);
+});
+
 test('a pool of drops needs one hit per member', () => {
   const member = id => ({ id, need: { ways: [{ from: { of: 'lootRoll', encounter: 'slime' }, chance: 0.01, pool: { id: 'tools', weight: 1 } }] } });
   const r = lowerBound(base({ encounters: [{ taskId: 'slime', level: 1, slayXp: 4 }], entries: [member('a'), member('b'), member('c')] }));

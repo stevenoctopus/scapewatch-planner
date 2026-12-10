@@ -317,7 +317,8 @@ export function boundModel(input) {
   // craft.instant), the materials, one item made and the recipe's XP ----
   for (const c of input.crafts || []) {
     const uses = {};
-    for (const u of c.uses) uses[itemRes(u.itemId)] = (uses[itemRes(u.itemId)] || 0) + u.qty;
+    // (gold a recipe asks for is the plan's gold, where it keeps one)
+    for (const u of c.uses) { const res = u.itemId === 'gold' && gold ? gold : itemRes(u.itemId); uses[res] = (uses[res] || 0) + u.qty; }
     // (the item made is a thing at hand too, `made` of them where a recipe makes a batch: another recipe may ask for it)
     columns.push({ id: 'craft:' + c.id, hours: 0, uses, makes: { ...xpMakes(c.skill, 1, c.xp), [countable('crafted:' + c.id)]: 1, ...(best.inputs ? { [itemRes(c.id)]: c.made || 1 } : {}) } });
   }
@@ -527,6 +528,14 @@ export function boundModel(input) {
   if (offTask) {
     for (const c of columns) if (c.hours > 0) xpMakes('spirit', 1, c.hours * HOUR / s.respawnSeconds * offTask, c.makes);
     resources[xp('spirit')].free += offTask;
+  }
+
+  // ---- what gathering and a raid's kills leave by the way, for the recipes of a plan (input.leaves: { resource: {
+  // item: how many of it one of the resource leaves } }: a Chaos ore by the Starfallen ore gathered, a Chaos blade
+  // by the hit of its band): every column that makes the resource makes the item with it ----
+  if (best.inputs) for (const [res, items] of Object.entries(input.leaves || {})) for (const c of columns) {
+    const n = c.makes && c.makes[res];
+    if (n > 0) for (const [item, per] of Object.entries(items)) c.makes[itemRes(item)] = (c.makes[itemRes(item)] || 0) + n * per;
   }
 
   // ---- the entries' needs ----

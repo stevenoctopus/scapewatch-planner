@@ -529,6 +529,23 @@ runs of a dungeon costs more than it saves. Not done yet: the plan's own choice 
 run without, so that potions are drunk only where a clear hangs on them), spirit potions, potions as candidates
 of the builder.
 
+CHAOS AND GOD GEAR ARE STEPS (model.js `leaves`, gold as a material; plan.js planInput `leaves`, asksChaos;
+build.js upgradesOf, option `chaos`). A Chaos piece is a recipe like any other: the piece worn (a weapon with all
+five dungeon gems), a Chaos gem (a rare of every Chaos mob), a Chaos bar, weave or essence (the Chaos raw that
+gathering the tier 10 raw leaves by the way, at its published chance for each item gathered: rule raw.godChaos;
+1,000 of the processed material and 1,000,000 gold), 2,500 of the material, and for a weapon a Chaos Dungeon
+component (a hit of band C gives one of the three at a fifth of the band's rate: rule chaos.specialCurve, an
+estimate). So a plan's recipes can ask for what gathering or a band's hits leave by the way: every column that
+makes the resource makes the item with it, and gold a recipe asks for is the plan's gold. A recipe that asks for
+a component has the account's own Chaos runs in its plan; as a step ("as the account is now") a band that is not
+the account's own gives nothing, so a Chaos weapon cannot be had before band C is. The builder looks at the Chaos
+pieces above what is worn once a mob the account beats drops the Chaos gem, and at the God pieces above Chaos
+pieces (a Chaos gem and a God gem, a God bar and component, 5,000 of the material, the trimmed cape of the skill)
+once band C7 is the account's own. For scale (estimates): a maxed account in the best gear below Chaos with every
+entry below Chaos owned makes a Chaos Platebody in about 39 h (Chaos mob kills for the gem, the bars, the ore, and
+Plunder for the gold) and a Chaos Dagger in about 1,115 h (660 Chaos runs to the wipe for one blade). Not done yet:
+the 10M gold pieces and the tier 10 chest pieces (helm_of_the_depths, phantom_gauntlets, nomad_wraps).
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = `sinceOf(export)`: every later message that carried the

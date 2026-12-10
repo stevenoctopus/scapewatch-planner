@@ -42,6 +42,22 @@ const rungs = (sim, skill, level) => {
   return level > now ? [...marks(sim, skill).filter(l => l > now && l < level), level].map(l => ({ skill, level: l })) : [];
 };
 
+/**
+ * The pieces above what is worn that take `gem` ('chaos_gem', 'god_gem'): the ids of the game's recipes that ask for
+ * a piece of `worn` ({ slot: item }) and that gem as the last of their gems (a God piece takes a Chaos gem too, before
+ * its God gem) and make a piece for the same slot (a Chaos weapon is the weapon
+ * with all its dungeon gems, a Chaos gem, a Chaos bar, a Chaos Dungeon component and 2,500 of its material).
+ */
+export function upgradesOf(world, data, worn, gem) {
+  const on = new Set(Object.values(worn || {}).filter(id => typeof id === 'string')), out = [];
+  for (const [id, r] of Object.entries(world.recipes)) {
+    const from = (r.materials || []).find(m => on.has(m.itemId));
+    const gems = (r.materials || []).filter(m => /_gem$/.test(m.itemId));
+    if (from && gems.length && gems[gems.length - 1].itemId === gem && data.items[id] && data.items[from.itemId] && data.items[id].slot === data.items[from.itemId].slot) out.push(id);
+  }
+  return out;
+}
+
 /** Weapon `base` with the gems of dungeon tiers 1 to `gems` set in it (its id), or null where the game has none. */
 const gemmedOf = (sim, base, gems) => {
   const gem = sim.log.world.G.GEM_IDS_BY_TIER[gems - 1], id = gem && gem.replace(/_gem$/, '') + '_' + base;
@@ -134,7 +150,11 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
  * and each Chaos Dungeon band the account has as its own (plan.js: nearly all its runs play in it) is one for its
  * next special, with the members worth wearing measured worn (an array: only those pools; on where `only` is not
  * given). Worth a look: a special the weapon held can trigger, unless the same family is worn at that tier or a
- * higher one. talents: the talent points at hand are
+ * higher one. chaos: so are the Chaos pieces above what is worn (upgradesOf: { craft: [the piece] }, each a step
+ * of its own), once a mob the account beats drops the Chaos gem, and the God pieces above Chaos pieces once the
+ * band that gives the God gem is the account's own (on where `only` is not given); what a recipe asks for beyond
+ * the account's reach (a Chaos Dungeon component of a band not its own, the trimmed cape) leaves the piece not to
+ * be had. talents: the talent points at hand are
  * spent first, each on the open node of the kind that gains the most (on where `only` is not given). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
@@ -144,7 +164,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   // what the account has had as its own up to the step being chosen (plan.js planInput's `had`): what the chain's
   // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
@@ -205,6 +225,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     const next = gem && gemmedOf(sim, base, has + 1);
     return next && (gemMobs[gem] || []).some(mob => beaten[mob]) ? [{ step: { craft: [next] }, gem: next, key: 'gem:' + next }] : [];
   };
+  // the Chaos pieces above what is worn (upgradesOf), once a mob the account beats drops the Chaos gem; the God ones
+  // above Chaos pieces, once the band that gives the God gem is the account's own
+  const topGem = { chaos_gem: [], god_gem: [] };
+  for (const e of sim.log.entries) if (topGem[e.itemId]) for (const w of e.need.ways || []) topGem[e.itemId].push(w.from);
+  const nextUps = (beaten, bands) => Object.keys(topGem).filter(gem => topGem[gem].some(f => (f.of === 'lootRoll' ? beaten[f.encounter] : f.of === 'kill' && bands.includes(f.band))))
+    .flatMap(gem => upgradesOf(sim.log.world, data, wornNow(), gem)).map(id => ({ step: { craft: [id] }, up: id, key: 'up:' + id }));
   // the jewellery worth a look: the amulets, capes and rings dropped by the mobs the account beats now (`beaten`)
   // that suit its loadout better than what their slots wear (gear.js suits; chain.js puts such a drop on)
   const JEWELS = ['neck', 'cape', 'ring1', 'ring2'];
@@ -338,6 +364,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     if (gems) {
       const list = nextGems(plan.rates.mobs);
       table = table.filter(c => c.gem === undefined || list.some(x => x.key === c.key));
+      for (const x of list) if (!table.some(c => c.key === x.key)) table.push(x);
+    }
+    // the Chaos and God pieces as the account stands
+    if (chaos) {
+      const list = nextUps(plan.rates.mobs, plan.rates.chaosSole || []);
+      table = table.filter(c => c.up === undefined || list.some(x => x.key === c.key));
       for (const x of list) if (!table.some(c => c.key === x.key)) table.push(x);
     }
     // the special slot as the account stands: what it owns and could put on, and the bands it plays in

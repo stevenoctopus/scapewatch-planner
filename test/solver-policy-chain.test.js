@@ -397,3 +397,16 @@ test('real game: a combat potion to drink in fights from now on is a step (`drin
   assert.equal(JSON.stringify(sim.d.combatPotionUse), was);
   assert.throws(() => chainPlan(g, data, sim, [scoped, scoped], { rest: false }), /drunk already/);
 });
+
+test('real game: a recipe whose materials come by the way: a Chaos bar is a Chaos ore (one in 2,500 Starfallen ores gathered leaves one), 1,000 Starfallen bars and a million gold', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[99] - sim.account.skills[k].xp);
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const plan = stepPlan(g, data, sim, { craft: ['chaos_bar'] }), col = id => plan.model.columns.find(c => c.id === id), mine = col('do:mine/starfallen_ore');
+  near(mine.makes['item:chaos_ore'], mine.makes['gathered:starfallen_ore'] * 0.00039992);
+  assert.deepEqual(col('craft:chaos_bar').uses, { 'item:chaos_ore': 1, 'item:starfallen_bar': 1000, gold: 1000000 });
+  // the ores gathered for the Chaos ore are more than the bars take: about 2,500 of them
+  const ores = [...plan.x].reduce((t, [id, n]) => t + n * ((col(id).makes || {})['gathered:starfallen_ore'] || 0), 0);
+  assert.ok(ores > 2400 && ores < 2600 && plan.hours > 5, ores + ' ores, ' + plan.hours + ' h');
+  assert.ok(plan.xp.smith > 0 && plan.xp.mine > 0);
+});

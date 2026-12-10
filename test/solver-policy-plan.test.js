@@ -747,6 +747,23 @@ test('real game: an account\'s own Chaos Dungeon runs in its plan: none before i
   assert.deepEqual([soleOf(reach), soleOf({ ...reach, bands: ['t1'] }), soleOf({ mobs: reach.mobs, raids: reach.raids })], [sole, ['t1'], []]);
 });
 
+test('real game: a recipe that asks for a Chaos Dungeon component has the account\'s own Chaos runs in its plan, and the component by the hit of its band', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[99] - sim.account.skills[k].xp);
+  sim.items.set('starfallen_dagger', 1); sim.equip(sim.loadout, 'starfallen_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  sim.book.owned.add(sim.chaosKey);
+  const step = crafts => planInput(g, data, sim, { inputs: true, now: true, only: [], crafts });
+  // a recipe that asks nothing of the Chaos Dungeon: its runs are not played for a step
+  const bar = step(['chaos_bar']);
+  assert.deepEqual([bar.rates.chaos, Object.keys(bar.input.leaves)], [undefined, ['gathered:starfallen_ore']]);
+  // the Chaos dagger: a Chaos blade is a third of the fifth of band c's rate
+  const dagger = step(['chaos_starfallen_dagger']);
+  assert.ok(dagger.rates.chaos && dagger.rates.chaos.runs.length > 0);
+  near(dagger.input.leaves['kill:chaos/c'].chaos_blade, 0.2 / 3);
+  assert.ok(dagger.input.crafts.some(c => c.id === 'chaos_bar') && dagger.input.drops && Object.values(dagger.input.drops).some(d => d.chaos_gem > 0));
+});
+
 test('real game: an account\'s own Fortress runs in its plan: the party that pays the most Fortify XP a second, a run at its mean time with the rare rolls, waves, deposits and Fortify XP of its dry runs; the waves they do not reach keep the floor\'s figures, a band is had the cheaper way', { skip }, () => {
   const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
   const f = fortressOf(g, data, sim);

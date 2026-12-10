@@ -1049,7 +1049,13 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the Chaos Dungeon: the runs of the account's own party (chaosOf). With `only` it is played only for an entry
   // that asks for it.
   const chaosRaid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling'), ofChaos = w => !!chaosRaid && !!w.from && w.from.raid === chaosRaid.id;
-  const c = chaosRaid && (!only || sim.log.entries.some(e => only.includes(e.id) && (e.need.ways || []).some(ofChaos))) ? chaosOf(game, data, sim) : null;
+  // (or for a recipe that asks, itself or through a material, for what its kills leave: a Chaos blade)
+  const asksChaos = () => {
+    const given = new Set(sim.log.entries.filter(e => (e.need.ways || []).some(w => ofChaos(w) && w.from.of === 'kill' && !w.pool)).map(e => e.itemId)), seen = new Set();
+    const walk = id => { if (seen.has(id)) return false; seen.add(id); const r = sim.log.world.recipes[id]; return given.has(id) || (!!r && (r.materials || []).some(m => walk(m.itemId))); };
+    return [...crafts, ...Object.values(sim.drinks || {})].some(walk);
+  };
+  const c = chaosRaid && (!only || sim.log.entries.some(e => only.includes(e.id) && (e.need.ways || []).some(ofChaos)) || asksChaos()) ? chaosOf(game, data, sim) : null;
   // (a dungeon it enters and does not clear is a source of Delve XP too, by its tries: currentRates' raidTries; held
   // to a reach, only the tries of a dungeon the reach names count, and the others change nothing: the floor's runs
   // keep their XP beside them; a dungeon the reach had by its tries and the account now clears is a source still,
@@ -1187,6 +1193,15 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
       const asked = new Set(input.crafts.flatMap(c => c.uses.map(u => u.itemId)));
       input.drops = {};
       for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from && w.from.of === 'lootRoll' && asked.has(e.itemId)) (input.drops[w.from.encounter] ||= {})[e.itemId] = w.chance;
+      // and what gathering or a raid's kills leave by the way (model.js `leaves`): a Chaos or God raw, by the item
+      // gathered at its chance (rule raw.godChaos); a Chaos Dungeon component, by the hit of its band (its share of
+      // the fifth of the band's rate: rule chaos.specialCurve)
+      input.leaves = {};
+      for (const e of sim.log.entries) for (const w of e.need.ways || []) {
+        if (!w.from || !asked.has(e.itemId)) continue;
+        if (w.from.of === 'gathered') (input.leaves['gathered:' + w.from.item] ||= {})[e.itemId] = w.chance;
+        else if (w.from.of === 'kill' && w.from.band && !w.pool) (input.leaves['kill:' + w.from.raid + '/' + w.from.band] ||= {})[e.itemId] = (w.factor || 1) * (w.share || 1);
+      }
       // a gem weapon at hand gives its gems back when scrapped, for its gold (rule gem.scrap)
       input.scraps = Object.keys(input.stock).filter(id => input.stock[id] > 0 && world.items[id] && world.items[id].gemTier).flatMap(id => {
         try { const back = scrapping(world, () => Infinity, id); return [{ id, gold: back.gold, gems: back.gems }]; } catch (e) { return []; }

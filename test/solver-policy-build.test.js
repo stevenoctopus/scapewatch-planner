@@ -2,7 +2,7 @@
 // plan for every hour it takes comes next. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainBuild, gatesOf } from '../src/solver/policy/build.js';
+import { chainBuild, gatesOf, upgradesOf } from '../src/solver/policy/build.js';
 import { strengthFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { planOf, planDefaults, heldReach, hadReach } from '../src/solver/policy/plan.js';
@@ -325,4 +325,32 @@ test('real game: a build holds every plan to what the account has had: mobs it b
   assert.ok(Math.abs(seen.plan - seen.plain) > 1, seen.plan + ' against ' + seen.plain);
   near(told.find(x => x.i === 2 && x.step).plan, seen.plan);
   near(built.steps[2].gain, seen.plan - seen.after);
+});
+
+test('real game: the Chaos and God pieces above what is worn (upgradesOf): the recipes that take a worn piece and that gem and make a piece for the same slot', { skip }, () => {
+  const g = game(), data = logData(), world = gameSim(g, data, { seed: 1 }).log.world;
+  const best = { mainhand: 'ancient_starfallen_dagger', body: 'starfallen_platebody', legs: 'starfallen_platelegs', helmet: 'starfallen_helmet', ammo: 'starfallen_whetstone' };
+  assert.deepEqual(upgradesOf(world, data, best, 'chaos_gem').sort(), ['chaos_starfallen_dagger', 'chaos_starfallen_platebody', 'chaos_starfallen_platelegs', 'chaos_whetstone']);
+  assert.deepEqual(upgradesOf(world, data, best, 'god_gem'), []);
+  // a weapon without all its dungeon gems takes no Chaos gem; the armour does
+  assert.deepEqual(upgradesOf(world, data, { ...best, mainhand: 'fell_starfallen_dagger' }, 'chaos_gem').sort(), ['chaos_starfallen_platebody', 'chaos_starfallen_platelegs', 'chaos_whetstone']);
+  // in Chaos pieces: the God ones
+  const chaos = { mainhand: 'chaos_starfallen_dagger', body: 'chaos_starfallen_platebody', legs: 'starfallen_platelegs' };
+  assert.deepEqual(upgradesOf(world, data, chaos, 'god_gem').sort(), ['god_starfallen_dagger', 'god_starfallen_platebody']);
+  assert.deepEqual(upgradesOf(world, data, chaos, 'chaos_gem'), ['chaos_starfallen_platelegs']);
+  assert.deepEqual(upgradesOf(world, data, { mainhand: 'ancient_voidcloth_bow' }, 'chaos_gem').length, 1);
+});
+
+test('real game: the Chaos pieces above what is worn are candidates (`chaos`) once a mob the account beats drops the Chaos gem: each a step of its own, made of what its recipe asks', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - sim.account.skills[k].xp);
+  for (const id of ['fell_starfallen_dagger', 'starfallen_platebody']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const built = chainBuild(g, data, sim, { only: [], skills: [], chaos: true, most: 1 });
+  // the Chaos body is the one piece to look at: the dagger lacks its Ancient gem (and no God piece: no Chaos piece is worn)
+  assert.deepEqual(built.steps.map(s => s.step), [{ craft: ['chaos_starfallen_platebody'] }]);
+  assert.ok(built.steps[0].gain > 0 && built.steps[0].rate > 0 && built.steps[0].hours > 1, JSON.stringify(built.steps[0]));
+  assert.equal(sim.d.equipmentLoadouts[sim.loadout].body, 'starfallen_platebody'); // (the account is left as it was)
+  // with `only` and no word of Chaos pieces, none is looked at
+  assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
 });
