@@ -26,8 +26,10 @@ import { pickFood } from './food.js';
 
 /**
  * One life of a mob, from the moment it appears until it or the player is out of HP.
- * player: { interval, strike(spirit) }, mob: { interval, hp, strike(spirit) }: strike gives the final damage of one
- * attack (0 for a miss), told whether the PLAYER has spirit. state: { hp, spirit }, changed in place.
+ * player: { interval, strike(spirit, target), maxHp? }, mob: { interval, hp, strike(spirit) }: strike gives the final
+ * damage of one attack (0 for a miss), told whether the PLAYER has spirit. The player's is also told its target
+ * ({ hp, maxHp } of the mob) and may write on it `heal` (HP the player gets back, up to maxHp) and `next` (the share
+ * of an interval to its next attack). state: { hp, spirit }, changed in place.
  * player.first: seconds to the player's first attack where that is not one interval (after a gear swap).
  * spiritLow(state): called after every event that spent spirit, once the event is resolved (spirit potions).
  * food: auto-eat, or nothing: { clock (the simulation's clock when the mob appears), cooldown (seconds between
@@ -67,9 +69,14 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
       } else nextBite = Infinity; // nothing fit to eat until more HP is lost
       continue;
     }
-    out.seconds = nextPlayer; nextPlayer += player.interval; out.attacks.player++;
+    out.seconds = nextPlayer; out.attacks.player++;
     state.spirit = Math.max(0, state.spirit - G.SPIRIT_DRAIN_PER_ATTACK);
-    const damage = player.strike(state.spirit > 0);
+    const target = { hp, maxHp: mob.hp }, damage = player.strike(state.spirit > 0, target);
+    nextPlayer += player.interval * (target.next ?? 1);
+    if (target.heal > 0) { // what the strike gave back (a special)
+      state.hp = Math.min(player.maxHp ?? Infinity, state.hp + target.heal);
+      nextBite = biteWhen(out.seconds);
+    }
     out.hits.push(overkill ? damage : Math.min(damage, hp));
     hp -= damage;
     if (spiritLow) spiritLow(state);
@@ -145,7 +152,7 @@ export function combatXp(G, damage, { skills, train, bonus, lucky = false, readi
  * loadout: the equipment loadout fought with. held(itemId): how many of an item the account has (for ammo).
  * corrupted: the stat multiplier of a corrupted mob (rule slay.corruptedStats), or nothing. potionUse: the potion
  * switch that counts, 'combat' or 'raid'.
- * Returns { player: { interval, strike(spirit) }, mob: { interval, hp, swings, strike(spirit, { crit }) }, skills: { acc, str },
+ * Returns { player: { interval, strike(spirit, target), maxHp }, mob: { interval, hp, swings, strike(spirit, { crit }) }, skills: { acc, str },
  * potionStyle (the potion queue of the style fought with), ammo
  * (the ammo item an attack uses, or null), maxHp, maxSpirit }. `spirit` is whether the player has spirit left.
  * The sheet holds the account as it is when it is built: build a new one after a level or an unlock is gained.
@@ -196,24 +203,59 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     ...SpecialEffects.defenderPassives(worn, d.itemsData),
   };
   const defender = spirit => ({ ...defence, spirit });
-  // the specials a hit sets off (rule combat.specials: run on the server, played here as their published text says)
-  const onHit = SpecialEffects.getTriggered
-    ? SpecialEffects.getTriggered(worn || {}, d.itemsData, { trigger: 'onHit', weaponStyle: style, weaponId: (worn && worn.mainhand) || '' }).map(x => x.special) : [];
-  const again = onHit.find(s => s.effect === 'extra_strike' && s.params);
+  // The special worn (rule combat.specials: the server runs them; here each is played as its published text and
+  // numbers say, an estimate). The game decides which one counts for the weapon and style (getTriggered).
+  const triggered = trigger => (SpecialEffects.getTriggered
+    ? SpecialEffects.getTriggered(worn || {}, d.itemsData, { trigger, weaponStyle: style, weaponId: (worn && worn.mainhand) || '' }).map(x => x.special).filter(x => x && x.params) : []);
+  const onAttack = triggered('onAttack'), onHit = triggered('onHit'), onDefend = triggered('onDefend');
+  const one = (list, ...effects) => list.find(x => effects.includes(x.effect));
+  const again = one(onHit, 'extra_strike', 'double_shot'), ambush = one(onHit, 'full_hp_strike'), execute = one(onHit, 'execute'), pierce = one(onHit, 'pct_hp_damage'), cleave = one(onHit, 'cleave');
+  const force = one(onAttack, 'force_hit'), scent = one(onAttack, 'missing_hp_crit'), momentum = one(onAttack, 'momentum'), bulwark = one(onDefend, 'damage_reduction');
+  if (bulwark) defence.postReduction = Math.max(defence.postReduction || 0, bulwark.params.reduction || 0); // after the normal reduction: the game's own postReduction
   const roll = modules.rollNow || Math.random, landed = blow => (blow.outcome ? blow.outcome !== 'miss' : blow.finalDamage > 0);
+  let attacks = 0;
+  const maxHp = d.getEffectiveMaxHP();
+  // One attack of the player. target: { hp, maxHp } of the mob struck, where the caller knows it; what the attack does
+  // besides its damage is written on it: heal (HP the attacker gets back), splash (damage every OTHER enemy takes),
+  // next (the share of an interval to the attacker's next attack).
+  const strike = (spirit, target) => {
+    const a = attacker(spirit);
+    if (force && ++attacks % force.params.every === 0) a._forceHit = true; // Sure Strike: the game's own switch
+    if (scent && target && target.maxHp > 0) { // Bloodscent: by the share of its HP the target has lost
+      const lost = Math.max(0, 1 - target.hp / target.maxHp);
+      a.crit = { ...a.crit, chanceBonus: a.crit.chanceBonus + (scent.params.critChancePerMissing || 0) * lost, damageMultBonus: a.crit.damageMultBonus + (scent.params.critDmgPerMissing || 0) * lost };
+    }
+    const first = CombatMath.resolveAttack(a, mobDefence);
+    let blow = first, damage = first.finalDamage;
+    // Dual Wield, Double Shot: `chance` to strike again for `dmgMult` of a strike's damage; the extra strike rolls to
+    // hit like any other and can strike again `chain` times
+    for (let extra = 0; again && landed(blow) && extra <= (again.params.chain || 0) && roll() < again.params.chance; extra++) {
+      blow = CombatMath.resolveAttack(attacker(spirit), mobDefence);
+      damage += Math.floor(blow.finalDamage * (again.params.dmgMult ?? 1));
+    }
+    if (target && landed(first) && damage > 0) {
+      if (pierce) { // Piercing Shot: a share of the target's max HP more, up to a multiple of the max hit
+        const cap = pierce.params.capMaxHit !== undefined && first.maxHit !== undefined ? pierce.params.capMaxHit * first.maxHit : Infinity;
+        damage += Math.min(Math.floor((pierce.params.dmgPct || 0) * target.maxHp), cap);
+      }
+      if (ambush && target.hp >= target.maxHp) { // Ambush: the first hit to damage an enemy at full HP
+        damage += Math.floor((ambush.params.dmgPct || 0) * target.maxHp);
+        target.heal = Math.floor((ambush.params.healPct || 0) * maxHp);
+      }
+      if (cleave && roll() < cleave.params.chance) { // Cleave, Nova: every enemy takes a share of the damage
+        target.splash = Math.floor((cleave.params.splash || 0) * damage);
+        if (cleave.params.primaryToo) damage += target.splash;
+      }
+      // Execute: a hit that leaves the enemy under the share of its HP finishes it
+      if (execute && target.hp - damage < execute.params.hpThreshold * target.maxHp) damage = Math.max(damage, target.hp);
+    }
+    if (momentum && target) target.next = 1 - ((landed(first) ? momentum.params.hitReduction : momentum.params.missReduction) || 0); // Momentum
+    return damage;
+  };
   return {
     player: {
       interval: CombatMath.computeAttack(attacker(true), mobDefence).attackInterval * (1 - (talents.attackSpeedPct || 0) / 100),
-      // A hit strikes again where a special worn says so (Dual Wield: `chance` to strike again for `dmgMult` of a
-      // strike's damage; the extra strike rolls to hit like any other and can strike again `chain` times).
-      strike: spirit => {
-        let blow = CombatMath.resolveAttack(attacker(spirit), mobDefence), damage = blow.finalDamage;
-        for (let extra = 0; again && landed(blow) && extra <= (again.params.chain || 0) && roll() < again.params.chance; extra++) {
-          blow = CombatMath.resolveAttack(attacker(spirit), mobDefence);
-          damage += Math.floor(blow.finalDamage * (again.params.dmgMult ?? 1));
-        }
-        return damage;
-      },
+      strike, maxHp,
     },
     mob: {
       interval: CombatMath.computeAttack(mobAttack).attackInterval,

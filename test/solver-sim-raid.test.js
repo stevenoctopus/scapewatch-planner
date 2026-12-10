@@ -65,6 +65,21 @@ test('a boss swings several times in one attack, each swing at another member wh
   assert.deepEqual(again, [0, 1, 0]);
 });
 
+test('a member\'s strike is told its target\'s HP and may heal the member, splash every other mob and shorten the wait to its next attack', () => {
+  const seen = [], kills = [];
+  const party = [member({ hp: 15 })], mobs = [{ hp: 10, interval: 100 }, { hp: 3, interval: 100 }, { hp: 9, interval: 100 }];
+  const r = raidWave({ G, party, mobs, struck: () => 0, pick: first, maxHp: 20, onKill: (i, j) => kills.push(j),
+    strike: (i, j, spirit, target) => { seen.push([j, target.hp, target.maxHp]); target.heal = 4; target.splash = 3; target.next = 0.5; return 4; } });
+  // 3 s: 4 on mob 0 (of 10), 3 on each other: mob 1 dies of it; 4.5 s: mob 0 at 6 takes 4, mob 2 at 6 takes 3; 6 s: mob 0
+  // dies, mob 2 dies of the splash
+  assert.deepEqual(seen, [[0, 10, 10], [0, 6, 10], [0, 2, 10]]);
+  assert.deepEqual(r.blows, [
+    { by: 0, mob: 0, damage: 4, at: 3 }, { by: 0, mob: 1, damage: 3, at: 3, splash: true, kill: true }, { by: 0, mob: 2, damage: 3, at: 3, splash: true },
+    { by: 0, mob: 0, damage: 4, at: 4.5 }, { by: 0, mob: 2, damage: 3, at: 4.5, splash: true },
+    { by: 0, mob: 0, damage: 2, at: 6, kill: true }, { by: 0, mob: 2, damage: 3, at: 6, splash: true, kill: true }]);
+  assert.deepEqual([r.seconds, r.cleared, kills, party[0].hp], [6, true, [1, 0, 2], 20]); // healed 4 a strike, up to the 20 it can hold
+});
+
 test('spirit is spent before an attack is resolved; a kill is told to the caller', () => {
   const party = [member({ spirit: 3 })], mobs = [{ hp: 9, interval: 100 }];
   const with_ = [], kills = [];

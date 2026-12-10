@@ -394,6 +394,25 @@ median, 141 to 231 s).
 Not built yet: the Chaos Dungeon (its waves are made by the server; it waits for recorded runs).
 
 
+GEAR SPECIALS (fight.js fightSheet, rule combat.specials) are played as their published text and numbers say, an
+ESTIMATE: the server runs the real thing and nothing recorded has confirmed a detail yet. Which special counts for
+the weapon and style worn is the game's own SpecialEffects.getTriggered. A player's strike is told its target
+(`strike(spirit, { hp, maxHp })`) and writes on it what the attack does besides its damage: `heal` (Ambush),
+`splash` (Cleave, Nova: every other mob of a raid wave takes it), `next` (Momentum: the share of an interval to the
+next attack); mobLife() and raidWave() act on those. Dual Wield and Double Shot strike again on their chance (the
+extra strike rolls to hit, `chain` more), Sure Strike and Bulwark use the switches the game's own resolveAttack
+has for them (`_forceHit`, `postReduction`), Bloodscent raises the crit figures by the HP the target has lost,
+Execute finishes a mob under its share, Piercing Shot adds a share of the mob's max HP. The special's own rolls
+come from the simulation's source (`modules.rollNow`, gameRules.js). Not played yet: Sunder, Vengeance, Taunt,
+Pinning Bolt, Steady Aim, Arc, Soul Siphon, the targeting some specials name, and a special as a step of the route
+(they drop in the Chaos Dungeon, which the simulator cannot run yet: rule chaos.waves).
+
+AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
+so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
+quest list inside that message up to date. `since` = the export's messageExamples: a later message that carries
+the log's count names the quest or pet it unlocked, which is owned too; `sim.behind` = entries of the server's
+latest count that nothing names.
+
 ## Step 6: the policy (`src/solver/policy/`), in progress
 
 `play.js` is the loop around the task queue. In the game a task is always being done, and when it ends the top

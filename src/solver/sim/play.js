@@ -417,8 +417,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.combat === false);
       const player = {
         interval: sheet.player.interval, first: sheet.player.interval * (swapped ? G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : 1),
-        strike(spirit) {
-          const at = now(), damage = at.player.strike(spirit);
+        maxHp: sheet.player.maxHp,
+        strike(spirit, target) {
+          const at = now(), damage = at.player.strike(spirit, target);
           // an attack of a style that uses ammo takes one, unless the saver keeps it (rule ammo.use)
           if (at.ammo && sim.items.get(at.ammo) > 0) {
             const save = ammoSaver(d, G, d.itemsData[at.ammo].ammoType, perAmmoItem);
@@ -879,8 +880,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           G, party, readings, clock: sim.clock,
           mobs: ids.map((id, j) => ({ hp: slot(j).mob.hp, interval: slot(j).mob.interval, swings: slot(j).mob.swings })),
           pick: n => Math.min(n - 1, Math.floor(uniform() * n)),
-          strike(i, j, spirit) {
-            const at = slot(j), damage = at.player.strike(spirit);
+          maxHp: first.maxHp,
+          strike(i, j, spirit, target) {
+            const at = slot(j), damage = at.player.strike(spirit, target);
             if (at.ammo && sim.items.get(at.ammo) > 0) { // the host's ammo, whoever shoots
               const save = ammoSaver(d, G, d.itemsData[at.ammo].ammoType, perAmmoItem);
               if (!(save > 0 && uniform() < save)) { sim.items.set(at.ammo, sim.items.get(at.ammo) - 1); out.ammo++; }

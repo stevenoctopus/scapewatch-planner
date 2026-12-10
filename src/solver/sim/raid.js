@@ -43,7 +43,10 @@ export function slotGrowth(kind, size, step) {
  * party: [{ hp, spirit, interval, first?, biteReady?, dead?, died? (times it ran out of HP) }], changed in place (first: seconds to the member's
  *   first attack where that is not one interval; biteReady: the run's clock from which it may eat again).
  * mobs: [{ hp, interval, swings? }] (swings: how often one attack of the mob swings, 1 unless told).
- * strike(i, j, spirit): the final damage of one attack of member i on mob j (spirit: the member has some left).
+ * strike(i, j, spirit, target): the final damage of one attack of member i on mob j (spirit: the member has some
+ *   left). target: { hp, maxHp } of the mob; the strike may write on it `splash` (damage every other mob standing
+ *   takes; such blows are marked `splash`), `heal` (HP the member gets back, up to `maxHp` of the party) and `next`
+ *   (the share of an interval to the member's next attack).
  * struck(j, i, spirit, k): the final damage of swing k of an attack of mob j on member i.
  * pick(n): which of n still standing is attacked, 0 to n - 1.
  * food: auto-eat, or nothing: { cooldown, wants(member), take(member) → HP given (0: nothing fit) }.
@@ -52,10 +55,10 @@ export function slotGrowth(kind, size, step) {
  * Returns { seconds, cleared, wiped, blows: [{ by, mob, damage (the HP it counted for), at, kill? }],
  * attacks: { party, mobs }, bites, taken }.
  */
-export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN, food = null, clock = 0, onKill = null, spiritLow = null }) {
+export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN, food = null, clock = 0, onKill = null, spiritLow = null, maxHp = Infinity }) {
   const out = { seconds: 0, cleared: false, wiped: false, blows: [], attacks: { party: 0, mobs: 0 }, bites: 0, taken: 0 };
   const overkill = readings['combat.overkill'];
-  const foes = mobs.map(m => ({ hp: m.hp, interval: m.interval, swings: m.swings || 1, next: m.interval }));
+  const foes = mobs.map(m => ({ hp: m.hp, max: m.hp, interval: m.interval, swings: m.swings || 1, next: m.interval }));
   const next = party.map(m => (m.dead ? Infinity : m.first !== undefined ? m.first : m.interval));
   const standing = list => list.map((x, i) => i).filter(i => (list === party ? !party[i].dead : foes[i].hp > 0));
   const biteWhen = (m, now) => (food && !m.dead && food.wants(m) ? Math.max(now, (m.biteReady || 0) - clock) : Infinity);
@@ -96,12 +99,21 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
       continue;
     }
     const m = party[who], alive = standing(foes), j = alive[pick(alive.length)], foe = foes[j];
-    next[who] += m.interval; out.attacks.party++;
+    out.attacks.party++;
     m.spirit = Math.max(0, m.spirit - G.SPIRIT_DRAIN_PER_ATTACK);
-    const damage = strike(who, j, m.spirit > 0), blow = { by: who, mob: j, damage: overkill ? damage : Math.min(damage, foe.hp), at };
-    foe.hp -= damage;
-    if (foe.hp <= 0) { blow.kill = true; if (onKill) onKill(who, j); }
-    out.blows.push(blow);
+    const target = { hp: foe.hp, maxHp: foe.max }, damage = strike(who, j, m.spirit > 0, target);
+    next[who] += m.interval * (target.next ?? 1);
+    const land = (k, dealt, splash) => {
+      const f = foes[k], blow = { by: who, mob: k, damage: overkill ? dealt : Math.min(dealt, f.hp), at };
+      if (splash) blow.splash = true;
+      f.hp -= dealt;
+      if (f.hp <= 0) { blow.kill = true; if (onKill) onKill(who, k); }
+      out.blows.push(blow);
+    };
+    land(j, damage);
+    // what a special adds to the strike: damage to every other mob standing, HP back to the member
+    if (target.splash > 0) for (const k of alive) if (k !== j) land(k, target.splash, true);
+    if (target.heal > 0) { m.hp = Math.min(maxHp, m.hp + target.heal); bite[who] = biteWhen(m, at); }
     if (spiritLow) spiritLow(m);
     if (!standing(foes).length) { out.cleared = true; return out; }
   }

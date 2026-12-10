@@ -287,7 +287,7 @@ test('Dual Wield as its text says (an extra strike): a hit has its chance to str
   // pays 3 (rounded down); the chain of one is used up, so no roll is asked after it
   const all = fight([hit(10), hit(8), hit(7), hit(99)], [0.69, 0.1, 0.1]);
   assert.deepEqual([all.damage, all.blows, all.rolls], [17, 3, 2]);
-  assert.deepEqual(all.asked[0], { trigger: 'onHit', weaponStyle: 'crush', weaponId: 'club' });
+  assert.deepEqual(all.asked.find(x => x.trigger === 'onHit'), { trigger: 'onHit', weaponStyle: 'crush', weaponId: 'club' });
   // the chance does not come up: the hit alone
   assert.deepEqual(Object.values(fight([hit(10), hit(8)], [0.7])).slice(0, 3), [10, 1, 1]);
   // a miss strikes no second time, and an extra strike that misses ends the chain
@@ -316,4 +316,92 @@ test('real game: a Chaos Dual Wield on a dagger deals what its text says of a st
   assert.ok(plain.hit > 0.3 && Math.abs(twin.mean / plain.mean - want) < 0.03 * want, twin.mean / plain.mean + ' against ' + want);
   // on a mace it does nothing: it asks for a dagger
   assert.equal(dealt('copper_mace', true).mean, dealt('copper_mace', false).mean);
+});
+
+// A sheet of the hand-made account wearing `special`; the game's resolveAttack answers from `blows` and what it was
+// asked is kept (a: the attacker, def: the defender), the special's own rolls come from `rolls`.
+const wearing = (special, blows, rolls = []) => {
+  const left = [...blows], us = [...rolls], asked = [];
+  const modules = { rollNow: () => us.shift(),
+    CombatMath: { computeAttack: a => ({ attackInterval: a.weaponSpeed }), resolveAttack: (a, def) => { asked.push({ a, def }); return left.shift(); } },
+    SpecialEffects: { attackerPassives: () => ({}), defenderPassives: () => ({}),
+      getTriggered: (slots, items, ctx) => Object.values(slots).filter(id => items[id] && items[id].special && items[id].special.trigger === ctx.trigger).map(id => ({ itemId: id, special: items[id].special })) } };
+  const sheet = fightSheet(copy({ equipmentLoadouts: { melee_1: { mainhand: 'club', special: 'worn' } }, itemsData: { worn: { special } } }), rules, modules, slime, { loadout: 'melee_1' });
+  return { sheet, asked, blows: () => blows.length - left.length, rolls: () => rolls.length - us.length };
+};
+const hit = (finalDamage, more = {}) => ({ outcome: 'hit', finalDamage, maxHit: 20, ...more }), miss = { outcome: 'miss', finalDamage: 0, maxHit: 20 };
+
+test('Sure Strike as its text says: every third attack is one the game is told cannot miss', () => {
+  const { sheet, asked } = wearing({ trigger: 'onAttack', effect: 'force_hit', params: { every: 3 } }, Array(6).fill(hit(5)));
+  for (let i = 0; i < 6; i++) sheet.player.strike(true);
+  assert.deepEqual(asked.map(x => !!x.a._forceHit), [false, false, true, false, false, true]);
+});
+
+test('Bloodscent as its text says: crits gain crit damage by the share of HP the target has lost and crit chance by half of it', () => {
+  const { sheet, asked } = wearing({ trigger: 'onAttack', effect: 'missing_hp_crit', params: { critDmgPerMissing: 1, critChancePerMissing: 0.5 } }, [hit(5), hit(5), hit(5)]);
+  sheet.player.strike(true, { hp: 12, maxHp: 20 }); // 40% lost
+  sheet.player.strike(true, { hp: 20, maxHp: 20 });
+  sheet.player.strike(true);
+  const crit = x => [x.a.crit.chanceBonus, x.a.crit.damageMultBonus].map(v => Math.round(v * 1e6) / 1e6);
+  assert.deepEqual(asked.map(crit), [[0.03 + 0.2, 0.04 + 0.4], [0.03, 0.04], [0.03, 0.04]]);
+});
+
+test('Ambush as its text says: the first hit to damage an enemy at full HP deals a share of its max HP more and heals the same share of the player\'s', () => {
+  const { sheet } = wearing({ trigger: 'onHit', effect: 'full_hp_strike', params: { dmgPct: 0.2, healPct: 0.2 } }, [hit(5), hit(5), miss, hit(0)]);
+  const full = { hp: 23, maxHp: 23 }, hurt = { hp: 22, maxHp: 23 }, missed = { hp: 23, maxHp: 23 }, nothing = { hp: 23, maxHp: 23 };
+  // 20% of 23 is 4 (rounded down); the player's max HP is 40, so 8 back
+  assert.deepEqual([sheet.player.strike(true, full), full.heal], [9, 8]);
+  assert.deepEqual([sheet.player.strike(true, hurt), hurt.heal], [5, undefined]);
+  assert.deepEqual([sheet.player.strike(true, missed), missed.heal], [0, undefined]);
+  assert.deepEqual([sheet.player.strike(true, nothing), nothing.heal], [0, undefined]); // a hit that deals nothing is no hit to damage
+});
+
+test('Execute as its text says: a hit that leaves the enemy under the share of its HP finishes it', () => {
+  const { sheet } = wearing({ trigger: 'onHit', effect: 'execute', params: { hpThreshold: 0.2 } }, [hit(11), hit(10), miss]);
+  assert.equal(sheet.player.strike(true, { hp: 30, maxHp: 100 }), 30); // 19 left is under 20: all 30 go
+  assert.equal(sheet.player.strike(true, { hp: 30, maxHp: 100 }), 10); // 20 left is not under 20
+  assert.equal(sheet.player.strike(true, { hp: 10, maxHp: 100 }), 0); // a miss finishes nothing
+});
+
+test('Piercing Shot as its text says: each hit deals a share of the target\'s max HP more, up to its multiple of the max hit', () => {
+  const { sheet } = wearing({ trigger: 'onHit', effect: 'pct_hp_damage', params: { dmgPct: 0.07, capMaxHit: 2 } }, [hit(5), hit(5), miss]);
+  assert.equal(sheet.player.strike(true, { hp: 90, maxHp: 100 }), 12); // 7% of 100
+  assert.equal(sheet.player.strike(true, { hp: 900, maxHp: 1000 }), 45); // 70 is over twice the max hit of 20: 40
+  assert.equal(sheet.player.strike(true, { hp: 90, maxHp: 100 }), 0);
+});
+
+test('Double Shot strikes again like Dual Wield, and Cleave or Nova on its chance deals its share of the damage to every enemy, the target too', () => {
+  const twice = wearing({ trigger: 'onHit', effect: 'double_shot', params: { chance: 0.8, dmgMult: 1, chain: 1 } }, [hit(5), hit(4), hit(3), hit(9)], [0.1, 0.1, 0.1]);
+  assert.deepEqual([twice.sheet.player.strike(true, { hp: 50, maxHp: 50 }), twice.blows(), twice.rolls()], [12, 3, 2]);
+  const cleave = wearing({ trigger: 'onHit', effect: 'cleave', params: { chance: 0.7, splash: 0.4, primaryToo: true } }, [hit(11), hit(11), miss], [0.69, 0.7]);
+  const a = { hp: 50, maxHp: 50 }, b = { hp: 50, maxHp: 50 }, c = { hp: 50, maxHp: 50 };
+  assert.deepEqual([cleave.sheet.player.strike(true, a), a.splash], [15, 4]); // 40% of 11 is 4: the target takes it too, the others take `splash`
+  assert.deepEqual([cleave.sheet.player.strike(true, b), b.splash], [11, undefined]);
+  assert.deepEqual([cleave.sheet.player.strike(true, c), c.splash, cleave.rolls()], [0, undefined, 2]);
+});
+
+test('Momentum as its text says: after a hit or a miss the next attack comes sooner by its share, and mobLife() waits that much less', () => {
+  const { sheet } = wearing({ trigger: 'onAttack', effect: 'momentum', params: { hitReduction: 0.5, missReduction: 0.25 } }, [hit(5), miss]);
+  const a = {}, b = {};
+  sheet.player.strike(true, a); sheet.player.strike(true, b);
+  assert.deepEqual([a.next, b.next], [0.5, 0.75]);
+  // a player who attacks every 4 s, each attack halving the wait to the next: attacks at 4, 6, 8 against a mob of 6 HP
+  const g = { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 };
+  const life = mobLife({ G: g, player: { interval: 4, strike: (spirit, target) => { target.next = 0.5; return 2; } }, mob: { interval: 100, hp: 6, strike: () => 0 }, state: { hp: 10, spirit: 5 } });
+  assert.deepEqual([life.seconds, life.attacks.player, life.killed], [8, 3, true]);
+});
+
+test('Bulwark as its text says: what a mob deals is cut by its share after the normal reduction (the game\'s own postReduction)', () => {
+  const { sheet, asked } = wearing({ trigger: 'onDefend', effect: 'damage_reduction', params: { reduction: 0.25 } }, [hit(5)]);
+  sheet.mob.strike(true);
+  assert.equal(asked[0].def.postReduction, 0.25);
+});
+
+test('mobLife() tells a strike the mob\'s HP and takes what the strike gives back: HP healed, up to the player\'s max HP', () => {
+  const g = { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 }, seen = [];
+  const player = { interval: 2, maxHp: 12, strike: (spirit, target) => { seen.push([target.hp, target.maxHp]); if (target.hp === target.maxHp) target.heal = 5; return 4; } };
+  const state = { hp: 9, spirit: 5 };
+  const life = mobLife({ G: g, player, mob: { interval: 100, hp: 10, strike: () => 0 }, state });
+  assert.deepEqual(seen, [[10, 10], [6, 10], [2, 10]]);
+  assert.deepEqual([state.hp, life.killed], [12, true]); // 9 + 5 is over the 12 it can hold
 });
