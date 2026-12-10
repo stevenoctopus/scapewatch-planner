@@ -404,9 +404,15 @@ next attack); mobLife() and raidWave() act on those. Dual Wield and Double Shot 
 extra strike rolls to hit, `chain` more), Sure Strike and Bulwark use the switches the game's own resolveAttack
 has for them (`_forceHit`, `postReduction`), Bloodscent raises the crit figures by the HP the target has lost,
 Execute finishes a mob under its share, Piercing Shot adds a share of the mob's max HP. The special's own rolls
-come from the simulation's source (`modules.rollNow`, gameRules.js). Not played yet: Sunder, Vengeance, Taunt,
-Pinning Bolt, Steady Aim, Arc, Soul Siphon, the targeting some specials name, and a special as a step of the route
-(they drop in the Chaos Dungeon, which the simulator cannot run yet: rule chaos.waves).
+come from the simulation's source (`modules.rollNow`, gameRules.js). The mace, crossbow and wand specials are
+played too. A strike is also told how many other enemies stand (`others`) and is handed the mob's own marks for
+the fight (`foe`), and may write `sunder` (Sunder: a crit is split evenly over every enemy standing and each
+loses its share of dodge, defence and defensive gear once), `delay` (Pinning Bolt: the mob's next attack comes
+later by a share of its interval) and `arcs` (Arc: damage to one more enemy each). Steady Aim keeps its stacks in
+the member's memo, Soul Siphon drains the mob's spirit pool (its Spirit level) on the mob's marks, and a sheet
+tells a Vengeance worn (`venge`): mobLife() and raidWave() let a blow that would kill be survived at 1 HP and its
+heal, deal the blow back, and hold the cooldown on the simulation's clock. What each text leaves open and how it
+is read is in the rule's text.
 
 A PARTY'S MEMBERS FIGHT IN GEAR OF THEIR OWN (rule raid.cloneLoadouts: the host picks a loadout for each clone).
 `sim.raid(id, { clones: [four loadouts] })`, or `sim.clones` for every run; without either all wear the host's.

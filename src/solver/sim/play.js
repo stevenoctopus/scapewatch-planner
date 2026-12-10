@@ -427,7 +427,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.combat === false);
       const player = {
         interval: sheet.player.interval, first: sheet.player.interval * (swapped ? G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : 1),
-        maxHp: sheet.player.maxHp, rise: sheet.player.rise,
+        maxHp: sheet.player.maxHp, rise: sheet.player.rise, venge: sheet.player.venge,
         strike(spirit, target) {
           const at = now(), damage = at.player.strike(spirit, target);
           // an attack of a style that uses ammo takes one, unless the saver keeps it (rule ammo.use)
@@ -447,7 +447,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           return damage;
         },
       };
-      const life = mobLife({ G, player, mob: foe, state: sim.vitals, readings, food: eating(sheet, sim.clock + out.seconds),
+      const life = mobLife({ G, player, mob: foe, state: sim.vitals, readings, food: eating(sheet, sim.clock + out.seconds), clock: sim.clock + out.seconds,
         spiritLow: d.activePotions ? state => spiritCharge(d, G, state, sheet.maxSpirit) : null });
       out.bites = life.bites;
       out.seconds += life.seconds;
@@ -884,7 +884,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const swapped = readings['gear.swap'] && (changed.has(loadout) || fought !== loadout);
       changed.delete(loadout); fought = loadout;
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.raid === false);
-      const party = Array.from({ length: partySize }, () => ({ hp: sim.vitals.hp, spirit: sim.vitals.spirit, biteReady: sim.vitals.biteReady }));
+      const party = Array.from({ length: partySize }, () => ({ hp: sim.vitals.hp, spirit: sim.vitals.spirit, biteReady: sim.vitals.biteReady, vengeReady: sim.vitals.vengeReady }));
       const gap = waveGap(G, almsRespawnCut(d, G), clones);
       // the waves: a tiered dungeon's are listed; the Chaos Dungeon's are made as rule chaos.waves is read, one after
       // another until the party is wiped or the wave the host resets the run at (`until`) is cleared
@@ -914,7 +914,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         let kills = 0; // (Chaos Dungeon) the kills the host was standing for
         party.forEach((m, i) => {
           const own = slot(0, i);
-          m.interval = own.player.interval; m.rise = own.rise || undefined; m.memo ||= {};
+          m.interval = own.player.interval; m.rise = own.rise || undefined; m.venge = own.venge || undefined; m.memo ||= {};
           m.first = out.waves === 0 && swapped ? m.interval * G.EQUIPMENT_SWAP_COOLDOWN_MULTIPLIER : undefined;
         });
         // the enemy a member's special always strikes: the one with the least HP, or the least of a defence
@@ -974,7 +974,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       out.seconds += out.run;
       out.share = total > 0 ? out.damage / total : 0;
       const host = party[0];
-      Object.assign(sim.vitals, { hp: host.hp, spirit: host.spirit, biteReady: host.biteReady });
+      Object.assign(sim.vitals, { hp: host.hp, spirit: host.spirit, biteReady: host.biteReady, vengeReady: host.vengeReady });
       if (!out.wiped || chaos) out.completed = true; // a wipe is how a Chaos Dungeon run ends: it counts as finished
       out.died = host.died || 0;
       // (`xp`: the Delve XP the run pays, before any rounding: the host's damage by the dungeon's rate, and the clear's)

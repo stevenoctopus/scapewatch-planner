@@ -36,13 +36,21 @@ import { pickFood } from './food.js';
  * bites), wants(state) (HP is at or below the eating threshold), take(state) (eat one food: the HP it gave, 0 when
  * nothing fits) }; state.biteReady is the clock time from which the next bite may be taken.
  * player.rise: { hpPct } of a resurrect worn: once in the fight a killing blow leaves that share of maxHp.
+ * player.venge: { seconds, healPct } of a Vengeance worn: a blow that would kill is survived at 1 HP and that share
+ * of maxHp, and the mob takes the blow's damage (a hit of the player's); then not again before `seconds` have passed
+ * on the clock (`clock`: the simulation's clock when the mob appears; state.vengeReady: the clock time from which
+ * it serves again).
+ * What a strike may also write on its target: `delay` (the share of the mob's interval its next attack comes later),
+ * `sunder` (the share of dodge and defence the mob loses, once: kept on target.foe.sundered). target.foe: this mob's
+ * own marks, for the strikes of its life.
  * Returns { seconds, hits (the damage each player attack counted for), taken, attacks: { player, mob }, bites,
  * killed, died, risen? }.
  */
-export function mobLife({ G, player, mob, state, readings = PLAN, food = null, spiritLow = null }) {
+export function mobLife({ G, player, mob, state, readings = PLAN, food = null, spiritLow = null, clock = food ? food.clock : 0 }) {
   const out = { seconds: 0, hits: [], taken: 0, attacks: { player: 0, mob: 0 }, bites: 0, killed: false, died: false };
   const overkill = readings['combat.overkill'];
   let hp = mob.hp, nextPlayer = player.first !== undefined ? player.first : player.interval, nextMob = mob.interval;
+  const marks = {}; // what specials leave on this mob
   // auto-eat: the next bite, in seconds of this life (the cooldown is kept on the simulation's clock)
   const ready = () => Math.max(0, (state.biteReady || 0) - food.clock);
   const biteWhen = now => (food && food.wants(state) ? Math.max(now, ready()) : Infinity);
@@ -53,6 +61,18 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
       const damage = mob.strike(state.spirit > 0);
       if (damage > 0) {
         state.spirit = Math.max(0, state.spirit - G.SPIRIT_DRAIN_PER_HIT_TAKEN);
+        // Vengeance: a blow that would kill is survived at 1 HP and its heal, and the mob takes the blow
+        if (damage >= state.hp && player.venge && clock + out.seconds >= (state.vengeReady || 0)) {
+          state.vengeReady = clock + out.seconds + player.venge.seconds;
+          out.taken += state.hp - 1;
+          state.hp = Math.min(player.maxHp ?? Infinity, 1 + Math.floor((player.venge.healPct || 0) * (player.maxHp || 0)));
+          out.hits.push(overkill ? damage : Math.min(damage, hp));
+          hp -= damage;
+          if (hp <= 0) { out.killed = true; return out; }
+          if (spiritLow) spiritLow(state);
+          nextBite = biteWhen(out.seconds);
+          continue;
+        }
         out.taken += damage;
         state.hp = Math.max(0, state.hp - damage);
         // a resurrect (the Nomad and Strider Wraps): the first killing blow of the fight leaves a share of max HP
@@ -74,8 +94,10 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
     }
     out.seconds = nextPlayer; out.attacks.player++;
     state.spirit = Math.max(0, state.spirit - G.SPIRIT_DRAIN_PER_ATTACK);
-    const target = { hp, maxHp: mob.hp }, damage = player.strike(state.spirit > 0, target);
+    const target = { hp, maxHp: mob.hp, foe: marks, others: 0 }, damage = player.strike(state.spirit > 0, target);
     nextPlayer += player.interval * (target.next ?? 1);
+    if (target.delay > 0) nextMob += mob.interval * target.delay; // Pinning Bolt
+    if (target.sunder > 0 && marks.sundered === undefined) marks.sundered = target.sunder; // Sunder
     if (target.heal > 0) { // what the strike gave back (a special)
       state.hp = Math.min(player.maxHp ?? Infinity, state.hp + target.heal);
       nextBite = biteWhen(out.seconds);
@@ -155,10 +177,13 @@ export function combatXp(G, damage, { skills, train, bonus, lucky = false, readi
  * loadout: the equipment loadout fought with. held(itemId): how many of an item the account has (for ammo).
  * corrupted: the stat multiplier of a corrupted mob (rule slay.corruptedStats), or nothing. potionUse: the potion
  * switch that counts, 'combat' or 'raid'.
- * Returns { player: { interval, strike(spirit, target), maxHp, rise }, mob: { interval, hp, swings, strike(spirit, { crit, taunted }) }, skills: { acc, str },
+ * Returns { player: { interval, strike(spirit, target), maxHp, rise, venge }, mob: { interval, hp, swings, strike(spirit, { crit, taunted }) }, skills: { acc, str },
  * potionStyle (the potion queue of the style fought with), ammo
  * (the ammo item an attack uses, or null), maxHp, maxSpirit, rise (the resurrect worn: { hpPct, allyHealPct }, or
- * null), aim (the target its special always strikes, as the special names it, or null) }. `spirit` is whether the player has spirit left.
+ * null), aim (the target its special always strikes, as the special names it, or null), venge (the Vengeance worn:
+ * { seconds (its cooldown), healPct }, or null) }. `spirit` is whether the player has spirit left.
+ * A strike's target, where the caller knows it: { hp, maxHp, others (how many other enemies stand), foe (the mob's own
+ * marks for the fight: `sundered`, `spirit`), memo (what the member keeps from attack to attack) }.
  * The sheet holds the account as it is when it is built: build a new one after a level or an unlock is gained.
  */
 export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrupted = 0, potionUse = 'combat', readings = PLAN } = {}) {
@@ -191,7 +216,7 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     ...SpecialEffects.attackerPassives(worn, d.itemsData),
   };
   const attacker = spirit => ({ ...attack, spirit, hasAmmo: !usesAmmo || (!!ammoItem && held(ammoItem) > 0) });
-  const mobDefence = { spirit: mobSpirit, dodge: { level: grown(mob.dodge), equipBonus: grown(mob[map.defBonus]) }, defend: { level: grown(mob.defend) } };
+  const wholeDefence = { spirit: mobSpirit, dodge: { level: grown(mob.dodge), equipBonus: grown(mob[map.defBonus]) }, defend: { level: grown(mob.defend) } };
   const mobAttack = {
     spirit: mobSpirit, usesAmmo: false, hasAmmo: true, weaponSpeed: mob.attackSpeed,
     acc: { level: grown(mob[own.accSkill]), equipBonus: grown(mob[own.accBonus]) },
@@ -218,7 +243,9 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
   const one = (list, ...effects) => list.find(x => effects.includes(x.effect));
   const again = one(onHit, 'extra_strike', 'double_shot'), ambush = one(onHit, 'full_hp_strike'), execute = one(onHit, 'execute'), pierce = one(onHit, 'pct_hp_damage'), cleave = one(onHit, 'cleave');
   const force = one(onAttack, 'force_hit'), scent = one(onAttack, 'missing_hp_crit'), momentum = one(onAttack, 'momentum'), bulwark = one(onDefend, 'damage_reduction');
-  const taunt = one(onCrit, 'taunt');
+  const taunt = one(onCrit, 'taunt'), sunder = one(onCrit, 'sunder'), pin = one(onHit, 'pin'), steady = one(onAttack, 'steady_aim'), arc = one(onHit, 'arc'), siphon = one(onHit, 'soul_siphon');
+  const lethal = one(triggered('onLethal'), 'vengeance');
+  const venge = lethal ? { seconds: (lethal.params.cooldownMs || 0) / 1000, healPct: lethal.params.healPct || 0 } : null;
   // the enemy a special always strikes ("always strike the lowest-health enemy"), and the resurrect worn
   const aim = [...onAttack, ...onHit, ...onCrit].map(x => x.params.targeting).find(Boolean) || null;
   const risen = SpecialEffects.getPassive ? SpecialEffects.getPassive(worn || {}, d.itemsData, 'resurrect') : null;
@@ -229,10 +256,17 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
   const maxHp = d.getEffectiveMaxHP();
   // One attack of the player. target: { hp, maxHp } of the mob struck, where the caller knows it; what the attack does
   // besides its damage is written on it: heal (HP the attacker gets back), splash (damage every OTHER enemy takes),
-  // next (the share of an interval to the attacker's next attack).
+  // next (the share of an interval to the attacker's next attack), taunt, delay (the share of its interval the mob's
+  // next attack comes later), sunder (the share of dodge and defence every enemy standing loses, once), arcs (damage
+  // to one more enemy each).
+  // a mob that carries a Sunder's mark defends with that share less dodge, defence and defensive gear (what is left is
+  // rounded up, as a mob's stats are)
+  const less = (x, by) => Math.ceil((x || 0) * (1 - by) - 1e-9);
+  const sundered = by => ({ ...wholeDefence, dodge: { level: less(wholeDefence.dodge.level, by), equipBonus: less(wholeDefence.dodge.equipBonus, by) }, defend: { level: less(wholeDefence.defend.level, by) } });
   const strike = (spirit, target) => {
     const a = attacker(spirit);
     const memo = (target && target.memo) || kept;
+    const marks = target && target.foe, mobDefence = marks && marks.sundered > 0 ? sundered(marks.sundered) : wholeDefence;
     if (force && (memo.attacks = (memo.attacks || 0) + 1) % force.params.every === 0) a._forceHit = true; // Sure Strike: the game's own switch
     if (scent && target && target.maxHp > 0) { // Bloodscent: by the share of its HP the target has lost
       const lost = Math.max(0, 1 - target.hp / target.maxHp);
@@ -240,6 +274,14 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     }
     const first = CombatMath.resolveAttack(a, mobDefence);
     let blow = first, damage = first.finalDamage;
+    if (steady) { // Steady Aim: each hit in a row on one target adds its share to the next, up to its stacks
+      const row = memo.steady || (memo.steady = { foe: marks, stacks: 0 });
+      if (row.foe !== marks) { row.foe = marks; row.stacks = steady.params.persistHalf ? Math.floor(row.stacks / 2) : 0; } // another target
+      if (landed(first)) {
+        damage = Math.floor(damage * (1 + (steady.params.dmgPerStack || 0) * row.stacks));
+        row.stacks = Math.min(steady.params.maxStacks || 0, row.stacks + 1);
+      } else row.stacks = 0;
+    }
     // Dual Wield, Double Shot: `chance` to strike again for `dmgMult` of a strike's damage; the extra strike rolls to
     // hit like any other and can strike again `chain` times
     for (let extra = 0; again && landed(blow) && extra <= (again.params.chain || 0) && roll() < again.params.chance; extra++) {
@@ -263,16 +305,32 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
         target.splash = Math.floor((taunt.params.aoe || 0) * damage);
         target.taunt = true;
       }
+      if (siphon && marks) { // Soul Siphon: a share of the spirit the mob has left is drained and dealt as damage
+        const has = marks.spirit !== undefined ? marks.spirit : grown(mob.spirit), drained = Math.floor((siphon.params.spiritPct || 0) * has);
+        marks.spirit = has - drained;
+        damage += Math.floor((siphon.params.dmgMult ?? 1) * drained);
+      }
+      if (arc && target.others > 0) { // Arc: on its chance another enemy takes a share of the cast, and so on down its chain
+        const arcs = [];
+        for (let n = 0; n <= (arc.params.chain || 0) && roll() < arc.params.chance; n++) arcs.push(Math.floor((arc.params.dmgMult ?? 1) * damage));
+        if (arcs.length) target.arcs = arcs;
+      }
+      if (sunder && first.crit) { // Sunder: a crit is split evenly over every enemy standing, and each is marked
+        const each = Math.floor(damage / (1 + (target.others || 0)));
+        if (target.others > 0) { damage = each; target.splash = each; }
+        target.sunder = sunder.params.defReduction || 0;
+      }
       // Execute: a hit that leaves the enemy under the share of its HP finishes it
       if (execute && target.hp - damage < execute.params.hpThreshold * target.maxHp) damage = Math.max(damage, target.hp);
     }
     if (momentum && target) target.next = 1 - ((landed(first) ? momentum.params.hitReduction : momentum.params.missReduction) || 0); // Momentum
+    if (pin && target && landed(first)) target.delay = (first.crit ? pin.params.delayCrit : pin.params.delayHit) || 0; // Pinning Bolt
     return damage;
   };
   return {
     player: {
-      interval: CombatMath.computeAttack(attacker(true), mobDefence).attackInterval * (1 - (talents.attackSpeedPct || 0) / 100),
-      strike, maxHp, rise,
+      interval: CombatMath.computeAttack(attacker(true), wholeDefence).attackInterval * (1 - (talents.attackSpeedPct || 0) / 100),
+      strike, maxHp, rise, venge,
     },
     mob: {
       interval: CombatMath.computeAttack(mobAttack).attackInterval,
@@ -282,7 +340,7 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
       swings: mob.bossSwings || 1,
     },
     skills: { acc: map.accSkill, str: map.strSkill }, potionStyle: map.potionStyle,
-    ammo: usesAmmo ? ammoItem : null, rise, aim,
+    ammo: usesAmmo ? ammoItem : null, rise, aim, venge,
     maxHp: d.getEffectiveMaxHP(), maxSpirit: d.getEffectiveMaxSpirit(),
   };
 }

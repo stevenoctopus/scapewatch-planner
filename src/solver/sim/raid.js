@@ -53,7 +53,15 @@ export function slotGrowth(kind, size, step) {
  *   left). target: { hp, maxHp } of the mob; the strike may write on it `splash` (damage every other mob standing
  *   takes; such blows are marked `splash`), `heal` (HP the member gets back, up to `maxHp` of the party) and `next`
  *   (the share of an interval to the member's next attack).
- *   A strike may also write `taunt`: every mob standing attacks this member with its next attack.
+ *   A strike may also write `taunt`: every mob standing attacks this member with its next attack; `delay`: the
+ *   share of the mob's interval its next attack comes later; `sunder`: the share of dodge and defence every mob
+ *   standing loses, once (kept as `sundered` on each mob's marks); `arcs`: [damage, ...], each dealt to one more
+ *   mob the strike has not struck yet, picked like a target, while there is one (marked `splash` too).
+ *   target.others: how many other mobs stand; target.foe: the mob's own marks, kept for the wave and handed to
+ *   every strike on it.
+ * A member's `venge` ({ seconds, healPct }: a Vengeance worn): a blow that would kill it is survived at 1 HP and
+ *   that share of its max HP, and the mob takes the blow as a blow of the member's; it serves again once `seconds`
+ *   have passed on the run's clock (the member's `vengeReady`). It comes before the member's resurrect.
  * struck(j, i, spirit, k, how): the final damage of swing k of an attack of mob j on member i (how.taunted: the
  *   attack was drawn by the member's taunt).
  * pick(n): which of n still standing is attacked, 0 to n - 1.
@@ -68,11 +76,19 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
   const out = { seconds: 0, cleared: false, wiped: false, blows: [], attacks: { party: 0, mobs: 0 }, bites: 0, taken: 0, risen: 0 };
   const most = m => (m.maxHp !== undefined ? m.maxHp : maxHp);
   const overkill = readings['combat.overkill'];
-  const foes = mobs.map(m => ({ hp: m.hp, max: m.hp, interval: m.interval, swings: m.swings || 1, next: m.interval }));
+  const foes = mobs.map(m => ({ hp: m.hp, max: m.hp, interval: m.interval, swings: m.swings || 1, next: m.interval, marks: {} }));
   const next = party.map(m => (m.dead ? Infinity : m.first !== undefined ? m.first : m.interval));
   const standing = list => list.map((x, i) => i).filter(i => (list === party ? !party[i].dead : foes[i].hp > 0));
   const biteWhen = (m, now) => (food && !m.dead && food.wants(m) ? Math.max(now, (m.biteReady || 0) - clock) : Infinity);
   const bite = party.map(m => biteWhen(m, 0));
+  // a blow of member `by` on mob k
+  const land = (by, k, dealt, at, splash) => {
+    const f = foes[k], blow = { by, mob: k, damage: overkill ? dealt : Math.min(dealt, f.hp), at };
+    if (splash) blow.splash = true;
+    f.hp -= dealt;
+    if (f.hp <= 0) { blow.kill = true; if (onKill) onKill(by, k); }
+    out.blows.push(blow);
+  };
   for (;;) {
     // the next event: a mob's attack, then a bite, then a member's attack, each side in slot order
     let kind = null, who = -1, at = Infinity;
@@ -94,6 +110,18 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
         if (k === foe.swings - 1) delete foe.drawn;
         if (!(damage > 0)) continue;
         m.spirit = Math.max(0, m.spirit - G.SPIRIT_DRAIN_PER_HIT_TAKEN);
+        if (damage >= m.hp && m.venge && clock + at >= (m.vengeReady || 0)) {
+          // its Vengeance: the blow that would kill is survived at 1 HP and its heal, and the mob takes the blow
+          m.vengeReady = clock + at + m.venge.seconds;
+          out.taken += m.hp - 1;
+          m.hp = Math.min(most(m), 1 + Math.floor((m.venge.healPct || 0) * (most(m) === Infinity ? 0 : most(m))));
+          land(i, who, damage, at);
+          if (!standing(foes).length) { out.cleared = true; return out; }
+          if (spiritLow) spiritLow(m);
+          bite[i] = biteWhen(m, at);
+          if (foe.hp <= 0) break; // the mob fell to its own blow: its other swings are not made
+          continue;
+        }
         out.taken += damage;
         m.hp = Math.max(0, m.hp - damage);
         if (m.hp <= 0 && m.rise && !m.risen) {
@@ -123,18 +151,22 @@ export function raidWave({ G, party, mobs, strike, struck, pick, readings = PLAN
     const j = aimed !== null && aimed !== undefined ? aimed : alive[pick(alive.length)], foe = foes[j];
     out.attacks.party++;
     m.spirit = Math.max(0, m.spirit - G.SPIRIT_DRAIN_PER_ATTACK);
-    const target = { hp: foe.hp, maxHp: foe.max }, damage = strike(who, j, m.spirit > 0, target);
+    const target = { hp: foe.hp, maxHp: foe.max, foe: foe.marks, others: alive.length - 1 }, damage = strike(who, j, m.spirit > 0, target);
     next[who] += m.interval * (target.next ?? 1);
-    const land = (k, dealt, splash) => {
-      const f = foes[k], blow = { by: who, mob: k, damage: overkill ? dealt : Math.min(dealt, f.hp), at };
-      if (splash) blow.splash = true;
-      f.hp -= dealt;
-      if (f.hp <= 0) { blow.kill = true; if (onKill) onKill(who, k); }
-      out.blows.push(blow);
-    };
-    land(j, damage);
+    if (target.delay > 0) foe.next += foe.interval * target.delay;
+    land(who, j, damage, at);
     // what a special adds to the strike: damage to every other mob standing, HP back to the member
-    if (target.splash > 0) for (const k of alive) if (k !== j) land(k, target.splash, true);
+    if (target.splash > 0) for (const k of alive) if (k !== j) land(who, k, target.splash, at, true);
+    if (target.arcs) {
+      const reached = new Set([j]);
+      for (const dealt of target.arcs) {
+        const open = alive.filter(k => !reached.has(k) && foes[k].hp > 0);
+        if (!open.length) break;
+        const k = open[pick(open.length)];
+        reached.add(k); land(who, k, dealt, at, true);
+      }
+    }
+    if (target.sunder > 0) for (const k of alive) if (foes[k].marks.sundered === undefined) foes[k].marks.sundered = target.sunder;
     if (target.heal > 0) { m.hp = Math.min(most(m), m.hp + target.heal); bite[who] = biteWhen(m, at); }
     if (target.taunt) for (const f of foes) if (f.hp > 0) f.drawn = who;
     if (spiritLow) spiritLow(m);

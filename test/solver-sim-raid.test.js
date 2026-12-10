@@ -110,6 +110,52 @@ test('a member that aims picks its own target among the mobs standing; a strike 
   assert.deepEqual(struck.slice(0, 6), [[0, 0, true], [1, 0, true], [2, 0, true], [0, 1, false], [0, 1, false], [2, 1, false]]);
 });
 
+test('a strike is told how many other mobs stand and is handed each mob\'s own marks; a sunder marks every mob standing once, a delay makes the target\'s next attack wait', () => {
+  const seen = [], struck = [];
+  const party = [member({ interval: 2 })], mobs = [{ hp: 5, interval: 3 }, { hp: 4, interval: 3 }, { hp: 9, interval: 100 }];
+  const r = raidWave({ G, party, mobs, pick: first, struck: j => { struck.push(j); return 0; },
+    strike: (i, j, spirit, target) => {
+      seen.push([j, target.others, { ...target.foe }]);
+      if (seen.length === 1) { target.sunder = 0.2; target.delay = 0.5; }
+      if (seen.length === 3) target.sunder = 0.35; // a second sunder leaves the first mark as it is
+      target.foe.struck = (target.foe.struck || 0) + 1;
+      return 3;
+    } });
+  // member at 2, 4, ...: mob 0 twice (5 HP), mob 1 twice, mob 2 three times
+  assert.deepEqual(seen.map(x => [x[0], x[1]]), [[0, 2], [0, 2], [1, 1], [1, 1], [2, 0], [2, 0], [2, 0]]);
+  // the marks are each mob's own and stay for the wave: all three carry the first sunder
+  assert.deepEqual(seen.map(x => x[2]), [{}, { sundered: 0.2, struck: 1 }, { sundered: 0.2 }, { sundered: 0.2, struck: 1 }, { sundered: 0.2 }, { sundered: 0.2, struck: 1 }, { sundered: 0.2, struck: 2 }]);
+  // mob 0's first attack waits half an interval more (4.5 s: after the member's second strike has killed it at 4 s); mob 1 attacks at 3 and 6 s
+  assert.deepEqual(struck, [1, 1]);
+  assert.equal(r.cleared, true);
+});
+
+test('a strike\'s arcs go one after another to mobs the cast has not struck yet, while there is one', () => {
+  const party = [member({ interval: 2 })], mobs = [{ hp: 20, interval: 100 }, { hp: 20, interval: 100 }, { hp: 20, interval: 100 }];
+  let n = 0;
+  const r = raidWave({ G, party, mobs, pick: first, struck: () => 0,
+    strike: (i, j, spirit, target) => { n++; if (n === 1) target.arcs = [7, 6, 5]; return 20; } });
+  // the first cast kills mob 0 and arcs 7 to mob 1 and 6 to mob 2; the third arc finds no mob the cast has not struck
+  assert.deepEqual(r.blows.slice(0, 3).map(b => [b.mob, b.damage, !!b.splash]), [[0, 20, false], [1, 7, true], [2, 6, true]]);
+  assert.equal(r.blows.length, 5);
+});
+
+test('a member with Vengeance survives a blow that would kill at 1 HP and its heal, the blow goes back to the mob as the member\'s own, and it serves again only after its cooldown on the run\'s clock', () => {
+  const party = [member({ hp: 10, maxHp: 30, interval: 100, venge: { seconds: 5, healPct: 0.2 } })], kills = [];
+  const r = raidWave({ G, party, mobs: [{ hp: 20, interval: 2 }], pick: first, strike: () => 0, struck: () => 12, clock: 50, onKill: (i, j) => kills.push([i, j]) });
+  // 12 at 2 s would kill: survived at 1 + 6 = 7 HP, the mob takes 12; at 4 s the cooldown (until 57) still runs: out
+  assert.deepEqual([r.wiped, r.seconds, party[0].vengeReady], [true, 4, 57]);
+  assert.deepEqual(r.blows.map(b => [b.by, b.mob, b.damage]), [[0, 0, 12]]);
+  // with a cooldown that is over by the next blow, the second blow goes back too and that is the mob's end
+  const again = [member({ hp: 10, maxHp: 30, interval: 100, venge: { seconds: 1, healPct: 0.2 } })];
+  const w = raidWave({ G, party: again, mobs: [{ hp: 20, interval: 2 }], pick: first, strike: () => 0, struck: () => 12, onKill: (i, j) => kills.push([i, j]) });
+  assert.deepEqual([w.cleared, w.seconds, again[0].hp, kills], [true, 4, 7, [[0, 0]]]);
+  // Vengeance comes before a resurrect: the resurrect is still unused after the first blow
+  const both = [member({ hp: 10, maxHp: 30, interval: 100, venge: { seconds: 100, healPct: 0 }, rise: { hpPct: 0.5 } })];
+  raidWave({ G, party: both, mobs: [{ hp: 100, interval: 2 }], pick: first, strike: () => 0, struck: () => 12 });
+  assert.deepEqual([both[0].risen, both[0].died], [true, 1]);
+});
+
 test('spirit is spent before an attack is resolved; a kill is told to the caller', () => {
   const party = [member({ spirit: 3 })], mobs = [{ hp: 9, interval: 100 }];
   const with_ = [], kills = [];

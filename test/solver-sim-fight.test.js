@@ -318,15 +318,65 @@ test('real game: a Chaos Dual Wield on a dagger deals what its text says of a st
   assert.equal(dealt('copper_mace', true).mean, dealt('copper_mace', false).mean);
 });
 
+test('real game: the mace, crossbow and wand specials are found by the game for their weapons and do what their texts say on a real mob', { skip: logMissing() || false }, () => {
+  const g = game(), data = logData(), mob = data.mobTypes.dire_skeleton; // Spirit 42
+  // an account of level 60 in a style's two skills, wearing a weapon, its ammo and a special; 'plain' as the last of
+  // them: the special item's own stats are worn, its special is taken off (what the special itself adds is the difference)
+  const wear = (loadout, skills, ...worn) => {
+    const sim = gameSim(g, data, { seed: 1 }), off = worn.at(-1) === 'plain' && worn.pop();
+    for (const k of skills) sim.account.addXp(k, data.xpTable[60] - sim.account.skills[k].xp);
+    sim.loadout = loadout;
+    for (const id of worn) { sim.items.set(id, 100000); sim.equip(loadout, id); }
+    if (off) sim.d.itemsData = { ...sim.d.itemsData, [worn.at(-1)]: { ...sim.d.itemsData[worn.at(-1)], special: undefined } };
+    return fightSheet(sim.d, g.G, g.modules, mob, { loadout, held: id => sim.items.get(id) || 0 });
+  };
+  const rolled = (sheet, n, each) => { let a = 7; const own = () => { a = (a * 1103515245 + 12345) % 2147483648; return a / 2147483648; };
+    const was = g.rollWith(own); try { for (let i = 0; i < n; i++) each(sheet, i); } finally { g.rollWith(was); } };
+  // Vengeance and Sunder ask for a mace
+  assert.deepEqual(wear('melee_1', ['strike', 'heft'], 'copper_mace', 'vengeance_c').venge, { seconds: 180, healPct: 0.2 });
+  assert.equal(wear('melee_1', ['strike', 'heft'], 'copper_dagger', 'vengeance_c').venge, null);
+  const mace = wear('melee_1', ['strike', 'heft'], 'copper_mace', 'sunder_c');
+  assert.equal(mace.aim, 'lowest_crush_def');
+  let marked = 0, hitsWhole = 0, hitsLess = 0;
+  rolled(mace, 20000, sheet => {
+    const whole = { hp: 1e6, maxHp: 1e6, others: 0, foe: {} }, less = { hp: 1e6, maxHp: 1e6, others: 0, foe: { sundered: 0.35 } };
+    if (sheet.player.strike(true, whole) > 0) hitsWhole++;
+    if (whole.sunder === 0.35) marked++;
+    if (sheet.player.strike(true, less) > 0) hitsLess++;
+  });
+  assert.ok(marked > 0 && hitsLess > hitsWhole * 1.05, marked + ' marked, ' + hitsLess + ' against ' + hitsWhole);
+  // a crossbow: Steady Aim on one target deals well over a plain bolt once its stacks are up, Pinning Bolt delays by a quarter or a half
+  const steady = wear('range_1', ['sight', 'draw'], 'leather_crossbow', 'leather_arrow', 'steady_aim_c'), bare = wear('range_1', ['sight', 'draw'], 'leather_crossbow', 'leather_arrow', 'steady_aim_c', 'plain');
+  assert.equal(steady.aim, 'lowest_stab_def');
+  const sum = { steady: 0, bare: 0 }, one = { memo: {}, foe: {} };
+  rolled(steady, 20000, sheet => { sum.steady += sheet.player.strike(true, { hp: 1e6, maxHp: 1e6, ...one }); });
+  rolled(bare, 20000, sheet => { sum.bare += sheet.player.strike(true, { hp: 1e6, maxHp: 1e6, ...one }); });
+  assert.ok(sum.bare > 0 && sum.steady > 2 * sum.bare && sum.steady < 3.4 * sum.bare, sum.steady / sum.bare + ' times a plain bolt');
+  const delays = new Set();
+  rolled(wear('range_1', ['sight', 'draw'], 'leather_crossbow', 'leather_arrow', 'pinning_bolt_c'), 5000, sheet => { const t = { hp: 1e6, maxHp: 1e6 }; if (sheet.player.strike(true, t) > 0) delays.add(t.delay); });
+  assert.deepEqual([...delays].sort(), [0.25, 0.5]);
+  // a wand: Arc arcs on four hits in five where another enemy stands, Soul Siphon drains 55% of the skeleton's 42 Spirit with its first hit
+  let hits = 0, arced = 0, twice = 0;
+  rolled(wear('magic_1', ['focus', 'surge'], 'dim_wand', 'dim_missile', 'arc_c'), 20000, sheet => { const t = { hp: 1e6, maxHp: 1e6, others: 2 }; if (sheet.player.strike(true, t) > 0) { hits++; if (t.arcs) { arced++; if (t.arcs.length === 2) twice++; } } });
+  assert.ok(hits > 1000 && Math.abs(arced / hits - 0.8) < 0.03 && Math.abs(twice / arced - 0.8) < 0.03, arced / hits + ', ' + twice / arced);
+  const siphon = wear('magic_1', ['focus', 'surge'], 'dim_wand', 'dim_missile', 'soul_siphon_c'), plain = wear('magic_1', ['focus', 'surge'], 'dim_wand', 'dim_missile', 'soul_siphon_c', 'plain');
+  const first = { with: 0, without: 0, hits: 0 }, left = new Set();
+  rolled(siphon, 5000, sheet => { const foe = {}, x = sheet.player.strike(true, { hp: 1e6, maxHp: 1e6, foe }); if (x > 0) { first.with += x; first.hits++; left.add(foe.spirit); } });
+  rolled(plain, 5000, sheet => { first.without += sheet.player.strike(true, { hp: 1e6, maxHp: 1e6, foe: {} }); });
+  // 23 of 42 drained (rounded down), 34 more damage (1.5 times, rounded down) on every first hit
+  assert.deepEqual([...left], [19]);
+  assert.ok(Math.abs((first.with - first.without) / first.hits - 34) < 0.01, (first.with - first.without) / first.hits + ' more a hit');
+});
+
 // A sheet of the hand-made account wearing `special`; the game's resolveAttack answers from `blows` and what it was
 // asked is kept (a: the attacker, def: the defender), the special's own rolls come from `rolls`.
-const wearing = (special, blows, rolls = [], more = {}) => {
+const wearing = (special, blows, rolls = [], more = {}, mob = slime) => {
   const left = [...blows], us = [...rolls], asked = [];
   const modules = { rollNow: () => us.shift(),
     CombatMath: { computeAttack: a => ({ attackInterval: a.weaponSpeed }), resolveAttack: (a, def) => { asked.push({ a, def }); return left.shift(); } },
     SpecialEffects: { ...more, attackerPassives: () => ({}), defenderPassives: () => ({}),
       getTriggered: (slots, items, ctx) => Object.values(slots).filter(id => items[id] && items[id].special && items[id].special.trigger === ctx.trigger).map(id => ({ itemId: id, special: items[id].special })) } };
-  const sheet = fightSheet(copy({ equipmentLoadouts: { melee_1: { mainhand: 'club', special: 'worn' } }, itemsData: { worn: { special } } }), rules, modules, slime, { loadout: 'melee_1' });
+  const sheet = fightSheet(copy({ equipmentLoadouts: { melee_1: { mainhand: 'club', special: 'worn' } }, itemsData: { worn: { special } } }), rules, modules, mob, { loadout: 'melee_1' });
   return { sheet, asked, blows: () => blows.length - left.length, rolls: () => rolls.length - us.length };
 };
 const hit = (finalDamage, more = {}) => ({ outcome: 'hit', finalDamage, maxHit: 20, ...more }), miss = { outcome: 'miss', finalDamage: 0, maxHit: 20 };
@@ -406,6 +456,90 @@ test('Taunt as its text says: a crit strikes every other enemy for its share and
   const def = x => [x.def.dodge.level, x.def.dodge.equipBonus, x.def.defend.level];
   assert.deepEqual(def(asked[3]), def(asked[2]).map(v => Math.floor(v * 1.5)));
   assert.ok(asked[2].def.dodge.level > 1);
+});
+
+test('Sunder as its text says: a crit\'s damage is split evenly over every enemy standing and each loses its share of dodge and defence, once', () => {
+  const { sheet, asked } = wearing({ trigger: 'onCrit', effect: 'sunder', params: { defReduction: 0.2 } }, [hit(9, { crit: true }), hit(9), hit(10, { crit: true }), hit(4), miss]);
+  const a = { hp: 50, maxHp: 50, others: 2, foe: {} }, b = { hp: 50, maxHp: 50, others: 2, foe: {} }, alone = { hp: 50, maxHp: 50, foe: {} };
+  // a crit of 9 with two others standing: 3 each; every enemy is to be marked
+  assert.deepEqual([sheet.player.strike(true, a), a.splash, a.sunder], [3, 3, 0.2]);
+  assert.deepEqual([sheet.player.strike(true, b), b.splash, b.sunder], [9, undefined, undefined]);
+  assert.deepEqual([sheet.player.strike(true, alone), alone.splash, alone.sunder], [10, undefined, 0.2]);
+  // an enemy that carries the mark defends with a fifth less dodge, defence and gear, rounded up as a mob's stats are
+  sheet.player.strike(true, { hp: 50, maxHp: 50, foe: { sundered: 0.2 } });
+  const def = x => [x.def.dodge.level, x.def.dodge.equipBonus, x.def.defend.level];
+  assert.deepEqual([def(asked[0]), def(asked[3])], [[5, 2, 6], [4, 2, 5]]);
+  const missed = { hp: 50, maxHp: 50, foe: {} };
+  assert.deepEqual([sheet.player.strike(true, missed), missed.sunder], [0, undefined]);
+});
+
+test('Pinning Bolt as its text says: a bolt that hits delays the target\'s next attack by its share of the mob\'s interval, a crit by more; mobLife() makes the mob wait', () => {
+  const { sheet } = wearing({ trigger: 'onHit', effect: 'pin', params: { delayHit: 0.25, delayCrit: 0.5 } }, [hit(5), hit(5, { crit: true }), miss]);
+  const a = {}, b = {}, c = {};
+  sheet.player.strike(true, a); sheet.player.strike(true, b); sheet.player.strike(true, c);
+  assert.deepEqual([a.delay, b.delay, c.delay], [0.25, 0.5, undefined]);
+  // the player attacks at 3, 6, 9, 12, each delaying a mob that attacks every 4 s by half an interval: its one attack comes at 6 (the next is
+  // pushed from 10 to 14) instead of at 4, 8, 12
+  const g = { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 };
+  const life = mobLife({ G: g, player: { interval: 3, strike: (spirit, target) => { target.delay = 0.5; return 2; } }, mob: { interval: 4, hp: 8, strike: () => 1 }, state: { hp: 10, spirit: 5 } });
+  assert.deepEqual([life.seconds, life.attacks.mob, life.taken, life.killed], [12, 1, 1, true]);
+});
+
+test('Steady Aim as its text says: each hit in a row on one target adds its share of damage to the next, up to its stacks; a miss ends the row, another target takes the stacks or leaves half', () => {
+  const steady = more => wearing({ trigger: 'onAttack', effect: 'steady_aim', params: { dmgPerStack: 0.5, maxStacks: 3, persistHalf: false, ...more } }, [hit(10), hit(10), hit(10), hit(10), hit(10), miss, hit(10), hit(10), hit(10), hit(10)]);
+  const one = { memo: {} }, x = {}, y = {};
+  const on = (sheet, foe) => sheet.player.strike(true, { hp: 90, maxHp: 90, memo: one.memo, foe });
+  const plain = steady({}).sheet;
+  // 10, then +50% a stack up to three; a miss ends the row; a hit after it starts again
+  assert.deepEqual([on(plain, x), on(plain, x), on(plain, x), on(plain, x), on(plain, x), on(plain, x), on(plain, x), on(plain, x)], [10, 15, 20, 25, 25, 0, 10, 15]);
+  // another target: the stacks are gone
+  assert.deepEqual([on(plain, y), on(plain, y)], [10, 15]);
+  // where half are kept (rounded down): three stacks on one target leave one on the next
+  one.memo = {};
+  const half = steady({ persistHalf: true }).sheet;
+  assert.deepEqual([on(half, x), on(half, x), on(half, x), on(half, y), on(half, y)], [10, 15, 20, 15, 20]);
+});
+
+test('Arc as its text says: a cast that hits has its chance to arc to another enemy for its share of the damage, and the arc to arc again as often as its chain says', () => {
+  const arc = wearing({ trigger: 'onHit', effect: 'arc', params: { chance: 0.8, dmgMult: 1.1, chain: 1 } }, [hit(10), hit(10), hit(10), miss, hit(10)], [0.79, 0.1, 0.79, 0.8, 0.8]);
+  const a = { others: 4 }, b = { others: 4 }, c = { others: 4 }, d = { others: 4 }, alone = { others: 0 };
+  assert.deepEqual([arc.sheet.player.strike(true, a), a.arcs, arc.rolls()], [10, [11, 11], 2]); // both come up; the chain of one is used up
+  assert.deepEqual([arc.sheet.player.strike(true, b), b.arcs, arc.rolls()], [10, [11], 4]); // the second does not
+  assert.deepEqual([arc.sheet.player.strike(true, c), c.arcs, arc.rolls()], [10, undefined, 5]);
+  assert.deepEqual([arc.sheet.player.strike(true, d), d.arcs, arc.rolls()], [0, undefined, 5]); // a miss arcs nowhere
+  assert.deepEqual([arc.sheet.player.strike(true, alone), alone.arcs, arc.rolls()], [10, undefined, 5]); // no other enemy: nothing is rolled
+});
+
+test('Soul Siphon as its text says: each hit drains its share of the spirit the target has left and deals its multiple of the spirit drained more', () => {
+  const { sheet } = wearing({ trigger: 'onHit', effect: 'soul_siphon', params: { spiritPct: 0.5, dmgMult: 1.5 } }, [hit(10)]);
+  // a mob with Spirit 9 (the hand-made mob below): 4 drained (half of 9, rounded down) deal 6 more; then 2 of the 5 left deal 3
+  const ghost = { ...slime, spirit: 9 }, foe = {};
+  const s = wearing({ trigger: 'onHit', effect: 'soul_siphon', params: { spiritPct: 0.5, dmgMult: 1.5 } }, [hit(10), hit(10), miss, hit(10), hit(10)], [], {}, ghost).sheet;
+  const on = bag => s.player.strike(true, { hp: 90, maxHp: 90, foe: bag });
+  assert.deepEqual([on(foe), foe.spirit, on(foe), foe.spirit, on(foe), foe.spirit, on(foe), foe.spirit], [16, 5, 13, 3, 0, 3, 11, 2]);
+  // another mob has its own spirit
+  assert.equal(on({}), 16);
+  // the slime's Spirit of 1 leaves nothing to drain
+  assert.equal(sheet.player.strike(true, { hp: 9, maxHp: 9, foe: {} }), 10);
+});
+
+test('Vengeance as its text says: a sheet tells it, and mobLife() lets a blow that would kill be survived at 1 HP and its heal, the blow dealt back, once a cooldown', () => {
+  const { sheet } = wearing({ trigger: 'onLethal', effect: 'vengeance', params: { cooldownMs: 180000, healPct: 0.2 } }, []);
+  assert.deepEqual(sheet.venge, { seconds: 180, healPct: 0.2 });
+  assert.equal(wearing({ trigger: 'onAttack', effect: 'momentum', params: {} }, []).sheet.venge, null);
+  const g = { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 };
+  const fight = (venge, more = {}) => { const state = { hp: 10, spirit: 5, ...more }; return [mobLife({ G: g, clock: 100, player: { interval: 100, maxHp: 30, venge, strike: () => 0 }, mob: { interval: 2, hp: 50, strike: () => 8 }, state }), state]; };
+  // 8 a blow from 10 HP: out at 4 s. With Vengeance the second blow is survived at 1 + 20% of 30 = 7 HP and the mob
+  // takes its 8 (the player lost the 1 HP it had over 1); the third comes inside the cooldown and kills
+  const [bare] = fight(null), [saved, state] = fight({ seconds: 10, healPct: 0.2 });
+  assert.deepEqual([bare.seconds, bare.died], [4, true]);
+  assert.deepEqual([saved.seconds, saved.died, saved.hits, saved.taken, state.vengeReady], [6, true, [8], 17, 114]);
+  // one that is not ready yet on the fight's clock does nothing
+  assert.deepEqual(fight({ seconds: 10, healPct: 0.2 }, { vengeReady: 105 })[0].seconds, 4);
+  // the blow dealt back can be the mob's end
+  const state2 = { hp: 3, spirit: 5 };
+  const end = mobLife({ G: g, player: { interval: 100, maxHp: 30, venge: { seconds: 10, healPct: 0 }, strike: () => 0 }, mob: { interval: 2, hp: 8, strike: () => 8 }, state: state2 });
+  assert.deepEqual([end.killed, end.died, state2.hp], [true, false, 1]);
 });
 
 test('a sheet tells the resurrect worn and the target its special always strikes; Sure Strike counts each member\'s own attacks', () => {
