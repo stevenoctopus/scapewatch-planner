@@ -58,8 +58,10 @@ export function createTelemetry({ conn, store, getModel, peekModel }) {
   // One game message's results are kept together (same t, n = how many it held) with each result's task progress and
   // HP and, on the first, the XP the server says the message added (xpDrops). That is what tells a double gather or a
   // lucky action's second result from two separate actions, and what each one paid (audit, 8 Dec 2026).
-  const KEEP = ['itemId', 'progress', 'quantity', 'currentHP', 'spiritPoints'];
-  function noteResults(results, xpDrops) {
+  // The first also keeps the message's loot (itemId, quantity, isDouble): the gold of each Bard or Plunder roll is only
+  // there (the gold amounts of most tiers are published nowhere; 10 Dec 2026).
+  const KEEP = ['itemId', 'progress', 'quantity', 'currentHP', 'spiritPoints', 'goldConsumed'];
+  function noteResults(results, xpDrops, loot) {
     const list = (results || []).filter(r => r && r.skill);
     const t = Date.now(), task = S.currentTask;
     list.forEach((r, i) => {
@@ -67,6 +69,7 @@ export function createTelemetry({ conn, store, getModel, peekModel }) {
       const rec = { t, skill: r.skill, activityName: r.activityName, success: !!r.success, xp: r.xp, predSuccess: pred ? pred.success : null, n: list.length, lucky: !!(task && task.lucky && task.skill === r.skill) };
       for (const k of KEEP) if (r[k] !== undefined) rec[k] = r[k];
       if (i === 0 && Array.isArray(xpDrops) && xpDrops.length) rec.xpDrops = xpDrops.map(x => ({ skill: x.skill, xp: x.xp, totalXP: x.totalXP }));
+      if (i === 0 && Array.isArray(loot) && loot.length) rec.loot = loot.filter(x => x && x.itemId).map(x => ({ itemId: x.itemId, quantity: x.quantity, isDouble: !!x.isDouble }));
       stats.results++;
       if (pred) {
         stats.succN++; stats.succPred += pred.success; stats.succActual += r.success ? 1 : 0;
@@ -146,7 +149,7 @@ export function createTelemetry({ conn, store, getModel, peekModel }) {
     else if (type === 'combat_eat') { stats.eats++; }
     else if (type === 'combat_player_died') { stats.deaths++; store.add('results', { t: Date.now(), kind: 'death', taskId: fightStart && fightStart.taskId }).catch(() => {}); }
     else if (type === 'combat_ended') { fightStart = null; lastClear = null; }
-    if (type === 'action') { noteResults(d.results, d.xp); if (d.start) noteDuration(d.start); }
+    if (type === 'action') { noteResults(d.results, d.xp, d.loot); if (d.start) noteDuration(d.start); }
     else if (type === 'action_start') noteDuration(d);
     else if (type === 'action_result') noteResults([d]);
     else if (type === 'queue_update' || (type === 'state_update' && d.taskQueue)) noteRows();

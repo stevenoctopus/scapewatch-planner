@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.42
+// @version      0.51.43
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -239,7 +239,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.42" : "dev";
+  var VERSION = true ? "0.51.43" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -310,6 +310,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     const listeners = /* @__PURE__ */ new Set();
     const waiters = /* @__PURE__ */ new Set();
     const samples = {};
+    const logMessages = [];
     function emit(type) {
       state.version++;
       for (const w of [...waiters]) {
@@ -471,11 +472,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       if (SKIP_SAMPLE.test(type)) return;
       if (type === "game_init") {
         samples[type] = data;
+        logMessages.length = 0;
         return;
       }
       try {
         const s = JSON.stringify(data);
-        if (s && s.length <= 6e4) samples[type] = data;
+        if (!s || s.length > 6e4) return;
+        samples[type] = data;
+        if (data && typeof data.count === "number" && typeof data.total === "number") logMessages.push({ type, t: Date.now(), data });
       } catch (e) {
       }
     }
@@ -548,6 +552,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
     return {
       state,
       samples,
+      logMessages,
       send,
       waitFor,
       refreshCustomState,
@@ -21034,6 +21039,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       customState: custom,
       latest: { currentTask: S.currentTask, taskQueue: S.taskQueue, slayTask: S.slayTask, quests: S.quests, scrolls: S.scrolls },
       messageExamples: Object.fromEntries(Object.entries(conn.samples).filter(([k]) => k !== "game_init")),
+      logMessages: conn.logMessages || [],
       predictionCheck: telemetry ? telemetry.summary() : null,
       knowledge: knowledge ? knowledge.data() : null,
       recorded: telemetry ? await telemetry.exportAll().catch(() => null) : null
@@ -21777,8 +21783,8 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       store.add("actions", rec).catch(() => {
       });
     }
-    const KEEP = ["itemId", "progress", "quantity", "currentHP", "spiritPoints"];
-    function noteResults(results, xpDrops) {
+    const KEEP = ["itemId", "progress", "quantity", "currentHP", "spiritPoints", "goldConsumed"];
+    function noteResults(results, xpDrops, loot) {
       const list = (results || []).filter((r) => r && r.skill);
       const t = Date.now(), task = S.currentTask;
       list.forEach((r, i) => {
@@ -21786,6 +21792,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const rec = { t, skill: r.skill, activityName: r.activityName, success: !!r.success, xp: r.xp, predSuccess: pred ? pred.success : null, n: list.length, lucky: !!(task && task.lucky && task.skill === r.skill) };
         for (const k of KEEP) if (r[k] !== void 0) rec[k] = r[k];
         if (i === 0 && Array.isArray(xpDrops) && xpDrops.length) rec.xpDrops = xpDrops.map((x) => ({ skill: x.skill, xp: x.xp, totalXP: x.totalXP }));
+        if (i === 0 && Array.isArray(loot) && loot.length) rec.loot = loot.filter((x) => x && x.itemId).map((x) => ({ itemId: x.itemId, quantity: x.quantity, isDouble: !!x.isDouble }));
         stats.results++;
         if (pred) {
           stats.succN++;
@@ -21883,7 +21890,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         lastClear = null;
       }
       if (type === "action") {
-        noteResults(d.results, d.xp);
+        noteResults(d.results, d.xp, d.loot);
         if (d.start) noteDuration(d.start);
       } else if (type === "action_start") noteDuration(d);
       else if (type === "action_result") noteResults([d]);
@@ -21925,7 +21932,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.42" : "dev";
+  var VERSION = true ? "0.51.43" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);

@@ -21,6 +21,7 @@ export async function exportData({ conn, version, status, ui, telemetry, knowled
     customState: custom,
     latest: { currentTask: S.currentTask, taskQueue: S.taskQueue, slayTask: S.slayTask, quests: S.quests, scrolls: S.scrolls },
     messageExamples: Object.fromEntries(Object.entries(conn.samples).filter(([k]) => k !== 'game_init')),
+    logMessages: conn.logMessages || [],
     predictionCheck: telemetry ? telemetry.summary() : null,
     knowledge: knowledge ? knowledge.data() : null,
     recorded: telemetry ? await telemetry.exportAll().catch(() => null) : null,

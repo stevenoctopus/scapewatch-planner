@@ -44,3 +44,17 @@ test('telemetry: a lone action_result is recorded as before, with no XP list and
   assert.equal(r.xpDrops, undefined);
   assert.equal(r.success, false);
 });
+
+test('telemetry: an action message keeps its loot once, so each Bard or Plunder roll\'s gold is recorded', () => {
+  const h = harness({ skill: 'plunder', activityId: 'muggers', lucky: false });
+  h.send('action', {
+    results: [{ success: true, skill: 'plunder', activityName: 'Muggers', xp: 10, itemId: 'gold', goldConsumed: 0, progress: 3, quantity: 40 }],
+    xp: [{ skill: 'plunder', xp: 10, totalXP: 2010, level: 20 }],
+    loot: [{ itemId: 'gold', quantity: 7, isDouble: false }, { itemId: 'scrap_coins', quantity: 2 }],
+  });
+  h.send('action', { results: [{ success: false, skill: 'plunder', activityName: 'Muggers', xp: 1, progress: 3, quantity: 40 }], xp: [] });
+  const [a, b] = h.saved.results;
+  assert.deepEqual(a.loot, [{ itemId: 'gold', quantity: 7, isDouble: false }, { itemId: 'scrap_coins', quantity: 2, isDouble: false }]);
+  assert.equal(a.goldConsumed, 0);
+  assert.equal(b.loot, undefined, 'a roll with no loot keeps none');
+});

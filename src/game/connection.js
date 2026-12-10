@@ -18,6 +18,9 @@ export function createConnection(win) {
   const listeners = new Set();
   const waiters = new Set();
   const samples = {}; // latest example of each message type (debug / export)
+  // every message since the login that carried the collection log's count: each names an entry won after the login
+  // message was sent (that message keeps the login's count), so an export can say which entries those are
+  const logMessages = [];
 
   function emit(type) {
     state.version++;
@@ -144,8 +147,13 @@ export function createConnection(win) {
 
   function remember(type, data) {
     if (SKIP_SAMPLE.test(type)) return;
-    if (type === 'game_init') { samples[type] = data; return; }
-    try { const s = JSON.stringify(data); if (s && s.length <= 60000) samples[type] = data; } catch (e) { /* ignore */ }
+    if (type === 'game_init') { samples[type] = data; logMessages.length = 0; return; }
+    try {
+      const s = JSON.stringify(data);
+      if (!s || s.length > 60000) return;
+      samples[type] = data;
+      if (data && typeof data.count === 'number' && typeof data.total === 'number') logMessages.push({ type, t: Date.now(), data });
+    } catch (e) { /* ignore */ }
   }
 
   function onPacket(m) {
@@ -197,7 +205,7 @@ export function createConnection(win) {
   }
 
   return {
-    state, samples, send, waitFor, refreshCustomState,
+    state, samples, logMessages, send, waitFor, refreshCustomState,
     /** Tell listeners the state was changed locally (e.g. an optimistic edit). */
     notify: () => emit('local'),
     onChange: fn => { listeners.add(fn); return () => listeners.delete(fn); },
