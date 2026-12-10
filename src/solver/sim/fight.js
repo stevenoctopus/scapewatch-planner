@@ -196,10 +196,24 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     ...SpecialEffects.defenderPassives(worn, d.itemsData),
   };
   const defender = spirit => ({ ...defence, spirit });
+  // the specials a hit sets off (rule combat.specials: run on the server, played here as their published text says)
+  const onHit = SpecialEffects.getTriggered
+    ? SpecialEffects.getTriggered(worn || {}, d.itemsData, { trigger: 'onHit', weaponStyle: style, weaponId: (worn && worn.mainhand) || '' }).map(x => x.special) : [];
+  const again = onHit.find(s => s.effect === 'extra_strike' && s.params);
+  const roll = modules.rollNow || Math.random, landed = blow => (blow.outcome ? blow.outcome !== 'miss' : blow.finalDamage > 0);
   return {
     player: {
       interval: CombatMath.computeAttack(attacker(true), mobDefence).attackInterval * (1 - (talents.attackSpeedPct || 0) / 100),
-      strike: spirit => CombatMath.resolveAttack(attacker(spirit), mobDefence).finalDamage,
+      // A hit strikes again where a special worn says so (Dual Wield: `chance` to strike again for `dmgMult` of a
+      // strike's damage; the extra strike rolls to hit like any other and can strike again `chain` times).
+      strike: spirit => {
+        let blow = CombatMath.resolveAttack(attacker(spirit), mobDefence), damage = blow.finalDamage;
+        for (let extra = 0; again && landed(blow) && extra <= (again.params.chain || 0) && roll() < again.params.chance; extra++) {
+          blow = CombatMath.resolveAttack(attacker(spirit), mobDefence);
+          damage += Math.floor(blow.finalDamage * (again.params.dmgMult ?? 1));
+        }
+        return damage;
+      },
     },
     mob: {
       interval: CombatMath.computeAttack(mobAttack).attackInterval,

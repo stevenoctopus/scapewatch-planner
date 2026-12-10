@@ -212,6 +212,8 @@ export function loadGame(text, data = {}) { // { G, modules, newClient, newPanel
   // random can be pointed at a simulation's source of numbers, so the game's own roll code runs on those.
   let source = null;
   const rolling = Object.create(Math, { random: { value: () => (source ? source() : Math.random()) } });
+  // rollNow(): a number from that same source, for rolls the game leaves to its server and the simulator plays itself
+  Object.defineProperty(page, 'rollNow', { value: () => rolling.random() });
   for (const m of MODULES) {
     if (!srcs[m]) throw new Error('game rules: the ' + m + ' module was not found in the game script');
     refuse(srcs[m], 'the ' + m + ' module', FORBIDDEN);

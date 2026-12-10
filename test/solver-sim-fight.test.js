@@ -6,6 +6,7 @@ import { fightOdds, mobLife, fightSheet, combatXp } from '../src/solver/sim/figh
 import { PLAN } from '../src/solver/sim/readings.js';
 import { game, logData, logMissing } from './solver/game.js';
 import { emptyAccount } from '../src/solver/entries/index.js';
+import { gameSim } from '../src/solver/sim/game.js';
 
 const G = { SPIRIT_DRAIN_PER_ATTACK: 2, SPIRIT_DRAIN_PER_HIT_TAKEN: 1 };
 const side = (interval, damage, more = {}) => ({ interval, strike: () => damage, ...more });
@@ -268,4 +269,51 @@ test('fightOdds() with food: the lives follow one another as on a slay task, HP 
   // a mob that kills from full HP in one life is not beaten by any food
   const hard = fightOdds(g, { ...sheet, maxHp: 9 }, { lives: 50, food: { ...auto, cooldown: 5, foods: [{ id: 'shrimp', heal: 4 }] } });
   assert.equal(hard.killed, 0);
+});
+
+test('Dual Wield as its text says (an extra strike): a hit has its chance to strike again for its share of a strike\'s damage; the extra strike rolls to hit and can strike again as often as its chain says', () => {
+  const twin = { special: { id: 'dual_wield', trigger: 'onHit', requiresStyle: ['crush'], requiresWeapon: 'club', effect: 'extra_strike', params: { chance: 0.7, dmgMult: 0.5, chain: 1 } } };
+  const fight = (blows, rolls, worn = { mainhand: 'club', special: 'twin' }) => {
+    const asked = [], left = [...blows], us = [...rolls];
+    const modules = { rollNow: () => us.shift(),
+      CombatMath: { computeAttack: a => ({ attackInterval: a.weaponSpeed }), resolveAttack: () => left.shift() },
+      SpecialEffects: { attackerPassives: () => ({}), defenderPassives: () => ({}),
+        getTriggered: (slots, items, ctx) => { asked.push(ctx); return Object.values(slots).filter(id => items[id] && items[id].special && items[id].special.trigger === ctx.trigger && ctx.weaponId.includes(items[id].special.requiresWeapon)).map(id => ({ itemId: id, special: items[id].special })); } } };
+    const sheet = fightSheet(copy({ equipmentLoadouts: { melee_1: worn }, itemsData: { twin } }), rules, modules, slime, { loadout: 'melee_1' });
+    return { damage: sheet.player.strike(true), blows: blows.length - left.length, rolls: rolls.length - us.length, asked };
+  };
+  const hit = finalDamage => ({ outcome: 'hit', finalDamage }), miss = { outcome: 'miss', finalDamage: 0 };
+  // a hit of 10, the 70% comes up: a second strike of 8 pays half, 4; it hit, and its own 70% comes up: a third of 7
+  // pays 3 (rounded down); the chain of one is used up, so no roll is asked after it
+  const all = fight([hit(10), hit(8), hit(7), hit(99)], [0.69, 0.1, 0.1]);
+  assert.deepEqual([all.damage, all.blows, all.rolls], [17, 3, 2]);
+  assert.deepEqual(all.asked[0], { trigger: 'onHit', weaponStyle: 'crush', weaponId: 'club' });
+  // the chance does not come up: the hit alone
+  assert.deepEqual(Object.values(fight([hit(10), hit(8)], [0.7])).slice(0, 3), [10, 1, 1]);
+  // a miss strikes no second time, and an extra strike that misses ends the chain
+  assert.deepEqual(Object.values(fight([miss, hit(8)], [0.1])).slice(0, 3), [0, 1, 0]);
+  assert.deepEqual(Object.values(fight([hit(10), miss, hit(8)], [0.1, 0.1])).slice(0, 3), [10, 2, 1]);
+  // without the weapon it asks for, nothing of it
+  assert.deepEqual(Object.values(fight([hit(10), hit(8)], [0.1], { mainhand: 'fist', special: 'twin' })).slice(0, 3), [10, 1, 0]);
+});
+
+test('real game: a Chaos Dual Wield on a dagger deals what its text says of a strike more: 70% of the hits strike again, and 70% of those that hit once more', { skip: logMissing() || false }, () => {
+  const g = game(), data = logData();
+  // the item adds to the worn stats too (+10 strength), so both sides wear it: one as published, one with its special taken off
+  const dealt = (weapon, special) => {
+    const sim = gameSim(g, data, { seed: 1 });
+    for (const k of ['strike', 'heft']) sim.account.addXp(k, data.xpTable[60] - sim.account.skills[k].xp);
+    for (const id of [weapon, 'dual_wield_c']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
+    if (!special) sim.d.itemsData = { ...sim.d.itemsData, dual_wield_c: { ...sim.d.itemsData.dual_wield_c, special: undefined } };
+    const sheet = fightSheet(sim.d, g.G, g.modules, data.mobTypes.feeble_acid_slime, { loadout: sim.loadout });
+    let a = 7; const own = () => { a = (a * 1103515245 + 12345) % 2147483648; return a / 2147483648; };
+    const was = g.rollWith(own); let total = 0, hits = 0; const n = 40000;
+    try { for (let i = 0; i < n; i++) { const x = sheet.player.strike(true); total += x; if (x > 0) hits++; } } finally { g.rollWith(was); }
+    return { mean: total / n, hit: hits / n };
+  };
+  const plain = dealt('copper_dagger', false), twin = dealt('copper_dagger', true);
+  const want = 1 + 0.7 * plain.hit + 0.49 * plain.hit * plain.hit;
+  assert.ok(plain.hit > 0.3 && Math.abs(twin.mean / plain.mean - want) < 0.03 * want, twin.mean / plain.mean + ' against ' + want);
+  // on a mace it does nothing: it asks for a dagger
+  assert.equal(dealt('copper_mace', true).mean, dealt('copper_mace', false).mean);
 });
