@@ -218,3 +218,11 @@ test('real game: a level of a tree\'s skill is measured with the talent points i
   assert.ok(rung.hours > 0 && rung.gain > rung.hours, JSON.stringify(rung));
   assert.equal(new Set(b.steps.filter(s => s.step.talent).map(s => s.step.talent)).size, 11);
 });
+
+test('real game: a step to begin with that cannot be had as the account then is (a stored order under other rates) is left out and told, not the end of the build', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), dagger = { craft: 'copper_dagger' }, told = [];
+  const built = chainBuild(g, data, sim, { first: [{ skill: 'fish', level: 1 }, dagger, 'raid_gauntlet/gauntlet_banner_t3'], only: [], skills: [], most: 3, log: x => told.push(x) });
+  assert.deepEqual(built.steps.map(s => s.step), [dagger]);
+  assert.deepEqual(told.filter(x => x.skipped).map(x => x.skipped), [{ skill: 'fish', level: 1 }, 'raid_gauntlet/gauntlet_banner_t3']);
+  assert.deepEqual(told.filter(x => x.step).map(x => [x.step, x.first]), [[dagger, true]]);
+});

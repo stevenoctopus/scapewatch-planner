@@ -27,7 +27,7 @@
 import { planOf, currentRates } from './plan.js';
 import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
-import { chainPlan, poolDraw, craftsOf } from './chain.js';
+import { chainPlan, stepCost, poolDraw, craftsOf } from './chain.js';
 import { PLAN } from '../sim/readings.js';
 
 // the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
@@ -107,7 +107,8 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
 }
 
 /**
- * first: steps to begin with, as given. only: the entry ids to choose among (all otherwise). skills: the skills
+ * first: steps to begin with, in their order (one that cannot be had as the account then is, is left out and told
+ * to the log as { i, skipped, why }; one taken is told with `first`). only: the entry ids to choose among (all otherwise). skills: the skills
  * whose rungs to choose among (all otherwise). worth: the hours an entry has to save, by milestones.js' reading, to
  * be a candidate. gear: the next smithed sets are candidates too (on where `only` is not given): of the two lowest
  * tiers that have a piece better than what the account wears in its slot, the pieces as one step ({ craft: [items] }),
@@ -204,8 +205,16 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   };
   const told = (i, step, note, plan) => { if (log) log({ i, step, ...note, ...(plan ? { plan: plan.hours } : {}) }); return step; };
   let table = null, age = 0, reach = null;
+  const opening = [...first];
   const pick = (i, done) => {
-    if (i < first.length) { notes.push({}); return told(i, first[i], {}); }
+    // the steps to begin with, in their order; one that cannot be had as the account then is, is left out and told
+    while (opening.length) {
+      const step = opening.shift();
+      try { stepCost(game, data, sim, step, { readings }); } catch (e) { if (log) log({ i, skipped: step, why: e.message }); continue; }
+      notes.push({});
+      if (log) log({ i, step, first: true });
+      return step;
+    }
     while (pending.length) { const next = pending.shift(); if (!passed(next.step)) { notes.push(next.note); return told(i, next.step, next.note); } }
     if (i >= most) return null;
     if (talents) { const t = talentPick(i); if (t) { notes.push(t.note); return told(i, t.step, t.note); } }
