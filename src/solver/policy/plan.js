@@ -566,6 +566,17 @@ export function fightOf(game, data, sim, e, { food = fightFood(game, sim), readi
   return { ...fightOdds(game, sheet, { lives: 100, readings, food }), node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle };
 }
 
+/** The food a dungeon's dry runs are played on: the best one the account's levels reach (its item id), or null. */
+export function raidFood(game, sim) {
+  const d = sim.d, heal = healOf(game, d), level = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
+  let food = null;
+  for (const a of sim.log.world.activities.values()) {
+    const item = d.itemsData && d.itemsData[a.id];
+    if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
+  }
+  return food;
+}
+
 const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are played again only when what they hang on changes
 
 /**
@@ -576,12 +587,8 @@ const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are pl
  * what the account owns (unlocks, pets, capes, the number of log entries).
  */
 export function raidsOf(game, data, sim, { runs = 20 } = {}) {
-  const d = sim.d, heal = healOf(game, d), level = skill => sim.account.skills[skill] ? sim.account.skills[skill].level : 1;
-  let food = null;
-  for (const a of sim.log.world.activities.values()) {
-    const item = d.itemsData && d.itemsData[a.id];
-    if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
-  }
+  const d = sim.d, level = skill => sim.account.skills[skill] ? sim.account.skills[skill].level : 1;
+  const food = raidFood(game, sim);
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
   const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null]);
@@ -684,12 +691,7 @@ export function chaosOf(game, data, sim, { runs = 10 } = {}) {
   const level = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
   if (!raid || (raid.slayLevelRequired || 1) > level('slay') || (raid.delveLevelRequired || 1) > level('delve')) return null;
   if (sim.chaosKey && !sim.book.owned.has(sim.chaosKey)) return null;
-  const heal = healOf(game, d);
-  let food = null;
-  for (const a of sim.log.world.activities.values()) {
-    const item = d.itemsData && d.itemsData[a.id];
-    if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
-  }
+  const heal = healOf(game, d), food = raidFood(game, sim);
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
   const stamp = JSON.stringify([runs, sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null]);

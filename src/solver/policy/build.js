@@ -25,7 +25,7 @@
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
 import { planOf, currentRates, heldReach, hadReach } from './plan.js';
-import { strengthFor } from './strength.js';
+import { strengthFor, clearFor } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, stepCost, poolDraw, craftsOf, chainCan } from './chain.js';
 import { suits } from '../sim/gear.js';
@@ -88,6 +88,8 @@ const smithedSet = (data, sim, tier) => {
 };
 
 const FOOD = ['fish', 'cook'];
+const tiered = (data, raidId) => (data.raids || []).some(r => r.id === raidId && !r.endless && r.bossWave);
+const clearsKept = new WeakMap(); // sim → { stamp of the account, found: Map(dungeon → gatesOf's search for it) }
 
 /**
  * The steps that have to come before entry `id` for the account of `sim` as it is: the levels its quest asks, and
@@ -98,34 +100,57 @@ const FOOD = ['fish', 'cook'];
  * then the strength in that set; where the set alone does not do it, with the food of that tier (Fish and Cook at
  * the tier's level, before the set). (The lowest tier is a rule of thumb: a higher one asks less training and more
  * smithing. The chain's own hours say whether the whole is worth taking, not whether another tier was better.)
- * [] where nothing stands before the entry that this reads; a mob no set makes beatable within `reach` gives no
- * gate either (the entry cannot be had then, and its cost says so).
+ * A tiered dungeon's entry (a run of it) is read the same way where the account does not clear the dungeon
+ * (strength.js clearFor: the damage whose levels give one clear in the plan's dry runs, with the Slay and Delve
+ * levels the dungeon asks; the search is kept for the account as it stands, a dungeon has many entries).
+ * [] where nothing stands before the entry that this reads; a mob or dungeon no set makes beatable within `reach`
+ * gives no gate either (the entry cannot be had then, and its cost says so).
  */
 export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had = null } = {}) {
   const skills = sim.account.skills, entry = sim.log.entries.find(e => e.id === id);
   const before = new Map(), after = new Map(), crafts = [];
   const ask = (map, skill, level) => { if (level > skills[skill].level && level > (map.get(skill) || 0)) map.set(skill, level); };
-  let beaten = null;
+  // what stands before a mob or a dungeon: find(wearing) is strength.js' answer in what the account wears (null) or
+  // in a set. { need, set: the pieces to make first, level: their tier's, food: with that tier's food }
+  const search = (find, sets = true) => {
+    let need = find(null);
+    for (let tier = 0; !need && sets && tier < game.G.TIER_LEVELS.length; tier++) {
+      const set = smithedSet(data, sim, tier), level = game.G.TIER_LEVELS[tier];
+      if (!set.length) continue;
+      need = find(set);
+      if (need) return { need, set, level, food: false };
+      // not on the food the account can make: with the food of that tier (strength.js fights on what Fish and Cook reach)
+      const was = FOOD.map(skill => ({ ...skills[skill] }));
+      for (const skill of FOOD) { skills[skill].level = Math.max(skills[skill].level, level); skills[skill].xp = Math.max(skills[skill].xp, data.xpTable[level]); }
+      try { need = find(set); } finally { FOOD.forEach((skill, i) => Object.assign(skills[skill], was[i])); }
+      if (need) return { need, set, level, food: true };
+    }
+    return { need, set: [], level: 0, food: false };
+  };
+  const take = found => {
+    // (one set for the entry: a second mob or dungeon that asks for gear is read in what the account wears)
+    if (found.set.length && !crafts.length) { crafts.push(...found.set); for (const skill of ['mine', 'smith', ...(found.food ? FOOD : [])]) ask(before, skill, found.level); }
+    for (const s of (found.need && (!found.set.length || crafts[0] === found.set[0]) && found.need.steps) || []) ask(after, s.skill, s.level);
+  };
+  let rates = null;
   for (const w of entry.need.ways || []) {
     if (w.from.of === 'quest') {
       const quest = data.quests.find(q => q.id === w.from.quest);
       for (const [skill, level] of Object.entries((quest && quest.levelRequirements) || {})) ask(after, skill, level);
     } else if (w.from.of === 'lootRoll') {
-      beaten = beaten || currentRates(game, data, sim, readings).mobs;
-      if (beaten[w.from.encounter] || (had && had.mobs[w.from.encounter])) continue; // (`had`: a mob the account once beat is its own still: plan.js planInput)
-      let need = strengthFor(game, data, sim, w.from.encounter, { most: reach, readings });
-      for (let tier = 0; !need && !crafts.length && tier < game.G.TIER_LEVELS.length; tier++) {
-        const set = smithedSet(data, sim, tier), level = game.G.TIER_LEVELS[tier];
-        if (!set.length) continue;
-        need = strengthFor(game, data, sim, w.from.encounter, { wearing: set, most: reach, readings });
-        if (need) { crafts.push(...set); for (const skill of ['mine', 'smith']) ask(before, skill, level); continue; }
-        // not on the food the account can make: with the food of that tier (strength.js fights on what Fish and Cook reach)
-        const was = FOOD.map(skill => ({ ...skills[skill] }));
-        for (const skill of FOOD) { skills[skill].level = Math.max(skills[skill].level, level); skills[skill].xp = Math.max(skills[skill].xp, data.xpTable[level]); }
-        try { need = strengthFor(game, data, sim, w.from.encounter, { wearing: set, most: reach, readings }); } finally { FOOD.forEach((skill, i) => Object.assign(skills[skill], was[i])); }
-        if (need) { crafts.push(...set); for (const skill of ['mine', 'smith', ...FOOD]) ask(before, skill, level); }
-      }
-      for (const s of (need && need.steps) || []) ask(after, s.skill, s.level);
+      rates = rates || currentRates(game, data, sim, readings);
+      if (rates.mobs[w.from.encounter] || (had && had.mobs[w.from.encounter])) continue; // (`had`: a mob the account once beat is its own still: plan.js planInput)
+      take(search(wearing => strengthFor(game, data, sim, w.from.encounter, { wearing, most: reach, readings }), !crafts.length));
+    } else if (w.from.of === 'run' && tiered(data, w.from.raid)) {
+      // a dungeon it does not clear (plan.js: one clear in the dry runs makes a dungeon the account's own)
+      rates = rates || currentRates(game, data, sim, readings);
+      if (rates.raids[w.from.raid] || (had && had.raids[w.from.raid])) continue;
+      // (a dungeon has many entries: its search is kept while the levels, the gear and what the account owns stay)
+      const d = sim.d, stamp = JSON.stringify([reach, sim.loadout, (d.equipmentLoadouts || {})[sim.loadout], Object.values(skills).map(x => x.level), d.collectionsCount || 0, d.raidTrees || null, d.activePotions || null]);
+      let kept = clearsKept.get(sim);
+      if (!kept || kept.stamp !== stamp) clearsKept.set(sim, kept = { stamp, found: new Map() });
+      if (!kept.found.has(w.from.raid)) kept.found.set(w.from.raid, search(wearing => clearFor(game, data, sim, w.from.raid, { wearing, most: reach, readings })));
+      take(kept.found.get(w.from.raid));
     }
   }
   const levels = map => [...map].flatMap(([skill, level]) => rungs(sim, skill, level));

@@ -3,9 +3,9 @@
 // are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { strengthFor } from '../src/solver/policy/strength.js';
+import { strengthFor, clearFor } from '../src/solver/policy/strength.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { fightsOf, BEATEN } from '../src/solver/policy/plan.js';
+import { fightsOf, raidsOf, BEATEN } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -42,4 +42,34 @@ test('real game: what it takes to beat the mushroom with a Copper Dagger: fight 
   const kills = (r.x.get('kill:feeble_mushroom@p1') || 0) + (r.x.get('luckykill:feeble_mushroom@p1') || 0);
   assert.ok(kills > 80 && kills <= 100 + 1e-6, kills + ' mushroom kills for a 1 in 100 drop');
   assert.ok(r.phases[0].hours > 1, r.phases[0].hours + ' h of training');
+});
+
+test('real game: what it takes to clear a dungeon (clearFor): the least fight damage whose levels give one clear in the plan\'s dry runs, and the Slay and Delve levels the dungeon asks', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  for (const id of ['iron_dagger']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  // as it is, the account enters the Feeble Dungeon and clears none of the plan's twenty dry runs
+  assert.equal(raidsOf(g, data, sim).feeble.cleared, 0);
+  const before = JSON.stringify(skills), worn = JSON.stringify(sim.d.equipmentLoadouts);
+  const need = clearFor(g, data, sim, 'feeble');
+  assert.ok(need.damage > 1000 && need.damage < 5e6, need.damage + ' damage');
+  assert.ok(need.split >= 0 && need.split <= 1);
+  assert.ok(Object.keys(need.levels).length > 0 && Object.keys(need.levels).every(s => ['strike', 'heft', 'life', 'dodge', 'defend'].includes(s)), JSON.stringify(need.levels));
+  // the steps: those levels alone (Slay 10 and Delve 1 are reached)
+  assert.deepEqual(need.steps.map(s => [s.skill, s.level]).sort(), Object.entries(need.levels).sort());
+  assert.deepEqual([JSON.stringify(skills), JSON.stringify(sim.d.equipmentLoadouts)], [before, worn]); // the account is as it was
+  // at those levels a dry run does clear; a dungeon it clears then asks nothing
+  for (const [s, l] of Object.entries(need.levels)) sim.account.addXp(s, data.xpTable[l] - skills[s].xp);
+  sim.touch();
+  assert.ok(raidsOf(g, data, sim).feeble.cleared > 0);
+  assert.deepEqual(clearFor(g, data, sim, 'feeble'), { damage: 0, split: null, levels: {}, steps: [] });
+  // the Dire Dungeon asks more strength than a little damage brings: nothing
+  assert.equal(clearFor(g, data, sim, 'dire', { most: 500 }), null);
+  // and Slay 30 and Delve 30, which the account lacks: steps too, after the levels of the damage
+  const dire = clearFor(g, data, sim, 'dire', { most: 5e7, splits: [0.5] });
+  assert.ok(dire.damage > need.damage, dire.damage + ' damage');
+  assert.deepEqual(dire.steps.slice(-2), [{ skill: 'slay', level: 30 }, { skill: 'delve', level: 30 }]);
+  assert.equal(skills.slay.level, 20);
+  assert.throws(() => clearFor(g, data, sim, 'chaos'), /strength: no tiered dungeon chaos/);
 });

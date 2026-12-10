@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainBuild, gatesOf, upgradesOf } from '../src/solver/policy/build.js';
-import { strengthFor } from '../src/solver/policy/strength.js';
+import { strengthFor, clearFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { planOf, planDefaults, heldReach, hadReach } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -353,4 +353,50 @@ test('real game: the Chaos pieces above what is worn are candidates (`chaos`) on
   assert.equal(sim.d.equipmentLoadouts[sim.loadout].body, 'starfallen_platebody'); // (the account is left as it was)
   // with `only` and no word of Chaos pieces, none is looked at
   assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
+});
+
+test('real game: an entry of a dungeon the account does not clear has a gate: the strength to clear it (strength.js clearFor), with the Slay and Delve levels it asks, behind smithed gear where training alone does not do it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, print = 'raid_feeble/whetstone_blueprint_1';
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  // all 20 with an Iron Dagger: training alone does it, so the gate is the rungs up to the levels of that damage
+  const need = clearFor(g, data, sim, 'feeble', { most: 1e6 }), steps = gatesOf(g, data, sim, print);
+  assert.ok(need.steps.length > 0 && steps.every(s => s.skill && !s.craft), JSON.stringify(steps));
+  for (const s of need.steps) assert.ok(steps.some(x => x.skill === s.skill && x.level === s.level), JSON.stringify(s));
+  // asked again of the same account, the search is not made again (the same steps)
+  const t = Date.now();
+  assert.deepEqual(gatesOf(g, data, sim, 'raid_feeble/dungeon_tablet_t1'), steps);
+  assert.ok(Date.now() - t < 500, (Date.now() - t) + ' ms');
+  // a dungeon the account has once cleared (`had`) has no gate, nor one it clears now
+  assert.deepEqual(gatesOf(g, data, sim, print, { had: { mobs: {}, raids: { feeble: { seconds: 300 } }, bands: [] } }), []);
+  for (const s of need.steps) sim.account.addXp(s.skill, data.xpTable[s.level] - skills[s.skill].xp);
+  sim.touch();
+  assert.deepEqual(gatesOf(g, data, sim, print), []);
+  // a new account with a Copper Dagger: Slay 10 is part of the gate, as rungs
+  const fresh = gameSim(g, data, { seed: 1 });
+  fresh.items.set('copper_dagger', 1); fresh.equip(fresh.loadout, 'copper_dagger');
+  const gate = gatesOf(g, data, fresh, print);
+  assert.ok(gate.some(s => s.skill === 'slay' && s.level === 10), JSON.stringify(gate));
+  const crafts = gate.filter(s => s.craft).map(s => s.craft);
+  if (crafts.length) { const level = g.G.TIER_LEVELS[data.items[crafts[0]].tier], first = gate.findIndex(s => s.craft); for (const skill of ['mine', 'smith']) if (level > 1) assert.ok(gate.findIndex(s => s.skill === skill && s.level === level) < first); }
+});
+
+test('real game: a whetstone behind the blueprint of a dungeon the account does not clear is taken with the dungeon\'s gate: the training that clears it, the blueprint, the whetstone', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const need = clearFor(g, data, sim, 'feeble', { most: 1e6 });
+  const built = chainBuild(g, data, sim, { only: [], skills: [], whetstones: true, most: 1 }), steps = built.steps.map(s => s.step);
+  const last = steps.at(-1), at = steps.indexOf('raid_feeble/whetstone_blueprint_1');
+  assert.ok(Array.isArray(last.craft) && /^(copper|tin)_whetstone$/.test(last.craft[0]), JSON.stringify(last));
+  assert.equal(at, steps.length - 2);
+  // before the blueprint: rungs alone, up to the levels that clear the Feeble Dungeon, each told as part of the whetstone's gate
+  // (a rung the fights of the steps before it have passed is left out: training Strike pays Dodge too)
+  assert.ok(at > 0 && steps.slice(0, at).every(s => s.level > 20 && s.level <= need.levels[s.skill]), JSON.stringify(steps));
+  assert.ok(need.steps.some(s => steps.slice(0, at).some(x => x.skill === s.skill && x.level === s.level)), JSON.stringify(steps));
+  assert.ok(built.steps.slice(0, -1).every(s => JSON.stringify(s.gate) === JSON.stringify(last)));
+  assert.ok(built.steps.at(-1).gain > 0 && built.steps[at].hours > 0, JSON.stringify(built.steps.at(-1)));
+  assert.equal(skills.strike.level, 20); // (the account is left as it was)
 });

@@ -546,6 +546,17 @@ entry below Chaos owned makes a Chaos Platebody in about 39 h (Chaos mob kills f
 Plunder for the gold) and a Chaos Dagger in about 1,115 h (660 Chaos runs to the wipe for one blade). Not done yet:
 the 10M gold pieces and the tier 10 chest pieces (helm_of_the_depths, phantom_gauntlets, nomad_wraps).
 
+A DUNGEON NOT CLEARED HAS A GATE (strength.js clearFor; build.js gatesOf). An entry that a run of a tiered
+dungeon gives could only be had once the account happened to clear the dungeon; nothing chose a step for getting
+there. Now such an entry has a gate like a mob's drop: the least fight damage whose levels give one clear in the
+plan's twenty dry runs (the plan's own measure of a dungeon that is the account's), the Slay and Delve levels the
+dungeon asks, and where training of up to a million damage does not do it, the lowest tier of smithed set (with
+that tier's food where needed) in which it does. A rule of thumb, as the mob's gate is: jewellery, whetstones,
+gems and talents are not searched. For scale (an estimate): all skills 20 with an Iron Dagger, the Feeble Dungeon
+asks Strike 40, Heft 31, Life 35, Dodge 33, Defend 26: 107 h of fights, after which the plan is 285,000 h shorter
+(1,387,000 h before: its 400M Delve XP came from runs to the wipe, and now comes from clears). The Chaos Dungeon's
+bands have no gate yet.
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = `sinceOf(export)`: every later message that carried the
