@@ -19,7 +19,9 @@ test('real game: the hours of an order of milestones: the lantern first at an ar
   // no milestone first: the plan itself, with what processing takes counted (in every order alike, whether or not
   // it makes an item: orders are compared with one another)
   near(orderPlan(g, data, sim, []).hours, plan.hours);
-  assert.ok(plan.hours > planOf(g, data, sim, { queue: false }).hours + 100, plan.hours + ' with inputs counted');
+  // (compared without the log's first crafts, which only a plan with inputs holds: their XP makes it shorter)
+  const bare = planOf(g, data, sim, { inputs: true, queue: false, firsts: false }).hours;
+  assert.ok(bare > planOf(g, data, sim, { queue: false }).hours + 100, bare + ' with inputs counted');
   const first = orderPlan(g, data, sim, [[lantern]]);
   assert.equal(first.phases.length, 2);
   near(first.phases[0].hours + first.phases[1].hours, first.hours);

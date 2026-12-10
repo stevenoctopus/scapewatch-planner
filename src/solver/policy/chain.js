@@ -85,7 +85,13 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   const out = [];
   let rest = 0, today, far;
   // the step behind the account while `fn` runs, with the XP its answer paid (all put back afterwards)
-  const behind = (step, xp, fn, tasks = {}, took = {}) => {
+  // (the log's first craft or finish of an item: its entry)
+  const firstOf = new Map();
+  for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from.of === 'craft' || w.from.of === 'finish') firstOf.set(w.from.item, e);
+  const behind = (step, xp, fn0, tasks = {}, took = {}, crafted = []) => {
+    // what the step crafted or finished is the log's first of it, where the account does not own that yet
+    const firsts = crafted.map(item => firstOf.get(item)).filter(e => e && !sim.book.owned.has(e.id));
+    const fn = firsts.reduce((inner, e) => () => { sim.book.owned.add(e.id); try { return withOwned(d, e, G.SHARD_SETS, inner); } finally { sim.book.owned.delete(e.id); } }, fn0);
     const was = Object.fromEntries(Object.keys(xp).map(skill => [skill, { ...skills[skill] }]));
     // the bank: what the step's answer took from it is gone, and a mob's drop won is in it (one of the item)
     const bank = new Map();
@@ -160,14 +166,14 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       if (memo && memo.has(at)) { full = memo.get(at); break; }
       try {
         full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got });
-        if (memo && !(probe && kind(taken) === 'level')) memo.set(at, { hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
+        if (memo && !(probe && kind(taken) === 'level')) memo.set(at, { hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, crafted: full.crafted, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
         break;
       } catch (e) { if (!refused || Array.isArray(steps)) throw e; refused(i, step, e); }
     }
     const cost = { hours: full.hours, xp: full.xp, tasks: full.tasks, ...(full.took && Object.keys(full.took).length ? { took: full.took } : {}) }, r = full.rates;
     const next = r ? { mobs: { ...got.mobs, ...r.mobs }, raids: { ...got.raids, ...r.raids }, bands: [...new Set([...got.bands, ...(r.chaosSole || [])])] } : got;
     out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
-    behind(taken, cost.xp, () => go(i + 1, next, at), cost.tasks, cost.took);
+    behind(taken, cost.xp, () => go(i + 1, next, at), cost.tasks, cost.took, full.crafted);
   };
   go(0, had || { mobs: {}, raids: {}, bands: [] });
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
@@ -301,6 +307,9 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     }
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)
     if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);
-    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, tasks: done, took, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
+    // what the answer crafts or finishes at least once: the log's first craft of each is had with the step
+    const crafted = [];
+    for (const [id, n] of r.x) if (id.startsWith('craft:') && n >= 1 - 1e-6) crafted.push(id.slice(6));
+    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, tasks: done, took, crafted, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
   }
 }

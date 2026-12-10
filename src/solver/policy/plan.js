@@ -62,6 +62,7 @@ import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
 import { crafting, scrapping, finishing } from '../sim/craft.js';
+import { gatesOf as worldGates } from '../entries/world.js';
 import { plunderGold, withPurses, almsXp } from '../sim/gold.js';
 import { leverCost, leverRange } from '../sim/levers.js';
 
@@ -108,7 +109,7 @@ export function taskWalk({ from, to, distance, bankTrip, slots, bag }) {
  * `order`, whether the nearest of the rows is taken next (nearestShare; false: the tasks in the order they come). `nodes`, whether a plan with the credits its own tasks earn sets the node levers too (nodeFocus). `small`, whether tasks can be rolled small (smallLevers). A plan with the queue takes three to four times as long to solve; a test or a comparison that is not
  * about the queue can turn it off here for all the plans made after.
  */
-export const planDefaults = { queue: true, levers: true, order: true, nodes: true, small: true };
+export const planDefaults = { queue: true, levers: true, order: true, nodes: true, small: true, firsts: true };
 
 // the queue rows found to hold a plan up, kept by the game (economy.js solveEconomy's `active`)
 const rowsKept = new WeakMap();
@@ -852,9 +853,9 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
  * plan does not have at the account's own rates yet); it throws when they cannot be had
  * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, had = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small } = {}) {
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, firsts = planDefaults.firsts, reach = null, had = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small } = {}) {
   const solve = (more, tasks = null) => {
-    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, had, walk, queue, levers, credits: more, order, nodes: tasks, small });
+    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, firsts, reach, had, walk, queue, levers, credits: more, order, nodes: tasks, small });
     const r = lowerBound(input, { active: planRows(game), warm: only ? null : planWarm(game) });
     if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
     return { ...r, rates, worth: worth(r.model, r.rowPrices) };
@@ -1047,7 +1048,7 @@ function goldOf(game, data, sim, rates, readings) {
  * earlier on): what it beat or cleared then is its own still, at those figures where today's dry runs do not give
  * it; a band stays its own while a run of today plays in it. An ESTIMATE on the side of the account at its best.
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, had = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order, nodes = null, small = planDefaults.small } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, firsts = planDefaults.firsts, crafts = [], quests = null, next = false, reach = null, had = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order, nodes = null, small = planDefaults.small } = {}) {
   // (`nodes`: { tasks: { 'skill/activity': tasks }, worth? }, of a plan solved before: the node and quantity levers are set for the walks of those tasks, with the credits the weight levers leave)
   // (`small`: tasks can be rolled small, each activity's with its quantity lever as far down as its skill's own pool pays beside what the node and quantity levers of `nodes` are given)
   // (only in a plan of some entries alone, `only`: a step that wants tasks. In the plan of all that is left tasks come with the grind, small ones gain a two-thousandth, and the solve takes three times as long)
@@ -1081,7 +1082,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const tried = [...Object.keys(rates.raidTries), ...Object.keys(rates.raids)].some(id => !reach || (reach.tries || []).includes(id));
   rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) || tried || (!!c && (!reach || reach.raids.includes(chaosRaid.id))) } };
   const ledger = { ...XP_LEDGER };
-  for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
+  for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities', 'the recipes of a plan that counts what things take: the first crafts and finishes the log asks for, at the bare XP of a craft'] };
   for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };
   // Luck: the XP of Lucky tasks, mirrored (the floor leaves it open because the combat XP of a Lucky slay task is
   // mirrored too and has no proven top; a plan leaves that part out, which is on the side of too many hours)
@@ -1192,19 +1193,59 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     for (const id of Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {})) if (typeof id === 'string' && world.items[id] && !(input.stock[id] > 0)) input.stock[id] = 1;
     // a recipe asked for brings the recipes of its own materials (a gem weapon's base weapon), as far as the levels allow
     const recipes = new Map();
-    const add = id => {
+    // (`later`: a recipe the account's levels, cape or blueprints do not allow yet is taken as it stands in the
+    // game's files, bare XP: a first craft of the log is made on the day it can be, and what it waits for is the
+    // log's too)
+    const add = (id, later = false) => {
       if (recipes.has(id)) return;
       let made;
       try { made = crafting(world, sim.d, () => Infinity, id, { readings }); }
       catch (e) {
         // (a potion is finished at the Brew panel: sim/craft.js finishing, its Brew XP as the panel pays it)
-        try { const f = finishing(world, sim.d, () => Infinity, id); made = { skill: 'brew', xp: f.xp.brew, made: f.made, uses: f.uses }; } catch (e2) { return; }
+        try { const f = finishing(world, sim.d, () => Infinity, id); made = { skill: 'brew', xp: f.xp.brew, made: f.made, uses: f.uses }; }
+        catch (e2) {
+          if (!later) return;
+          if (world.recipes[id]) {
+            const r = world.recipes[id], gates = worldGates(world, { of: 'craft', item: id });
+            made = { skill: r.skill, xp: r.xpPerCraft || 0, made: world.items[id].batchSize || 1, uses: (gates.usesBySkill ? gates.usesBySkill[r.skill] : gates.uses).map(u => ({ itemId: u.itemId, qty: u.qty })) };
+          } else if (world.finishing.has(id)) {
+            const row = world.finishing.get(id)[0];
+            made = { skill: 'brew', xp: row.xp, made: 1, uses: [row.unfPotionId, row.rawId, row.procId].filter(Boolean).map(itemId => ({ itemId, qty: 1 })) };
+          } else return;
+        }
       }
       recipes.set(id, { id, skill: made.skill, xp: made.xp, made: made.made, uses: made.uses.map(u => ({ itemId: u.itemId, qty: u.qty })) });
-      for (const u of made.uses) if (world.recipes[u.itemId]) add(u.itemId);
+      for (const u of made.uses) if (world.recipes[u.itemId]) add(u.itemId, later);
     };
-    crafts.forEach(add);
-    Object.values(sim.drinks || {}).forEach(add); // the potions it drinks in its fights are made as they are used up
+    crafts.forEach(id => add(id));
+    Object.values(sim.drinks || {}).forEach(id => add(id)); // the potions it drinks in its fights are made as they are used up
+    // The first crafts and finishes the log asks for (`firsts`; in a plan of all that is left): each is a recipe
+    // of the plan whose craft makes the entry's own unit (model.js), so the plan makes it once of its materials.
+    // One whose materials the plan has no source of (not gathered, processed, sold at a stall, dropped, left by
+    // the way, made or held) stays as it was, left out, and is told in rates.unpriced
+    const unpriced = [];
+    if (firsts && !only && !now) {
+      const asks = sim.log.entries.filter(e => !sim.book.owned.has(e.id)).flatMap(e => (e.need.ways || []).filter(w => w.from.of === 'craft' || w.from.of === 'finish').slice(0, 1).map(w => ({ entry: e.id, unit: w.from.of, item: w.from.item })));
+      for (const f of asks) add(f.item, true);
+      const sources = new Set(['gold', ...Object.keys(input.stock).filter(id => input.stock[id] > 0)]);
+      for (const a of input.activities) { if (a.input) sources.add(a.id); for (const r of a.loot || []) if (r.itemId) sources.add(r.itemId); }
+      for (const stall of Object.values((input.gold && input.gold.costs) || {})) for (const id of Object.keys(stall.items || {})) sources.add(id);
+      for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from && (w.from.of === 'lootRoll' || w.from.of === 'gathered' || (w.from.of === 'kill' && w.from.band && !w.pool))) sources.add(e.itemId);
+      const known = new Map(), sourced = id => {
+        if (sources.has(id)) return true;
+        if (known.has(id)) return known.get(id);
+        known.set(id, false); // (a recipe that asks for itself has no source)
+        const ok = recipes.has(id) && recipes.get(id).uses.every(u => sourced(u.itemId));
+        known.set(id, ok);
+        return ok;
+      };
+      for (const f of asks) {
+        const r = recipes.get(f.item);
+        if (r && r.uses.every(u => sourced(u.itemId))) r.unit = f.unit; else unpriced.push(f.entry);
+      }
+      for (const [id, r] of [...recipes]) if (!r.uses.every(u => sourced(u.itemId))) recipes.delete(id);
+    }
+    rates = { ...rates, unpriced };
     input.crafts = [...recipes.values()];
     if (input.crafts.length) {
       // what the recipes ask for that a mob drops (a gem): each loot roll of that mob leaves it at its chance
@@ -1221,7 +1262,8 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
         else if (w.from.of === 'kill' && w.from.band && !w.pool) (input.leaves['kill:' + w.from.raid + '/' + w.from.band] ||= {})[e.itemId] = (w.factor || 1) * (w.share || 1);
       }
       // a gem weapon at hand gives its gems back when scrapped, for its gold (rule gem.scrap)
-      input.scraps = Object.keys(input.stock).filter(id => input.stock[id] > 0 && world.items[id] && world.items[id].gemTier).flatMap(id => {
+      // (and one a first craft of the plan makes: its gems go on to the next weapon)
+      input.scraps = [...new Set([...Object.keys(input.stock).filter(id => input.stock[id] > 0), ...input.crafts.filter(c => firsts && !only && !now).map(c => c.id)])].filter(id => world.items[id] && world.items[id].gemTier).flatMap(id => {
         try { const back = scrapping(world, () => Infinity, id); return [{ id, gold: back.gold, gems: back.gems }]; } catch (e) { return []; }
       });
     }

@@ -1079,3 +1079,28 @@ test('real game: potions drunk as needed (`needed`): a dungeon the account clear
   assert.equal(sim.drinksNeeded, undefined);
   assert.ok(currentRates(g, data, sim).raids.savage.potions[potion] > 0);
 });
+
+test('real game: the first crafts and finishes the log asks for are in a plan that counts what things take: each recipe made once of its materials, and one whose materials the plan has no source of is told and left out', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const first = item => sim.log.entries.find(e => (e.need.ways || []).some(w => (w.from.of === 'craft' || w.from.of === 'finish') && w.from.item === item)).id;
+  const dagger = first('copper_dagger'), potion = first('skirmish_potion_t0');
+  const was = planOf(g, data, sim, { inputs: true, firsts: false });
+  // as it was (`firsts` false): nothing makes the first craft, the entry is left out of the plan
+  assert.ok(was.entries.omitted.some(o => o.id === dagger && o.open.includes('craft:copper_dagger')) && !was.model.columns.some(c => c.id === 'craft:copper_dagger'));
+  const plan = planOf(g, data, sim, { inputs: true }), col = id => plan.model.columns.find(c => c.id === id);
+  // the dagger: a recipe of the plan, made at least once of its bars, and its entry is covered; the potion: finished once at the Brew panel
+  assert.deepEqual([col('craft:copper_dagger').makes['craft:copper_dagger'], col('craft:skirmish_potion_t0').makes['finish:skirmish_potion_t0']], [1, 1]);
+  assert.ok(col('craft:copper_dagger').uses['item:copper_bar'] > 0);
+  assert.ok(plan.entries.covered.includes(dagger) && plan.entries.covered.includes(potion));
+  assert.ok(plan.x.get('craft:copper_dagger') >= 1 - 1e-6 && plan.x.get('craft:skirmish_potion_t0') >= 1 - 1e-6);
+  // a recipe of a level the account has not reached is in it too (its level is a need of its entry)
+  assert.ok(plan.entries.covered.includes(first('starfallen_platebody')) && plan.x.get('craft:starfallen_platebody') >= 1 - 1e-6);
+  // what the plan has no source of (a recipe that asks for unopened tier 10 chests) is told, and its entry stays left out
+  const wraps = first('nomad_wraps');
+  assert.ok(plan.rates.unpriced.includes(wraps) && plan.entries.omitted.some(o => o.id === wraps), JSON.stringify(plan.rates.unpriced));
+  // one owned is not asked again; a plan that does not count what things take has none
+  sim.book.owned.add(dagger);
+  assert.ok(!planInput(g, data, sim, { inputs: true }).input.crafts.some(c => c.id === 'copper_dagger' && c.unit));
+  sim.book.owned.delete(dagger);
+  assert.ok(!planOf(g, data, sim).model.columns.some(c => c.id === 'craft:copper_dagger'));
+});

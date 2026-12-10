@@ -528,6 +528,25 @@ Dagger, a plan of 226,000 h grows to 296,000 h drinking Battle Potions (T7) in e
 and to 249,000 h drinking them in dungeons alone (1.7 million): at some 50 s of work a potion, a potion for all
 runs of a dungeon costs more than it saves. Not done yet: spirit potions.
 
+THE FIRST CRAFTS ARE IN THE PLAN (plan.js planInput option `firsts`, planDefaults.firsts, rates.unpriced; model.js
+a recipe's `unit`; chain.js `crafted`). The log asks for the first craft of 383 recipes and the first finish of 61
+potions and soups; a plan used to leave all 444 out, as free. They are not small: expanded to what is not itself
+made, they take 88 million gold, 80,500 Starfallen bars, 54,400 Voidcloth weaves and as many charged Divine
+essences, 7,000 whales, the gems of every dungeon tier, 51 Chaos gems, 17 God gems, 13 Chaos ores, 14 Chaos
+Dungeon components and 7 God ones (a count from the game's recipes, with no gem weapon scrapped for its gems). Now
+a plan of all that is left, when it counts what things take, has every such recipe the account does not own as a
+recipe of its own, made once: the craft makes the entry's unit, its materials come from the plan (gathered,
+processed, bought at a stall, dropped, left by the way, made, held), a gem weapon made can be scrapped for its
+gems, and the XP a craft pays counts. A recipe the account's levels, cape or blueprints do not allow yet is taken
+as it stands in the game's files (its level is a need of its entry, and what it waits for is the log's too). In a
+chain, what a step's answer crafts is the log's first craft of it: its entry is owned behind the step, so the rest
+does not make it again. Seven are still left out and named (`rates.unpriced`): four pieces that ask for a tier 10
+drop of Plunder or Vigor, for unopened tier 10 chests or for both (phantom_gauntlets, nomad_wraps and the two
+above them), and three Potions of Discovery (barding notes and a jar of dirt have no source in a plan yet). What
+of this hangs on the Chaos Dungeon is counted at the floor's figures until the account's own runs reach the band
+(the end of a route takes those gates). A plan with them solves in 0.9 s against 0.6 s after a warm start, 18 s
+cold (estimates).
+
 POTIONS ARE DRUNK WHERE A CLEAR HANGS ON THEM (plan.js drinkAlways option `needed`, withoutRaidPotions; chain.js
 step { drink, needed: true }; build.js gatesOf option `potions`, on by default). The game has one switch for
 potions in dungeons, and the tool that starts the runs can flip it before each. So a potion drunk "as needed" is
@@ -1014,8 +1033,8 @@ entry: the levels its quest asks, and for the drop of a mob the account does not
 finds (the least fight damage that beats it in what the account wears) with the Slay level the mob asks, each
 skill's levels as rungs. Counted for a new account with the dagger: of the 336 entries that save 10 hours or
 more, 107 are drops of mobs it cannot be sent to or beat, 54 are entries of dungeons and the Fortress, 20 are
-tasks of tiers it has not reached, 3 are rewards of quests that ask every skill. Gear for the stronger mobs, the
-higher masters, the dungeons and the Fortress are the gates still missing.
+tasks of tiers it has not reached, 3 are rewards of quests that ask every skill. (Since then gear, food, spices, potions, dungeons, Chaos
+bands and the Fortress have gates too, below; a higher master's mob asks the master's Slay level as a rung.)
 
 A build for an unarmed new account with the measured fall, levels as candidates and quest gates (before the mob
 gate; 16 minutes): the chain ends by itself after 82 steps, when no candidate brings it down any more. Those steps
@@ -1084,7 +1103,8 @@ their own before those hours mean anything.
 
 Luck XP is closed in the plan (`ledger.luck`): Lucky tasks are its source (the combat mirror is left out). The
 400M of the Luck cape are about 2,100 hours of Lucky tasks at the best activities and add 57 hours to the plan
-of a new account. Still left out in a plan: the 383 first crafts and 61 first finishes of the full plan, the Chaos
+of a new account. Still left out in a plan then: the 383 first crafts and 61 first finishes of the full plan (in
+it since: THE FIRST CRAFTS ARE IN THE PLAN, below), the Chaos
 Dungeon's kills, the Ledgers beyond the runs' reach and four Barter almanacs (their stalls' prices are not
 known): 582 to 593 of 2,368 entries.
 

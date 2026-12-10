@@ -455,3 +455,19 @@ test('real game: chains that begin with the same steps plan them once (`memo`): 
   assert.equal(chainCan(g, data, sim, [fish, dagger], { memo: probes }), true);
   assert.equal(probes.size, 1);
 });
+
+test('real game: what a step crafts is the log\'s first craft of it too: behind a craft step (and behind a potion\'s first one made) the entry is owned, so the rest of the plan does not make it again', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const first = item => sim.log.entries.find(e => (e.need.ways || []).some(w => (w.from.of === 'craft' || w.from.of === 'finish') && w.from.item === item)).id;
+  const dagger = first('copper_dagger'), potion = first('skirmish_potion_t0'), count = sim.d.collectionsCount || 0, seen = [];
+  const chain = chainPlan(g, data, sim, i => { seen.push([sim.book.owned.has(dagger), sim.book.owned.has(potion), (sim.d.collectionsCount || 0) - count]); return [{ craft: 'copper_dagger' }, { drink: 'skirmish_potion_t0', needed: true }][i]; }, { rest: false });
+  assert.equal(chain.steps.length, 2);
+  assert.deepEqual(seen, [[false, false, 0], [true, false, 1], [true, true, 2]]);
+  assert.deepEqual([sim.book.owned.has(dagger), sim.book.owned.has(potion), (sim.d.collectionsCount || 0) - count], [false, false, 0]);
+  // an item whose first craft the account owns already is made all the same, and counted once
+  sim.book.owned.add(dagger);
+  const again = [];
+  chainPlan(g, data, sim, i => { again.push((sim.d.collectionsCount || 0) - count); return [{ craft: 'copper_dagger' }][i]; }, { rest: false });
+  assert.deepEqual(again, [0, 0]);
+  sim.book.owned.delete(dagger);
+});

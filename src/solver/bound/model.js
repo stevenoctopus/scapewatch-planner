@@ -323,7 +323,8 @@ export function boundModel(input) {
     // (gold a recipe asks for is the plan's gold, where it keeps one)
     for (const u of c.uses) { const res = u.itemId === 'gold' && gold ? gold : itemRes(u.itemId); uses[res] = (uses[res] || 0) + u.qty; }
     // (the item made is a thing at hand too, `made` of them where a recipe makes a batch: another recipe may ask for it)
-    columns.push({ id: 'craft:' + c.id, hours: 0, uses, makes: { ...xpMakes(c.skill, 1, c.xp), [countable('crafted:' + c.id)]: 1, ...(best.inputs ? { [itemRes(c.id)]: c.made || 1 } : {}) } });
+    // (`unit`: the recipe is a first craft or finish the log asks for, 'craft' or 'finish': the craft makes the entry's unit)
+    columns.push({ id: 'craft:' + c.id, hours: 0, uses, makes: { ...xpMakes(c.skill, 1, c.xp), [countable('crafted:' + c.id)]: 1, ...(c.unit ? { [countable(c.unit + ':' + c.id)]: 1 } : {}), ...(best.inputs ? { [itemRes(c.id)]: c.made || 1 } : {}) } });
   }
 
   // ---- slay: one clear = the kill, the corrupted re-kill when it happens, and the respawn ----
