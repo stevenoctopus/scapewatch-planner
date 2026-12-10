@@ -65,7 +65,7 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
  * still at the floor's figures, not the account's own (plan.js farHours). The account of `sim` is left as it was.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, grown = false } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, grown = false, probe = false } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
@@ -117,12 +117,23 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     }
     // (a pool's step: the member luck gives the account as it now is)
     const taken = kind(step) === 'pool' && !step.got ? { ...step, got: poolDraw(sim, step.pool, { luck }) } : step;
-    const cost = stepCost(game, data, sim, taken, { readings });
+    // (`probe`: a level step is taken as reached, at no hours and without its plan: chainCan)
+    const cost = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepCost(game, data, sim, taken, { readings });
     out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
     behind(taken, cost.xp, () => go(i + 1), cost.tasks);
   };
   go(0);
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
+}
+
+/**
+ * Whether a chain of steps can be had at all, found quickly: its level steps are taken as reached without their
+ * plans (and without the XP their answers pay to other skills), every other step is tried as the account then is.
+ * False where chainPlan would throw at such a step; a level step that cannot be had is not seen here. For a
+ * builder that looks again and again at candidates behind long gates of levels (build.js).
+ */
+export function chainCan(game, data, sim, steps, { readings = PLAN, luck = 1 } = {}) {
+  try { chainPlan(game, data, sim, steps, { readings, luck, rest: false, probe: true }); return true; } catch { return false; }
 }
 
 /**

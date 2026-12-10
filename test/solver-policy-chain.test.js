@@ -2,7 +2,7 @@
 // before it give, the XP it pays carried on, the plan of the rest last. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainPlan, stepCost, stepPlan, poolDraw } from '../src/solver/policy/chain.js';
+import { chainPlan, chainCan, stepCost, stepPlan, poolDraw } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { planOf, farHours } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -229,4 +229,19 @@ test('real game: the rest of a chain with the lever credits its own tasks earn (
   near(grown.restToday, bare.rest, 1e-7);
   assert.ok(grown.rest < 0.97 * bare.rest && grown.hours === grown.rest, grown.rest + ' against ' + bare.rest);
   assert.equal(bare.restToday, undefined);
+});
+
+test('real game: whether a chain of steps can be had at all, quickly (chainCan): its level steps taken as reached, without their plans, every other step tried as the account then is', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1', trowel = 'feeble/feeble_mushroom/enchanted_trowel_t1';
+  const beaten = Object.keys(planOf(g, data, sim, { only: [lantern] }).rates.mobs), before = JSON.stringify(sim.account.skills);
+  assert.ok(beaten.includes('feeble_rage_slime') && !beaten.includes('feeble_mushroom'), beaten.join());
+  // the drop of a mob it beats can be had, after level steps too; the drop of one it does not beat cannot, as chainPlan says
+  assert.equal(chainCan(g, data, sim, [lantern]), true);
+  assert.equal(chainCan(g, data, sim, [{ skill: 'fish', level: 10 }, { skill: 'cook', level: 10 }, lantern]), true);
+  assert.equal(chainCan(g, data, sim, [{ skill: 'fish', level: 10 }, trowel]), false);
+  assert.throws(() => chainPlan(g, data, sim, [trowel], { rest: false }));
+  // level steps alone are not tried, and the account is left as it was
+  assert.equal(chainCan(g, data, sim, [{ skill: 'fish', level: 99 }]), true);
+  assert.equal(JSON.stringify(sim.account.skills), before);
 });

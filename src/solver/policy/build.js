@@ -27,7 +27,7 @@
 import { planOf, currentRates } from './plan.js';
 import { strengthFor } from './strength.js';
 import { milestones } from './milestones.js';
-import { chainPlan, stepCost, poolDraw, craftsOf } from './chain.js';
+import { chainPlan, stepCost, poolDraw, craftsOf, chainCan } from './chain.js';
 import { PLAN } from '../sim/readings.js';
 
 // the levels that open a skill's activities (every tenth level for a skill that has none): where its rungs are
@@ -262,6 +262,9 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         // (a level of Delve or Fortify with the talent points it brings: without them its XP is only owed sooner)
         const points = talents && c.step.skill && R.getTree(c.step.skill) ? talentRun(c.step.skill, c.step.level) : [];
         const left = [...c.gates, c.step, ...points], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
+        // (behind a gate: first whether it can be had at all, the gate's levels taken as reached. The plans of a long
+        // gate are the slow part, and a candidate looked at again mostly still cannot be had)
+        if (c.gates.length && !chainCan(game, data, sim, left.filter(s => !passed(s)), { readings })) throw new Error('not to be had behind its gate');
         const r = chainPlan(game, data, sim, next, { readings, reach: held });
         c.gain = plan.hours - r.hours; c.hours = r.hours - r.rest;
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
