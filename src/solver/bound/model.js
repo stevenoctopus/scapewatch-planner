@@ -92,7 +92,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
 
 /**
  * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
- *          chests: [{ tier, rolls, xp?: { skill, amount } }], encounters: [{ taskId,
+ *          chests: [{ tier, rolls, xp?: { skill, amount } }], kept?: { chest tier: item (a plan: a finished scroll kept as the unopened chest) }, encounters: [{ taskId,
  *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], drops?: { mob: { item: chance a loot roll } }, scraps?: [{ id, gold, gems: { item: n } }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
  *          own?: { seconds, hits: { band: n }, kills?: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, hp?, as?, alone? } (a plan: one run at an account's own figures), or several such, each `as` a name }],
@@ -508,6 +508,9 @@ export function boundModel(input) {
     const makes = c.xp ? xpMakes(c.xp.skill, 1, c.xp.amount) : {};
     makes[roll] = c.rolls;
     columns.push({ id: 'open:t' + c.tier, hours: 0, uses: { [scroll]: 1 }, makes });
+    // (a plan whose recipes ask for the chest itself, input.kept: { tier: item }: it is kept and not opened)
+    const kept = best.inputs && (input.kept || {})[c.tier];
+    if (kept) columns.push({ id: 'keep:' + kept, hours: 0, uses: { [scroll]: 1 }, makes: { [itemRes(kept)]: 1 } });
   }
   columns.push({ id: 'idle', hours: 1, makes: { [slot]: slotsPerHour } });
   // ---- fights: an hour of nothing but hitting, on a slay task or off it, and what a point of damage pays ----

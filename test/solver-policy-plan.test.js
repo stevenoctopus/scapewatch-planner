@@ -1080,7 +1080,7 @@ test('real game: potions drunk as needed (`needed`): a dungeon the account clear
   assert.ok(currentRates(g, data, sim).raids.savage.potions[potion] > 0);
 });
 
-test('real game: the first crafts and finishes the log asks for are in a plan that counts what things take: each recipe made once of its materials, and one whose materials the plan has no source of is told and left out', { skip }, () => {
+test('real game: the first crafts and finishes the log asks for are in a plan that counts what things take: each recipe made once of its materials, what the log\'s own rolls leave among them', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
   const first = item => sim.log.entries.find(e => (e.need.ways || []).some(w => (w.from.of === 'craft' || w.from.of === 'finish') && w.from.item === item)).id;
   const dagger = first('copper_dagger'), potion = first('skirmish_potion_t0');
@@ -1095,9 +1095,21 @@ test('real game: the first crafts and finishes the log asks for are in a plan th
   assert.ok(plan.x.get('craft:copper_dagger') >= 1 - 1e-6 && plan.x.get('craft:skirmish_potion_t0') >= 1 - 1e-6);
   // a recipe of a level the account has not reached is in it too (its level is a need of its entry)
   assert.ok(plan.entries.covered.includes(first('starfallen_platebody')) && plan.x.get('craft:starfallen_platebody') >= 1 - 1e-6);
-  // what the plan has no source of (a recipe that asks for unopened tier 10 chests) is told, and its entry stays left out
-  const wraps = first('nomad_wraps');
-  assert.ok(plan.rates.unpriced.includes(wraps) && plan.entries.omitted.some(o => o.id === wraps), JSON.stringify(plan.rates.unpriced));
+  // what a first craft asks for that the log's own rolls leave is at hand by them: a Barding Notes by Bard's actions
+  // (its share of the misc row), a tier 10 Thief's Gauntlets by the tier 10 Plunder action, the tier 10 Wayfarer's
+  // Wrap by a tier 10 chest roll, and a tier 10 chest by a finished scroll that is kept and not opened
+  const way = (item, of) => sim.log.entries.find(e => e.itemId === item).need.ways.find(w => w.from.of === of);
+  const makes = (res, item) => { const c = plan.model.columns.find(c => c.makes && c.makes[res] > 0 && c.makes['item:' + item] > 0); return c && c.makes['item:' + item] / c.makes[res]; };
+  const notes = way('barding_notes', 'action');
+  near(makes('action:bard/' + notes.from.activity, 'barding_notes'), notes.chance);
+  near(makes('action:plunder/t10', 'thiefs_gauntlets_t10'), way('thiefs_gauntlets_t10', 'action').chance);
+  near(makes('chestRoll:t10', 'wayfarer_wrap_t10'), way('wayfarer_wrap_t10', 'chestRoll').chance);
+  assert.deepEqual([col('keep:treasure_chest_t10').uses, col('keep:treasure_chest_t10').makes], [{ 'scroll:t10': 1 }, { 'item:treasure_chest_t10': 1 }]);
+  assert.deepEqual([col('craft:nomad_wraps').uses['item:treasure_chest_t10'], col('craft:nomad_wraps').uses['item:wayfarer_wrap_t10'], col('craft:phantom_gauntlets').uses['item:thiefs_gauntlets_t10']], [25, 1, 1]);
+  // so every first craft is in the plan: the 75 chests of the two wraps are kept, none is left out
+  assert.deepEqual(plan.rates.unpriced, []);
+  assert.ok(plan.x.get('keep:treasure_chest_t10') >= 75 - 1e-6, plan.x.get('keep:treasure_chest_t10'));
+  for (const item of ['nomad_wraps', 'strider_wraps', 'phantom_gauntlets', 'syndicate_gauntlets', 'potion_of_discovery_t2']) assert.ok(plan.entries.covered.includes(first(item)), item);
   // one owned is not asked again; a plan that does not count what things take has none
   sim.book.owned.add(dagger);
   assert.ok(!planInput(g, data, sim, { inputs: true }).input.crafts.some(c => c.id === 'copper_dagger' && c.unit));

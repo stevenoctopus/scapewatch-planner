@@ -540,9 +540,14 @@ processed, bought at a stall, dropped, left by the way, made, held), a gem weapo
 gems, and the XP a craft pays counts. A recipe the account's levels, cape or blueprints do not allow yet is taken
 as it stands in the game's files (its level is a need of its entry, and what it waits for is the log's too). In a
 chain, what a step's answer crafts is the log's first craft of it: its entry is owned behind the step, so the rest
-does not make it again. Seven are still left out and named (`rates.unpriced`): four pieces that ask for a tier 10
-drop of Plunder or Vigor, for unopened tier 10 chests or for both (phantom_gauntlets, nomad_wraps and the two
-above them), and three Potions of Discovery (barding notes and a jar of dirt have no source in a plan yet). What
+does not make it again. Seven of them ask for things only the log's own rolls give, and those are at hand by the
+rolls (`input.leaves`, `input.kept`; model.js `keep`): a Barding Notes by a Bard action, at its share of the misc
+row as the plan reads it (rule bard.misc, unknown: 4 of 14.5); a tier 10 Thief's Gauntlets by the tier 10 Plunder
+action (1 in 10,000) and the tier 10 Wayfarer's Wrap by a tier 10 chest roll (1 in 600), each the same drop the
+log asks for, so the piece made of it costs no second one; and a tier 10 chest by a finished tier 10 scroll that
+is kept and not opened (rule scroll.chest), 75 of them for the two wraps. None is left out now (`rates.unpriced`
+is empty on the game's files; a recipe whose materials had no source would be named there and left out). An armed
+new account's plan grows by about 1,150 h for it, 75 more tier 10 scrolls among some 880 (an estimate). What
 of this hangs on the Chaos Dungeon is counted at the floor's figures until the account's own runs reach the band
 (the end of a route takes those gates). A plan with them solves in 0.9 s against 0.6 s after a warm start, 18 s
 cold (estimates).

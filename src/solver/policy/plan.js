@@ -1231,6 +1231,8 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
       for (const a of input.activities) { if (a.input) sources.add(a.id); for (const r of a.loot || []) if (r.itemId) sources.add(r.itemId); }
       for (const stall of Object.values((input.gold && input.gold.costs) || {})) for (const id of Object.keys(stall.items || {})) sources.add(id);
       for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from && (w.from.of === 'lootRoll' || w.from.of === 'gathered' || (w.from.of === 'kill' && w.from.band && !w.pool))) sources.add(e.itemId);
+      // (and what the log's own rolls leave: a thing of an action's table, of a chest roll, a chest of a finished scroll)
+      for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from && !w.pool && ((w.from.of === 'action' && w.chance > 0) || w.from.of === 'chestRoll' || w.from.of === 'scroll')) sources.add(e.itemId);
       const known = new Map(), sourced = id => {
         if (sources.has(id)) return true;
         if (known.has(id)) return known.get(id);
@@ -1255,11 +1257,20 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
       // and what gathering or a raid's kills leave by the way (model.js `leaves`): a Chaos or God raw, by the item
       // gathered at its chance (rule raw.godChaos); a Chaos Dungeon component, by the hit of its band (its share of
       // the fifth of the band's rate: rule chaos.specialCurve)
-      input.leaves = {};
+      // a thing the log has by a roll of an action that no loot row of the plan's activities gives as an item
+      // (Barding Notes, at its share of Bard's misc row as the plan reads it: rule bard.misc; a Thief's Gauntlets by
+      // the Plunder action of its tier), by the action at its chance; the Wayfarer's Wrap, by the chest roll of its
+      // tier (rule chest.rolls); and a chest, by a finished scroll that is kept and not opened (input.kept: { tier:
+      // item }, model.js `keep`; rule scroll.chest)
+      input.leaves = {}; input.kept = {};
+      const looted = new Set(input.activities.flatMap(a => (a.loot || []).map(r => r.itemId).filter(Boolean)));
       for (const e of sim.log.entries) for (const w of e.need.ways || []) {
         if (!w.from || !asked.has(e.itemId)) continue;
         if (w.from.of === 'gathered') (input.leaves['gathered:' + w.from.item] ||= {})[e.itemId] = w.chance;
         else if (w.from.of === 'kill' && w.from.band && !w.pool) (input.leaves['kill:' + w.from.raid + '/' + w.from.band] ||= {})[e.itemId] = (w.factor || 1) * (w.share || 1);
+        else if (w.from.of === 'action' && w.chance > 0 && !w.pool && !looted.has(e.itemId)) (input.leaves['action:' + w.from.skill + '/' + (w.from.activity !== undefined ? w.from.activity : 't' + w.from.tier)] ||= {})[e.itemId] = w.chance;
+        else if (w.from.of === 'chestRoll' && !w.pool) (input.leaves['chestRoll:t' + w.from.tier] ||= {})[e.itemId] = w.chance;
+        else if (w.from.of === 'scroll') input.kept[w.from.tier] = e.itemId;
       }
       // a gem weapon at hand gives its gems back when scrapped, for its gold (rule gem.scrap)
       // (and one a first craft of the plan makes: its gems go on to the next weapon)
