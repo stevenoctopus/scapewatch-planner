@@ -243,3 +243,24 @@ test('real game: the jewellery its mobs drop is a candidate (`drops`): an amulet
   // with `only` and no word of drops, none is looked at
   assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
 });
+
+test('real game: the specials of the Chaos Dungeon bands the account plays in are candidates (`specials`): a band\'s next special, whichever luck gives, by the gain of the ones worth wearing; a special owned is put on where the chain falls for it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[30] - sim.account.skills[k].xp);
+  sim.items.set('aluminum_dagger', 1); sim.equip(sim.loadout, 'aluminum_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() });
+  sim.book.owned.add(sim.chaosKey); sim.touch();
+  // (a luck under which the first band's next special is Dual Wield: a dagger's)
+  const luck = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].find(n => poolDraw(sim, 'chaos_t1', { luck: n }) === 'raid_chaos/dual_wield_t1');
+  assert.ok(luck, 'no luck gives Dual Wield first');
+  const told = [], built = chainBuild(g, data, sim, { only: [], skills: [], specials: ['chaos_t1'], most: 2, luck, log: x => told.push(x) });
+  // the band's pool first: a hit for its next special, worth the mean of what its members worth wearing gain
+  assert.deepEqual([built.steps[0].step, built.steps[0].got], [{ pool: 'chaos_t1' }, 'raid_chaos/dual_wield_t1']);
+  assert.ok(built.steps[0].hours > 0 && built.steps[0].gain > 0, JSON.stringify(built.steps[0]));
+  // then the special it gave is put on: no hours, and the chain falls
+  assert.deepEqual([built.steps[1].step, built.steps[1].hours], [{ wear: 'dual_wield_t1' }, 0]);
+  assert.ok(built.steps[1].gain > 0 && built.steps[1].rate === Infinity, JSON.stringify(built.steps[1]));
+  assert.equal(sim.d.equipmentLoadouts[sim.loadout].special, undefined); // (the account is left as it was)
+  // with `only` and no word of specials, none is looked at
+  assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
+});

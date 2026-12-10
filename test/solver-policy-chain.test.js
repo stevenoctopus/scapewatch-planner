@@ -261,3 +261,27 @@ test('real game: a mob\'s drop that is gear and suits the loadout is put on once
   const a = chainPlan(g, data, sim, [stab]), b = chainPlan(g, data, sim, [range]);
   assert.ok(a.rest < b.rest - 1, a.rest + ' against ' + b.rest);
 });
+
+test('real game: gear worn as a step of its own (a special won in the Chaos Dungeon): no hours, on the loadout for every step after it and for the rest; what is not owned cannot be worn', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[30] - sim.account.skills[k].xp);
+  sim.items.set('aluminum_dagger', 1); sim.equip(sim.loadout, 'aluminum_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() });
+  sim.book.owned.add(sim.chaosKey); sim.touch();
+  assert.throws(() => chainPlan(g, data, sim, [{ wear: 'dual_wield_t1' }], { rest: false }), /chain: wear dual_wield_t1: not owned when its step comes/);
+  assert.throws(() => chainPlan(g, data, sim, [{ wear: 'raw_shrimp' }], { rest: false }), /chain: wear raw_shrimp: no gear/);
+  // the next special of the first band, whichever luck gives, then put on: the step after sees it worn
+  const got = poolDraw(sim, 'chaos_t1'), item = got.split('/').at(-1), seen = [];
+  const chain = chainPlan(g, data, sim, i => { seen.push(sim.d.equipmentLoadouts[sim.loadout].special); return [{ pool: 'chaos_t1' }, { wear: item }][i] || null; }, { rest: false });
+  assert.deepEqual(seen, [undefined, undefined, item]);
+  assert.ok(chain.steps[0].hours > 0 && chain.steps[0].got === got);
+  assert.deepEqual(chain.steps[1], { step: { wear: item }, hours: 0, xp: {}, tasks: {} });
+  assert.equal(sim.d.equipmentLoadouts[sim.loadout].special, undefined); // (the account is left as it was)
+  // Dual Wield with a dagger: the rest is played with it on, in fewer hours than with it only owned
+  const dual = 'raid_chaos/dual_wield_t1';
+  const worn = chainPlan(g, data, sim, [dual, { wear: 'dual_wield_t1' }]), owned = chainPlan(g, data, sim, [dual]);
+  near(worn.steps[0].hours, owned.steps[0].hours);
+  assert.ok(worn.rest < owned.rest - 1, worn.rest + ' against ' + owned.rest);
+  // worn once: a second time is no step
+  assert.throws(() => chainPlan(g, data, sim, [dual, { wear: 'dual_wield_t1' }, { wear: 'dual_wield_t1' }], { rest: false }), /chain: wear dual_wield_t1: worn already/);
+});

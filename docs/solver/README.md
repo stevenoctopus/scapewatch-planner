@@ -456,6 +456,16 @@ scale (estimates, no log entry owned, so on the low side): all 50 in a tier 5 sm
 its own (runs end at waves 32 to 49); all 99 in a tier 10 set has t1 to t4 (waves 74 to 77), and its 4,800 runs
 reset at wave 70 for the 18 specials of band t4 are 2,700 h of runs and some 6,000 h of food.
 
+SPECIALS AS STEPS OF A ROUTE (chain.js `{ wear: item }`, build.js option `specials`): gear the account owns by a
+log entry can be put on the loadout it fights with as a step of its own, at no hours. The special slot has no
+rule of thumb (a special changes how the account fights), so the builder measures it by the plan: a special
+owned and not worn is a candidate to put on, taken wherever the chain falls for it, and each band the account
+has as its own is a candidate for its next special, whichever luck gives, worth the mean gain of its members
+measured worn (a member the weapon cannot trigger, or of a family worn at that tier or higher, gains nothing).
+The Reducer and the Extender are specials too, so they are measured the same way once owned. For scale (an
+estimate): all 50 in a tier 5 set with a dagger, a hit of band t1 costs 4.2 h and is worth 1,500 h on average;
+putting on a Tier 1 Bloodscent saves 400 h. Not chosen yet: the clones' loadouts, a second style.
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = the export's messageExamples: a later message that carries

@@ -44,15 +44,17 @@ export function poolDraw(sim, id, { luck = 1 } = {}) {
   return left[left.length - 1].id;
 }
 
-const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : 'level');
+const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : step.wear !== undefined ? 'wear' : 'level');
 /** The items of a craft step: one item or, for a set made as one step, several. */
 export const craftsOf = step => [].concat(step.craft);
-const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' + '), pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, level: () => step.skill + ' ' + step.level })[kindOf(step)]();
+const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' + '), pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, wear: () => 'wear ' + step.wear, level: () => step.skill + ' ' + step.level })[kindOf(step)]();
 
 /**
  * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id } (or { craft: [item ids] }:
  * a set made as one step, so that its pieces share the tasks and the rows they wait for; all are worn after it), { talent: node id,
- * tree: 'delve' | 'fortify' } (a talent point spent: no hours), and { pool: id }: the
+ * tree: 'delve' | 'fortify' } (a talent point spent: no hours), { wear: item id } (gear the account owns by a log
+ * entry, put on the loadout it fights with: no hours; a special won in the Chaos Dungeon or from a chest, which
+ * no rule of thumb chooses, so whoever builds the chain measures it), and { pool: id }: the
  * next new member of that pool, whichever luck gives (poolDraw with `luck`; the step is returned with `got`, the
  * member; a member cannot be chosen: asked for by name, as an entry, it costs the hits until luck has it, and the
  * members that come before it are not counted as won); or a function
@@ -101,9 +103,9 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
         const trees = d.raidTrees;
         try { allocateTalent(game.modules.RaidTreeEffects, d, skills[step.tree] ? skills[step.tree].level : 1, step.tree, step.talent); return gained(); } finally { d.raidTrees = trees; }
       }
-      if (kind(step) === 'craft') {
+      if (kind(step) === 'craft' || kind(step) === 'wear') {
         const worn = d.equipmentLoadouts;
-        try { d.equipmentLoadouts = structuredClone(worn); for (const item of craftsOf(step)) wear(d, G, () => 1, sim.loadout, item, readings); return gained(); } finally { d.equipmentLoadouts = worn; }
+        try { d.equipmentLoadouts = structuredClone(worn); for (const item of kind(step) === 'wear' ? [step.wear] : craftsOf(step)) wear(d, G, () => 1, sim.loadout, item, readings); return gained(); } finally { d.equipmentLoadouts = worn; }
       }
       return gained();
     } finally { for (const [skill, s] of Object.entries(was)) Object.assign(skills[skill], s); if (pools) { pools.shared = held.shared; pools.own = held.own; } }
@@ -177,6 +179,17 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
       const level = skills[step.tree] ? skills[step.tree].level : 1, held = (d.raidTrees && d.raidTrees[step.tree] && d.raidTrees[step.tree].allocated) || [];
       const check = game.modules.RaidTreeEffects.validateAllocate(step.tree, step.talent, held, level);
       if (!check.ok) throw new Error('chain: ' + label + ' cannot be allocated when its step comes (' + check.reason + ')');
+      return { hours: 0, whole: 0, xp: {}, tasks: {}, model: null, rates: null, x: null, worth: null };
+    }
+    // gear put on: no hours, but the account must own it by now (an entry that gives the item, or the item held)
+    if (k === 'wear') {
+      const item = d.itemsData && d.itemsData[step.wear], loadout = (d.equipmentLoadouts || {})[sim.loadout] || {};
+      if (!item || !game.G.EQUIPMENT_SLOTS.includes(item.slot)) throw new Error('chain: ' + label + ': no gear');
+      if (!(sim.items.get(step.wear) > 0) && !sim.log.entries.some(e => e.id.endsWith('/' + step.wear) && sim.book.owned.has(e.id))) throw new Error('chain: ' + label + ': not owned when its step comes');
+      if (loadout[item.slot] === step.wear) throw new Error('chain: ' + label + ': worn already');
+      const worn = d.equipmentLoadouts;
+      try { d.equipmentLoadouts = structuredClone(worn); wear(d, game.G, () => 1, sim.loadout, step.wear, readings); }
+      catch (e) { throw new Error('chain: ' + label + ': ' + e.message.replace(/^gear: /, '')); } finally { d.equipmentLoadouts = worn; }
       return { hours: 0, whole: 0, xp: {}, tasks: {}, model: null, rates: null, x: null, worth: null };
     }
     if (k === 'level') {

@@ -115,7 +115,12 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * tiers that have a piece better than what the account wears in its slot, the pieces as one step ({ craft: [items] }),
  * after the Mine and Smith levels of the tier. drops: so is the jewellery of the mobs the account beats (an amulet,
  * cape or ring that suits its loadout better than what it wears there: gear.js suits; on where `only` is not
- * given). talents: the talent points at hand are
+ * given). specials: so is what goes on the special slot, which no rule of thumb chooses: a special the account owns
+ * and does not wear is a candidate to put on ({ wear }: no hours, so it is taken wherever the chain falls for it),
+ * and each Chaos Dungeon band the account has as its own (plan.js: nearly all its runs play in it) is one for its
+ * next special, with the members worth wearing measured worn (an array: only those pools; on where `only` is not
+ * given). Worth a look: a special the weapon held can trigger, unless the same family is worn at that tier or a
+ * higher one. talents: the talent points at hand are
  * spent first, each on the open node of the kind that gains the most (on where `only` is not given). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
@@ -125,12 +130,29 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN } = 
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   const gates = id => gatesOf(game, data, sim, id, { readings });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
-  const passed = step => typeof step !== 'string' && step.pool === undefined && step.talent === undefined && (step.craft !== undefined ? craftsOf(step).every(item => Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).includes(item)) : step.level <= skills[step.skill].level);
+  const wornNow = () => (sim.d.equipmentLoadouts || {})[sim.loadout] || {};
+  const passed = step => typeof step !== 'string' && step.pool === undefined && step.talent === undefined && (step.wear !== undefined ? Object.values(wornNow()).includes(step.wear)
+    : step.craft !== undefined ? craftsOf(step).every(item => Object.values(wornNow()).includes(item)) : step.level <= skills[step.skill].level);
+  // the special slot. A special is worth a look where the weapon held can trigger it (the game's own match: its
+  // styles and the weapon its text names) and the family is not worn already at that tier or a higher one. The
+  // ones owned and not worn are candidates to put on; a band's pool is one for its next special.
+  const specialOf = id => { const item = data.items[id]; return item && item.slot === 'special' && item.special ? item.special : null; };
+  const rank = id => { const m = /_(t[1-5]|c)$/.exec(id); return m ? (m[1] === 'c' ? 6 : +m[1][1]) : 0; };
+  const worthWearing = id => {
+    const special = specialOf(id), worn = wornNow(), weapon = worn.mainhand && data.items[worn.mainhand];
+    if (!special || worn.special === id) return false;
+    if ((special.requiresStyle || []).length && !(weapon && special.requiresStyle.includes(weapon.attackStyle))) return false;
+    if (special.requiresWeapon && !(worn.mainhand || '').toLowerCase().includes(special.requiresWeapon.toLowerCase())) return false;
+    const on = worn.special && specialOf(worn.special);
+    return !(on && on.id === special.id && rank(worn.special) >= rank(id));
+  };
+  const specialEntries = sim.log.entries.filter(e => specialOf(e.id.split('/').at(-1))).map(e => ({ id: e.id, item: e.id.split('/').at(-1) }));
+  const nextWears = () => [...new Set(specialEntries.filter(e => sim.book.owned.has(e.id) && worthWearing(e.item)).map(e => e.item))].map(item => ({ step: { wear: item }, wearing: item, key: 'wear:' + item }));
   // the smithed sets worth a look: of the two lowest tiers that have one, the pieces of a higher tier than what the
   // account wears in their slots (smithedSet: the weapon of the kind it holds, shield, helmet, body, legs, gloves, belt)
   const nextSets = () => {
@@ -160,7 +182,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   // (in parts, so that a candidate is looked at again only when the part it hangs on has changed)
   const reachOf = plan => {
     const r = plan.rates, f = r.fortress, runs = f ? f.odds.runs : [];
-    return { tasks: String([...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length), mobs: Object.keys(r.mobs).join(), raids: heldReach(plan).raids.join(),
+    return { tasks: String([...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length), mobs: Object.keys(r.mobs).join(), raids: heldReach(plan).raids.join() + '|' + heldReach(plan).bands.join(),
       waves: runs.length ? Math.floor(Math.min(...runs.map(x => x.waves)) / 20) + ',' + Math.floor(Math.max(...runs.map(x => x.waves)) / 20) : '',
       deposits: runs.length ? String(Math.floor(Math.log2(1 + Math.max(...runs.map(x => x.deposits))) * 4)) : '' };
   };
@@ -264,6 +286,15 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       table = table.filter(c => c.drop === undefined || list.some(x => x.key === c.key));
       for (const x of list) if (!table.some(c => c.step === x.step)) table.push(x);
     }
+    // the special slot as the account stands: what it owns and could put on, and the bands it plays in
+    if (specials) {
+      const wears = nextWears();
+      table = table.filter(c => c.wearing === undefined || wears.some(x => x.key === c.key));
+      for (const x of wears) if (!table.some(c => c.key === x.key)) table.push(x);
+      const bands = (plan.rates.chaosSole || []).map(b => 'chaos_' + b).filter(pool => (specials === true || specials.includes(pool)) && (weights.get(pool) || []).some(m => !sim.book.owned.has(m.id) && worthWearing(m.id.split('/').at(-1))));
+      table = table.filter(c => c.band === undefined || bands.includes(c.band));
+      for (const pool of bands) if (!table.some(c => c.step.pool === pool)) table.push({ step: { pool }, band: pool, members: weights.get(pool).filter(m => !sim.book.owned.has(m.id) && worthWearing(m.id.split('/').at(-1))).map(m => ({ id: m.id })) });
+    }
     for (const skill of asked || Object.keys(skills)) { const step = rung(skill); if (step && !table.some(c => c.step.skill === skill)) table.push({ step }); }
     // a candidate measured: the fall of the chain's hours with its steps taken next, and that fall for each hour of them.
     // (The plan after it is held to the mobs and dungeons of the plan before: what an account cannot do yet is at the
@@ -297,9 +328,11 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       for (const m of c.members) {
         if (m.gain === undefined || m.id === next) {
           try {
-            const left = [...c.gates, { pool: c.step.pool, got: m.id }], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
+            // (a band's special is measured worn: owned alone it changes nothing; one that is no gain worn would not be put on, and gains nothing)
+            const left = [...c.gates, { pool: c.step.pool, got: m.id }, ...(c.band ? [{ wear: m.id.split('/').at(-1) }] : [])], next = () => { while (left.length && passed(left[0])) left.shift(); return left.shift(); };
             const r = chainPlan(game, data, sim, next, { readings, luck, reach: held });
             m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
+            if (c.band) m.gain = Math.max(0, m.gain);
           } catch (e) { m.gain = 0; m.hours = Infinity; }
         }
         gain += m.gain * left.find(x => x.id === m.id).weight / total;
