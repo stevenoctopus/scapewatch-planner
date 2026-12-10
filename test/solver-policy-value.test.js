@@ -19,6 +19,25 @@ test('a task takes its walk, its cooldowns and its bank trips, and is worth what
   assert.equal(taskValue(plan(), account(), fishing(), { from: 'mine' }).walk, 110);
 });
 
+test('a plan that counts the mean walk of a task in its columns: a task is worth the Vigor XP of its own walk and trips, not of the mean ones', () => {
+  price['xp:vigor'] = 1e-2;
+  // the plan counted 4 s of walking beside every cooldown, and 2 Vigor XP for them: half an XP a second walked
+  const p = plan(), col = p.model.columns.find(c => c.id === 'do:fish/raw_crab');
+  col.walk = { seconds: 4, makes: { 'xp:vigor': 2 } }; col.makes['xp:vigor'] = 2; col.hours += 4 / 3600;
+  // this task: 10 s to the pond and 2 trips of 20 s are 50 s walked, 25 XP; its 20 cooldowns bring no walk XP of their own
+  const v = taskValue(p, account(), fishing());
+  near(v.seconds, 150);
+  near(v.hours, 200 * 1e-3 + 0.1 + 25 * 1e-2);
+  // from the pond itself only the trips are walked
+  near(taskValue(p, account({ place: 'pond' }), fishing()).hours, 200 * 1e-3 + 0.1 + 20 * 1e-2);
+  // a slay task: the walk to the mob (the mine is 100 s away), whatever walk its column carried
+  const f = fighting(), kill = f.model.columns.find(c => c.id === 'kill:slime');
+  const plainKill = taskValue(f, account(), { kind: 'slay', taskId: 'slime', quantity: 4, lucky: false }).hours;
+  kill.walk = { seconds: 10, makes: { 'xp:vigor': 5 } }; kill.makes['xp:vigor'] = 5;
+  near(taskValue(f, account(), { kind: 'slay', taskId: 'slime', quantity: 4, lucky: false }).hours, plainKill + 50 * 1e-2);
+  delete price['xp:vigor'];
+});
+
 test('a Lucky task: two actions a cooldown that cannot fail, valued by the Lucky column with no slot to pay', () => {
   const v = taskValue(plan(), account(), fishing({ lucky: true }));
   assert.deepEqual([v.cooldowns, v.work, v.trips], [5, 25, 2]);

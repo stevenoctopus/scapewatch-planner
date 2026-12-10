@@ -43,8 +43,8 @@ test('real game: the dagger, then the lantern: each step costs its own hours at 
   // the dagger alone: ore mined and bars smelted, well under an hour, paying Mine and Smith XP and no fight
   assert.ok(dagger.hours > 0.01 && dagger.hours < 1, 'dagger ' + dagger.hours);
   assert.ok(dagger.xp.mine > 0 && dagger.xp.smith > 0 && !dagger.xp.slay, JSON.stringify(dagger.xp));
-  // the lantern alone, armed: its 500 kills on task and their food; Slay XP on the way
-  assert.ok(light.hours > 6 && light.hours < 20, 'lantern ' + light.hours);
+  // the lantern alone, armed: its 500 kills on task and their food, and the walks to those tasks; Slay XP on the way
+  assert.ok(light.hours > 15 && light.hours < 45, 'lantern ' + light.hours);
   assert.ok(light.xp.slay > 0 && light.xp.fish > 0, JSON.stringify(light.xp));
   // the damage of those kills pays XP though the step asks for none: to Life, and to one attack and one defence
   // skill, whichever the toggles are on (Heft and Defend, or Strike and Dodge), not to both of a pair

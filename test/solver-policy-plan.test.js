@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, BEATEN } from '../src/solver/policy/plan.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
@@ -57,6 +57,46 @@ test('real game: the plan at a new account\'s rates is far above the floor, cove
   // and no fight off a slay task: an action of a skill makes no Spirit XP, a kill only its own
   assert.equal(shrimp.makes['xp:spirit'], undefined);
   near(plan.model.resources['xp:spirit'].free, 0);
+});
+
+test('the walk of a task: the mean route from where the account stands to where the task is rolled, and a trip to the bank and back each time the bag fills before the end', () => {
+  const distance = (a, b) => ({ 'pier>pond': 1000, 'hearth>pond': 400, 'pier>hill': 3000, 'hearth>hill': 3000, 'pond>hill': 2000 })[a + '>' + b];
+  const from = new Map([['pier', 0.5], ['pond', 0.25], ['hearth', 0.25]]);
+  // standing at the pond already is no walk: 0.5 x 1,000 + 0.25 x 400
+  near(taskWalk({ from, to: new Map([['pond', 1]]), distance, bankTrip: () => 500, slots: [20], bag: 28 }), 600);
+  // two places the task can be rolled at
+  near(taskWalk({ from, to: new Map([['pond', 0.5], ['hill', 0.5]]), distance, bankTrip: () => 500, slots: [20], bag: 28 }), 0.5 * 600 + 0.5 * 2750);
+  // a bag of 28: a task of 28 is carried home at its end, one of 29 to 56 takes one trip, of 57 two; each size is as likely
+  near(taskWalk({ from, to: new Map([['pond', 1]]), distance, bankTrip: n => ({ pond: 500 })[n], slots: [28, 29, 56, 57], bag: 28 }), 600 + (0 + 1 + 1 + 2) / 4 * 500);
+});
+
+test('real game: the walk to a task in an account\'s rates: minutes a task for a new account, by its own speed, and the plan counts it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), rates = currentRates(g, data, sim);
+  const d = sim.d, key = 'fish/raw_shrimp', pps = rates.walk.pixelsPerSecond;
+  const from = new Map();
+  for (const [k, p] of sim.queue.skillingOdds()) { const n = k.split('@')[1]; from.set(n, (from.get(n) || 0) + p); }
+  const to = sim.queue.nodeOdds(key), range = sim.queue.sizeRange(key), slots = Array.from({ length: range.max - range.min + 1 }, (_, i) => range.min + i);
+  const node = id => d.nodesData.find(n => n.id === id);
+  const px = taskWalk({ from, to, distance: (a, b) => d.getPathDistance(a, b), bankTrip: n => (node(n).type === 'bank' ? 0 : 2 * node(n).nearestBankDistance), slots, bag: rates.bag });
+  near(rates.activity[key].walk, px / pps);
+  assert.ok(rates.activity[key].walk > 300 && rates.activity[key].walk < 3600, 'walk of a shrimp task ' + rates.activity[key].walk);
+  // a mob it beats: the mean route to the mob's place
+  const mob = Object.keys(rates.mobs)[0];
+  near(rates.mobs[mob].walk, [...from].reduce((t, [f, p]) => t + p * (f === rates.fights[mob].node ? 0 : d.getPathDistance(f, rates.fights[mob].node)), 0) / pps);
+  // the seconds walked pay Vigor XP; nothing is paid by the hour beside it
+  near(rates.walkXp, pps / g.G.VIGOR_XP_PER_PIXELS * (1 + rates.xpBonus('vigor')));
+  assert.equal(rates.walkXpPerHour, 0);
+  // a faster account walks the same route in less time
+  const fast = gameSim(g, data, { seed: 1 }); fast.d.skills.vigor.level = 60; fast.touch();
+  const quick = currentRates(g, data, fast);
+  assert.ok(quick.walk.pixelsPerSecond > pps);
+  near(quick.activity[key].walk * quick.walk.pixelsPerSecond, rates.activity[key].walk * pps, 1e-3);
+  // the plan of one entry counts the walk; without it (`walk` false) the same plan is the action time alone
+  const cape = 'capes/fish/trimmed';
+  const walked = planOf(g, data, sim, { only: [cape] }), bare = planOf(g, data, sim, { only: [cape], walk: false });
+  assert.ok(walked.hours > bare.hours * 1.05, walked.hours + ' against ' + bare.hours);
+  assert.equal(bare.rates.activity[key].walk, undefined);
+  assert.ok(bare.rates.walkXpPerHour > 0);
 });
 
 test('the planner solves the plan again only when an activity is newly reached or a number of tasks has been done since', () => {
@@ -390,9 +430,10 @@ test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms 
   assert.equal(rows.length, 2);
   const per = (rows[0] * 2 + rows[1] * 250) / total, r = plan.rates.activity['plunder/highwaymen'];
   // and with every hour played, the thank-you reward's gold and Alms XP: 1,000 of each every 12 hours
+  // (by each column's own time: a Lucky cooldown is two actions and carries twice the walk)
   const tip = 1000 / 12 * column('do:plunder/highwaymen').hours;
   near(column('do:plunder/highwaymen').makes.gold, per * (1 + r.double) * r.yield + tip);
-  near(column('lucky:plunder/highwaymen').makes.gold, per * (1 + r.double) * 2 + tip);
+  near(column('lucky:plunder/highwaymen').makes.gold, per * (1 + r.double) * 2 + 1000 / 12 * column('lucky:plunder/highwaymen').hours);
   near(column('do:plunder/highwaymen').makes['xp:alms'], tip);
   // the fish stall: an action paid for takes the price of what it sells, on average, failed or not; on scrap coins it takes none
   const stall = sim.log.world.activities.get('barter/fish_stall'), price = stall.buys.reduce((t, b) => t + G.barterCost(sim.d.itemsData[b.itemId].value, 1), 0) / stall.buys.length;

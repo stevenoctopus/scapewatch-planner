@@ -9,7 +9,12 @@
 //   - a task is the middle of the size the queue rolls now;
 //   - nothing that is still to come as a gift is counted: no quest's XP, lamp or chest, nothing of the Alms path
 //     (the floor counts them all at hand, which would lift every skill past its first tiers for free);
-//   - walking pays Vigor XP for the share of the time walked so far (half, before an hour is played);
+//   - every task is walked to (walksOf): the mean route from where a task the game rolls for the account now would
+//     be to where the task is rolled, at the account's speed now, and its trips to the bank; the seconds walked pay
+//     Vigor XP. A picker that takes the nearer of its offers walks less, one that must wait for an activity to be
+//     offered no less; no teleport, no movement potion. The runs of a dungeon and of the Fortress are not walked to.
+//     With `walk` false (and where the simulator has no map) no walk is counted, and walking pays Vigor XP for the
+//     share of the time walked so far (half, before an hour is played);
 //   - a kill on its slay task pays the loot rolls the simulator plays under its readings and the master in use (the
 //     floor counts the most any reading and master give);
 //   - no fight off a slay task is counted (the floor counts every mob as killed at each respawn beside whatever an
@@ -71,6 +76,57 @@ export function activityRates(game, sim, a, readings = PLAN) {
   try { if (was < a.level) at.level = a.level; r = skillingRates(d, G, a, readings); } finally { at.level = was; }
   return { seconds: r.seconds, double: r.double, xpBonus: r.xp.success / a.xp - 1, yield: r.success, failXp: (1 - r.success) * r.xp.fail,
     lucky: sim.weights._calcLuckChance(null, a.skill, false), input: a.input || null, scrapDivisor: r.scrapDivisor, ...(a.input ? { save: r.save } : {}) };
+}
+
+/**
+ * The pixels a task is walked for: the mean route from where the account stands (`from`: Map node → probability) to
+ * where the task is rolled (`to`: Map node → probability; `distance(a, b)` the route between two places), and at
+ * each such place a trip to the bank and back (`bankTrip(node)` pixels) each time the bag (`bag` slots) fills before
+ * the task's end, the mean over the sizes the task can have (`slots`: the slots each fills, every one as likely).
+ */
+export function taskWalk({ from, to, distance, bankTrip, slots, bag }) {
+  const trips = slots.reduce((t, n) => t + Math.max(0, Math.ceil(n / bag - 1e-9) - 1), 0) / slots.length;
+  let px = 0;
+  for (const [n, pn] of to) {
+    let route = 0;
+    for (const [f, pf] of from) if (f !== n) route += pf * distance(f, n);
+    px += pn * (route + (trips > 0 ? trips * bankTrip(n) : 0));
+  }
+  return px;
+}
+
+// the routes of a game's map, kept by the game (they hang on its paths alone)
+const routes = new WeakMap();
+/**
+ * The walk of every task of the account of `sim`, in seconds a task: { activity: { 'skill/activity': seconds },
+ * mobs: { taskId: seconds } }, or null where the simulator has no map. The account is taken to stand where a
+ * skilling task the game rolls for it now would be (the queue's own odds, levers and all): it has just ended a
+ * task, and nothing is said of how well it picks by place. A task is rolled at its activity's nodes by the node
+ * levers; it is walked at the account's speed now, with no potion and no teleport; the bag is banked each time it
+ * fills before the end (by the item, or by the cooldown where an input is carried), for each size as likely.
+ */
+function walksOf(game, sim, rates, fights) {
+  const d = sim.d;
+  if (!d.nodesData || !d.pathsData || !sim.queue.nodeOdds) return null;
+  const kept = routes.get(game) || routes.set(game, new Map()).get(game);
+  const distance = (a, b) => { const k = a + '>' + b; let px = kept.get(k); if (px === undefined) kept.set(k, px = d.getPathDistance(a, b)); return px; };
+  const nodes = new Map(d.nodesData.map(n => [n.id, n])), bankTrip = n => { const at = nodes.get(n); return at && at.type !== 'bank' ? 2 * (at.nearestBankDistance || 0) : 0; };
+  const from = new Map();
+  for (const [k, p] of sim.queue.skillingOdds()) { const n = k.slice(k.indexOf('@') + 1); from.set(n, (from.get(n) || 0) + p); }
+  const speed = rates.walk.pixelsPerSecond, toHere = new Map(); // node → the mean route to it
+  const mean = n => { let px = toHere.get(n); if (px === undefined) toHere.set(n, px = taskWalk({ from, to: new Map([[n, 1]]), distance, bankTrip, slots: [0], bag: 1 })); return px; };
+  const out = { activity: {}, mobs: {} };
+  for (const [key, a] of sim.log.world.activities) {
+    if (!a.nodes || !a.nodes.length) continue;
+    const r = rates.activity[key], range = sim.queue.sizeRange(key), slots = [];
+    for (let q = range.min; q <= range.max; q++) slots.push(r.input ? q / (r.yield * (1 + r.double)) : q);
+    const trips = slots.reduce((t, n) => t + Math.max(0, Math.ceil(n / rates.bag - 1e-9) - 1), 0) / slots.length;
+    let px = 0;
+    for (const [n, pn] of sim.queue.nodeOdds(key)) px += pn * (mean(n) + trips * bankTrip(n));
+    out.activity[key] = px / speed;
+  }
+  for (const [id, o] of Object.entries(fights)) if (o.node) out.mobs[id] = mean(o.node) / speed;
+  return out;
 }
 
 /** The share of lives an account has to win against a mob for the mob to count as beaten. */
@@ -236,9 +292,11 @@ export function fortressFigures(game, f, { bands, reach, least }) {
  * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
  * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky, input, scrapDivisor } } for every activity and
  * `bag` (its slots), `fights` and `mobs`, `food` and `hp`, `raidOdds` (raidsOf) and `raids`: { raidId: { seconds, hp,
- * times } } for the dungeons it clears. `optimistic` names the parts still at the best-ever figures.
+ * times } } for the dungeons it clears. `optimistic` names the parts still at the best-ever figures. An activity and
+ * a mob it beats have `walk`, the seconds a task of it is walked for (walksOf), and `walkXp` is the Vigor XP of a
+ * second walked, unless `walk` is false or the simulator has no map.
  */
-export function currentRates(game, data, sim, readings = PLAN) {
+export function currentRates(game, data, sim, readings = PLAN, { walk = true } = {}) {
   const { G, modules } = game, d = sim.d, best = bestOf(game, data);
   const activity = {}, skilling = {};
   for (const [key, a] of sim.log.world.activities) {
@@ -274,9 +332,18 @@ export function currentRates(game, data, sim, readings = PLAN) {
   if (sim.raidHp) for (const r of data.raids || []) if (!r.endless && r.bossWave) raidXp[r.id] = sim.raidHp(r.id) * (G.RAID_DELVE_XP_TIER_MULT[r.id] || 0) * (1 + bonus('delve')) + (G.RAID_DELVE_COMPLETION_XP[r.id] || 0);
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  return { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids, raidXp,
+  const rates = { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids, raidXp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     offTask: false, optimistic: ['combat', 'raids', 'panel'] };
+  // the walk to each task and its bank trips (walksOf), and the Vigor XP of a second walked, in place of the XP
+  // by the hour for the share of the time walked so far
+  const walks = walk ? walksOf(game, sim, rates, fights) : null;
+  if (walks) {
+    for (const [key, seconds] of Object.entries(walks.activity)) activity[key].walk = seconds;
+    for (const id of Object.keys(mobs)) if (walks.mobs[id] !== undefined) mobs[id].walk = walks.mobs[id];
+    rates.walkXp = pixelsPerSecond / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')); rates.walkXpPerHour = 0;
+  }
+  return rates;
 }
 
 /**
@@ -285,11 +352,11 @@ export function currentRates(game, data, sim, readings = PLAN) {
  * hours of this plan. `only`: the entry ids to plan for and no others: the hours are then what it takes to get
  * those entries now, at today's rates and levels: by the activities reached, the mobs beaten and the dungeons
  * cleared today alone (no other dungeon, Fortress run, Barter panel or training of the attack skills, which the
- * plan does not have at the account's own rates yet), with no walking counted; it throws when they cannot be had
- * that way. `inputs`: as in planInput (what processing takes is counted).
+ * plan does not have at the account's own rates yet); it throws when they cannot be had
+ * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null } = {}) {
-  const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach });
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, reach = null, walk = true } = {}) {
+  const { rates, input } = planInput(game, data, sim, { readings, only, inputs, reach, walk });
   const r = lowerBound(input);
   if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
   return { ...r, rates, worth: worth(r.model, r.rowPrices) };
@@ -358,8 +425,8 @@ function goldOf(game, data, sim, rates, readings) {
  * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
  * day it can, so its plan grows on that day by hours that were not counted before (build.js).
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false } = {}) {
-  let rates = currentRates(game, data, sim, readings);
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true } = {}) {
+  let rates = currentRates(game, data, sim, readings, { walk });
   if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };

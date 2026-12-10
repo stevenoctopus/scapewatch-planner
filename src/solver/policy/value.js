@@ -39,7 +39,7 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   const makes = {};
   for (const [res, n] of Object.entries(col.makes)) {
     const byTask = col.task && col.task.makes[res] !== undefined ? col.task.per * col.task.makes[res] : 0;
-    makes[res] = cooldowns * (n - byTask) * (res.startsWith('xp:') ? onXp : whole);
+    makes[res] = cooldowns * (n - byTask - walked(col, res)) * (res.startsWith('xp:') ? onXp : whole);
   }
   // one whole task ends, whatever the plan counts a task's size as
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
@@ -48,15 +48,23 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   // are things at hand with a price of their own
   const uses = {};
   for (const [res, n] of Object.entries(col.uses || {})) if (res.startsWith('item:')) uses[res] = cooldowns * n * whole;
-  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses }) + bonus;
   const d = sim.d, at = node(d, task.node), speed = plan.rates.walk.pixelsPerSecond;
   const walk = task.node === from ? 0 : d.getPathDistance(from, task.node) / speed;
   // the bag fills by the item gathered, or by the cooldown where an input is carried; it is banked each time it is full before the end
   const slots = r.input ? cooldowns : task.quantity;
   const trips = at && at.type !== 'bank' ? Math.max(0, Math.ceil(slots / plan.rates.bag - 1e-9) - 1) : 0;
   const seconds = walk + work + trips * 2 * ((at && at.nearestBankDistance) || 0) / speed;
+  ownWalk(col, seconds - work, makes);
+  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses }) + bonus;
   return { hours, bonus, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }
+
+// A column of a plan that counts the walk to its tasks carries the mean walk of a unit (col.walk: { seconds, makes },
+// bound/model.js): what that walk pays is no part of a cooldown, and a task pays by the seconds it is itself walked for.
+const walked = (col, res) => (col.walk && col.walk.makes[res]) || 0;
+const ownWalk = (col, seconds, makes) => {
+  if (col.walk && col.walk.seconds > 0) for (const [res, n] of Object.entries(col.walk.makes)) makes[res] = (makes[res] || 0) + n * seconds / col.walk.seconds;
+};
 
 /**
  * What the plan carries toward the milestones (plan.bonus; no more of a thing than plan.caps still asks, where it
@@ -85,10 +93,11 @@ function slayValue(plan, sim, task, from) {
   const kills = task.quantity, lost = kills * odds.taken / odds.killed;
   if (hpAsked(lost) > plan.rates.hp + 1e-9) return null;
   const makes = {};
-  for (const [res, n] of Object.entries(col.makes)) makes[res] = kills * (n - (col.task && col.task.makes[res] !== undefined ? col.task.per * col.task.makes[res] : 0));
+  for (const [res, n] of Object.entries(col.makes)) makes[res] = kills * (n - (col.task && col.task.makes[res] !== undefined ? col.task.per * col.task.makes[res] : 0) - walked(col, res));
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
-  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses: { hp: lost } }) + bonus;
   const walk = odds.node && odds.node !== from ? sim.d.getPathDistance(from, odds.node) / plan.rates.walk.pixelsPerSecond : 0;
+  ownWalk(col, walk, makes);
+  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses: { hp: lost } }) + bonus;
   const work = kills * odds.seconds / odds.killed + Math.max(0, kills - 1) * plan.rates.slay.respawnSeconds, seconds = walk + work;
   return { hours, bonus, seconds, walk, work, trips: 0, cooldowns: kills, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }

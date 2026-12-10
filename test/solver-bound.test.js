@@ -460,6 +460,34 @@ test('walking pays Vigor XP in every hour of play, whatever else the hour holds'
   near(lowerBound(b({ activities: [jacks, burpees], entries: [cape('vigor', 1e6)] })).hours, (x + y) * 2 / 3600);
 });
 
+test('a plan can count the walk to a task (an activity\'s or a mob\'s `walk`, seconds a task; the floor counts none): each cooldown carries its share, and the seconds walked pay Vigor XP', () => {
+  // tasks of 10: a task of copper is 10 actions of 2 s and a walk of 30 s, so a cooldown is 5 s
+  const best = base().best; best.activity = { 'mine/copper': { ...plain, walk: 30 } };
+  const r = lowerBound(base({ activities: [copper], entries: [cape('mine', 1e4)], best }));
+  near(r.hours, 1000 * 5 / 3600);
+  const col = (m, id) => m.columns.find(c => c.id === id);
+  near(col(r.model, 'do:mine/copper').hours, 5 / 3600);
+  near(col(r.model, 'do:mine/copper').walk.seconds, 3);
+  // a Lucky cooldown is two actions, a fifth of a task: 2 s and 6 s of the walk
+  near(col(r.model, 'lucky:mine/copper').hours, 8 / 3600);
+  // a double gather ends the task in fewer cooldowns: at 50% a cooldown is 0.15 of a task
+  const twice = base().best; twice.activity = { 'mine/copper': { ...plain, double: 0.5, walk: 30 } };
+  near(col(boundModel(base({ activities: [copper], entries: [cape('mine', 1e4)], best: twice })), 'do:mine/copper').hours, 6.5 / 3600);
+  // an activity with no walk of its own keeps its action time, and so does the floor
+  assert.equal(col(boundModel(base({ activities: [copper], entries: [cape('mine', 1e4)] })), 'do:mine/copper').walk, undefined);
+  // a mob: a kill of 28 s, 1.8 s of respawn a kill (tasks of 10) and a walk of 50 s a task
+  const slime = { taskId: 'slime', level: 1, slayXp: 4 };
+  const fights = base({ encounters: [slime], entries: [cape('slay', 400)] }); Object.assign(fights.best, { mobs: { slime: { seconds: 28, taken: 0, walk: 50 } }, hp: 0 });
+  near(lowerBound(fights).hours, 100 * 34.8 / 3600);
+  // the seconds walked pay Vigor XP (best.walkXp, XP a second): 2 XP a second are 6 XP a cooldown of copper, so
+  // 600 Vigor XP are 100 cooldowns of 5 s; the walk's part of a column is named, for who values one task by its own walk
+  const paid = base().best; paid.activity = { 'mine/copper': { ...plain, walk: 30 } }; paid.walkXp = 2; paid.skilling.vigor = plain;
+  const v = lowerBound(base({ activities: [copper], entries: [cape('vigor', 600)], best: paid, xpLedger: { mine: { closed: true }, slay: { closed: true }, vigor: { closed: true } } }));
+  near(v.hours, 100 * 5 / 3600);
+  near(col(v.model, 'do:mine/copper').makes['xp:vigor'], 6);
+  near(col(v.model, 'do:mine/copper').walk.makes['xp:vigor'], 6);
+});
+
 test('a plan can leave out the fights off a slay task (best.offTask false): Spirit XP then comes by the kills of a task alone', () => {
   const slime = { taskId: 'slime', level: 1, slayXp: 4, spiritXp: 3 };
   const x = base({ encounters: [slime], xpLedger: { mine: { closed: true }, slay: { closed: true }, spirit: { closed: true } } });

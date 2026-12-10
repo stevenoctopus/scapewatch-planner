@@ -244,6 +244,12 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
       for (const t of tasks) odds.set(t.key + '@' + t.node, (odds.get(t.key + '@' + t.node) || 0) + share / tasks.length);
       return odds;
     },
+    /** Where a task of activity `key` is rolled: Map node → probability, by the node levers (an activity not reached yet too). */
+    nodeOdds(key) {
+      const a = activities.get(key);
+      if (!a) throw new Error('queue: no activity ' + key);
+      return new Map(stages().nodes({ a }));
+    },
     /** The chance that a skilling option is a Quests task now. */
     questShare() { return questShareOf(stages(), questTasks()); },
     /** The chance of each mob a slay option of this master can be: Map taskId → probability. */

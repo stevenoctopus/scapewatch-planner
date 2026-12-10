@@ -60,6 +60,15 @@ test('a skilling roll: skill, activity and node by lever weight; only activities
   near([...odds.values()].reduce((a, b) => a + b, 0), 1);
 });
 
+test('the place of a task: the nodes of an activity by their lever weight, of an activity not reached yet too', () => {
+  const q = make({ state: { weights: { nodes: { fish: { pond: 5 } } } } }), f = Math.pow(1.25, 5);
+  const shrimp = q.nodeOdds('fish/shrimp');
+  near(shrimp.get('pond'), f / (1 + f));
+  near(shrimp.get('pier'), 1 / (1 + f));
+  assert.deepEqual([...q.nodeOdds('fish/crab')], [['pier', 1]]); // Fish 20, the account is at 1
+  assert.throws(() => q.nodeOdds('fish/whale'), /no activity fish\/whale/);
+});
+
 test('task size: the kind\'s base, more per 100 total levels, shifted by the quantity lever, uniform over half to one and a half', () => {
   const w = { activities: { fish: { shrimp: { weight: 0, quantity: 2 } } } };
   const q = make({ state: { totalLevel: 250, weights: w } });

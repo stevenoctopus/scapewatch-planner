@@ -126,10 +126,13 @@ test('real game: an order\'s plan for now: what a thing made in the first phase 
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
   const r = orderPlan(g, data, sim, [[{ craft: 'copper_dagger' }], [lantern]]), now = r.now;
   // the first phase as a plan: its columns under their own names, the account's rates, the amounts of the answer
-  const smelt = now.model.columns.find(c => c.id === 'do:smith/copper_bar'), mine = now.model.columns.find(c => c.id === 'do:mine/copper_ore');
+  // (the bars are smelted on normal or on Lucky cooldowns, whichever the answer plays: a Lucky cooldown is two
+  // actions for the same walk an action)
+  const played = id => now.model.columns.find(c => (c.id === 'do:' + id || c.id === 'lucky:' + id) && now.x.get(c.id) > 1e-9);
+  const smelt = played('smith/copper_bar'), mine = played('mine/copper_ore');
   assert.ok(smelt && mine && now.rates.activity['smith/copper_bar'].seconds > 0);
   near(now.x.get('craft:copper_dagger'), 1);
-  near(now.x.get('do:smith/copper_bar'), r.x.get('do:smith/copper_bar@p0'));
+  near(now.x.get(smelt.id), r.x.get(smelt.id + '@p0'));
   assert.equal(now.hours, r.hours);
   // no column of the phase is worth more than its time, and one the answer plays is worth its time
   for (const c of now.model.columns) assert.ok(now.worth({ makes: c.makes, uses: c.uses }) <= c.hours + 1e-6 * Math.max(1, c.hours), c.id + ' ' + now.worth(c) + ' of ' + c.hours);

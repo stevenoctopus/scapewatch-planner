@@ -133,6 +133,11 @@ export function boundModel(input) {
     for (const l of gateLevels.get(skill) || []) if (level < l) into[below(skill, l)] = (into[below(skill, l)] || 0) + amount;
     return into;
   };
+  // the walk of `tasks` tasks that are each `perTask` seconds from where the account stands: its seconds and what they pay
+  const walkOf = (perTask, tasks) => {
+    const seconds = (perTask || 0) * tasks;
+    return { seconds, makes: seconds > 0 && best.walkXp ? xpMakes('vigor', 1, seconds * best.walkXp) : {} };
+  };
 
   // ---- Lucky slots ----
   const chance = Math.max(best.slay.lucky || 0, ...Object.values(best.skilling).map(b => b.lucky || 0));
@@ -181,6 +186,11 @@ export function boundModel(input) {
     const size = best.taskSize[a.kind];
     if (!size) throw new Error('bound: no task size for kind ' + a.kind + ' (' + a.skill + '/' + a.id + ')');
     const hours = b.seconds / HOUR, got = b.yield === undefined ? 1 : b.yield;
+    // the walk to a task and its bank trips (b.walk, seconds a task; a plan at an account's own rates, the floor
+    // counts none): every unit of a column carries the share of the tasks it ends, and the seconds walked pay
+    // Vigor XP (best.walkXp, XP a second). `walk`: that part of a column ({ seconds, makes }), for who values one
+    // task by its own walk (policy/value.js)
+    const walked = tasks => walkOf(b.walk, tasks);
     const weight = (a.loot || []).reduce((t, r) => t + r.weight, 0);
     const pays = gold && input.gold.makes && input.gold.makes[a.skill + '/' + a.id], stall = gold && input.gold.costs && input.gold.costs[a.skill + '/' + a.id];
     // `scrap`: the action runs on scraps (rule process.scraps): its XP divided, the task moved on, nothing made
@@ -196,7 +206,8 @@ export function boundModel(input) {
       }
       const tasks = times * items / size.min;
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
-      m[slot] = slotsPerHour * hours + (lucky ? 0 : f('skilling') * tasks);
+      m[slot] = slotsPerHour * (hours + walked(tasks).seconds / HOUR) + (lucky ? 0 : f('skilling') * tasks);
+      for (const [res, n] of Object.entries(walked(tasks).makes)) m[res] = (m[res] || 0) + n;
       if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
       if (food && !scrap) m[hp] = food.heal * times * items;
       if (best.inputs && a.input && !scrap) m[itemRes(a.id)] = (m[itemRes(a.id)] || 0) + times * items;
@@ -219,14 +230,16 @@ export function boundModel(input) {
       return { per: times * (1 + b.double) * (lucky ? 1 : got) / size.min, makes };
     };
     const blind = stall && stall.unknown; // (a stall whose wares are not known: on scrap coins only)
-    if (!blind) columns.push({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) });
+    // (a column's time with the walk of its tasks)
+    const timed = (col, w = walked(col.task.per)) => (w.seconds > 0 ? { ...col, hours: col.hours + w.seconds / HOUR, walk: w } : col);
+    if (!blind) columns.push(timed({ id: 'do:' + a.skill + '/' + a.id, hours, makes: make(1, false), uses: eats(1, false), task: byTask(1, false) }));
     // without an input at hand the action runs on scraps (a plan that counts inputs; a Lucky task on scraps is left out)
     if (best.inputs && a.input || stall) {
       if (!(b.scrapDivisor > 0)) throw new Error('bound: no scrap divisor for ' + a.skill + '/' + a.id);
-      columns.push({ id: 'scrap:' + a.skill + '/' + a.id, hours, makes: make(1, false, true), task: byTask(1, false) });
+      columns.push(timed({ id: 'scrap:' + a.skill + '/' + a.id, hours, makes: make(1, false, true), task: byTask(1, false) }));
     }
     // a Lucky cooldown: twice the XP and rewards; under one reading it also resolves two actions
-    if (!blind) columns.push({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) });
+    if (!blind) columns.push(timed({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) }));
   }
 
   // ---- recipes a plan asks for (input.crafts: [{ id, skill, xp, uses: [{ itemId, qty }] }]): no time (rule
@@ -251,8 +264,10 @@ export function boundModel(input) {
     // an account's own odds against this mob, where given: the fight's mean time and the HP it costs (the re-kill of a corrupted mob too)
     const own = hp && best.mobs && best.mobs[m.taskId];
     const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0, lost = own ? { [hp]: own.taken * (1 + c) } : {};
-    const hours = (s.respawnSeconds * (1 - 1 / minKills) + fight) / HOUR;
     const tasks = (1 + c) * (1 + rules.reducer) / slaySize.min;
+    // (the walk to the mob, own.walk seconds a task: a kill carries the share of the task it is)
+    const walk = walkOf(own && own.walk, tasks);
+    const hours = (s.respawnSeconds * (1 - 1 / minKills) + fight + walk.seconds) / HOUR;
     const make = lucky => {
       const amount = whole(m.slayXp * (1 + (s.xpBonus || 0))) * (1 + rules.reKillXp * c) * (lucky ? rules.luckyXp : 1);
       const out = xpMakes('slay', m.level, amount);
@@ -266,6 +281,7 @@ export function boundModel(input) {
       // spirit.luckyXp), so the bound doubles it.
       if (m.spiritXp) xpMakes('spirit', 1, whole(m.spiritXp * (1 + (s.spiritXpBonus || 0))) * (1 + rules.reKillXp * c) * (lucky ? rules.luckyXp : 1), out);
       out[slot] = slotsPerHour * hours + (lucky ? 0 : f('slay') * tasks);
+      for (const [res, n] of Object.entries(walk.makes)) out[res] = (out[res] || 0) + n;
       return out;
     };
     const byTask = lucky => {
@@ -273,8 +289,9 @@ export function boundModel(input) {
       if (panel) makes[credit] = panel.creditsPerSlayTask;
       return { per: tasks, makes };
     };
-    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false) });
-    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true) });
+    const part = walk.seconds > 0 ? { walk } : {};
+    columns.push({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false), ...part });
+    columns.push({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true), ...part });
   }
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
   // (a plan at an account's own rates: the mean time of a clear, failed tries and all, and the HP it eats)

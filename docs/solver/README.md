@@ -885,6 +885,25 @@ So a chain is an ORDER, and its hours are a low reading of the first hundreds of
 trips in the columns of a plan at the account's own speed, the queue's offers at its own levers, Lucky slots
 spent once along a chain; then the follower's rerolls and levers by the step's answer.
 
+WALKING IN A PLAN (plan.js walksOf and taskWalk, model.js `walk`; an estimate). Every task of an activity is
+walked to: the mean route from where a skilling task the game rolls for the account now would be (the queue's own
+odds, levers and all) to where a task of the activity is rolled (its nodes by the node levers), at the account's
+speed now, and a trip to the bank and back each time the bag fills before the task's end (by the item, or by the
+cooldown where an input is carried; the mean over the sizes the queue rolls). A slay task is walked to its mob. A
+column carries the share of that walk its unit is of a task (a cooldown of a task of 60 a sixtieth, a Lucky
+cooldown twice that), and the seconds walked pay Vigor XP (`walkXp`), in place of the XP that every hour paid for
+the share of time walked so far. No teleport and no movement potion are counted, a run of a dungeon or of the
+Fortress is not walked to (the simulator does not walk to them either), and nothing is said of how well a picker
+chooses by place: one that takes the nearer of its offers walks less, one that waits for an activity to be
+offered no less. `walk: false` (planOf, planInput, currentRates) gives the action time alone. A task is valued
+by its own walk (value.js): the Vigor XP of the mean walk in a column is taken out and that of the task's own
+walk and trips put in. Readings (new account, one plan at today's rates for all the play to come): 124,107 h
+of actions become 193,290 h, of which 71,285 h are walked; a task of copper ore is walked for 1,391 s and
+one of cooking shrimp for 977 s, against some 860 s of actions for 60 ore. The first 30 steps of the chain of 150 read
+132.7 h where they read 49.1 h (Vigor 10 by hour 4, the tin set by hour 29, the Rage Slime lantern by hour 39).
+What is still low in a step: it walks a share of a task where play walks to the whole task (the dagger's ten
+ore are a sixth of a task: 0.16 h), and the two causes above.
+
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a
 clear at the account's own figures pays that for each clear, failed tries and all (`rates.raids[id].delve`). A
