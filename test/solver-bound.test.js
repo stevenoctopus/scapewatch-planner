@@ -993,9 +993,9 @@ test('real game: the floor from an account under way counts what is left to do, 
   assert.deepEqual([start.owned.length, start.credits, start.luckySlots, start.questsDone.length], [0, game().G.STARTING_REROLL_CREDITS, 0, 0]);
   near(gameLowerBound(game(), data, { held: start }).hours, fresh.hours, 1e-6);
   // the export's account: the entries it owns are done with, its XP and credits are at hand
-  const { gameInit: init, customState: custom } = exportData();
-  const held = heldOf(gameSim(game(), data, { seed: 1, init, custom })), r = gameLowerBound(game(), data, { held });
-  assert.equal(r.input.entries.length, fresh.input.entries.length - init.collectionsCount);
+  const { gameInit: init, customState: custom, messageExamples: since } = exportData();
+  const sim = gameSim(game(), data, { seed: 1, init, custom, since }), held = heldOf(sim), r = gameLowerBound(game(), data, { held });
+  assert.equal(r.input.entries.length, fresh.input.entries.length - sim.book.owned.size);
   assert.ok(r.input.gifts.xp.slay >= init.skills.slay.xp); // with the lamps it holds and those still to come
   assert.ok(r.hours > 0 && r.hours < fresh.hours, r.hours + ' against ' + fresh.hours);
   assert.equal(r.entries.covered.length + r.entries.omitted.length, r.input.entries.length);

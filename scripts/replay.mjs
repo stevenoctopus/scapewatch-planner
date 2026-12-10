@@ -51,7 +51,7 @@ if (flag('raid')) {
   const raidId = flag('raid'), runs = Number(flag('runs')) || 200, pair = text => { const [id, count] = String(text).split('='); return [id, Number(count)]; };
   const rows = [];
   for (let seed = 1; seed <= runs; seed++) {
-    const sim = gameSim(game, data, { seed, init });
+    const sim = gameSim(game, data, { seed, init, since: exported.messageExamples });
     sim.loadout = init.raidLoadout;
     const foods = [...sim.items.keys()].filter(id => data.items[id] && data.items[id].healHP > 0);
     if (flag('only-food')) for (const id of foods) sim.items.delete(id);

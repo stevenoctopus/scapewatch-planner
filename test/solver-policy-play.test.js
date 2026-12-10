@@ -102,8 +102,8 @@ test('on the real game the plain policy plays a new account\'s queue: skilling t
 });
 
 test('on the real game play goes on from an export\'s account: the task it was doing first, then its own rows', { skip: logMissing() || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
-  const { gameInit: init, customState: custom } = exportData();
-  const sim = gameSim(game(), logData(), { seed: 5, init, custom }), doing = sim.task, rows = sim.queue.rows.map(r => r.options.map(o => o.activity || o.taskId));
+  const { gameInit: init, customState: custom, messageExamples: since } = exportData();
+  const sim = gameSim(game(), logData(), { seed: 5, init, custom, since }), doing = sim.task, rows = sim.queue.rows.map(r => r.options.map(o => o.activity || o.taskId));
   const r = play(sim, { choose() {} }, { tasks: 3 }); // the picks stay as the account had them
   const played = r.steps.map(s => s.task.activity || s.task.taskId), from = doing ? 1 : 0;
   if (doing) assert.equal(r.steps[0].task, doing);

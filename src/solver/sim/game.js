@@ -3,7 +3,7 @@ import { newSim } from './play.js';
 import { newQueue, taskFrom, rowsFrom } from './queue.js';
 import { stallItems } from './barter.js';
 import { viableSteps } from './quests.js';
-import { collectionLog, emptyAccount, accountFrom, owns, fortressBandChance } from '../entries/index.js';
+import { collectionLog, emptyAccount, accountFrom, own, owns, fortressBandChance } from '../entries/index.js';
 import { seeded } from '../bound/sampled.js';
 
 /**
@@ -21,15 +21,29 @@ import { seeded } from '../bound/sampled.js';
  * tools). custom: the server's Task Weights message for that account (the export's customState): its lever
  * settings, the skill credits left in the shared pool and in each skill's own, the finished tasks per skill.
  * Not taken yet: the Barter panel as rolled, bank diary progress (the server sends that apart).
+ * since: the server's last message of each kind after that login message (the export's messageExamples). An export
+ * taken hours after the login is behind the server: its stored message keeps the login's count, pets and drops. A
+ * later message that carries the log's count names the entry it unlocked where it is a quest or a pet; those are
+ * owned too. sim.behind: how many entries of the server's latest count the export does not name (they are not owned
+ * in the simulation: nothing says which they are).
  */
-export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null, custom = null } = {}) {
+export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null, custom = null, since = null } = {}) {
   const { G } = game, log = collectionLog(game, data, { total });
   const d = init ? accountFrom(game, data, init) : emptyAccount(game, data), uniform = seeded(seed);
-  let held = null;
+  let held = null, behind = 0;
+  const byId = new Map(log.entries.map(e => [e.id, e]));
   if (init) {
     // the entries the account owns, read off the client copy; the server's own count has to agree
     const owned = log.entries.filter(e => owns(d, e)).map(e => e.id);
-    if (owned.length !== init.collectionsCount) throw new Error('sim: the server counts ' + init.collectionsCount + ' log entries on this account, the list finds ' + owned.length);
+    // what the server's later messages name: an entry the stored message already shows (the game's client keeps its
+    // quest list up to date inside it) is not one of the login count; one it does not show is owned from here on
+    const later = Object.values(since || {}).filter(m => m && m.count > init.collectionsCount && m.total !== undefined);
+    const named = later.map(m => (m.questId ? 'quests/' + m.questId : m.skillId && m.isShiny !== undefined ? 'pets/' + m.skillId + '/' + (m.isShiny ? 'shiny' : 'normal') : null)).filter(id => id && byId.has(id));
+    const late = owned.filter(id => named.includes(id));
+    if (owned.length - late.length !== init.collectionsCount) throw new Error('sim: the server counts ' + init.collectionsCount + ' log entries on this account, the list finds ' + (owned.length - late.length));
+    for (const id of named) if (!owned.includes(id)) { own(d, byId.get(id), G.SHARD_SETS); owned.push(id); }
+    behind = Math.max(0, Math.max(init.collectionsCount, ...later.map(m => m.count)) - owned.length);
+    d.collectionsCount = owned.length;
     const items = {};
     for (const row of [...(init.bank || []), ...(init.inventory || [])]) if (row && row.qty > 0) items[row.itemId] = (items[row.itemId] || 0) + row.qty;
     held = { xp: Object.fromEntries(Object.entries(init.skills).map(([id, s]) => [id, s.xp])), owned, items, credits: init.rerollCredits, barterCredits: init.barterRerollCredits };
@@ -92,5 +106,6 @@ export function gameSim(game, data, { seed = 1, total, startMs = 0, init = null,
     const doing = init.slayTask && init.slayTask.active ? init.slayTask.active : init.currentTask;
     if (doing) sim.task = taskFrom(doing);
   }
+  sim.behind = behind;
   return sim;
 }

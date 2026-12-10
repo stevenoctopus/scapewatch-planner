@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing, exportFile, exportData } from './solver/game.js';
-import { accountFrom } from '../src/solver/entries/index.js';
+import { accountFrom, collectionLog, owns } from '../src/solver/entries/index.js';
 import { walkSpeed } from '../src/solver/sim/walk.js';
 import { taskFrom, rowsFrom } from '../src/solver/sim/queue.js';
 
@@ -290,13 +290,14 @@ test('an export\'s account on the game\'s client copy: its levels, what it owns,
 });
 
 test('a simulation from an export\'s account: its levels, the log entries it owns by the game\'s own count, what it holds, where and how it stands', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
-  const init = exportData().gameInit;
-  const sim = gameSim(game(), logData(), { seed: 3, init });
+  const { gameInit: init, messageExamples: since } = exportData();
+  const sim = gameSim(game(), logData(), { seed: 3, init, since });
   for (const [skill, s] of Object.entries(init.skills)) assert.deepEqual([skill, sim.account.skills[skill].level, sim.account.skills[skill].xp], [skill, s.level, s.xp]);
-  // the entries found owned on the client copy are as many as the server counts
-  assert.equal(sim.book.owned.size, init.collectionsCount);
-  assert.equal(sim.d.collectionsCount, init.collectionsCount);
-  assert.equal(sim.book.left, sim.log.total - init.collectionsCount);
+  // the entries found owned on the client copy are as many as the server counts (at the login message, or since: `behind` is
+  // how many of the server's latest count the export does not name)
+  assert.ok(sim.book.owned.size >= init.collectionsCount && sim.behind >= 0);
+  assert.equal(sim.d.collectionsCount, sim.book.owned.size);
+  assert.equal(sim.book.left, sim.log.total - sim.book.owned.size);
   const gold = init.bank.find(b => b.itemId === 'gold');
   assert.equal(sim.items.get('gold'), gold.qty);
   assert.deepEqual([sim.credits, sim.barterCredits, sim.loadout], [init.rerollCredits, init.barterRerollCredits, init.equippedLoadout]);
@@ -308,12 +309,31 @@ test('a simulation from an export\'s account: its levels, the log entries it own
   const r = sim.runTask({ kind: 'skilling', skill: 'fish', activity: 'fish/raw_shrimp', node: sim.log.world.activities.get('fish/raw_shrimp').nodes[0], quantity: 3 });
   assert.ok(r.seconds > 0 && sim.account.skills.fish.xp > before);
   // an account whose log the list does not count like the server is refused
-  assert.throws(() => gameSim(game(), logData(), { init: { ...init, collectionsCount: init.collectionsCount + 1 } }), /sim: the server counts \d+ log entries on this account, the list finds \d+/);
+  assert.throws(() => gameSim(game(), logData(), { init: { ...init, collectionsCount: init.collectionsCount + 1 }, since }), /sim: the server counts \d+ log entries on this account, the list finds \d+/);
+});
+
+test('an export taken some time after its login message: the entries the server\'s later messages name are owned too, and the count says how many more it does not name', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
+  const g = game(), data = logData(), exp = exportData(), d = accountFrom(g, data, exp.gameInit);
+  const found = collectionLog(g, data).entries.filter(e => owns(d, e)).length, total = exp.gameInit.collectionsTotal;
+  // as if the last quest in the list was finished after the login (the game's client keeps its quest list up to date
+  // inside the message the export stores) and a pet dropped that the stored message knows nothing of
+  const quest = exp.gameInit.quests.completed.at(-1), skill = Object.keys(exp.gameInit.skills).find(k => !(d.pets[k] && (d.pets[k].normal || d.pets[k].shiny)));
+  const init = { ...exp.gameInit, collectionsCount: found - 1 };
+  assert.throws(() => gameSim(g, data, { init }), /the server counts \d+ log entries on this account, the list finds \d+/);
+  const since = { collection_unlocked: { kind: 'quest', questId: quest, count: found + 2, total }, pet_drop: { skillId: skill, isShiny: false, count: found + 1, total }, other: { count: 3 } };
+  const sim = gameSim(g, data, { init, since });
+  assert.ok(sim.book.owned.has('quests/' + quest) && sim.book.owned.has('pets/' + skill + '/normal'));
+  assert.equal(sim.d.pets[skill].normal, 1);
+  // found + 1 are owned (the pet came on top); the server counted found + 2 at its latest message, so one more is not named
+  assert.deepEqual([sim.book.owned.size, sim.behind], [found + 1, 1]);
+  // a message from before the login message says nothing new
+  const old = gameSim(g, data, { init: { ...exp.gameInit, collectionsCount: found }, since: { pet_drop: { skillId: skill, isShiny: false, count: found - 1, total } } });
+  assert.deepEqual([old.book.owned.has('pets/' + skill + '/normal'), old.behind], [false, 0]);
 });
 
 test('a simulation from an export goes on with the account\'s queue: the task being done, the rows and picks, the lane, the master, and with the server\'s Task Weights message its levers, skill credits and finished tasks', { skip: skip || (exportFile() ? false : 'no export found (set SW_EXPORT)') }, () => {
-  const { gameInit: init, customState: custom } = exportData();
-  const sim = gameSim(game(), logData(), { seed: 3, init, custom });
+  const { gameInit: init, customState: custom, messageExamples: since } = exportData();
+  const sim = gameSim(game(), logData(), { seed: 3, init, custom, since });
   // the rows as the server sent them; the server's row count is the rule's (queue.rows)
   assert.equal(sim.queue.rowCount(), init.queueSlots);
   assert.deepEqual(sim.queue.rows, rowsFrom(init.taskQueue));
@@ -336,8 +356,8 @@ test('a simulation from an export goes on with the account\'s queue: the task be
   assert.deepEqual(next, top.options[top.picked]);
   assert.equal(sim.queue.rows.length, init.taskQueue.length);
   // the dungeon clears it has count toward each Tablet
-  const cleared = gameSim(game(), logData(), { init: { ...init, raidStats: { ...init.raidStats, dire: { ...init.raidStats.dire, kc: 37 } } } });
+  const cleared = gameSim(game(), logData(), { since, init: { ...init, raidStats: { ...init.raidStats, dire: { ...init.raidStats.dire, kc: 37 } } } });
   assert.deepEqual([cleared.book.counted('raid_dire/dungeon_tablet_t2'), cleared.book.counted('raid_feeble/dungeon_tablet_t1')], [37, init.raidStats.feeble.kc]);
   // an account whose rows the rule does not count like the server is refused
-  assert.throws(() => gameSim(game(), logData(), { init: { ...init, queueSlots: init.queueSlots + 1 } }), /sim: the server gives this account \d+ queue rows, the rule gives \d+/);
+  assert.throws(() => gameSim(game(), logData(), { since, init: { ...init, queueSlots: init.queueSlots + 1 } }), /sim: the server gives this account \d+ queue rows, the rule gives \d+/);
 });
