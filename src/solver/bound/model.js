@@ -151,9 +151,9 @@ export function boundModel(input) {
     sources: ['offers of finished tasks', 'rerolls paid by task, quest and thank-you credits', 'the daily Lucky Stamp and Bounty Seal'] });
   const luck = xp('luck');
 
-  // ---- the queue (a plan: input.queue = { rows: the rows at hand, ways: [{ id, offers: { key: share } }] the ways a
-  // new row can be rolled (lane, master, lever setting), each with the chance that a row of it has an option of the
-  // key, rerolls: [{ id, cost, offers }] what a reroll's new options are, credits: { held, perTask: { skilling, slay },
+  // ---- the queue (a plan: input.queue = { rows: the rows at hand, ways: [{ id, offers: { key: share }, part? }] the
+  // ways a new row (or, with `part`, one part of a row of the `lanes`) can be rolled (lane, master, lever setting),
+  // each with the chance that a row of it has an option of the key, rerolls: [{ id, cost, offers }] what a reroll's new options are, credits: { held, perTask: { skilling, slay },
   // perHour } }; the floor says nothing of it). A task done is an option of its row and uses the row up; a finished
   // task brings one new row. Counted as amounts, not row by row: of all the tasks of a key (an activity
   // 'skill/activity', a mob 'mob:<id>', a skill 'skill:<id>', a kind 'kind:skilling' | 'kind:slay', and 'any')
@@ -166,7 +166,18 @@ export function boundModel(input) {
   if (queue) {
     for (const key of queueKeys) declare('queue:' + key, { closed: true, sources: ['the options of the rows rolled', 'the options of rerolls'] });
     const offers = (w, row) => Object.fromEntries([...queueKeys].map(key => ['queue:' + key, key === 'any' ? row : w.offers[key] || 0]).filter(([, n]) => n > 0));
-    for (const w of queue.ways || []) columns.push({ id: 'row:' + w.id, hours: 0, uses: { [rowRes]: 1 }, makes: offers(w, 1) });
+    // a row in parts (queue.lanes: [{ id, parts: [part ids] }]): a row of the lane has one of each part, and a way
+    // with `part` is a way to roll that part alone (the skilling options by their levers, the mob options by the
+    // master and theirs), so the settings of one part do not multiply those of another
+    const partRes = new Map();
+    for (const lane of queue.lanes || []) {
+      for (const part of lane.parts) if (!partRes.has(part)) partRes.set(part, declare('part:' + part, { closed: true, sources: ['the rows rolled on a lane with the part'] }));
+      columns.push({ id: 'lane:' + lane.id, hours: 0, uses: { [rowRes]: 1 }, makes: { 'queue:any': 1, ...Object.fromEntries(lane.parts.map(part => [partRes.get(part), 1])) } });
+    }
+    for (const w of queue.ways || []) {
+      if (w.part !== undefined && !partRes.has(w.part)) throw new Error('boundModel: the queue has no lane with the part ' + w.part + ' of the way ' + w.id);
+      columns.push({ id: 'row:' + w.id, hours: 0, uses: { [w.part !== undefined ? partRes.get(w.part) : rowRes]: 1 }, makes: offers(w, w.part !== undefined ? 0 : 1) });
+    }
     for (const w of queue.rerolls || []) columns.push({ id: 'reroll:' + w.id, hours: 0, uses: { [rerollRes]: w.cost }, makes: offers(w, 0) });
   }
   // what `tasks` tasks of these keys take of the queue and bring to it, written into a column's makes and uses

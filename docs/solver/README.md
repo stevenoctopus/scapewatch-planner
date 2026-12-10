@@ -935,8 +935,8 @@ lane's kind. The chances are the game's own roll (queue.js rollWeights, mobWeigh
 among the rollable skills, an activity by its weight among those at the skill's level, a mob among its master's;
 a row of the Skilling lane has two skilling options and one mob, of the Slay lane one and two, one more of the
 lane's kind at the Fourth Option's chance where it is owned. An activity or mob not reached yet is taken as on
-the day it is reached (among those at its own level); with `now` only the masters the account can use. Levers
-as they are set NOW: no lever setting is planned yet, which is the next step (a skill is in one row in eight at
+the day it is reached (among those at its own level); with `now` only the masters the account can use. Levers:
+see LEVERS IN A PLAN below (`levers: false`: all as they are set now; a skill is then in one row in eight at
 even levers, and the top activity of a skill at 99 is one of eleven). What makes it low: a row is shared between
 keys by their shares, as if no row had two wanted options (pairs of skills are not cut), a reroll adds its whole
 chance, the Quests share of a roll and the death's row are left out. `queue: false` gives the plan without it;
@@ -947,6 +947,31 @@ steps of the chain of 150: dagger by hour 3.2, Vigor 10 by hour 23, the Rage Sli
 (one seed each), the dagger came at hour 5 to 11 and Vigor 10 at hour 19 to 29: the chain's first hours are now
 of the size of play. A set crafted piece by piece costs 4 h a piece here (each piece waits for its own rows and
 no stock is carried): a set as one step is the next thing to mend.
+
+LEVERS IN A PLAN (plan.js leverFocus, queueOf; model.js `input.queue.lanes`; an estimate). The levers can be moved
+before every roll and lowering one gives its credits back (rule lever.credits), so every row can be rolled under
+a setting of its own; the plan chooses how many rows are rolled each way. A row is in two parts that are rolled
+apart, so that the settings of one do not multiply the other's: `lanes: [{ id, parts }]` gives a column
+`lane:<lane>` (one row, one of each part, no time), and a way with `part` rolls that part alone: the skilling
+options `row:<lane>` (skill levers as set) and `row:<lane>:<skill>` (skill levers set for the skill), the mobs
+`row:<lane>@<master>`; rerolls `reroll:skills[:<skill>]` and `reroll:slay@<master>`. leverFocus sets levers
+for one thing: what the levers hold now is given back, and from all at 0 the next pip is each time the one that
+adds most to the thing's share of the roll for a credit, its own up or another's down, while the pool can pay
+(shared pool for the skill levers: 25 x (2^|p| - 1) a lever; Quests and Luck stay as they are). A rule of thumb,
+not the best setting proven; every setting it names can be paid. Within a skill, and among a master's mobs, each
+activity and mob has in EVERY way the share its weight lever and the others' can give it from the skill's own
+pool (5 x (2^|p| - 1); the Slay pool for mobs): each at its best at once, which no single setting gives; a
+skill's activities together are held to the skill's share and a row to one task. That is on the side of too few
+hours, and small while the own pools are small (10 credits and one a finished task). The pools are today's: they
+grow by the level and the finished task, so a long total is too high by what later credits bend. The quantity
+and node levers are not planned. Readings (new account, shared pool 239, estimates): Fish set for: lever +3
+and three others at -1, a skill's chance of being in a Skilling-lane row from 12.9% to about 23%; the plan at
+today's rates 213,000 h with the levers as set, 197,546 h with them planned (190,021 h with no queue at all),
+364,000 tasks instead of 555,000; every row is rolled for Plunder (the gold of the Alms cape). The first steps of
+the chain of 150: dagger by hour 0.5, Vigor 10 by hour 12.6, the tin set by hour 65.5, the Rage Slime lantern by
+hour 78 (92 with the levers as set). A step alone still pays for the rows it waits for: Smith 10 on a new account
+is 25.6 h, of which some 14 h are tasks done only for the next row (their XP is kept along a chain). A skip
+(5 credits for a skilling task) is not a column of its own: it brings what a reroll of the Skilling lane brings.
 
 Delve XP in the plan. A dungeon run, dry or not, says the Delve XP it pays (`xp`: the host's damage by the
 dungeon's rate and the account's XP bonus, and the clear's XP if the host stands), `raidOdds` has its mean, and a

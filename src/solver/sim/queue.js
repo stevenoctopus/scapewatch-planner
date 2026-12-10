@@ -246,21 +246,25 @@ export function newQueue({ G, activities, encounters, slayTiers, rollable, level
     },
     /**
      * The weights a skilling roll goes by, levers and almanacs in: { skills: [[skill, weight]] for every rollable
-     * skill with activities, activities: Map skill → [{ key, level, weight }] for every activity of it }, whatever
-     * the account's levels (the roll itself takes only the activities at the skill's level: stages()).
+     * skill with activities, positions: { skill: its lever's position }, activities: Map skill → [{ key, level,
+     * weight, position, mult }] for every activity of it (the weight lever's position and how many times a pip of
+     * it counts: the almanac) }, whatever the account's levels (the roll itself takes only the activities at the
+     * skill's level: stages()).
      */
     rollWeights() {
       const w = weights(), skills = rollable.filter(skill => (bySkill.get(skill) || []).length);
+      const lever = (skill, x) => { const position = leverOf(skill, x.a.id).weight || 0, mult = almanacMult(skill); return { key: x.key, level: x.a.level, weight: G.effectiveWeight(position * mult), position, mult }; };
       return { skills: skills.map(skill => [skill, G.effectiveWeight((w.skills && w.skills[skill]) || 0)]),
-        activities: new Map(skills.map(skill => [skill, bySkill.get(skill).map(x => ({ key: x.key, level: x.a.level, weight: G.effectiveWeight((leverOf(skill, x.a.id).weight || 0) * almanacMult(skill)) }))])) };
+        positions: Object.fromEntries(skills.map(skill => [skill, (w.skills && w.skills[skill]) || 0])),
+        activities: new Map(skills.map(skill => [skill, bySkill.get(skill).map(x => lever(skill, x))])) };
     },
-    /** The weights a slay roll of `master` goes by: [{ taskId, level (the Slay level the mob asks), weight }] for every mob of the master, whatever the account's level. */
+    /** The weights a slay roll of `master` goes by: [{ taskId, level (the Slay level the mob asks), weight, position, mult }] for every mob of the master, whatever the account's level. */
     mobWeights(master) {
       const tier = slayTiers.find(t => t.id === master);
       if (!tier) throw new Error('queue: no slay master ' + master);
       const chaos = tier.prefix === 'Chaos', prefix = tier.prefix.toLowerCase() + '_';
       return encounters.filter(e => e.isSlay && (chaos || e.taskId.startsWith(prefix)))
-        .map(e => ({ taskId: e.taskId, level: e.slayRequired || 1, weight: G.effectiveWeight((leverOf('slay', e.taskId).weight || 0) * (chaos ? G.CHAOS_LEVER_MULT : 1)) }));
+        .map(e => { const position = leverOf('slay', e.taskId).weight || 0, mult = chaos ? G.CHAOS_LEVER_MULT : 1; return { taskId: e.taskId, level: e.slayRequired || 1, weight: G.effectiveWeight(position * mult), position, mult }; });
     },
     /** Where a task of activity `key` is rolled: Map node → probability, by the node levers (an activity not reached yet too). */
     nodeOdds(key) {

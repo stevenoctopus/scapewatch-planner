@@ -514,6 +514,19 @@ test('a plan can count the queue (input.queue; the floor does not): a task done 
   // a key the ways say nothing of is not held back; a set of activities can have a share of its own (its skill)
   near(lowerBound(q({ rows: 4, ways: [{ id: 'skills', offers: { 'fish/perch': 1 } }] })).hours, 100 * 20 / 3600);
   near(lowerBound(q({ rows: 4, ways: [{ id: 'skills', offers: { 'mine/copper': 1, 'skill:mine': 0.25, 'fish/perch': 1 } }] })).hours, 396 * 20 / 3600);
+  // a row in parts (lanes: the rows of a lane have one of each of its parts, and each part is rolled a way of its
+  // own): the copper options at one row in four or, levers set for copper, one in two, the perch option always
+  // there. 100 + F tasks bring 104 + F rows, half of them with copper: F is 96, and 200 rows are rolled for copper
+  const lanes = [{ id: 'skills', parts: ['skilling', 'other'] }];
+  const parts = lowerBound(q({ rows: 4, lanes, ways: [{ id: 'even', part: 'skilling', offers: { 'mine/copper': 0.25 } }, { id: 'focus', part: 'skilling', offers: { 'mine/copper': 0.5 } }, { id: 'perch', part: 'other', offers: { 'fish/perch': 1 } }] }));
+  near(parts.hours, 196 * 20 / 3600);
+  near(parts.x.get('lane:skills'), 200);
+  near(parts.x.get('row:focus'), 200);
+  // one part rolled one way or the other, as the two ways of a whole row above
+  const one = lowerBound(q({ rows: 4, lanes: [{ id: 'skills', parts: ['skilling'] }], ways: [{ ...way, part: 'skilling' }, { id: 'skills@mine', part: 'skilling', offers: { 'mine/copper': 0.5, 'fish/perch': 0 } }] }));
+  near(one.hours, 292 * 20 / 3600);
+  near(one.x.get('row:skills@mine'), 104);
+  assert.throws(() => lowerBound(q({ rows: 4, lanes, ways: [{ ...way, part: 'none' }] })), /part/);
   // with no row at hand and none to come nothing can be done
   assert.throws(() => lowerBound(q({ rows: 0, ways: [] })), /infeasible|no way|cannot|unbounded/i);
   // reroll credits: 50 held are 10 rerolls of 5, each with copper among its new options 4 times in 10: 4 tasks'

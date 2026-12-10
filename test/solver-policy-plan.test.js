@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, BEATEN } from '../src/solver/policy/plan.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
@@ -138,37 +138,88 @@ test('the chance that an option of a row is a thing: a skill by its weight, an a
   assert.equal(rowChance(0, 2, 0.2), 0);
 });
 
-test('real game: the queue in a plan: a new account has its five rows, its reroll credits, and a row has a given skill among its options about one time in eight', { skip }, () => {
+test('levers set for one thing: its lever up and the others down, each next pip the one that adds most to its share of the rolls for a credit, within the credits there are', () => {
+  // a pip multiplies a weight by 1.25; position n costs 25 x (2^n - 1) credits; four skills, all at 0
+  const weight = n => 10 * 1.25 ** n, cost = n => 25 * (2 ** Math.abs(n) - 1), four = () => new Map([['fish', 0], ['cook', 0], ['mine', 0], ['bard', 0]]);
+  const focus = (budget, positions = four()) => leverFocus({ positions, target: 'fish', budget, cost, weight, min: -5, max: 5 });
+  // nothing to spend: as it is
+  assert.deepEqual([...focus(0)], [...four()]);
+  // 25 credits: fish to +1 (a share of 12.5 in 42.5) beats one other to -1 (10 in 38)
+  assert.deepEqual(focus(25).get('fish'), 1);
+  // 250: fish to +3 (175), then the others to -1 (25 each) as far as it goes
+  const set = focus(250);
+  assert.deepEqual([set.get('fish'), [...set].filter(([id, n]) => id !== 'fish' && n === -1).length], [3, 3]);
+  // what the levers hold now is given back first: fish at -2 (75 credits) with nothing else to spend comes to +2
+  assert.equal(focus(0, new Map([['fish', -2], ['cook', 0], ['mine', 0], ['bard', 0]])).get('fish'), 2);
+  // no lever leaves its range
+  const all = focus(1e9);
+  assert.deepEqual([all.get('fish'), all.get('cook')], [5, -5]);
+});
+
+test('real game: the queue in a plan: a new account has its five rows, its reroll credits, and with the levers as they are set a row has a given skill among its options about one time in eight', { skip }, () => {
   const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
-  const { input } = planInput(g, data, sim), q = input.queue;
+  const { input } = planInput(g, data, sim, { levers: false }), q = input.queue, way = (id, of = q) => of.ways.find(w => w.id === id);
   assert.deepEqual([q.rows, q.credits.held, q.credits.perTask.skilling, q.credits.perTask.slay], [sim.queue.rowCount(), sim.credits, G.REROLL_CREDIT_PER_TASK_COMPLETE, 0]);
   near(q.credits.perHour, G.THANKS_REWARD_REROLL_CREDITS / (G.THANKS_REWARD_COOLDOWN_MS / 3600000));
-  // a way for each lane and master; on the Skilling lane a row has two skilling options and one mob of the master
-  const skills = q.ways.find(w => w.id === 'skills@' + sim.queue.master), slay = q.ways.find(w => w.id === 'slay@' + sim.queue.master);
+  // a row in two parts, each rolled a way of its own: its skilling options (two on the Skilling lane, one on the
+  // Slay lane) and its mobs (one and two), of the master chosen
+  assert.deepEqual(q.lanes, [{ id: 'skills', parts: ['skilling:skills', 'mob:skills'] }, { id: 'slay', parts: ['skilling:slay', 'mob:slay'] }]);
+  const skills = way('skills'), slay = way('slay'), master = sim.queue.master;
+  assert.deepEqual([skills.part, slay.part, way('skills@' + master).part, way('slay@' + master).part], ['skilling:skills', 'skilling:slay', 'mob:skills', 'mob:slay']);
   const rollable = data.skills.filter(s => s.rollable).length;
   near(skills.offers['skill:fish'], 1 - (1 - 1 / rollable) ** 2);
   near(slay.offers['skill:fish'], 1 / rollable);
   near(skills.offers['fish/raw_shrimp'], skills.offers['skill:fish']); // the only fish of a new account
-  const odds = sim.queue.slayOdds(sim.queue.master), [mob, chance] = [...odds][0];
-  near(skills.offers['mob:' + mob], chance);
-  near(slay.offers['mob:' + mob], 1 - (1 - chance) ** 2);
+  const odds = sim.queue.slayOdds(master), [mob, chance] = [...odds][0];
+  near(way('skills@' + master).offers['mob:' + mob], chance);
+  near(way('slay@' + master).offers['mob:' + mob], 1 - (1 - chance) ** 2);
+  assert.ok(!Object.keys(skills.offers).some(key => key.startsWith('mob:')), 'the skilling options name no mob');
   // a mob of another master is not among that master's rows
-  const other = q.ways.find(w => w.id.startsWith('skills@') && w !== skills);
+  const other = q.ways.find(w => w.part === 'mob:skills' && w.id !== 'skills@' + master);
   assert.ok(other && !(other.offers['mob:' + mob] > 0));
   // a reroll: two new options of the lane's kind, for the lane's price
   const again = q.rerolls.find(r => r.id === 'skills');
   assert.equal(again.cost, G.REROLL_COST);
   near(again.offers['skill:fish'], 1 - (1 - 1 / rollable) ** 2);
-  assert.equal(q.rerolls.find(r => r.id === 'slay@' + sim.queue.master).cost, G.SLAY_REROLL_COST);
+  assert.equal(q.rerolls.find(r => r.id === 'slay@' + master).cost, G.SLAY_REROLL_COST);
   // a step of a chain: no row and no credit at hand anew; `queue` false: no queue in the plan
   const step = planInput(g, data, sim, { now: true, only: [], spent: true }).input.queue;
   assert.deepEqual([step.rows, step.credits.held], [0, 0]);
-  assert.ok(step.ways.every(w => w.id.endsWith('@' + sim.queue.master)), 'only the master the account can use now');
+  assert.ok(step.ways.every(w => !w.id.includes('@') || w.id.endsWith('@' + master)), 'only the master the account can use now');
   assert.equal(planInput(g, data, sim, { queue: false }).input.queue, undefined);
   // the plan is longer with the queue than without
   const cape = 'capes/fish/trimmed';
-  const held = planOf(g, data, sim, { only: [cape] }), free = planOf(g, data, sim, { only: [cape], queue: false });
+  const held = planOf(g, data, sim, { only: [cape], levers: false }), free = planOf(g, data, sim, { only: [cape], queue: false });
   assert.ok(held.hours > free.hours * 1.5, held.hours + ' against ' + free.hours);
+});
+
+test('real game: the levers in a plan: the skilling options of a row can be rolled with the skill levers set for one skill, within the credits of the shared pool, and an activity or a mob has the share its own pool can give it', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const q = planInput(g, data, sim).input.queue, asSet = planInput(g, data, sim, { levers: false }).input.queue, way = (id, of = q) => of.ways.find(w => w.id === id);
+  assert.equal(way('skills:fish', asSet), undefined);
+  // the shared pool of a new account, spent for Fish the way leverFocus spends it
+  const rollable = data.skills.filter(s => s.rollable).map(s => s.id);
+  const set = leverFocus({ positions: new Map(rollable.map(id => [id, 0])), target: 'fish', budget: sim.skillCredits.shared, cost: n => G.totalCreditCostToPosition(n), weight: n => G.effectiveWeight(n), min: G.LEVER_MIN, max: G.LEVER_MAX });
+  assert.ok(set.get('fish') >= 2 && [...set.values()].reduce((t, n) => t + G.totalCreditCostToPosition(n), 0) <= sim.skillCredits.shared);
+  const total = [...set.values()].reduce((t, n) => t + G.effectiveWeight(n), 0), share = id => G.effectiveWeight(set.get(id)) / total;
+  const fish = way('skills:fish');
+  assert.equal(fish.part, 'skilling:skills');
+  near(fish.offers['skill:fish'], rowChance(share('fish'), 2, 0));
+  near(fish.offers['skill:mine'], rowChance(share('mine'), 2, 0));
+  near(way('slay:fish').offers['skill:fish'], share('fish'));
+  assert.ok(fish.offers['skill:fish'] > 1.5 * way('skills').offers['skill:fish']);
+  near(way('skills').offers['skill:fish'], way('skills', asSet).offers['skill:fish']); // (the way with the levers as they are set stays)
+  near(q.rerolls.find(r => r.id === 'skills:fish').offers['skill:fish'], rowChance(share('fish'), 2, 0));
+  // a mob has the share the Slay pool's credits can give it: of a new account's 10, a pip up and a pip down of another
+  const master = sim.queue.master, mobs = sim.queue.mobWeights(master).filter(m => m.level <= sim.account.skills.slay.level), mob = mobs[0].taskId;
+  const pips = leverFocus({ positions: new Map(mobs.map(m => [m.taskId, 0])), target: mob, budget: sim.skillCredits.own.slay, cost: n => G.individualCreditCostToPosition(Math.abs(n)), weight: n => G.effectiveWeight(n), min: G.LEVER_MIN, max: G.LEVER_MAX });
+  const best = G.effectiveWeight(pips.get(mob)) / [...pips.values()].reduce((t, n) => t + G.effectiveWeight(n), 0);
+  near(way('skills@' + master).offers['mob:' + mob], best);
+  if (mobs.length > 1) assert.ok(best > way('skills@' + master, asSet).offers['mob:' + mob]);
+  // the levers shorten a plan the queue holds back
+  const cape = 'capes/fish/trimmed';
+  const bent = planOf(g, data, sim, { only: [cape] }), held = planOf(g, data, sim, { only: [cape], levers: false });
+  assert.ok(bent.hours < held.hours * 0.9, bent.hours + ' against ' + held.hours);
 });
 
 test('the planner solves the plan again only when an activity is newly reached or a number of tasks has been done since', () => {

@@ -78,6 +78,11 @@ test('the weights a roll goes by, for whoever works out its odds: every rollable
   // the Feeble master's mobs, the rat (Slay 5) too though the account is at Slay 1; the Chaos master: every mob, a lever pip counted twice
   assert.deepEqual(q.mobWeights('tier1').map(x => [x.taskId, x.level, x.weight]), [['feeble_slime', 1, f(0)], ['feeble_rat', 5, f(2)]]);
   assert.deepEqual(q.mobWeights('tier6').map(x => [x.taskId, x.weight]), [['feeble_slime', f(0)], ['feeble_rat', f(4)], ['dire_wolf', f(0)], ['chaos_imp', f(0)]]);
+  // and the levers behind the weights, for whoever would set them otherwise: the position, and how many times a pip counts
+  assert.deepEqual(r.positions, { cook: 0, fish: 5 });
+  assert.deepEqual(r.activities.get('fish').map(x => [x.position, x.mult]), [[0, 1], [-5, 1]]);
+  assert.deepEqual(q.mobWeights('tier1').map(x => [x.position, x.mult]), [[0, 1], [2, 1]]);
+  assert.deepEqual(q.mobWeights('tier6').map(x => [x.position, x.mult])[1], [2, 2]);
 });
 
 test('task size: the kind\'s base, more per 100 total levels, shifted by the quantity lever, uniform over half to one and a half', () => {
