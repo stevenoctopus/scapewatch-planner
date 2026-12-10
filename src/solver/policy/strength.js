@@ -13,6 +13,7 @@ import { combatXp } from '../sim/fight.js';
 import { wear } from '../sim/gear.js';
 import { xpBonus } from '../sim/xp.js';
 import { PLAN } from '../sim/readings.js';
+import { keeping } from '../sim/kept.js';
 import { fightOf, masterLevel, BEATEN } from './plan.js';
 
 const SPLITS = [0.5, 0.25, 0.75, 0, 1];
@@ -30,15 +31,19 @@ export function strengthFor(game, data, sim, taskId, { wearing = null, most = 5e
   if (!e) throw new Error('strength: no slay task ' + taskId);
   const levelOf = (skill, xp) => { let l = skills[skill].level; while (data.xpTable[l + 1] !== undefined && data.xpTable[l + 1] <= xp + 1e-6) l++; return l; };
   const worn = d.equipmentLoadouts;
+  // (the trials change levels and nothing else: the combat bonus of what the account owns is asked once for each skill)
+  return keeping(d, () => {
   try {
     if (wearing) { d.equipmentLoadouts = structuredClone(worn); for (const id of [].concat(wearing)) wear(d, G, () => 1, sim.loadout, id, readings); }
     const style = fightOf(game, data, sim, e, { readings }).skills;
+    // (a skill's XP bonus is the same in every trial: each reads it from the account as it is and puts the account back)
+    const bonuses = new Map(), bonus = skill => { if (!bonuses.has(skill)) bonuses.set(skill, xpBonus(d, G, skill, readings)); return bonuses.get(skill); };
     // the odds against the mob once `damage` has been dealt, `split` of it trained on the accuracy skill
     const trial = (damage, split) => {
       const gain = {}, was = {}, levels = {};
       for (const [train, share] of [['acc', split], ['str', 1 - split]]) {
         if (!(share > 0)) continue;
-        for (const [skill, xp] of Object.entries(combatXp(G, damage * share, { skills: style, train, bonus: s => xpBonus(d, G, s, readings), readings }))) gain[skill] = (gain[skill] || 0) + xp;
+        for (const [skill, xp] of Object.entries(combatXp(G, damage * share, { skills: style, train, bonus, readings }))) gain[skill] = (gain[skill] || 0) + xp;
       }
       try {
         for (const [skill, xp] of Object.entries(gain)) {
@@ -68,4 +73,5 @@ export function strengthFor(game, data, sim, taskId, { wearing = null, most = 5e
     }
     return best && { ...best, steps: [...Object.entries(best.levels).map(([skill, level]) => ({ skill, level })), ...gate] };
   } finally { d.equipmentLoadouts = worn; }
+  }, ['getCombatBonus']);
 }

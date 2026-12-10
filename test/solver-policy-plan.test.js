@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, BEATEN } from '../src/solver/policy/plan.js';
+import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, BEATEN } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
@@ -15,6 +15,25 @@ import { game, logData, logMissing } from './solver/game.js';
 
 const skip = logMissing() || false;
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+
+test('real game: the rates of every activity read in one go (the game\'s sums kept meanwhile) are the rates of each read by itself', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), d = sim.d;
+  // an account with things the sums hang on: some tools of every kind, the Luck and Alms perks, a few levels
+  d.unlocks.tools = d.unlocks.tools || {};
+  let n = 0;
+  for (const [id, item] of Object.entries(d.itemsData)) if (item && item.unlockType === 'tool' && n++ % 3 === 0) d.unlocks.tools[id] = true;
+  for (const [skill, level] of [['luck', 99], ['alms', 60], ['fish', 45], ['smith', 20]]) { sim.account.skills[skill].level = level; sim.account.skills[skill].xp = data.xpTable[level]; }
+  sim.touch();
+  const rates = currentRates(g, data, sim);
+  let seen = 0;
+  for (const [key, a] of sim.log.world.activities) {
+    const alone = activityRates(g, sim, a);
+    for (const [k, v] of Object.entries(alone)) assert.deepEqual(rates.activity[key][k], v, key + ' ' + k);
+    seen++;
+  }
+  assert.ok(seen > 100);
+  assert.equal(typeof d.__kept, 'undefined');
+});
 
 test('real game: the rates of an account today: each activity at its own time, success and XP; one not reached yet as on the day it is reached', { skip }, () => {
   const g = game(), sim = gameSim(g, logData(), { seed: 1 }), rates = currentRates(g, logData(), sim);

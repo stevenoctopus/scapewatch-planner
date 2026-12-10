@@ -1100,6 +1100,14 @@ fight sheet again; now it does so only when the run itself moved something the s
 spent). That also mends a fault: after a trial run that used up a potion, sheets worked out without the potion
 could stand for the account put back, and the next run was fought without it. A Fortress run reads a role's
 action times and chances once and again only after a level, not for every bag.
+THE GAME'S SUMS KEPT (sim/kept.js keeping). Several of the game's own functions go through every item of the
+game each time they are asked for what the account owns for a skill (its tools' action time and success sources,
+its XP bonus, its Lucky tool bonus, its combat bonus). keeping(d, fn) runs fn with each of them asked once for
+each skill and puts the game's functions back. It is used where nothing they hang on changes meanwhile: while
+currentRates reads every activity (an activity not reached is rated at its level, and the XP bonus reads the
+Luck and Alms levels for the perk tiers, so its answers are kept apart by those two levels), and in strengthFor
+for the combat bonus (its trials change levels only, which that bonus does not read). The numbers are the
+game's own. A step's plan at step 60 of a chain: 0.40 s to 0.16 s, the same hours.
 A SET AS ONE STEP: a craft step can name several items ({ craft: [items] }, chain.js craftsOf): one programme
 makes them all and all are worn after it; the builder's smithed sets are such steps behind their Mine and Smith
 rungs, and the follower makes each piece as soon as it can. It costs what the pieces cost one by one (a step

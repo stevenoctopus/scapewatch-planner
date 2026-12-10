@@ -51,6 +51,7 @@ import { respawnSeconds, corruptionChance } from '../sim/slay.js';
 import { walkSpeed, bagSlots } from '../sim/walk.js';
 import { fightSheet, fightOdds, raidOdds, combatXp } from '../sim/fight.js';
 import { fortressOdds } from '../sim/fortress.js';
+import { keeping } from '../sim/kept.js';
 import { fortressBandChance } from '../entries/index.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
@@ -636,11 +637,14 @@ export function fortressFigures(game, f, { bands, reach, least }) {
 export function currentRates(game, data, sim, readings = PLAN, { walk = true, order = planDefaults.order, nodes = null, small = null } = {}) {
   const { G, modules } = game, d = sim.d, best = bestOf(game, data);
   const activity = {}, skilling = {};
-  for (const [key, a] of sim.log.world.activities) {
-    const was = d.skills[a.skill].level;
-    activity[key] = activityRates(game, sim, a, readings);
-    if (!skilling[a.skill] || (a.level <= was && a.level >= skilling[a.skill].level)) skilling[a.skill] = { ...activity[key], level: a.level };
-  }
+  // (the game's sums over what the account owns are asked once for each skill while all the activities are read: sim/kept.js)
+  keeping(d, () => {
+    for (const [key, a] of sim.log.world.activities) {
+      const was = d.skills[a.skill].level;
+      activity[key] = activityRates(game, sim, a, readings);
+      if (!skilling[a.skill] || (a.level <= was && a.level >= skilling[a.skill].level)) skilling[a.skill] = { ...activity[key], level: a.level };
+    }
+  });
   const middle = key => { const r = sim.queue.sizeRange(key), m = (r.min + r.max) / 2; return { min: m, max: m }; };
   const first = kind => [...sim.log.world.activities].find(([, a]) => a.kind === kind)[0];
   const taskSize = { gathering: middle(first('gathering')), processing: middle(first('processing')), slay: middle('mob:' + data.encounters.find(e => e.isSlay).taskId) };
