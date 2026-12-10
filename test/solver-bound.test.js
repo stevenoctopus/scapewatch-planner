@@ -208,6 +208,39 @@ test('an account\'s own fights (a plan, not the floor): a kill takes its own tim
   near(r.hours, (100 * 29.8 + 196 * 4) / 3600);
   near(r.x.get('do:cook/shrimp'), 196);
   near(r.x.get('do:fish/raw_shrimp'), 196);
+  // a fight played on a named food (own.food: { food id: bites a kill }) takes that food, bite by bite, whatever a
+  // bite gave back: 2.5 shrimps a kill are 250 shrimps for the 100 kills, and the HP at hand is no part of it
+  const named = lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10, food: { shrimp: 2.5 } } }, hp: 20, food: { 'cook/shrimp': { heal: 5 } } }));
+  near(named.hours, (100 * 29.8 + 250 * 4) / 3600);
+  near(named.x.get('do:cook/shrimp'), 250);
+  // a food no activity of the plan makes cannot be eaten: the kills are out of reach
+  assert.throws(() => lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10, food: { whale: 1 } } }, hp: 20, food: { 'cook/shrimp': { heal: 5 } } })), /infeasible|no way|cannot/i);
+  // a dungeon's clear and a try at one take the food they ate the same way (own.food)
+  const dungeon = { id: 'feeble', waves: 1 }, clear = { id: 'raid_feeble/first', need: { ways: [{ from: { of: 'run', raid: 'feeble' }, chance: 1 }] } };
+  const run = lowerBound({ ...own({ mobs: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } }, raids: { feeble: { seconds: 600, hp: 40, food: { shrimp: 12 }, times: [600] } } }), raids: [dungeon], entries: [clear] });
+  near(run.hours, (600 + 12 * 4) / 3600);
+  // a fight that can be fed several ways (own.ways, own.seconds the quickest way's): the kill takes a meal, and a
+  // meal is had by any of the ways, at its food and the seconds it is slower; the plan takes the cheaper. Here
+  // 2.5 shrimps at 4 s each (10 s a kill) lose to 1 shrimp and 3 s more (7 s)
+  const two = lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10, food: { shrimp: 2.5 }, ways: [{ seconds: 28, food: { shrimp: 2.5 } }, { seconds: 31, food: { shrimp: 1 } }] } }, hp: 20, food: { 'cook/shrimp': { heal: 5 } } }));
+  near(two.hours, (100 * 29.8 + 100 * 3 + 100 * 4) / 3600);
+  near(two.x.get('feed:slime:1'), 100);
+  assert.ok(!(two.x.get('feed:slime:0') > 1e-9));
+  near(two.model.columns.find(c => c.id === 'kill:slime').uses['meal:slime'], 1);
+  // with the shrimp dearer to make than the wait, the quick way wins... and both can be had at once
+  const quick = lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10, food: { shrimp: 2.5 }, ways: [{ seconds: 28, food: { shrimp: 2.5 } }, { seconds: 40, food: { shrimp: 1 } }] } }, hp: 20, food: { 'cook/shrimp': { heal: 5 } } }));
+  near(quick.hours, (100 * 29.8 + 250 * 4) / 3600);
+  near(quick.x.get('feed:slime:0'), 100);
+  // a way that is the quickest and eats nothing is the only one worth having: no meal is asked at all
+  const free = lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10, food: {}, ways: [{ seconds: 28, food: {} }, { seconds: 28, food: { shrimp: 1 } }] } }, hp: 20, food: { 'cook/shrimp': { heal: 5 } } }));
+  near(free.hours, 100 * 29.8 / 3600);
+  assert.ok(!free.model.columns.some(c => c.id.startsWith('feed:')) && free.model.resources['meal:slime'] === undefined);
+  // a dungeon cleared several ways (raids' ways, the one picked first): a run column each, and the cheaper is run
+  const ways = [{ seconds: 600, food: { shrimp: 12 }, delve: 0 }, { seconds: 620, food: { shrimp: 2 }, delve: 0 }];
+  const runs = lowerBound({ ...own({ mobs: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } }, raids: { feeble: { seconds: 600, hp: 40, food: { shrimp: 12 }, times: [600], ways } } }), raids: [dungeon], entries: [clear] });
+  near(runs.hours, (620 + 2 * 4) / 3600);
+  near(runs.x.get('run:feeble~1'), 1);
+  assert.deepEqual(runs.model.columns.filter(c => c.id.startsWith('run:feeble')).map(c => [c.id, Math.round(c.hours * 3600), c.uses['food:shrimp']]), [['run:feeble', 600, 12], ['run:feeble~1', 620, 2]]);
   // with no food known the HP at hand is all there is: 2 kills, and the cape is out of reach
   assert.throws(() => lowerBound(own({ mobs: { slime: { seconds: 28, taken: 10 } }, hp: 20 })), /infeasible|no way|cannot/i);
   // a mob with no odds of its own keeps the floor's figures (the wait for the respawn alone here), and no HP is asked

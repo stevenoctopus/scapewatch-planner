@@ -60,6 +60,7 @@ import { fortressBandChance } from '../entries/index.js';
 import { chaosBandChance } from '../sim/chaos.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
+import { foodSaver } from '../sim/food.js';
 import { heldOf } from './held.js';
 import { crafting, scrapping, finishing } from '../sim/craft.js';
 import { gatesOf as worldGates } from '../entries/world.js';
@@ -502,16 +503,46 @@ export const hpAsked = lost => 1.25 * lost;
 /**
  * The food auto-eat is given in the odds of a fight: every food the account's levels reach (the activity that makes
  * it, and one that makes its raw), as much of each as a fight asks, bitten by the account's own auto-eat settings.
- * What it holds now is not looked at: the plan prices the HP a fight takes, and who sends the account to a fight
- * sees to the food at hand (value.js).
+ * What it holds now is not looked at: the plan prices the food a fight takes, and who sends the account to a fight
+ * sees to the food at hand (value.js). Each food with `seconds`: what the account's own activities take today to
+ * make one of it (the cooking by the item made, and the raw it takes from the quickest activity that gives it);
+ * `saver`: the share of bites that use up no food (rule food.saver).
  */
-export function fightFood(game, sim) {
+export function fightFood(game, sim, readings = PLAN) {
   const d = sim.d, heal = healOf(game, d), acts = [...sim.log.world.activities.values()];
   const reached = a => a.level <= (sim.account.skills[a.skill] ? sim.account.skills[a.skill].level : 1);
-  const foods = acts.filter(a => d.itemsData && d.itemsData[a.id] && d.itemsData[a.id].healHP > 0 && reached(a)
-    && (!a.input || acts.some(b => reached(b) && (b.id === a.input || (b.loot || []).some(r => r.itemId === a.input)))))
-    .map(a => ({ id: a.id, heal: heal(d.itemsData[a.id]) }));
-  return { foods, cooldown: game.newTooltips(d)._eatCooldownSeconds(), threshold: sim.autoEat.hpThreshold, maxWaste: sim.autoEat.maxWaste };
+  const rate = new Map(), rateOf = a => rate.get(a) || rate.set(a, activityRates(game, sim, a, readings)).get(a);
+  const perItem = (a, item) => {
+    const r = rateOf(a), row = (a.loot || []).find(x => x.itemId === item), total = (a.loot || []).reduce((t, x) => t + x.weight, 0);
+    return r.seconds / ((1 + r.double) * r.yield * (row ? row.weight / total : 1));
+  };
+  const givers = a => acts.filter(b => reached(b) && (b.id === a.input || (b.loot || []).some(r => r.itemId === a.input)));
+  const seconds = a => {
+    const r = rateOf(a), made = (1 + r.double) * r.yield;
+    return r.seconds / made + (a.input ? (1 - (r.save || 0)) / made * Math.min(...givers(a).map(b => perItem(b, a.input))) : 0);
+  };
+  const foods = acts.filter(a => d.itemsData && d.itemsData[a.id] && d.itemsData[a.id].healHP > 0 && reached(a) && (!a.input || givers(a).length))
+    .map(a => ({ id: a.id, heal: heal(d.itemsData[a.id]), seconds: seconds(a) }));
+  // (`settings`: the auto-eat settings a fight can be played at: the account's own and the game's, which the tool
+  // can set before a fight; of all the settings the game takes, the right food at the game's own wastes next to
+  // nothing, so no more are tried)
+  const own = { threshold: sim.autoEat.hpThreshold, maxWaste: sim.autoEat.maxWaste }, G = game.G;
+  const games = { threshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION };
+  const settings = games.threshold === undefined || (games.threshold === own.threshold && games.maxWaste === own.maxWaste) ? [own] : [own, games];
+  return { foods, cooldown: game.newTooltips(d)._eatCooldownSeconds(), ...own, settings, saver: foodSaver(d, G, registered('food.saver').value.perSweet) };
+}
+
+/**
+ * Of the ways a fight can be fed (`options`: [{ killed, cost }]), the one to take: the cheapest of those that beat
+ * the mob (BEATEN), the first of two alike; when none beats it, the one that wins most. Returns its index.
+ */
+export function pickFight(options) {
+  let best = 0;
+  for (let i = 1; i < options.length; i++) {
+    const o = options[i], b = options[best], wins = o.killed >= BEATEN, won = b.killed >= BEATEN;
+    if (wins !== won ? wins : wins ? o.cost < b.cost - 1e-12 : o.killed > b.killed + 1e-12) best = i;
+  }
+  return best;
 }
 
 /**
@@ -522,7 +553,7 @@ export function fightFood(game, sim) {
  * auto-eat (fightFood); `killed` is the share of them the account did not die in.
  */
 export function fightsOf(game, data, sim, readings = PLAN) {
-  const d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {}, food = fightFood(game, sim);
+  const d = sim.d, slayLevel = d.skills.slay ? d.skills.slay.level : 1, fights = {}, food = fightFood(game, sim, readings);
   for (const e of data.encounters) {
     if (!e.isSlay || (e.slayRequired || 1) > slayLevel) continue;
     if (masterLevel(game, e) > slayLevel) continue;
@@ -578,10 +609,51 @@ export function potionsOf(game, sim, spent, over = 1) {
 /** The Slay level of the master whose tasks the mob of encounter `e` is on (Infinity when no master has it). */
 export const masterLevel = (game, e) => { const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_')); return tier ? tier.levelMin : Infinity; };
 
-/** fightsOf's odds against the mob of one encounter `e`, whether or not the account can be sent to it; food: fightFood's. */
-export function fightOf(game, data, sim, e, { food = fightFood(game, sim), readings = PLAN } = {}) {
+const fightsKept = new WeakMap(); // sim → { stamp, odds: Map(mob and way → fightOdds' figures) }: kept while what a fight hangs on is as it was
+const fightStamp = (sim, readings) => {
+  const d = sim.d, ammo = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && d.itemsData[id].ammoType).map(([id]) => id).sort();
+  return JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.values(sim.account.skills).map(k => k.level), ammo, d.activePotions || null, d.combatPotionUse || null,
+    d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null, readings === PLAN ? 0 : readings]);
+};
+
+/**
+ * The ways the fight against the mob of encounter `e` can be fed: all the foods of `food` in the bag at the
+ * account's own auto-eat setting (auto-eat picks among them), and, where the foods are priced (fightFood's
+ * `seconds`), each food worth carrying alone (the one cheapest to make per HP and every one that heals more) at
+ * each setting of `food.settings`. Each: fightOdds' figures, `carried` (the food
+ * ids), `eat` ({ threshold, maxWaste }), `fed` ({ food id: the bites of a life that use up a food; the HP the lives
+ * ended short by is owed with them, in the food cheapest per HP }), `cost` (the seconds of a kill with the making
+ * of its food: an estimate to choose by, the plan prices the food itself).
+ */
+export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), readings = PLAN } = {}) {
   const sheet = fightSheet(sim.d, game.G, game.modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
-  return { ...fightOdds(game, sheet, { lives: 100, readings, food }), node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle };
+  const priced = food.foods.length > 1 && food.foods.every(f => f.seconds !== undefined);
+  const own = { threshold: food.threshold, maxWaste: food.maxWaste }, perHp = f => (f.seconds || 0) / f.heal;
+  // (alone: the food cheapest to make per HP and every food that heals more; one that heals less is dearer and bites smaller)
+  const least = priced ? food.foods.reduce((a, b) => (perHp(b) < perHp(a) - 1e-12 ? b : a)) : null, alone = priced ? food.foods.filter(f => f.heal >= least.heal) : [];
+  const ways = [{ foods: food.foods, eat: own }, ...(food.settings || [own]).flatMap(eat => alone.map(f => ({ foods: [f], eat })))];
+  // (the odds are kept while the account fights as it did: what its food takes to make moves the choice, not the fight)
+  const stamp = fightStamp(sim, readings), kept = fightsKept.get(sim), store = kept && kept.stamp === stamp ? kept.odds : new Map();
+  if (!(kept && kept.stamp === stamp)) fightsKept.set(sim, { stamp, odds: store });
+  return ways.map(({ foods, eat }) => {
+    const key = [e.taskId, foods.map(f => f.id + ':' + f.heal).join(','), eat.threshold, eat.maxWaste, food.cooldown].join('|');
+    const o = store.get(key) || store.set(key, fightOdds(game, sheet, { lives: 100, readings, food: { ...food, ...eat, foods } })).get(key);
+    const fed = Object.fromEntries(Object.entries(o.bites).map(([id, n]) => [id, n * (1 - (food.saver || 0))]));
+    if (o.short > 0 && foods.length) { const top = foods.reduce((a, b) => (perHp(b) < perHp(a) ? b : a)); fed[top.id] = (fed[top.id] || 0) + o.short / top.heal * (1 - (food.saver || 0)); }
+    const making = Object.entries(fed).reduce((t, [id, n]) => t + n * (foods.find(f => f.id === id).seconds || 0), 0);
+    return { ...o, carried: foods.map(f => f.id), eat, fed, cost: o.killed > 0 ? (o.seconds + making) / o.killed : Infinity, node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle };
+  });
+}
+
+/**
+ * fightsOf's odds against the mob of one encounter `e`, whether or not the account can be sent to it; food:
+ * fightFood's. The fight is fed the way that makes a kill cheapest while the mob is still beaten (fightOptions,
+ * pickFight): the tool puts that food in the bag before the task.
+ */
+export function fightOf(game, data, sim, e, { food = fightFood(game, sim), readings = PLAN } = {}) {
+  const options = fightOptions(game, data, sim, e, { food, readings }), pick = options[pickFight(options)];
+  // (`ways`: every way of feeding it that beats the mob, the one picked first: the plan chooses among them)
+  return { ...pick, ways: [pick, ...options.filter(o => o !== pick && o.killed >= BEATEN)] };
 }
 
 /** The food a dungeon's dry runs are played on: the best one the account's levels reach (its item id), or null. */
@@ -606,21 +678,80 @@ const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are pl
  */
 export function raidsOf(game, data, sim, { runs = 20 } = {}) {
   const d = sim.d, level = skill => sim.account.skills[skill] ? sim.account.skills[skill].level : 1;
-  const food = raidFood(game, sim);
+  const foods = raidFoods(game, sim), eats = raidEats(game, sim);
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
-  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null, !!sim.drinksNeeded],
+  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), foods.map(f => [f.id, f.heal, f.seconds]), [sim.autoEat.hpThreshold, sim.autoEat.maxWaste], held, [d.activePotions || null, d.combatPotionUse || null, !!sim.drinksNeeded],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null]);
   const kept = raidsKept.get(sim);
   if (kept && kept.stamp === stamp && kept.runs === runs) return kept.odds;
-  const odds = {}, play = id => raidOdds(game, sim, id, { runs, stock: food ? { [food]: 1000 } : null });
+  const odds = {};
   for (const r of data.raids || []) {
     if (r.endless || !r.bossWave || (r.slayLevelRequired || 1) > level('slay') || (r.delveLevelRequired || 1) > level('delve')) continue;
-    // (potions as needed, drinkAlways' `needed`: without them first, and with them where no run without clears)
-    const dry = sim.drinksNeeded ? withoutRaidPotions(sim, () => play(r.id)) : null;
-    odds[r.id] = dry && dry.cleared > 0 ? dry : play(r.id);
+    // the cheapest clear: of the foods worth carrying at the game's auto-eat setting first, then of that food
+    // (the one that heals most where none clears) at the other settings the tool can set; where nothing clears,
+    // the best food's runs at the game's setting
+    const cheaper = (best, o) => (o.cleared > 0 && o.cost < best.cost - 1e-12 ? o : best);
+    const tried = raidOptions(game, data, sim, r.id, { runs, foods, eats: eats.slice(0, 1) }), first = tried.reduce(cheaper);
+    if (first.food) tried.push(...raidOptions(game, data, sim, r.id, { runs, foods: foods.filter(f => f.id === first.food), eats: eats.slice(1) }));
+    const pick = tried.reduce(cheaper, first);
+    // (`ways`: every way tried that clears, the one picked first: the plan chooses among them)
+    odds[r.id] = pick.cleared > 0 ? { ...pick, ways: [pick, ...tried.filter(o => o !== pick && o.cleared > 0)] } : pick;
   }
   raidsKept.set(sim, { stamp, runs, odds });
   return odds;
+}
+
+/**
+ * The foods worth carrying into a dungeon, of those the account's levels reach (fightFood's, each with its heal and
+ * the seconds its making takes): the one cheapest to make per HP and every one that heals more, the one that heals
+ * most first. A food that heals less than the cheapest per HP is left out: it is dearer and bites smaller.
+ */
+export function raidFoods(game, sim, readings = PLAN) {
+  const foods = fightFood(game, sim, readings).foods;
+  if (!foods.length) return [];
+  const perHp = f => f.seconds / f.heal, cheapest = foods.reduce((a, b) => (perHp(b) < perHp(a) - 1e-12 ? b : a));
+  return foods.filter(f => f.heal >= cheapest.heal).sort((a, b) => b.heal - a.heal);
+}
+
+/**
+ * The auto-eat settings a dungeon run can be played at: the game's own first, the account's own where it is
+ * another, and two that eat later (at half and at three tenths of max HP). The tool sets one before a run. Eating
+ * later uses the HP the clones start a run with, which no food pays for (rule raid.clones as planned: a clone
+ * starts as the host stands); the host's own missing HP at the end is owed (raidOptions' `fed`).
+ */
+export function raidEats(game, sim) {
+  const G = game.G, own = { threshold: sim.autoEat.hpThreshold, maxWaste: sim.autoEat.maxWaste };
+  const games = G.FOOD_AUTO_EAT_HP_THRESHOLD === undefined ? own : { threshold: G.FOOD_AUTO_EAT_HP_THRESHOLD, maxWaste: G.FOOD_AUTO_EAT_MAX_WASTE_FRACTION };
+  const out = [];
+  for (const e of [games, own, { threshold: 0.5, maxWaste: games.maxWaste }, { threshold: 0.3, maxWaste: games.maxWaste }]) if (!out.some(x => x.threshold === e.threshold && x.maxWaste === e.maxWaste)) out.push(e);
+  return out;
+}
+
+/**
+ * The dry runs of tiered dungeon `raidId` on a stock of each food of `foods` (raidFoods) and no other food at each auto-eat setting
+ * of `eats` (the game's own alone unless given: raidEats): [fight.js raidOdds' figures with `food` (its id, null
+ * with none), `eat` ({ threshold, maxWaste }), `fed` ({ item: what a run uses up of the food, with the HP the host
+ * ended short by owed in it: eaten before the next run, less the Food Saver's free bites }) and `cost`: the
+ * seconds of a clear with the making of what its runs were fed, failed runs and all (Infinity where no run
+ * clears)]. Potions as needed (drinkAlways' `needed`): the runs without them first, and with them where none of
+ * those clears. The account's own setting is left as it was.
+ */
+export function raidOptions(game, data, sim, raidId, { runs = 20, foods = raidFoods(game, sim), eats = raidEats(game, sim).slice(0, 1) } = {}) {
+  const play = food => raidOdds(game, sim, raidId, { runs, stock: food ? { [food.id]: 1000 } : null, only: true });
+  const own = sim.autoEat, saver = foodSaver(sim.d, game.G, registered('food.saver').value.perSweet), out = [];
+  try {
+    for (const eat of eats) {
+      sim.autoEat = { ...own, hpThreshold: eat.threshold, maxWaste: eat.maxWaste };
+      for (const food of foods.length ? foods : [null]) {
+        const dry = sim.drinksNeeded ? withoutRaidPotions(sim, () => play(food)) : null, o = dry && dry.cleared > 0 ? dry : play(food);
+        const fed = Object.fromEntries(Object.entries(o.used).filter(([item]) => sim.d.itemsData[item].healHP > 0));
+        if (food && o.short > 0) fed[food.id] = (fed[food.id] || 0) + o.short / food.heal * (1 - saver);
+        const making = food ? (fed[food.id] || 0) * food.seconds : 0;
+        out.push({ ...o, food: food ? food.id : null, eat, fed, cost: o.cleared > 0 ? (o.seconds + making) / o.cleared : Infinity });
+      }
+    }
+  } finally { sim.autoEat = own; }
+  return out;
 }
 
 const fortsKept = new WeakMap(); // sim → { parties: Map(the roles' tiers → party), odds: Map(stamp → result) }
@@ -733,7 +864,7 @@ export function chaosOf(game, data, sim, { runs = 10 } = {}) {
  * `kills`: of each band the hits its kills expect, `chance(band, wave)` a kill the host stood for, the kills of the
  * wave it fell in too; `reach`: the share of runs that cleared each wave of `reach`, and under 'wave<ms' the share
  * that cleared a wave of `timed` in under its time; its mean Delve XP; `hp`: the HP its food healed, a run's by the
- * bites taken so far.
+ * bites taken so far; `food`: of the food the runs were played on (c.food), what they used up, the same way.
  */
 export function chaosFigures(c, { bands, chance, reach = [], timed = [], every = 10 }) {
   const runs = c.runs, n = runs.length, deep = Math.max(0, ...runs.map(r => r.clears.length));
@@ -754,6 +885,7 @@ export function chaosFigures(c, { bands, chance, reach = [], timed = [], every =
         ...Object.fromEntries(timed.map(t => [t.wave + '<' + t.underMs, mean(r => +(cleared(r, t.wave) && r.clears[t.wave - 1].seconds * 1000 < t.underMs))])) },
       xp: { delve: mean(r => at(r).xp) },
       hp: mean(r => (r.bites > 0 ? (r.eaten || 0) * at(r).bites / r.bites : 0)),
+      ...(c.food ? { food: { [c.food]: mean(r => (r.bites > 0 ? ((r.used || {})[c.food] || 0) * at(r).bites / r.bites : 0)) } } : {}),
       spent: Object.fromEntries(queues.map(q => [q, mean(r => (at(r).spent || {})[q] || 0)])) };
   });
 }
@@ -791,11 +923,19 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   // (none in the fights of slay tasks where the game's switch has them off there)
   const drunk = (spent, over = 1) => potionsOf(game, sim, spent, over), inFights = !(d.combatPotionUse && d.combatPotionUse.combat === false);
   const fights = fightsOf(game, data, sim, readings), mobs = {};
-  for (const [id, o] of Object.entries(fights)) if (o.killed >= BEATEN) mobs[id] = { seconds: o.seconds / o.killed, taken: o.taken / o.killed, ...(inFights ? drunk({ [o.potionStyle]: o.attacks.player, defensive: o.attacks.mob }, o.killed) : {}) };
+  // (a mob it beats: the kill at the time, the food and the auto-eat setting of the way picked; `ways`, where it is
+  // beaten more ways than one: each way's time, food and potions a kill, for the plan to choose among, and the
+  // kill's own time then the quickest way's)
+  const wayOf = o => ({ seconds: o.seconds / o.killed, food: Object.fromEntries(Object.entries(o.fed).map(([item, n]) => [item, n / o.killed])), eat: o.eat, carried: o.carried, ...(inFights ? drunk({ [o.potionStyle]: o.attacks.player, defensive: o.attacks.mob }, o.killed) : {}) });
+  for (const [id, o] of Object.entries(fights)) if (o.killed >= BEATEN) {
+    const ways = (o.ways || []).length > 1 ? o.ways.map(wayOf) : null, pick = wayOf(o);
+    mobs[id] = { ...pick, taken: o.taken / o.killed, ...(ways ? { seconds: Math.min(...ways.map(w => w.seconds)), ways } : {}) };
+  }
   // food: what one item an activity makes heals now, and the HP at hand (the account's own and its food's)
   const heal = healOf(game, d), food = {};
   for (const [key, a] of sim.log.world.activities) { const item = d.itemsData && d.itemsData[a.id]; if (item && item.healHP > 0) food[key] = { heal: heal(item) }; }
-  const hp = hpAtHand(game, sim);
+  const hp = hpAtHand(game, sim), foodHeld = {};
+  for (const [id, held] of sim.items) if (held > 0 && d.itemsData && d.itemsData[id] && d.itemsData[id].healHP > 0) foodHeld[id] = held;
   // dungeons: the odds of every tiered dungeon the account can enter; the ones it clears go into the plan at the mean
   // time of a clear (failed tries and all), the HP its food heals and the times of its clears; the others (and the
   // ones not entered yet, the Fortress and the Chaos Dungeon) stay at the floor's figures
@@ -804,8 +944,12 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   const dungeons = raidsOf(game, data, sim), raids = {}, raidTries = {};
   for (const [id, o] of Object.entries(dungeons)) {
     const eaten = Object.entries(o.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
-    if (o.cleared > 0) raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times, delve: o.xp / o.cleared, ...drunk(o.spent || {}, o.cleared) };
-    else if (o.xp > 0) raidTries[id] = { seconds: o.seconds, hp: eaten, delve: o.xp, ...drunk(o.spent || {}) };
+    // (the food its runs ate, item by item: what the model asks of a clear or a try)
+    const ate = over => Object.fromEntries(Object.entries(o.fed).map(([item, n]) => [item, n / over]));
+    // (`ways`, where it is cleared more ways than one: each way's time, food, Delve XP and potions a clear)
+    const clearOf = w => ({ seconds: w.seconds / w.cleared, food: Object.fromEntries(Object.entries(w.fed).map(([item, n]) => [item, n / w.cleared])), eat: w.eat, delve: w.xp / w.cleared, ...drunk(w.spent || {}, w.cleared) });
+    if (o.cleared > 0) raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, food: ate(o.cleared), eat: o.eat, times: o.times, delve: o.xp / o.cleared, ...drunk(o.spent || {}, o.cleared), ...((o.ways || []).length > 1 ? { ways: o.ways.map(clearOf) } : {}) };
+    else if (o.xp > 0) raidTries[id] = { seconds: o.seconds, hp: eaten, food: ate(1), eat: o.eat, delve: o.xp, ...drunk(o.spent || {}) };
   }
   // Delve XP of a dungeon the account does not clear yet: the most a clear can pay, every mob's HP dealt by the host
   // at the dungeon's rate and the account's XP bonus, and the clear's XP (what is out of reach is counted at its best)
@@ -813,7 +957,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   if (sim.raidHp) for (const r of data.raids || []) if (!r.endless && r.bossWave) raidXp[r.id] = sim.raidHp(r.id) * (G.RAID_DELVE_XP_TIER_MULT[r.id] || 0) * (1 + bonus('delve')) + (G.RAID_DELVE_COMPLETION_XP[r.id] || 0);
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  const rates = { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids, raidTries, raidXp,
+  const rates = { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, foodHeld, raidOdds: dungeons, raids, raidTries, raidXp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     offTask: false, optimistic: ['combat', 'raids'] };
   // the Barter panel as the account has it today: none below the level that opens it, then the XP of a panel

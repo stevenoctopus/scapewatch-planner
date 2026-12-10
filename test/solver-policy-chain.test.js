@@ -108,8 +108,10 @@ test('real game: the dagger, then the lantern: each step costs its own hours at 
   // the two steps cost no less than the two phases of one programme do: the programme plays any task at any time,
   // a step of the chain only what its rows offer (and whole tasks)
   assert.ok(dagger.hours + light.hours > 0.95 * (whole.phases[0].hours + whole.phases[1].hours), dagger.hours + light.hours + ' against ' + (whole.phases[0].hours + whole.phases[1].hours));
-  // and the chain as a whole is of the programme's size (its rest counts the queue too, and the levels the steps' XP gives)
-  assert.ok(chain.hours > 0.8 * whole.hours && chain.hours < 1.5 * whole.hours, chain.hours + ' against ' + whole.hours);
+  // and the chain as a whole is of the programme's size (its rest counts the queue too, and the levels the steps' XP
+  // gives: Fish and Cook 14 after the lantern's kills, so the rest's fights are fed perch where the programme's are
+  // fed shrimp to the end, which takes a third off a new account's plan)
+  assert.ok(chain.hours > 0.5 * whole.hours && chain.hours < 1.5 * whole.hours, chain.hours + ' against ' + whole.hours);
   // and the lantern is behind the rest: the rest is under the plan of an account that has only made the dagger
   assert.ok(chain.rest < chainPlan(g, data, sim, [order[0]]).rest - 500);
   // the account is as it was

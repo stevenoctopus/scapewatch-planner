@@ -566,6 +566,47 @@ activity's own share of successes): Thief's Gauntlets, almanacs, the jars' and B
 counted by every action, failed ones too. The floor is as it was (every action succeeds there). An armed new
 account's plan grows by about 2,500 h for both, with 13,500 steps of which 5,100 are walked (estimates).
 
+A FIGHT EATS A FOOD OF ITS OWN, AND THE PLAN CHOOSES IT (plan.js fightFood's `seconds`, `settings` and `saver`,
+fightOptions, pickFight, fightOf's `ways`, raidFoods, raidEats, raidOptions, raidsOf's `ways`; fight.js fightOdds'
+`bites` and `short`, raidOdds' `short` and `only`; model.js `own.food`, `own.ways`, `meal:<mob>`, `feed:<mob>:<i>`,
+`run:<id>~<i>`; value.js slayValue). A plan used to price the HP a fight takes as HP of any food, the cheapest one
+to cook, while its dry fights were played on every food at once and its dungeons on the best: the fight won on
+whale was paid in shrimp. Now a fight uses up the very food it was played on: every bite of the dry fights is
+counted by its food, wasted HP and all, less the bites the Food Saver makes free (rule food.saver), and the HP
+the account ends short by is owed in food too (a slay fight's last life; in a dungeon the host's own, eaten
+before the next run). Each mob and each tiered dungeon is tried several ways. A slay fight: every food in the bag
+at the account's own auto-eat setting (auto-eat picks among them), and one food alone, of the food cheapest to
+make per HP at the account's rates of today and those that heal more, at the account's setting and at the game's
+(eat below 75%, waste up to 25%; more settings moved a kill's cost by under 1% and are left out). A dungeon: one
+food alone of the same list at the game's setting, and the likeliest of them at the account's own setting and at
+two that eat later (below 50% and below 30%): eating later uses the HP the clones start a run with, which no
+food pays for (rule raid.clones as the plan reads it, unknown); its dry runs hold that food and no other. A way
+on which the fight is lost is no way at all (a mob beaten in under 95% of lives, a dungeon never cleared), so the
+top food is taken only where nothing less wins, and a mob counts as beaten when any way beats it. ALL the ways
+that win go into the plan, and the plan chooses: a kill takes a meal, and a meal is had by any of the mob's ways,
+at that way's food and potions and the seconds it is slower than the quickest; a dungeon has a run column a way.
+The plan knows what a food costs IT, which the food's own making time does not say: food that comes with Fish and
+Cook XP the log asks anyway is all but free, and it may mix ways (each task is fed one way). The first version of
+this picked one way by making time alone, and a Chaos body then made a plan 80 h longer; with the plan choosing
+it makes it 430 h shorter. The fight odds are kept while the account fights as it did (its gear, levels, potions,
+unlocks), so a plan asked again costs its solve alone. What the tool is to carry and set before a fight is in the
+rates (`rates.mobs[id].ways[i]`: `carried`, `eat`; the way the answer feeds most by its `feed:` amounts) with a
+first pick by making time (`food`, `eat`), and a slay task is valued at the price the plan pays for its meals. In
+a plan that counts what things take the food is the item of the cooking recipe; in one that does not, a resource
+`food:<id>` that only that cooking makes, with what is held of it at hand. Estimates (plans of all that is left,
+inputs, no queue): all skills 50 in a Titanium set, 279,600 h before and 296,800 h now, on 13.8 million lobsters;
+all 99 in a Starfallen set, 55,400 h before and 51,400 h now, on 742,000 whales and 378,000 stingers; every skill
+at its top with a Fell Starfallen dagger and a Starfallen body, 30,900 h before and 27,100 h now; a new account
+with a Copper Dagger, about 1,750,000 h before and 3,564,000 h now, because it used to pay its fights in HP no
+food of its levels makes (109 million shrimps now, three mobs beaten: the route's first steps change that). Beside
+it: the play of a chain's step counts as the step's own only the tasks that make what the step asks (follow.js
+ownOf; a task played to clear a row is taken soonest done, when no row holds the step's), and the XP toggle goes
+first to the level the order asks in its phase (order.js `now.due`, train.js). Not done: the Chaos Dungeon's runs
+and the test of which mobs an account beats (strength.js) are still played on the best food at the account's own
+setting; a dry dungeon run starts from the account's HP as it stands; a mix of foods in one fight is tried only
+at the account's own setting; food held that the account's levels do not make is in no way of a fight; the share
+of clears under a Glyph's time is the first pick's for every way of a dungeon.
+
 POTIONS ARE DRUNK WHERE A CLEAR HANGS ON THEM (plan.js drinkAlways option `needed`, withoutRaidPotions; chain.js
 step { drink, needed: true }; build.js gatesOf option `potions`, on by default). The game has one switch for
 potions in dungeons, and the tool that starts the runs can flip it before each. So a potion drunk "as needed" is

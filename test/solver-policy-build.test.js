@@ -293,7 +293,9 @@ test('real game: the next gem of the weapon worn is a candidate (`gems`) once a 
   // the Feeble gem on the Copper Dagger: one step, the kills that leave a gem
   const gem = { craft: ['feeble_copper_dagger'] };
   const built = chainBuild(g, data, sim, { only: [], skills: [], gems: true, most: 2 });
-  assert.deepEqual(built.steps.map(s => s.step), [gem]); // (the Dire gem is no candidate: the account beats no Dire mob)
+  // (and the Dire gem after it: a Dire mob that drops it is beaten on lobster alone, where auto-eat picking among
+  // all the foods in the bag loses too often; the plan feeds each fight the way that wins)
+  assert.deepEqual(built.steps.map(s => s.step), [gem, { craft: ['dire_copper_dagger'] }]);
   assert.ok(built.steps[0].gain > 0 && built.steps[0].rate > 0 && built.steps[0].hours > 0.5, JSON.stringify(built.steps[0]));
   assert.equal(sim.d.equipmentLoadouts[sim.loadout].mainhand, 'copper_dagger'); // (the account is left as it was)
   // with it worn, the sets made next carry the gem over: their weapon is the Feeble one of its tier

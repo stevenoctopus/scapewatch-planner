@@ -78,10 +78,13 @@ const bonusOf = (plan, makes) => {
   return bonus;
 };
 
+/** The plan's resource for food `id`: the item itself where the plan counts what things take, else the food made. */
+export const foodKey = (plan, id) => ((plan.model.resources || {})['item:' + id] ? 'item:' + id : 'food:' + id);
+
 /**
  * A slay task ({ kind: 'slay', taskId, quantity (kills left), lucky }) by the account's own odds against its mob
  * (plan.rates.fights, plan.js currentRates): the walk to the mob, a fight a kill and the wait for the mob to come
- * back between kills; worth its kills and its end, less the HP they cost at the plan's price. No value (null) for a
+ * back between kills; worth its kills and its end, less the food they eat at the plan's price (the HP lost, where the plan names no food). No value (null) for a
  * task the account would not live through: a mob it does not beat or cannot be sent to, or more HP lost over the
  * task, and a quarter more (plan.js hpAsked), than is at hand (its own and its food's: HP does not come back between
  * kills). A kill that counts twice or
@@ -97,7 +100,12 @@ function slayValue(plan, sim, task, from) {
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
   const walk = odds.node && odds.node !== from ? sim.d.getPathDistance(from, odds.node) / plan.rates.walk.pixelsPerSecond : 0;
   ownWalk(col, walk, makes);
-  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses: { hp: lost } }) + bonus;
+  // the food its kills eat, of the kind the plan feeds this fight (rates.mobs' `food`: the thing the plan makes for it)
+  // (or, where the plan chooses among the ways the fight is fed: the meals of its kills, at what the plan pays for one)
+  const meal = 'meal:' + task.taskId, fed = (plan.rates.mobs && plan.rates.mobs[task.taskId] && plan.rates.mobs[task.taskId].food) || null;
+  const mealed = !!(plan.model.resources || {})[meal], uses = mealed ? { [meal]: kills } : fed ? {} : { hp: lost };
+  if (!mealed) for (const [id, n] of Object.entries(fed || {})) uses[foodKey(plan, id)] = kills * n;
+  const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses }) + bonus;
   const work = kills * odds.seconds / odds.killed + Math.max(0, kills - 1) * plan.rates.slay.respawnSeconds, seconds = walk + work;
   return { hours, bonus, seconds, walk, work, trips: 0, cooldowns: kills, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
 }

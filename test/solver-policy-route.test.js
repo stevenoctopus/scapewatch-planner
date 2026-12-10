@@ -46,9 +46,10 @@ test('real game: the route policy follows an order: an unarmed new account value
   const armed = policy.plans(sim);
   assert.equal(armed.goal, null);
   near(armed.hours, orderPlan(g, data, sim, [[lantern]]).hours);
-  // now the lantern's kills are what the order is on: a Rage Slime task is worth about its time, and more than another slime's
+  // now the lantern's kills are what the order is on: a Rage Slime task is worth about its time, and more than another
+  // slime's (whose kills the rest of the log plays too, for their XP at less food a kill)
   const rage = slay(armed, 'feeble_rage_slime'), acid = slay(armed, 'feeble_acid_slime');
-  assert.ok(rage.rate > 0.9 && rage.rate > 1.3 * acid.rate && rage.rate > fed.rate + 0.5, JSON.stringify([rage.rate, acid.rate, fed.rate]));
+  assert.ok(rage.rate > 0.9 && rage.rate > 1.05 * acid.rate && rage.rate > fed.rate + 0.5, JSON.stringify([rage.rate, acid.rate, fed.rate]));
   // with every step behind it the plan is the plan of what is left
   sim.book.owned.add(lantern); sim.account.took([lantern]); // as the log book gives an entry
   assert.deepEqual(policy.left(sim), []);
@@ -61,7 +62,9 @@ test('real game: the route policy trains what the order asks next: with a Strike
   assert.equal(sim.train, 'str');
   const policy = routePolicy(g, data, { order: [{ skill: 'strike', level: 3 }] });
   const x = policy.plans(sim).x;
-  assert.ok(x.get('train:strike') > 0 && !(x.get('train:heft') > x.get('train:strike')), JSON.stringify([x.get('train:strike'), x.get('train:heft')]));
+  // (the Strike XP is due in this phase; what the plan pays to Heft now as well could be paid at any time)
+  assert.ok(x.get('train:strike') > 0, JSON.stringify([x.get('train:strike'), x.get('train:heft')]));
+  assert.deepEqual(policy.plans(sim).due, ['xp:strike']);
   sim.queue.fill();
   policy.choose(sim);
   assert.equal(sim.train, 'acc');

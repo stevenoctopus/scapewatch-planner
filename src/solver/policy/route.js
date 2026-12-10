@@ -73,7 +73,7 @@ export function routePolicy(game, data, { every = 1, table = 25, only = null, re
     const plan = kept(sim), under = sim.task, odds = under && under.kind === 'slay' && plan.rates.fights[under.taskId];
     plan.rates.hp = Math.max(0, hpAtHand(game, sim) - (odds ? under.quantity * odds.taken / Math.max(odds.killed, 0.05) : 0));
     // what is used up on the way to a milestone is worth making only up to what is still asked: less the HP and the raws at hand
-    plan.caps = plan.bonus ? capsOf(plan.bonus, res => (res === 'hp' ? plan.rates.hp : res.startsWith('gathered:') ? sim.items.get(res.slice(9)) || 0 : 0)) : null;
+    plan.caps = plan.bonus ? capsOf(plan.bonus, res => (res === 'hp' ? plan.rates.hp : res.startsWith('gathered:') ? sim.items.get(res.slice(9)) || 0 : /^(food|item):/.test(res) ? sim.items.get(res.slice(5)) || 0 : 0)) : null;
     return plan;
   };
   Object.defineProperty(plans, 'failed', { get: () => kept.failed });

@@ -261,6 +261,16 @@ test('fightOdds() with food: the lives follow one another as on a slay task, HP 
   const fed = fightOdds(g, sheet, { lives: 100, food: { ...auto, cooldown: 2, foods: [{ id: 'crab', heal: 10 }] } });
   assert.deepEqual([fed.killed, fed.taken, fed.seconds], [1, 12, 4]);
   assert.ok(fed.eaten > 11 && fed.eaten <= 12, 'eaten ' + fed.eaten);
+  // the bites are counted by the food (`bites`: { id: a life's mean }): what they heal in all is the HP given back
+  // and the HP that went to waste; nothing eaten, no bites
+  assert.deepEqual(none.bites, {});
+  // `short`: the HP the last life ended below full, spread over the lives: food still owed for what was lost (with
+  // no death, all that was taken and not eaten back); none where every life starts full
+  assert.equal(none.short, 0);
+  assert.ok(Math.abs(fed.short - (fed.taken - fed.eaten)) < 1e-9, 'short ' + fed.short);
+  assert.ok(fed.short >= 0 && fed.short <= 40 / 100, 'short ' + fed.short);
+  assert.deepEqual(Object.keys(fed.bites), ['crab']);
+  assert.ok(fed.bites.crab * 10 >= fed.eaten - 1e-9 && fed.bites.crab > 1.1 && fed.bites.crab <= 1.3, 'bites ' + fed.bites.crab);
   // food that does not keep up (4 HP every 5 s against 12 HP a life): HP sinks from life to life until it dies, about every fifth life
   const thin = fightOdds(g, sheet, { lives: 100, food: { ...auto, cooldown: 5, foods: [{ id: 'shrimp', heal: 4 }] } });
   assert.ok(thin.killed > 0.7 && thin.killed < 0.9, 'killed ' + thin.killed);
@@ -268,6 +278,8 @@ test('fightOdds() with food: the lives follow one another as on a slay task, HP 
   // of two foods auto-eat takes the one the game's rule picks: the larger wastes too much until enough HP is lost
   const two = fightOdds(g, sheet, { lives: 100, food: { ...auto, cooldown: 2, foods: [{ id: 'shrimp', heal: 4 }, { id: 'whale', heal: 30 }] } });
   assert.equal(two.killed, 1);
+  assert.ok(two.short >= 0 && Math.abs(two.short - (two.taken - two.eaten)) < 1e-9, 'short ' + two.short);
+  assert.ok(two.bites.shrimp > 0 && two.bites.whale > 0 && two.bites.shrimp * 4 + two.bites.whale * 30 >= two.eaten - 1e-9, JSON.stringify(two.bites));
   // a mob that kills from full HP in one life is not beaten by any food
   const hard = fightOdds(g, { ...sheet, maxHp: 9 }, { lives: 50, food: { ...auto, cooldown: 5, foods: [{ id: 'shrimp', heal: 4 }] } });
   assert.equal(hard.killed, 0);

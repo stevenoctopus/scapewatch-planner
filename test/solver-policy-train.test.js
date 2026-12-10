@@ -24,3 +24,26 @@ test('the XP toggle follows the plan: on the skill of the style the plan for now
   assert.equal(sim.train, 'acc');
   assert.equal(seen.length, 4);
 });
+
+test('the XP toggle goes first to what is due now: a level the order asks in this phase (plan.due) before XP the plan happens to pay now as well', () => {
+  const plan = fighting();
+  plan.rates.fights.slime.skills = { acc: 'strike', str: 'heft' };
+  const sim = account({ train: 'str' });
+  const policy = trained({ choose: () => {} }, { planOf: () => plan });
+  // the plan pays far more to Heft, but Strike XP is what this phase is due: the rest can be paid at any time
+  plan.x = new Map([['train:strike', 300], ['train:heft', 100000]]);
+  plan.due = ['xp:strike'];
+  policy.choose(sim);
+  assert.equal(sim.train, 'acc');
+  // both due, or none of the two: by what the plan pays more to, as before
+  plan.due = ['xp:strike', 'xp:heft'];
+  policy.choose(sim);
+  assert.equal(sim.train, 'str');
+  plan.due = ['xp:fish']; plan.x = new Map([['train:strike', 300], ['train:heft', 100]]);
+  policy.choose(sim);
+  assert.equal(sim.train, 'acc');
+  // a skill due that the plan pays nothing to does not move the toggle
+  plan.due = ['xp:strike']; plan.x = new Map([['train:heft', 100]]);
+  policy.choose(sim);
+  assert.equal(sim.train, 'str');
+});

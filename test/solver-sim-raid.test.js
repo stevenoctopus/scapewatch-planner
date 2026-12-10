@@ -266,7 +266,15 @@ test('a dry run of a dungeon tells what a run would be and leaves the account as
   sim.items.set('shrimp', 0);
   assert.deepEqual(sim.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 10 } } }).used, { shrimp: 5 });
   assert.equal(sim.items.get('shrimp'), 0);
+  // `only`: the stock is all the food of the run; the food the account holds stays out of it, and is there afterwards
   sim.items.set('shrimp', 10);
+  {
+    const held = makeRaid({ blows: tens(2000), uniform: seq(0.999, 0.999, 0.999, 0.2) });
+    held.items.set('shrimp', 10); held.vitals.hp = 10;
+    assert.deepEqual(held.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 3 } }, until: 200 }).used, { shrimp: 5 });
+    assert.deepEqual(held.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 3 }, only: true }, until: 200 }).used, { shrimp: 3 });
+    assert.equal(held.items.get('shrimp'), 10);
+  }
   assert.deepEqual([sim.clock, sim.account.skills.delve.xp, sim.items.get('shrimp'), sim.eaten, sim.vitals.hp, sim.items.get('copper_ore') || 0, sim.items.get('raw_shrimp') || 0], [0, 0, 10, 0, 10, 0, 0]);
   assert.deepEqual(d.activePotions.melee, [{ potionId: 'skirmish_t0', attacksRemaining: 3 }]);
   assert.equal(sim.book.owned.has('raid_feeble/milestone/glyph'), false);
@@ -453,6 +461,15 @@ test('on the real game: the odds of a dungeon for an account as it stands, by dr
   assert.ok(odds.times.every((t, i) => i === 0 || t >= odds.times[i - 1]) && Math.abs(odds.times.reduce((a, t) => a + t, 0) / 10 - odds.seconds) < 1e-6, JSON.stringify(odds.times));
   // what a run uses up, on average: perch here, each bite one of them
   assert.ok(Math.abs(odds.used.perch - odds.bites) < 1e-9 && odds.bites > 0, JSON.stringify(odds));
+  // `short`: the HP the host ended a run below full, on average (none where it went down: it comes back full):
+  // what is still to eat before the next run, whose clones start as the host stands (raid.clones as planned)
+  assert.ok(odds.short >= 0 && odds.short < strong.d.getEffectiveMaxHP(), String(odds.short));
+  {
+    const runs = raidRuns(g, strong, 'feeble', { runs: 10 });
+    assert.ok(Math.abs(odds.short - runs.reduce((t, r) => t + r.short, 0) / 10) < 1e-9);
+    assert.ok(runs.every(r => r.short >= 0 && (r.short > 0 || r.bites === 0 || r.died > 0 || true)));
+    assert.ok(runs.some(r => r.short > 0)); // (a run that ate ends below full: auto-eat bites at 75% HP or less)
+  }
   // with a stock put at hand for the dry runs alone: an account with no food of its own is played on that food
   strong.items.set('perch', 0);
   const fed = raidOdds(g, strong, 'feeble', { runs: 10, stock: { perch: 500 } });

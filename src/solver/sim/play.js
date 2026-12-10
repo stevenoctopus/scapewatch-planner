@@ -833,7 +833,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * host dealt more than the gate's share of the damage (raid.rareGate), counts for the Tablet and may earn the
      * Glyph by its time, and gives one common (raid.commons). A wipe gives none of that. A member out of HP is out of
      * the wave and back for the next; what that costs the host is as rule raid.death is read.
-     * dry: a dry run ({ uniform: the luck to play it on, stock: { item: count } put at hand for this run alone }):
+     * dry: a dry run ({ uniform: the luck to play it on, stock: { item: count } put at hand for this run alone,
+     * only: true when the stock is all the food of the run, the food the account holds left out }):
      * what the run would be, with nothing paid, rolled, used up or kept, and the account, its clock and its own luck
      * left as they were (fight.js raidOdds); its result names `used`: { item: count } what it would have used up.
      * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), died (how often the host ran out of HP), damage (the
@@ -852,6 +853,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         const was = { items: sim.items, vitals: { ...sim.vitals }, clock: sim.clock, eaten: sim.eaten, potions: d.activePotions && structuredClone(d.activePotions),
           source, version, changed: changed.has(sim.loadout), fought };
         sim.items = new Map(sim.items);
+        if (dry.only) for (const id of [...sim.items.keys()]) if (d.itemsData && d.itemsData[id] && d.itemsData[id].healHP > 0) sim.items.delete(id);
         for (const [id, n] of Object.entries(dry.stock || {})) sim.items.set(id, (sim.items.get(id) || 0) + n);
         const stocked = new Map(sim.items);
         if (dry.uniform) source = dry.uniform;
@@ -979,6 +981,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       Object.assign(sim.vitals, { hp: host.hp, spirit: host.spirit, biteReady: host.biteReady, vengeReady: host.vengeReady });
       if (!out.wiped || chaos) out.completed = true; // a wipe is how a Chaos Dungeon run ends: it counts as finished
       out.died = host.died || 0;
+      // (`short`: the HP the host ends below full; a host down at the end comes back full)
+      out.short = host.dead ? 0 : Math.max(0, d.getEffectiveMaxHP() - host.hp);
       // (`xp`: the Delve XP the run pays, before any rounding: the host's damage by the dungeon's rate, and the clear's)
       if (!chaos && !out.wiped && !host.dead) out.xp += G.RAID_DELVE_COMPLETION_XP[raid.id] || 0;
       if (dry) return out; // nothing of a dry run is paid, rolled or kept

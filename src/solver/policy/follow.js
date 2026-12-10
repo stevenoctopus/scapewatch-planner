@@ -69,8 +69,42 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
     }));
     return out;
   };
+  // What of the answer is the step's own: the columns it plays that make what the step asks, and what those use,
+  // and so on down (the ore of the bars of the dagger). A task the answer plays only because its row was rolled
+  // (a credit kept for later is worth more to it than the task's time) carries out nothing of the step: it is no
+  // pick while a row holds something of the step. The queue's own things (rows, options, slots, credits) pass
+  // nothing down: every task makes them.
+  const QUEUE = /^(queue:|row|lane|slot:|credit:|room:)/, owns = new WeakMap();
+  const ownOf = plan => {
+    if (owns.has(plan.x)) return owns.get(plan.x);
+    const want = new Set((plan.model.needs || []).flatMap(n => n.terms.map(([res]) => res))), own = new Set();
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const c of plan.model.columns) {
+        if (own.has(c.id) || !((plan.x.get(c.id) || 0) > 1e-9) || !Object.entries(c.makes || {}).some(([res, n]) => n > 0 && want.has(res))) continue;
+        own.add(c.id); moved = true;
+        for (const [res, n] of Object.entries(c.uses || {})) if (n > 0 && !QUEUE.test(res)) want.add(res);
+      }
+    }
+    owns.set(plan.x, own);
+    return own;
+  };
+  // With nothing of the step in the rows, the task the answer plays to clear a row: of the options whose activity
+  // or mob the answer plays at all, the one soonest done.
+  const filler = (plan, sim) => {
+    let out = null;
+    const from = startOf(plan, sim), own = ownOf(plan);
+    sim.queue.rows.forEach((row, i) => row.options.forEach((o, j) => {
+      const ids = o.kind === 'slay' ? ['kill:' + o.taskId, 'luckykill:' + o.taskId] : ['do:' + o.activity, 'lucky:' + o.activity, 'scrap:' + o.activity];
+      if (!ids.some(id => !own.has(id) && (plan.x.get(id) || 0) > 1e-9)) return;
+      let v = null;
+      try { v = taskValue(plan, sim, o, { from, readings }); } catch (e) { v = null; }
+      if (v && (!out || v.seconds < out.seconds)) out = { row: i, option: j, seconds: v.seconds };
+    }));
+    return out;
+  };
   const asked = plan => (o, v) => {
-    const ids = o.kind === 'slay' ? ['kill:' + o.taskId, 'luckykill:' + o.taskId] : ['do:' + o.activity, 'lucky:' + o.activity, 'scrap:' + o.activity];
+    const own = ownOf(plan), ids = (o.kind === 'slay' ? ['kill:' + o.taskId, 'luckykill:' + o.taskId] : ['do:' + o.activity, 'lucky:' + o.activity, 'scrap:' + o.activity]).filter(id => own.has(id));
     const wanted = ids.reduce((t, id) => t + (plan.x.get(id) || 0), 0), col = plan.model.columns.find(c => c.id === ids[0]) || plan.model.columns.find(c => ids.includes(c.id));
     return col && wanted > 1e-9 ? Math.min(v.cooldowns, wanted) * col.hours : 0;
   };
@@ -125,7 +159,7 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
       if (plan && levers === 'answer') tune(sim, plan);
       const style = Object.values(r.fights || {}).map(f => f.skills).find(Boolean), x = (plan || other).x;
       if (style && x) { const paid = side => x.get('train:' + style[side]) || 0; if (paid('acc') > 0 || paid('str') > 0) sim.train = paid('acc') > paid('str') ? 'acc' : 'str'; }
-      let pick = (plan && best(plan, sim, asked(plan))) || best(other, sim);
+      let pick = (plan && (best(plan, sim, asked(plan)) || filler(plan, sim))) || best(other, sim);
       if (pick) { sim.queue.pick(pick.row, pick.option); if (pick.row > 0) sim.queue.move(pick.row, 0); }
       // rerolls by the step's answer: the rows hold nothing of it and it rerolls: the top row's other options are
       // rolled again, on the lane the answer rerolls more on, as often as the answer does and the credits allow

@@ -33,7 +33,7 @@ import { phased } from './phases.js';
  * of phase k before the last is `id@pk`), size: { rows, columns } of the programme solved, now: { hours, model
  * (the first phase's: its columns under their own ids), rates (the account's, plan.js currentRates), x (the answer's
  * amounts of the first phase), worth({ makes, uses }) (the hours of the whole order that so much, made or used now,
- * is worth) } }: the plan to pick the next task by. Throws when a group
+ * is worth), due (the XP resources of the levels the first group asks: what its phase has to pay) } }: the plan to pick the next task by. Throws when a group
  * cannot be had in its phase. cache: a Map of the caller's, to cost many orders for the same account (its phase
  * models are kept there; to be thrown away when the account changes). The account is left as it was.
  */
@@ -142,5 +142,5 @@ export function orderPlan(game, data, sim, order, { readings = PLAN, cache = nul
     return hours;
   };
   return { hours: r.hours, phases: out, x: r.x, size: { rows: r.rows, columns: r.columns },
-    now: { hours: r.hours, model: models[0], rates: built[0].rates, x: first, worth: worthNow } };
+    now: { hours: r.hours, model: models[0], rates: built[0].rates, x: first, worth: worthNow, due: order.length ? order[0].filter(s => kind(s) === 'level').map(s => 'xp:' + s.skill) : [] } };
 }

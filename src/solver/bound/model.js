@@ -226,6 +226,12 @@ export function boundModel(input) {
   // processing and by recipes. What is held is no gathering done: `gathered:` stays the count the log asks.
   const itemRes = id => (best.inputs ? declare('item:' + id, { closed: true, free: (input.stock || {})[id] || 0 }) : countable('gathered:' + id));
 
+  // the food a fight or a run ate (own.food: { food id: bites }, a plan that plays each on a named food): that food,
+  // bite by bite, whatever a bite gave back; an item at hand in a plan that counts what things take, else `food:<id>`,
+  // made by the activity that makes the food. Without it the HP lost is asked of the HP at hand and of any food made
+  const foodRes = id => (best.inputs ? itemRes(id) : declare('food:' + id, { closed: true, free: (best.foodHeld || {})[id] || 0, sources: ['the food at hand', 'the food made'] }));
+  const eaten = (own, times = 1) => Object.fromEntries(Object.entries(own.food).map(([id, n]) => [foodRes(id), n * times]));
+
   // ---- the steps of a scroll (input.steps: { of: { tier: steps of a scroll }, walk?: seconds of a walk that does
   // one, by?: { 'skill/activity': the chance a successful action does one } }, a plan; the floor is told nothing:
   // there a rolled scroll is a chest, its steps take no time). With steps a scroll row makes a rolled scroll
@@ -275,6 +281,7 @@ export function boundModel(input) {
       for (const [res, n] of Object.entries(walked(tasks).makes)) m[res] = (m[res] || 0) + n;
       if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
       if (food && !scrap) m[hp] = food.heal * times * items;
+      if (food && !scrap && !best.inputs) m[foodRes(a.id)] = times * items;
       if (best.inputs && a.input && !scrap) m[itemRes(a.id)] = (m[itemRes(a.id)] || 0) + times * items;
       if (pays && !scrap) m[gold] = (m[gold] || 0) + times * items * pays;
       if (stall && best.inputs && !scrap) for (const [id, share] of Object.entries(stall.items || {})) m[itemRes(id)] = (m[itemRes(id)] || 0) + times * items * share;
@@ -365,7 +372,16 @@ export function boundModel(input) {
     const figures = hp && best.mobs && best.mobs[m.taskId];
     for (const own of figures ? (figures.both ? [figures, null] : [figures]) : [null]) {
     const far = figures && !own ? '@far' : '', bare = !own && !!earned.kills;
-    const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0, lost = own ? { [hp]: own.taken * (1 + c), ...drunk(own, 1 + c) } : {};
+    // (a fight that can be fed several ways, own.ways: [{ seconds, food, potions }], with own.seconds the quickest
+    // way's: the kill uses a `meal:<mob>`, and a meal is had any of the ways, `feed:<mob>:<i>`: that way's food and
+    // potions, and the seconds it is slower. The plan chooses the way, and can mix them: each task is fed one way)
+    // A way that is the quickest and uses nothing is the only one worth having: the kill then asks no meal.
+    const feeds = own && own.ways && own.ways.length > 1 ? own.ways.map((w, i) => ({ i, more: Math.max(0, w.seconds - own.seconds) / HOUR, uses: { ...eaten(w), ...drunk(w) } })) : null;
+    const free = !!feeds && feeds.some(w => !(w.more > 0) && !Object.keys(w.uses).length), fedBy = feeds && !free ? feeds : null;
+    const meal = fedBy ? declare('meal:' + m.taskId, { closed: true, sources: ['the ways its fight is fed'] }) : null;
+    const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0;
+    const lost = !own || free ? {} : fedBy ? { [meal]: 1 + c } : { ...(own.food ? eaten(own, 1 + c) : { [hp]: own.taken * (1 + c) }), ...drunk(own, 1 + c) };
+    if (fedBy) for (const w of fedBy) columns.push({ id: 'feed:' + m.taskId + ':' + w.i, hours: w.more, makes: { [meal]: 1, [slot]: slotsPerHour * w.more }, uses: w.uses });
     const tasks = (1 + c) * counts / slaySize.min;
     // (the walk to the mob, own.walk seconds a task: a kill carries the share of the task it is)
     const walk = walkOf(own && own.walk, tasks);
@@ -443,12 +459,15 @@ export function boundModel(input) {
     // most a clear can pay, best.raidXp, or with `best.earned` nothing; the floor says nothing of it. `both`: the
     // floor's way stays beside its own, as `run:<id>@far`)
     const figures = best.raids && best.raids[r.id];
-    for (const own of figures ? (figures.both ? [figures, null] : [figures]) : [null]) {
+    // (a dungeon cleared several ways, figures.ways: [{ seconds, food, delve, potions }], the one picked first: a
+    // run column each, `run:<id>` and `run:<id>~<i>`, and the plan chooses)
+    const cleared = figures && figures.ways && figures.ways.length > 1 ? figures.ways : null;
+    for (const [i, own] of (figures ? [...(cleared || [figures]), ...(figures.both ? [null] : [])] : [null]).entries()) {
       const hours = (own ? own.seconds : (r.waves - 1) * best.raidWaveSeconds) / HOUR;
       const makes = { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, delve = own ? own.delve : earned.delve ? 0 : best.raidXp && best.raidXp[r.id];
       if (delve > 0) xpMakes('delve', 1, delve, makes);
-      const uses = { ...(own && own.hp ? { [hp]: own.hp } : {}), ...drunk(own) };
-      columns.push({ id: 'run:' + r.id + (figures && !own ? '@far' : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
+      const uses = { ...(own && own.food ? eaten(own) : own && own.hp ? { [hp]: own.hp } : {}), ...drunk(own) };
+      columns.push({ id: 'run:' + r.id + (figures && !own ? '@far' : own && i > 0 ? '~' + i : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
     }
   }
   // (a plan: a dungeon the account enters and does not clear, best.raidTries { raidId: { seconds, hp, delve } }: a
@@ -457,7 +476,7 @@ export function boundModel(input) {
   for (const [id, own] of Object.entries(best.raidTries || {})) {
     const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
     if (own.delve > 0) xpMakes('delve', 1, own.delve, makes);
-    const uses = { ...(own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
+    const uses = { ...(own.food ? eaten(own) : own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
     columns.push({ id: 'try:' + id, hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
   }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
@@ -481,7 +500,7 @@ export function boundModel(input) {
       for (const [w, n] of Object.entries(own.reach || {})) put('reach:' + r.id + '/' + w, n);
       for (const [least, n] of Object.entries(own.deposits || {})) put('deposits:' + r.id + '/' + least, n);
       for (const [skill, amount] of Object.entries(own.xp || {})) xpMakes(skill, 1, amount, makes);
-      const uses = { ...(own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
+      const uses = { ...(own.food ? eaten(own) : own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
       columns.push({ id: 'run:' + r.id + (own.as !== undefined ? '~' + own.as : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
     }
     if (owns.some(own => own.alone)) continue;

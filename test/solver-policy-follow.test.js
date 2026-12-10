@@ -31,13 +31,15 @@ test('real game: levers and rerolls by the step\'s answer: the skill levers are 
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 3 });
   const policy = chainPolicy(g, data, [{ skill: 'fish', level: 8 }], { levers: 'answer', reroll: 'answer' });
   const pool = sim.skillCredits.shared, credits = sim.credits;
+  const answer = new Map(policy.plans(sim).x), wanted = key => ['do:', 'lucky:', 'scrap:'].reduce((t, k) => t + (answer.get(k + key) || 0), 0);
   const out = play(sim, policy, { tasks: 1 });
   const set = sim.levers.skills;
   assert.ok(set.fish >= 2, JSON.stringify(set));
   assert.ok(Object.entries(set).every(([skill, n]) => skill === 'fish' || n <= 0), JSON.stringify(set));
   assert.ok(policy.moves > 0 && sim.skillCredits.shared >= 0 && sim.skillCredits.shared < pool);
-  // the first task is a fishing task: the rows had one, or rerolls for the credits at hand brought one
-  assert.ok(out.steps[0].task.activity.startsWith('fish/') || policy.rerolls > 0, JSON.stringify(out.steps[0].task));
+  // the first task is of the answer: a fishing task, or one of the small tasks the answer does where it rolls them
+  // (a credit is worth more to the rest of the log than a small task's time); or rerolls brought one
+  assert.ok(out.steps[0].task.activity.startsWith('fish/') || wanted(out.steps[0].task.activity) > 1e-9 || policy.rerolls > 0, JSON.stringify(out.steps[0].task));
   assert.equal(sim.credits <= credits + 1, true);
   // the level comes sooner than with the levers left alone and no reroll (one seed; three seeds read 5 to 13 h
   // against 25 to 39 h for Fish 12)

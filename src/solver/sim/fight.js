@@ -119,13 +119,14 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
  * from one life to the next (it does not come back between kills) and auto-eat bites while a mob stands; a death
  * starts the next life at full HP. Spirit starts full in every life either way.
  * Returns { seconds (mean of a life, to the kill or the death), taken (mean HP lost in a life), dealt (mean damage
- * dealt), eaten (mean HP food gave back in a life), killed (the share of lives the mob lost), attacks ({ player,
+ * dealt), eaten (mean HP food gave back in a life), bites ({ food id: the mean bites of it in a life }), short (the HP the last life
+ * ended below full, by the life: food still owed for what was lost), killed (the share of lives the mob lost), attacks ({ player,
  * mob }: the mean attacks of a life on either side, hits or not), lives }.
  */
 export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN, food = null } = {}) {
   let a = seed >>> 0;
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
-  const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, eaten: 0, killed: 0, attacks: { player: 0, mob: 0 }, lives };
+  const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, eaten: 0, bites: {}, killed: 0, attacks: { player: 0, mob: 0 }, lives };
   const fresh = () => ({ hp: sheet.maxHp, spirit: sheet.maxSpirit });
   const larder = food ? food.foods.map(f => ({ ...f, held: Infinity })) : [];
   let state = fresh(), clock = 0;
@@ -139,7 +140,7 @@ export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN,
           if (id === null) return 0;
           const before = s.hp;
           s.hp = Math.min(sheet.maxHp, s.hp + larder.find(f => f.id === id).heal);
-          out.eaten += s.hp - before;
+          out.eaten += s.hp - before; out.bites[id] = (out.bites[id] || 0) + 1;
           return s.hp - before;
         },
       };
@@ -152,6 +153,8 @@ export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN,
   } finally { game.rollWith(was); }
   for (const k of ['seconds', 'taken', 'dealt', 'eaten', 'killed']) out[k] /= lives;
   out.attacks.player /= lives; out.attacks.mob /= lives;
+  for (const id of Object.keys(out.bites)) out.bites[id] /= lives;
+  out.short = food ? (sheet.maxHp - state.hp) / lives : 0;
   return out;
 }
 
@@ -352,13 +355,13 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
  * The dry runs behind raidOdds, one by one: `runs` runs of the raid (sim.raid's results, each with `used`) on luck
  * of their own from `seed`, the account left as it was. `until`: the wave a Chaos Dungeon run is reset at.
  */
-export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null, until = Infinity } = {}) {
+export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null, only = false, until = Infinity } = {}) {
   if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
   let a = seed >>> 0;
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
   const was = game.rollWith(own), out = [];
   try {
-    for (let i = 0; i < runs; i++) out.push(sim.raid(raidId, { dry: { uniform: own, stock }, until }));
+    for (let i = 0; i < runs; i++) out.push(sim.raid(raidId, { dry: { uniform: own, stock, only }, until }));
   } finally { game.rollWith(was); }
   return out;
 }
@@ -369,22 +372,23 @@ export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null,
  * kept) rolled from a source of this function's own (`seed`); the game's rolls and the simulation's luck go back
  * to whoever had them. Each run starts from the account as it is, so food eaten in one run is there again in the
  * next. Returns { cleared (the share of runs cleared), wiped, seconds (mean of a run, cleared or not), died (the
- * host's deaths a run), bites (food eaten a run, by the whole party), share (the host's mean share of the damage),
+ * host's deaths a run), bites (food eaten a run, by the whole party), short (the HP the host ends a run below full), share (the host's mean share of the damage),
  * xp (the Delve XP a run pays on average, cleared or not),
  * used ({ item: mean count a run uses up: food, ammo }), spent ({ potion queue: mean charges a run spends }), times (the seconds of each run that cleared, shortest
  * first), runs }. `stock`: { item: count } put at hand for these runs
- * alone (the odds with food the account does not hold yet). Throws what the run throws (a dungeon the account
+ * alone (the odds with food the account does not hold yet); `only`: that stock is all the food of the runs, the
+ * food the account holds left out. Throws what the run throws (a dungeon the account
  * cannot enter).
  */
-export function raidOdds(game, sim, raidId, { runs = 20, seed = 1, stock = null } = {}) {
-  const out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, xp: 0, used: {}, spent: {}, times: [], runs };
-  for (const r of raidRuns(game, sim, raidId, { runs, seed, stock })) {
+export function raidOdds(game, sim, raidId, { runs = 20, seed = 1, stock = null, only = false } = {}) {
+  const out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, xp: 0, short: 0, used: {}, spent: {}, times: [], runs };
+  for (const r of raidRuns(game, sim, raidId, { runs, seed, stock, only })) {
     for (const [id, n] of Object.entries(r.used)) out.used[id] = (out.used[id] || 0) + n / runs;
     for (const [queue, n] of Object.entries(r.spent || {})) out.spent[queue] = (out.spent[queue] || 0) + n / runs;
     if (r.completed) out.times.push(r.seconds);
-    out.cleared += r.completed ? 1 : 0; out.wiped += r.wiped ? 1 : 0; out.seconds += r.seconds; out.died += r.died; out.bites += r.bites; out.share += r.share; out.xp += r.xp;
+    out.cleared += r.completed ? 1 : 0; out.wiped += r.wiped ? 1 : 0; out.seconds += r.seconds; out.died += r.died; out.bites += r.bites; out.share += r.share; out.xp += r.xp; out.short += r.short || 0;
   }
-  for (const k of ['cleared', 'wiped', 'seconds', 'died', 'bites', 'share', 'xp']) out[k] /= runs;
+  for (const k of ['cleared', 'wiped', 'seconds', 'died', 'bites', 'share', 'xp', 'short']) out[k] /= runs;
   out.times.sort((x, y) => x - y);
   return out;
 }
