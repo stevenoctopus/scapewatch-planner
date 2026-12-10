@@ -1103,6 +1103,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       }
       sim.tasksDone.slay++;
       sim.skillCredits.own.slay += G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0;
+      // the Barter's Penny: a Barter credit for a finished slay task (the client's tooltip of the charm)
+      if (d.unlocks && d.unlocks.barterCharms && d.unlocks.barterCharms.barters_penny) sim.barterCredits += G.BARTER_PENNY_SLAY_CREDIT || 0;
       out.entries.push(...account.took(book.roll({ of: 'task', kind: 'slay' })));
       discovered('slay', { of: 'task', kind: 'slay' }, out);
       diaryDone('combat:' + task.taskId, encounterOf.get(task.taskId) && encounterOf.get(task.taskId).nodeId, 'task');

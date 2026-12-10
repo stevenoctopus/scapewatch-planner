@@ -122,6 +122,18 @@ test('a slay task: its count of kills with a respawn between them, no reroll cre
   assert.equal(r.died, false);
 });
 
+test('with the Barter\'s Penny a finished slay task pays a Barter credit (the client\'s tooltip); without it none', () => {
+  const none = make({ blows: [10, 10] });
+  none.runTask({ kind: 'slay', taskId: 'slime', quantity: 2 });
+  assert.equal(none.barterCredits, 0);
+  const d = client(); d.unlocks.barterCharms = { barters_penny: true };
+  const sim = make({ blows: [10, 10, 10, 10], d });
+  sim.runTask({ kind: 'slay', taskId: 'slime', quantity: 2 });
+  assert.equal(sim.barterCredits, G.BARTER_PENNY_SLAY_CREDIT);
+  sim.runTask({ kind: 'slay', taskId: 'slime', quantity: 2 });
+  assert.equal(sim.barterCredits, 2 * G.BARTER_PENNY_SLAY_CREDIT);
+});
+
 test('corruption: a task kill may bring the mob back corrupted; that re-kill pays 5x Slay and Spirit XP and two loot rolls, and does not count', () => {
   // kill 1: row 0.9 (nothing), three rares no, corruption 0.005 yes. Re-kill: two loot rolls, no corruption roll.
   const sim = make({ blows: [10, 13, 10, 10], uniform: seq(0.9, 0.9, 0.9, 0.9, 0.005, /* re-kill */ 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, /* kill 2 */ 0.9, 0.9, 0.9, 0.9, 0.9) });

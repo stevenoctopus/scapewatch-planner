@@ -680,7 +680,19 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
   const rates = { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, raidOdds: dungeons, raids, raidXp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
-    offTask: false, optimistic: ['combat', 'raids', 'panel'] };
+    offTask: false, optimistic: ['combat', 'raids'] };
+  // the Barter panel as the account has it today: none below the level that opens it, then the XP of a panel
+  // used up at today's Barter level with the Trader's Notes owned and the talent (the game's barterPanelXp), no
+  // XP bonus on it (rule xp.bonusScope as the plan reads it), credits by the Barter task, and by the slay task
+  // with the Penny. The floor's is the best there can be: the top level, every Notes, the best XP bonus, a Potion
+  // of Discovery on every task, the Penny. (The trades that use a panel up are not planned: counted as no time.)
+  {
+    const barter = d.skills.barter ? d.skills.barter.level : 1, opens = (G.BARTER_PANEL_UNLOCK_LEVELS || [1])[0];
+    const steps = Object.values((d.unlocks && d.unlocks.notes) || {}).filter(Boolean).length + ((d._getTalentEffects ? d._getTalentEffects() : {}).barterPanelXp || 0);
+    const penny = !!(d.unlocks && d.unlocks.barterCharms && d.unlocks.barterCharms.barters_penny);
+    rates.panel = best.panel && barter >= opens && G.barterPanelXp ? { skill: 'barter', steps, xp: G.barterPanelXp(barter, steps), cost: G.BARTER_REROLL_COST,
+      creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK, creditsPerSlayTask: penny ? G.BARTER_PENNY_SLAY_CREDIT : 0 } : null;
+  }
   // the walk to each task and its bank trips (walksOf), and the Vigor XP of a second walked, in place of the XP
   // by the hour for the share of the time walked so far
   const walks = walk ? walksOf(game, sim, rates, fights, { order, nodes, small }) : null;

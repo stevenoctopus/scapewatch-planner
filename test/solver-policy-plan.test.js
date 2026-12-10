@@ -56,7 +56,8 @@ test('real game: the rates of an account today: each activity at its own time, s
   const cooked = [...sim.log.world.activities].find(([, a]) => a.input);
   assert.deepEqual([rates.activity[cooked[0]].input, rates.activity[cooked[0]].scrapDivisor, r.input], [cooked[1].input, g.G.SCRAP_XP_DIVISOR, null]);
   // what is not yet taken from the account is named
-  assert.deepEqual(rates.optimistic, ['combat', 'raids', 'panel']);
+  assert.deepEqual(rates.optimistic, ['combat', 'raids']);
+  assert.equal(rates.panel, null); // (no Barter panel before the level that opens it)
 });
 
 test('real game: the plan at a new account\'s rates is far above the floor, covers the processing skills too, and prices the work that is needed at its own time', { skip }, () => {
@@ -793,6 +794,24 @@ test('real game: a plan has the Reducer and the Extender as the account wears th
   const m = boundModel(planInput(g, data, sim).input), kill = m.columns.find(c => c.id.startsWith('kill:feeble_'));
   const size = sim.queue.sizeRange('mob:' + kill.id.slice(5)), mid = (size.min + size.max) / 2;
   near(kill.task.per, (1 + planInput(g, data, sim).rates.slay.corruption) * (1 - data.items.extender_t2.special.params.skipChance) / mid, 1e-9);
+});
+
+test('real game: a plan has the Barter panel as the account has it today: none below the level that opens it, then its XP by the Barter level and the Trader\'s Notes owned, no XP bonus, credits by the Barter task (and the slay task with the Penny)', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
+  const panel = () => planInput(g, data, sim).input.rules.panel;
+  assert.equal(panel(), null);
+  const set = level => { sim.account.skills.barter.level = level; sim.account.skills.barter.xp = data.xpTable[level]; sim.touch(); };
+  set(G.BARTER_PANEL_UNLOCK_LEVELS[0]);
+  assert.deepEqual(panel(), { skill: 'barter', steps: 0, xp: G.barterPanelXp(G.BARTER_PANEL_UNLOCK_LEVELS[0], 0), cost: G.BARTER_REROLL_COST, creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK, creditsPerSlayTask: 0 });
+  // level 25 with two Notes and the Penny
+  set(25);
+  sim.d.unlocks.notes = { trader_notes_t1: true, trader_notes_t2: true };
+  sim.d.unlocks.barterCharms = { barters_penny: true };
+  sim.touch();
+  const now = panel();
+  assert.deepEqual([now.steps, now.xp, now.creditsPerSlayTask], [2, G.barterPanelXp(25, 2), G.BARTER_PENNY_SLAY_CREDIT]);
+  // far below the floor's panel (the top level, every Notes, the best XP bonus)
+  assert.ok(now.xp < gameLowerBound(g, data).input.rules.panel.xp / 10);
 });
 
 test('real game: small fights in a plan: a beaten mob\'s tasks can be rolled with its quantity lever down from the Slay pool, no further than makes them smaller', { skip }, () => {

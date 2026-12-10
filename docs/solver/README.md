@@ -1117,6 +1117,15 @@ than it has. A plan now reads both from the loadout the account fights with (gam
 (1 + reducer) x (1 - extender); a clear waits for the mob except a task's first; a Lucky kill takes its share of a
 slot by the kills such a task has. The floor is as it was. Reading: a new account's plan (grown) 152,350 h to
 159,495 h. Wearing one is not planned yet (they come from treasure chests; the special slot is no gear candidate).
+THE BARTER PANEL AS THE ACCOUNT HAS IT (plan.js currentRates `panel`). FAULT fixed 2026-12-10, the second of the
+kind: a plan's panel was the floor's (the top Barter level, every Trader's Notes, the best XP bonus, a Potion of
+Discovery on every task, the Penny: 20,649 XP for ten credits), so a new account's 100M Barter XP came from
+4,843 panels and no Barter task. A plan now has none below the level that opens the panel (10), then the game's
+own barterPanelXp at today's Barter level with the Notes owned and the talent (level x (10 + 10 a step): 100 XP
+at level 10), no XP bonus (rule xp.bonusScope as the plan reads it), two credits a Barter task, one a slay task
+with the Barter's Penny (which the simulator now pays too: the client's tooltip of the charm). The trades that
+use a panel up (5 charges a level) are still not planned: counted as no time. `optimistic` names combat and
+raids only. Reading: a new account's plan (grown) 159,495 h to 163,309 h.
 SMALL FIGHTS (model.js `small:mob:<id>`, `room:mob:<id>`, a mob's `small: { size, walk }`; plan.js smallLevers).
 As SMALL TASKS, for a mob's tasks: its quantity lever down from the Slay pool (a new account's ten credits: one
 pip, 30 kills not 40), the walk the same, the option 'mob:<id>@small' under a setting of its own. The task more
