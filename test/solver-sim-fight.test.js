@@ -240,6 +240,8 @@ test('fightOdds(): the mean of many lives of a mob, rolled from a source of its 
   assert.ok(Math.abs(odds.seconds - 24) < 0.6, 'seconds ' + odds.seconds);
   assert.ok(Math.abs(odds.taken - 24 / 3) < 0.6, 'taken ' + odds.taken);
   assert.deepEqual([odds.killed, odds.lives], [1, 4000]);
+  // the attacks of a life on either side (what a combat potion's charges are spent by): 6 of the player's, and the mob's until then
+  assert.ok(Math.abs(odds.attacks.player - 6) < 0.15 && Math.abs(odds.attacks.mob - odds.taken) < 1e-9, JSON.stringify(odds.attacks));
   // the same seed gives the same odds; an account with too little HP dies in some of the lives
   assert.deepEqual(fightOdds(g, sheet, { lives: 4000, seed: 7 }), odds);
   const weak = fightOdds(g, { ...sheet, maxHp: 6 }, { lives: 4000, seed: 7 });

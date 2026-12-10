@@ -55,12 +55,13 @@ import { walkSpeed, bagSlots } from '../sim/walk.js';
 import { fightSheet, fightOdds, raidOdds, raidRuns, combatXp } from '../sim/fight.js';
 import { fortressOdds } from '../sim/fortress.js';
 import { keeping } from '../sim/kept.js';
+import { potionOf } from '../sim/potions.js';
 import { fortressBandChance } from '../entries/index.js';
 import { chaosBandChance } from '../sim/chaos.js';
 import { PLAN } from '../sim/readings.js';
 import { registered } from '../rules/register.js';
 import { heldOf } from './held.js';
-import { crafting, scrapping } from '../sim/craft.js';
+import { crafting, scrapping, finishing } from '../sim/craft.js';
 import { plunderGold, withPurses, almsXp } from '../sim/gold.js';
 import { leverCost, leverRange } from '../sim/levers.js';
 
@@ -524,13 +525,45 @@ export function fightsOf(game, data, sim, readings = PLAN) {
   return fights;
 }
 
+/**
+ * The account of `sim` drinks combat potion `potionId` in its fights from now on (sim.drinks: { queue: potion }; a
+ * plan's setting, not a potion drunk): the potion is in effect in its queue without end, so the dry fights and
+ * runs are played with it, and a plan that counts what things take prices every attack it lasts (currentRates'
+ * `potions`) and makes the potion at the Brew panel. One potion a queue: the style's and the defensive one.
+ */
+export function drinkAlways(game, sim, potionId, { raidsOnly = false } = {}) {
+  const p = potionOf(game.G, potionId);
+  if (!p || p.field !== 'attacksRemaining') throw new Error('plan: ' + potionId + ' is no combat potion');
+  sim.drinks = { ...(sim.drinks || {}), [p.queue]: potionId };
+  sim.d.activePotions = { ...(sim.d.activePotions || {}), [p.queue]: [{ potionId, attacksRemaining: 1e12 }] };
+  // (the game's own switch, for every combat potion at once: in the fights of slay tasks too, or in raids alone)
+  sim.d.combatPotionUse = { combat: !raidsOnly, raid: true };
+  if (sim.touch) sim.touch();
+}
+
+/**
+ * What of each potion the account of `sim` drinks (sim.drinks) the charges `spent` ({ queue: charges }) are, `over`
+ * taken as the share they are spread over: { potions: { item: n } }, or {} with none. A potion lasts its attacks by
+ * the Potion Efficiency of now.
+ */
+export function potionsOf(game, sim, spent, over = 1) {
+  const drinks = sim.drinks || {}, out = {};
+  let efficiency = null;
+  for (const [queue, n] of Object.entries(spent || {})) {
+    if (!drinks[queue] || !(n > 0)) continue;
+    if (efficiency === null) efficiency = game.newTooltips(sim.d)._computePotionEfficiency();
+    out[drinks[queue]] = n / over / Math.floor(potionOf(game.G, drinks[queue]).lasts * efficiency + 1e-9);
+  }
+  return Object.keys(out).length ? { potions: out } : {};
+}
+
 /** The Slay level of the master whose tasks the mob of encounter `e` is on (Infinity when no master has it). */
 export const masterLevel = (game, e) => { const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_')); return tier ? tier.levelMin : Infinity; };
 
 /** fightsOf's odds against the mob of one encounter `e`, whether or not the account can be sent to it; food: fightFood's. */
 export function fightOf(game, data, sim, e, { food = fightFood(game, sim), readings = PLAN } = {}) {
   const sheet = fightSheet(sim.d, game.G, game.modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
-  return { ...fightOdds(game, sheet, { lives: 100, readings, food }), node: e.nodeId, skills: sheet.skills };
+  return { ...fightOdds(game, sheet, { lives: 100, readings, food }), node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle };
 }
 
 const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are played again only when what they hang on changes
@@ -550,7 +583,7 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
     if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
   }
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
-  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, d.activePotions || null,
+  const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null]);
   const kept = raidsKept.get(sim);
   if (kept && kept.stamp === stamp && kept.runs === runs) return kept.odds;
@@ -658,7 +691,7 @@ export function chaosOf(game, data, sim, { runs = 10 } = {}) {
     if (item && item.healHP > 0 && a.level <= level(a.skill) && (!food || heal(item) > heal(d.itemsData[food]))) food = a.id;
   }
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
-  const stamp = JSON.stringify([runs, sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), food, held, d.activePotions || null,
+  const stamp = JSON.stringify([runs, sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null]);
   const kept = chaosKept.get(sim) || chaosKept.set(sim, new Map()).get(sim);
   if (kept.has(stamp)) return kept.get(stamp);
@@ -687,7 +720,8 @@ export function chaosFigures(c, { bands, chance, reach = [], timed = [], every =
   return kinds.map(as => {
     // a run of this kind ends with the clear of wave `as`, or where it was wiped
     const end = r => (as !== 'wipe' && r.clears.length >= as ? r.clears[as - 1] : null);
-    const at = r => end(r) || { seconds: r.seconds, xp: r.xp, bites: r.bites };
+    const at = r => end(r) || { seconds: r.seconds, xp: r.xp, bites: r.bites, spent: r.spent };
+    const queues = [...new Set(runs.flatMap(r => Object.keys(at(r).spent || {})))];
     const waves = r => (end(r) ? r.clears.slice(0, as) : r.fell ? [...r.clears, r.fell] : r.clears);
     const cleared = (r, w) => (end(r) ? Math.min(as, r.clears.length) : r.clears.length) >= w;
     return { as, seconds: mean(r => at(r).seconds),
@@ -695,7 +729,8 @@ export function chaosFigures(c, { bands, chance, reach = [], timed = [], every =
       reach: { ...Object.fromEntries(reach.map(w => [w, mean(r => +cleared(r, w))])),
         ...Object.fromEntries(timed.map(t => [t.wave + '<' + t.underMs, mean(r => +(cleared(r, t.wave) && r.clears[t.wave - 1].seconds * 1000 < t.underMs))])) },
       xp: { delve: mean(r => at(r).xp) },
-      hp: mean(r => (r.bites > 0 ? (r.eaten || 0) * at(r).bites / r.bites : 0)) };
+      hp: mean(r => (r.bites > 0 ? (r.eaten || 0) * at(r).bites / r.bites : 0)),
+      spent: Object.fromEntries(queues.map(q => [q, mean(r => (at(r).spent || {})[q] || 0)])) };
   });
 }
 
@@ -726,8 +761,13 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
     respawnSeconds: respawnSeconds(d, G, true), corruption: corruptionChance(d, G, false, readings) };
   // fights: the odds against every mob the account can be sent to now; the ones it beats go into the plan at their
   // own time and HP, the others (and the mobs not reached yet) stay at the floor's figures
+  // (the potions it drinks, sim.drinks: what of each the charges spent are, a potion lasting its attacks by the
+  // Potion Efficiency of now; the style's potion is spent by the account's attacks, the defensive one by the mob's:
+  // rule potion.drain as the simulator reads it)
+  // (none in the fights of slay tasks where the game's switch has them off there)
+  const drunk = (spent, over = 1) => potionsOf(game, sim, spent, over), inFights = !(d.combatPotionUse && d.combatPotionUse.combat === false);
   const fights = fightsOf(game, data, sim, readings), mobs = {};
-  for (const [id, o] of Object.entries(fights)) if (o.killed >= BEATEN) mobs[id] = { seconds: o.seconds / o.killed, taken: o.taken / o.killed };
+  for (const [id, o] of Object.entries(fights)) if (o.killed >= BEATEN) mobs[id] = { seconds: o.seconds / o.killed, taken: o.taken / o.killed, ...(inFights ? drunk({ [o.potionStyle]: o.attacks.player, defensive: o.attacks.mob }, o.killed) : {}) };
   // food: what one item an activity makes heals now, and the HP at hand (the account's own and its food's)
   const heal = healOf(game, d), food = {};
   for (const [key, a] of sim.log.world.activities) { const item = d.itemsData && d.itemsData[a.id]; if (item && item.healHP > 0) food[key] = { heal: heal(item) }; }
@@ -740,8 +780,8 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   const dungeons = raidsOf(game, data, sim), raids = {}, raidTries = {};
   for (const [id, o] of Object.entries(dungeons)) {
     const eaten = Object.entries(o.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
-    if (o.cleared > 0) raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times, delve: o.xp / o.cleared };
-    else if (o.xp > 0) raidTries[id] = { seconds: o.seconds, hp: eaten, delve: o.xp };
+    if (o.cleared > 0) raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, times: o.times, delve: o.xp / o.cleared, ...drunk(o.spent || {}, o.cleared) };
+    else if (o.xp > 0) raidTries[id] = { seconds: o.seconds, hp: eaten, delve: o.xp, ...drunk(o.spent || {}) };
   }
   // Delve XP of a dungeon the account does not clear yet: the most a clear can pay, every mob's HP dealt by the host
   // at the dungeon's rate and the account's XP bonus, and the clear's XP (what is out of reach is counted at its best)
@@ -1089,7 +1129,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     cd.sole = Object.keys(starts).filter(b => (plays(b) >= BEATEN * played || (plays(b) > 0 && once.includes(b))) && (!reach || (reach.bands || []).includes(b)));
     const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
     const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
-    cd.own = chaosFigures(c, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs });
+    cd.own = chaosFigures(c, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs }).map(o => ({ ...o, ...potionsOf(game, sim, o.spent) }));
     rates.chaos = c; rates.chaosSole = cd.sole;
     // a Glyph of a wave: the share of runs that clear the wave in time, a feat of its own ('wave<ms'); with no
     // run in time the wave's own figure stays (with `only` the entry cannot be had now)
@@ -1131,11 +1171,16 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     const add = id => {
       if (recipes.has(id)) return;
       let made;
-      try { made = crafting(world, sim.d, () => Infinity, id, { readings }); } catch (e) { return; }
+      try { made = crafting(world, sim.d, () => Infinity, id, { readings }); }
+      catch (e) {
+        // (a potion is finished at the Brew panel: sim/craft.js finishing, its Brew XP as the panel pays it)
+        try { const f = finishing(world, sim.d, () => Infinity, id); made = { skill: 'brew', xp: f.xp.brew, made: f.made, uses: f.uses }; } catch (e2) { return; }
+      }
       recipes.set(id, { id, skill: made.skill, xp: made.xp, made: made.made, uses: made.uses.map(u => ({ itemId: u.itemId, qty: u.qty })) });
       for (const u of made.uses) if (world.recipes[u.itemId]) add(u.itemId);
     };
     crafts.forEach(add);
+    Object.values(sim.drinks || {}).forEach(add); // the potions it drinks in its fights are made as they are used up
     input.crafts = [...recipes.values()];
     if (input.crafts.length) {
       // what the recipes ask for that a mob drops (a gem): each loot roll of that mob leaves it at its chance

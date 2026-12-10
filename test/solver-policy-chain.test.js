@@ -370,3 +370,30 @@ test('real game: a gem weapon as a step: the gem comes from the loot rolls of th
   assert.equal(sim.items.get('feeble_gem'), undefined); // (the account is left as it was)
   assert.equal(sim.items.get('copper_dagger'), 1);
 });
+
+test('real game: a combat potion to drink in fights from now on is a step (`drink`): it costs the first potion made at the Brew panel, and the steps and the rest after it fight with the potion and pay for it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), step = { drink: 'skirmish_potion_t0' };
+  for (const k of ['life', 'spirit', 'strike', 'heft', 'dodge', 'defend', 'slay']) sim.account.addXp(k, data.xpTable[70] - sim.account.skills[k].xp);
+  sim.items.set('platinum_dagger', 1); sim.equip(sim.loadout, 'platinum_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const before = JSON.stringify(sim.d.activePotions);
+  const cost = stepCost(g, data, sim, step);
+  assert.ok(cost.hours > 0 && cost.xp.brew >= 16, JSON.stringify(cost)); // (an unfinished potion brewed, an ore, a bar, and the finishing's own XP)
+  assert.deepEqual([sim.drinks, JSON.stringify(sim.d.activePotions)], [undefined, before]);
+  // in a chain: behind the step the account drinks it, and all is put back afterwards
+  const seen = [];
+  const chain = chainPlan(g, data, sim, i => { seen.push([{ ...(sim.drinks || {}) }, ((sim.d.activePotions.melee || [])[0] || {}).potionId]); return [step, { skill: 'fish', level: 2 }][i]; });
+  assert.deepEqual(seen, [[{}, undefined], [{ melee: 'skirmish_potion_t0' }, 'skirmish_potion_t0'], [{ melee: 'skirmish_potion_t0' }, 'skirmish_potion_t0']]);
+  assert.deepEqual([sim.drinks, JSON.stringify(sim.d.activePotions)], [undefined, before]);
+  assert.ok(Math.abs(chain.hours - chainPlan(g, data, sim, [{ skill: 'fish', level: 2 }]).hours) > 1e-3);
+  // what cannot be a step: no combat potion, one the Brew level does not finish yet, one it drinks already
+  assert.throws(() => stepCost(g, data, sim, { drink: 'copper_ore' }), /no combat potion/);
+  assert.throws(() => stepCost(g, data, sim, { drink: 'war_potion_t10' }), /brew level/);
+  assert.throws(() => chainPlan(g, data, sim, [step, step], { rest: false }), /drunk already/);
+  // in raids alone (`raidsOnly`, the game's own switch), and then everywhere after all: two steps
+  const scoped = { drink: 'skirmish_potion_t0', raidsOnly: true }, was = JSON.stringify(sim.d.combatPotionUse), use = [];
+  chainPlan(g, data, sim, i => { use.push(i ? { ...sim.d.combatPotionUse } : null); return [scoped, step][i]; }, { rest: false });
+  assert.deepEqual(use, [null, { combat: false, raid: true }, { combat: true, raid: true }]);
+  assert.equal(JSON.stringify(sim.d.combatPotionUse), was);
+  assert.throws(() => chainPlan(g, data, sim, [scoped, scoped], { rest: false }), /drunk already/);
+});

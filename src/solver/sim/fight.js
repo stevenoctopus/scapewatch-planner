@@ -119,12 +119,13 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
  * from one life to the next (it does not come back between kills) and auto-eat bites while a mob stands; a death
  * starts the next life at full HP. Spirit starts full in every life either way.
  * Returns { seconds (mean of a life, to the kill or the death), taken (mean HP lost in a life), dealt (mean damage
- * dealt), eaten (mean HP food gave back in a life), killed (the share of lives the mob lost), lives }.
+ * dealt), eaten (mean HP food gave back in a life), killed (the share of lives the mob lost), attacks ({ player,
+ * mob }: the mean attacks of a life on either side, hits or not), lives }.
  */
 export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN, food = null } = {}) {
   let a = seed >>> 0;
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
-  const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, eaten: 0, killed: 0, lives };
+  const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, eaten: 0, killed: 0, attacks: { player: 0, mob: 0 }, lives };
   const fresh = () => ({ hp: sheet.maxHp, spirit: sheet.maxSpirit });
   const larder = food ? food.foods.map(f => ({ ...f, held: Infinity })) : [];
   let state = fresh(), clock = 0;
@@ -143,12 +144,14 @@ export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN,
         },
       };
       const life = mobLife({ G: game.G, player: sheet.player, mob: sheet.mob, state, readings, food: eat || null });
+      out.attacks.player += life.attacks.player; out.attacks.mob += life.attacks.mob;
       out.seconds += life.seconds; out.taken += life.taken; out.dealt += life.hits.reduce((t, h) => t + h, 0); out.killed += life.killed ? 1 : 0;
       clock += life.seconds;
       if (life.died) state = fresh();
     }
   } finally { game.rollWith(was); }
   for (const k of ['seconds', 'taken', 'dealt', 'eaten', 'killed']) out[k] /= lives;
+  out.attacks.player /= lives; out.attacks.mob /= lives;
   return out;
 }
 
@@ -368,15 +371,16 @@ export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null,
  * next. Returns { cleared (the share of runs cleared), wiped, seconds (mean of a run, cleared or not), died (the
  * host's deaths a run), bites (food eaten a run, by the whole party), share (the host's mean share of the damage),
  * xp (the Delve XP a run pays on average, cleared or not),
- * used ({ item: mean count a run uses up: food, ammo }), times (the seconds of each run that cleared, shortest
+ * used ({ item: mean count a run uses up: food, ammo }), spent ({ potion queue: mean charges a run spends }), times (the seconds of each run that cleared, shortest
  * first), runs }. `stock`: { item: count } put at hand for these runs
  * alone (the odds with food the account does not hold yet). Throws what the run throws (a dungeon the account
  * cannot enter).
  */
 export function raidOdds(game, sim, raidId, { runs = 20, seed = 1, stock = null } = {}) {
-  const out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, xp: 0, used: {}, times: [], runs };
+  const out = { cleared: 0, wiped: 0, seconds: 0, died: 0, bites: 0, share: 0, xp: 0, used: {}, spent: {}, times: [], runs };
   for (const r of raidRuns(game, sim, raidId, { runs, seed, stock })) {
     for (const [id, n] of Object.entries(r.used)) out.used[id] = (out.used[id] || 0) + n / runs;
+    for (const [queue, n] of Object.entries(r.spent || {})) out.spent[queue] = (out.spent[queue] || 0) + n / runs;
     if (r.completed) out.times.push(r.seconds);
     out.cleared += r.completed ? 1 : 0; out.wiped += r.wiped ? 1 : 0; out.seconds += r.seconds; out.died += r.died; out.bites += r.bites; out.share += r.share; out.xp += r.xp;
   }

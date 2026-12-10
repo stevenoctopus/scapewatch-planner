@@ -872,7 +872,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           if (was.changed) changed.add(sim.loadout); else changed.delete(sim.loadout);
         }
       }
-      const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, xp: 0, attacks: 0, bites: 0, ammo: 0, risen: 0, entries: [] };
+      const out = { seconds: 0, run: 0, completed: false, wiped: false, waves: 0, damage: 0, share: 0, xp: 0, attacks: 0, bites: 0, ammo: 0, risen: 0, spent: {}, entries: [] };
+      // a charge of the potion in effect in `queue`, where there is one (`spent`: the charges of the run by queue)
+      const charge = queue => { if (!(d.activePotions[queue] && d.activePotions[queue][0])) return; out.spent[queue] = (out.spent[queue] || 0) + 1; if (spend(d, queue)) version++; };
       const death = readings['raid.death'];
       const loadout = sim.loadout, clones = partySize - 1;
       // the host gives each clone a loadout of its own (the lobby's choice, the client's raid_set_clone_loadout):
@@ -937,12 +939,12 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
               const save = ammoSaver(d, G, d.itemsData[at.ammo].ammoType, perAmmoItem);
               if (!(save > 0 && uniform() < save)) { sim.items.set(at.ammo, sim.items.get(at.ammo) - 1); out.ammo++; }
             }
-            if (potionsOn && spend(d, at.potionStyle)) version++;
+            if (potionsOn) charge(at.potionStyle);
             return damage;
           },
           struck(j, i, spirit, k, how) {
             const at = slot(j, i), damage = at.mob.strike(spirit, { crit: k === 0 && at.mob.swings > 1, taunted: !!(how && how.taunted) });
-            if (potionsOn && spend(d, 'defensive')) version++;
+            if (potionsOn) charge('defensive');
             return damage;
           },
           food: eating(first, sim.clock),
@@ -963,11 +965,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           out.xp += b.damage * rate * (1 + bonusOf('delve'));
           if (!dry) gainXp('delve', b.damage * rate * (1 + bonusOf('delve')), out.entries);
         }
-        if (w.wiped) { out.wiped = true; if (chaos) out.fell = { wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites }; break; }
+        if (w.wiped) { out.wiped = true; if (chaos) out.fell = { wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites, spent: { ...out.spent } }; break; }
         out.waves++;
         if (chaos) {
           // a wave reached earns its Tablet, and its Glyph when the run got there in time (read as the wave cleared)
-          out.clears.push({ wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites });
+          out.clears.push({ wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites, spent: { ...out.spent } });
           if (!dry) out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { wave: out.waves, ms: out.run * 1000 })));
         }
       }

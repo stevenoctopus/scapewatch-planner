@@ -248,6 +248,20 @@ test('a dry run of a dungeon tells what a run would be and leaves the account as
   assert.deepEqual([dry.completed, dry.waves, dry.seconds, dry.bites], [true, 3, 43, 5]);
   // what the run used up of what the account holds (food, ammo), for whoever prices a run
   assert.deepEqual(dry.used, { shrimp: 5 });
+  // and the potion charges it spent, by queue: the three attacks the potion had left; with a potion that does not
+  // run out, one for every attack of the party, and of a defensive one for every attack on it
+  assert.deepEqual(dry.spent, { melee: 3 });
+  d.activePotions.melee[0].attacksRemaining = 1e9;
+  const long = sim.raid('feeble', { dry: { uniform: seq(0.5) } });
+  assert.ok(long.spent.melee === long.attacks && long.attacks > 3 && long.spent.defensive === undefined, JSON.stringify([long.spent, long.attacks]));
+  d.activePotions.melee[0].attacksRemaining = 3;
+  {
+    // (a party whose first thirty attacks miss, so the mobs get theirs in)
+    const slow = client();
+    slow.activePotions.defensive = [{ potionId: 'shell_t0', attacksRemaining: 1e9 }];
+    const run = makeRaid({ d: slow, blows: [...Array(30).fill(0), ...tens(80)] }).raid('feeble', { dry: { uniform: seq(0.5) } });
+    assert.ok(run.spent.defensive > 0 && run.spent.melee === undefined, JSON.stringify(run.spent));
+  }
   // with a stock put at hand for the dry run alone: the run that stock allows, and the stock is gone afterwards
   sim.items.set('shrimp', 0);
   assert.deepEqual(sim.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 10 } } }).used, { shrimp: 5 });
@@ -469,6 +483,12 @@ test('on the real game: the dry runs behind a dungeon\'s odds, one by one: the s
   const odds = raidOdds(g, strong, 'feeble', { runs: 4, seed: 9 });
   assert.ok(Math.abs(odds.seconds - runs.reduce((t, r) => t + r.seconds, 0) / 4) < 1e-9 && Math.abs(odds.xp - runs.reduce((t, r) => t + r.xp, 0) / 4) < 1e-9);
   assert.equal(JSON.stringify([strong.clock, strong.vitals, [...strong.items], strong.account.skills.delve.xp]), before);
+  // the potion charges of a run by queue, on average: none without a potion, with one in effect every attack of the party
+  assert.deepEqual(odds.spent, {});
+  strong.d.activePotions.melee = [{ potionId: 'skirmish_potion_t0', attacksRemaining: 1e9 }]; strong.touch();
+  const drunk = raidRuns(g, strong, 'feeble', { runs: 4, seed: 9 }), mean = raidOdds(g, strong, 'feeble', { runs: 4, seed: 9 });
+  assert.ok(drunk.every(r => r.spent.melee === r.attacks) && Math.abs(mean.spent.melee - drunk.reduce((t, r) => t + r.attacks, 0) / 4) < 1e-9, JSON.stringify(mean.spent));
+  assert.deepEqual(strong.d.activePotions.melee, [{ potionId: 'skirmish_potion_t0', attacksRemaining: 1e9 }]);
 });
 
 test('on the real game: a boss\'s first swing is a crit whenever it hits', { skip }, () => {
@@ -522,7 +542,7 @@ test('a Chaos Dungeon run: wave after wave as the rule makes them until the wave
   assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet', 'raid_chaos/special/twin_t1']);
   // what a planner asks of a run: when each wave fell, and the kills the host was alive for
   // (and the run's Delve XP and bites so far, for a run reset at that wave)
-  assert.deepEqual(r.clears, [{ wave: 1, seconds: 3, kills: 5, xp: 5, bites: 0 }, { wave: 2, seconds: 23, kills: 5, xp: 13, bites: 0 }, { wave: 3, seconds: 43, kills: 5, xp: 23, bites: 0 }]);
+  assert.deepEqual(r.clears, [{ wave: 1, seconds: 3, kills: 5, xp: 5, bites: 0, spent: {} }, { wave: 2, seconds: 23, kills: 5, xp: 13, bites: 0, spent: {} }, { wave: 3, seconds: 43, kills: 5, xp: 23, bites: 0, spent: {} }]);
   assert.equal(r.fell, undefined);
 });
 
@@ -538,7 +558,16 @@ test('a member out of HP in the Chaos Dungeon is out for the rest of the run and
   // a party that deals nothing is wiped in the first wave: the run is over, and counts as a finished run
   const lost = makeChaos({ uniform: seq(0), mobBlows: Array(40).fill(100), speed: 2 }).raid('chaos');
   assert.deepEqual([lost.wiped, lost.completed, lost.waves, lost.entries], [true, true, 0, []]);
-  assert.deepEqual(lost.fell, { wave: 1, seconds: 2, kills: 0, xp: 0, bites: 0 }); // the wave it fell in, and what that wave still gave
+  assert.deepEqual(lost.fell, { wave: 1, seconds: 2, kills: 0, xp: 0, bites: 0, spent: {} }); // the wave it fell in, and what that wave still gave
+});
+
+test('a Chaos Dungeon run tells the potion charges it has spent by each wave cleared (for whoever prices a run reset at that wave)', () => {
+  const sim = makeChaos({ blows: tens(60) });
+  sim.d.activePotions.melee.push({ potionId: 'skirmish_t0', attacksRemaining: 1e9 });
+  const r = sim.raid('chaos', { until: 2 });
+  const [one, two] = r.clears.map(c => c.spent.melee);
+  assert.ok(one > 0 && two > one && r.spent.melee === two && r.attacks === two, JSON.stringify([one, two, r.spent, r.attacks]));
+  one === two || assert.notEqual(r.clears[0].spent, r.clears[1].spent); // (each row has its own count)
 });
 
 test('the Chaos Dungeon asks for the first dungeon\'s Tablet; a dry run asks for nothing and leaves the account as it was', () => {

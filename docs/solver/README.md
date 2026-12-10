@@ -514,6 +514,21 @@ its first dungeon it has a source of Delve XP of its own, and its plan no longer
 floor's figures (some 60 h of Ancient clears) until the day of its first clear. Held to a reach (the builder's
 measure), the tries of a dungeon the plan before could not enter change nothing.
 
+FIGHT POTIONS HAVE A PRICE (plan.js drinkAlways, potionsOf; chain.js step { drink, raidsOnly? }; model.js
+`potions`). An account that drinks a combat potion (sim.drinks: one a queue, the style's and the defensive one)
+has it in effect without end in its dry fights and runs, and a plan that counts what things take prices every
+charge: a kill uses the share of a potion its own attacks are (the defensive one: the mob's attacks), a dungeon
+run, a try and each kind of Chaos run what the whole party's attacks spent (sim/play.js `spent`; rule potion.drain
+as the simulator reads it), a potion lasting its attacks by the Potion Efficiency of now. The potion is made at
+the Brew panel (sim/craft.js finishing: an unfinished potion, a raw and its processed form; no time, the panel's
+Brew XP), a recipe of the plan like any other. `raidsOnly` is the game's own switch: potions in dungeons alone.
+As a step of a chain, drinking costs the first potion made. For scale (an estimate): all 70 with a Platinum
+Dagger, a plan of 226,000 h grows to 296,000 h drinking Battle Potions (T7) in every fight (2.5 million potions)
+and to 249,000 h drinking them in dungeons alone (1.7 million): at some 50 s of work a potion, a potion for all
+runs of a dungeon costs more than it saves. Not done yet: the plan's own choice by the dungeon (a run with and a
+run without, so that potions are drunk only where a clear hangs on them), spirit potions, potions as candidates
+of the builder.
+
 AN EXPORT IS ITS LOGIN MESSAGE (sim/game.js gameSim option `since`): the app stores the server's login message,
 so an export taken hours later is behind the server (log count, pets, drops), while the game's client keeps the
 quest list inside that message up to date. `since` = `sinceOf(export)`: every later message that carried the

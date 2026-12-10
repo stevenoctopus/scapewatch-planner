@@ -17,11 +17,12 @@
 import { boundModel } from '../bound/model.js';
 import { solveEconomy, worth } from '../bound/economy.js';
 import { withOwned } from '../entries/index.js';
-import { crafting } from '../sim/craft.js';
+import { crafting, finishing } from '../sim/craft.js';
+import { potionOf } from '../sim/potions.js';
 import { wear, suits } from '../sim/gear.js';
 import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
-import { planInput, planRows, planWarm, grownCredits, tasksByKey, taskWorths, planDefaults, farHours } from './plan.js';
+import { planInput, planRows, planWarm, grownCredits, tasksByKey, taskWorths, planDefaults, farHours, drinkAlways } from './plan.js';
 
 /**
  * The member luck gives next of pool `id` to the account of `sim`: one of those it does not own, by weight (a hit
@@ -44,10 +45,10 @@ export function poolDraw(sim, id, { luck = 1 } = {}) {
   return left[left.length - 1].id;
 }
 
-const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : step.wear !== undefined ? 'wear' : 'level');
+const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : step.wear !== undefined ? 'wear' : step.drink !== undefined ? 'drink' : 'level');
 /** The items of a craft step: one item or, for a set made as one step, several. */
 export const craftsOf = step => [].concat(step.craft);
-const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' + '), pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, wear: () => 'wear ' + step.wear, level: () => step.skill + ' ' + step.level })[kindOf(step)]();
+const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' + '), pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, wear: () => 'wear ' + step.wear, drink: () => 'drink ' + step.drink + (step.raidsOnly ? ' in raids' : ''), level: () => step.skill + ' ' + step.level })[kindOf(step)]();
 
 /**
  * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id } (or { craft: [item ids] }:
@@ -111,6 +112,12 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       if (kind(step) === 'talent') {
         const trees = d.raidTrees;
         try { allocateTalent(game.modules.RaidTreeEffects, d, skills[step.tree] ? skills[step.tree].level : 1, step.tree, step.talent); return gained(); } finally { d.raidTrees = trees; }
+      }
+      if (kind(step) === 'drink') {
+        // (the potion is in effect in its queue from here on, and the plans price its charges: plan.js drinkAlways)
+        const drinks = sim.drinks, potions = d.activePotions, use = d.combatPotionUse;
+        try { drinkAlways(game, sim, step.drink, { raidsOnly: !!step.raidsOnly }); return gained(); }
+        finally { if (drinks === undefined) delete sim.drinks; else sim.drinks = drinks; d.activePotions = potions; if (use === undefined) delete d.combatPotionUse; else d.combatPotionUse = use; if (sim.touch) sim.touch(); }
       }
       if (kind(step) === 'craft' || kind(step) === 'wear') {
         const worn = d.equipmentLoadouts;
@@ -211,6 +218,11 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
       if (step.level <= skills[step.skill].level) throw new Error('chain: ' + name(step) + ' is reached already');
+    } else if (k === 'drink') {
+      const p = potionOf(game.G, step.drink);
+      if (!p || p.field !== 'attacksRemaining') throw new Error('chain: ' + label + ': no combat potion');
+      if ((sim.drinks || {})[p.queue] === step.drink && !!step.raidsOnly === !!(d.combatPotionUse && d.combatPotionUse.combat === false)) throw new Error('chain: ' + label + ': drunk already');
+      try { finishing(world, d, () => Infinity, step.drink); } catch (e) { throw new Error('chain: ' + e.message.replace(/^finish: /, '') + ' when its step comes'); }
     } else if (k === 'craft') {
       for (const item of craftsOf(step)) {
         if (!world.recipes[item]) throw new Error('chain: no recipe makes ' + item);
@@ -222,14 +234,16 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     }
     // the step alone, as the account is now: only what it has reached, and no other need
     // (a quest's reward: with the levels its quest asks, which are needs of the model; the quest's steps cost no time in it)
+    // (a potion to drink: the first of it is made now, as a recipe is)
+    const made = k === 'craft' ? craftsOf(step) : k === 'drink' ? [step.drink] : [];
     const quests = k === 'entry' ? (sim.log.entries.find(e => e.id === step).need.ways || []).filter(w => w.from.of === 'quest').map(w => w.from.quest) : [];
-    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: k === 'craft' ? craftsOf(step) : [], quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify', spent, had });
+    const { input, rates } = planInput(game, data, sim, { readings, inputs: true, now: true, only: k === 'entry' ? [step] : [], crafts: made, quests, next: pooled, fortress: k === 'level' && step.skill === 'fortify', spent, had });
     const model = boundModel(input);
     // (a reroll credit at its price: the hours it is worth later are added to a reroll's time)
     if (credit > 0) for (const c of model.columns) if (c.id.startsWith('reroll:')) c.hours += ((c.uses || {})['credit:reroll'] || 0) * credit;
     const needs = k === 'entry' ? model.needs
       : k === 'level' ? [{ id: 'level:' + step.skill + ':' + step.level, terms: [['xp:' + step.skill, 1]], atLeast: data.xpTable[step.level] }]
-        : craftsOf(step).map(item => ({ id: 'craft:' + item, terms: [['crafted:' + item, 1]], atLeast: 1 }));
+        : made.map(item => ({ id: 'craft:' + item, terms: [['crafted:' + item, 1]], atLeast: 1 }));
     let r;
     const economy = { resources: model.resources, columns: model.columns, needs };
     try { r = solveEconomy(economy, { active: planRows(game) }); }

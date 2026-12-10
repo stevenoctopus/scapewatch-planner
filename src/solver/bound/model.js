@@ -337,6 +337,9 @@ export function boundModel(input) {
   // that rate to the wait, and a point of damage, wherever it is dealt, takes its share of a second.
   const earned = best.earned === true ? { kills: true, delve: true } : best.earned || {}; // (a plan: { kills, delve }, each where the account has a source of its own)
   const dmg = best.damage, damage = dmg && declare('damage', { closed: true, sources: ['kills on a slay task: the mob\'s HP', 'fight time at the top damage rate'] });
+  // (a plan that counts what things take: the potions an account drinks in its fights, `potions` { item: how many
+  // of it a kill, a clear or a try uses up } on its own figures, are things to have or to make)
+  const drunk = (own, times = 1) => (best.inputs && own && own.potions ? Object.fromEntries(Object.entries(own.potions).map(([id, n]) => [itemRes(id), n * times])) : {});
   for (const m of encounters) {
     // an account's own odds against this mob, where given: the fight's mean time and the HP it costs (the re-kill of a corrupted mob too)
     // (`both`: the floor's way stays beside its own, as `kill:<id>@far`; `best.earned`, a plan: a mob with no odds
@@ -344,7 +347,7 @@ export function boundModel(input) {
     const figures = hp && best.mobs && best.mobs[m.taskId];
     for (const own of figures ? (figures.both ? [figures, null] : [figures]) : [null]) {
     const far = figures && !own ? '@far' : '', bare = !own && !!earned.kills;
-    const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0, lost = own ? { [hp]: own.taken * (1 + c) } : {};
+    const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0, lost = own ? { [hp]: own.taken * (1 + c), ...drunk(own, 1 + c) } : {};
     const tasks = (1 + c) * counts / slaySize.min;
     // (the walk to the mob, own.walk seconds a task: a kill carries the share of the task it is)
     const walk = walkOf(own && own.walk, tasks);
@@ -426,7 +429,8 @@ export function boundModel(input) {
       const hours = (own ? own.seconds : (r.waves - 1) * best.raidWaveSeconds) / HOUR;
       const makes = { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, delve = own ? own.delve : earned.delve ? 0 : best.raidXp && best.raidXp[r.id];
       if (delve > 0) xpMakes('delve', 1, delve, makes);
-      columns.push({ id: 'run:' + r.id + (figures && !own ? '@far' : ''), hours, makes, ...(own && own.hp ? { uses: { [hp]: own.hp } } : {}) });
+      const uses = { ...(own && own.hp ? { [hp]: own.hp } : {}), ...drunk(own) };
+      columns.push({ id: 'run:' + r.id + (figures && !own ? '@far' : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
     }
   }
   // (a plan: a dungeon the account enters and does not clear, best.raidTries { raidId: { seconds, hp, delve } }: a
@@ -435,7 +439,8 @@ export function boundModel(input) {
   for (const [id, own] of Object.entries(best.raidTries || {})) {
     const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
     if (own.delve > 0) xpMakes('delve', 1, own.delve, makes);
-    columns.push({ id: 'try:' + id, hours, makes, ...(own.hp > 0 && hp ? { uses: { [hp]: own.hp } } : {}) });
+    const uses = { ...(own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
+    columns.push({ id: 'try:' + id, hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
   }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
   const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be
@@ -458,7 +463,8 @@ export function boundModel(input) {
       for (const [w, n] of Object.entries(own.reach || {})) put('reach:' + r.id + '/' + w, n);
       for (const [least, n] of Object.entries(own.deposits || {})) put('deposits:' + r.id + '/' + least, n);
       for (const [skill, amount] of Object.entries(own.xp || {})) xpMakes(skill, 1, amount, makes);
-      columns.push({ id: 'run:' + r.id + (own.as !== undefined ? '~' + own.as : ''), hours, makes, ...(own.hp > 0 && hp ? { uses: { [hp]: own.hp } } : {}) });
+      const uses = { ...(own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
+      columns.push({ id: 'run:' + r.id + (own.as !== undefined ? '~' + own.as : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
     }
     if (owns.some(own => own.alone)) continue;
     // (`unit`: what a band's hits are counted in, 'wave' or 'kill'; `perWave`: the rolls of a band a wave holds,

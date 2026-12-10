@@ -202,6 +202,20 @@ test('an account\'s own fights (a plan, not the floor): a kill takes its own tim
   near(lowerBound(own({ mobs: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).hours, 100 * 1.8 / 3600);
 });
 
+test('the potions an account drinks in its fights (a plan that counts what things take, `best.inputs`): a kill, a clear and a try use up their share of a potion, which is a thing to have or to make', () => {
+  const slime = { taskId: 'slime', level: 1, slayXp: 4 };
+  const input = (inputs, stock) => { const x = base({ encounters: [slime], raids: [{ id: 'feeble', waves: 7 }], entries: [cape('slay', 400)], xpLedger: { slay: { closed: true } } });
+    Object.assign(x.best, { inputs, hp: 1000, mobs: { slime: { seconds: 28, taken: 0, potions: { war: 0.06, shell: 0.02 } } }, raids: { feeble: { seconds: 600, hp: 0, potions: { war: 1.5 } } }, raidTries: { dire: { seconds: 100, hp: 0, delve: 5, potions: { war: 0.4 } } } });
+    x.stock = stock; return x; };
+  const cols = boundModel(input(true, { war: 10, shell: 1 })).columns, uses = id => cols.find(c => c.id === id).uses;
+  assert.deepEqual([uses('kill:slime')['item:war'], uses('kill:slime')['item:shell'], uses('run:feeble')['item:war'], uses('try:dire')['item:war']], [0.06, 0.02, 1.5, 0.4]);
+  // 100 kills take 6 of the potion and 2 of the other: with 10 and 1 at hand and no way to make one, the cape cannot be had; with enough it can
+  assert.throws(() => lowerBound(input(true, { war: 10, shell: 1 })), /infeasible|no way|cannot/i);
+  near(lowerBound(input(true, { war: 10, shell: 2 })).hours, 100 * 29.8 / 3600);
+  // a plan that does not count what things take prices no potion
+  assert.equal(Object.keys(boundModel(input(false, {})).columns.find(c => c.id === 'kill:slime').uses || {}).some(k => k.startsWith('item:')), false);
+});
+
 test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its own time and HP; a dungeon with no odds of its own keeps the floor\'s figures', () => {
   const cooked = { skill: 'cook', id: 'shrimp', tier: 0, level: 1, xp: 10, kind: 'processing', input: null, loot: null };
   const way = more => [{ from: { of: 'run', raid: 'feeble' }, chance: 1, ...more }];
@@ -532,6 +546,12 @@ test('an endless raid at own figures of several kinds of run (reset at a wave, o
   near(deep.hours, 4 * 400 / 3600);                               // band t2 comes from the long runs alone, and they bring t1 on the way
   near(deep.x.get('run:fort~wipe'), 4);
   assert.deepEqual(deep.entries.omitted, []);
+  {
+    // the potions such a run uses up (a plan that counts what things take)
+    const x = input([special('a', 't1')]); x.best.inputs = true; x.stock = { war: 5 };
+    x.endless = [fort({ own: [short, { ...long, potions: { war: 2 } }], missing: { kill: 'the mobs of a wave are not known' } })];
+    assert.equal(boundModel(x).columns.find(c => c.id === 'run:fort~wipe').uses['item:war'], 2);
+  }
   near(b([feat('banner40', { wave: 40 })]).hours, 2 * 400 / 3600); // wave 40: half of the runs played out
   // the HP a run eats is food to make: 4 long runs eat 240 HP, 40 at hand, a cooked shrimp heals 5: 40 of them at 2 s
   const fed = input([special('b', 't2')]); fed.best.hp = 40;

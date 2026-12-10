@@ -2,7 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentRates, activityRates, planOf, planInput, planner, fightsOf, fortressOf, fortressFigures, chaosOf, chaosFigures, heldReach, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN, farHours } from '../src/solver/policy/plan.js';
+import { currentRates, activityRates, planOf, planInput, planner, drinkAlways, fightsOf, fortressOf, fortressFigures, chaosOf, chaosFigures, heldReach, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN, farHours } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
@@ -505,6 +505,45 @@ test('real game: a dungeon the account enters and never clears is a source of De
   assert.deepEqual([earned({ mobs, raids: [], tries: ['feeble'] }), earned({ mobs, raids: [], tries: [] }), earned({ mobs, raids: ['feeble'] })], [true, false, true]);
 });
 
+test('real game: the potions an account drinks in its fights have a price: a kill and a clear use up the potion by the attacks it lasts, and the plan makes it at the Brew panel', { skip }, () => {
+  const g = game(), data = logData(), sim = levelled(g, data, 1, 70, 'platinum_dagger'), potion = 'skirmish_potion_t0', shell = 'shell_potion_t0';
+  const plain = currentRates(g, data, sim), mob = Object.keys(plain.mobs)[0];
+  assert.deepEqual([plain.mobs[mob].potions, plain.raids.feeble.potions], [undefined, undefined]);
+  drinkAlways(g, sim, potion); drinkAlways(g, sim, shell);
+  assert.deepEqual([sim.drinks, sim.d.activePotions.melee.length, sim.d.activePotions.melee[0].potionId, sim.d.activePotions.defensive[0].potionId], [{ melee: potion, defensive: shell }, 1, potion, shell]);
+  // a Skirmish Potion lasts 100 attacks (and what Potion Efficiency adds): a kill uses the share its attacks are, the
+  // other potion the share the mob's attacks are; a clear what the whole party's attacks spent
+  const rates = currentRates(g, data, sim), lasts = Math.floor(100 * g.newTooltips(sim.d)._computePotionEfficiency() + 1e-9), fight = rates.fights[mob], odds = rates.raidOdds.feeble;
+  assert.ok(fight.attacks.player > 0 && fight.attacks.mob > 0 && odds.spent.melee > 0 && odds.spent.defensive > 0);
+  near(rates.mobs[mob].potions[potion], fight.attacks.player / fight.killed / lasts);
+  near(rates.mobs[mob].potions[shell], fight.attacks.mob / fight.killed / lasts);
+  near(rates.raids.feeble.potions[potion], odds.spent.melee / lasts / odds.cleared);
+  near(rates.raids.feeble.potions[shell], odds.spent.defensive / lasts / odds.cleared);
+  assert.ok(rates.mobs[mob].seconds <= plain.mobs[mob].seconds); // (two levels of Strike and Heft more)
+  // the plan: the kill takes the potion, the Brew panel makes it of an unfinished one, an ore and a bar, and the answer makes what its fights take
+  const plan = planOf(g, data, sim, { inputs: true }), col = id => plan.model.columns.find(c => c.id === id);
+  near(col('kill:' + mob).uses['item:' + potion], rates.mobs[mob].potions[potion] * (1 + (rates.slay.corruption || 0)));
+  const made = col('craft:' + potion);
+  assert.deepEqual([made.hours, made.uses, made.makes['item:' + potion], made.makes['xp:brew']], [0, { 'item:unf_skirmish_potion': 1, 'item:copper_ore': 1, 'item:copper_bar': 1 }, 1, 16]);
+  assert.ok(col('craft:' + shell) && plan.x.get('craft:' + potion) > 1 && plan.x.get('do:brew/unf_skirmish_potion') > 0, String(plan.x.get('craft:' + potion)));
+  // a plan that does not count what things take prices none (its fights are as fast all the same)
+  assert.equal(planOf(g, data, sim).model.columns.some(c => c.id === 'craft:' + potion), false);
+  // in the Chaos Dungeon too: each kind of run uses what it had spent by its end
+  for (const k of ['delve']) sim.account.addXp(k, data.xpTable[20] - sim.account.skills[k].xp);
+  sim.book.owned.add(sim.chaosKey);
+  const chaos = planInput(g, data, sim, { inputs: true }).input.endless.find(r => r.id === 'chaos').own;
+  assert.ok(chaos.length > 1 && chaos.every(o => o.spent.melee > 0 && Math.abs(o.potions[potion] - o.spent.melee / lasts) < 1e-9 && o.potions[shell] > 0), JSON.stringify(chaos.map(o => [o.spent, o.potions])));
+  sim.book.owned.delete(sim.chaosKey);
+  // the game's own switch (`raidsOnly`): potions in dungeons only. The fights of slay tasks are as without, and take none
+  drinkAlways(g, sim, potion, { raidsOnly: true });
+  assert.deepEqual(sim.d.combatPotionUse, { combat: false, raid: true });
+  const scoped = currentRates(g, data, sim);
+  assert.deepEqual([scoped.mobs[mob].potions, scoped.mobs[mob].seconds], [undefined, currentRates(g, data, levelled(g, data, 1, 70, 'platinum_dagger')).mobs[mob].seconds]);
+  assert.ok(scoped.raids.feeble.potions[potion] > 0 && scoped.raids.feeble.potions[shell] > 0);
+  drinkAlways(g, sim, potion);
+  assert.deepEqual(sim.d.combatPotionUse, { combat: true, raid: true });
+});
+
 test('real game: an account\'s own dungeon runs in its rates: a dungeon it enters and clears is in the plan at the time and HP of a clear; one it cannot enter or never clears keeps the floor\'s figures', { skip }, () => {
   const g = game(), data = logData(), tablet = 'raid_feeble/dungeon_tablet_t1', glyph = 'raid_feeble/dungeon_glyph_t1';
   // a new account enters no dungeon
@@ -638,6 +677,12 @@ test('what Chaos Dungeon runs make for the plan: a kind of run for each wave it 
   const own = chaosFigures({ runs }, { bands: ['a', 'b'], chance, reach: [2, 4, 6], timed: [{ wave: 2, underMs: 40000 }, { wave: 4, underMs: 100000 }], every: 2 });
   assert.deepEqual(own.map(o => o.as), [2, 4, 'wipe']);
   const [two, four, wipe] = own;
+  assert.deepEqual(own.map(o => o.spent), [{}, {}, {}]); // (no potion in effect: no charge spent)
+  {
+    // the potion charges of a run of each kind: what the run had spent by the wave it is reset at, or by its wipe
+    const count = [[2, 6, 14, 30], [4, 10]], drunk = runs.map((r, k) => ({ ...r, spent: { melee: k ? 18 : 40 }, clears: r.clears.map((c, i) => ({ ...c, spent: { melee: count[k][i] } })) }));
+    assert.deepEqual(chaosFigures({ runs: drunk }, { bands: ['a'], chance, every: 2 }).map(o => o.spent), [{ melee: 8 }, { melee: 24 }, { melee: 29 }]);
+  }
   // reset once wave 2 is cleared: both runs get there; one of them inside the 40 s
   near(two.seconds, 40); near(two.kills.a, 5 * 0.01 + 5 * 0.02); near(two.kills.b, 0); near(two.xp.delve, 250);
   assert.deepEqual(two.reach, { 2: 1, 4: 0, 6: 0, '2<40000': 0.5, '4<100000': 0 });
