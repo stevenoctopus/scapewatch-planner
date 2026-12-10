@@ -495,7 +495,18 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   near(run.makes['xp:delve'], own.delve);
   assert.equal(plan.model.resources['xp:delve'].closed, true);
   assert.ok(plan.entries.covered.includes('capes/delve/trimmed'));
-  near(plan.model.columns.find(c => c.id === 'run:ancient').makes['xp:delve'], strong.raidHp('ancient') * g.G.RAID_DELVE_XP_TIER_MULT.ancient + g.G.RAID_DELVE_COMPLETION_XP.ancient);
+  // XP is earned on what the account does itself: once it clears a dungeon, one it does not clear pays its runs and
+  // no Delve XP; and once it beats a mob, a kill of one it does not beat pays its rolls and no XP or damage
+  assert.equal(plan.model.columns.find(c => c.id === 'run:ancient').makes['xp:delve'], undefined);
+  for (const c of plan.model.columns.filter(c => /^(lucky)?kill:/.test(c.id))) {
+    const paid = Object.keys(c.makes).some(k => /^xp:(slay|spirit)$|^damage$/.test(k)); // (the thank-you reward's gold and Alms XP come by the hour)
+    assert.equal(paid, !!plan.rates.mobs[c.id.split(':')[1]], c.id);
+  }
+  assert.ok(plan.model.columns.some(c => /^kill:/.test(c.id) && !plan.rates.mobs[c.id.split(':')[1]]));
+  // an account that clears no dungeon has no source of Delve XP of its own: its plan keeps the most a clear can pay
+  const newcomer = gameSim(g, data, { seed: 1 }), none = planOf(g, data, newcomer);
+  assert.deepEqual(none.rates.raids, {});
+  near(none.model.columns.find(c => c.id === 'run:ancient').makes['xp:delve'], newcomer.raidHp('ancient') * g.G.RAID_DELVE_XP_TIER_MULT.ancient + g.G.RAID_DELVE_COMPLETION_XP.ancient);
   // the odds are kept while nothing they hang on changes: levels, gear, the kinds of food and ammo held
   assert.equal(currentRates(g, data, strong).raidOdds.feeble, odds);
   // the Tablet alone: its 100 clears and the food they eat beyond the HP at hand
@@ -646,7 +657,9 @@ test('real game: what a kill pays the fighting skills at the account\'s own rate
 
 test('real game: gold in the plan: Plunder\'s gold rows pay by their tier, Alms XP is gold given away, a stall takes its gold or runs on scrap coins', { skip }, () => {
   const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
-  const plan = planOf(g, data, sim, { inputs: true }), column = id => plan.model.columns.find(c => c.id === id);
+  // (the fights read at the floor's figures, `reach` held to nothing: at a new account's own the plan is millions of
+  // hours of fights, whose thank-you rewards alone are the Alms cape)
+  const plan = planOf(g, data, sim, { inputs: true, reach: { mobs: [], raids: [] } }), column = id => plan.model.columns.find(c => c.id === id);
   // Alms XP has a price now: the Alms cape is gold given away, 1 XP a gold with no bonus yet
   assert.equal(plan.model.resources['xp:alms'].closed, true);
   assert.ok(plan.entries.covered.includes('capes/alms/trimmed'));
@@ -841,7 +854,9 @@ test('real game: small fights in a plan: a beaten mob\'s tasks can be rolled wit
 
 test('real game: a plan with the lever credits its own tasks earn (`grown`): each skill\'s own pool at the middle of what the plan\'s tasks of the skill add to it, which bends the queue further', { skip }, () => {
   const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 });
-  const today = planOf(g, data, sim), grown = planOf(g, data, sim, { grown: true });
+  // (the fights read at the floor's figures, `reach` held to nothing, so that the grinds of the skills decide the plan
+  // and not a new account's millions of hours of fights)
+  const reach = { mobs: [], raids: [] }, today = planOf(g, data, sim, { reach }), grown = planOf(g, data, sim, { grown: true, reach });
   near(grown.today, today.hours, 1e-7);
   // (the second solve has the node levers the left-over credits pay: Plunder's thousands of tasks leave plenty)
   assert.ok(today.rates.nodeLevers === undefined && [...grown.rates.nodeLevers.get('plunder').values()].some(n => n !== 0));

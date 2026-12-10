@@ -221,6 +221,52 @@ test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its 
   assert.equal(boundModel(own({ raids: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).columns.find(c => c.id === 'run:feeble').makes['xp:delve'], undefined);
 });
 
+test('a plan counts only what the account earns itself (best.earned): a mob it does not beat and a dungeon it does not clear pay their rolls and runs, but no XP, no damage and no task', () => {
+  const slime = { taskId: 'slime', level: 1, slayXp: 4, hp: 10 }, dragon = { taskId: 'dragon', level: 1, slayXp: 400, hp: 5000, spiritXp: 7 };
+  const scale = { id: 'mobs/dragon/scale', need: { ways: [{ from: { of: 'lootRoll', encounter: 'dragon' }, chance: 1, count: 3 }] } };
+  const own = (over, entries = [cape('slay', 400)]) => { const x = base({ encounters: [slime, dragon], entries }); Object.assign(x.best, { mobs: { slime: { seconds: 28, taken: 0 } }, hp: 0, offTask: false }, over); return x; };
+  // as the floor reads it, one kill of the dragon pays the 400 XP (its first kill of a task waits for no respawn: 1.8 s)
+  near(lowerBound(own({})).hours, 1.8 / 3600);
+  // earned: the XP comes from the slime the account beats: 100 kills of 28 s and 1.8 s of respawn
+  const r = lowerBound(own({ earned: true }));
+  near(r.hours, 100 * 29.8 / 3600);
+  near(r.x.get('kill:slime'), 100);
+  // the dragon's kills are still there for what only they give (3 loot rolls at the floor's time), and pay nothing else
+  const far = boundModel(own({ earned: true, damage: { perSecond: 100, fight: false, trains: [{ id: 'stab', xp: { strike: 4 } }] } })).columns;
+  const bare = far.find(c => c.id === 'kill:dragon');
+  assert.deepEqual(Object.keys(bare.makes).filter(k => /^xp:|^damage$|^luck|^task:/.test(k)), []);
+  assert.equal(bare.makes['lootRoll:dragon'], 1);
+  // nor are they tasks of the queue: a task the account cannot finish turns no row, earns no credit and no Lucky
+  // slot and counts for nothing (and a Lucky one would pay nothing more: there is none)
+  assert.deepEqual([bare.task, far.some(c => c.id === 'luckykill:dragon')], [undefined, false]);
+  const relic = { id: 'relics/slayer', need: { ways: [{ from: { of: 'task', kinds: ['slay'] }, chance: 1, count: 5 }] } };
+  near(lowerBound(own({ earned: true }, [relic])).hours, 5 * (10 * 28 + 9 * 2) / 3600);
+  assert.equal(far.find(c => c.id === 'kill:slime').makes.damage, 10);
+  near(lowerBound(own({ earned: true }, [scale])).hours, 3 * 1.8 / 3600);
+  // a dungeon it does not clear: its runs count, its Delve XP does not, whatever the most a clear can pay
+  const run = over => { const x = base({ raids: [{ id: 'feeble', waves: 7 }] }); Object.assign(x.best, { raidXp: { feeble: 900 }, hp: 0, raids: {} }, over); return boundModel(x).columns.find(c => c.id === 'run:feeble').makes; };
+  assert.deepEqual([run({})['xp:delve'], run({ earned: true })['xp:delve'], run({ earned: true })['run:feeble']], [900, undefined, 1]);
+  assert.equal(run({ earned: true, raids: { feeble: { seconds: 600, hp: 0, delve: 50 } } })['xp:delve'], 50);
+});
+
+test('a mob or a dungeon at the account\'s own figures can keep the floor\'s way beside its own (`both`): its rolls and runs are had the cheaper way, its XP is its own', () => {
+  const slime = { taskId: 'slime', level: 1, slayXp: 4, hp: 10 };
+  const drop = { id: 'mobs/slime/goo', need: { ways: [{ from: { of: 'lootRoll', encounter: 'slime' }, chance: 1, count: 50 }] } };
+  const own = (mob, entries) => { const x = base({ encounters: [slime], entries }); Object.assign(x.best, { mobs: { slime: mob }, hp: 0, earned: true }); return x; };
+  // 50 rolls and 80 XP: at its own figures alone 50 kills of 29.8 s; with both, 20 kills of its own for the XP and 30 at the floor's time
+  near(lowerBound(own({ seconds: 28, taken: 0 }, [drop, cape('slay', 80)])).hours, 50 * 29.8 / 3600);
+  const r = lowerBound(own({ seconds: 28, taken: 0, both: true }, [drop, cape('slay', 80)]));
+  near(r.hours, (20 * 29.8 + 30 * 1.8) / 3600);
+  near(r.x.get('kill:slime'), 20);
+  near(r.x.get('kill:slime@far'), 30);
+  // a dungeon: 10 runs for the tablet and 100 Delve XP at 50 a clear of its own: 2 of its own, 8 at the floor's time
+  const tablet = { id: 'raid_feeble/tablet', need: { ways: [{ from: { of: 'run', raid: 'feeble' }, chance: 1, count: 10 }] } };
+  const dungeon = both => { const x = base({ raids: [{ id: 'feeble', waves: 7 }], entries: [tablet, cape('delve', 100)], xpLedger: { delve: { closed: true } } });
+    Object.assign(x.best, { raids: { feeble: { seconds: 600, hp: 0, delve: 50, both } }, hp: 0, earned: true, raidXp: { feeble: 900 } }); return lowerBound(x); };
+  near(dungeon(false).hours, 10 * 600 / 3600);
+  near(dungeon(true).hours, (2 * 600 + 8 * 18) / 3600);
+});
+
 test('a plan can count gold (input.gold; the floor does not): what a gold roll pays, Alms XP for gold given away, and a stall that takes gold or runs on scrap coins', () => {
   const rob = { skill: 'plunder', id: 'rob', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'gold', weight: 1 }] };
   const stall = { skill: 'barter', id: 'stall', tier: 0, level: 1, xp: 10, kind: 'processing', loot: null };

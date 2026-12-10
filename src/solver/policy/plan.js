@@ -888,10 +888,11 @@ function goldOf(game, data, sim, rates, readings) {
  * `walk` false: no walk to a task is counted. `spent`: what is there only once (Lucky slots, the rows and reroll
  * credits at hand) is not handed out. `queue` false: the plan plays any task at any time (no queue: queueOf); `levers` false: the queue with every lever as it is set now.
  * `fortress`: with `only`, the Fortress is played whatever the entries ask (chain.js: a Fortify level as a step).
- * `reach`: { mobs: [task ids], raids: [ids] }: only these are at the account's own figures; another mob it beats
- * or dungeon it clears stays at the floor's, as if not reached yet. For comparing two accounts of which one has
- * reached more: what an account cannot do yet is at the floor's figures, far better than its own will be on the
- * day it can, so its plan grows on that day by hours that were not counted before (build.js).
+ * `reach`: { mobs: [task ids], raids: [ids] }: only these are at the account's own figures alone; another mob it
+ * beats or dungeon it clears keeps the floor's way beside its own (`both`), as if it were not reached yet for its
+ * rolls and runs. For comparing two accounts of which one has reached more: what an account cannot do yet is at
+ * the floor's time, far better than its own will be on the day it can, so its plan grows on that day by hours
+ * that were not counted before (build.js); the XP it earns there on its own is the gain that shows.
  */
 export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, crafts = [], quests = null, next = false, reach = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order, nodes = null, small = planDefaults.small } = {}) {
   // (`nodes`: { tasks: { 'skill/activity': tasks }, worth? }, of a plan solved before: the node and quantity levers are set for the walks of those tasks, with the credits the weight levers leave)
@@ -899,7 +900,12 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // (only in a plan of some entries alone, `only`: a step that wants tasks. In the plan of all that is left tasks come with the grind, small ones gain a two-thousandth, and the solve takes three times as long)
   const reserved = nodes && queue && levers ? nodeCredits(game, sim, credits) : null, down = small && queue && levers && walk && only ? smallLevers(game, sim, credits, reserved) : null;
   let rates = currentRates(game, data, sim, readings, { walk, order, nodes: reserved ? { ...nodes, credits: reserved } : null, small: down });
-  if (reach) { const keep = (all, ids) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.includes(id))); rates = { ...rates, mobs: keep(rates.mobs, reach.mobs), raids: keep(rates.raids, reach.raids) }; }
+  if (reach) { const held = (all, ids) => Object.fromEntries(Object.entries(all).map(([id, own]) => [id, ids.includes(id) ? own : { ...own, both: true }])); rates = { ...rates, mobs: held(rates.mobs, reach.mobs), raids: held(rates.raids, reach.raids) }; }
+  // XP is earned on what the account does itself: where it beats a mob, or clears a dungeon, of its own (one held
+  // out by `reach` does not count), what it does not beat or clear pays its rolls and runs and no XP or damage.
+  // Where it has none of its own, the floor's figures are all there is, and they keep their XP.
+  const alone = all => Object.values(all).some(own => !own.both);
+  rates = { ...rates, earned: { kills: alone(rates.mobs), delve: alone(rates.raids) } };
   const ledger = { ...XP_LEDGER };
   for (const skill of BY_ACTIONS) ledger[skill] = { closed: true, sources: ['actions of its activities (crafting and finishing are not planned yet)'] };
   for (const skill of attackSkills(game.G)) ledger[skill] = { closed: true, sources: ['the damage of fights (gems are not planned yet)'] };

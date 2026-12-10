@@ -20,14 +20,20 @@ test('real game: a chain of no steps is the plan of the account as it is', { ski
   near(chain.rest, chain.hours);
 });
 
-test('real game: a rest held to a reach: only the mobs and dungeons named are at the account\'s own figures, the others stay at the floor\'s as if not beaten yet', { skip }, () => {
+test('real game: a rest held to a reach: only the mobs and dungeons named are at the account\'s own figures alone, the others keep the floor\'s way beside their own, so reaching them is no loss', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
   const full = planOf(g, data, sim, { inputs: true }), beaten = Object.keys(full.rates.mobs);
   assert.ok(beaten.length >= 2, beaten.join());
-  // held to all it beats: the plan as it is; held to one mob: the others cost no HP and no time of the account's own
+  // held to all it beats: the plan as it is; held to one mob: the others' rolls can be had at the floor's time too
   near(planOf(g, data, sim, { inputs: true, reach: { mobs: beaten, raids: Object.keys(full.rates.raids) } }).hours, full.hours);
   const one = planOf(g, data, sim, { inputs: true, reach: { mobs: beaten.slice(0, 1), raids: [] } });
-  assert.deepEqual(Object.keys(one.rates.mobs), beaten.slice(0, 1));
+  assert.deepEqual(Object.keys(one.rates.mobs), beaten);
+  assert.deepEqual(beaten.filter(id => one.rates.mobs[id].both), beaten.slice(1));
+  const paid = id => Object.keys(one.model.columns.find(c => c.id === id).makes).some(k => /^xp:slay$/.test(k));
+  assert.deepEqual([paid('kill:' + beaten[1]), paid('kill:' + beaten[1] + '@far'), one.model.columns.some(c => c.id === 'kill:' + beaten[0] + '@far')], [true, false, false]);
+  // held to nothing: the account earns no XP of its own by that reading, and the floor's way keeps its XP
+  const bare = planOf(g, data, sim, { inputs: true, reach: { mobs: [], raids: [] } });
+  assert.ok(Object.keys(bare.model.columns.find(c => c.id === 'kill:' + beaten[0] + '@far').makes).some(k => /^xp:slay$/.test(k)));
   assert.ok(one.hours < full.hours - 1, one.hours + ' against ' + full.hours);
   assert.deepEqual(Object.keys(planOf(g, data, sim, { inputs: true }).rates.mobs), beaten); // and the account's rates are left as they were
   // a chain's rest takes the same reach

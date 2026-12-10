@@ -334,21 +334,30 @@ export function boundModel(input) {
   // Damage is dealt only while a mob stands in front of the player, at no more than the top damage rate (rule
   // combat.firstAttack: the wait for a respawn stores up no attack). So a kill adds the time its mob's HP takes at
   // that rate to the wait, and a point of damage, wherever it is dealt, takes its share of a second.
+  const earned = best.earned === true ? { kills: true, delve: true } : best.earned || {}; // (a plan: { kills, delve }, each where the account has a source of its own)
   const dmg = best.damage, damage = dmg && declare('damage', { closed: true, sources: ['kills on a slay task: the mob\'s HP', 'fight time at the top damage rate'] });
   for (const m of encounters) {
     // an account's own odds against this mob, where given: the fight's mean time and the HP it costs (the re-kill of a corrupted mob too)
-    const own = hp && best.mobs && best.mobs[m.taskId];
+    // (`both`: the floor's way stays beside its own, as `kill:<id>@far`; `best.earned`, a plan: a mob with no odds
+    // of its own pays its loot rolls and nothing else: XP, damage, gold and tasks the account earns on what it beats)
+    const figures = hp && best.mobs && best.mobs[m.taskId];
+    for (const own of figures ? (figures.both ? [figures, null] : [figures]) : [null]) {
+    const far = figures && !own ? '@far' : '', bare = !own && !!earned.kills;
     const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0, lost = own ? { [hp]: own.taken * (1 + c) } : {};
     const tasks = (1 + c) * counts / slaySize.min;
     // (the walk to the mob, own.walk seconds a task: a kill carries the share of the task it is)
     const walk = walkOf(own && own.walk, tasks);
     const hours = (s.respawnSeconds * (worn ? Math.max(0, 1 - tasks) : 1 - 1 / minKills) + fight + walk.seconds) / HOUR;
+    if (bare) { // its rolls at the floor's time, and no task of the queue: no row turned, no credit, no Lucky slot, no task counted
+      columns.push({ id: 'kill:' + m.taskId + far, hours, makes: { [countable('lootRoll:' + m.taskId)]: (1 + rules.reKillRolls * c) * rules.chaosTaskRolls, [slot]: slotsPerHour * hours } });
+      continue;
+    }
     const make = lucky => {
       const amount = whole(m.slayXp * (1 + (s.xpBonus || 0))) * (1 + rules.reKillXp * c) * (lucky ? rules.luckyXp : 1);
       const out = xpMakes('slay', m.level, amount);
       if (lucky) out[luck] = amount, out['xp:any'] += amount;
       out[countable('lootRoll:' + m.taskId)] = (1 + rules.reKillRolls * c) * rules.chaosTaskRolls;
-      if (gold && input.gold.kills && input.gold.kills[m.taskId]) out[gold] = out['lootRoll:' + m.taskId] * input.gold.kills[m.taskId]; // (a plan: the gold row of its loot table)
+      if (gold && !far && input.gold.kills && input.gold.kills[m.taskId]) out[gold] = out['lootRoll:' + m.taskId] * input.gold.kills[m.taskId]; // (a plan: the gold row of its loot table)
       out['task:slay'] = tasks;
       if (fight && damage) out[damage] = m.hp;
       if (panel) out[credit] = tasks * panel.creditsPerSlayTask;
@@ -366,9 +375,9 @@ export function boundModel(input) {
     };
     const part = walk.seconds > 0 ? { walk } : {};
     const keys = ['mob:' + m.taskId, 'kind:slay'];
-    const kill = queued({ id: 'kill:' + m.taskId, hours, makes: make(false), uses: lost, task: byTask(false), ...part }, keys, 'slay');
+    const kill = queued({ id: 'kill:' + m.taskId + far, hours, makes: make(false), uses: lost, task: byTask(false), ...part }, keys, 'slay');
     columns.push(kill);
-    columns.push(queued({ id: 'luckykill:' + m.taskId, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (worn ? (1 + c) * counts : 1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true), ...part }, keys, 'slay'));
+    columns.push(queued({ id: 'luckykill:' + m.taskId + far, hours, makes: make(true), uses: { [slot]: Math.max(0, 1 - f('slay')) * (worn ? (1 + c) * counts : 1 - rules.extender) / slaySize.max, ...lost }, task: byTask(true), ...part }, keys, 'slay'));
     // rolled small (a plan: the mob's `small`: { size, walk }, its quantity lever down): the kills stay as they are,
     // at the size they have; `small:mob:<id>` is one task more for the same kills, as many as `room:mob:<id>` holds
     // (S / small.size - 1 for every task of S kills; a Lucky task stays as it is). Its time is its walk, less the
@@ -388,16 +397,21 @@ export function boundModel(input) {
       if (queue) { more.uses['queue:' + key + '@small'] = S0 / (S0 - S1); if (queueKeys.has(key)) more.makes['queue:' + key] = S1 / (S0 - S1); }
       columns.push(more);
     }
+    }
   }
   // ---- tiered dungeons: a run is at least the wait before each wave after the first ----
   // (a plan at an account's own rates: the mean time of a clear, failed tries and all, and the HP it eats)
   for (const r of input.raids || []) {
-    const own = best.raids && best.raids[r.id], hours = (own ? own.seconds : (r.waves - 1) * best.raidWaveSeconds) / HOUR;
-    // (Delve XP, in a plan: what the account's own clears pay, `own.delve`, or for a dungeon it does not clear yet the
-    // most a clear can pay, best.raidXp; the floor says nothing of it)
-    const makes = { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, delve = own ? own.delve : best.raidXp && best.raidXp[r.id];
-    if (delve > 0) xpMakes('delve', 1, delve, makes);
-    columns.push({ id: 'run:' + r.id, hours, makes, ...(own && own.hp ? { uses: { [hp]: own.hp } } : {}) });
+    // (Delve XP, in a plan: what the account's own clears pay, `own.delve`; for a dungeon it does not clear yet the
+    // most a clear can pay, best.raidXp, or with `best.earned` nothing; the floor says nothing of it. `both`: the
+    // floor's way stays beside its own, as `run:<id>@far`)
+    const figures = best.raids && best.raids[r.id];
+    for (const own of figures ? (figures.both ? [figures, null] : [figures]) : [null]) {
+      const hours = (own ? own.seconds : (r.waves - 1) * best.raidWaveSeconds) / HOUR;
+      const makes = { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, delve = own ? own.delve : earned.delve ? 0 : best.raidXp && best.raidXp[r.id];
+      if (delve > 0) xpMakes('delve', 1, delve, makes);
+      columns.push({ id: 'run:' + r.id + (figures && !own ? '@far' : ''), hours, makes, ...(own && own.hp ? { uses: { [hp]: own.hp } } : {}) });
+    }
   }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
   const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be

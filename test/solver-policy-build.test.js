@@ -82,7 +82,7 @@ test('real game: an entry behind a gate comes with its gate: a quest reward afte
   // rung by rung, each at the rates of what the rungs before it opened: far under the same levels on the first activities alone
   assert.ok(hours < 0.5 * stepCost(g, data, sim, reward).hours, hours + ' against ' + stepCost(g, data, sim, reward).hours);
   // asked for more hours gained an hour than it brings, it is not taken
-  assert.deepEqual(chainBuild(g, data, sim, { only: [reward], skills: [], least: 100 }).steps, []);
+  assert.deepEqual(chainBuild(g, data, sim, { only: [reward], skills: [], least: 1e5 }).steps, []);
 });
 
 test('real game: the gate of a mob\'s drop is the strength to beat the mob: the levels strength.js finds, as rungs, and the Slay level the mob asks', { skip }, () => {
@@ -174,14 +174,16 @@ test('real game: a step is measured with what it newly reaches left out: a mob t
 
 test('real game: the next smithed sets are candidates: the pieces the account does not wear yet as one step, after the Mine and Smith levels of the tier', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), dagger = { craft: 'copper_dagger' };
-  const built = chainBuild(g, data, sim, { first: [dagger], only: [], skills: [], gear: true, most: 2 });
+  const built = chainBuild(g, data, sim, { first: [dagger], only: [], skills: [], gear: true, most: 3 });
   // armed with the Copper Dagger, of the copper set (six pieces more) and the tin set (seven, behind Mine 10 and
-  // Smith 10) the one that brings the chain down more for its hours: the tin set, whose levels count too
-  const steps = built.steps.slice(1), last = steps.at(-1), pieces = last.step.craft;
-  assert.ok(Array.isArray(pieces), JSON.stringify(steps.map(s => s.step)));
-  assert.deepEqual(steps.slice(0, -1).map(s => s.step), [{ skill: 'mine', level: 10 }, { skill: 'smith', level: 10 }]);
+  // Smith 10) the one that brings the chain down more for its hours: the copper set at once (armour is what a new
+  // account's fights, where it earns its combat XP, lack most), then the tin set behind its two levels
+  const steps = built.steps.slice(1), copper = steps[0].step.craft, last = steps.at(-1), pieces = last.step.craft;
+  assert.ok(Array.isArray(copper) && Array.isArray(pieces), JSON.stringify(steps.map(s => s.step)));
+  assert.ok(copper.length === 6 && copper.every(id => data.items[id].tier === 0) && steps[0].gate === undefined && steps[0].gain > 0);
+  assert.deepEqual(steps.slice(1, -1).map(s => s.step), [{ skill: 'mine', level: 10 }, { skill: 'smith', level: 10 }]);
   assert.ok(pieces.length === 7 && pieces.every(id => data.items[id].tier === 1) && new Set(pieces.map(id => data.items[id].slot)).size === 7);
-  assert.deepEqual(steps.slice(0, -1).map(s => s.gate), Array(steps.length - 1).fill(last.step));
+  assert.deepEqual(steps.slice(1, -1).map(s => s.gate), Array(steps.length - 2).fill(last.step));
   assert.ok(last.gain > 0 && last.rate > 0, JSON.stringify(last));
   // with `only` and no word of gear, no set is looked at
   assert.deepEqual(chainBuild(g, data, sim, { first: [dagger], only: [], skills: [], most: 2 }).steps.map(s => s.step), [dagger]);

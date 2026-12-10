@@ -1126,6 +1126,30 @@ at level 10), no XP bonus (rule xp.bonusScope as the plan reads it), two credits
 with the Barter's Penny (which the simulator now pays too: the client's tooltip of the charm). The trades that
 use a panel up (5 charges a level) are still not planned: counted as no time. `optimistic` names combat and
 raids only. Reading: a new account's plan (grown) 159,495 h to 163,309 h.
+XP EARNED ONLY ON WHAT THE ACCOUNT DOES (model.js `best.earned`, `both`; plan.js planInput). FAULT fixed
+2026-12-10, the third of the kind and by far the biggest: a mob the account does not beat and a dungeon it does
+not clear were in every plan at the floor's time WITH their XP, their damage and their tasks. So the Delve cape
+(400M XP) was some 60 hours of Ancient runs in the plan of an account that clears the Feeble Dungeon at most,
+nearly all combat XP was damage dealt to Chaos mobs at the top damage rate, and tasks of mobs it cannot beat
+were the quick fill that turned its queue. The same mistake as the 352M of mob gold before (gold was kept to
+the mobs at the account's own odds then; XP was not). Now, in a plan: where the account beats a mob of its own,
+a kill of one it does not beat is its loot rolls at the floor's time and nothing else (no Slay, Spirit or combat
+XP, no damage, no gold, no task: no row turned, no credit, no Lucky slot; no Lucky kill); where it clears a
+dungeon of its own, a run of one it does not clear is a run and no Delve XP. An account with no source of its
+own of a kind (it beats nothing; it clears no dungeon) keeps the floor's figures for that kind, XP and all:
+there is nothing else to read. `rates.earned` = { kills, delve } says which. The floor is unchanged (it is a
+bound: everything at its best). What a plan still counts at its best: the time of the rolls and runs that only
+what is out of reach gives (after 207 steps of the old order some 4,200 h of it), and the Chaos Dungeon.
+A plan held to a reach (`reach`, the builder's measure of a candidate): what the account newly beats or clears
+keeps the floor's way beside its own (`both`: `kill:<id>@far`, `run:<id>@far`), so its rolls and runs cost no
+more than before it reached them, and the XP it now earns there on its own is the gain that shows. Before, a
+held plan put the newly reached back at the floor's figures, XP and all, and no step could gain by reaching.
+Readings (estimates): an account at level 99 in every skill in the tier 10 smithed set, nothing else owned:
+27,992 h to 53,723 h (fights for combat XP 17,400 h on the Fell Lesser Demon, Delve 9,700 h of Feeble runs: it
+clears the Feeble, Dire and Savage dungeons and is wiped in the Fell one; the Fortress 6,500 h; Plunder 3,700 h).
+A new account as it is: 163,309 h to some 9.1 million hours (its three slimes at four minutes a kill): the
+figure of an account that never arms itself, which a chain's first steps bring down by millions. Every chain
+and route total from before this is far too low, and their orders barely trained combat.
 SMALL FIGHTS (model.js `small:mob:<id>`, `room:mob:<id>`, a mob's `small: { size, walk }`; plan.js smallLevers).
 As SMALL TASKS, for a mob's tasks: its quantity lever down from the Slay pool (a new account's ten credits: one
 pip, 30 kills not 40), the walk the same, the option 'mob:<id>@small' under a setting of its own. The task more
