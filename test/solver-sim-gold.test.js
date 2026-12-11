@@ -32,10 +32,21 @@ test('what a Plunder gold row pays: the published amounts of the first and the l
   assert.equal(rule.status, 'unknown');
   // patch notes: Highwaymen 5 to 25 and 500, Syndicate Bosses 155 to 425 and 8,000, then all of it halved
   assert.deepEqual(rule.value, { 0: { common: [2.5, 12.5], jackpot: 250 }, 10: { common: [77.5, 212.5], jackpot: 4000 } });
-  // the plan (estimates, Steven 2026-12-10): the middle of the range (a roll spread evenly over it), rounded down;
+  // the first estimate (Steven 2026-12-10): the middle of the range (a roll spread evenly over it), rounded down;
   // the tiers between by the two ends spread evenly over the tiers: tier 5 is 40 to 112.5, and its jackpot 2,125
-  assert.deepEqual([0, 1, 5, 9, 10].map(t => plunderGold(t, 'common', PLAN)), [7, 21, 76, 131, 145]);
-  assert.deepEqual([0, 1, 5, 10].map(t => plunderGold(t, 'jackpot', PLAN)), [250, 625, 2125, 4000]);
+  const line = { 'plunder.gold': { common: 'middle', between: 'linear' } };
+  assert.deepEqual([0, 1, 5, 9, 10].map(t => plunderGold(t, 'common', line)), [7, 21, 76, 131, 145]);
+  assert.deepEqual([0, 1, 5, 10].map(t => plunderGold(t, 'jackpot', line)), [250, 625, 2125, 4000]);
+  // the plan (Steven 2026-12-11, still an estimate): tiers 1 to 3 pay the ranges the planner's recorder saw on
+  // one account (5 to 16, 7 to 22, 10 to 31: well under the line), and tiers 4 to 9 run in a straight line from
+  // tier 3 to the published tier 10: tier 5 is 29.3 to 82.9. The jackpot stays on the line from the first tier to
+  // the last (the one jackpot amount recorded, 1,000 on tier 2, is on it)
+  assert.deepEqual(rule.recorded, { 1: { common: [5, 16] }, 2: { common: [7, 22] }, 3: { common: [10, 31] } });
+  assert.deepEqual(PLAN['plunder.gold'], { common: 'middle', between: 'recorded' });
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 9, 10].map(t => plunderGold(t, 'common', PLAN)), [7, 10, 14, 20, 38, 56, 127, 145]);
+  assert.deepEqual([0, 1, 2, 5, 10].map(t => plunderGold(t, 'jackpot', PLAN)), [250, 625, 1000, 2125, 4000]);
+  assert.deepEqual([1, 5].map(t => plunderGold(t, 'common', { 'plunder.gold': { common: 'low', between: 'recorded' } })), [5, 29]);
+  assert.deepEqual([1, 5].map(t => plunderGold(t, 'common', { 'plunder.gold': { common: 'high', between: 'recorded' } })), [16, 83]);
   assert.deepEqual([5].map(t => plunderGold(t, 'common', { 'plunder.gold': { common: 'low', between: 'linear' } })), [40]);
   assert.deepEqual([5].map(t => plunderGold(t, 'common', { 'plunder.gold': { common: 'high', between: 'linear' } })), [113]);
   // the low side: the low end of the range, rounded down

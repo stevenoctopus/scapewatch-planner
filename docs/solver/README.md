@@ -262,7 +262,11 @@ first and the last tier only (rule `plunder.gold`), so the simulator takes the m
 (the mean of a roll spread evenly over it, an ASSUMPTION since 2026-12-10: 7 gold at tier 0, 145 at tier 10; before
 that the low end, 2 and 77) and pays tiers 1 to 9 by the two ends of the range and the jackpot spread evenly over
 the tiers between (tier 5: 40 to 112.5, 76 a roll, jackpot 2,125): estimates Steven set on 2026-12-10, to be
-recorded in play and updated. The jackpot row keeps its published chance. The low side reads the low end with
+recorded in play and updated. Since 2026-12-11 the common row of tiers 1 to 3 pays the ranges the planner's
+recorder saw on one account (5 to 16, 7 to 22, 10 to 31: about 40% of that line; 10, 14 and 20 a roll), and tiers
+4 to 9 run in a straight line from tier 3 to the published tier 10 (tier 5: 29.3 to 82.9, 56 a roll): Steven's
+decision of that day, still an estimate, the ranges kept as the rule's `recorded`. The jackpot stays spread
+evenly from the first tier to the last (the one amount recorded, 1,000 on tier 2, is on that line). The jackpot row keeps its published chance. The low side reads the low end with
 tiers 1 to 9 as tier 0, and the bound's side is the high end with tiers 1 to 9 as tier 10. Bard's gold amount is
 not published and counts as nothing (`bard.gold`).
 

@@ -14,15 +14,27 @@ import { registered } from '../rules/register.js';
  * { common: 'low' | 'middle' | 'high' (where in the published range a roll is taken: its low end rounded down, its
  * middle rounded down, which is the mean of a roll spread evenly over the range, or its high end rounded up),
  * between: the published tier (0 or 10) whose amounts a tier between the two pays, or 'linear': the two ends of the
- * range and the jackpot spread evenly over the tiers from the first published tier to the last }.
+ * range and the jackpot spread evenly over the tiers from the first published tier to the last, or 'recorded': the
+ * common row's range as the rule's `recorded` has it for the tier (one account's rolls), and for a tier that is
+ * neither published nor recorded a straight line between the nearest tiers that are; the jackpot as 'linear' }.
  */
 export function plunderGold(tier, kind, readings = PLAN) {
   const published = registered('plunder.gold').value, how = readings['plunder.gold'];
   const tiers = Object.keys(published).map(Number).sort((a, b) => a - b), first = tiers[0], last = tiers[tiers.length - 1];
   const part = (tier - first) / (last - first), mix = (a, b) => a + (b - a) * part;
-  const row = published[tier] || (how.between === 'linear'
-    ? { common: [0, 1].map(i => mix(published[first].common[i], published[last].common[i])), jackpot: Math.floor(mix(published[first].jackpot, published[last].jackpot)) }
-    : published[how.between]);
+  const lined = () => ({ common: [0, 1].map(i => mix(published[first].common[i], published[last].common[i])), jackpot: Math.floor(mix(published[first].jackpot, published[last].jackpot)) });
+  // ('recorded': the common row by the ranges recorded for some tiers and, for a tier with neither a published
+  // nor a recorded range, a straight line between the nearest tiers below and above that have one)
+  const known = t => (published[t] || (registered('plunder.gold').recorded || {})[t] || {}).common;
+  const bent = () => {
+    if (known(tier)) return { common: known(tier), jackpot: lined().jackpot };
+    let lo = tier, hi = tier;
+    while (!known(lo)) lo--;
+    while (!known(hi)) hi++;
+    const at = (tier - lo) / (hi - lo);
+    return { common: [0, 1].map(i => known(lo)[i] + (known(hi)[i] - known(lo)[i]) * at), jackpot: lined().jackpot };
+  };
+  const row = published[tier] || (how.between === 'linear' ? lined() : how.between === 'recorded' ? bent() : published[how.between]);
   if (kind === 'jackpot') return row.jackpot;
   if (how.common === 'middle') return Math.floor((row.common[0] + row.common[1]) / 2);
   return how.common === 'high' ? Math.ceil(row.common[1]) : Math.floor(row.common[0]);
