@@ -1607,6 +1607,25 @@ the queue, panels by the highest price): all 99 in Starfallen 47,191 to
 354,479 to 342,609 h (14,276 written: lobster cooked and fished, 0.83 h saved a writ: the rows that offer them
 are rare and every other row is a task of something else). Not in it: the Bounty Seal or the Lucky Stamp on the
 same day's other tasks is as before; a written task on scraps; which row is given up (the plan counts amounts).
+THE FORTRESS HOST'S ROLE: EXCHANGED WITH A CLONE'S, AND CHANGED DURING A RUN (plan.js fortressOf; sim play.js
+fortress `swaps`; rule fortress.swap, measured). FAULT in the party search: it moved one member's role at a time,
+and only the host's own actions pay Fortify XP, so a party with the right roles and the wrong member as host was
+where it stopped: at level 99 the host stayed on fish with a clone on farm, where the same roles with the host on
+farm pay 10% more (53,782 to 59,264 Fortify XP an hour; 4% more at level 50; nothing at the other levels read).
+Now the search also tries the host's role exchanged with each clone's. Checked against all 350 parties of five
+roles played outright (three runs each, the best eight twelve more): within 0.6% of the search at ten of eleven
+levels, 3% better at level 10. THE CHANGE: the host can change its role during a run, the clones cannot.
+sim.fortress takes `swaps`: [{ at: seconds, to: role }]; a change takes hold with the first bag the host sets out
+on once it is due, which costs nothing (the bag is in; from the centre to the new spot is a bag's first leg). A
+change with things in the bag (turned in on the way, raws at a third) is not played. fortressOf looks, once for a
+set of tiers, for one change: one role, then another from 0.15, 0.3, 0.5, 0.7 or 0.85 of the run's time on (six
+runs each on the same luck, kept where it pays over half a percent more); an account then plays it, due at that
+share of the mean time of its own runs without it, only where its own twenty runs say it pays more (result
+`swap`, `fixed`, party.swaps). Readings (ESTIMATES by dry runs, all skills at the level, no gear or tree): gain
+of the change 0 at levels 1, 30, 50, 60 and 90; 0.8% at 10, 5.0% at 20, 1.5% at 40, 0.9% at 70, 1.5% at 80, 0.2%
+at 99. On the side of too many XP by the choice between two measured figures on the same runs (less than the
+runs' own noise of about half a percent). Not looked for: two changes, a change by what the battle needs, the
+clones placed again with the change in mind (tried at 99: nothing beyond the exchange).
 ROWS THAT STOP A COLUMN ALL BUT TOGETHER (lp.js, the row to leave on; TIE). FAULT found by the same stop, in the
 route rebuild on 0dd7559: a step's plan of 747 rows cost 0.4857 h and its prices proved 0.3815 (kept:
 solver/lp-close-tie-1.json; the answer was right, its proof was not). Rows were a tie when what they let through

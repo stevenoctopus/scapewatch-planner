@@ -10,6 +10,7 @@ import { boundModel } from '../src/solver/bound/model.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { bagSlots } from '../src/solver/sim/walk.js';
 import { gameSim } from '../src/solver/sim/game.js';
+import { fortressOdds } from '../src/solver/sim/fortress.js';
 import { leverCost } from '../src/solver/sim/levers.js';
 import { gameLowerBound } from '../src/solver/bound/game.js';
 import { skillingRates } from '../src/solver/sim/skilling.js';
@@ -826,6 +827,36 @@ test('real game: an account\'s own Fortress runs in its plan: the party that pay
   // one that holds something else is searched on its own
   const fed = gameSim(g, data, { seed: 1 }); fed.items.set('shrimp', 50);
   assert.ok(counted(fed).n > 6 * f.odds.runs.length);
+});
+
+test('real game: the host\'s change of role in a Fortress run: looked for once for a set of tiers (one role, then another from a share of the run\'s time on), played only where it pays more Fortify XP a second than the party of one role each', { skip }, () => {
+  const g = game(), data = logData(), G = g.G, sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[Math.min(99, G.maxLevelFor(k))] - skills[k].xp);
+  sim.touch();
+  const f = fortressOf(g, data, sim), rate = o => o.xp / o.seconds;
+  // at 99 a change pays (an ESTIMATE by dry runs): the party names it as data, and its runs are the ones in the plan
+  assert.ok(f.swap && G.GAUNTLET_ROLES[f.swap.to] && f.swap.share > 0 && f.swap.share < 1, JSON.stringify(f.swap));
+  assert.deepEqual(f.party.swaps, [{ at: f.swap.share * f.fixed.odds.seconds, to: f.swap.to }]);
+  assert.ok(f.party.you === f.swap.from && f.swap.from !== f.swap.to && G.GAUNTLET_ROLES[f.party.you]);
+  // the runs of the party of one role each are played as before (the change is due at a share of their mean time)
+  assert.deepEqual(f.fixed.odds, fortressOdds(sim, { you: f.fixed.you, clones: f.party.clones }, { runs: 20 }));
+  assert.deepEqual(f.odds, fortressOdds(sim, f.party, { runs: 20 }));
+  assert.ok(rate(f.odds) > rate(f.fixed.odds), rate(f.odds) + ' against ' + rate(f.fixed.odds));
+  assert.equal(fortressOf(g, data, sim), f);
+  // the party of one role each has the right member as host: the host's own actions are what pays Fortify XP, so
+  // the same roles with a clone's role and the host's exchanged are tried too, and none pays over half a percent
+  // more on the search's own luck (the search once moved one member at a time, and kept a host on fish where
+  // farm, with a clone on fish instead, paid 9% more)
+  const host = f.fixed ? f.fixed.you : f.party.you, clones = f.party.clones;
+  const score = p => { const o = fortressOdds(sim, p, { runs: 3, seed: 7 }); return o.xp / o.seconds; }, here = score({ you: host, clones });
+  for (const [i, role] of clones.entries()) {
+    if (role === host) continue;
+    const others = clones.slice(); others[i] = host;
+    assert.ok(score({ you: role, clones: others }) <= here * 1.005, 'host ' + role + ' for ' + host + ': ' + score({ you: role, clones: others }) + ' against ' + here);
+  }
+  // a new account: whatever the search found for its tiers, its runs are never worse than those of one role each
+  const fresh = gameSim(g, data, { seed: 1 }), n = fortressOf(g, data, fresh);
+  if (n.swap) assert.ok(rate(n.odds) > rate(n.fixed.odds)); else assert.deepEqual([n.party.swaps, n.fixed], [undefined, undefined]);
 });
 
 test('real game: what a kill pays the fighting skills at the account\'s own rates: the mob\'s HP as damage, a point of damage half an XP to the skill chosen and a fifth each to Life and to Dodge or Defend', { skip }, () => {

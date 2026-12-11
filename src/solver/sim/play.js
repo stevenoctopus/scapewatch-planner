@@ -1034,7 +1034,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       return out;
     },
     /**
-     * One Fortress run: the host in role `you` and four clones in the roles `clones`, each on its bags (fortress.js
+     * One Fortress run: the host in role `you` (and from `swaps`: [{ at: seconds, to: role }] on in the roles
+     * those name) and four clones in the roles `clones`, each on its bags (fortress.js
      * bagTrip, at the highest tier both skills of the role reach), the army's battle (fortressBattle) until it is
      * wiped or overrun, or until the party leaves at `until` seconds. The host's actions pay Fortify XP when a bag
      * is turned in and at the run's end, where the waves survived pay theirs; each cleared wave rolls the open
@@ -1048,19 +1049,25 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * Returns { seconds, waves, reason, deposits (the host's), share (of all deposits, less the clones' cut),
      * tiers: { role: tier }, commons (item ids), entries }.
      */
-    fortress({ you, clones = [], until = Infinity, dry = null } = {}) {
+    fortress({ you, clones = [], swaps = [], until = Infinity, dry = null } = {}) {
       if (!mapped) throw new Error('sim: no map with the Fortress on it');
       if (dry && !dry.playing) {
         // a dry run: played on the caller's luck, and the clock, the potions and the account's own luck put back
         const was = { clock: sim.clock, potions: d.activePotions && structuredClone(d.activePotions), source };
         if (dry.uniform) source = dry.uniform;
-        try { return sim.fortress({ you, clones, until, dry: { playing: true, member: dry.member } }); }
+        try { return sim.fortress({ you, clones, swaps, until, dry: { playing: true, member: dry.member } }); }
         finally { sim.clock = was.clock; if (was.potions) d.activePotions = was.potions; source = was.source; }
       }
       // (a dry run pays no XP: it adds up what would be paid; it rolls nothing: it lists the waves cleared)
       const pay = dry ? (skill, amount) => { out.xp += amount; } : (skill, amount) => gainXp(skill, amount, out.entries);
+      // the host's role: `you`, and from each change of `swaps` on the role it names. The host can change its role
+      // during a run, the clones cannot. A change takes hold with the first bag the host sets out on once it is
+      // due, which costs nothing: the bag is in, and the host walks from the centre to the new role's spot as it
+      // would have to the old one's (rule fortress.swap, measured; a change with things in the bag, which are
+      // turned in on the way, is not played here).
       const roles = [you, ...clones];
-      for (const role of roles) if (!G.GAUNTLET_ROLES[role]) throw new Error('sim: no Fortress role ' + role);
+      for (const role of [...roles, ...swaps.map(x => x.to)]) if (!G.GAUNTLET_ROLES[role]) throw new Error('sim: no Fortress role ' + role);
+      const hostRole = at => { let role = you; for (const x of swaps) if (x.at <= at) role = x.to; return role; };
       if (clones.length !== partySize - 1) throw new Error('sim: a Fortress party is the host and four clones');
       const out = { seconds: 0, waves: 0, reason: 'time', deposits: 0, share: 0, tiers: {}, commons: [], entries: [], ...(dry ? { xp: 0, clears: [] } : {}) };
       const centre = nodeOf.get(G.GAUNTLET_CENTER_NODE_ID), stretch = readings['fortress.walk'].stretch;
@@ -1104,8 +1111,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         return time;
       };
       let carried = null, total = 0; // the host's bag under way: { startAt, actions }
-      const trips = roles.map((role, i) => (who, startAt) => {
-        const now = roleNow(role), speed = speedNow();
+      const trips = roles.map((fixed, i) => (who, startAt) => {
+        const role = i === 0 ? hostRole(startAt) : fixed, now = roleNow(role), speed = speedNow();
+        if (!(role in out.tiers)) out.tiers[role] = now.tier;
         if (i === 0 && carried) pay('fortify', fortifyXp(G, carried.actions, carried.startAt, Infinity) * (1 + bonus())); // the bag turned in
         const legs = [], before = i === 0 ? potionsNow() : null;
         const walk = i === 0 ? (px, at) => { const leg = { at: startAt + at, px, speed }; legs.push(leg); return (leg.seconds = hostLeg(leg, Infinity)); }

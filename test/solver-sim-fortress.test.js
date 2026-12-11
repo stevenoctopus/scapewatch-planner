@@ -160,6 +160,24 @@ test('a Fortress run: five members on their bags, the battle, Fortify XP at each
   assert.deepEqual([r.commons, sim.items.get('ore')], [['ore'], 1]);
 });
 
+test('the host changes its role at a turn-in (`swaps`: [{ at: seconds, to: role }]): the first bag it sets out on from then is the new role\'s, at that role\'s tier, from the centre as any bag', () => {
+  // an army that stands (every wave falls in its first round), left at 30 s: the host's bags come in at 14 s and 28 s
+  const strong = { ...GF, GAUNTLET_STARTING_STAT: 1000 }, clones = ['fish', 'fish', 'mine', 'mine'];
+  const fort = () => makeFort({ G: strong, levels: { fish: 3, cook: 3 } });
+  // asked for at 10 s, with a bag under way: that bag is finished as it is (a mine bag at tier 0, two bars of 2),
+  // and the bag set out on at 14 s is a fish bag at tier 1 (two of 3), 14 s as well: nothing is lost to the change
+  const r = fort().fortress({ you: 'mine', swaps: [{ at: 10, to: 'fish' }], clones, until: 30 });
+  assert.deepEqual([r.seconds, r.reason, r.deposits], [30, 'time', 4 + 6]);
+  assert.deepEqual(r.tiers, { fish: 1, mine: 0 });
+  // changes in a row: the last one due when a bag is set out on counts (back to mine by 14 s: two mine bags)
+  assert.equal(fort().fortress({ you: 'mine', swaps: [{ at: 10, to: 'fish' }, { at: 14, to: 'mine' }], clones, until: 30 }).deposits, 8);
+  // a change due after the last bag is set out on changes nothing, and none is the host of one role
+  const one = fort().fortress({ you: 'mine', clones, until: 30 });
+  assert.deepEqual(fort().fortress({ you: 'mine', swaps: [], clones, until: 30 }), one);
+  assert.equal(fort().fortress({ you: 'mine', swaps: [{ at: 29, to: 'fish' }], clones, until: 30 }).deposits, one.deposits);
+  assert.throws(() => fort().fortress({ you: 'mine', swaps: [{ at: 10, to: 'farm' }], clones, until: 30 }), /no Fortress role farm/);
+});
+
 test('each cleared wave rolls the open bands for a member with over a twentieth of the deposits', () => {
   const lucky = makeFort({ uniform: seq(0.1) });
   // wave 1 falls at 11 s, before anything is deposited: no roll; wave 2 falls at 17 s with the host at 4 of 20

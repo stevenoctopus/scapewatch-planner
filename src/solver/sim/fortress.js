@@ -121,20 +121,21 @@ export function fortifyXp(G, actions, startAt, upto) {
 }
 
 /**
- * The odds of a Fortress run for the account of `sim` as it stands with party `{ you, clones }`: an ESTIMATE for
+ * The odds of a Fortress run for the account of `sim` as it stands with party `{ you, clones, swaps }` (`swaps`: the
+ * host's changes of role, play.js fortress): an ESTIMATE for
  * whoever plans, by `runs` dry runs (play.js fortress with `dry`: nothing of them is paid, rolled or kept) on a
  * luck of this function's own (`seed`: each run has its luck, and in it each member's actions theirs, so that the
  * runs of two accounts differ only by what differs between the accounts). Returns { runs: [{ seconds, waves, reason, deposits, share, xp, clears }]
  * (each run as play.js gives it), seconds and xp (their means over the runs) }. Throws what the run throws (a
  * role that is not open to the account).
  */
-export function fortressOdds(sim, { you, clones }, { runs = 5, seed = 1 } = {}) {
+export function fortressOdds(sim, { you, clones, swaps = [] }, { runs = 5, seed = 1 } = {}) {
   if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
   const luck = from => { let a = from >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; }; };
   const out = { runs: [], seconds: 0, xp: 0 };
   for (let i = 0; i < runs; i++) {
     // run i's own luck, and one for each member's actions: the same run again for an account whose rates are the same
-    const of = luck(Math.imul(seed + i * 7919, 2654435761)), r = sim.fortress({ you, clones, dry: { uniform: of, member: m => luck(Math.imul(seed + i * 7919 + (m + 1) * 104729, 2246822519)) } });
+    const of = luck(Math.imul(seed + i * 7919, 2654435761)), r = sim.fortress({ you, clones, swaps, dry: { uniform: of, member: m => luck(Math.imul(seed + i * 7919 + (m + 1) * 104729, 2246822519)) } });
     out.runs.push({ seconds: r.seconds, waves: r.waves, reason: r.reason, deposits: r.deposits, share: r.share, xp: r.xp, clears: r.clears });
     out.seconds += r.seconds / runs; out.xp += r.xp / runs;
   }

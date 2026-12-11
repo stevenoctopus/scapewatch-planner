@@ -798,6 +798,7 @@ export function raidOptions(game, data, sim, raidId, { runs = 20, foods = raidFo
 }
 
 const fortsKept = new WeakMap(); // sim → { parties: Map(the roles' tiers → party), odds: Map(stamp → result) }
+const SWAP_SHARES = [0.15, 0.3, 0.5, 0.7, 0.85]; // the shares of a run's time at which the host's change of role is tried (fortressOf)
 const partiesFound = new WeakMap(); // game → Map(an account's stamp, tiers and things held → the party its search found)
 
 /**
@@ -805,8 +806,9 @@ const partiesFound = new WeakMap(); // game → Map(an account's stamp, tiers an
  * fortressOdds by `runs` dry runs), tiers } for the party that pays the most Fortify XP a second (the Fortress
  * cape's 400M XP is by far the most the log asks of the Fortress), or null where it cannot enter or no role is
  * open to it. The party is looked for once for each set of tiers the roles are played at, on the account that
- * first shows them: from one member of every open role, every party one member's role away is played three times
- * on the same luck, the best taken while it pays more than half a percent more, and so on until none does. That
+ * first shows them: from one member of every open role, every party one member's role away, or with the host's
+ * role and a clone's exchanged, is played three times on the same luck, the best taken while it pays more than
+ * half a percent more, and so on until none does; then the host's change of role during a run is looked for. That
  * party is then played wherever the roles stand at those tiers, and the runs of an account are kept: the same
  * account has the same runs again, whatever was looked at in between (the fall of a chain is the difference of
  * two such figures). A rule of thumb: nothing proves that no other party is better, and one party serves every
@@ -833,19 +835,48 @@ export function fortressOf(game, data, sim, { runs = 20 } = {}) {
     let party = Array.from({ length: size }, (_, i) => roles[i % roles.length]);
     for (let at = score(party); ;) {
       let best = null;
+      const tried = next => { const s = score(next); if (s > (best ? best.s : at * 1.005)) best = { party: next, s }; }; // (by more than the luck of three runs is likely to give)
       for (let i = 0; i < size; i++) for (const role of roles) {
         if (role === party[i]) continue;
         const next = party.slice(); next[i] = role;
-        const s = score(next);
-        if (s > (best ? best.s : at * 1.005)) best = { party: next, s }; // (by more than the luck of three runs is likely to give)
+        tried(next);
+      }
+      // (and the host's role exchanged with a clone's: the same roles, another member's own actions. Only the
+      // host's actions pay Fortify XP, and no change of one member's role leads from one such party to the other)
+      for (const role of new Set(party.slice(1))) {
+        if (role === party[0]) continue;
+        const next = party.slice(); next[party.indexOf(role, 1)] = party[0]; next[0] = role;
+        tried(next);
       }
       if (!best) break;
       party = best.party; at = best.s;
     }
+    // the host's change of role (rule fortress.swap; the clones keep theirs): one role, then another from a share
+    // of the run's time on, each such pair played six times on the same luck against the party as it is; the best
+    // is kept where it pays more than half a percent more. The change takes hold at a turn-in (sim.fortress swaps)
+    const fixed = fortressOdds(sim, { you: party[0], clones: party.slice(1) }, { runs: 6, seed: 7 });
+    let swap = null, top = fixed.xp / fixed.seconds * 1.005;
+    for (const from of roles) for (const to of roles) {
+      if (to === from) continue;
+      for (const share of SWAP_SHARES) {
+        const o = fortressOdds(sim, { you: from, clones: party.slice(1), swaps: [{ at: share * fixed.seconds, to }] }, { runs: 6, seed: 7 });
+        if (o.xp / o.seconds > top) { top = o.xp / o.seconds; swap = { from, to, share }; }
+      }
+    }
+    if (swap) party = Object.assign(party.slice(), { swap });
     kept.parties.set(key, party); found.set(twin, party);
   }
   const party = kept.parties.get(key), out = { tiers, party: { you: party[0], clones: party.slice(1) } };
   out.odds = fortressOdds(sim, out.party, { runs });
+  // (the change is due at its share of the mean time of this account's own runs without it, and is played only
+  // where these runs say it pays: an account of the same tiers and other levels may do better without)
+  if (party.swap) {
+    const swaps = [{ at: party.swap.share * out.odds.seconds, to: party.swap.to }], odds = fortressOdds(sim, { you: party.swap.from, clones: out.party.clones, swaps }, { runs });
+    if (odds.xp / odds.seconds > out.odds.xp / out.odds.seconds) {
+      // (`fixed`: the party of one role each and its runs, which the change is measured against)
+      Object.assign(out, { fixed: { you: party[0], odds: out.odds }, party: { you: party.swap.from, clones: out.party.clones, swaps }, swap: party.swap, odds });
+    }
+  }
   if (kept.odds.size >= 2000) kept.odds.delete(kept.odds.keys().next().value); // (played again, an account's runs are the same)
   kept.odds.set(stamp, out);
   return out;
