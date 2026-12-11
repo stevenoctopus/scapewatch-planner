@@ -957,6 +957,7 @@ export function chaosOf(game, data, sim, { runs = 10, early = CHAOS_EARLY } = {}
  * that cleared a wave of `timed` in under its time; its mean Delve XP; `hp`: the HP its food healed, a run's by the
  * bites taken so far; `food`: of the food the runs were played on (c.food), what they used up, the same way.
  * `c.early`: runs stopped at a wave (`until`), which count with the others for every kind reset by that wave.
+ * `short`: the HP the host is short of full when a run of the kind ends (none where it is down: it comes back full).
  */
 export function chaosFigures(c, { bands, chance, reach = [], timed = [], every = 10 }) {
   const deep = Math.max(0, ...c.runs.map(r => r.clears.length));
@@ -969,7 +970,7 @@ export function chaosFigures(c, { bands, chance, reach = [], timed = [], every =
     const mean = of => runs.reduce((t, r) => t + of(r), 0) / n;
     // a run of this kind ends with the clear of wave `as`, or where it was wiped
     const end = r => (as !== 'wipe' && r.clears.length >= as ? r.clears[as - 1] : null);
-    const at = r => end(r) || { seconds: r.seconds, xp: r.xp, bites: r.bites, spent: r.spent };
+    const at = r => end(r) || { seconds: r.seconds, xp: r.xp, bites: r.bites, spent: r.spent, short: r.short };
     const queues = [...new Set(runs.flatMap(r => Object.keys(at(r).spent || {})))];
     const waves = r => (end(r) ? r.clears.slice(0, as) : r.fell ? [...r.clears, r.fell] : r.clears);
     const cleared = (r, w) => (end(r) ? Math.min(as, r.clears.length) : r.clears.length) >= w;
@@ -978,7 +979,7 @@ export function chaosFigures(c, { bands, chance, reach = [], timed = [], every =
       reach: { ...Object.fromEntries(reach.map(w => [w, mean(r => +cleared(r, w))])),
         ...Object.fromEntries(timed.map(t => [t.wave + '<' + t.underMs, mean(r => +(cleared(r, t.wave) && r.clears[t.wave - 1].seconds * 1000 < t.underMs))])) },
       xp: { delve: mean(r => at(r).xp) },
-      hp: mean(r => (r.bites > 0 ? (r.eaten || 0) * at(r).bites / r.bites : 0)),
+      hp: mean(r => (r.bites > 0 ? (r.eaten || 0) * at(r).bites / r.bites : 0)), short: mean(r => at(r).short || 0),
       ...(c.food ? { food: { [c.food]: mean(r => (r.bites > 0 ? ((r.used || {})[c.food] || 0) * at(r).bites / r.bites : 0)) } } : {}),
       spent: Object.fromEntries(queues.map(q => [q, mean(r => (at(r).spent || {})[q] || 0)])) };
   });
@@ -1572,8 +1573,12 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
     const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
     // (a kind for each food the runs were played on, chaosOf's `ways`: the first way's by its wave alone, the others' with `#food`)
+    // A run owes what brings the host back to full HP before the next (`short`): eaten of the way's food, less the
+    // Food Saver's free bites, as a tiered dungeon's clear owes it (raidOptions' `fed`).
+    const heals = new Map(raidFoods(game, sim).map(f => [f.id, f.heal])), saver = foodSaver(sim.d, game.G, registered('food.saver').value.perSweet);
+    const owed = (o, food) => (food && o.short > 0 ? { food: { ...o.food, [food]: (o.food[food] || 0) + o.short / heals.get(food) * (1 - saver) }, hp: o.hp + o.short } : o.short > 0 ? { hp: o.hp + o.short } : {});
     cd.own = c.ways.flatMap((w, i) => chaosFigures({ food: w.food, runs: w.runs, early: w.early }, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs })
-      .map(o => ({ ...o, as: i ? o.as + '#' + w.food : o.as, ...potionsOf(game, sim, o.spent) })));
+      .map(o => ({ ...o, ...owed(o, w.food), as: i ? o.as + '#' + w.food : o.as, ...potionsOf(game, sim, o.spent) })));
     rates.chaos = c; rates.chaosSole = cd.sole;
     // a Glyph of a wave: the share of runs that clear the wave in time, a feat of its own ('wave<ms'); with no
     // run in time the wave's own figure stays (with `only` the entry cannot be had now)

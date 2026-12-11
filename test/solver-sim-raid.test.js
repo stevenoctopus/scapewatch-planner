@@ -572,7 +572,7 @@ test('a Chaos Dungeon run: wave after wave as the rule makes them until the wave
   assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet', 'raid_chaos/special/twin_t1']);
   // what a planner asks of a run: when each wave fell, and the kills the host was alive for
   // (and the run's Delve XP and bites so far, for a run reset at that wave)
-  assert.deepEqual(r.clears.map(({ mobs, ...c }) => c), [{ wave: 1, seconds: 3, kills: 5, xp: 5, bites: 0, spent: {} }, { wave: 2, seconds: 23, kills: 5, xp: 13, bites: 0, spent: {} }, { wave: 3, seconds: 43, kills: 5, xp: 23, bites: 0, spent: {} }]);
+  assert.deepEqual(r.clears.map(({ mobs, short, ...c }) => c), [{ wave: 1, seconds: 3, kills: 5, xp: 5, bites: 0, spent: {} }, { wave: 2, seconds: 23, kills: 5, xp: 13, bites: 0, spent: {} }, { wave: 3, seconds: 43, kills: 5, xp: 23, bites: 0, spent: {} }]);
   // (and the mobs of each wave: five slimes, then a rat in the first slot, then two rats)
   assert.deepEqual(r.clears.map(c => c.mobs.filter(id => id === 'feeble_rat').length), [0, 1, 2]);
   assert.equal(r.fell, undefined);
@@ -587,6 +587,14 @@ test('a member out of HP in the Chaos Dungeon is out for the rest of the run and
   assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet']); // no special: the host was down for every kill of wave 2
   assert.deepEqual(r.clears.map(c => c.kills), [0, 0]);
   assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // back with full HP afterwards, as after any raid death
+  // what a run reset at a wave leaves the host short of full HP (`short`): nothing for a host that is down, who comes back full
+  assert.deepEqual(r.clears.map(c => c.short), [0, 0]);
+  {
+    // a host hit for 3 and standing: short by 3 at every wave cleared from then on, as the run itself ends
+    const hurt = makeChaos({ uniform: seq(0), blows: tens(60), mobBlows: [3], speed: 2 }), run = hurt.raid('chaos', { until: 2 });
+    assert.equal(run.died, 0);
+    assert.deepEqual([run.clears.map(c => c.short), run.short, hurt.d.getEffectiveMaxHP() - hurt.vitals.hp], [[3, 3], 3, 3]);
+  }
   // a party that deals nothing is wiped in the first wave: the run is over, and counts as a finished run
   const lost = makeChaos({ uniform: seq(0), mobBlows: Array(40).fill(100), speed: 2 }).raid('chaos');
   assert.deepEqual([lost.wiped, lost.completed, lost.waves, lost.entries], [true, true, 0, []]);

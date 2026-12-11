@@ -1636,7 +1636,11 @@ more), each way on its food alone, and the plan takes the mix of kinds it likes 
 heals most, 'run:chaos~<wave>#<food>' the others). On an account made for it (all 55, Fish 57, Cook 60, titanium
 set) the plan of one such special fell from 233 h to 57 h, with a few runs still on manta: what the by-catch of
 its own fishing gives. A band is the account's own (`sole`) by the runs on the food that heals most, as before.
-Not in it: a run on two foods, and a run with no food (the HP a run ends short by is not counted yet).
+A run reset at a wave leaves the host short of full HP, and the next run begins as the host stands: each kind of
+run owes the food that makes that up (its `short`, as the wave's row tells it, less the Food Saver's free bites),
+as a tiered dungeon's clear does. Before this a reset cost only what was eaten during the run, which was about
+half of what a run reset at wave 20 takes on the account above. A host that is down when the run ends comes back
+full (rule raid.death as read) and owes nothing. Not in it: a run on two foods, and a run with no food.
 THE LUCK OF A DRY RUN. A chain test then failed: with Dual Wield worn the rest of the game was 2% longer than
 with it owned, where the special only adds strikes. The ten runs of the two states were played on one luck after
 another, so the first extra strike sent every later run onto other waves, and what a run takes hangs mostly on

@@ -709,6 +709,13 @@ test('what Chaos Dungeon runs make for the plan: a kind of run for each wave it 
     near(e2.hp, (1200 * 2 / 12 + 400 * 4 / 8 + 200 + 300) / 4);
     assert.deepEqual([e4, eWipe], [four, wipe]);
   }
+  {
+    // the HP the host is short of full when a run of a kind ends (`short`): at the wave it is reset at, as its row
+    // tells; a run wiped before then, and a run played out, by the run's own (a host that is down comes back full)
+    const hurt = runs.map((r, k) => ({ ...r, short: 0, clears: r.clears.map((c, i) => ({ ...c, short: [[30, 50, 70, 90], [20, 60]][k][i] })) }));
+    assert.deepEqual(chaosFigures({ runs: hurt }, { bands: ['a'], chance, every: 2 }).map(o => o.short), [(50 + 60) / 2, (90 + 0) / 2, 0]);
+    assert.deepEqual(own.map(o => o.short), [0, 0, 0]); // (rows that tell none: nothing owed)
+  }
   // reset once wave 2 is cleared: both runs get there; one of them inside the 40 s
   near(two.seconds, 40); near(two.kills.a, 5 * 0.01 + 5 * 0.02); near(two.kills.b, 0); near(two.xp.delve, 250);
   assert.deepEqual(two.reach, { 2: 1, 4: 0, 6: 0, '2<40000': 0.5, '4<100000': 0 });
@@ -803,6 +810,13 @@ test('real game: the Chaos Dungeon\'s runs on each food worth carrying, the plan
   const plan = planOf(g, data, sim, { only: [e.id], inputs: true, trades: 'sell' }), column = id => plan.model.columns.find(x => x.id === id);
   assert.deepEqual(Object.keys(column('run:chaos~wipe').uses).filter(k => k.startsWith('item:')), ['item:manta']);
   for (const f of foods.slice(1)) assert.deepEqual(Object.keys(column('run:chaos~wipe#' + f.id).uses).filter(k => k.startsWith('item:')), ['item:' + f.id]);
+  // a run reset at a wave owes the food that brings the host back to full HP before the next (`short`, less the Food
+  // Saver's free bites), on top of what it ate
+  {
+    const way = c.ways[1], ten = chaosFigures({ food: way.food, runs: way.runs, early: way.early }, { bands: [], chance: () => 0 })[0];
+    assert.ok(ten.as === 10 && ten.short > 0, JSON.stringify([ten.as, ten.short]));
+    near(column('run:chaos~10#' + way.food).uses['item:' + way.food], ten.food[way.food] + ten.short / foods[1].heal * (1 - fightFood(g, sim).saver));
+  }
   // most of its runs are on the foods it fishes itself (manta only as far as the by-catch of that fishing gives it):
   // a fraction of the hours of the runs held to manta (233 h)
   const run = [...plan.x].filter(([id, n]) => id.startsWith('run:chaos~') && n > 1e-9), on = of => run.filter(([id]) => id.includes('#') === of).reduce((t, [, n]) => t + n, 0);

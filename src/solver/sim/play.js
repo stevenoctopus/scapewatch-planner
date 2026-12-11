@@ -976,7 +976,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         out.waves++;
         if (chaos) {
           // a wave reached earns its Tablet, and its Glyph when the run got there in time (read as the wave cleared)
-          out.clears.push({ wave: wave.wave, mobs: ids, seconds: out.run, kills, xp: out.xp, bites: out.bites, spent: { ...out.spent } });
+          // (`short`: the HP the host stands below full with the wave cleared: what a run reset here ends short by; a host that is down comes back full)
+          out.clears.push({ wave: wave.wave, mobs: ids, seconds: out.run, kills, xp: out.xp, bites: out.bites, short: party[0].dead ? 0 : Math.max(0, d.getEffectiveMaxHP() - party[0].hp), spent: { ...out.spent } });
           if (!dry) out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { wave: out.waves, ms: out.run * 1000 })));
         }
       }
