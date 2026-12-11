@@ -43,7 +43,7 @@ import { own as ownOnClient } from '../entries/gameEntries.js';
  */
 export function newSim({ G, d, skills, xpTable, activities, entries, total = entries.length, uniform: luck, curve, readings = PLAN, modules, tooltips, world, speed, encounters = [], mobTypes = {}, raids = [], levers = { skills: {}, activities: {}, nodes: {} }, diaryTier, startMs = 0, chests = null, held = null }) {
   // the simulation's own luck; a dry run (raid) plays on another source and puts this one back
-  let source = luck;
+  let source = luck, wavesLuck = null; // (wavesLuck: the luck a dry Chaos Dungeon run's waves are made on, where it has one of its own)
   const uniform = () => source();
   const byId = new Map(entries.map(e => [e.id, e]));
   const encounterOf = new Map(encounters.map(e => [e.taskId, e]));
@@ -837,7 +837,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * Glyph by its time, and gives one common (raid.commons). A wipe gives none of that. A member out of HP is out of
      * the wave and back for the next; what that costs the host is as rule raid.death is read.
      * dry: a dry run ({ uniform: the luck to play it on, stock: { item: count } put at hand for this run alone,
-     * only: true when the stock is all the food of the run, the food the account holds left out }):
+     * only: true when the stock is all the food of the run, the food the account holds left out, waves: the luck
+     * the Chaos Dungeon's waves are made on, apart from the luck of the fights }):
      * what the run would be, with nothing paid, rolled, used up or kept, and the account, its clock and its own luck
      * left as they were (fight.js raidOdds); its result names `used`: { item: count } what it would have used up.
      * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), died (how often the host ran out of HP), damage (the
@@ -860,6 +861,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         for (const [id, n] of Object.entries(dry.stock || {})) sim.items.set(id, (sim.items.get(id) || 0) + n);
         const stocked = new Map(sim.items);
         if (dry.uniform) source = dry.uniform;
+        wavesLuck = dry.waves || null;
         try {
           const out = sim.raid(raidId, { dry: { playing: true }, until, clones: asked });
           out.used = {};
@@ -870,7 +872,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           for (const k of Object.keys(sim.vitals)) if (!(k in was.vitals)) delete sim.vitals[k];
           Object.assign(sim.vitals, was.vitals);
           if (was.potions) d.activePotions = was.potions;
-          source = was.source; fought = was.fought;
+          source = was.source; fought = was.fought; wavesLuck = null;
           // what is worked out and kept (sheets, rates, bonuses) hangs on nothing the run had of its own unless the
           // run moved the count (a potion charge spent): then nothing kept in it stands for the account put back
           if (version !== was.version) version++;
@@ -896,7 +898,7 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       // the waves: a tiered dungeon's are listed; the Chaos Dungeon's are made as rule chaos.waves is read, one after
       // another until the party is wiped or the wave the host resets the run at (`until`) is cleared
       const listed = chaos ? [] : [...raid.waves.map(ids => ['plain', ids]), ['corrupted', raid.corruptedWave], ['boss', raid.bossWave]];
-      const made = chaos && chaosWaves({ tiers: chaosTiers, pools: chaosPools, slimes: chaosSlimes, pick: n => Math.min(n - 1, Math.floor(uniform() * n)) });
+      const made = chaos && chaosWaves({ tiers: chaosTiers, pools: chaosPools, slimes: chaosSlimes, pick: n => Math.min(n - 1, Math.floor((wavesLuck || uniform)() * n)) });
       const nextWave = () => {
         if (chaos) {
           if (out.waves >= until) return null;
@@ -970,11 +972,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
           out.xp += b.damage * rate * (1 + bonusOf('delve'));
           if (!dry) gainXp('delve', b.damage * rate * (1 + bonusOf('delve')), out.entries);
         }
-        if (w.wiped) { out.wiped = true; if (chaos) out.fell = { wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites, spent: { ...out.spent } }; break; }
+        if (w.wiped) { out.wiped = true; if (chaos) out.fell = { wave: wave.wave, mobs: ids, seconds: out.run, kills, xp: out.xp, bites: out.bites, spent: { ...out.spent } }; break; }
         out.waves++;
         if (chaos) {
           // a wave reached earns its Tablet, and its Glyph when the run got there in time (read as the wave cleared)
-          out.clears.push({ wave: wave.wave, seconds: out.run, kills, xp: out.xp, bites: out.bites, spent: { ...out.spent } });
+          out.clears.push({ wave: wave.wave, mobs: ids, seconds: out.run, kills, xp: out.xp, bites: out.bites, spent: { ...out.spent } });
           if (!dry) out.entries.push(...account.took(book.roll({ of: 'run', raid: raid.id }, { wave: out.waves, ms: out.run * 1000 })));
         }
       }

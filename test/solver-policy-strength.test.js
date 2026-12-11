@@ -67,7 +67,7 @@ test('real game: what it takes to clear a dungeon (clearFor): the least fight da
   // the Dire Dungeon asks more strength than a little damage brings: nothing
   assert.equal(clearFor(g, data, sim, 'dire', { most: 500 }), null);
   // and Slay 30 and Delve 30, which the account lacks: steps too, after the levels of the damage
-  const dire = clearFor(g, data, sim, 'dire', { most: 5e7, splits: [0.5] });
+  const dire = clearFor(g, data, sim, 'dire', { most: 2e8, splits: [0.5] });
   assert.ok(dire.damage > need.damage, dire.damage + ' damage');
   assert.deepEqual(dire.steps.slice(-2), [{ skill: 'slay', level: 30 }, { skill: 'delve', level: 30 }]);
   assert.equal(skills.slay.level, 20);

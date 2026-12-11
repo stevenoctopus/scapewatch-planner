@@ -1626,6 +1626,30 @@ of the change 0 at levels 1, 30, 50, 60 and 90; 0.8% at 10, 5.0% at 20, 1.5% at 
 at 99. On the side of too many XP by the choice between two measured figures on the same runs (less than the
 runs' own noise of about half a percent). Not looked for: two changes, a change by what the battle needs, the
 clones placed again with the change in mind (tried at 99: nothing beyond the exchange).
+THE FOOD OF A CHAOS DUNGEON RUN IS THE PLAN'S CHOICE, AND ITS DRY RUNS (plan.js chaosOf `ways`, `early`,
+CHAOS_EARLY; fight.js raidRuns; play.js raid `dry.waves`). FAULT found in a chain: a step that took a special of
+the first Chaos band cost 488 h where its neighbours cost 7 to 33 h. chaosOf played its runs on the food that
+heals most of those the Cook level reaches, and that account (Cook 60, Fish 57) cooks manta and cannot fish it:
+raw manta came as a 0.9% row of the octopus catch alone, and the plan fished 48,000 octopus for it. Now chaosOf
+plays the runs on each food worth carrying (raidFoods: the cheapest to make per HP and every one that heals
+more), each way on its food alone, and the plan takes the mix of kinds it likes ('run:chaos~<wave>' the food that
+heals most, 'run:chaos~<wave>#<food>' the others). On an account made for it (all 55, Fish 57, Cook 60, titanium
+set) the plan of one such special fell from 233 h to 57 h, with a few runs still on manta: what the by-catch of
+its own fishing gives. A band is the account's own (`sole`) by the runs on the food that heals most, as before.
+Not in it: a run on two foods, and a run with no food (the HP a run ends short by is not counted yet).
+THE LUCK OF A DRY RUN. A chain test then failed: with Dual Wield worn the rest of the game was 2% longer than
+with it owned, where the special only adds strikes. The ten runs of the two states were played on one luck after
+another, so the first extra strike sent every later run onto other waves, and what a run takes hangs mostly on
+its waves: food to wave 10 came out 40% apart where 200 runs say 4% less with Dual Wield. Now every dry run of a
+dungeon is played on luck of its own, made from the seed and the run's number, and a Chaos Dungeon run's waves
+on another luck made the same way: run i meets the same waves whatever the account is. On that account what the
+two states differ by moves a seventh as much from run to run (seconds to wave 10; a quarter for the bites), and
+Dual Wield worn is the shorter again. This mends the comparison of two states, not a state's own figures: ten
+runs put what a run to wave 10 costs with its food off by an eighth (heavy-tailed: 9% with 100 runs, 3% with
+400). So more runs are played of the first waves alone, where a plan resets most of its runs and a run is
+through soonest: 200 runs in all reach wave 10 and 60 wave 20 (CHAOS_EARLY), each the same run as its number
+played out would be up to there, and a kind reset at a wave is the mean of every run that goes that far. Under a
+second for a state. The kinds reset deeper and the run to the wipe still hang on ten runs.
 ROWS THAT STOP A COLUMN ALL BUT TOGETHER (lp.js, the row to leave on; TIE). FAULT found by the same stop, in the
 route rebuild on 0dd7559: a step's plan of 747 rows cost 0.4857 h and its prices proved 0.3815 (kept:
 solver/lp-close-tie-1.json; the answer was right, its proof was not). Rows were a tie when what they let through

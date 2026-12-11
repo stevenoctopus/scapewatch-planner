@@ -556,18 +556,20 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   // a new account enters no dungeon
   const fresh = currentRates(g, data, gameSim(g, data, { seed: 1 }));
   assert.deepEqual([fresh.raidOdds, fresh.raids], [{}, {}]);
-  // a level 70 fighter with a Platinum Dagger clears the Feeble Dungeon every time, on the food its levels make
-  // (shrimp: the perch it holds is not the plan's food and stays out of the dry runs)
+  // a level 70 fighter with a Platinum Dagger clears the Feeble Dungeon, on the food its levels make
+  // (shrimp: the perch it holds is not the plan's food and stays out of the dry runs): every time at the game's
+  // auto-eat setting; the cheapest clear, failed runs and all, eats later and may lose a run in twenty
   const strong = levelled(g, data, 1, 70, 'platinum_dagger'), rates = currentRates(g, data, strong), odds = rates.raidOdds.feeble, own = rates.raids.feeble;
-  assert.equal(odds.cleared, 1);
-  near(own.seconds, odds.seconds);
+  assert.ok(odds.cleared >= 0.9 && odds.ways.some(w => w.cleared === 1 && w.eat.threshold > odds.eat.threshold), JSON.stringify([odds.cleared, odds.eat]));
+  const tries = 1 / odds.cleared; // (a clear is that many runs: the failed ones count with their time and food)
+  near(own.seconds, odds.seconds * tries);
   // the HP of a clear is what its food heals: the shrimp eaten (6 each)
   assert.deepEqual([odds.food, Object.keys(odds.used)], ['shrimp', ['shrimp']]);
-  assert.ok(Math.abs(own.hp - odds.used.shrimp * 6) < 1e-9 && own.hp <= odds.bites * 6 + 1e-9 && own.hp > 0, JSON.stringify([own.hp, odds.used, odds.bites]));
+  assert.ok(Math.abs(own.hp - odds.used.shrimp * 6 * tries) < 1e-9 && own.hp <= odds.bites * 6 * tries + 1e-9 && own.hp > 0, JSON.stringify([own.hp, odds.used, odds.bites]));
   const plan = planOf(g, data, strong), run = plan.model.columns.find(c => c.id === 'run:feeble');
   near(run.hours * 3600, own.seconds);
   // and the run uses up the food it was played on, the bites and the HP the host ended short by
-  assert.ok(own.food[odds.food] >= odds.used[odds.food] - 1e-9 && own.food[odds.food] > 0, JSON.stringify([own.food, odds.used, odds.food]));
+  assert.ok(own.food[odds.food] >= odds.used[odds.food] * tries - 1e-9 && own.food[odds.food] > 0, JSON.stringify([own.food, odds.used, odds.food]));
   near(run.uses['food:' + odds.food], own.food[odds.food]);
   assert.equal(run.uses.hp, undefined);
   // Delve XP has a price: a clear pays what the dry runs pay (the host's damage by the dungeon's rate, and the
@@ -695,6 +697,18 @@ test('what Chaos Dungeon runs make for the plan: a kind of run for each wave it 
     const count = [[2, 6, 14, 30], [4, 10]], drunk = runs.map((r, k) => ({ ...r, spent: { melee: k ? 18 : 40 }, clears: r.clears.map((c, i) => ({ ...c, spent: { melee: count[k][i] } })) }));
     assert.deepEqual(chaosFigures({ runs: drunk }, { bands: ['a'], chance, every: 2 }).map(o => o.spent), [{ melee: 8 }, { melee: 24 }, { melee: 29 }]);
   }
+  {
+    // runs stopped early (`early`, each with `until`, the wave it was stopped at): more of the same runs' first waves.
+    // They count for the kinds reset by then and for no other: one stopped at wave 2 (cleared at 60 s) and one wiped in wave 2
+    const early = [{ until: 2, seconds: 60, xp: 400, bites: 4, eaten: 200, clears: clears([[25, 5, 150, 1], [60, 5, 400, 4]]) },
+      { until: 2, seconds: 45, xp: 120, bites: 6, eaten: 300, wiped: true, clears: clears([[30, 5, 100, 3]]), fell: { wave: 2, seconds: 45, kills: 2, xp: 120, bites: 6 } }];
+    const [e2, e4, eWipe] = chaosFigures({ runs, early }, { bands: ['a', 'b'], chance, reach: [2, 4, 6], timed: [{ wave: 2, underMs: 40000 }, { wave: 4, underMs: 100000 }], every: 2 });
+    near(e2.seconds, (30 + 50 + 60 + 45) / 4); near(e2.xp.delve, (300 + 200 + 400 + 120) / 4);
+    near(e2.kills.a, (3 * (5 * 0.01 + 5 * 0.02) + 5 * 0.01 + 2 * 0.02) / 4);
+    assert.deepEqual(e2.reach, { 2: 0.75, 4: 0, 6: 0, '2<40000': 0.25, '4<100000': 0 });
+    near(e2.hp, (1200 * 2 / 12 + 400 * 4 / 8 + 200 + 300) / 4);
+    assert.deepEqual([e4, eWipe], [four, wipe]);
+  }
   // reset once wave 2 is cleared: both runs get there; one of them inside the 40 s
   near(two.seconds, 40); near(two.kills.a, 5 * 0.01 + 5 * 0.02); near(two.kills.b, 0); near(two.xp.delve, 250);
   assert.deepEqual(two.reach, { 2: 1, 4: 0, 6: 0, '2<40000': 0.5, '4<100000': 0 });
@@ -764,6 +778,36 @@ test('real game: an account\'s own Chaos Dungeon runs in its plan: none before i
   assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'], bands: sole, tries: Object.keys(plan.rates.raidTries) });
   assert.deepEqual(plan.model.columns.find(x => x.id === 'run:chaos@140').makes['kill:chaos/' + sole.at(-1)], undefined);
   assert.deepEqual([soleOf(reach), soleOf({ ...reach, bands: ['t1'] }), soleOf({ mobs: reach.mobs, raids: reach.raids })], [sole, ['t1'], []]);
+});
+
+test('real game: the Chaos Dungeon\'s runs on each food worth carrying, the plan choosing among them: an account whose best food is a rare by-catch is not held to it', { skip }, () => {
+  // Cook 60 cooks manta, Fish 57 does not fish it: raw manta comes as a rare row of another catch alone
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[k === 'cook' ? 60 : k === 'fish' ? 57 : 55] - skills[k].xp);
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('titanium_' + piece, 1); sim.equip(sim.loadout, 'titanium_' + piece); }
+  sim.book.owned.add(sim.chaosKey);
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const foods = raidFoods(g, sim), c = chaosOf(g, data, sim), healing = id => sim.d.itemsData[id].healHP > 0;
+  assert.ok(foods.length > 1 && foods[0].id === 'manta' && foods[0].seconds > 20 * foods[1].seconds, JSON.stringify(foods));
+  // a way for each food, the one that heals most first (`runs` and `food` are its own); each way's runs eat its food alone
+  assert.deepEqual(c.ways.map(w => w.food), foods.map(f => f.id));
+  assert.deepEqual([c.runs, c.food], [c.ways[0].runs, 'manta']);
+  for (const w of c.ways) assert.ok(w.runs.length === c.runs.length && w.runs.every(r => r.eaten > 0 && Object.keys(r.used).filter(healing).every(id => id === w.food)), w.food);
+  // more runs of the first waves alone: 60 runs in all reach wave 20 and 200 wave 10, each stopped there unless wiped before
+  for (const w of c.ways) {
+    assert.deepEqual([w.runs.length, w.early.filter(r => r.until === 20).length, w.early.filter(r => r.until === 10).length], [10, 50, 140], w.food);
+    assert.ok(w.early.every(r => (r.wiped ? r.clears.length < r.until : r.clears.length === r.until) && r.eaten >= 0), w.food);
+  }
+  // the plan of a Chaos special: a kind of run for each food and wave, each using its own food
+  const e = sim.log.entries.find(e => (e.need.ways || []).some(w => w.from.of === 'kill' && w.from.raid === c.raid && w.from.band === 't1'));
+  const plan = planOf(g, data, sim, { only: [e.id], inputs: true, trades: 'sell' }), column = id => plan.model.columns.find(x => x.id === id);
+  assert.deepEqual(Object.keys(column('run:chaos~wipe').uses).filter(k => k.startsWith('item:')), ['item:manta']);
+  for (const f of foods.slice(1)) assert.deepEqual(Object.keys(column('run:chaos~wipe#' + f.id).uses).filter(k => k.startsWith('item:')), ['item:' + f.id]);
+  // most of its runs are on the foods it fishes itself (manta only as far as the by-catch of that fishing gives it):
+  // a fraction of the hours of the runs held to manta (233 h)
+  const run = [...plan.x].filter(([id, n]) => id.startsWith('run:chaos~') && n > 1e-9), on = of => run.filter(([id]) => id.includes('#') === of).reduce((t, [, n]) => t + n, 0);
+  assert.ok(on(true) > 10 * on(false), JSON.stringify(run));
+  assert.ok(plan.hours < 100, String(plan.hours));
 });
 
 test('real game: a recipe that asks for a Chaos Dungeon component has the account\'s own Chaos runs in its plan, and the component by the hit of its band', { skip }, () => {
@@ -1112,9 +1156,10 @@ test('real game: a plan with the lever credits its own tasks earn (`grown`): eac
 test('real game: potions drunk as needed (`needed`): a dungeon the account clears without them is played and priced without, one it clears only with them is played and priced with them, and the fights of slay tasks take none', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, potion = 'fortress_potion_t10';
   for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - skills[k].xp);
-  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
-  // every skill at its top in a plain Starfallen set: the Savage Dungeon is cleared, the Fell Dungeon is not
+  // every skill at its top in a plain Starfallen set without its belt: the Savage Dungeon is cleared, the Fell
+  // Dungeon is not (none of 300 runs; with the belt a run in twenty clears it, which twenty dry runs may or may not show)
   const plain = currentRates(g, data, sim), mob = Object.keys(plain.mobs)[0];
   assert.ok(plain.raids.savage && !plain.raids.fell && plain.raidTries.fell);
   drinkAlways(g, sim, potion, { needed: true });

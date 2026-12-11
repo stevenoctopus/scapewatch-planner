@@ -353,18 +353,26 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
 }
 
 /**
- * The dry runs behind raidOdds, one by one: `runs` runs of the raid (sim.raid's results, each with `used`) on luck
- * of their own from `seed`, the account left as it was. `until`: the wave a Chaos Dungeon run is reset at.
+ * The dry runs behind raidOdds, one by one: `runs` runs of the raid (sim.raid's results, each with `used`), the
+ * account left as it was. `until`: the wave a Chaos Dungeon run is reset at; `from`: the number of the first run
+ * (0 unless told: the runs after the ones another call played). Each run is played on luck of its own,
+ * made from `seed` and the run's number, and the waves of a Chaos Dungeon run on another luck made the same way:
+ * run i meets the same waves whatever the party is and however the runs before it went. Two states of an account
+ * are so compared on the same waves (most of what one run differs from another by is its waves: on an account
+ * tried with Dual Wield worn and not, what the two differed by in the seconds to wave 10 moved a seventh as much
+ * from run to run as on one luck for all the runs). Each state's own figures are as far from the truth as before.
  */
-export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null, only = false, until = Infinity } = {}) {
+export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null, only = false, until = Infinity, from = 0 } = {}) {
   if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
-  let a = seed >>> 0;
-  const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
-  const was = game.rollWith(own), out = [];
+  const luck = (i, k) => {
+    let a = (Math.imul(seed >>> 0, 0x9E3779B1) ^ Math.imul(i + 1, 0x85EBCA6B) ^ Math.imul(k + 1, 0xC2B2AE35)) >>> 0;
+    return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
+  };
+  const was = game.rollWith(luck(0, 0)), out = [];
   try {
     // (a dry run pays and rolls nothing, so what the account owns stands through all of them: the game's sum of
     // the combat bonus, asked for every sheet of every member, is asked once for each skill: kept.js)
-    const play = () => { for (let i = 0; i < runs; i++) out.push(sim.raid(raidId, { dry: { uniform: own, stock, only }, until })); };
+    const play = () => { for (let i = from; i < from + runs; i++) { const own = luck(i, 0); game.rollWith(own); out.push(sim.raid(raidId, { dry: { uniform: own, waves: luck(i, 1), stock, only }, until })); } };
     if (sim.d) keeping(sim.d, play, ['getCombatBonus']); else play();
   } finally { game.rollWith(was); }
   return out;

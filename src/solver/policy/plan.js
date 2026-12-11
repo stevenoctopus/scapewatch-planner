@@ -901,31 +901,48 @@ export function fortressFigures(game, f, { bands, reach, least }) {
 }
 
 const chaosKept = new WeakMap(); // sim → Map(stamp → result)
+// The Chaos Dungeon runs that are stopped early (chaosOf): [the wave, how many runs in all reach it]. A plan resets
+// most of its runs at wave 10 or 20, the waves a run is through soonest, and ten runs tell little of them (what a
+// run to wave 10 takes with its food was off by an eighth from one ten to the next): so more runs are played that far only.
+const CHAOS_EARLY = [[10, 200], [20, 60]];
 
 /**
  * The Chaos Dungeon runs of the account of `sim` as it stands: { raid, runs: [each dry run played to the wipe:
  * play.js raid's result with `clears`, `fell` and `eaten`, the HP its food healed] }, or null where it cannot
  * enter (the raid's levels, the Tablet that opens it: sim.chaosKey). An ESTIMATE twice over: the runs are dry
  * runs on luck of their own, and the waves are made as rule chaos.waves is read. The party is the host on the
- * loadout it fights with and its clones on theirs (sim.clones), on a stock of the best food its levels reach, as
- * raidsOf. Kept for each state of what the runs hang on: levels, every loadout, potions, the kinds of food and
- * ammo held, and what the account owns.
+ * loadout it fights with and its clones on theirs (sim.clones). `ways`: [{ food, runs }], the runs on a stock of
+ * each food worth carrying (raidFoods: the cheapest to make per HP and every one that heals more) and no other, the
+ * one that heals most first, with `early`: more runs of the same kind stopped at a wave (`until`; CHAOS_EARLY);
+ * `runs` and `food` are the first way's. The plan chooses among the ways: the food that
+ * heals most can be one the account all but cannot make (cooked at its Cook level from a raw thing it has only as
+ * a rare row of another catch), and runs held to it would wait for that. With no food reached, one way on what
+ * the account holds. Kept for each state of what the runs hang on: levels, every loadout, potions, the foods
+ * played on, the kinds of food and ammo held, and what the account owns.
  */
-export function chaosOf(game, data, sim, { runs = 10 } = {}) {
+export function chaosOf(game, data, sim, { runs = 10, early = CHAOS_EARLY } = {}) {
   const d = sim.d, raid = (data.raids || []).find(r => r.endless && r.kind !== 'skilling');
   const level = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
   if (!raid || (raid.slayLevelRequired || 1) > level('slay') || (raid.delveLevelRequired || 1) > level('delve')) return null;
   if (sim.chaosKey && !sim.book.owned.has(sim.chaosKey)) return null;
-  const heal = healOf(game, d), food = raidFood(game, sim);
+  const heal = healOf(game, d), foods = raidFoods(game, sim);
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
-  const stamp = JSON.stringify([runs, sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), food, held, [d.activePotions || null, d.combatPotionUse || null, !!sim.drinksNeeded],
+  const stamp = JSON.stringify([runs, early, [sim.autoEat.hpThreshold, sim.autoEat.maxWaste], sim.loadout, sim.clones || null, d.equipmentLoadouts || null, Object.keys(sim.account.skills).map(level), foods.map(f => [f.id, f.heal]), held, [d.activePotions || null, d.combatPotionUse || null, !!sim.drinksNeeded],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null]);
   const kept = chaosKept.get(sim) || chaosKept.set(sim, new Map()).get(sim);
   if (kept.has(stamp)) return kept.get(stamp);
   // (potions as needed, drinkAlways' `needed`, are for the tiered dungeons: none here)
-  const play = () => raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null });
-  const out = { raid: raid.id, food, runs: sim.drinksNeeded ? withoutRaidPotions(sim, play) : play() };
-  for (const r of out.runs) r.eaten = Object.entries(r.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
+  // (the runs stopped early: run numbers after the ones played out, the deepest stop first, each with its `until`)
+  const stops = [...early].sort((a, b) => b[0] - a[0]);
+  const play = food => () => {
+    const fed = food ? { stock: { [food]: 100000 }, only: true } : {}, out = { food, runs: raidRuns(game, sim, raid.id, { runs, ...fed }), early: [] };
+    let from = runs;
+    for (const [until, reach] of stops) if (reach > from) { out.early.push(...raidRuns(game, sim, raid.id, { runs: reach - from, from, until, ...fed }).map(r => ({ ...r, until }))); from = reach; }
+    return out;
+  };
+  const ways = (foods.length ? foods.map(f => f.id) : [null]).map(food => (sim.drinksNeeded ? withoutRaidPotions(sim, play(food)) : play(food)()));
+  for (const w of ways) for (const r of [...w.runs, ...w.early]) r.eaten = Object.entries(r.used).reduce((t, [item, n]) => t + (d.itemsData[item].healHP > 0 ? n * heal(d.itemsData[item]) : 0), 0);
+  const out = { raid: raid.id, food: ways[0].food, runs: ways[0].runs, ways };
   if (kept.size >= 2000) kept.delete(kept.keys().next().value);
   kept.set(stamp, out);
   return out;
@@ -939,14 +956,17 @@ export function chaosOf(game, data, sim, { runs = 10 } = {}) {
  * wave it fell in too; `reach`: the share of runs that cleared each wave of `reach`, and under 'wave<ms' the share
  * that cleared a wave of `timed` in under its time; its mean Delve XP; `hp`: the HP its food healed, a run's by the
  * bites taken so far; `food`: of the food the runs were played on (c.food), what they used up, the same way.
+ * `c.early`: runs stopped at a wave (`until`), which count with the others for every kind reset by that wave.
  */
 export function chaosFigures(c, { bands, chance, reach = [], timed = [], every = 10 }) {
-  const runs = c.runs, n = runs.length, deep = Math.max(0, ...runs.map(r => r.clears.length));
+  const deep = Math.max(0, ...c.runs.map(r => r.clears.length));
   const kinds = [];
   for (let w = every; w <= deep; w += every) kinds.push(w);
   kinds.push('wipe');
-  const mean = of => runs.reduce((t, r) => t + of(r), 0) / n;
   return kinds.map(as => {
+    // (the runs stopped early, c.early, are more runs of the kinds reset by the wave they were stopped at)
+    const runs = as === 'wipe' || !c.early ? c.runs : [...c.runs, ...c.early.filter(r => r.until >= as)], n = runs.length;
+    const mean = of => runs.reduce((t, r) => t + of(r), 0) / n;
     // a run of this kind ends with the clear of wave `as`, or where it was wiped
     const end = r => (as !== 'wipe' && r.clears.length >= as ? r.clears[as - 1] : null);
     const at = r => end(r) || { seconds: r.seconds, xp: r.xp, bites: r.bites, spent: r.spent };
@@ -1551,7 +1571,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     cd.sole = Object.keys(starts).filter(b => (plays(b) >= BEATEN * played || (plays(b) > 0 && once.includes(b))) && (!reach || (reach.bands || []).includes(b)));
     const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
     const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
-    cd.own = chaosFigures(c, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs }).map(o => ({ ...o, ...potionsOf(game, sim, o.spent) }));
+    // (a kind for each food the runs were played on, chaosOf's `ways`: the first way's by its wave alone, the others' with `#food`)
+    cd.own = c.ways.flatMap((w, i) => chaosFigures({ food: w.food, runs: w.runs, early: w.early }, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs })
+      .map(o => ({ ...o, as: i ? o.as + '#' + w.food : o.as, ...potionsOf(game, sim, o.spent) })));
     rates.chaos = c; rates.chaosSole = cd.sole;
     // a Glyph of a wave: the share of runs that clear the wave in time, a feat of its own ('wave<ms'); with no
     // run in time the wave's own figure stays (with `only` the entry cannot be had now)

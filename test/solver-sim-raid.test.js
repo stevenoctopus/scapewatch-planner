@@ -490,6 +490,19 @@ test('on the real game: the odds of a dungeon for an account as it stands, by dr
   assert.ok(dealt <= strong.raidHp('feeble') + 1e-6 && dealt > 0.9 * strong.raidHp('feeble'), dealt + ' of ' + strong.raidHp('feeble'));
 });
 
+test('on the real game: a dry run of the Chaos Dungeon meets the waves of its number, whatever the party is: run i of a weak and of a strong party fight the same mobs wave by wave', { skip }, () => {
+  const g = game(), data = logData(), weak = levelled(g, data, 1, 40, 'iron_dagger'), strong = levelled(g, data, 1, 70, 'platinum_dagger');
+  for (const s of [weak, strong]) s.account.addXp('delve', data.xpTable[40] - s.account.skills.delve.xp);
+  const a = raidRuns(g, weak, 'chaos', { runs: 5, seed: 3 }), b = raidRuns(g, strong, 'chaos', { runs: 5, seed: 3 });
+  const waves = r => [...r.clears, ...(r.fell ? [r.fell] : [])].map(w => w.mobs.join());
+  a.forEach((r, i) => {
+    const n = Math.min(waves(r).length, waves(b[i]).length);
+    assert.ok(n >= 5 && waves(b[i]).length > waves(r).length, JSON.stringify([waves(r).length, waves(b[i]).length]));
+    assert.deepEqual(waves(r).slice(0, n), waves(b[i]).slice(0, n));
+  });
+  assert.ok(new Set(a.map(r => waves(r).slice(0, 5).join('|'))).size > 1); // (each run its own waves)
+});
+
 test('on the real game: the dry runs behind a dungeon\'s odds, one by one: the same runs on the same seed, and the odds are their means', { skip }, () => {
   const g = game(), data = logData(), strong = levelled(g, data, 1, 70, 'platinum_dagger');
   const before = JSON.stringify([strong.clock, strong.vitals, [...strong.items], strong.account.skills.delve.xp]);
@@ -559,7 +572,9 @@ test('a Chaos Dungeon run: wave after wave as the rule makes them until the wave
   assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet', 'raid_chaos/special/twin_t1']);
   // what a planner asks of a run: when each wave fell, and the kills the host was alive for
   // (and the run's Delve XP and bites so far, for a run reset at that wave)
-  assert.deepEqual(r.clears, [{ wave: 1, seconds: 3, kills: 5, xp: 5, bites: 0, spent: {} }, { wave: 2, seconds: 23, kills: 5, xp: 13, bites: 0, spent: {} }, { wave: 3, seconds: 43, kills: 5, xp: 23, bites: 0, spent: {} }]);
+  assert.deepEqual(r.clears.map(({ mobs, ...c }) => c), [{ wave: 1, seconds: 3, kills: 5, xp: 5, bites: 0, spent: {} }, { wave: 2, seconds: 23, kills: 5, xp: 13, bites: 0, spent: {} }, { wave: 3, seconds: 43, kills: 5, xp: 23, bites: 0, spent: {} }]);
+  // (and the mobs of each wave: five slimes, then a rat in the first slot, then two rats)
+  assert.deepEqual(r.clears.map(c => c.mobs.filter(id => id === 'feeble_rat').length), [0, 1, 2]);
   assert.equal(r.fell, undefined);
 });
 
@@ -575,7 +590,7 @@ test('a member out of HP in the Chaos Dungeon is out for the rest of the run and
   // a party that deals nothing is wiped in the first wave: the run is over, and counts as a finished run
   const lost = makeChaos({ uniform: seq(0), mobBlows: Array(40).fill(100), speed: 2 }).raid('chaos');
   assert.deepEqual([lost.wiped, lost.completed, lost.waves, lost.entries], [true, true, 0, []]);
-  assert.deepEqual(lost.fell, { wave: 1, seconds: 2, kills: 0, xp: 0, bites: 0, spent: {} }); // the wave it fell in, and what that wave still gave
+  assert.deepEqual(lost.fell, { wave: 1, mobs: lost.fell.mobs, seconds: 2, kills: 0, xp: 0, bites: 0, spent: {} }); // the wave it fell in, and what that wave still gave
 });
 
 test('a Chaos Dungeon run tells the potion charges it has spent by each wave cleared (for whoever prices a run reset at that wave)', () => {
