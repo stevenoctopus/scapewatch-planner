@@ -23,6 +23,7 @@
 
 import { PLAN } from './readings.js';
 import { pickFood } from './food.js';
+import { keeping } from './kept.js';
 
 /**
  * One life of a mob, from the moment it appears until it or the player is out of HP.
@@ -361,7 +362,10 @@ export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null,
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
   const was = game.rollWith(own), out = [];
   try {
-    for (let i = 0; i < runs; i++) out.push(sim.raid(raidId, { dry: { uniform: own, stock, only }, until }));
+    // (a dry run pays and rolls nothing, so what the account owns stands through all of them: the game's sum of
+    // the combat bonus, asked for every sheet of every member, is asked once for each skill: kept.js)
+    const play = () => { for (let i = 0; i < runs; i++) out.push(sim.raid(raidId, { dry: { uniform: own, stock, only }, until })); };
+    if (sim.d) keeping(sim.d, play, ['getCombatBonus']); else play();
   } finally { game.rollWith(was); }
   return out;
 }

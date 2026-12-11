@@ -151,6 +151,8 @@ export function optionShares({ skills = [], activities = new Map(), mobs = [] },
   return out;
 }
 
+const FOCUSED = new WeakMap(); // game → Map(the levers, the member, the credits → leverFocus's setting): queueOf
+
 /** The chance that a row with `n` options of a thing's kind has the thing (each option is it at chance `p`), with one more such option at chance `extra`. */
 export const rowChance = (p, n, extra = 0) => 1 - (1 - p) ** n * (1 - extra * p);
 
@@ -168,7 +170,9 @@ export function leverFocus({ positions, target, budget, cost, weight, min, max }
   const at = new Map([...positions.keys()].map(id => [id, 0]));
   let left = budget;
   for (const n of positions.values()) left += cost(n);
-  const share = () => { let total = 0; for (const n of at.values()) total += weight(n); return weight(at.get(target)) / total; };
+  // (a lever's weight at a position is asked for again with every pip tried: each is asked of `weight` once)
+  const weights = new Map(), weigh = n => { let w = weights.get(n); if (w === undefined) weights.set(n, w = weight(n)); return w; };
+  const share = () => { let total = 0; for (const n of at.values()) total += weigh(n); return weigh(at.get(target)) / total; };
   for (;;) {
     const now = share();
     let best = null;
@@ -220,6 +224,15 @@ function queueOf(game, sim, input, { spent, now, levers = true, credits = null, 
   const roll = q.rollWeights(), fourth = q.extraOption || 0, more = credits || {}, had = levers && sim.skillCredits && roll.positions ? sim.skillCredits : null;
   const pools = had && { shared: had.shared + (more.shared || 0), own: Object.fromEntries(Object.keys(had.own).map(skill => [skill, had.own[skill] + ((more.own || {})[skill] || 0)])) };
   const [low, high] = leverRange(G, 'weight'), weightOf = n => G.effectiveWeight(n), within = [];
+  // (the levers set for one member of a roll hang on the positions, the credits and the member alone: the plans of
+  // one account state ask the same settings again and again, so each is worked out once for a game)
+  const focused = FOCUSED.get(game) || FOCUSED.set(game, new Map()).get(game);
+  const focus = (positions, target, budget, mult) => {
+    const key = target + '|' + budget + '|' + mult + '|' + [...positions].map(([id, n]) => id + ':' + n).join();
+    let to = focused.get(key);
+    if (!to) { if (focused.size >= 50000) focused.clear(); focused.set(key, to = leverFocus({ positions, target, budget, cost: n => leverCost(G, 'weight', n), weight: n => G.effectiveWeight(n * mult), min: low, max: high })); }
+    return to;
+  };
   // The ways the options of one roll (`list`: a skill's activities or a master's mobs, each { level, weight,
   // position, mult }) are rolled within it, for the members of the plan (`wanted`): as the levers are, and set
   // for each wanted member with the `credits` of its pool. `of`: the key of the options; `at`: the account's level.
@@ -233,7 +246,7 @@ function queueOf(game, sim, input, { spent, now, levers = true, credits = null, 
       const group = among(x);
       if (group.length < 2) continue;
       const positions = new Map(group.map(y => [idOf(y), y.position]));
-      const to = leverFocus({ positions, target: idOf(x), budget: credits || 0, cost: n => leverCost(G, 'weight', n), weight: n => G.effectiveWeight(n * x.mult), min: low, max: high });
+      const to = focus(positions, idOf(x), credits || 0, x.mult);
       if (![...to].some(([member, n]) => n !== positions.get(member))) continue;
       const pips = y => G.effectiveWeight(to.get(idOf(y)) * y.mult), total = group.reduce((t, y) => t + pips(y), 0), offers = {};
       for (const y of group) if (wanted.includes(y)) offers[keyOf(y)] = pips(y) / total;
@@ -247,7 +260,7 @@ function queueOf(game, sim, input, { spent, now, levers = true, credits = null, 
       if (!(lever < 0)) continue;
       const group = among(x), positions = new Map(group.map(y => [idOf(y), y.position]));
       const left = Math.max(0, (credits || 0) - ((reserved && reserved[x.key && x.key.split('/')[0]]) || 0) - leverCost(G, 'quantity', lever));
-      const to = group.length < 2 ? positions : leverFocus({ positions, target: idOf(x), budget: left, cost: n => leverCost(G, 'weight', n), weight: n => G.effectiveWeight(n * x.mult), min: low, max: high });
+      const to = group.length < 2 ? positions : focus(positions, idOf(x), left, x.mult);
       const pips = y => G.effectiveWeight(to.get(idOf(y)) * y.mult), total = group.reduce((t, y) => t + pips(y), 0), offers = {};
       for (const y of group) if (wanted.includes(y)) offers[keyOf(y) + (y === x ? '@small' : '')] = pips(y) / total;
       within.push({ id: id + ':' + idOf(x) + ':small', of, offers });
