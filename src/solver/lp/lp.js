@@ -71,8 +71,8 @@ export function solveLP(problem, { every = EVERY, warm = null } = {}) {
  * again, or did not finish) is no answer about the plan, and is thrown on.
  */
 export const orElse = (fn, otherwise) => { try { return fn(); } catch (e) { if (e && e.fault) throw e; return otherwise(e); } };
-/** `error`, a fault where `cause` (the error it is made of) was one. */
-export const faulted = (error, cause) => (cause && cause.fault ? Object.assign(error, { fault: true }) : error);
+/** `error`, a fault where `cause` (the error it is made of) was one (with the programme it carries, where it does). */
+export const faulted = (error, cause) => (cause && cause.fault ? Object.assign(error, { fault: true }, cause.programme ? { programme: cause.programme } : {}) : error);
 
 /** One solve: from the unit columns, or from the basis `warm` (null where that basis cannot be used or leads nowhere). */
 function attempt(problem, every, warm) {

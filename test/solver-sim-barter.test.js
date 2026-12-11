@@ -325,3 +325,77 @@ test('what a panel pays when all its charges go to the row worth the most a unit
   // below the level of the first row there is no panel
   assert.deepEqual(trades(0), { charges: 0, traded: 0, earned: 0, paid: 0, sold: {}, bought: {} });
 });
+
+test('Trader\'s Charm in panelTrades (`charm`): of the rows that are not the best, the one whose other side promises the most is flipped (never the best row); all charges then go to the better of the two', () => {
+  const tw = { items: { raw_a: { type: 'raw', skill: 'fish', tier: 0, value: 100 }, gem: { type: 'gem', tier: 0, value: 50 }, sword: { type: 'equipment', tier: 0 } },
+    recipes: { sword: { skill: 'smith', materials: [{ itemId: 'gem', qty: 20 }], xpPerCraft: 40 } } };
+  const near = (a, b, eps = 0.005) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+  const trades = (level, over = {}) => panelTrades({ G, world: tw, levelOf: () => level, notes: 0, readings: PLAN, gold: 1, give: () => 0, take: () => null, charm: true, ...over });
+  // one resource row, raw_a sold for gold alone: a sell row is sold on (79.5 a unit); a buy row is flipped, and
+  // sells at a price drawn anew (79.5): every panel is traded
+  const one = trades(1);
+  near(one.traded, 1); near(one.sold.raw_a, 5); near(one.earned, 5 * 79.5);
+  // the best row is never flipped: a sale (50 to 110) and a buy (200 less 90 to 150) worth the same, one row: as without
+  const same = trades(1, { take: () => 200 }), plain = trades(1, { take: () => 200, charm: false });
+  for (const k of ['traded', 'earned', 'paid']) near(same[k], plain[k], 1e-9);
+  near(same.sold.raw_a, 2.5, 1e-9); near(same.bought.raw_a, 2.5, 1e-9);
+  // two resource rows: two sell rows, the higher (89.497); one of each, the buy row flipped: the higher of two
+  // again; two buy rows, one flipped (79.5)
+  const two = trades(3, { rows: 'resource' });
+  near(two.traded, 1); near(two.sold.raw_a, 15); near(two.earned, 15 * (0.75 * 89.497 + 0.25 * 79.5));
+  // a resource row and an equipment row: the sword (375 to 825) sells on every panel: where its row is a buy
+  // row it is the one flipped (it promises more than raw_a's row, and raw_a's best never beats a sword)
+  const sword = trades(2);
+  near(sword.traded, 1); near(sword.sold.sword, 10); assert.equal(sword.sold.raw_a, undefined); near(sword.earned, 10 * 599.5);
+  // a sword that costs 700 to give (worth -325 to 125 a unit sold) beside raw_a (50 to 110): the sword's sale beats
+  // raw_a's in a tenth of the panels where both can be had, which with the Charm is three in four (two sell
+  // rows, or one of each: the buy row flipped); two buy rows: raw_a's is flipped (80 on average against 17)
+  const dear = trades(2, { give: id => (id === 'sword' ? 700 : 0) });
+  near(dear.traded, 1); near(dear.sold.sword, 0.75); near(dear.sold.raw_a, 9.25);
+  // without the Charm owned nothing is flipped
+  near(trades(2, { charm: false }).sold.sword, 5);
+});
+
+test('Trader\'s Charm in panelTrades against sampled panels played by the same rule (rollPanel, charmRow): units, gold and the share traded agree', () => {
+  // three resources and two pieces, sales and buys both worth something, a floor below nothing
+  const tw = { items: { raw_a: { type: 'raw', skill: 'fish', tier: 0, value: 100 }, raw_b: { type: 'raw', skill: 'fish', tier: 0, value: 260 }, ore: { type: 'raw', skill: 'mine', tier: 0, value: 40 }, gem: { type: 'gem', tier: 0, value: 50 },
+    sword: { type: 'equipment', tier: 0 }, axe: { type: 'equipment', tier: 0 } },
+    recipes: { sword: { skill: 'smith', materials: [{ itemId: 'gem', qty: 20 }], xpPerCraft: 40 }, axe: { skill: 'smith', materials: [{ itemId: 'gem', qty: 6 }], xpPerCraft: 10 } } };
+  const give = { raw_a: 60, raw_b: 150, ore: 0, sword: 500, axe: 180 }, take = { raw_a: 110, raw_b: 290, ore: 70 };
+  const prices = { gold: 1, earn: 1.03, give: id => give[id], take: id => take[id], least: -5 };
+  for (const level of [2, 5]) {
+    const got = panelTrades({ G, world: tw, levelOf: () => level, notes: 1, readings: PLAN, ...prices, charm: true });
+    // the same rule, played on sampled panels
+    let a = 0x9e3779b9 + level; const uniform = () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const sides = { sell: [0.5, 1.1 + 0.02], buy: [0.9 - 0.02, 1.5] }, valueOf = id => (tw.items[id].value !== undefined ? tw.items[id].value : 0.75 * tw.recipes[id].materials.reduce((t, m) => t + m.qty * tw.items[m.itemId].value, 0));
+    const line = (id, side) => (side === 'sell' ? (give[id] === undefined ? null : { a: -give[id], b: valueOf(id) * prices.earn }) : (take[id] === undefined ? null : { a: take[id], b: -valueOf(id) * prices.gold }));
+    const score = s => { const l = line(s.itemId, s.side); return l ? l.a + l.b * s.modifier : -Infinity; };
+    // (the mean of what a + b m is above q, m even over the side's range)
+    const promise = (q, l, [lo, hi]) => { if (!l) return 0; const lo2 = Math.min(l.a + l.b * lo, l.a + l.b * hi), hi2 = Math.max(l.a + l.b * lo, l.a + l.b * hi); return q >= hi2 ? 0 : q <= lo2 ? (lo2 + hi2) / 2 - q : (hi2 - q) ** 2 / (2 * (hi2 - lo2)); };
+    const N = 400000, mean = { traded: 0, earned: 0, paid: 0, sold: {}, bought: {} };
+    for (let n = 0; n < N; n++) {
+      const p = rollPanel({ G, world: tw, levelOf: () => level, notes: 1, uniform, readings: PLAN }), s = p.slots.map(score);
+      let best = -1, q = prices.least;
+      s.forEach((v, i) => { if (v > q) { q = v; best = i; } });
+      let flip = -1, most = 0;
+      p.slots.forEach((slot, i) => { if (i === best) return; const other = slot.side === 'sell' ? 'buy' : 'sell', h = promise(q, line(slot.itemId, other), sides[other]); if (h > most) { most = h; flip = i; } });
+      let row = best < 0 ? null : p.slots[best];
+      if (flip >= 0) { const f = charmRow({ G, world: tw, slot: p.slots[flip], notes: 1, uniform, readings: PLAN }); if (score(f) > q) row = f; }
+      if (!row) continue;
+      mean.traded += 1 / N;
+      const units = row.side === 'sell' ? mean.sold : mean.bought;
+      units[row.itemId] = (units[row.itemId] || 0) + p.charges / N;
+      mean[row.side === 'sell' ? 'earned' : 'paid'] += p.charges * row.price / N;
+    }
+    // (within a hundredth; what is rare is sampled less closely: a hundredth of a tenth of the charges, or of a
+    // twentieth of the gold, is let pass. 4,000,000 panels agreed within 0.03% on the sword, 0.8% on the rarest buy)
+    const near = (x, y, what, least) => assert.ok(Math.abs(x - y) <= 0.01 * Math.max(Math.abs(y), least), 'level ' + level + ' ' + what + ': ' + x + ' is not ' + y);
+    const coins = 0.05 * (got.earned + got.paid), some = 0.1 * got.charges;
+    near(got.traded, mean.traded, 'traded', 1); near(got.earned, mean.earned, 'earned', coins); near(got.paid, mean.paid, 'paid', coins);
+    for (const id of new Set([...Object.keys(mean.sold), ...Object.keys(got.sold)])) near(got.sold[id] || 0, mean.sold[id] || 0, 'sold ' + id, some);
+    for (const id of new Set([...Object.keys(mean.bought), ...Object.keys(got.bought)])) near(got.bought[id] || 0, mean.bought[id] || 0, 'bought ' + id, some);
+    // and the Charm is worth having: more gold's worth a panel than without
+    const without = panelTrades({ G, world: tw, levelOf: () => level, notes: 1, readings: PLAN, ...prices });
+    assert.ok(got.traded > without.traded);
+  }
+});

@@ -909,13 +909,17 @@ const waysKept = new WeakMap(); // game → Map(what a panel's rows hang on → 
  * alone (nothing crafted to be sold; left out where no equipment row is open). Each: { id, traded (the share of
  * panels with such a row: only those are sold out and pay the panel's XP), gold (with the Coin Purses), uses:
  * { item: units } (what is sold; a piece of equipment as the materials of its recipe: it is crafted to be sold,
- * which takes no time, rule craft.instant), xp: { skill: the bare XP of those crafts } }. Not in it: a buy to use
- * up a panel with no sell row, Trader's Charm, and the one piece of a kind that a sale leaves.
+ * which takes no time, rule craft.instant), xp: { skill: the bare XP of those crafts } }. An account that owns
+ * Trader's Charm flips a row of every panel where that promises anything (panelTrades `charm`), in every way.
+ * Not in it: the one piece of a kind that a sale leaves.
  */
+/** Whether the account owns Trader's Charm (a quest's reward): once a panel, one row to its other side. */
+const traderCharm = d => !!(d.unlocks && d.unlocks.barterCharms && d.unlocks.barterCharms.traders_charm);
 function panelWays(game, sim, readings, kinds = true) {
   const { G } = game, d = sim.d, world = sim.log.world, levelOf = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
   const notes = Object.values((d.unlocks && d.unlocks.notes) || {}).filter(Boolean).length, purses = coinPurses(d);
-  const key = JSON.stringify([levelOf('barter'), PANEL_POOLS.map(p => panelTierCap(Math.min(...p.caps.map(levelOf)))), notes, purses, readings === PLAN ? 0 : readings]);
+  const charm = traderCharm(d);
+  const key = JSON.stringify([levelOf('barter'), PANEL_POOLS.map(p => panelTierCap(Math.min(...p.caps.map(levelOf)))), notes, purses, charm, readings === PLAN ? 0 : readings]);
   const states = waysKept.get(game) || waysKept.set(game, new Map()).get(game);
   const kept = states.get(key) || states.set(key, new Map()).get(key);
   // what is sold as the plan has it: a piece of equipment as the materials of its recipe and the craft's bare XP
@@ -934,7 +938,10 @@ function panelWays(game, sim, readings, kinds = true) {
   if (!kept.has('sell')) {
     const ways = [];
     for (const [id, rows] of [['sell', 'any'], ['sell:resource', 'resource']]) {
-      const sales = panelSales({ G, world, levelOf, notes, readings, rows });
+      // (with Trader's Charm the same rule by panelTrades, gold alone counted: the row flipped is the one whose
+      // other side promises the highest price)
+      const flipped = charm ? panelTrades({ G, world, levelOf, notes, readings, gold: 1, give: () => 0, take: () => null, rows, charm }) : null;
+      const sales = flipped ? { traded: flipped.traded, gold: flipped.earned, sold: flipped.sold } : panelSales({ G, world, levelOf, notes, readings, rows });
       if (!(sales.traded > 0)) continue;
       const { uses, xp, crafted } = given(sales.sold);
       if (id === 'sell:resource' && ways.length && !ways[0].crafted) continue; // (no equipment row yet: the same way twice)
@@ -948,7 +955,7 @@ function panelWays(game, sim, readings, kinds = true) {
   // the ways by the prices of plans before (panelPriced): each at this account's panel
   for (const p of pricesKept.get(game) || []) {
     if (!kept.has(p.id)) {
-      const t = panelTrades({ G, world, levelOf, notes, readings, gold: p.gold, earn: p.earn, give: id => p.give[id], take: id => p.take[id], least: p.least });
+      const t = panelTrades({ G, world, levelOf, notes, readings, gold: p.gold, earn: p.earn, give: id => p.give[id], take: id => p.take[id], least: p.least, charm });
       const { uses, xp } = given(t.sold);
       kept.set(p.id, t.traded > 0 ? { id: 'by:' + p.id, traded: t.traded, gold: withPurses(d, G, t.earned), paid: t.paid, uses, makes: t.bought, xp } : null);
     }
@@ -1017,7 +1024,7 @@ export function panelPriced(game, sim, plan, { readings = PLAN, gain = 1e-3, ste
   const tries = centre && steady > 0 ? [{ gold: mix(centre.gold, gold), earn: mix(centre.earn, earn), least: mix(centre.least, own.least), give: maps(centre.give, give), take: maps(centre.take, take) }, own] : [own];
   for (const prices of tries) {
     list.centre = prices;
-    const t = panelTrades({ G, world, levelOf, notes, readings, gold: prices.gold, earn: prices.earn, give: id => prices.give[id], take: id => prices.take[id], least: prices.least });
+    const t = panelTrades({ G, world, levelOf, notes, readings, gold: prices.gold, earn: prices.earn, give: id => prices.give[id], take: id => prices.take[id], least: prices.least, charm: traderCharm(d) });
     if (!(t.traded > 0)) continue;
     // what the way is worth at the plan's own prices, beyond the credits it takes
     let value = withPurses(d, G, t.earned) * gold - t.paid * gold + t.traded * used - panel.cost * made(credit);

@@ -246,6 +246,10 @@ test('an answer that is none ("cannot be had") is told from a fault of the solve
   // an error made of another carries what the other was
   assert.throws(() => orElse(() => { throw faulted(new Error('chain: x cannot be had (' + fault.message + ')'), fault); }, () => Infinity), /chain: x cannot be had/);
   assert.equal(orElse(() => { throw faulted(new Error('chain: y'), new Error('economy: the programme is infeasible')); }, () => Infinity), Infinity);
+  // a fault that carries the programme it came from hands it on (to look into it where the search stopped)
+  const kept = { cost: [1], rows: [] };
+  assert.equal(faulted(new Error('chain: z'), Object.assign(new Error('economy: the answer is not proven'), { fault: true, programme: kept })).programme, kept);
+  assert.equal(faulted(new Error('chain: z'), fault).programme, undefined);
 });
 
 test('prices a hair off on columns that take no time and feed one another (a buy and a sale of the same thing) are mended on a row no such column feeds: the proof stays where it was', () => {

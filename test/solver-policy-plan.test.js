@@ -1383,3 +1383,22 @@ test('real game: a plan trades its panels by its own prices (panelPriced): all c
   const again = planOf(g, data, sim, { inputs: true, queue: false });
   assert.ok(again.hours <= plan.hours * (1 + 1e-9) && again.hours > plan.hours * 0.995, again.hours + ' against ' + plan.hours);
 });
+
+test('real game: an account that owns Trader\'s Charm flips a row of every panel where that promises anything: its ways of trading a panel pay more, nearly every panel is traded, and its plan is shorter', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[Math.min(99, g.G.maxLevelFor(k))] - skills[k].xp);
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const without = planOf(g, data, sim, { inputs: true, queue: false, trades: 'sell' }), [plain] = without.rates.panel.ways;
+  sim.d.unlocks = { ...(sim.d.unlocks || {}), barterCharms: { ...((sim.d.unlocks || {}).barterCharms || {}), traders_charm: true } }; sim.touch();
+  const owned = planOf(g, data, sim, { inputs: true, queue: false, trades: 'sell' }), [sell, resource] = owned.rates.panel.ways;
+  // (by the highest price: a buy row of a dear piece is flipped to sell it. An estimate by rules barter.panelOdds
+  // and barter.panelPrice as they are read: 1.4M gold a panel without the Charm, over 2M with it)
+  assert.deepEqual([sell.id, resource.id], ['sell', 'sell:resource']);
+  assert.ok(sell.gold > plain.gold * 1.3 && sell.gold < plain.gold * 2, sell.gold + ' against ' + plain.gold);
+  assert.ok(sell.traded > 0.999 && sell.traded <= 1 && resource.traded > 0.99, sell.traded + ' ' + resource.traded);
+  assert.ok(owned.hours < without.hours - 100, owned.hours + ' against ' + without.hours);
+  // the ways by a plan's own prices flip rows too
+  const id = panelPriced(g, sim, owned), way = planInput(g, data, sim, { inputs: true, queue: false }).rates.panel.ways.find(w => w.id === id);
+  assert.ok(way.traded > 0.98 && way.traded <= 1, way.id + ' ' + way.traded); // (a few panels are worth no trade at those prices, flipped or not)
+});

@@ -1515,8 +1515,9 @@ that is left, no queue: all 99 in Starfallen 51,416 h to 45,698 h (Plunder 10,03
 pay 268M of the 324M gold given to Alms); with the resource rows alone 47,037 h, with equipment at half the
 value read 46,981 h, so three quarters of the gain do not hang on the unknown value. All 50 in Titanium 296,771 h
 to 296,797 h (its panels pay too little to be traded, and their XP is no longer free); a new account the same.
-Not in it: Trader's Charm, the one piece of a kind a sale leaves, and the Barter level a panel was rolled at
-(buying, and the row chosen by what its items cost the plan: see PANELS TRADED BY THE PLAN'S OWN PRICES).
+Not in it: the one piece of a kind a sale leaves, and the Barter level a panel was rolled at
+(buying, the row chosen by what its items cost the plan, and Trader's Charm: see PANELS TRADED BY THE PLAN'S OWN
+PRICES).
 A step of a chain (a plan of what is had now) sells panels too, where it counts what things take: the ways are the
 account's own. (It had no panel at first, so a step that costs gold made it the slow way while the plan around it
 sold panels.) The builder's tests run without the queue, where a plan has its tasks, and so its panels and their
@@ -1551,8 +1552,23 @@ all 99 in Starfallen 47,191 h by the highest price, 45,733 h (679 panels earn 32
 and lobsters bought); without the queue 45,698 h to 44,270 after 15 rounds and 44,216 after 50, no less after.
 All 50 in Titanium 354,479 to 353,950 h (2,663 panels where there was 1: lobster, squid and octopus bought, 11,000
 each). All 25 in Iron 3,789,603 to 3,762,531 h (230,000 panels, 76M gold paid: crab, ore, essence). A plan's first
-solve of a game takes 15 to 40 rounds of 1 to 2 s; asked again, 2 or 3. Not in it: Trader's Charm; the one piece
+solve of a game takes 15 to 40 rounds of 1 to 2 s; asked again, 2 or 3. Not in it: the one piece
 of a kind a sale leaves; a row's charges split over two rows (never better at fixed prices).
+TRADER'S CHARM (panelTrades `charm`; plan.js traderCharm: d.unlocks.barterCharms.traders_charm, a quest's reward).
+Once a panel, one row goes to its other side and its modifier is drawn again from that side's range (sim/barter.js
+charmRow). An account that owns it plays every way with this rule: of the rows that are NOT the best, flip the
+one whose other side is worth the most beyond the best row on average; all charges then go to the better of the
+two. (On 200,000 sampled panels at the all-99 plan's prices the best flip of all was the best row itself in none,
+and this rule was worth 1.2321 h a panel against 1.2325 for the best flip of all, and 0.7347 without the Charm.)
+Worked out exactly as the rest: a row that is not the best is of a KIND (item, side) with the chance its class
+gives it below the best row's worth; kinds are ranked by what their other side promises, and the chance that
+kind j is the one flipped is the chance that all those rows are of kinds no higher than j less the same for the
+kind before. The gold of a flipped row is the exact mean of its rounded price (the integral of floor). The share
+of panels that go to a flipped row is worked out at 400 worths of the best row for each type of row (cells of
+equal chance) and read off between them: at every point of every class one panel at level 99 took 15 s, this
+way 0.2 s, the same to four digits. Tests: hand-worked cases, and 400,000 sampled panels played by the rule
+(rollPanel, charmRow) on a small world, both sides traded. The 'sell' ways of an account with the Charm are the
+same rule by price alone (a buy row of a dear piece is flipped to sell it).
 THE PROOF ON ZERO-COST COLUMNS THAT FEED ONE ANOTHER (lp.js checkBound; economy.js `unproven`). FAULT found with
 the ways above, 2026-12-11: a plan came out at 96,038 h whose answer cost 354,057 h. A way that buys a thing and a
 way that sells it are zero-cost columns in a ring (the thing, gold); checkBound moved an overrun of 1e-15 on one

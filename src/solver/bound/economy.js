@@ -132,7 +132,8 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     const unproven = a => a.value - a.bound > 1e-4 * Math.max(1, Math.abs(a.value));
     if (unproven(lp)) {
       lp = solveLP(problem, every ? { every } : {}); solves++; pivots += lp.pivots || 0;
-      if (lp.status !== 'optimal' || unproven(lp)) throw Object.assign(new Error('economy: the answer is not proven (it costs ' + lp.value + ', the prices prove ' + lp.bound + ')'), { fault: true });
+      // (the error carries the programme as it was solved, `programme`, to look into it: lp.js faulted hands it on)
+      if (lp.status !== 'optimal' || unproven(lp)) throw Object.assign(new Error('economy: the answer is not proven (it costs ' + lp.value + ', the prices prove ' + lp.bound + ')'), { fault: true, programme: { cost: problem.cost, rows: problem.rows, ids: columns.map(c => c.id), keys: rowKeys } });
       kept.basis = names(lp.basis); kept.keys = new Set(rowKeys);
     }
     // the rows left out that this answer breaks come in, and it is solved again; an answer that breaks none of
