@@ -10,7 +10,7 @@ function harness(currentTask) {
   const conn = { state: { player: {}, currentTask, taskQueue: null }, onMessage: fn => handlers.push(fn) };
   const store = { add: async (name, rec) => { (saved[name] = saved[name] || []).push(rec); }, put: async () => {}, count: async () => 0, all: async name => saved[name] || [] };
   createTelemetry({ conn, store, getModel: async () => null, peekModel: () => null });
-  return { send: (type, d) => handlers.forEach(h => h(type, d)), saved };
+  return { conn, send: (type, d) => handlers.forEach(h => h(type, d)), saved };
 }
 
 test('telemetry: an action message keeps its results together with task progress, HP and the XP the server added', () => {
@@ -57,4 +57,13 @@ test('telemetry: an action message keeps its loot once, so each Bard or Plunder 
   assert.deepEqual(a.loot, [{ itemId: 'gold', quantity: 7, isDouble: false }, { itemId: 'scrap_coins', quantity: 2, isDouble: false }]);
   assert.equal(a.goldConsumed, 0);
   assert.equal(b.loot, undefined, 'a roll with no loot keeps none');
+});
+
+test('telemetry: each message keeps the gold held as it arrives, so the change to the next is what a roll paid', () => {
+  const h = harness({ skill: 'bard', activityId: 'stories', lucky: false });
+  h.conn.state.player = { bank: [{ itemId: 'gold', qty: 100 }], inventory: [{ itemId: 'gold', count: 5 }] };
+  h.send('action', { results: [{ success: true, skill: 'bard', activityName: 'Stories', xp: 10, itemId: 'gold' }] });
+  h.conn.state.player.inventory[0].count = 21; // the roll's gold lands in the bag after its message
+  h.send('action', { results: [{ success: true, skill: 'bard', activityName: 'Stories', xp: 10, itemId: 'gold' }] });
+  assert.deepEqual(h.saved.results.map(r => r.goldHeld), [105, 121]);
 });

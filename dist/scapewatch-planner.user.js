@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Scapewatch Planner
 // @namespace    scapewatch-planner
-// @version      0.51.43
+// @version      0.51.44
 // @description  Route optimizer and progress planner for Scapewatch: Idle MMO (Tampermonkey userscript).
 // @match        https://play.scapewatch.com/*
 // @run-at       document-start
@@ -239,7 +239,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/main.js
-  var VERSION = true ? "0.51.43" : "dev";
+  var VERSION = true ? "0.51.44" : "dev";
   (function start(win, doc) {
     const NativeWS = win.WebSocket;
     let gameWs = null;
@@ -21784,6 +21784,14 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
       });
     }
     const KEEP = ["itemId", "progress", "quantity", "currentHP", "spiritPoints", "goldConsumed"];
+    function goldHeld() {
+      const p = S.player || {};
+      let n = 0;
+      for (const list of [p.bank, p.inventory]) if (Array.isArray(list)) {
+        for (const x of list) if (x && x.itemId === "gold") n += x.qty || x.count || x.quantity || 0;
+      }
+      return n;
+    }
     function noteResults(results, xpDrops, loot) {
       const list = (results || []).filter((r) => r && r.skill);
       const t = Date.now(), task = S.currentTask;
@@ -21792,6 +21800,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
         const rec = { t, skill: r.skill, activityName: r.activityName, success: !!r.success, xp: r.xp, predSuccess: pred ? pred.success : null, n: list.length, lucky: !!(task && task.lucky && task.skill === r.skill) };
         for (const k of KEEP) if (r[k] !== void 0) rec[k] = r[k];
         if (i === 0 && Array.isArray(xpDrops) && xpDrops.length) rec.xpDrops = xpDrops.map((x) => ({ skill: x.skill, xp: x.xp, totalXP: x.totalXP }));
+        if (i === 0) rec.goldHeld = goldHeld();
         if (i === 0 && Array.isArray(loot) && loot.length) rec.loot = loot.filter((x) => x && x.itemId).map((x) => ({ itemId: x.itemId, quantity: x.quantity, isDouble: !!x.isDouble }));
         stats.results++;
         if (pred) {
@@ -21932,7 +21941,7 @@ select{background:#2a251c;color:#eadfc8;border:1px solid #6d5a33;border-radius:3
   }
 
   // src/worker/main.js
-  var VERSION = true ? "0.51.43" : "dev";
+  var VERSION = true ? "0.51.44" : "dev";
   function startWorker(win, ui) {
     const conn = createConnection(win);
     const cfg = loadSettings(win.localStorage);
