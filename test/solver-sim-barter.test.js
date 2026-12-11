@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newSim } from '../src/solver/sim/play.js';
-import { stallAction, stallItems, panelItems, rollPanel, charmRow } from '../src/solver/sim/barter.js';
+import { stallAction, stallItems, panelItems, rollPanel, charmRow, panelSales } from '../src/solver/sim/barter.js';
 import { PLAN } from '../src/solver/sim/readings.js';
 
 const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
@@ -249,4 +249,35 @@ test('Trader\'s Charm in play: owned, and one row a roll', () => {
   assert.deepEqual([sim.charm(0).side, sim.panel.slots[0].price], ['sell', 12]);
   assert.throws(() => sim.charm(3), /already used on this panel/);
   assert.equal(sim.trade(0, 2).gold, 24);
+});
+
+test('what a panel pays when all its charges go to the sell row with the highest price a unit (panelSales): the mean units of each item sold, the mean gold, and how often there is a sell row at all', () => {
+  // one item a resource row can hold (worth 100), and one piece an equipment row can (20 gems of 50: 0.75 x 1,000 = 750)
+  const world = { items: { raw_a: { type: 'raw', skill: 'fish', tier: 0, value: 100 }, gem: { type: 'gem', tier: 0, value: 50 }, sword: { type: 'equipment', tier: 0 } },
+    recipes: { sword: { skill: 'smith', materials: [{ itemId: 'gem', qty: 20 }], xpPerCraft: 40 } } };
+  const near = (a, b, eps = 0.005) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+  const sales = (level, over = {}) => panelSales({ G, world, levelOf: () => level, notes: 0, readings: PLAN, ...over });
+  // Barter 2: a resource row and an equipment row, 10 charges. A sell row of the sword (half the panels, 375 to
+  // 825 gold a unit, 599.5 on average rounded down) beats any of raw_a (50 to 110, 79.5), which sells when its own
+  // row is a sell row and the sword's is not (a quarter)
+  const two = sales(2);
+  assert.equal(two.charges, 10);
+  near(two.traded, 0.75);
+  near(two.sold.sword, 5); near(two.sold.raw_a, 2.5);
+  near(two.gold, 5 * 599.5 + 2.5 * 79.5);
+  // the resource rows alone: raw_a in half the panels
+  const res = sales(2, { rows: 'resource' });
+  near(res.traded, 0.5); near(res.sold.raw_a, 5); near(res.gold, 5 * 79.5);
+  assert.equal(res.sold.sword, undefined);
+  // Barter 3: two resource rows, 15 charges. One sell row of the two (half the panels) at 79.5; both (a quarter):
+  // the higher of two prices, 89.497 on average
+  const twin = sales(3, { rows: 'resource' });
+  near(twin.traded, 0.75); near(twin.sold.raw_a, 15 * 0.75); near(twin.gold, 15 * (0.5 * 79.5 + 0.25 * 89.497));
+  // a potion beside the sword (no known price: such a row is never sold on): the sword in a quarter of the panels
+  const brewed = panelSales({ G, world: { ...world, items: { ...world.items, tonic: { type: 'potion', skill: 'brew', tier: 0 } } }, levelOf: () => 2, notes: 0, readings: PLAN });
+  near(brewed.sold.sword, 2.5); near(brewed.sold.raw_a, 10 * 0.5 * 0.75); near(brewed.traded, 1 - 0.5 * 0.75);
+  // every Trader's Notes tier widens the sale's top end by 0.02: 50 to 120 with five of them (84.5 on average)
+  near(sales(1, { notes: 5 }).gold, 5 * 0.5 * 84.5);
+  // below the level of the first row there is no panel
+  assert.deepEqual(sales(0), { charges: 0, traded: 0, gold: 0, sold: {} });
 });

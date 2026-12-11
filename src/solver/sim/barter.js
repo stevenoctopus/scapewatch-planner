@@ -155,3 +155,53 @@ export function rollPanel({ G, world, levelOf, notes, uniform, readings }) {
 export function charmRow({ G, world, slot, notes, uniform, readings }) {
   return { ...sided({ G, world, slot, side: slot.side === 'buy' ? 'sell' : 'buy', notes, uniform, readings }), charmed: true };
 }
+
+const STEPS = 240; // the points of a modifier's range a mean over it is taken at (panelSales)
+
+/**
+ * What a panel rolled at the account's levels pays on average when all its charges go to the sell row whose
+ * price a unit (value x modifier) is the highest: a way of using a panel up that can be played as it stands,
+ * whatever is rolled. `rows`: 'any', or 'resource' for the resource rows alone (nothing crafted to be sold).
+ * A panel with no sell row of a known price is left as it is. By rule barter.panelOdds as it is read (the rows
+ * drawn apart; every item a row's type can hold, either side and every modifier of the side's range alike) and
+ * rule barter.panelPrice; the mean over a modifier's range is taken at STEPS points of it.
+ * Returns { charges, traded (the share of panels sold out), gold (the mean gold of a panel, Coin Purses not
+ * counted), sold: { itemId: the mean units of it a panel sells } }.
+ */
+export function panelSales({ G, world, levelOf, notes, readings, rows = 'any' }) {
+  const level = levelOf('barter'), items = panelItems(world, levelOf), [low, high] = range(G, 'sell', notes);
+  // the rows open of each type, and for each type its items by their value (null: no known price)
+  const types = new Map();
+  G.BARTER_PANEL_SLOT_TYPES.forEach((type, index) => {
+    if (level < G.BARTER_PANEL_UNLOCK_LEVELS[index] || !items[type].length || (rows !== 'any' && type !== rows)) return;
+    const t = types.get(type) || types.set(type, { open: 0, size: items[type].length, values: new Map() }).get(type);
+    t.open++;
+  });
+  const out = { charges: types.size ? G.barterPanelCharges(level) : 0, traded: 0, gold: 0, sold: {} };
+  if (!types.size) return out;
+  for (const [type, t] of types) for (const id of items[type]) { const v = panelValue(world, id, readings); if (v > 0) (t.values.get(v) || t.values.set(v, []).get(v)).push(id); }
+  // below(t, p): the chance that one row of type t is no sell row with a price of p or more
+  const below = (t, p) => {
+    let short = 0;
+    for (const [v, ids] of t.values) short += ids.length * (1 - Math.min(1, Math.max(0, (p / v - low) / (high - low))));
+    return 1 - short / (2 * t.size);
+  };
+  const how = readings['barter.panelPrice'].sell;
+  for (const t of types.values()) {
+    for (const [v, ids] of t.values) {
+      // a row of type t that sells an item worth v at modifier m is the highest when every other row is below it
+      let wins = 0, gold = 0;
+      for (let k = 0; k < STEPS; k++) {
+        const m = low + (k + 0.5) / STEPS * (high - low), p = v * m;
+        let w = 1;
+        for (const u of types.values()) w *= below(u, p) ** (u === t ? u.open - 1 : u.open);
+        wins += w; gold += w * (how === 'up' ? Math.ceil(p - 1e-9) : Math.floor(p + 1e-9));
+      }
+      const each = out.charges * t.open / (2 * t.size) / STEPS; // (one item of this value, on one of the type's rows, as a sell row)
+      for (const id of ids) out.sold[id] = each * wins;
+      out.gold += each * gold * ids.length;
+      out.traded += t.open / (2 * t.size) / STEPS * wins * ids.length;
+    }
+  }
+  return out;
+}

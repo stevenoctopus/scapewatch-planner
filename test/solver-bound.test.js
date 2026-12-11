@@ -980,6 +980,33 @@ test('the Barter panel: tasks pay credits, credits buy panels, and a panel used 
   near(lowerBound(b({ encounters: [slime], entries: [cape('barter', 1e4)] })).hours, 1000 * 1.8 / 3600);
 });
 
+test('a panel used up by its trades (rules.panel.ways, in a plan that counts what things take and keeps gold): each way a column of its own that takes the credits and what it sells, and pays its gold, the XP of what is crafted to be sold and the panel\'s XP in the share of panels sold out', () => {
+  const ore = { skill: 'mine', id: 'star_ore', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: [{ itemId: 'star_ore', weight: 1 }] };
+  // a panel costs 10 credits and pays 1,000 XP when used up. Sold to the best sell row it is sold out 8 times in
+  // 10, for 5,000 gold and 40 ores (some as pieces crafted for 60 Smith XP); to the resource rows alone half the
+  // time, for 1,000 gold and 5 ores
+  const panel = { skill: 'barter', xp: 1000, cost: 10, creditsPerTask: 2, creditsPerSlayTask: 1,
+    ways: [{ id: 'sell', traded: 0.8, gold: 5000, uses: { star_ore: 40 }, xp: { smith: 60 } }, { id: 'sell:resource', traded: 0.5, gold: 1000, uses: { star_ore: 5 }, xp: {} }] };
+  const plan = over => { const x = base({ activities: [ore], gold: { makes: {}, xp: 1, held: 0 }, xpLedger: { mine: { closed: true }, smith: { closed: true }, barter: { closed: true }, alms: { closed: true } }, ...over });
+    x.best.inputs = true; x.rules.panel = panel; x.gifts = { ...x.gifts, panelCredits: 20 }; return x; };
+  const model = boundModel(plan()), col = id => model.columns.find(c => c.id === id);
+  assert.equal(col('panel'), undefined);
+  assert.deepEqual(col('panel:sell').uses, { 'credit:panel': 10, 'item:star_ore': 40 });
+  assert.deepEqual([col('panel:sell').hours, col('panel:sell').makes.gold, col('panel:sell').makes['xp:barter'], col('panel:sell').makes['xp:smith']], [0, 5000, 800, 60]);
+  assert.deepEqual(col('panel:sell:resource').uses, { 'credit:panel': 10, 'item:star_ore': 5 });
+  assert.deepEqual([col('panel:sell:resource').makes.gold, col('panel:sell:resource').makes['xp:barter'], col('panel:sell:resource').makes['xp:smith']], [1000, 500, undefined]);
+  // 9,000 gold to give away with the credits of two panels: 1.75 panels sold to the best row and a quarter to the
+  // resource rows (8,750 + 250 gold), 70 + 1.25 ores mined for them
+  const r = lowerBound(plan({ entries: [cape('alms', 9000)] }));
+  near(r.hours, 71.25 * 2 / 3600);
+  near(r.x.get('panel:sell'), 1.75); near(r.x.get('panel:sell:resource'), 0.25);
+  // a plan that keeps no gold or does not count what things take has the panel's XP alone, as the floor does
+  const floor = plan(); delete floor.best.inputs;
+  assert.ok(boundModel(floor).columns.some(c => c.id === 'panel') && !boundModel(floor).columns.some(c => c.id.startsWith('panel:')));
+  const poor = plan(); delete poor.gold;
+  assert.ok(boundModel(poor).columns.some(c => c.id === 'panel'));
+});
+
 test('a quest costs no time of its own, but what it asks for has to be there: levels, cleared dungeons, waves held', () => {
   const entry = { id: 'quests/q1', need: { ways: [{ from: { of: 'quest', quest: 'q1' }, chance: 1 }] } };
   // a quest the model was not told about stays open

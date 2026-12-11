@@ -1199,8 +1199,8 @@ share), but only for a mob fought at the account's own odds: a mob not beaten ye
 in a plan, and at that time its gold would be the cheapest of all (the plan of a new account fell by 9,500
 hours on 352M gold from 3.9M such kills), which no fight of the account's own bears out. The simulator now adds
 the Coin Purses' share to a mob's gold too (the perk row names mob drops; it did not before). Not in, gold
-coming in, so the plan is on the long side: a chest's few coins, the Barter panel's sales (the raid data names
-no gold). Not in either, gold going out: Chaos and God processing (1M each), the Phantom and Syndicate Gauntlets
+coming in, so the plan is on the long side: a chest's few coins (the raid data names no gold; the Barter panel's
+sales came in later, see A PANEL USED UP BY ITS TRADES). Not in either, gold going out: Chaos and God processing (1M each), the Phantom and Syndicate Gauntlets
 (10M and 20M), what a death costs. A stall item with no value in the item data (the unfinished potions of the
 farm stalls) has no known price, the client's own price function gives no number for it: the simulator plays it
 on scrap coins and counts it (`unpriced`; rule barter.stall), and throws under any other reading.
@@ -1498,6 +1498,25 @@ at level 10), no XP bonus (rule xp.bonusScope as the plan reads it), two credits
 with the Barter's Penny (which the simulator now pays too: the client's tooltip of the charm). The trades that
 use a panel up (5 charges a level) are still not planned: counted as no time. `optimistic` names combat and
 raids only. Reading: a new account's plan (grown) 159,495 h to 163,309 h.
+A PANEL USED UP BY ITS TRADES (sim/barter.js panelSales; plan.js panelWays, rates.panel.ways, option `trades`;
+model.js columns `panel:<way>`). A panel's XP is paid with its last charge, so a plan now has a panel only as a
+way of trading all its charges, and the gold of those trades is the plan's: 'sell', every charge to the sell row
+with the highest price a unit (value x modifier), and 'sell:resource', the same among the resource rows alone.
+Both can be played whatever is rolled; a panel with no such row is left, and pays nothing. panelSales works the
+means of one panel out from the rules as read (rows drawn apart, every item of a row's type alike, either side
+alike, the modifier even over its range: barter.panelOdds, ASSUMED by Steven's ruling; prices by barter.panelPrice,
+of which the value of a piece of equipment, 0.75 of its materials, is seen on one row of one account and
+UNKNOWN beyond it): the chance a row of each value is the highest, by the other rows' chances of staying below
+it, the modifier at 240 points of its range (within 0.2% of 2 million sampled panels). A piece of equipment sold
+is crafted to be sold (no time), so a way takes its materials and pays the craft's bare XP. An ESTIMATE all
+through. Readings: a panel at Barter 99 with all pool skills at 99 pays 1.41M gold sold to its best row (97.7%
+of panels) and 0.13M to the resource rows alone (87.5%); at 80, 0.42M; at 50, 46,000; at 25, 3,800. Plans of all
+that is left, no queue: all 99 in Starfallen 51,416 h to 45,698 h (Plunder 10,036 h to next to none; 750 panels
+pay 268M of the 324M gold given to Alms); with the resource rows alone 47,037 h, with equipment at half the
+value read 46,981 h, so three quarters of the gain do not hang on the unknown value. All 50 in Titanium 296,771 h
+to 296,797 h (its panels pay too little to be traded, and their XP is no longer free); a new account the same.
+Not in it: buying to use up a panel with no sell row, Trader's Charm, choosing the row by what its items cost
+the plan and not by gold alone, the one piece of a kind a sale leaves, and the Barter level a panel was rolled at.
 XP EARNED ONLY ON WHAT THE ACCOUNT DOES (model.js `best.earned`, `both`; plan.js planInput). FAULT fixed
 2026-12-10, the third of the kind and by far the biggest: a mob the account does not beat and a dungeon it does
 not clear were in every plan at the floor's time WITH their XP, their damage and their tasks. So the Delve cape

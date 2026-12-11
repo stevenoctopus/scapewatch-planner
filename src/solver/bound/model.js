@@ -212,7 +212,11 @@ export function boundModel(input) {
   if (gold) columns.push({ id: 'donate', hours: 0, uses: { [gold]: 1 }, makes: xpMakes('alms', 1, input.gold.xp) });
   // ---- the Barter panel: tasks pay credits, a panel roll costs credits, and a panel used up pays its XP ----
   const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, free: gifts.panelCredits || 0, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
-  if (panel) columns.push({ id: 'panel', hours: 0, uses: { [credit]: panel.cost }, makes: xpMakes(panel.skill, 1, panel.xp) });
+  // (`ways`, where the plan counts what things take and keeps gold: the ways a panel is used up by its trades, each
+  // { id, traded (the share of panels sold out, which pay the panel's XP), gold, uses: { item: n }, xp: { skill: XP
+  // of what is crafted to be sold } }, all the means of one panel. Without them a panel pays its XP for nothing.)
+  const trades = panel && panel.ways && gold && best.inputs ? panel.ways : null;
+  if (panel && !trades) columns.push({ id: 'panel', hours: 0, uses: { [credit]: panel.cost }, makes: xpMakes(panel.skill, 1, panel.xp) });
 
   // ---- HP, where the rates are an account's own (a plan, never the floor: the floor asks no HP of a fight) ----
   // best.mobs: { taskId: { seconds, taken } } the mean fight and HP lost of one kill; best.food: { 'skill/activity':
@@ -229,6 +233,13 @@ export function boundModel(input) {
   // the food a fight or a run ate (own.food: { food id: bites }, a plan that plays each on a named food): that food,
   // bite by bite, whatever a bite gave back; an item at hand in a plan that counts what things take, else `food:<id>`,
   // made by the activity that makes the food. Without it the HP lost is asked of the HP at hand and of any food made
+  for (const w of trades || []) {
+    const uses = { [credit]: panel.cost }, makes = xpMakes(panel.skill, 1, panel.xp * w.traded, { [gold]: w.gold });
+    for (const [id, n] of Object.entries(w.uses || {})) uses[itemRes(id)] = n;
+    for (const [skill, n] of Object.entries(w.xp || {})) xpMakes(skill, 1, n, makes);
+    columns.push({ id: 'panel:' + w.id, hours: 0, uses, makes });
+  }
+
   const foodRes = id => (best.inputs ? itemRes(id) : declare('food:' + id, { closed: true, free: (best.foodHeld || {})[id] || 0, sources: ['the food at hand', 'the food made'] }));
   const eaten = (own, times = 1) => Object.fromEntries(Object.entries(own.food).map(([id, n]) => [foodRes(id), n * times]));
 

@@ -64,7 +64,8 @@ import { foodSaver } from '../sim/food.js';
 import { heldOf } from './held.js';
 import { crafting, scrapping, finishing } from '../sim/craft.js';
 import { gatesOf as worldGates } from '../entries/world.js';
-import { plunderGold, withPurses, almsXp } from '../sim/gold.js';
+import { plunderGold, withPurses, coinPurses, almsXp } from '../sim/gold.js';
+import { panelSales, panelTierCap, PANEL_POOLS } from '../sim/barter.js';
 import { leverCost, leverRange } from '../sim/levers.js';
 
 const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
@@ -110,7 +111,7 @@ export function taskWalk({ from, to, distance, bankTrip, slots, bag }) {
  * `order`, whether the nearest of the rows is taken next (nearestShare; false: the tasks in the order they come). `nodes`, whether a plan with the credits its own tasks earn sets the node levers too (nodeFocus). `small`, whether tasks can be rolled small (smallLevers). A plan with the queue takes three to four times as long to solve; a test or a comparison that is not
  * about the queue can turn it off here for all the plans made after.
  */
-export const planDefaults = { queue: true, levers: true, order: true, nodes: true, small: true, firsts: true };
+export const planDefaults = { queue: true, levers: true, order: true, nodes: true, small: true, firsts: true, trades: true };
 
 // the queue rows found to hold a plan up, kept by the game (economy.js solveEconomy's `active`)
 const rowsKept = new WeakMap();
@@ -900,6 +901,43 @@ export function chaosFigures(c, { bands, chance, reach = [], timed = [], every =
   });
 }
 
+const waysKept = new WeakMap(); // game → Map(what a panel's rows hang on → the ways)
+/**
+ * The ways the account of `sim` uses a Barter panel up by its trades today, each the means of one panel (sim/barter.js
+ * panelSales, an estimate by rules barter.panelOdds and barter.panelPrice as they are read): 'sell', all the
+ * charges to the sell row with the highest price a unit, and 'sell:resource', the same among the resource rows
+ * alone (nothing crafted to be sold; left out where no equipment row is open). Each: { id, traded (the share of
+ * panels with such a row: only those are sold out and pay the panel's XP), gold (with the Coin Purses), uses:
+ * { item: units } (what is sold; a piece of equipment as the materials of its recipe: it is crafted to be sold,
+ * which takes no time, rule craft.instant), xp: { skill: the bare XP of those crafts } }. Not in it: a buy to use
+ * up a panel with no sell row, Trader's Charm, and the one piece of a kind that a sale leaves.
+ */
+function panelWays(game, sim, readings) {
+  const { G } = game, d = sim.d, world = sim.log.world, levelOf = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
+  const notes = Object.values((d.unlocks && d.unlocks.notes) || {}).filter(Boolean).length, purses = coinPurses(d);
+  const key = JSON.stringify([levelOf('barter'), PANEL_POOLS.map(p => panelTierCap(Math.min(...p.caps.map(levelOf)))), notes, purses, readings === PLAN ? 0 : readings]);
+  const kept = waysKept.get(game) || waysKept.set(game, new Map()).get(game);
+  if (kept.has(key)) return kept.get(key);
+  const ways = [];
+  for (const [id, rows] of [['sell', 'any'], ['sell:resource', 'resource']]) {
+    const sales = panelSales({ G, world, levelOf, notes, readings, rows }), uses = {}, xp = {};
+    if (!(sales.traded > 0)) continue;
+    let crafted = false;
+    for (const [item, n] of Object.entries(sales.sold)) {
+      const recipe = world.items[item].type === 'equipment' ? world.recipes[item] : null;
+      if (!recipe) { uses[item] = (uses[item] || 0) + n; continue; }
+      crafted = true;
+      for (const m of recipe.materials) uses[m.itemId] = (uses[m.itemId] || 0) + n * m.qty;
+      xp[recipe.skill] = (xp[recipe.skill] || 0) + n * recipe.xpPerCraft;
+    }
+    if (id === 'sell:resource' && ways.length && !ways[0].crafted) continue; // (no equipment row yet: the same way twice)
+    ways.push({ id, traded: sales.traded, gold: withPurses(d, G, sales.gold), uses, xp, crafted });
+  }
+  for (const w of ways) delete w.crafted;
+  kept.set(key, ways);
+  return ways;
+}
+
 /**
  * The rates of the account of `sim` (sim/game.js gameSim) today, in the shape of best.js bestEver, with `activity`:
  * { 'skill/activity': { seconds, double, xpBonus, yield, failXp, lucky, input, scrapDivisor } } for every activity and
@@ -908,7 +946,7 @@ export function chaosFigures(c, { bands, chance, reach = [], timed = [], every =
  * a mob it beats have `walk`, the seconds a task of it is walked for (walksOf), and `walkXp` is the Vigor XP of a
  * second walked, unless `walk` is false or the simulator has no map.
  */
-export function currentRates(game, data, sim, readings = PLAN, { walk = true, order = planDefaults.order, nodes = null, small = null } = {}) {
+export function currentRates(game, data, sim, readings = PLAN, { walk = true, order = planDefaults.order, nodes = null, small = null, trades = planDefaults.trades } = {}) {
   const { G, modules } = game, d = sim.d, best = bestOf(game, data);
   const activity = {}, skilling = {};
   // (the game's sums over what the account owns are asked once for each skill while all the activities are read: sim/kept.js)
@@ -974,13 +1012,16 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   // used up at today's Barter level with the Trader's Notes owned and the talent (the game's barterPanelXp), no
   // XP bonus on it (rule xp.bonusScope as the plan reads it), credits by the Barter task, and by the slay task
   // with the Penny. The floor's is the best there can be: the top level, every Notes, the best XP bonus, a Potion
-  // of Discovery on every task, the Penny. (The trades that use a panel up are not planned: counted as no time.)
+  // of Discovery on every task, the Penny. `ways` (`trades`): how a panel is used up by its trades (panelWays;
+  // bound/model.js has them in a plan that counts what things take and keeps gold: without, a panel pays its XP
+  // for nothing).
   {
     const barter = d.skills.barter ? d.skills.barter.level : 1, opens = (G.BARTER_PANEL_UNLOCK_LEVELS || [1])[0];
     const steps = Object.values((d.unlocks && d.unlocks.notes) || {}).filter(Boolean).length + ((d._getTalentEffects ? d._getTalentEffects() : {}).barterPanelXp || 0);
     const penny = !!(d.unlocks && d.unlocks.barterCharms && d.unlocks.barterCharms.barters_penny);
     rates.panel = best.panel && barter >= opens && G.barterPanelXp ? { skill: 'barter', steps, xp: G.barterPanelXp(barter, steps), cost: G.BARTER_REROLL_COST,
       creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK, creditsPerSlayTask: penny ? G.BARTER_PENNY_SLAY_CREDIT : 0 } : null;
+    if (rates.panel && trades && sim.log.world && sim.log.world.items) { const ways = panelWays(game, sim, readings); if (ways.length) rates.panel.ways = ways; }
   }
   // the walk to each task and its bank trips (walksOf), and the Vigor XP of a second walked, in place of the XP
   // by the hour for the share of the time walked so far
@@ -1012,9 +1053,9 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
  * plan does not have at the account's own rates yet); it throws when they cannot be had
  * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
-export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, firsts = planDefaults.firsts, reach = null, had = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small } = {}) {
+export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, firsts = planDefaults.firsts, reach = null, had = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small, trades = planDefaults.trades } = {}) {
   const solve = (more, tasks = null) => {
-    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, firsts, reach, had, walk, queue, levers, credits: more, order, nodes: tasks, small });
+    const { rates, input } = planInput(game, data, sim, { readings, only, inputs, firsts, reach, had, walk, queue, levers, credits: more, order, nodes: tasks, small, trades });
     const r = lowerBound(input, { active: planRows(game), warm: only ? null : planWarm(game) });
     if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
     return { ...r, rates, worth: worth(r.model, r.rowPrices) };
@@ -1207,12 +1248,12 @@ function goldOf(game, data, sim, rates, readings) {
  * earlier on): what it beat or cleared then is its own still, at those figures where today's dry runs do not give
  * it; a band stays its own while a run of today plays in it. An ESTIMATE on the side of the account at its best.
  */
-export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, firsts = planDefaults.firsts, crafts = [], quests = null, next = false, reach = null, had = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order, nodes = null, small = planDefaults.small } = {}) {
+export function planInput(game, data, sim, { readings = PLAN, only = null, now = false, inputs = false, firsts = planDefaults.firsts, crafts = [], quests = null, next = false, reach = null, had = null, fortress = false, walk = true, spent = false, queue = planDefaults.queue, levers = planDefaults.levers, credits = null, order = planDefaults.order, nodes = null, small = planDefaults.small, trades = planDefaults.trades } = {}) {
   // (`nodes`: { tasks: { 'skill/activity': tasks }, worth? }, of a plan solved before: the node and quantity levers are set for the walks of those tasks, with the credits the weight levers leave)
   // (`small`: tasks can be rolled small, each activity's with its quantity lever as far down as its skill's own pool pays beside what the node and quantity levers of `nodes` are given)
   // (only in a plan of some entries alone, `only`: a step that wants tasks. In the plan of all that is left tasks come with the grind, small ones gain a two-thousandth, and the solve takes three times as long)
   const reserved = nodes && queue && levers ? nodeCredits(game, sim, credits) : null, down = small && queue && levers && walk && only ? smallLevers(game, sim, credits, reserved) : null;
-  let rates = currentRates(game, data, sim, readings, { walk, order, nodes: reserved ? { ...nodes, credits: reserved } : null, small: down });
+  let rates = currentRates(game, data, sim, readings, { walk, order, nodes: reserved ? { ...nodes, credits: reserved } : null, small: down, trades });
   // `had`: what the account once beat or cleared stays its own, at the figures it had then where its dry runs do
   // not give it today (a mob is beaten by 19 of 20 dry fights, a dungeon cleared by one run of 20: an account at
   // the edge falls out by chance after a step that has nothing to do with its fights, and a plan with no dungeon
@@ -1250,7 +1291,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   const master = (game.slayTiers || []).find(t => t.id === sim.queue.master), chaos = !!master && master.prefix === 'Chaos';
   const taskRolls = registered('slay.taskLoot').value.rolls * (chaos ? registered('slay.corruptionRolls').value.chaosTaskRolls : 1);
   ledger.delve = { closed: true, sources: ['the account\'s own dungeon clears: the host\'s damage by the dungeon\'s rate, and the clear\'s XP', 'a dungeon not cleared yet: the most a clear can pay', 'the Chaos Dungeon runs of the account\'s own party, on waves that are an estimate (rule chaos.waves)'] };
-  ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward, the gold of the quests and of the mobs\' loot (a chest\'s few coins and the panel\'s sales are not planned)'] };
+  ledger.alms = { closed: true, sources: ['gold given to Alms', 'the thank-you reward, the gold of the quests and of the mobs\' loot the Barter panel\'s sales (a chest\'s few coins are not planned)'] };
   const input = gameBoundInput(game, data, { log: sim.log, held: heldOf(sim), best: rates, ledger, future: false, taskRolls });
   input.gold = goldOf(game, data, sim, rates, readings);
   // the steps of a scroll (a plan that counts walking; model.js input.steps): a scroll of tier T has scrollSteps(T)

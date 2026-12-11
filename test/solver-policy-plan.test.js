@@ -1013,7 +1013,10 @@ test('real game: a plan has the Barter panel as the account has it today: none b
   assert.equal(panel(), null);
   const set = level => { sim.account.skills.barter.level = level; sim.account.skills.barter.xp = data.xpTable[level]; sim.touch(); };
   set(G.BARTER_PANEL_UNLOCK_LEVELS[0]);
-  assert.deepEqual(panel(), { skill: 'barter', steps: 0, xp: G.barterPanelXp(G.BARTER_PANEL_UNLOCK_LEVELS[0], 0), cost: G.BARTER_REROLL_COST, creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK, creditsPerSlayTask: 0 });
+  const { ways, ...first } = panel();
+  assert.deepEqual(first, { skill: 'barter', steps: 0, xp: G.barterPanelXp(G.BARTER_PANEL_UNLOCK_LEVELS[0], 0), cost: G.BARTER_REROLL_COST, creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK, creditsPerSlayTask: 0 });
+  // (its one row is a resource row: one way to use it up, sold out when that row is a sell row)
+  assert.deepEqual(ways.map(w => [w.id, w.traded]), [['sell', 0.5]]);
   // level 25 with two Notes and the Penny
   set(25);
   sim.d.unlocks.notes = { trader_notes_t1: true, trader_notes_t2: true };
@@ -1319,4 +1322,27 @@ test('real game: the odds of the fights and of the dungeon runs are kept for eve
     assert.deepEqual(raidsOf(g, data, sim, { runs: 3 }), runs);
     assert.equal(played, more); // back: what was played for it is still there
   } finally { g.rollWith = roll; }
+});
+
+test('real game: a plan uses a Barter panel up by its trades: sold to its best sell row, or to its resource rows alone, each way with its gold, what it sells (a piece crafted to be sold as its materials and its crafting XP) and how often it is sold out; an account that owes Alms its gold sells panels, and its plan is shorter for it', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[Math.min(99, g.G.maxLevelFor(k))] - skills[k].xp);
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const plan = planOf(g, data, sim, { inputs: true, queue: false }), ways = plan.rates.panel.ways, [sell, resource] = ways;
+  assert.deepEqual(ways.map(w => w.id), ['sell', 'sell:resource']);
+  // (all six rows at Barter 99: a sell row of a known price in 97.7% of the panels, among the three resource rows in 7 of 8)
+  assert.ok(Math.abs(sell.traded - 0.977) < 0.002 && Math.abs(resource.traded - 0.875) < 1e-4, sell.traded + ' ' + resource.traded);
+  // (an estimate by rules barter.panelOdds and barter.panelPrice as they are read: 1.4M gold a panel, 0.13M from the resource rows alone)
+  assert.ok(sell.gold > 1.3e6 && sell.gold < 1.5e6 && resource.gold > 1.2e5 && resource.gold < 1.4e5, sell.gold + ' ' + resource.gold);
+  // nothing sold is a piece of equipment: its materials are, and the craft pays its XP
+  const world = sim.log.world;
+  assert.ok(Object.keys(sell.uses).every(id => world.items[id].type !== 'equipment') && sell.uses.starfallen_bar > 100);
+  assert.ok(sell.xp.smith > 0 && sell.xp.craft > 0 && sell.xp.imbue > 0 && Object.keys(resource.xp).length === 0);
+  // the plan sells panels, and is shorter than the plan that may not (`trades: false`: a panel pays its XP for nothing there)
+  const sold = (plan.x.get('panel:sell') || 0) + (plan.x.get('panel:sell:resource') || 0);
+  assert.ok(sold > 10, sold + ' panels');
+  const without = planOf(g, data, sim, { inputs: true, queue: false, trades: false });
+  assert.equal(without.rates.panel.ways, undefined);
+  assert.ok(plan.hours < without.hours - 100, plan.hours + ' against ' + without.hours);
 });
