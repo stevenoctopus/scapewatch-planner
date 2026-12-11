@@ -3,7 +3,7 @@
 // are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { strengthFor, clearFor, bandFor, fortressFor } from '../src/solver/policy/strength.js';
+import { strengthFor, clearFor, CLEARED, bandFor, fortressFor } from '../src/solver/policy/strength.js';
 import { orderPlan } from '../src/solver/policy/order.js';
 import { fightsOf, raidsOf, chaosOf, fortressOf, BEATEN } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -44,7 +44,7 @@ test('real game: what it takes to beat the mushroom with a Copper Dagger: fight 
   assert.ok(r.phases[0].hours > 1, r.phases[0].hours + ' h of training');
 });
 
-test('real game: what it takes to clear a dungeon (clearFor): the least fight damage whose levels give one clear in the plan\'s dry runs, and the Slay and Delve levels the dungeon asks', { skip }, () => {
+test('real game: what it takes to clear a dungeon (clearFor): the least fight damage whose levels clear half of the plan\'s dry runs, and the Slay and Delve levels the dungeon asks', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
   for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
   for (const id of ['iron_dagger']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
@@ -59,15 +59,21 @@ test('real game: what it takes to clear a dungeon (clearFor): the least fight da
   // the steps: those levels alone (Slay 10 and Delve 1 are reached)
   assert.deepEqual(need.steps.map(s => [s.skill, s.level]).sort(), Object.entries(need.levels).sort());
   assert.deepEqual([JSON.stringify(skills), JSON.stringify(sim.d.equipmentLoadouts)], [before, worn]); // the account is as it was
-  // at those levels a dry run does clear; a dungeon it clears then asks nothing
+  // a gate is for a dungeon run again and again (a Tablet is a hundred clears and more): it asks for half the
+  // runs cleared (CLEARED), not for one clear in twenty, which costs twenty runs a clear and which the next
+  // account, a little other than the one tried, misses by its luck. One clear in twenty asks less damage
+  assert.equal(CLEARED, 0.5);
+  const once = clearFor(g, data, sim, 'feeble', { share: 0.05 });
+  assert.ok(once.damage > 0 && once.damage < need.damage, once.damage + ' against ' + need.damage);
+  // at those levels half the dry runs clear; a dungeon it clears so asks nothing
   for (const [s, l] of Object.entries(need.levels)) sim.account.addXp(s, data.xpTable[l] - skills[s].xp);
   sim.touch();
-  assert.ok(raidsOf(g, data, sim).feeble.cleared > 0);
+  assert.ok(raidsOf(g, data, sim).feeble.cleared >= 0.5, String(raidsOf(g, data, sim).feeble.cleared));
   assert.deepEqual(clearFor(g, data, sim, 'feeble'), { damage: 0, split: null, levels: {}, steps: [] });
   // the Dire Dungeon asks more strength than a little damage brings: nothing
   assert.equal(clearFor(g, data, sim, 'dire', { most: 500 }), null);
   // and Slay 30 and Delve 30, which the account lacks: steps too, after the levels of the damage
-  const dire = clearFor(g, data, sim, 'dire', { most: 2e8, splits: [0.5] });
+  const dire = clearFor(g, data, sim, 'dire', { most: 2e8, splits: [0.5], share: 0.05 });
   assert.ok(dire.damage > need.damage, dire.damage + ' damage');
   assert.deepEqual(dire.steps.slice(-2), [{ skill: 'slay', level: 30 }, { skill: 'delve', level: 30 }]);
   assert.equal(skills.slay.level, 20);

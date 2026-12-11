@@ -15,7 +15,7 @@ import { xpBonus } from '../sim/xp.js';
 import { PLAN } from '../sim/readings.js';
 import { keeping } from '../sim/kept.js';
 import { registered } from '../rules/register.js';
-import { fightOf, masterLevel, raidFood, fortressOf, withoutRaidPotions, BEATEN } from './plan.js';
+import { fightOf, masterLevel, raidFood, raidFoods, fortressOf, withoutRaidPotions, BEATEN } from './plan.js';
 
 const SPLITS = [0.5, 0.25, 0.75, 0, 1];
 
@@ -109,17 +109,27 @@ function raidNeed(game, data, sim, raid, beats, { wearing, most, within, splits,
 }
 
 /**
- * What the account of `sim` needs to clear tiered dungeon `raidId` with what it wears (or wearing `wearing`): the
- * same reading as strengthFor, for the plan's own measure of a dungeon that is the account's (plan.js raidsOf: one
- * clear in its `runs` dry runs, on the best food its levels reach). steps: the levels the damage brings, and the
- * Slay and Delve levels the dungeon asks where the account is below them (the trials are played as if it had
- * them). Null when no more than `most` damage does it. The account is left as it was.
+ * The share of its dry runs a dungeon's gate asks the account to clear. A rule of thumb: a plan counts a dungeon
+ * as the account's own from one clear in its twenty runs, but what stands behind a dungeon is run again and again
+ * (a Tablet is a hundred clears and more, a rare one drop in many), and at one clear in twenty every clear costs
+ * twenty runs with their food; and the account a chain brings up a gate's rungs is a little other than the one
+ * the gate was tried on (training Strike pays Dodge too), so that one clear in twenty is there or not by luck.
  */
-export function clearFor(game, data, sim, raidId, { wearing = null, most = 5e6, within = 0.05, splits = SPLITS, readings = PLAN, runs = 20 } = {}) {
+export const CLEARED = 0.5;
+
+/**
+ * What the account of `sim` needs to clear tiered dungeon `raidId` with what it wears (or wearing `wearing`): the
+ * same reading as strengthFor, by the plan's own dry runs of a dungeon (plan.js raidsOf: `runs` of them, on the
+ * food that heals most of those worth carrying, raidFoods, and no other): at least `share` (CLEARED) of them
+ * cleared. steps: the levels the damage brings, and the Slay and Delve levels the dungeon asks where the account
+ * is below them (the trials are played as if it had them). Null when no more than `most` damage does it. The
+ * account is left as it was.
+ */
+export function clearFor(game, data, sim, raidId, { wearing = null, most = 5e6, within = 0.05, splits = SPLITS, readings = PLAN, runs = 20, share = CLEARED } = {}) {
   const raid = (data.raids || []).find(r => r.id === raidId && !r.endless && r.bossWave);
   if (!raid) throw new Error('strength: no tiered dungeon ' + raidId);
-  const food = raidFood(game, sim);
-  return raidNeed(game, data, sim, raid, () => raidOdds(game, sim, raidId, { runs, stock: food ? { [food]: 1000 } : null }).cleared > 0, { wearing, most, within, splits, readings });
+  const beats = () => { const food = raidFoods(game, sim, readings)[0]; return raidOdds(game, sim, raidId, { runs, stock: food ? { [food.id]: 1000 } : null, only: true }).cleared >= share; };
+  return raidNeed(game, data, sim, raid, beats, { wearing, most, within, splits, readings });
 }
 
 /**

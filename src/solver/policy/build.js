@@ -25,7 +25,7 @@
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
 import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel, fortressOf, drinkAlways } from './plan.js';
-import { strengthFor, clearFor, bandFor, fortressFor, fortressTarget, fortressDoes } from './strength.js';
+import { strengthFor, clearFor, CLEARED, bandFor, fortressFor, fortressTarget, fortressDoes } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
 import { orElse } from '../lp/lp.js';
@@ -275,9 +275,12 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
         if (rates.mobs[w.from.encounter] || (had && had.mobs[w.from.encounter])) continue; // (`had`: a mob the account once beat is its own still: plan.js planInput)
         take(search(wearing => strengthFor(game, data, sim, w.from.encounter, { wearing, most: reach, readings }), !crafts.length));
       } else if (w.from.of === 'run' && tiered(data, w.from.raid)) {
-        // a dungeon it does not clear (plan.js: one clear in the dry runs makes a dungeon the account's own)
+        // a dungeon it clears in fewer than half its dry runs (strength.js CLEARED; a plan counts a dungeon as the
+        // account's own from one clear, at twenty runs a clear: what stands behind it is better had after the
+        // training that clears half). A dungeon it cannot enter yet is one a plan before it cleared or not (`had`)
         rates = rates || currentRates(game, data, sim, readings);
-        if (rates.raids[w.from.raid] || (had && had.raids[w.from.raid])) continue;
+        const odds = rates.raidOdds && rates.raidOdds[w.from.raid];
+        if (odds ? odds.cleared >= CLEARED : rates.raids[w.from.raid] || (had && had.raids[w.from.raid])) continue;
         take(keptSearch(w.from.raid, wearing => clearFor(game, data, sim, w.from.raid, { wearing, most: reach, readings }), true));
       } else if (w.from.of === 'kill' && w.from.band && chaotic(data, w.from.raid)) {
         // a Chaos Dungeon band that is not its own (plan.js: nearly all dry runs clear the wave before it): the

@@ -653,6 +653,17 @@ gems and talents are not searched. For scale (an estimate): all skills 20 with a
 asks Strike 40, Heft 31, Life 35, Dodge 33, Defend 26: 107 h of fights, after which the plan is 285,000 h shorter
 (1,387,000 h before: its 400M Delve XP came from runs to the wipe, and now comes from clears).
 
+A DUNGEON'S GATE ASKS FOR HALF THE RUNS CLEARED (strength.js CLEARED, 2026-12-11). The gate above was the least
+training that gives one clear in the twenty dry runs, which is what makes a dungeon the account's own in a plan.
+But what stands behind a dungeon is run again and again (a Tablet is a hundred clears and more), and at one clear
+in twenty each clear costs twenty runs and their food: the Feeble blueprint behind such a gate cost 5,873 h on an
+account of all 20. And the account a chain brings up a gate's rungs is a little other than the one the gate was
+tried on (training Strike pays Dodge too), so its one clear in twenty was there or not by luck, and the step
+behind the gate could not be had. Now a gate asks for half the dry runs cleared, played as the plan plays them
+(on the food that heals most of those worth carrying, and no other), and an entry of a dungeon the account
+clears in fewer than half its runs has the gate still. A rule of thumb like BEATEN: a plan goes on counting a
+dungeon as the account's own from one clear.
+
 A CHAOS DUNGEON BAND THAT IS NOT THE ACCOUNT'S OWN HAS A GATE TOO (strength.js bandFor; build.js gatesOf). A
 band is the account's own when 95% of the plan's ten dry runs clear the wave before it (plan.js chaosOf), and
 `bandFor` finds the least fight damage (or the lowest smithed set) at which that holds, with runs played to the

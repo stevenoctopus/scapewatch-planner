@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainBuild, gatesOf, upgradesOf, farOf } from '../src/solver/policy/build.js';
-import { strengthFor, clearFor, bandFor, fortressFor } from '../src/solver/policy/strength.js';
+import { strengthFor, clearFor, CLEARED, bandFor, fortressFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { planOf, planDefaults, heldReach, hadReach, farHours, currentRates } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
@@ -383,8 +383,9 @@ test('real game: an entry of a dungeon the account does not clear has a gate: th
   const t = Date.now();
   assert.deepEqual(gatesOf(g, data, sim, 'raid_feeble/dungeon_tablet_t1', { foods: 0 }), steps);
   assert.ok(Date.now() - t < 500, (Date.now() - t) + ' ms');
-  // a dungeon the account has once cleared (`had`) has no gate, nor one it clears now
-  assert.deepEqual(gatesOf(g, data, sim, print, { had: { mobs: {}, raids: { feeble: { seconds: 300 } }, bands: [] } }), []);
+  // a dungeon a plan before cleared (`had`) has its gate still while the account clears fewer than half its runs;
+  // one it clears so has none
+  assert.deepEqual(gatesOf(g, data, sim, print, { foods: 0, had: { mobs: {}, raids: { feeble: { seconds: 300 } }, bands: [] } }), steps);
   for (const s of need.steps) sim.account.addXp(s.skill, data.xpTable[s.level] - skills[s.skill].xp);
   sim.touch();
   assert.deepEqual(gatesOf(g, data, sim, print), []);
@@ -432,6 +433,26 @@ test('real game: a dungeon\'s gate chooses its food: of the gate on the food the
   assert.ok(cost(eaten) < cost(set) - 5, cost(eaten) + ' against ' + cost(set));
 });
 
+test('real game: a dungeon the account clears in fewer than half its runs has its gate still: the training at which half of them clear', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  // (every skill at 20, Fish and Cook 30, and the levels at which one of the twenty dry runs of the Feeble Dungeon clears)
+  const levels = { fish: 30, cook: 30, strike: 32, life: 28, dodge: 26, heft: 25, defend: 22 };
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[levels[k] || 20] - skills[k].xp);
+  sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const cleared = () => currentRates(g, data, sim).raidOdds.feeble.cleared;
+  assert.ok(cleared() > 0 && cleared() < CLEARED, String(cleared()));
+  const before = JSON.stringify([skills, sim.d.equipmentLoadouts]);
+  const gate = gatesOf(g, data, sim, 'raid_feeble/dungeon_tablet_t1');
+  assert.ok(gate.length > 0 && gate.every(s => s.skill && s.level > skills[s.skill].level), JSON.stringify(gate));
+  assert.equal(JSON.stringify([skills, sim.d.equipmentLoadouts]), before);
+  // with the gate's levels half the runs clear, and the Tablet has no gate
+  for (const s of gate) if (s.level > skills[s.skill].level) sim.account.addXp(s.skill, data.xpTable[s.level] - skills[s.skill].xp);
+  sim.touch();
+  assert.ok(cleared() >= CLEARED, String(cleared()));
+  assert.deepEqual(gatesOf(g, data, sim, 'raid_feeble/dungeon_tablet_t1'), []);
+});
+
 test('real game: a whetstone behind the blueprint of a dungeon the account does not clear is taken with the dungeon\'s gate: the training that clears it, the blueprint, the whetstone', { skip }, () => {
   // (every skill at 30: at 20 the gate is eight rungs, and the account a chain brings up them, which trains a
   // little more than the rungs ask, clears none of its twenty runs where the account the gate was tried on
@@ -473,18 +494,21 @@ test('real game: where no training or food clears a dungeon, the Chef\'s Spices 
   assert.equal(cleared(), 0);
   assert.deepEqual(gatesOf(g, data, sim, tablet, { rares: false, potions: false }), []);
   // a bite heals a fifth more for each Chef's Spice (and comes a quarter second sooner for each Hot Sauce): the
-  // spices of the first three bands do it here, each by hits of its band's pool until luck gives it
+  // fewest of them with which half the runs clear, the spices first and the lowest band first, each by hits of its
+  // band's pool until luck gives it
   const gate = gatesOf(g, data, sim, tablet, { potions: false });
-  assert.deepEqual(gate, [1, 2, 3].map(t => ({ pool: 'fortress_t' + t, until: 'raid_gauntlet/chef_spice_t' + t })));
+  assert.ok(gate.length > 2 && gate.every(s => /^fortress_t\d$/.test(s.pool) && /^raid_gauntlet\/(chef_spice|hot_sauce)_t\d$/.test(s.until)), JSON.stringify(gate));
+  assert.deepEqual(gate.slice(0, 3), [1, 2, 3].map(t => ({ pool: 'fortress_t' + t, until: 'raid_gauntlet/chef_spice_t' + t })));
+  assert.ok(gate.findIndex(s => /hot_sauce/.test(s.until)) === -1 || gate.findIndex(s => /hot_sauce/.test(s.until)) > gate.findLastIndex(s => /chef_spice/.test(s.until)));
   assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks]), before);
   // as a chain takes it: a hit of the pool for as long as the spice is not owned, every member won on the way kept
   const hits = chainPlan(g, data, sim, () => (sim.book.owned.has(gate[0].until) ? null : { pool: gate[0].pool }), { rest: false });
   assert.ok(hits.steps.length >= 1 && hits.steps.at(-1).got === gate[0].until && new Set(hits.steps.map(s => s.got)).size === hits.steps.length, JSON.stringify(hits.steps.map(s => s.got)));
-  // with one or two of the spices owned the dungeon is not cleared yet, with all three it is
+  // with all but the last of them owned fewer than half the runs clear, with all of them half do
   for (const [k, step] of gate.entries()) {
     const e = sim.log.entries.find(x => x.id === step.until); own(sim.d, e, g.G.SHARD_SETS); sim.book.owned.add(e.id);
     sim.touch();
-    assert.equal(cleared() > 0, k === gate.length - 1);
+    if (k >= gate.length - 2) assert.equal(cleared() >= CLEARED, k === gate.length - 1);
   }
 });
 
@@ -525,23 +549,29 @@ test('real game: a Chaos Dungeon band that is not the account\'s own has a gate:
   assert.equal(fresh.at(-1), tablet);
   for (const s of feeble) assert.ok(fresh.slice(0, -1).some(x => JSON.stringify(x) === JSON.stringify(s) || (x.skill === s.skill && x.level >= s.level)), JSON.stringify(s));
   for (const skill of ['slay', 'delve']) assert.ok(fresh.some(s => s.skill === skill && s.level === 20), skill);
-  // all 30 with an Aluminum Dagger: it clears the Feeble Dungeon now and then, so the Tablet alone stands before the first band
+  // all 30 with an Aluminum Dagger: it clears the Feeble Dungeon now and then, in fewer than half its runs: the
+  // training that clears half (the Tablet's own gate), then the Tablet, stand before the first band
   for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[30] - skills[k].xp);
   sim.items.set('aluminum_dagger', 1); sim.equip(sim.loadout, 'aluminum_dagger');
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
-  assert.deepEqual(gatesOf(g, data, sim, inBand('t1')), [tablet]);
+  const half = gatesOf(g, data, sim, tablet);
+  assert.ok(half.length > 0 && half.every(s => s.skill), JSON.stringify(half));
+  assert.deepEqual(gatesOf(g, data, sim, inBand('t1')), [...half, tablet]);
   // a band further up: the levels of bandFor's damage before the Tablet
   const need = bandFor(g, data, sim, 't2', { most: 1e6 }), second = gatesOf(g, data, sim, inBand('t2'));
   assert.ok(need.steps.length > 0 && second.at(-1) === tablet && second.length > 1, JSON.stringify(second));
-  for (const s of need.steps) assert.ok(second.some(x => x.skill === s.skill && x.level === s.level), JSON.stringify(s));
+  // (or a higher level of the skill, where the Tablet's own gate asks more)
+  for (const s of need.steps) assert.ok(second.some(x => x.skill === s.skill && x.level >= s.level), JSON.stringify(s));
   // a band the account has had as its own: no gate; with the Tablet owned: none for the first band
   assert.deepEqual(gatesOf(g, data, sim, inBand('t2'), { had: { mobs: {}, raids: {}, bands: ['t1', 't2'] } }), []);
-  // the builder: the first band's pool is a candidate though the dungeon is not open, behind the Tablet
+  // the builder: the first band's pool is a candidate though the dungeon is not open, behind the Tablet and the
+  // Tablet's own gate
   const luck = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].find(n => poolDraw(sim, 'chaos_t1', { luck: n }) === 'raid_chaos/dual_wield_t1');
   const built = chainBuild(g, data, sim, { only: [], skills: [], specials: ['chaos_t1'], most: 1, luck });
-  assert.deepEqual(built.steps.map(s => s.step), [tablet, { pool: 'chaos_t1' }]);
-  assert.deepEqual(built.steps[0].gate, { pool: 'chaos_t1' });
-  assert.ok(built.steps[0].hours > 0 && built.steps[1].gain > 0, JSON.stringify(built.steps[1]));
+  assert.deepEqual(built.steps.slice(-2).map(s => s.step), [tablet, { pool: 'chaos_t1' }]);
+  assert.ok(built.steps.length > 2 && built.steps.slice(0, -2).every(s => s.step.skill && half.some(x => x.skill === s.step.skill && x.level === s.step.level)), JSON.stringify(built.steps.map(s => s.step)));
+  assert.ok(built.steps.slice(0, -1).every(s => JSON.stringify(s.gate) === JSON.stringify({ pool: 'chaos_t1' })));
+  assert.ok(built.steps.at(-2).hours > 0 && built.steps.at(-1).gain > 0, JSON.stringify(built.steps.at(-1)));
   assert.ok(!sim.book.owned.has(tablet)); // (the account is left as it was)
 });
 
@@ -587,14 +617,15 @@ test('real game: where no training or food clears a dungeon, a potion drunk as n
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
   const state = () => JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks, sim.drinks || null, sim.d.activePotions || null, sim.d.combatPotionUse || null, sim.drinksNeeded || null]), before = state();
   // every skill at its top, a plain Starfallen set without its belt: the Fell Dungeon is not cleared (with the
-  // belt a run in twenty or thirty clears it, which twenty dry runs show or miss). The Fortress Potion (the defensive
-  // potion of Brew 99) clears it, and making the first one takes less than the gate without potions (the belt)
+  // belt a run in twenty or thirty clears it, which twenty dry runs show or miss). With the Fortress Potion (the
+  // defensive potion of Brew 99) half the runs clear, and making the first one takes less than the gate without
+  // potions (the Chef's Spices of the first two Fortress bands)
   const gate = gatesOf(g, data, sim, tablet);
   assert.deepEqual(gate, [{ drink: 'fortress_potion_t10', needed: true }]);
   assert.equal(state(), before);
   const dry = gatesOf(g, data, sim, tablet, { potions: false });
   const hours = steps => chainPlan(g, data, sim, steps, { rest: false }).hours;
-  assert.deepEqual(dry, [{ craft: 'starfallen_belt' }]);
+  assert.deepEqual(dry, [1, 2].map(t => ({ pool: 'fortress_t' + t, until: 'raid_gauntlet/chef_spice_t' + t })));
   assert.ok(hours(gate) < hours(dry));
   // behind the step the Tablet can be had: the dungeon is the account's own, on the potion
   const chain = chainPlan(g, data, sim, [...gate, tablet], { rest: false });
